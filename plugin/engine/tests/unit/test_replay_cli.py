@@ -126,7 +126,8 @@ def test_replay_does_not_write_files_during_a_scheduled_run(
 
 def test_a_run_elsewhere_does_not_stop_the_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A run is live, but this terminal isn't part of it."""
-    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    (tmp_path / "vault").mkdir()
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path / "vault"))
     monkeypatch.setattr(live_run, "commit_source_now", lambda _vault: live_run.CommitSource(False, "research", "host"))
     out = tmp_path / "out.svg"
     result = runner.invoke(app, ["replay", "play", str(_file(tmp_path)), "--svg", str(out)])
@@ -194,9 +195,11 @@ def test_record_refuses_a_folder_the_harness_did_not_make(tmp_path: Path) -> Non
 def own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A vault whose latest run replays as EVENTS."""
     seen = [ReplayEvent(0.0, "run", {**EVENTS[0].data, "label": "your vault"}), *EVENTS[1:]]
-    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda vault, run_id: seen if vault == tmp_path else [])
-    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
-    return tmp_path
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda given, run_id: seen if given == vault else [])
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    return vault
 
 
 def test_replay_plays_the_vaults_latest_run(own: Path) -> None:
@@ -205,17 +208,19 @@ def test_replay_plays_the_vaults_latest_run(own: Path) -> None:
         assert result.exit_code == 0 and "PROJ-1207" in result.output, result.output
 
 
-def test_what_comes_from_a_vault_goes_out_with_the_notice(own: Path) -> None:
+def test_what_comes_from_a_vault_goes_out_with_the_notice(own: Path, tmp_path: Path) -> None:
     """Whichever way the replay leaves the terminal; the harness's invented data needs none."""
-    events, svg = str(own / "x.jsonl"), str(own / "x.svg")
+    events, svg = str(tmp_path / "x.jsonl"), str(tmp_path / "x.svg")
     for args in (["--svg", svg], ["record", "-o", events], ["play", events, "--svg", svg, "--force"], ["play", events]):
         result = runner.invoke(app, ["replay", *args])
         assert result.exit_code == 0 and "Read it all before you share it" in result.stderr, args
         assert "Read it all" not in result.stdout
     for named in ("channel names and ids", "repo names", "issue keys", "thread ids"):
         assert named in result.stderr
-    write_events(own / "demo.jsonl", [ReplayEvent(0.0, "run", {"label": "demo vault · invented data"}), *EVENTS[1:]])
-    assert "Read it all" not in runner.invoke(app, ["replay", "play", str(own / "demo.jsonl")]).stderr
+    write_events(
+        tmp_path / "demo.jsonl", [ReplayEvent(0.0, "run", {"label": "demo vault · invented data"}), *EVENTS[1:]]
+    )
+    assert "Read it all" not in runner.invoke(app, ["replay", "play", str(tmp_path / "demo.jsonl")]).stderr
 
 
 def test_a_scheduled_run_does_not_replay_the_vault(own: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,3 +241,30 @@ def test_options_in_the_wrong_place_are_not_ignored(own: Path) -> None:
 def test_a_folder_that_is_no_vault_is_an_error(tmp_path: Path) -> None:
     result = runner.invoke(app, ["replay", "--data-dir", str(tmp_path)])
     assert result.exit_code == 1 and "is not a Scout vault" in result.output
+
+
+def test_no_replay_is_written_into_the_vault(own: Path, tmp_path: Path) -> None:
+    (tmp_path / "link").symlink_to(own)
+    (own / "note.md").write_text("mine", encoding="utf-8")
+    recording = str(_file(tmp_path))
+    folders = [own, own / "knowledge-base/new", own / "x/..", tmp_path / "link"]
+    if own.with_name("VAULT").exists():  # a disk where the two names are one folder
+        folders.append(own.with_name("VAULT"))
+    for folder in folders:
+        out = str(folder / "x.svg")
+        for args in (["--svg", out], ["record", "-o", out], ["play", recording, "--svg", out]):
+            result = runner.invoke(app, ["replay", *args])
+            assert result.exit_code == 1 and "inside your vault" in result.output, (args, result.output)
+    result = runner.invoke(app, ["replay", "record", "-o", str(own / "note.md"), "--force"])
+    assert result.exit_code == 1 and [p.name for p in own.iterdir()] == ["note.md"]
+    assert (own / "note.md").read_text(encoding="utf-8") == "mine"
+
+
+def test_replay_files_are_the_owners_alone(own: Path, tmp_path: Path) -> None:
+    events, svg = tmp_path / "x.jsonl", tmp_path / "x.svg"
+    for path in (events, svg):
+        path.write_text("old", encoding="utf-8")
+        path.chmod(0o644)
+    assert runner.invoke(app, ["replay", "record", "-o", str(events), "--force"]).exit_code == 0
+    assert runner.invoke(app, ["replay", "--svg", str(svg), "--force"]).exit_code == 0
+    assert [p.stat().st_mode & 0o777 for p in (events, svg)] == [0o600, 0o600]

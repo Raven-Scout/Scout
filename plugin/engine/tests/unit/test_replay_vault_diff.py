@@ -519,9 +519,9 @@ def test_a_git_failure_is_never_an_empty_answer(tmp_path: Path) -> None:
     vault, _ = _vault(tmp_path)
     nowhere = "0" * 40
     for read in (claims_added, queue_added):
-        with pytest.raises(GitError, match="failed in the vault"):
+        with pytest.raises(GitError, match="failed in the vault|isn't on this machine"):
             read(vault, [(nowhere, "HEAD")])
-    with pytest.raises(GitError, match="failed in the vault"):
+    with pytest.raises(GitError, match="failed in the vault|isn't on this machine"):
         commits_between(vault, nowhere)
     with pytest.raises(GitError):
         item_changes(vault, "2026-12-18", [("HEAD", nowhere)])

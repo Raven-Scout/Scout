@@ -53,7 +53,7 @@ def write_events(path: Path, events: Sequence[ReplayEvent]) -> None:
 
     # A lone surrogate (half an emoji, cut in a transcript) has no UTF-8 form.
     text = "\n".join(to_lines(events)).encode("utf-8", "replace").decode("utf-8")
-    safe_write.atomic_write_text(path, text + "\n")
+    safe_write.atomic_write_text(path, text + "\n", mode=0o600)  # it may hold text from a vault
 
 
 def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:

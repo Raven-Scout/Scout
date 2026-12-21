@@ -547,3 +547,164 @@ def test_the_same_call_from_two_sessions_is_one_line(ran: Vault) -> None:
     _session(ran, "first/subagents/agent-a", _call("3", 11, id="PROJ-1"))
     reads = [(e.data["what"], e.data.get("n", 1)) for e in ran.events() if e.kind == "read"]
     assert reads == [("PROJ-1", 2), ("PROJ-2", 1)]
+
+
+# ----- the vault's files and git, as they are now -----
+
+
+def _hushed(vault: Vault, rel: str) -> None:
+    vault.write(rel, f"- LEAK merger {CITE}\n")
+    vault.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n")
+    vault.commit("research [08:01]: LEAK merger", T0 + 90)
+
+
+@pytest.mark.parametrize("what", ["file", "folder", "outside"])
+def test_a_note_replaced_by_a_link_is_private(vault: Vault, what: str) -> None:
+    rel = "knowledge-base/topics/health/ann.md"
+    _hushed(vault, rel)
+    at, away = vault.root / rel, vault.root / "knowledge-base/personal"
+    away.mkdir(exist_ok=True)
+    if what == "folder":
+        at, away = at.parent, away / "health"
+    else:
+        away = (vault.root.parent if what == "outside" else away) / "ann.md"
+    at.rename(away)
+    at.symlink_to(away)
+    assert "LEAK" not in vault.replay() and vault.end()["claims"] == 1
+
+
+def test_a_folder_whose_case_changed_is_private(vault: Vault) -> None:
+    _hushed(vault, "knowledge-base/topics/Health/ann.md")
+    folder = vault.root / "knowledge-base/topics/Health"
+    folder.rename(folder.with_name("x")).rename(folder.with_name("health"))
+    assert "LEAK" not in vault.replay() and vault.end()["claims"] == 1
+
+
+def test_a_gone_note_is_labelled_by_its_folders_name_now(vault: Vault) -> None:
+    vault.write("knowledge-base/Personal/orchid.md", "---\nname: Orchid Clinic\n---\n")
+    vault.write("knowledge-base/Personal/other.md", "x\n")
+    vault.write(WIDGETS, f"# Widgets\n- LEAK the Orchid Clinic called {CITE}\n- Exports stream now {CITE}\n")
+    vault.commit("research [08:01]: notes", T0 + 90)
+    folder = vault.root / "knowledge-base/Personal"
+    (folder / "orchid.md").unlink()
+    folder.rename(folder.with_name("x")).rename(folder.with_name("personal"))
+    assert "LEAK" not in vault.replay() and vault.end()["claims"] == 1
+
+
+@pytest.mark.parametrize("target", ["/nonexistent/scout-config.yaml", "scout-config.yaml"])
+def test_a_config_link_that_leads_nowhere_stops_the_replay(vault: Vault, target: str) -> None:
+    _hushed(vault, "knowledge-base/topics/a.md")
+    config = vault.root / "scout-config.yaml"
+    config.unlink()
+    config.symlink_to(target)
+    with pytest.raises(ReplayRefused, match="scout-config.yaml"):
+        vault.events()
+
+
+def _trap(vault: Vault, name: str) -> tuple[str, Path]:
+    """A program that leaves a mark when it is run."""
+    mark, program = vault.root.parent / f"{name}.ran", vault.root.parent / name
+    program.write_text(f"#!/bin/sh\ntouch '{mark}'\nexit 1\n", encoding="utf-8")
+    program.chmod(0o755)
+    return str(program), mark
+
+
+def test_the_vaults_git_config_runs_no_program(ran: Vault) -> None:
+    program, mark = _trap(ran, "trap")
+    for key in ("core.fsmonitor", "core.pager", "diff.external", "gpg.program", "core.sshCommand"):
+        ran.git("config", key, program)
+    assert ran.end()["claims"] == 1 and not mark.exists()
+
+
+@pytest.mark.parametrize("remote", ["ssh", "ext", "uploadpack"])
+def test_a_partial_clone_fetches_nothing_and_says_so(ran: Vault, remote: str) -> None:
+    program, mark = _trap(ran, "trap")
+    blob = ran.git("rev-parse", f"HEAD:{WIDGETS}").strip()
+    (ran.root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    settings = {
+        "ssh": {"remote.origin.url": "ssh://host.invalid/x", "core.sshCommand": program},
+        "ext": {"remote.origin.url": f"ext::{program}", "protocol.ext.allow": "always"},
+        "uploadpack": {"remote.origin.url": str(ran.root), "remote.origin.uploadpack": program},
+    }[remote]
+    partial = {
+        "core.repositoryFormatVersion": "1",
+        "extensions.partialClone": "origin",
+        "remote.origin.promisor": "true",
+    }
+    for key, value in {**partial, **settings}.items():
+        ran.git("config", key, value)
+    with pytest.raises(LookupError, match="isn't on this machine"):
+        ran.events()
+    assert not mark.exists()
+
+
+def test_a_missing_object_is_an_error_not_an_empty_note(ran: Vault) -> None:
+    from scout.replay import vault_diff
+
+    blob = ran.git("rev-parse", f"HEAD:{WIDGETS}").strip()
+    (ran.root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(vault_diff.GitError, match="isn't on this machine"):
+        vault_diff.texts_at(ran.root, "HEAD", [WIDGETS])
+
+
+@pytest.mark.parametrize("gone", ["HEAD^{tree}", "HEAD:knowledge-base", "HEAD~1"])
+def test_a_history_with_a_piece_missing_says_what_is_wrong(ran: Vault, gone: str) -> None:
+    sha = ran.git("rev-parse", gone)
+    (ran.root / ".git/objects" / sha[:2] / sha[2:]).unlink()
+    with pytest.raises(LookupError, match="isn't on this machine"):
+        ran.events()
+
+
+def test_a_git_error_is_told_in_gits_own_words(ran: Vault) -> None:
+    """git may print a hint first; the reason is the line after it."""
+    from scout.replay import vault_diff
+
+    with pytest.raises(vault_diff.GitError, match="failed in the vault: fatal: .*nosuchrev"):
+        vault_diff.texts_at(ran.root, "nosuchrev", [WIDGETS])
+
+
+@pytest.fixture
+def other(tmp_path: Path) -> Vault:
+    """Another vault, whose own settings would keep its note private."""
+    v = Vault(tmp_path / "other")
+    v.write("scout-config.yaml", CONFIG)
+    v.write(WIDGETS, f"- LEAK {CITE}\n")
+    v.commit("research [08:01]: LEAK", T0 + 90)
+    return v
+
+
+def test_an_inherited_git_folder_is_ignored(ran: Vault, other: Vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_DIR", str(other.root / ".git"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(other.root / ".git/objects"))
+    assert "Exports stream now" in ran.replay() and "LEAK" not in ran.replay()
+
+
+@pytest.mark.parametrize("how", ["file", "link", "commondir", "worktree", "parent", "others-tree"])
+def test_a_history_that_is_not_the_vaults_own_is_refused(ran: Vault, other: Vault, how: str) -> None:
+    git = ran.root / ".git"
+    if how in ("file", "link", "parent", "others-tree"):
+        git.rename(ran.root.parent / "old-git")
+    if how == "file":
+        git.write_text(f"gitdir: {other.root}/.git\n", encoding="utf-8")
+    elif how == "others-tree":
+        other.git("worktree", "add", "-q", "--detach", str(ran.root.parent / "tree"))
+        git.write_text(f"gitdir: {other.root}/.git/worktrees/tree\n", encoding="utf-8")
+    elif how == "link":
+        git.symlink_to(other.root / ".git")
+    elif how == "commondir":
+        (git / "commondir").write_text(f"{other.root}/.git\n", encoding="utf-8")
+    elif how == "worktree":
+        ran.git("config", "core.worktree", str(other.root))
+    else:  # an empty .git: git goes on to the repository around the vault
+        git.mkdir()
+        subprocess.run(["git", "init", "-q", str(ran.root.parent)], check=True)
+    with pytest.raises(LookupError, match="git history"):
+        ran.events()
+
+
+def test_a_vault_that_is_a_worktree_of_its_own_repository_replays(ran: Vault, tmp_path: Path) -> None:
+    ran.git("worktree", "add", "-q", "--detach", str(tmp_path / "tree"))
+    (tmp_path / "tree/.scout-logs").mkdir()
+    log = ".scout-logs/run-events.jsonl"
+    (tmp_path / "tree" / log).write_bytes((ran.root / log).read_bytes())
+    assert derive_own_run(tmp_path / "tree", home=tmp_path / "home")[-1].data["claims"] == 1

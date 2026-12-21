@@ -65,14 +65,16 @@ def _refuse(why: str, who: str) -> NoReturn:
 
 
 def _check_output(path: Path, *, force: bool, data_dir: Path | None = None) -> None:
-    """Replay files are made by the owner, not from inside a scheduled run, and never over another file."""
+    """Replay files are made by the owner, not from inside a scheduled run, never over another file, and never in a
+    vault, where the next run would commit and sync them."""
     from scout import paths
     from scout.kb import live_run
     from scout.scripts.privacy_migrate import headless_reason
 
+    vaults = {p.resolve() for p in (paths.data_dir(data_dir), paths.data_dir(), paths.default_vault())}
     why = headless_reason(os.environ)
     if not why:
-        for vault in {p.resolve() for p in (paths.data_dir(data_dir), paths.data_dir(), paths.default_vault())}:
+        for vault in vaults:
             source = live_run.commit_source_now(vault) if vault.is_dir() else None
             if source is not None and source.runs:
                 why = "a scheduled run is in progress and this may be part of it"
@@ -81,6 +83,9 @@ def _check_output(path: Path, *, force: bool, data_dir: Path | None = None) -> N
         _refuse(why, "Only the owner writes replay files")
     if path.is_dir():
         _fail(f"{path} is a folder")
+    folders = [p for p in path.parent.resolve().joinpath(path.name).parents if p.exists()]
+    if any(v.exists() and p.samefile(v) for v in vaults for p in folders):
+        _fail(f"{path} is inside your vault; write the replay somewhere else")
     if not force and (path.exists() or path.is_symlink()):
         _fail(f"{path} exists; add --force to replace it")
 
@@ -106,7 +111,7 @@ def _show(events: list[ReplayEvent], *, seconds: float, svg: Path | None) -> Non
     if svg is not None:
         try:
             svg.parent.mkdir(parents=True, exist_ok=True)
-            safe_write.atomic_write_text(svg, to_svg(events, seconds=seconds))
+            safe_write.atomic_write_text(svg, to_svg(events, seconds=seconds), mode=0o600)
         except OSError as exc:
             _fail(f"can't write {svg}: {exc.strerror or exc}")
         typer.echo(f"wrote {svg}")

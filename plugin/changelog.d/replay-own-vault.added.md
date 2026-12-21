@@ -1,7 +1,7 @@
 - **`scoutctl replay` plays your own vault's latest run back in about 20 seconds** (`engine/scout/replay/own.py`):
   what it read, the claims it wrote, its review-queue entries, how the daily list changed, and its commits.
   `--run ID` picks another run, `--svg PATH` writes an animated SVG, and `scoutctl replay record -o FILE` keeps the
-  run as a file to play later.
+  run as a file to play later. Both files are readable only by you, and neither can be written inside the vault.
   - **Whose commits.** The run-commit ledger names the run's commits, and each one is compared with its own parent, so
     your own commits and merged older work aren't shown as the run's. Without a record, the commit's subject decides,
     and the replay says on screen that this is a guess. An edit of yours that was still uncommitted when the run

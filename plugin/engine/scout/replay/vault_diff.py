@@ -142,23 +142,63 @@ class _Block:
         return " ".join(line.strip() for line in self.lines)
 
 
+# Reading history starts no program and contacts no remote, whatever the vault's own git config names. A missing object
+# is never fetched; GIT_ALLOW_PROTOCOL covers a git too old for GIT_NO_LAZY_FETCH.
+_SAFE_C = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+_SAFE_ENV = {
+    **HARDENED_GIT_ENV,
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "none",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C",
+}
+_MISSING = re.compile(r"unable to read|could not read|missing|bad object|not a tree object|lazy fetch", re.I)
+_INCOMPLETE = "part of the vault's git history isn't on this machine (a partial or shallow clone?)"
+
+
+def _git_env() -> dict[str, str]:
+    """No inherited ``GIT_*`` variable: ``GIT_DIR`` and its like point git at another repository."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | _SAFE_ENV
+
+
 def _git_bytes(vault: Path, *args: str, stdin: bytes | None = None) -> bytes:
     """git's answer, whatever the owner's git config says. Never a silent empty one: that would read as "nothing"."""
     out = subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(vault), *args],
+        ["git", "--no-optional-locks", *_SAFE_C, "-C", str(vault), *args],
         input=stdin,
-        env={**os.environ, **HARDENED_GIT_ENV},
+        env=_git_env(),
         capture_output=True,
         check=False,
     )
     if out.returncode != 0:
-        reason = out.stderr.decode("utf-8", errors="replace").strip().split("\n")[0]
+        said = out.stderr.decode("utf-8", errors="replace").splitlines()
+        reason = next((line for line in said if line.startswith(("fatal:", "error:"))), "")  # past git's hints
+        if _MISSING.search(reason):
+            raise GitError(_INCOMPLETE)
         raise GitError(f"git {args[0]} failed in the vault: {reason or out.returncode}")
     return out.stdout
 
 
 def _git(vault: Path, *args: str) -> str:
     return _git_bytes(vault, *args).decode("utf-8", errors="replace")
+
+
+def check_history(vault: Path) -> None:
+    """Refuse a vault whose git history is another folder's: its notes would be judged by this vault's settings."""
+    dot = vault / ".git"
+    found = _git(vault, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+    try:
+        top, git_dir, common = found.removesuffix("\n").split("\n")
+        own = os.path.samefile(top, vault) and not dot.is_symlink()
+        if own and dot.is_dir():
+            own = os.path.samefile(git_dir, dot) and os.path.samefile(common, dot)
+        elif own:  # a worktree of a repository, which names this folder in turn
+            back = (Path(git_dir) / "gitdir").read_text(encoding="utf-8").strip()
+            own = os.path.samefile(Path(git_dir) / back, dot)
+    except (OSError, ValueError):
+        own = False
+    if not own:
+        raise GitError(f"{vault} doesn't have a git history of its own, so there is nothing to replay")
 
 
 def _tree(vault: Path, rev: str, *paths: str) -> dict[str, str]:
@@ -185,7 +225,10 @@ def texts_at(vault: Path, rev: str, paths: Iterable[str]) -> dict[str, str]:
     at = 0
     for path in held:
         head_end = out.index(b"\n", at)
-        size = int(out[at:head_end].split()[2])
+        head = out[at:head_end].split()
+        if len(head) != 3:  # "<sha> missing", with no error
+            raise GitError(_INCOMPLETE)
+        size = int(head[2])
         texts[path] = out[head_end + 1 : head_end + 1 + size].decode("utf-8", errors="replace")
         at = head_end + 1 + size + 1
     return texts

@@ -128,6 +128,7 @@ def derive_own_run(vault: Path, run_id: str | None = None, *, home: Path | None 
 
     if not (vault / ".git").exists():
         raise LookupError(f"{vault} is not a Scout vault with a git history")
+    vault_diff.check_history(vault)
     runs = runs_of(vault)
     if not runs:
         raise LookupError(f"{vault} has no finished run in its log")

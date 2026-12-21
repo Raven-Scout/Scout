@@ -3,8 +3,8 @@
 Everything a replay prints from the vault passes one :class:`Gate`:
 
 - **A file** is shown only if the owner's policy lets it leave the vault (``visible_to(…, "elsewhere")``) both as
-  the run committed it and as it is now. A file that is gone or was moved since counts as private: nobody can say
-  any more that it may be shown.
+  the run committed it and as it is now. A file that is gone, was moved, is reached through a link or changed its
+  name's case since counts as private: nobody can say any more that it may be shown.
 - **A line** is shown only if every note it links to may be shown, it names no private note (the engine's own
   outbound check), and it holds nothing that looks like a credential. Home folders are masked.
 
@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import unquote
 
+from scout import paths
 from scout.custom_connectors import CREDENTIAL_RE
 from scout.kb import outbound, privacy
 from scout.kb.read import all_labels
@@ -98,6 +99,9 @@ class Gate:
         are gone since still name something private."""
         root = vault.resolve()
         revs = list(revs)
+        config = paths.config_path(root)
+        if config.is_symlink() and not config.exists():
+            raise ReplayRefused("scout-config.yaml is a link that leads nowhere, so nobody can tell what may be shown")
         policy = privacy.load_policy(root)
         if _POLICY_UNREADABLE & set(policy.warnings):
             raise ReplayRefused(
@@ -110,7 +114,7 @@ class Gate:
             if label.visibility == "private" or (rel.endswith(".md") and not cls._shown(label)):
                 hidden.append(outbound.note_from_text(rel, privacy.read_head(root / rel)[0]))
         for rel, head in _gone(root, revs, set(labels)):
-            if not cls._shown(privacy.classify(rel, head, policy)):
+            if not cls._shown_as(root, rel, head, policy):
                 hidden.append(outbound.note_from_text(rel, head))
         try:
             terms = outbound.with_shared(outbound.terms_of(hidden), root)
@@ -127,10 +131,19 @@ class Gate:
     def _shown(label: privacy.Label) -> bool:
         return privacy.visible_to(label, ELSEWHERE_READER)
 
+    @classmethod
+    def _shown_as(cls, vault: Path, rel: str, head: str | None, policy: privacy.Policy) -> bool:
+        """May a committed file with this text be shown, both under the name it was committed with and as the disk
+        spells that name now? Folder rules match by case, and a folder's case may have changed."""
+        real = _on_disk(vault, rel)
+        return real is not None and all(cls._shown(privacy.classify(name, head, policy)) for name in {rel, real})
+
     def _shown_now(self, rel: str) -> bool:
         if rel not in self._now:
-            self._now[rel] = (self._vault / rel).is_file() and self._shown(
-                privacy.label_file(self._vault, rel, self._policy)
+            self._now[rel] = (
+                (self._vault / rel).is_file()
+                and _on_disk(self._vault, rel) == rel
+                and self._shown(privacy.label_file(self._vault, rel, self._policy))
             )
         return self._now[rel]
 
@@ -139,8 +152,8 @@ class Gate:
         key = (rel, rev)
         if key not in self._then:
             head = _head_at(self._vault, rev, rel)
-            self._then[key] = head is not None and self._shown(
-                privacy.classify(rel, head if rel.lower().endswith(".md") else None, self._policy)
+            self._then[key] = head is not None and self._shown_as(
+                self._vault, rel, head if rel.lower().endswith(".md") else None, self._policy
             )
         return self._then[key] and self._shown_now(rel)
 
@@ -163,10 +176,18 @@ class Gate:
             plain = _WIKILINK.sub(" ", _URL.sub(" ", form))
             if _PERSONAL.search(plain):
                 return False
-            paths = _MD_PATH.findall(plain) + [p.rstrip(".,;:") for p in _VAULT_PATH.findall(plain)]
-            if not all(self._link_ok(p) for p in paths):
+            named = _MD_PATH.findall(plain) + [p.rstrip(".,;:") for p in _VAULT_PATH.findall(plain)]
+            if not all(self._link_ok(p) for p in named):
                 return False
         return not outbound.find_mentions(text, self._terms, allow_markers=False)
+
+
+def _on_disk(vault: Path, rel: str) -> str | None:
+    """The file's own path in the vault, links followed and spelled as on disk; None when it leads out of the vault."""
+    try:
+        return privacy.normalize_rel(vault, rel)
+    except (ValueError, OSError, RuntimeError):  # RuntimeError: a link that loops
+        return None
 
 
 def _head_at(vault: Path, rev: str, rel: str) -> str | None:

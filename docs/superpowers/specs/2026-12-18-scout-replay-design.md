@@ -95,7 +95,8 @@ replay always means "none", never "unknown".
   may not be shown gets a neutral subject, without its size. A policy that can't be read stops the replay.
 - **The notice.** Anything that leaves the terminal (`record`, `--svg`, a pipe) comes with a list of what it still holds
   and a request to read it first. The replay's label is "your vault", never the folder's name.
-- A replay of the vault is for the owner: a scheduled run is refused.
+- A replay of the vault is for the owner: a scheduled run is refused. Its files are readable only by the owner and are
+  never written inside the vault, where the next run would commit them.
 
 ### Event file (`replay.jsonl`, schema_version 1)
 
@@ -136,7 +137,8 @@ never enter the file.
    of its file. The README caption says "sped up".
 
 The vault is read with git's plumbing commands, so the owner's git settings change nothing, and a git error stops the
-recording instead of reading as "nothing changed".
+recording instead of reading as "nothing changed". Nothing is fetched: a vault without its whole history on this machine
+can't be replayed, and the command says why.
 
 ### Known limits
 
