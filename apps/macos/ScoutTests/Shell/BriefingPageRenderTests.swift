@@ -90,7 +90,9 @@ struct BriefingPageRenderTests {
 
     @Test func todaysItemPageCanBeActedOn() async throws {
         let vault = try await pageVault(); defer { vault.tearDown() }
-        let nodes = await nodes(vault, route: .item(Self.replyToPriya))
+        // The context note is read off the main actor: wait for it, not a fixed time (CI's runner is slow).
+        let nodes = await nodes(vault, route: .item(Self.replyToPriya),
+                                until: { $0.shows("linked in the context note") && $0.shows("updated December 8, 2026") })
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(button("Done", in: nodes)?.isEnabled == true, "\(dump)")
         // The twin of the earlier day's: today's page has its comment box, in the same harness.
@@ -168,14 +170,16 @@ struct BriefingPageRenderTests {
     /// the card shows it.
     @Test func theWorkstreamByNameAndThePlanChip() async throws {
         let vault = try await richVault(); defer { vault.tearDown() }
-        let nodes = await nodes(vault, route: .item(Self.replyToPriya))
+        let nodes = await nodes(vault, route: .item(Self.replyToPriya),
+                                until: { $0.shows("Workstream Billing cleanup") && $0.shows("45m") })
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("Workstream Billing cleanup"), "no workstream chip:\n\(dump)")
         #expect(nodes.shows("Billing cleanup"), "\(dump)")
         #expect(!nodes.shows("#BBBB"), "the workstream shows as its tag:\n\(dump)")
         #expect(nodes.shows("45m"), "no plan chip:\n\(dump)")
 
-        let done = await self.nodes(vault, route: .item(ActionItemKey(tag: nil, subject: "Send the notes", place: 0, done: true)))
+        let done = await self.nodes(vault, route: .item(ActionItemKey(tag: nil, subject: "Send the notes", place: 0, done: true)),
+                                    until: { $0.shows("Done · 1h") })
         let doneDump = done.map(\.description).joined(separator: "\n")
         #expect(done.shows("Done · 1h"), "no done-with-actual chip:\n\(doneDump)")
     }
@@ -192,7 +196,8 @@ struct BriefingPageRenderTests {
 
     @Test func noContextNoteSaysSo() async throws {
         let vault = try await pageVault(); defer { vault.tearDown() }
-        let nodes = await nodes(vault, route: .item(Self.bookTheRoom))
+        let nodes = await nodes(vault, route: .item(Self.bookTheRoom),
+                                until: { $0.shows("This action item has no context note yet.") })
         let dump = nodes.map(\.description).joined(separator: "\n")
         #expect(nodes.shows("This action item has no context note yet."), "\(dump)")
         #expect(!nodes.shows("Linked notes"), "\(dump)")

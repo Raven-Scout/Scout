@@ -552,33 +552,18 @@ private struct RailArchive: View {
             get: { opened.contains(group.id) },
             set: { open in if open { opened.insert(group.id) } else { opened.remove(group.id) } }
         )
-        return DisclosureGroup(isExpanded: isOpen) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Archived rows are drawn as their text: the rail has no write actions.
-                ForEach(group.tasks) { task in
-                    Text(task.plainSubject)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 4)
-                }
-                ForEach(Array(group.bullets.enumerated()), id: \.offset) { _, bullet in
-                    InlineMarkdownText(bullet)
-                        .font(DS.font(.caption))
-                        .foregroundStyle(DS.Ink.p3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                }
-                MeetingsTableView(tables: group.tables)
-            }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(.top, 6)
-        } label: {
+        // One button with its own arrow, not a `DisclosureGroup`: on macOS 15 a collapsed group gave
+        // accessibility only its triangle, with no label and no summary (CI's runner).
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 withMotion(.easeInOut(duration: 0.15)) { isOpen.wrappedValue.toggle() }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(DS.font(.caption2, weight: .semibold))
+                        .foregroundStyle(DS.Ink.p4)
+                        .rotationEffect(.degrees(isOpen.wrappedValue ? 90 : 0))
+                        .accessibilityHidden(true)
                     InlineMarkdownText(group.summary.isEmpty ? "Archived" : group.summary)
                         .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p4)
@@ -590,6 +575,29 @@ private struct RailArchive: View {
             .buttonStyle(.plainHit)
             .glossaryHelp(.archived)
             .accessibilityValue(isOpen.wrappedValue ? "Expanded" : "Collapsed")
+            if isOpen.wrappedValue {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Archived rows are drawn as their text: the rail has no write actions.
+                    ForEach(group.tasks) { task in
+                        Text(task.plainSubject)
+                            .font(DS.font(.caption))
+                            .foregroundStyle(DS.Ink.p2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 4)
+                    }
+                    ForEach(Array(group.bullets.enumerated()), id: \.offset) { _, bullet in
+                        InlineMarkdownText(bullet)
+                            .font(DS.font(.caption))
+                            .foregroundStyle(DS.Ink.p3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                    }
+                    MeetingsTableView(tables: group.tables)
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.top, 6)
+            }
         }
         .padding(.vertical, 4)
     }

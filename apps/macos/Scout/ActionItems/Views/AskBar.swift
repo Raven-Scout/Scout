@@ -5,6 +5,9 @@ import SwiftUI
 struct AskBar: ViewModifier {
     static let height: CGFloat = 48
     let scoutDirectory: URL
+    /// Whether a vault-relative path is local-only. The default fails closed, so a view test without an
+    /// engine never pastes a file.
+    var isLocalOnly: @MainActor (String) async -> Bool = { _ in true }
     @State private var focusReturn = DSFocusReturn()
     @FocusState private var focused: Bool
 
@@ -17,7 +20,7 @@ struct AskBar: ViewModifier {
             // a new title or selection never writes state back into the view hosting the page.
             .padding(.bottom, Self.height)
             .overlayPreferenceValue(AskContextPreference.self, alignment: .bottom) { context in
-                AskControls(context: context ?? .vault, scoutDirectory: scoutDirectory,
+                AskControls(context: context ?? .vault, scoutDirectory: scoutDirectory, isLocalOnly: isLocalOnly,
                             focus: $focused, focusReturn: focusReturn)
             }
     }
@@ -26,6 +29,7 @@ struct AskBar: ViewModifier {
 private struct AskControls: View {
     let context: AskContext
     let scoutDirectory: URL
+    let isLocalOnly: @MainActor (String) async -> Bool
     let focus: FocusState<Bool>.Binding
     let focusReturn: DSFocusReturn
 
@@ -143,7 +147,8 @@ private struct AskControls: View {
             defer { sending = false }
             let destination = await AgentLauncher(choice, directory: scoutDirectory, cli: cli, session: context.session)
             guard let prompt = await context.launchPrompt(text, scoutDirectory: scoutDirectory,
-                                                          usesReferences: destination.usesReferences) else { return }
+                                                          usesReferences: destination.usesReferences,
+                                                          isLocalOnly: isLocalOnly) else { return }
             do {
                 if let target = destination.target {
                     try await (askLauncher ?? ClaudeLauncher.launch)(target, prompt)

@@ -82,7 +82,10 @@ struct MainWindowView: View {
                         // A question's page opens on the Daily Briefing's stack too, not only on Questions'.
                         .environment(\.questionsService, appState.questionsService)
                         .environment(\.questionsWriter, appState.questionsWriter)
-                        .modifier(AskBar(scoutDirectory: appState.scoutDirectory))
+                        .modifier(AskBar(scoutDirectory: appState.scoutDirectory,
+                                         isLocalOnly: { [privacy = appState.knowledgeBasePrivacy] in
+                                             await privacy.isLocalOnly($0)
+                                         }))
                         // Keep the entire Ask group, including its background, above the status strip.
                         .padding(.bottom, statusClearance)
                 }

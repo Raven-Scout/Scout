@@ -286,11 +286,12 @@ struct MeetingEditorsTests {
             await AppDelegate.leftUnsavedAfterFlushing(holders: [editors], drafts: drafts, slots: SlotDraftStore(),
                                                        within: .milliseconds(300))
         }
-        // A flush that ignores its limit waits on the held commit: the commit is let go after 10 s, so the test
-        // ends and the bound below fails it.
-        let release = Task { try await Task.sleep(for: .seconds(10)); await git.open() }
+        // The commit stays held until the flush returns, so a flush that honours its limit always finds it held,
+        // however slow the runner (CI's starved main actor once took 40 s to fire a 300 ms bound). A flush that
+        // ignores its limit waits on the held commit until the safety release at 60 s, and fails below.
+        let release = Task { try await Task.sleep(for: .seconds(60)); await git.open() }
         let left = await flushed.value
-        #expect(clock.now - started < .seconds(10), "the flush waited for the held commit")
+        #expect(clock.now - started < .seconds(60), "the flush waited for the held commit")
         #expect(typed.needsFlush, "the flush waited for the held commit")
         #expect(MeetingFile(text: vault.disk()).notes == "Sam needs two more days.", "the write did not land")
         #expect(left.notes.isEmpty, "Quit says quitting discards \(left.notes)")

@@ -273,4 +273,35 @@ struct KBPrivacyLabelsTests {
         await service.refresh([f])
         #expect(service.privatePaths.isEmpty)
     }
+
+    @Test("local-only is asked of the engine each time and fails closed")
+    @MainActor
+    func localOnlyFailsClosed() async {
+        func service(_ respond: @escaping @Sendable ([String]) -> ProcessResult) -> (KBPrivacyLabelService, StubClassifyRunner) {
+            let runner = StubClassifyRunner(respond: respond)
+            return (KBPrivacyLabelService(scoutctl: URL(fileURLWithPath: "/usr/local/bin/scoutctl"), runner: runner,
+                                          vault: URL(fileURLWithPath: "/vault")), runner)
+        }
+        func label(_ json: String) -> @Sendable ([String]) -> ProcessResult {
+            { _ in ProcessResult(exitCode: 0, stdout: Data(json.utf8), stderr: Data()) }
+        }
+        let (kept, keptRunner) = service(label(#"[{"path": "trading/plan.md", "visibility": "normal", "local_only": true}]"#))
+        #expect(await kept.isLocalOnly("trading/plan.md"))
+        #expect(await keptRunner.recordedCalls() == [KBPrivacyLabelService.classifyArguments(
+            vault: URL(fileURLWithPath: "/vault"), paths: ["trading/plan.md"])])
+        let (synced, syncedRunner) = service(label(#"[{"path": "knowledge-base/a.md", "visibility": "private", "local_only": false}]"#))
+        #expect(await !synced.isLocalOnly("knowledge-base/a.md"))
+        #expect(await !synced.isLocalOnly("knowledge-base/a.md"))
+        #expect(await syncedRunner.recordedCalls().count == 2)  // never cached
+        let failing: [@Sendable ([String]) -> ProcessResult] = [
+            { _ in ProcessResult(exitCode: 1, stdout: Data(), stderr: Data("index locked".utf8)) },
+            label("not json"),
+            label("[]"),
+            label(#"[{"path": "knowledge-base/a.md", "visibility": "normal"}]"#),
+            label(#"[{"path": "knowledge-base/a.md", "denied": true}]"#),
+        ]
+        for respond in failing {
+            #expect(await service(respond).0.isLocalOnly("knowledge-base/a.md"))
+        }
+    }
 }
