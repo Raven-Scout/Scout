@@ -162,8 +162,7 @@
   <p><b>Trying Scout before you connect anything.</b> <code>scoutctl try</code> needs no connectors. It reads files
   already on your machine, writes a starter <code>~/Scout</code> folder and, unless you pass
   <code>--local-only</code>, sends short snippets to Claude for a first briefing. The installer runs it on a first
-  install at a terminal, and there it asks first: it shows you every snippet it would send, and sends them only if
-  you type yes.</p>
+  interactive install, shows you what it found on this machine, and asks before sending anything to Claude.</p>
   <ul>
     <li><b>What it reads.</b> Your Claude Code sessions from the last 14 days, including the start of what you
     typed. Git repositories those sessions ran in, or in the folders <code>code</code>, <code>src</code>,

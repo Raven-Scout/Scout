@@ -132,10 +132,10 @@ We are not a party to any of it. To understand how your data is handled there, s
 [Anthropic's Privacy Policy](https://www.anthropic.com/legal/privacy) and the privacy policy of
 each service you connect.
 
-**Trying Scout before you connect anything.** `scoutctl try` needs no connectors. It reads files already
-on your machine, writes a starter `~/Scout` folder and, unless you pass `--local-only`, sends short
-snippets to Claude for a first briefing. The installer runs it on a first install at a terminal, and
-there it asks first: it shows you every snippet it would send, and sends them only if you type yes.
+**Trying Scout before you connect anything.** `scoutctl try` needs no connectors. It reads files
+already on your machine, writes a starter `~/Scout` folder and, unless you pass `--local-only`, sends
+short snippets to Claude for a first briefing. The installer runs it on a first interactive install,
+shows you what it found on this machine, and asks before sending anything to Claude.
 
 - **What it reads.** Your Claude Code sessions from the last 14 days, including the start of what you
   typed. Git repositories those sessions ran in, or in the folders `code`, `src`, `projects`, `dev`,
