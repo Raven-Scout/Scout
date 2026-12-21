@@ -39,22 +39,12 @@ def cli_mark_done(
     """Mark a task done (or reopen it with --undo)."""
     from scout.action_items.mark_done import mark_done
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("mark-done requires exactly one of --subject or --by-id")
+    _require_one_selector("mark-done", subject, by_id)
 
     # Backward compat: if a path argument is given, its grandparent serves as
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        # Filename: action-items-YYYY-MM-DD.md
-        stem = path.stem  # e.g. action-items-2026-04-15
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     mark_done(by_id=by_id, by_subject=subject, date=date, data_dir=data_dir, undo=undo)
 
@@ -80,8 +70,7 @@ def cli_snooze(
     """Snooze a task until a date."""
     from scout.action_items.snooze import snooze
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("snooze requires exactly one of --subject or --by-id")
+    _require_one_selector("snooze", subject, by_id)
 
     try:
         target_date = _dt.date.fromisoformat(until)
@@ -91,15 +80,7 @@ def cli_snooze(
     # Backward compat: if a path argument is given, its grandparent serves as
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem  # e.g. action-items-2026-04-15
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     snooze(
         by_id=by_id,
@@ -127,21 +108,12 @@ def cli_add_comment(
     """Add a comment beneath a task."""
     from scout.action_items.add_comment import add_comment
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("add-comment requires exactly one of --subject or --by-id")
+    _require_one_selector("add-comment", subject, by_id)
 
     # Backward compat: if a path argument is given, its grandparent serves as
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem  # e.g. action-items-2026-04-15
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     add_comment(by_id=by_id, by_subject=subject, comment=comment, author=author, date=date, data_dir=data_dir)
 
@@ -160,20 +132,11 @@ def cli_delete_comment(
     """Delete a comment from a task."""
     from scout.action_items.delete_comment import delete_comment
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("delete-comment requires exactly one of --subject or --by-id")
+    _require_one_selector("delete-comment", subject, by_id)
     if (index is None) == (text is None):
         raise ActionItemError("delete-comment requires exactly one of --index or --text")
 
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     delete_comment(
         by_id=by_id,
@@ -200,20 +163,11 @@ def cli_edit_comment(
     """Replace the text of a comment on a task."""
     from scout.action_items.edit_comment import edit_comment
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("edit-comment requires exactly one of --subject or --by-id")
+    _require_one_selector("edit-comment", subject, by_id)
     if (index is None) == (text is None):
         raise ActionItemError("edit-comment requires exactly one of --index or --text")
 
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     edit_comment(
         new_text=new_text,
