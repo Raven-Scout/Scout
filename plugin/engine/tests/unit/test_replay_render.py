@@ -4,7 +4,7 @@ import io
 import xml.etree.ElementTree as ET
 
 from scout.replay.events import ReplayEvent
-from scout.replay.pacing import HOLD_S, schedule
+from scout.replay.pacing import schedule
 from scout.replay.render import layout, play, to_ansi, to_svg
 
 EVENTS = [
@@ -47,7 +47,7 @@ EVENTS = [
             "duration_s": 142,
             "connectors": 2,
             "reads": 3,
-            "claims": {"1 source": 1, "2+ sources": 1},
+            "claims": 2,
             "queue": 1,
             "items": {"new": 1, "done": 0, "carried": 0},
             "commits": 1,
@@ -61,10 +61,10 @@ def _text(event: ReplayEvent) -> str:
 
 
 def test_schedule_fits_and_is_monotonic() -> None:
-    times = schedule(EVENTS, 20.0)
+    times = schedule(EVENTS, 17.0)
     assert times[0] == 0.0
     assert times == sorted(times)
-    assert abs(times[-1] - (20.0 - HOLD_S)) < 1e-6
+    assert abs(times[-1] - 17.0) < 1e-6
     assert all(b - a > 0 for a, b in zip(times, times[1:], strict=False))  # equal-time claims still step
 
 
@@ -76,16 +76,18 @@ def test_schedule_handles_empty_and_single() -> None:
 def test_layout_lines() -> None:
     assert _text(EVENTS[0]) == " scout ▸ morning consolidation · Fri 18 Dec · demo vault · invented data"
     assert _text(EVENTS[2]) == " +00:29  read   slack      read channel ×2"
-    assert _text(EVENTS[3]).startswith(" +01:15  ✓ 2 sources      Exports stream")
-    assert _text(EVENTS[4]).startswith(" +01:15  ◐ 1 source       The PDF job")
+    assert _text(EVENTS[3]).startswith(" +01:15  • 2 sources      Exports stream")
+    assert _text(EVENTS[4]).startswith(" +01:15  • 1 source       The PDF job")
     assert _text(EVENTS[5]) == " +01:38  ✗ contradicted   → review queue: Row cap: 200,000 or 100,000?"
     assert _text(EVENTS[7]) == " +01:58  ● commit e828d7e  consolidation [20:25]: report builder"
-    assert "2 claims (1 ◐ 1 ✓) · 1 to review" in _text(EVENTS[8])
+    assert _text(EVENTS[8]) == (
+        " 2m22s · 2 connectors · 3 reads · 2 claims · 1 to review · 1 new · 0 done · 0 carried · 1 commit"
+    )
 
 
 def test_ansi_no_color_has_no_escapes() -> None:
     assert "\x1b" not in to_ansi(layout(EVENTS[3]), color=False, width=200)
-    assert "\x1b[38;5;114m" in to_ansi(layout(EVENTS[3]), color=True, width=200)
+    assert "\x1b[38;5;203m" in to_ansi(layout(EVENTS[5]), color=True, width=200)
 
 
 def test_truncates_to_width() -> None:
@@ -122,6 +124,58 @@ def test_play_calls_sleep_with_schedule() -> None:
     slept: list[float] = []
     out = io.StringIO()
     play(EVENTS, seconds=20.0, out=out, color=False, width=120, sleep=slept.append)
-    assert abs(sum(slept) - (20.0 - HOLD_S)) < 1e-6
+    assert abs(sum(slept) - 20.0) < 1e-6
     lines = out.getvalue().splitlines()
     assert lines[0].startswith(" scout ▸") and lines[-1].startswith(" 2m22s")
+
+
+def _end(**data: object) -> str:
+    return _text(ReplayEvent(9.0, "end", {**EVENTS[-1].data, **data}))
+
+
+def test_a_failed_call_says_so_in_words() -> None:
+    """Colour alone would be lost with NO_COLOR or in a pipe."""
+    merge = {"connector": "github", "what": "pr merge", "error": "failed"}
+    assert _text(ReplayEvent(1.0, "send", merge)) == " +00:01  send   github     failed: pr merge"  # never "sent"
+    assert _text(ReplayEvent(1.0, "read", {**merge, "error": "no result"})).endswith("no result: pr merge")
+    assert _text(ReplayEvent(1.0, "send", {**merge, "error": ""})) == " +00:01  sent   github     pr merge"
+    assert _text(ReplayEvent(1.0, "draft", {"connector": "gmail", "what": "x"})) == " +00:01  draft  gmail      x"
+
+
+def test_the_end_line_leads_with_what_went_wrong() -> None:
+    assert _end(status="timeout", failed=1, unclear=2).startswith(
+        " run timeout · 1 call failed · 2 calls unclear · 2m22s · 2 connectors"
+    )
+    assert "failed" not in _end() and "ok" not in _end(status="ok")
+    assert "no earlier list to compare" in _end(items=None) and " new" not in _end(items=None)
+    assert "2 claims (1 contradicted, 1 stale)" in _end(marked={"contradicted": 1, "stale": 1})
+
+
+def test_a_source_count_gets_no_tick_and_no_colour() -> None:
+    for sources in (0, 1, 2, 9):
+        glyph = layout(ReplayEvent(1.0, "claim", {"tag": "cited", "sources": sources, "text": "x", "note": "n"}))[1]
+        assert glyph[0].startswith("• ") and glyph[1] == "plain"
+
+
+def test_text_that_hides_or_breaks_is_never_drawn() -> None:
+    bad = "\u202e\u2066\u200b\u2028\ufeff\ufffe\uffff\ud83d\U0001ffff"
+    event = ReplayEvent(1.0, "claim", {"tag": "cited", "sources": 1, "text": f"a{bad}b 👩\u200d💻", "note": "n"})
+    assert "ab 👩\u200d💻" in _text(event)
+    ET.fromstring(to_svg([event]).encode("utf-8"))
+    ET.fromstring(to_svg([ReplayEvent(1.0, "end", {"duration_s": float("inf"), "claims": 0})]))
+
+
+def test_the_svg_lasts_as_long_as_asked_and_names_its_run() -> None:
+    svg = to_svg(EVENTS, seconds=20.0)
+    assert "20.0s linear infinite" in svg and f"{{0%,{100 * 17 / 20:.2f}%{{opacity:0}}" in svg
+    assert 'aria-label="Replay of a Scout run: morning consolidation, demo vault · invented data"' in svg
+    hostile = ReplayEvent(0.0, "run", {"mode": "x", "date": "", "label": '"><script>\x1b'})
+    assert "<script" not in to_svg([hostile]) and ET.fromstring(to_svg([hostile])) is not None
+    ET.fromstring(to_svg(EVENTS, seconds=1.0))
+
+
+def test_width_none_keeps_whole_lines() -> None:
+    out = io.StringIO()
+    long = ReplayEvent(1.0, "commit", {"sha": "a", "subject": "x" * 500})
+    play([long], seconds=0.0, out=out, color=False, width=None, sleep=lambda _: None)
+    assert out.getvalue().count("x") == 500

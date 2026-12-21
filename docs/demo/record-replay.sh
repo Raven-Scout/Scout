@@ -37,6 +37,6 @@ fi
 EVENTS="$REPO/docs/demo/replay/replay-demo.jsonl"
 SVG="$REPO/docs/assets/scout-replay.svg"
 cd "$ENGINE"
-PYTHONPATH="$ENGINE" "$PY" -m scout replay record --eval-result "$RESULT" -o "$EVENTS"
-PYTHONPATH="$ENGINE" "$PY" -m scout replay play "$EVENTS" --svg "$SVG"
+PYTHONPATH="$ENGINE" "$PY" -m scout replay record --eval-result "$RESULT" -o "$EVENTS" --force
+PYTHONPATH="$ENGINE" "$PY" -m scout replay play "$EVENTS" --svg "$SVG" --force
 PYTHONPATH="$ENGINE" "$PY" -m scout replay play "$EVENTS" --seconds 1

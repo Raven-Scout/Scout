@@ -20,8 +20,6 @@ from scout.replay.pacing import HOLD_S, schedule
 Span = tuple[str, str]  # (text, style)
 
 TAGS = {
-    "2+ sources": ("✓", "2+ sources", "verified"),
-    "1 source": ("◐", "1 source", "single"),
     "single-source": ("◐", "single-source", "single"),
     "contradicted": ("✗", "contradicted", "contradicted"),
     "unverified": ("?", "unverified", "single"),
@@ -29,13 +27,13 @@ TAGS = {
     "speculative": ("~", "speculative", "single"),
 }
 ITEM_GLYPH = {"done": "✅"}
+VERBS = {"read": "read", "send": "sent", "draft": "draft", "call": "call"}
 
 ANSI = {
     "dim": "2",
     "plain": "",
     "head": "1",
     "read": "38;5;75",
-    "verified": "38;5;114",
     "single": "38;5;214",
     "contradicted": "38;5;203",
     "queue": "38;5;214",
@@ -47,7 +45,6 @@ SVG = {
     "plain": "#c9d1d9",
     "head": "#f0f6fc",
     "read": "#79c0ff",
-    "verified": "#7ee787",
     "single": "#e3b341",
     "contradicted": "#ff7b72",
     "queue": "#e3b341",
@@ -68,14 +65,24 @@ def _duration(seconds: float) -> str:
     return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
 def _short_note(note: str) -> str:
     return note.rsplit("/", 1)[-1]
 
 
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-# C0/C1 control characters: invalid in XML, and terminal escapes when an events file is played.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Never drawn: C0/C1 controls (terminal escapes when an events file is played), characters XML can't hold
+# (surrogates, noncharacters), and the invisible ones that reorder or hide text (bidi marks, zero-width).
+_CONTROL = re.compile(
+    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff"
+    "\\ud800-\\udfff\\ufdd0-\\ufdef\\ufff9-\\ufffb"
+    + "".join(rf"\U{plane:04x}fffe\U{plane:04x}ffff" for plane in range(17))
+    + "]"
+)
 
 
 def _date(day: str) -> str:
@@ -91,29 +98,34 @@ def layout(event: ReplayEvent) -> list[Span]:
     """The event's line as styled spans. Text from the events file never carries control characters."""
     try:
         spans = _layout(event)
-    except (TypeError, ValueError, AttributeError):  # a hand-edited or damaged events file
+    except (TypeError, ValueError, AttributeError, OverflowError):  # a hand-edited or damaged events file
         spans = [(f" {_elapsed(event.t)}  ", "dim"), (event.kind, "dim")]
     return [(_CONTROL.sub("", text.replace("\t", " ").replace("\n", " ")), style) for text, style in spans]
+
+
+def _mode(run: ReplayEvent) -> str:
+    return str(run.data.get("mode", "run")).replace("-", " ")
 
 
 def _layout(event: ReplayEvent) -> list[Span]:
     d = event.data
     at = (f" {_elapsed(event.t)}  ", "dim")
     if event.kind == "run":
-        mode = str(d.get("mode", "run")).replace("-", " ")
         tail = " · ".join(x for x in (_date(str(d.get("date", ""))), str(d.get("label", ""))) if x)
-        return [(" scout ▸ ", "head"), (mode, "head"), (f" · {tail}", "dim")]
-    if event.kind in ("read", "send"):
-        verb = "read " if event.kind == "read" else "sent "
+        return [(" scout ▸ ", "head"), (_mode(event), "head"), (f" · {tail}", "dim")]
+    if event.kind in VERBS:
+        error = d.get("error") or ""
+        verb = "send" if error and event.kind == "send" else VERBS[event.kind]  # a failed send sent nothing
         n = int(d.get("n", 1))
         what = str(d.get("what", "")) + (f" ×{n}" if n > 1 else "")
-        style = "contradicted" if d.get("error") else "read"
-        return [at, (f"{verb}  ", "dim"), (f"{d.get('connector', ''):<10} ", style), (what, "plain")]
+        # How it failed comes before what it was, so a narrow terminal can't cut it off.
+        failure = [(f"{error if isinstance(error, str) else 'failed'}: ", "contradicted")] if error else []
+        return [at, (f"{verb:<5}  ", "dim"), (f"{d.get('connector', ''):<10} ", "read"), *failure, (what, "plain")]
     if event.kind == "claim":
         tag = str(d.get("tag"))
         if tag == "cited":
-            n = int(d.get("sources", 0))
-            glyph, word, style = ("✓", f"{n} sources", "verified") if n >= 2 else ("◐", "1 source", "single")
+            # A count is not a check, so it gets no tick and no colour, however many sources there are.
+            glyph, word, style = "•", _count(int(d.get("sources", 0)), "source"), "plain"
         else:
             glyph, word, style = TAGS.get(tag, ("·", tag, "plain"))
         return [
@@ -139,18 +151,24 @@ def _layout(event: ReplayEvent) -> list[Span]:
     if event.kind == "commit":
         return [at, (f"● commit {d.get('sha', '')}  ", "commit"), (str(d.get("subject", "")), "plain")]
     if event.kind == "end":
-        claims = d.get("claims") or {}
-        items = d.get("items") or {}
-        tagged = " ".join(f"{n} {TAGS.get(t, ('·',))[0]}" for t, n in claims.items())
+        items = d.get("items")
+        marked = ", ".join(f"{int(n)} {tag}" for tag, n in (d.get("marked") or {}).items())
+        status, failed, unclear = str(d.get("status", "ok")), int(d.get("failed", 0)), int(d.get("unclear", 0))
         parts = [
             _duration(float(d.get("duration_s", 0))),
-            f"{d.get('connectors', 0)} connectors · {d.get('reads', 0)} reads",
-            f"{sum(claims.values())} claims" + (f" ({tagged})" if tagged else ""),
-            f"{d.get('queue', 0)} to review",
-            f"{items.get('new', 0)} new · {items.get('done', 0)} done · {items.get('carried', 0)} carried",
-            f"{d.get('commits', 0)} commit" + ("" if d.get("commits", 0) == 1 else "s"),
+            f"{_count(int(d.get('connectors', 0)), 'connector')} · {_count(int(d.get('reads', 0)), 'read')}",
+            _count(int(d.get("claims", 0)), "claim") + (f" ({marked})" if marked else ""),
+            f"{int(d.get('queue', 0))} to review",
+            f"{items.get('new', 0)} new · {items.get('done', 0)} done · {items.get('carried', 0)} carried"
+            if items is not None
+            else "no earlier list to compare",
+            _count(int(d.get("commits", 0)), "commit"),
         ]
-        return [(" " + " · ".join(parts), "head")]
+        wrong = [f"run {status}"] if status != "ok" else []
+        wrong += [f"{_count(failed, 'call')} failed"] if failed else []
+        wrong += [f"{_count(unclear, 'call')} unclear"] if unclear else []
+        trouble = [(" " + " · ".join(wrong) + " ·", "contradicted")] if wrong else []
+        return [*trouble, (" " + " · ".join(parts), "head")]
     return [at, (event.kind, "dim")]
 
 
@@ -179,9 +197,9 @@ def _truncate(spans: Sequence[Span], width: int) -> list[Span]:
     return out
 
 
-def to_ansi(spans: Sequence[Span], *, color: bool, width: int) -> str:
+def to_ansi(spans: Sequence[Span], *, color: bool, width: int | None) -> str:
     parts = []
-    for text, style in _truncate(spans, width):
+    for text, style in spans if width is None else _truncate(spans, width):
         code = ANSI.get(style, "")
         parts.append(f"\x1b[{code}m{text}\x1b[0m" if color and code else text)
     return "".join(parts)
@@ -197,9 +215,10 @@ def play(
     seconds: float,
     out: TextIO,
     color: bool,
-    width: int,
+    width: int | None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    """Print the replay over ``seconds``. ``width`` cuts long lines (None: leave them whole)."""
     at = 0.0
     for event, when in zip(events, schedule(events, seconds), strict=True):
         if when > at:
@@ -219,9 +238,10 @@ CHAR_W = 8.4  # 14px monospace
 
 
 def to_svg(events: Sequence[ReplayEvent], *, seconds: float = 20.0, width_cols: int = 116) -> str:
-    """The replay as one self-contained SVG: lines fade in at their playback time; the clip loops."""
-    times = schedule(events, seconds)
-    period = seconds + HOLD_S
+    """The replay as one self-contained SVG: lines fade in at their playback time; the clip loops every
+    ``seconds``, its last line held for a moment first."""
+    period = seconds
+    times = schedule(events, max(period - HOLD_S, period / 2))
     rows: list[tuple[int, list[Span], float]] = []
     y = 0
     for event, when in zip(events, times, strict=True):
@@ -253,9 +273,11 @@ def to_svg(events: Sequence[ReplayEvent], *, seconds: float = 20.0, width_cols: 
         f'<circle cx="{PAD + 6 + 18 * k}" cy="{PAD}" r="5.5" fill="{c}"/>'
         for k, c in enumerate(("#ff5f57", "#febc2e", "#28c840"))
     )
+    run = next((e for e in events if e.kind == "run"), None)
+    title = _CONTROL.sub("", "Replay of a Scout run" + (f": {_mode(run)}, {run.data.get('label', '')}" if run else ""))
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
-        f'role="img" aria-label="A real Scout run, played back">\n'
+        f'role="img" aria-label="{html.escape(title)}">\n'
         f"<style>{''.join(css)}</style>\n"
         f'<rect width="{width}" height="{height}" rx="10" fill="#0d1117"/>\n{dots}\n' + "\n".join(body) + "\n</svg>\n"
     )

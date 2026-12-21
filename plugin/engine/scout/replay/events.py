@@ -5,13 +5,15 @@ The first line is ``{"schema_version": 1}``; every other line is one event,
 fields are in the design (docs/superpowers/specs/2026-12-18-scout-replay-design.md):
 
 - ``run``: ``mode``, ``date``, ``label``
-- ``read``: ``connector``, ``what``, ``error``, optional ``n`` (repeats merged)
-- ``send``: ``connector``, ``what`` (the tool: a message Scout sent, e.g. the run summary DM)
-- ``claim``: ``tag``, ``text``, ``note``
-- ``queue``: ``text``
+- ``read``, ``send``, ``draft``, ``call``: ``connector``, ``what``, ``error`` when it didn't succeed ("failed", "no
+  result" …), ``n`` when it was repeated. ``send`` is anything that changes something outside the vault; ``call`` is
+  one whose name says neither
+- ``claim``: ``tag``, ``text``, ``note``, ``sources``
+- ``queue``: ``text``, optional ``tag``
 - ``item``: ``change`` (new, done, moved), ``priority``, ``title``
 - ``commit``: ``sha``, ``subject``, ``files``, ``insertions``
-- ``end``: ``duration_s``, ``connectors``, ``reads``, ``claims``, ``items``, ``commits``
+- ``end``: ``status``, ``duration_s``, ``connectors``, ``reads``, ``failed`` and ``unclear`` (calls), ``claims``,
+  ``marked`` (claims per marker), ``queue``, ``items`` (null when there was no list to compare with), ``commits``
 
 Every value comes from a run artifact; paths are vault-relative.
 """
@@ -19,13 +21,14 @@ Every value comes from a run artifact; paths are vault-relative.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-KINDS = frozenset({"run", "read", "send", "claim", "queue", "item", "commit", "end"})
+KINDS = frozenset({"run", "read", "send", "draft", "call", "claim", "queue", "item", "commit", "end"})
 
 
 @dataclass(frozen=True)
@@ -47,7 +50,13 @@ def write_events(path: Path, events: Sequence[ReplayEvent]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     from scout import safe_write
 
-    safe_write.atomic_write_text(path, "\n".join(to_lines(events)) + "\n")
+    # A lone surrogate (half an emoji, cut in a transcript) has no UTF-8 form.
+    text = "\n".join(to_lines(events)).encode("utf-8", "replace").decode("utf-8")
+    safe_write.atomic_write_text(path, text + "\n")
+
+
+def _sane(t: float) -> bool:
+    return math.isfinite(t) and abs(t) < 1e9
 
 
 def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:
@@ -56,8 +65,8 @@ def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:
         if not line.strip():
             continue
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
+            row = json.loads(line, parse_constant=lambda _: None)  # NaN and Infinity aren't JSON
+        except (ValueError, RecursionError):
             continue
         if not isinstance(row, dict):
             continue
@@ -66,11 +75,11 @@ def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:
                 raise ValueError(f"replay file has schema_version {row['schema_version']}; this Scout reads 1")
             continue
         kind, t = row.pop("kind", None), row.pop("t", None)
-        if kind not in KINDS or isinstance(t, bool) or not isinstance(t, (int, float)):
+        if kind not in KINDS or isinstance(t, bool) or not isinstance(t, (int, float)) or not _sane(t):
             continue
         events.append(ReplayEvent(round(float(t), 1), kind, row))
     return events
 
 
 def read_events(path: Path) -> list[ReplayEvent]:
-    return parse_events(path.read_text(encoding="utf-8", errors="replace").splitlines())
+    return parse_events(path.read_text(encoding="utf-8", errors="replace").split("\n"))

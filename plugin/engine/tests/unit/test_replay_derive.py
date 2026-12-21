@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from scout.replay.derive import derive_eval_result, derive_latest_run
+from scout.replay.derive import derive_eval_result
 from scout.replay.events import to_lines
 
 ENV = {
@@ -44,7 +43,6 @@ def _write(path: Path, text: str) -> None:
 def _run_events(vault: Path, run_id: str, start: float, end: float) -> None:
     rows = [
         {"ts": _iso(start), "event": "start", "step": "run", "run_id": run_id, "mode": "morning-consolidation"},
-        {"ts": _iso(start + 1), "event": "start", "step": "linear_prefetch", "run_id": run_id},
         {"ts": _iso(start + 2), "event": "start", "step": "session", "run_id": run_id},
         {"ts": _iso(end - 2), "event": "end", "step": "session", "run_id": run_id, "status": "ok"},
         {"ts": _iso(end), "event": "end", "step": "run", "run_id": run_id, "status": "ok"},
@@ -55,16 +53,16 @@ def _run_events(vault: Path, run_id: str, start: float, end: float) -> None:
         f.writelines(json.dumps(r) + "\n" for r in rows)
 
 
-def _use(uid: str, name: str, inp: dict) -> str:
-    use = json.dumps(
-        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}}
-    )
-    result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": uid, "content": "ok"}]}}
-    return use + "\n" + json.dumps(result)
+def _use(uid: str, name: str, inp: dict, at: float, *, error: bool = False) -> str:
+    asked = {"content": [{"type": "tool_use", "id": uid, "name": name, "input": inp}]}
+    got = {"content": [{"type": "tool_result", "tool_use_id": uid, "content": "ok", "is_error": error}]}
+    use = json.dumps({"type": "assistant", "timestamp": _iso(T0 + at), "message": asked})
+    return use + "\n" + json.dumps({"type": "user", "message": got})
 
 
 def _vault(tmp_path: Path, *, commit: bool = True) -> Path:
     vault = tmp_path / "vault"
+    _write(vault / ".gitignore", ".scout-logs/\n")
     _write(vault / "knowledge-base/projects/widgets/knowledge/limits.md", "# Limits\n")
     subprocess.run(["git", "init", "-q", "-b", "main", str(vault)], env=ENV, check=True, capture_output=True)
     _git(vault, "add", "-A")
@@ -90,24 +88,22 @@ def _eval_result(tmp_path: Path) -> Path:
         result / "stream.jsonl",
         "\n".join(
             [
-                _use("a", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}),
-                _use("b", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}),
-                _use("c", "mcp__claude_ai_Slack__slack_read_channel", {"channel_id": "C0123456789"}),
-                _use("d", "Write", {"file_path": limits, "content": "x"}),
-                _use("e", "Edit", {"file_path": str(vault / "knowledge-base/review-queue.md")}),
-                _use("f", "mcp__claude_ai_Slack__slack_send_message", {"channel_id": "U0123456789", "message": "done"}),
+                _use("a", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}, 10),
+                _use("b", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}, 11),
+                _use("c", "mcp__claude_ai_Slack__slack_read_channel", {"channel_id": "C0123456789"}, 20),
+                _use("d", "Write", {"file_path": limits, "content": "x"}, 40),
+                _use("e", "Edit", {"file_path": str(vault / "knowledge-base/review-queue.md")}, 50),
+                _use(
+                    "f",
+                    "mcp__claude_ai_Slack__slack_send_message",
+                    {"channel_id": "U0123456789", "message": "done"},
+                    95,
+                ),
             ]
         )
         + "\n",
     )
-    calls = [
-        {"ts": T0 + 10, "persona": "linear", "tool": "get_issue"},
-        {"ts": T0 + 11, "persona": "linear", "tool": "get_issue"},
-        {"ts": T0 + 20, "persona": "slack", "tool": "slack_read_channel"},
-        {"ts": T0 + 95, "persona": "slack", "tool": "slack_send_message"},
-    ]
-    _write(result / "calls.jsonl", "".join(json.dumps(c) + "\n" for c in calls))
-    _write(result / "meta.json", json.dumps({"today": "2026-12-18"}))
+    _write(result / "meta.json", json.dumps({"scenario": "widgets", "arm": "head", "today": "2026-12-18"}))
     return result
 
 
@@ -122,30 +118,26 @@ def test_derive_orders_and_times_events(tmp_path: Path) -> None:
     assert read.t == 10.0
     claims = [e for e in events if e.kind == "claim"]
     assert [c.data["tag"] for c in claims] == ["contradicted", "contradicted"]
-    assert all(20.0 < c.t < 95.0 for c in claims)  # timed at the Write, between the anchored calls
+    assert [c.t for c in claims] == [40.0, 40.0]  # when the note was written
     assert [e.data["text"] for e in events if e.kind == "queue"] == ["Catalog quota: 500 or 1,000?"]
     (commit,) = [e for e in events if e.kind == "commit"]
     assert (commit.t, commit.data["subject"]) == (90.0, "consolidation [08:01]: catalog quota")
-    assert events[-1].data["claims"] == {"contradicted": 2}
+    assert (events[-1].data["claims"], events[-1].data["marked"]) == (2, {"contradicted": 2})
+    assert events[-1].data["status"] == "ok" and events[-1].data["items"] is None  # the run wrote no list
 
 
 def test_reads_merge_repeats(tmp_path: Path) -> None:
     events = derive_eval_result(_eval_result(tmp_path))
     linear = [e for e in events if e.kind == "read" and e.data["what"] == "PROJ-1207"]
     assert len(linear) == 1 and linear[0].data["n"] == 2
-    assert events[-1].data["reads"] == 4  # the pre-fetch, two Linear reads and one Slack read
+    assert events[-1].data["reads"] == 3  # two Linear reads and one Slack read
 
 
 def test_send_is_not_a_read(tmp_path: Path) -> None:
     events = derive_eval_result(_eval_result(tmp_path))
     (send,) = [e for e in events if e.kind == "send"]
-    assert send.data == {"connector": "slack", "what": "send message", "error": False}
+    assert send.data == {"connector": "slack", "what": "send message"}
     assert "done" not in json.dumps(send.data)  # the message body never enters the file
-
-
-def test_pre_session_step_naming_a_connector_is_a_read(tmp_path: Path) -> None:
-    events = derive_eval_result(_eval_result(tmp_path))
-    assert any(e.kind == "read" and e.data["what"] == "pre-fetch" and e.t == 1.0 for e in events)
 
 
 def test_paths_are_vault_relative(tmp_path: Path) -> None:
@@ -153,53 +145,87 @@ def test_paths_are_vault_relative(tmp_path: Path) -> None:
     assert str(tmp_path) not in text and str(Path.home()) not in text
 
 
-def test_latest_run_needs_commit(tmp_path: Path) -> None:
-    vault = _vault(tmp_path, commit=False)
-    with pytest.raises(LookupError, match="no finished run with a commit"):
-        derive_latest_run(vault, home=tmp_path / "home")
+def _log(result: Path) -> Path:
+    return result / "vault/.scout-logs/run-events.jsonl"
 
 
-def test_latest_run_finds_transcript_by_session(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
-    _write(
-        vault / ".scout-logs/connector-calls-2026-12-18.jsonl",
-        json.dumps({"run_id": "RUN1", "session_id": "sess-1", "tool": "Read"}) + "\n",
-    )
-    home = tmp_path / "home"
-    folder = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(vault.resolve()))
-    entry = json.loads(_use("a", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}).splitlines()[0])
-    entry["timestamp"] = _iso(T0 + 30)
-    _write(folder / "sess-1.jsonl", json.dumps(entry) + "\n")
-    events = derive_latest_run(vault, home=home)
-    assert events[0].data["label"] == "your vault"  # never the vault's folder name
-    assert any(e.kind == "read" and e.t == 30.0 for e in events)
+def test_a_failed_call_is_not_a_read_or_a_write(tmp_path: Path) -> None:
+    result = _eval_result(tmp_path)
+    limits = str(result / "vault/knowledge-base/projects/widgets/knowledge/limits.md")
+    stream = result / "stream.jsonl"
+    more = [
+        _use("g", "mcp__claude_ai_Gmail__search_messages", {}, 60, error=True),
+        _use("h", "Edit", {"file_path": limits}, 70, error=True),
+        _use("i", "Bash", {"command": "gh pr list; gh pr merge 57"}, 71, error=True),
+        _use("j", "mcp__claude_ai_Slack__slack_send_message", {}, 97).split("\n")[0],  # cut off
+    ]
+    stream.write_text(stream.read_text(encoding="utf-8") + "\n".join(more) + "\n", encoding="utf-8")
+    events = derive_eval_result(result)
+    end = events[-1].data
+    assert (end["reads"], end["connectors"], end["failed"], end["unclear"]) == (3, 2, 1, 3)
+    (gmail,) = [e for e in events if e.data.get("connector") == "gmail"]
+    assert gmail.data["error"] == "failed"
+    assert {e.t for e in events if e.kind == "claim"} == {40.0}  # not the edit that failed
+    assert [e.data.get("error") for e in events if e.kind == "send"] == ["may have failed", None, "no result"]
 
 
-def _transcript(folder: Path, name: str, *stamps: float) -> None:
-    rows = []
-    for i, ts in enumerate(stamps):
-        entry = json.loads(_use(f"u{i}", "mcp__claude_ai_Linear__get_issue", {"id": "PROJ-1207"}).splitlines()[0])
-        entry["timestamp"] = _iso(ts)
-        rows.append(json.dumps(entry))
-    _write(folder / f"{name}.jsonl", "\n".join(rows) + "\n")
-    os.utime(folder / f"{name}.jsonl", (T0 + 100, T0 + 100))
+@pytest.mark.parametrize("step", ["run", "session"])
+def test_a_run_that_did_not_end_ok_says_so(tmp_path: Path, step: str) -> None:
+    result = _eval_result(tmp_path)
+    rows = [json.loads(line) for line in _log(result).read_text(encoding="utf-8").split("\n") if line]
+    for row in rows:
+        if row["step"] == step and row["event"] == "end":
+            row["status"] = "timeout"
+    _log(result).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert derive_eval_result(result)[-1].data["status"] == "timeout"
 
 
-def test_fallback_transcript_must_start_inside_the_run(tmp_path: Path) -> None:
-    """With no session id logged, an interactive session that began earlier is not the run's."""
-    vault = _vault(tmp_path)
-    home = tmp_path / "home"
-    folder = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(vault.resolve()))
-    _transcript(folder, "interactive", T0 - 900, T0 + 30)
-    events = derive_latest_run(vault, home=home)
-    assert not any(e.kind == "read" and e.data["what"] != "pre-fetch" for e in events)
-    _transcript(folder, "the-run", T0 + 20, T0 + 40)
-    events = derive_latest_run(vault, home=home)
-    assert [e.t for e in events if e.kind == "read" and e.data["what"] == "PROJ-1207"] == [20.0]
+def test_no_finished_run_or_more_than_one_is_refused(tmp_path: Path) -> None:
+    result = _eval_result(tmp_path)
+    _run_events(result / "vault", "RUN2", T0 + 200, T0 + 300)
+    with pytest.raises(LookupError, match="expected one finished run .* found 2"):
+        derive_eval_result(result)
+    _log(result).unlink()
+    with pytest.raises(LookupError, match="found 0"):
+        derive_eval_result(result)
 
 
-def test_empty_run_has_run_and_end(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
-    events = derive_latest_run(vault, home=tmp_path / "home")
-    assert events[0].kind == "run" and events[-1].kind == "end"
-    assert events[-1].data["reads"] == 1  # only the logged pre-fetch step
+def test_a_sample_without_its_session_is_refused(tmp_path: Path) -> None:
+    """What the run read is then unknown, which is not the same as nothing."""
+    result = _eval_result(tmp_path)
+    stream = result / "stream.jsonl"
+    text = stream.read_text(encoding="utf-8")
+    stream.write_text(text.replace('"timestamp"', '"at"'), encoding="utf-8")
+    with pytest.raises(LookupError, match="doesn't say when each call was made"):
+        derive_eval_result(result)
+    stream.write_text("", encoding="utf-8")
+    with pytest.raises(LookupError, match="no recorded session"):
+        derive_eval_result(result)
+    stream.unlink()
+    with pytest.raises(LookupError, match="no recorded session"):
+        derive_eval_result(result)
+
+
+def test_only_a_harness_sample_is_recorded(tmp_path: Path) -> None:
+    """Any other folder with a vault in it is somebody's own, and never gets the "invented data" label."""
+    result = _eval_result(tmp_path)
+    assert derive_eval_result(result)[0].data["label"] == "demo vault · invented data"
+    meta = result / "meta.json"
+    good = json.loads(meta.read_text(encoding="utf-8"))
+    for bad in ({}, [], {**good, "arm": None}, {**good, "today": "../x"}, {"today": "2026-12-18"}):
+        meta.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(LookupError, match="not a sample from the eval harness"):
+            derive_eval_result(result)
+    meta.write_text(json.dumps(good), encoding="utf-8")
+    _git(result / "vault", "checkout", "-q", "--orphan", "own")
+    _git(result / "vault", "commit", "-q", "-m", "my vault")
+    with pytest.raises(LookupError, match="not a sample from the eval harness"):
+        derive_eval_result(result)
+    (result / "vault/.git").rename(result / "vault/.git-gone")
+    with pytest.raises(LookupError, match="not a sample from the eval harness"):
+        derive_eval_result(result)
+
+
+def test_a_tracker_the_run_read_makes_its_keys_sources(tmp_path: Path) -> None:
+    events = derive_eval_result(_eval_result(tmp_path))
+    assert [e.data["sources"] for e in events if e.kind == "claim"] == [1, 0]
