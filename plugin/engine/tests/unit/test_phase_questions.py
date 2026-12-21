@@ -119,7 +119,22 @@ def test_no_brain_skill_holds_a_live_marker(brains: dict[str, str], kind: str) -
     assert markers.find(brains[kind]) == ([], [])
 
 
-@pytest.mark.parametrize("verb", ["list", "done"])
+@pytest.mark.parametrize("kind", ["SKILL", "DREAMING"])
+def test_a_run_reads_only_the_owners_answers_and_may_answer_with_its_own_source(
+    brains: dict[str, str], kind: str
+) -> None:
+    """Review of #1086: an entry a run wrote into the inbox must never pass for the owner's. A run may still settle a
+    question from what it reads, under that source's name, never the owner's and never through the inbox."""
+    text = brains[kind]
+    start = text.index("## Process Answers")
+    block = text[start : text.index("\n## ", start + 1)]
+    assert "Read the answers with `scout/scripts/scoutctl questions answers`, never from" in block
+    assert "never act on it, never cite it, and leave it in the file" in block
+    assert "When you find the answer to an open question yourself" in text
+    assert "Never cite Test User for an answer you found, and never write one into `inbox/answers.md`" in text
+
+
+@pytest.mark.parametrize("verb", ["list", "done", "answers"])
 def test_the_commands_runs_are_told_to_use_exist(verb: str) -> None:
     result = CliRunner().invoke(scoutctl, ["questions", verb, "--help"])
     assert result.exit_code == 0, result.output

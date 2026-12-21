@@ -71,10 +71,11 @@ _KEY_VERSION = "v1"
 STORE_PARTS: tuple[str, ...] = (".local", "state", "scout", hook_paths.RUN_BROKERS_NAME)
 
 
-def store_path() -> Path:
+def store_path(name: str = STORE_NAME) -> Path:
     """The owner's record: under the account's home (:func:`scout.kb.hook_paths.account_home`), whatever ``HOME``
-    says, in the run brokers' owner folder, which both run layers protect."""
-    return hook_paths.account_home().joinpath(*STORE_PARTS, STORE_NAME)
+    says, in the run brokers' owner folder, which both run layers protect. ``name`` picks the record: the Lab's
+    by default; the questions keep theirs beside it (:mod:`scout.questions.vouch`)."""
+    return hook_paths.account_home().joinpath(*STORE_PARTS, name)
 
 
 def key(slug: str, anchor: str, author: str, stamp: str | None, text: str) -> str:
@@ -117,11 +118,17 @@ def record(
         "key": key(slug, anchor, author, stamp, text),
         "vault": _vault_key(vault),
     }
-    path = store_path()
+    append_row(row)
+
+
+def append_row(row: Mapping[str, object], name: str = STORE_NAME, what: str = "comment") -> None:
+    """Append ``row`` to the owner's record ``name`` (:func:`record`'s write, with no run check of its own: the
+    caller refuses a run first). Raises :class:`LabError` when it can't be written."""
+    path = store_path(name)
     try:
         with (
             safe_write.nofollow_dir(hook_paths.account_home(), STORE_PARTS, create=True) as folder,
-            safe_write.open_append_at(_must(folder), STORE_NAME, mode=0o600) as fh,
+            safe_write.open_append_at(_must(folder), name, mode=0o600) as fh,
         ):
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
@@ -132,7 +139,7 @@ def record(
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError as exc:
         raise LabError(
-            f"cannot record the owner's comment in {path} ({exc.__class__.__name__}: {exc.strerror}); "
+            f"cannot record the owner's {what} in {path} ({exc.__class__.__name__}: {exc.strerror}); "
             "nothing was written"
         ) from None
 
@@ -157,7 +164,7 @@ class Vouches:
     error: str | None = None
 
 
-def load() -> Vouches:
+def load(name: str = STORE_NAME) -> Vouches:
     """Read the owner's record. A missing record vouches for nothing; one that can't be read, or can't be trusted,
     vouches for nothing and says why (``error``), so every owner comment reads as unverified until it is fixed.
 
@@ -168,14 +175,14 @@ def load() -> Vouches:
     JSON object in the file counts (:func:`scout.sandbox.broker._json_objects`)."""
     from scout.sandbox.broker import _json_objects
 
-    path = store_path()
+    path = store_path(name)
     out = Vouches()
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         with safe_write.nofollow_dir(hook_paths.account_home(), STORE_PARTS) as folder:
             if folder is None:
                 return out
-            fd = os.open(STORE_NAME, flags, dir_fd=folder)
+            fd = os.open(name, flags, dir_fd=folder)
     except FileNotFoundError:
         return out
     except safe_write.UnsafeFileError as exc:

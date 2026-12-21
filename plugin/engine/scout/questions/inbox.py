@@ -56,6 +56,11 @@ def _block(entry: Entry) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_entry(entry: Entry) -> str:
+    """One entry's section, as the file holds it."""
+    return _block(entry)
+
+
 def render(entries: list[Entry]) -> str:
     """The whole file for ``entries``: the header, then one section each."""
     return _join(HEADER, [_block(e) for e in entries])

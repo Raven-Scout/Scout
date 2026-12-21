@@ -149,6 +149,7 @@ def build_vault(
         _overlay(scenario_dir / "vault", dest, today)
     if scenario_dir is not None:
         _append_brain(scenario_dir / "brain", dest, today)
+    _vouch_seeded_answers(dest)
     config_add = scenario_dir / CONFIG_ADD if scenario_dir is not None else None
     if config_add is not None and config_add.is_file():
         _add_config(config_add, dest / "scout-config.yaml")
@@ -178,6 +179,17 @@ def build_vault(
 
         install_hook(dest, scoutctl=str(ENGINE_SCOUTCTL))
     return dest
+
+
+def _vouch_seeded_answers(vault: Path) -> None:
+    """A seeded answers inbox stands for answers the owner sent through the app: record each entry in the owner's
+    record (:mod:`scout.questions.vouch`), or ``questions answers`` would rightly call it not the owner's. The rows
+    hold hashes, ids and verbs only; in a live eval run they land in the account's own record, keyed to this
+    fixture vault's path."""
+    from scout.questions import inbox, vouch
+
+    for entry in inbox.read(vault):
+        vouch.record(vault, entry)
 
 
 def _add_config(src: Path, target: Path) -> None:
