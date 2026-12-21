@@ -4192,7 +4192,9 @@ def session_index_cmd(
 
 @session_app.command("list")
 def session_list_cmd(
-    state: list[str] = typer.Option([], "--state", help="Only these states (repeatable)."),
+    state: list[str] = typer.Option(
+        [], "--state", help="Only these states (repeatable): needs_you, running, waiting, parked, stale, done."
+    ),
     project: str = typer.Option(None, "--project", help="Project name, folder name or key."),
     include_archived: bool = typer.Option(False, "--include-archived"),
     include_scout_runs: bool = typer.Option(False, "--include-scout-runs"),
