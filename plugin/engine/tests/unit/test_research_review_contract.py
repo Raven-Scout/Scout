@@ -7,8 +7,9 @@ One document holds each output, under a key per command:
 
 - ``research``: ``inbox review research --json``, newest first: a note with a no-break space in its title (shown as
   ``\\u{00A0}``), a plain one, and one whose frontmatter doesn't parse (its file name for a title, the whole file
-  for its text, the rest empty).
-- ``accept``: ``inbox review research-accept <id> --confirm <id> --json``, with the note's new path.
+  for its text, the rest empty). ``sha256`` is the file's, for ``--previewed``.
+- ``accept``: ``inbox review research-accept <id> --confirm <id> --previewed <sha256> --json``, with the note's new
+  path.
 - ``reject``: ``inbox review research-reject <id> --json``.
 - ``refusal``: a refused command's ``--json`` (accepting the note that doesn't parse).
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -61,11 +63,13 @@ def document(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return json.loads(result.output)
 
     rejected = run("research-reject", D)
+    listed = run("research")
+    read = {i["note_id"]: i["sha256"] for i in listed}
     return {
-        "research": run("research"),
+        "research": listed,
         "reject": rejected,
-        "accept": run("research-accept", A, "--confirm", A),
-        "refusal": run("research-accept", C, "--confirm", C, code=2),
+        "accept": run("research-accept", A, "--confirm", A, "--previewed", read[A]),
+        "refusal": run("research-accept", C, "--confirm", C, "--previewed", read[C], code=2),
     }
 
 
@@ -84,6 +88,7 @@ def test_research_review_matches_the_shared_fixture(tmp_path: Path, monkeypatch:
 def test_the_fixture_exercises_every_shape() -> None:
     doc = json.loads(CANONICAL.read_text(encoding="utf-8"))
     first, second, broken = doc["research"]
+    assert all(re.fullmatch("[0-9a-f]{64}", i["sha256"]) for i in doc["research"])
     assert [i["note_id"] for i in doc["research"]] == [A, B, C]
     assert first["title"] == "How solar\\u{00A0}tariffs work" and first["agent_name"] and first["agnes_run"]
     assert first["created_at"] > second["created_at"] and "## Sources" in second["text"]

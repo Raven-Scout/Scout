@@ -25,14 +25,14 @@ from scout.cli import app
 from scout.health import research_pull_findings
 from scout.kb import agent_git
 from scout.repo_research import FOLDER, SUBJECT, due, load, mark_started, pull, record
-from scout.research_review import accept, reject
+from scout.research_review import reject
 
 from .privacy_vault_helpers import git, git_env
 from .test_repo_sync import PERSONAL, _bare_git, _commit, _commit_on_mirror, mirror_history_paths
 from .test_repo_sync import host as host  # noqa: F401  (fixture)
 from .test_repo_sync import vault as vault  # noqa: F401  (fixture)
 from .test_repo_sync_only import _linked
-from .test_research_review import commit
+from .test_research_review import accept, commit
 
 
 def note(**fm: str) -> str:
@@ -293,6 +293,23 @@ def test_a_live_run_makes_the_pull_wait(pulling: SimpleNamespace) -> None:
         result = pull(pulling.vault, pulling.host)
     assert result.skipped == "busy" and result.pulled == [] and result.waiting == 1
     assert pulling.host.lease is None and not (pulling.vault / NAME("a")).exists()
+
+
+def test_a_pull_during_an_accept_waits_and_loses_nothing(pulling: SimpleNamespace) -> None:
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    pull(pulling.vault, pulling.host)
+    _commit_on_mirror(*pulling.mirror, {NAME("b"): note(title="Another question")}, SUBJECT)
+    during = []
+
+    def pulled_first(vault: Path, message: str, rels: list[str]) -> str:
+        during.append(pull(vault, pulling.host))
+        return commit(vault, message, rels)
+
+    done = accept(pulling.vault, "a" * 32, confirm="a" * 32, commit=pulled_first)
+    assert [r.skipped for r in during] == ["busy"] and during[0].pulled == []
+    assert len(pull(pulling.vault, pulling.host).pulled) == 1
+    assert (pulling.vault / done.path).exists() and (pulling.vault / NAME("b")).exists()
+    assert not (pulling.vault / NAME("a")).exists()
 
 
 def test_a_held_lease_makes_the_pull_wait(pulling: SimpleNamespace) -> None:

@@ -94,6 +94,7 @@ _FENCE_RUN = re.compile(r"`{3}|~{3}")
 # line break (CommonMark), so no pattern for the label is safe; with ``]:`` and ``][`` tokens, a label can't be
 # finished either (#1043 B1).
 _LINE_BRACKET = re.compile(rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[", re.MULTILINE)
+_VARIATION = re.compile("[\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 _LONE_CR = re.compile(r"\r(?!\n)")
 _SPACE = re.compile(r"\s")
 # Past this many tokens a note's structure isn't checked: every edit is refused (fail closed, and bounded).
@@ -152,11 +153,16 @@ def _both_folds(text: str) -> tuple[str, str]:
     return _LONE_CR.sub("\n", fold(text)), _Folded(text).text
 
 
+def _without_invisible(text: str) -> str:
+    """``text`` without format characters (a zero-width space) and variation selectors."""
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf" and not _VARIATION.match(ch))
+
+
 def owner_marker(text: str) -> str | None:
     """The kind of the first owner's marker ``text`` holds (an owner directive's open or close, ``scout: user:``), or
     None. :func:`tokens` can miss one: its matches don't overlap, so in ``<//==<<`` the tag's ``</`` takes the
-    marker's first character."""
-    folds = _both_folds(text)
+    marker's first character. ``text`` is searched as it is, and without the characters that show nothing."""
+    folds = (*_both_folds(text), *_both_folds(_without_invisible(text)))
     return next((kind for kind, pattern in _OWNER_MARKERS if any(pattern.search(f) for f in folds)), None)
 
 

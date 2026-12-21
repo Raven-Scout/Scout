@@ -9910,7 +9910,8 @@ def _register_inbox() -> None:
 
     # ----- research notes from Agnes: the owner reads, accepts and rejects them ----------------------------------
 
-    def _show_research(note: object) -> None:
+    def _show_research(note: object, command: bool = False) -> None:
+        """A note as the owner reads it, and with ``command`` the one that accepts exactly this text."""
         from scout.research_review import ResearchItem
 
         assert isinstance(note, ResearchItem)
@@ -9921,6 +9922,8 @@ def _register_inbox() -> None:
             typer.echo(f"  agent: {note.agent_name}")
         if note.agnes_run:
             typer.echo(f"  run: {note.agnes_run}")
+        if command and note.sha256:
+            typer.echo(f"  accept: scoutctl inbox review research-accept {note.note_id} --previewed {note.sha256}")
         for line in note.text.split("\n"):
             typer.echo(f"  | {line}")
 
@@ -9960,19 +9963,23 @@ def _register_inbox() -> None:
             typer.echo("No research notes wait for review.")
             return
         for note in notes:
-            _show_research(note)
+            _show_research(note, command=True)
             typer.echo("")
-        typer.echo(
-            "Accept: scoutctl inbox review research-accept <id>. Reject: scoutctl inbox review research-reject <id>."
-        )
+        typer.echo("Reject a note: scoutctl inbox review research-reject <id>.")
 
     @review_app.command("research-accept")
     def cli_inbox_review_research_accept(
         note_id: str = typer.Argument(..., help="The note's id: the 32 characters in its file name."),
         confirm: str | None = typer.Option(None, "--confirm", help="The id again, to confirm without a terminal."),
+        previewed: str | None = typer.Option(
+            None, "--previewed", help="The sha256 the list shows: accept only if the note is still exactly that."
+        ),
         as_json: bool = json_opt,
     ) -> None:
-        """Mark a research note accepted and name its file after its title. Runs read it from then on."""
+        """Mark a research note accepted and name its file after its title. Runs read it from then on.
+
+        Without --confirm it shows the note first, and accepts only the text it showed.
+        """
         from scout import paths as _paths
         from scout import research_review
         from scout.repo_sync import RepoSyncError
@@ -9980,10 +9987,12 @@ def _register_inbox() -> None:
         vault = _paths.data_dir()
         try:
             if not as_json and confirm is None:
-                for note in research_review.waiting(vault):
-                    if note.note_id == note_id:
-                        _show_research(note)
-            decision = research_review.accept(vault, note_id, confirm=_typed(note_id, confirm, "accept", "id"))
+                note = research_review.preview(vault, note_id)
+                _show_research(note)
+                previewed = previewed or note.sha256
+            decision = research_review.accept(
+                vault, note_id, confirm=_typed(note_id, confirm, "accept", "id"), previewed=previewed
+            )
         except RepoSyncError as e:
             _fail(e, as_json)
         _research_decided(decision, as_json)

@@ -541,7 +541,14 @@ def test_the_engine_parses_notes_with_the_readers_options() -> None:
         ("<Scout : User: do it", "owner_comment"),
         ("\uff1c\uff0f\uff0f\uff1d\uff1d\uff1c\uff1c", "directive_open"),
         ("/ / = = < <", "directive_open"),
+        ("//==<<\u0338 do it", "directive_open"),  # the last "<" and the mark make one character
+        ("/\u200b/==<\u2060<", "directive_open"),
+        (">\ufe0f>==/\U000e0100/", "directive_close"),
+        ("sc\u00adout\u200b: us\u180ber:", "owner_comment"),
+        ("/\u200b/==<<\u0338", "directive_open"),
         ("<b> --> [[x]] //host scout user", None),
+        ("sc\u043eut: user:", None),  # another alphabet's o
+        ("//==&lt;&lt;", None),
     ],
 )
 def test_an_owner_marker_is_found_whatever_stands_before_it(text: str, kind: str | None) -> None:

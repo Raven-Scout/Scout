@@ -3,11 +3,11 @@
 :mod:`scout.repo_research` brings each note home unaccepted, as ``<date>-<32 hex characters>.md`` in its ``FOLDER``,
 where no scheduled run can read it. Here the owner decides:
 
-- :func:`accept` adds ``accepted_at`` to the note's frontmatter and names the file after its title, in one commit.
-  Nothing else in the file changes. From then on runs read it, so it is refused while it holds one of the owner's
-  own markers (an instruction to runs, or ``scout: user:``): in a run's eyes the owner would have written it. It is
-  also refused while its frontmatter holds more than the fields Agnes writes (:func:`_header`), since the list doesn't
-  show the owner the rest.
+- :func:`accept` takes the text the owner was shown, known by its hash, and no other. It adds ``accepted_at`` to the
+  note's frontmatter and names the file after its title, in one commit. Nothing else in the file changes. From then on
+  runs read it, so it is refused while it holds one of the owner's own markers (an instruction to runs, or
+  ``scout: user:``): in a run's eyes the owner would have written it. It is also refused while its frontmatter holds
+  more than the fields Agnes writes (:func:`_header`), since the list doesn't show the owner the rest.
 - :func:`reject` removes the note in a commit. Git history keeps it.
 
 A note nobody decides on stays where it is, unread by runs: nothing expires, and nothing asks again.
@@ -25,6 +25,7 @@ import hmac
 import itertools
 import os
 import re
+import secrets
 import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -37,8 +38,8 @@ from scout import delegate_apply as da
 from scout import delegate_inbox as di
 from scout import delegate_markup as markup
 from scout import repo_research as research
-from scout.delegate_review import _split, shown
-from scout.kb.privacy import classifier_block, decode_head, holds_unaccepted, note_facts
+from scout.delegate_review import _sha, _split, shown
+from scout.kb.privacy import HEAD_BYTES, classifier_block, decode_head, holds_unaccepted, note_facts
 from scout.kb.unaccepted import unaccepted_paths
 from scout.repo_sync import RepoSyncError, headless_gate
 
@@ -49,7 +50,7 @@ FIELDS = {
     "title": _SHOWN,
     "type": re.compile("agent-research"),
     "source": re.compile("delegate:agnes"),
-    "visibility": re.compile("private|normal"),  # normal: the owner's own edit
+    "visibility": re.compile("private"),
     "agent_name": _SHOWN,
     "agnes_run": _SHOWN,
     "note_id": re.compile("[0-9a-f]{32}"),
@@ -67,6 +68,7 @@ _LETTERS: dict[type[yaml.Token], str] = {
 }
 _PLAIN_HEADER = re.compile(r"\(\{(?:KsVs?)+\}\)")  # s: a scalar, plain or in quotes
 _ID = re.compile(r"[0-9a-f]{32}")
+UNREADABLE = "This file can't be read, so Scout can't show it. Check its permissions."
 _STAMP_LINE = re.compile(r"accepted_at\s*:")
 
 
@@ -81,6 +83,7 @@ class ResearchItem:
     agnes_run: str = ""
     created_at: str = ""
     text: str = ""  # without the frontmatter, or the whole file when that doesn't parse
+    sha256: str = ""  # of the file this was made from, for accept's ``previewed``
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -137,7 +140,7 @@ def _item(rel: str, data: bytes) -> ResearchItem:
     try:
         fm, body = _split(whole)
     except RepoSyncError:
-        return ResearchItem(_note_id(rel), rel, Path(rel).name, text=shown(whole.strip("\n")))
+        return ResearchItem(_note_id(rel), rel, Path(rel).name, text=shown(whole.strip("\n")), sha256=_sha(data))
     return ResearchItem(
         note_id=_note_id(rel),
         path=rel,
@@ -146,6 +149,7 @@ def _item(rel: str, data: bytes) -> ResearchItem:
         agnes_run=_line(fm.get("agnes_run")),
         created_at=_created(fm.get("created_at")),
         text=shown(body.strip("\n")),
+        sha256=_sha(data),
     )
 
 
@@ -153,8 +157,15 @@ def waiting(vault: Path, *, env: Mapping[str, str] | None = None) -> list[Resear
     """The research notes that wait for the owner, newest first. The owner only: the text is an agent's."""
     headless_gate(os.environ if env is None else env, "Reviewing the research an agent saved")
     vault = vault.resolve()
-    read = ((rel, da._read_plain(vault, rel)) for rel in waiting_paths(vault))
-    items = [_item(rel, data) for rel, data in read if data is not None]
+    items = []
+    for rel in waiting_paths(vault):
+        try:
+            data = da._read_plain(vault, rel)
+        except OSError:
+            items.append(ResearchItem(_note_id(rel), rel, Path(rel).name, text=UNREADABLE))
+            continue
+        if data is not None:
+            items.append(_item(rel, data))
     # By the date in the file name first: created_at is the agent's word.
     return sorted(items, key=lambda i: (Path(i.path).name[:10], i.created_at, i.path), reverse=True)
 
@@ -169,26 +180,48 @@ def _checked_id(note_id: str, what: str) -> None:
         )
 
 
-def _find(vault: Path, note_id: str) -> str:
-    """The path of the one waiting note with this id: a plain file, the same as HEAD has it."""
+def _find(vault: Path, note_id: str) -> tuple[str, bytes]:
+    """The one waiting note with this id, a plain file and the same as HEAD has it: its path and bytes."""
     found = [rel for rel in _unaccepted(vault) if _note_id(rel) == note_id]
     if not found:
         raise RepoSyncError("not_waiting", f"refused: no research note {note_id} waits for you")
     if len(found) > 1:
         raise RepoSyncError("ambiguous", f"refused: {len(found)} notes have the id {note_id}: {', '.join(found)}")
     rel = found[0]
-    if not da._plain(vault, rel):
+    try:
+        data = da._read_plain(vault, rel)  # before the comparison with HEAD, so a later edit is never taken for it
+    except OSError as e:
+        raise RepoSyncError(
+            "note_unreadable", f"refused: {rel} can't be read; check its permissions, then try again"
+        ) from e
+    if data is None:
         raise RepoSyncError("note_unsafe", f"refused: {rel} isn't a plain file; left alone")
     if not da._clean(vault, rel):
         raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit or discard them first")
-    return rel
+    return rel, data
 
 
-def _unreadable(rel: str) -> RepoSyncError:
+def preview(vault: Path, note_id: str, *, env: Mapping[str, str] | None = None) -> ResearchItem:
+    """The waiting note with this id, to show the owner before they accept it. Writes nothing."""
+    _checked_id(note_id, "research-accept")
+    headless_gate(os.environ if env is None else env, "Reviewing the research an agent saved")
+    vault = vault.resolve()
+    return _item(*_find(vault, note_id))
+
+
+def _on_a_branch(vault: Path) -> None:
+    if research._git_busy(vault):
+        raise RepoSyncError(
+            "git_busy",
+            "refused: the vault is on no branch, or in the middle of a merge, rebase, cherry-pick or revert; finish "
+            "that first. Nothing was changed",
+        )
+
+
+def _unreadable(rel: str, why: str = "its frontmatter doesn't parse") -> RepoSyncError:
     return RepoSyncError(
         "note_unreadable",
-        f"refused: the frontmatter of {rel} doesn't parse, so it can't be marked accepted; fix it by hand and commit, "
-        "or reject it",
+        f"refused: {rel} can't be marked accepted, because {why}; fix it by hand and commit, or reject it",
     )
 
 
@@ -273,7 +306,7 @@ def _stamped(rel: str, data: bytes, when: dt.datetime) -> tuple[bytes, str]:
         header = _header(rel, text)
         fm, body = _split(text)
     except UnicodeDecodeError as e:
-        raise _unreadable(rel) from e
+        raise _unreadable(rel, "it isn't UTF-8 text") from e
     except RepoSyncError as e:
         raise (_unreadable(rel) if e.code == "note_changed" else e) from e
     _refuse_other_readings(rel, header, fm)
@@ -286,10 +319,12 @@ def _stamped(rel: str, data: bytes, when: dt.datetime) -> tuple[bytes, str]:
     try:
         after, new_body = _split(new)
     except RepoSyncError as e:
-        raise _unreadable(rel) from e
+        raise _unreadable(rel, "marking it would make another change to its frontmatter") from e
+    if classifier_block(decode_head(out)) is None:
+        raise _unreadable(rel, f"its frontmatter is longer than the {HEAD_BYTES // 1024} KB Scout reads")
     same = {**after, "accepted_at": None} == {**fm, "accepted_at": None} and new_body == body
     if not same or holds_unaccepted(rel, note_facts(decode_head(out))):
-        raise _unreadable(rel)
+        raise _unreadable(rel, "marking it would make another change to its frontmatter")
     return out, header.get("title", "")
 
 
@@ -313,15 +348,24 @@ def _slug(title: str, note_id: str) -> str:
 
 
 def _free_name(vault: Path, rel: str, slug: str) -> str:
-    """``rel``'s folder and date with ``slug``, and ``-2``, ``-3``… while a file there has the name in any case."""
+    """``rel``'s folder and date with ``slug``, and ``-2``, ``-3``… while a file there, or one git tracks there, has the
+    name in any case. Refused when git ignores the name."""
     old = Path(rel)
-    taken = {name.casefold() for name in os.listdir(vault / old.parent)}
+    tracked = da.git(vault, "ls-files", "-z", "--", f"{old.parent.as_posix()}/").stdout.split("\0")
+    taken = {name.casefold() for name in (*os.listdir(vault / old.parent), *(Path(p).name for p in tracked))}
     stem, n = f"{old.name[:10]}-{slug}", 1
     name = f"{stem}.md"
     while name.casefold() in taken:
         n += 1
         name = f"{stem}-{n}.md"
-    return (old.parent / name).as_posix()
+    new = (old.parent / name).as_posix()
+    if da.git(vault, "check-ignore", "-q", "--", new, check=False).returncode == 0:
+        raise RepoSyncError(
+            "name_ignored",
+            f"refused: git ignores the name the accepted note would get, {new}, so it couldn't be committed; change "
+            "the ignore rule or the note's title. Nothing was changed",
+        )
+    return new
 
 
 @contextlib.contextmanager
@@ -329,8 +373,8 @@ def _put_back_on_failure(
     vault: Path, saved: Mapping[Path, bytes | None], left: Mapping[Path, bytes | None], what: str
 ) -> Iterator[None]:
     """Around a step that turns the files of ``saved`` into ``left`` (None: no file) and commits them: whatever stops
-    it, Ctrl-C included, they are put back (:func:`_put_back`). Not after a refusal of ``_commit_change``, which has
-    put them back or left them for the owner to check."""
+    it, Ctrl-C included, they are put back (:func:`_put_back`). Not after a refusal inside it: that has put them
+    back, or left them for the owner to check."""
     head = da._head(vault)
     try:
         yield
@@ -357,7 +401,10 @@ def _put_back(
     if da._head(vault) != head:
         return False
     try:
-        da.git(vault, "reset", "-q", "--", *(_rel(vault, path) for path in saved), check=False)
+        rels = [_rel(vault, path) for path in saved]
+        da.git(vault, "reset", "-q", "--", *rels, check=False)
+        if da.git(vault, "diff", "--cached", "--quiet", "--", *rels, check=False).returncode != 0:
+            return False
         changed = [path for path in saved if not _holds(vault, path, saved[path])]
         if not all(_holds(vault, path, left[path]) for path in changed):
             return False
@@ -380,36 +427,112 @@ def _rel(vault: Path, path: Path) -> str:
     return path.relative_to(vault).as_posix()
 
 
+def _take_away(vault: Path, note: Path, data: bytes) -> None:
+    """Remove ``note`` if it still holds ``data``; otherwise it stays as the owner saved it, and that is refused.
+
+    It is moved aside first, so an edit can't be saved between the check and the removal. Beside itself and under a
+    ``.md`` name, where a run can't read it either (``unaccepted_paths``), and no commit is given the name.
+    """
+    aside = note.with_name(f".{note.stem}.{secrets.token_hex(4)}.md")
+    try:
+        os.rename(note, aside)
+        if da._read_plain(vault, _rel(vault, aside)) != data:
+            raise RepoSyncError(
+                "dirty", f"refused: {_rel(vault, note)} was edited just now; commit or discard the edit first"
+            )
+        aside.unlink()
+    except BaseException:
+        if os.path.lexists(aside):
+            _move_back(vault, aside, note, data)
+        raise
+
+
+def _move_back(vault: Path, aside: Path, note: Path, data: bytes) -> None:
+    """Give ``note`` its name back, never over a file saved there since. That one stays, and ``aside`` goes when it
+    only holds ``data``, which git has; an edit in it is kept, and the refusal names it."""
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, note, follow_symlinks=False)  # unlike a rename, it fails when the name is taken
+        if os.path.samestat(os.lstat(aside), os.lstat(note)) or da._read_plain(vault, _rel(vault, aside)) == data:
+            aside.unlink()
+            return
+    except OSError:
+        pass
+    raise RepoSyncError(
+        "commit_unclear",
+        f"refused: {_rel(vault, note)} was edited while this ran, and an edit is kept in {_rel(vault, aside)}; check "
+        "both files (git status, git diff)",
+    )
+
+
+def _carry_out(
+    vault: Path,
+    saved: Mapping[Path, bytes | None],
+    left: Mapping[Path, bytes | None],
+    what: str,
+    subject: str,
+    commit: da.Committer | None,
+) -> str | None:
+    """Turn the files of ``saved`` into ``left`` and commit them; the new HEAD."""
+    with _put_back_on_failure(vault, saved, left, what):
+        for path, data in saved.items():
+            if data is not None:
+                _take_away(vault, path, data)
+        for path, data in left.items():
+            if data is not None:
+                da._write_bytes(path, data)
+        if not all(_holds(vault, path, data) for path, data in left.items()):
+            raise OSError("a file was saved again meanwhile")
+        return da._commit_change(vault, subject, saved, commit or da._default_commit)
+
+
 def accept(
     vault: Path,
     note_id: str,
     *,
     confirm: str | None,
+    previewed: str | None,
     now: dt.datetime | None = None,
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> ResearchDecision:
-    """Mark a research note accepted and name it after its title, after the owner typed its id again."""
-    headless_gate(os.environ if env is None else env, "Accepting an agent's research note")
+    """Mark a research note accepted and name it after its title, after the owner typed its id again.
+
+    ``previewed`` is the ``sha256`` of the :class:`ResearchItem` the owner read: the note must still be exactly that.
+    """
     _checked_id(note_id, "research-accept")
+    headless_gate(os.environ if env is None else env, "Accepting an agent's research note")
     if confirm is None or not hmac.compare_digest(confirm.strip().encode(), note_id.encode()):
         raise RepoSyncError(
             "not_confirmed",
             f"refused: to accept {note_id}, type its id again (or pass --confirm {note_id}); nothing was changed",
         )
+    if previewed is None:
+        raise RepoSyncError(
+            "not_previewed",
+            f"refused: to accept {note_id}, pass --previewed with the sha256 of the text you read; scoutctl inbox "
+            "review research shows it with each note. Nothing was changed",
+        )
     vault = vault.resolve()
     with da._session(vault, "inbox review research-accept"):
-        old = _find(vault, note_id)
-        data = (vault / old).read_bytes()
+        _on_a_branch(vault)
+        old, data = _find(vault, note_id)
+        if not hmac.compare_digest(_sha(data).encode(), previewed.strip().encode()):
+            raise RepoSyncError(
+                "note_changed",
+                f"refused: {old} isn't the text you were shown any more; read it again (scoutctl inbox review "
+                "research), then accept it",
+            )
         stamped, title = _stamped(old, data, now or dt.datetime.now(dt.UTC))
         new = _free_name(vault, old, _slug(title, note_id))
-        saved = da._snapshot(vault, [old, new])
-        subject = f"inbox: research note {note_id} accepted by the owner"
-        left = {vault / old: None, vault / new: stamped}
-        with _put_back_on_failure(vault, saved, left, f"{new} can't be written"):
-            da._write_bytes(vault / new, stamped)
-            (vault / old).unlink()
-            sha = da._commit_change(vault, subject, saved, commit or da._default_commit)
+        sha = _carry_out(
+            vault,
+            {vault / old: data, vault / new: None},
+            {vault / old: None, vault / new: stamped},
+            f"{new} can't be written",
+            f"inbox: research note {note_id} accepted by the owner",
+            commit,
+        )
     return ResearchDecision("accepted", note_id, new, sha, ["Scheduled runs can read it from now on."])
 
 
@@ -417,16 +540,20 @@ def reject(
     vault: Path, note_id: str, *, env: Mapping[str, str] | None = None, commit: da.Committer | None = None
 ) -> ResearchDecision:
     """Remove a research note in a commit. Git history keeps it, so nothing is typed again."""
-    headless_gate(os.environ if env is None else env, "Rejecting an agent's research note")
     _checked_id(note_id, "research-reject")
+    headless_gate(os.environ if env is None else env, "Rejecting an agent's research note")
     vault = vault.resolve()
     with da._session(vault, "inbox review research-reject"):
-        rel = _find(vault, note_id)
-        saved = da._snapshot(vault, [rel])
-        subject = f"inbox: research note {note_id} rejected by the owner"
-        with _put_back_on_failure(vault, saved, {vault / rel: None}, f"{rel} can't be removed"):
-            (vault / rel).unlink()
-            sha = da._commit_change(vault, subject, saved, commit or da._default_commit)
+        _on_a_branch(vault)
+        rel, data = _find(vault, note_id)
+        sha = _carry_out(
+            vault,
+            {vault / rel: data},
+            {vault / rel: None},
+            f"{rel} can't be removed",
+            f"inbox: research note {note_id} rejected by the owner",
+            commit,
+        )
     return ResearchDecision(
         "rejected", note_id, rel, sha, [f"Git history keeps it: git show {sha}^:{rel}"] if sha else []
     )

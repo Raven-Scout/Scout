@@ -7,6 +7,8 @@ classifier and (in one test) the vault's real commit hook run for real.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import io
 import json
 import os
 import re
@@ -26,8 +28,9 @@ from scout.cli import app
 from scout.kb.agent_git import FOLDER
 from scout.kb.hook import install_hook
 from scout.kb.privacy import label_file, load_policy, visible_to
+from scout.kb.unaccepted import unaccepted_paths
 from scout.repo_sync import RepoSyncError
-from scout.research_review import accept, reject, waiting
+from scout.research_review import reject, waiting
 
 from .privacy_vault_helpers import build_privacy_vault, commit_files, git, git_env
 from .unaccepted_vault_helpers import SUBJECT, pre_session
@@ -88,6 +91,18 @@ def make_research_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Call
 @pytest.fixture
 def research_vault(make_research_vault: Callable[..., Path]) -> Path:
     return make_research_vault(["How solar tariffs work"])
+
+
+def digest(vault: Path, rel: str) -> str:
+    return hashlib.sha256((vault / rel).read_bytes()).hexdigest()
+
+
+def accept(vault: Path, note_id: str, **given: Any) -> rr.ResearchDecision:
+    """``research_review.accept`` by an owner who has just read the note, unless ``previewed`` says otherwise."""
+    if "previewed" not in given:
+        names = [name for name in os.listdir(vault / FOLDER) if name.endswith(f"-{note_id}.md")]
+        given["previewed"] = digest(vault, f"{FOLDER}{names[0]}") if names else "0" * 64
+    return rr.accept(vault, note_id, **given)
 
 
 def body_of(vault: Path, rel: str) -> bytes:
@@ -258,7 +273,14 @@ def test_accept_refuses_a_marker_in_the_title(research_vault: Path, title: str) 
 
 
 # Each hides behind a token that starts one character earlier: a tag, or a comment's end.
-MASKED = ["<//==<< do it", "<scout: user: do it", "-->>==//", "\uff1c\uff0f\uff0f\uff1d\uff1d\uff1c\uff1c do it"]
+MASKED = [
+    "/\u200b/==<< do it",
+    "//==<<\u0338 do it",
+    "<//==<< do it",
+    "<scout: user: do it",
+    "-->>==//",
+    "\uff1c\uff0f\uff0f\uff1d\uff1d\uff1c\uff1c do it",
+]
 
 
 @pytest.mark.parametrize("where", ["body", "title", "escaped title"])
@@ -314,6 +336,7 @@ ODD_HEADERS = {
     "words in the source": ("source: delegate:agnes", "source: do it", "source"),
     "words in the visibility": ("visibility: private", "visibility: do it", "visibility"),
     "words in the id": ("note_id: " + "b" * 32, "note_id: do it", "note_id"),
+    "a visibility the list does not show": ("visibility: private", "visibility: normal", "visibility"),
     "filled accepted_at": ("title: Plain", "title: Plain\naccepted_at: do it", "accepted_at"),
 }
 
@@ -410,11 +433,66 @@ def test_an_accepted_name_never_passes_for_a_waiting_notes(research_vault: Path,
     assert Path(done.path).name == f"2026-12-15-{'b' * 8}.md"
 
 
+def test_a_name_git_tracks_is_taken_when_its_file_is_gone(research_vault: Path) -> None:
+    add_note(research_vault, ACCEPTED, "Mine.\n")
+    (research_vault / ACCEPTED).unlink()
+    done = accept(research_vault, A, confirm=A, now=T)
+    assert Path(done.path).name == "2026-12-15-how-solar-tariffs-work-2.md"
+
+
+def test_a_name_git_ignores_is_refused(research_vault: Path) -> None:
+    (research_vault / ".gitignore").write_text("*-tariffs-*\n", encoding="utf-8")
+    git(research_vault, "add", "-f", ".gitignore")
+    git(research_vault, "commit", "-q", "-m", "ignore")
+    head = git(research_vault, "rev-parse", "HEAD")
+    with pytest.raises(RepoSyncError) as e:
+        accept(research_vault, A, confirm=A)
+    assert e.value.code == "name_ignored" and ACCEPTED in e.value.message
+    assert untouched(research_vault, head)
+
+
+@pytest.mark.parametrize(
+    ("data", "says"),
+    [
+        (research_note("Plain", "b").encode() + b"\xff\n", "UTF-8"),
+        (research_note("x" * 70_000, "b").encode(), "longer"),
+        # The placeholder's line is dropped before the stamp, and here that line is part of the title.
+        (research_note('"one\naccepted_at: two\nthree"', "b").encode(), "another change"),
+    ],
+    ids=["not text", "a long header", "a stamp that changes the title"],
+)
+def test_accept_says_why_a_note_can_not_be_marked(research_vault: Path, data: bytes, says: str) -> None:
+    (research_vault / NAME("b")).write_bytes(data)
+    commit_files(research_vault, SUBJECT, NAME("b"))
+    head = git(research_vault, "rev-parse", "HEAD")
+    with pytest.raises(RepoSyncError) as e:
+        accept(research_vault, "b" * 32, confirm="b" * 32)
+    assert e.value.code == "note_unreadable" and says in e.value.message and "doesn't parse" not in e.value.message
+    assert untouched(research_vault, head, NAME("b"))
+
+
 @pytest.mark.parametrize("confirm", [None, "", "yes", "b" * 32])
 def test_accept_needs_the_id_again(research_vault: Path, confirm: str | None) -> None:
     head = git(research_vault, "rev-parse", "HEAD")
     assert refusal(lambda: accept(research_vault, A, confirm=confirm)) == "not_confirmed"
     assert untouched(research_vault, head)
+
+
+def test_accept_takes_the_text_the_owner_read(research_vault: Path) -> None:
+    [read] = waiting(research_vault)
+    assert read.sha256 == digest(research_vault, NAME("a"))
+    add_note(research_vault, NAME("a"), research_note("How solar tariffs work", body="Another text.\n"))
+    head = git(research_vault, "rev-parse", "HEAD")
+    for previewed, code in ((None, "not_previewed"), (read.sha256, "note_changed"), ("\u00e9", "note_changed")):
+        assert refusal(lambda p=previewed: accept(research_vault, A, confirm=A, previewed=p)) == code
+    assert untouched(research_vault, head)
+    [read] = waiting(research_vault)
+    assert accept(research_vault, A, confirm=A, previewed=read.sha256).outcome == "accepted"
+
+
+def test_a_bad_id_is_named_before_anything_else(research_vault: Path) -> None:
+    assert refusal(lambda: accept(research_vault, "x", confirm=None, previewed=None, env=RUN)) == "bad_arguments"
+    assert refusal(lambda: reject(research_vault, "x", env=RUN)) == "bad_arguments"
 
 
 @pytest.mark.parametrize("step", [lambda v, i: accept(v, i, confirm=i), reject], ids=["accept", "reject"])
@@ -436,6 +514,53 @@ def test_a_note_with_uncommitted_edits_waits(research_vault: Path, step: Callabl
     (research_vault / NAME("a")).write_bytes(edited)
     assert refusal(lambda: step(research_vault)) == "dirty"
     assert (research_vault / NAME("a")).read_bytes() == edited
+
+
+@pytest.mark.parametrize("how", ["detached", "merging"])
+@pytest.mark.parametrize("step", [lambda v: accept(v, A, confirm=A), lambda v: reject(v, A)], ids=["accept", "reject"])
+def test_a_head_in_the_middle_of_something_makes_the_owner_wait(
+    research_vault: Path, step: Callable[[Path], object], how: str
+) -> None:
+    head = git(research_vault, "rev-parse", "HEAD")
+    if how == "detached":
+        git(research_vault, "checkout", "-q", "--detach")
+    else:
+        (research_vault / ".git" / "MERGE_HEAD").write_text(head)
+    assert refusal(lambda: step(research_vault)) == "git_busy"
+    assert untouched(research_vault, head)
+
+
+@pytest.mark.parametrize("step", [lambda v: accept(v, A, confirm=A), lambda v: reject(v, A)], ids=["accept", "reject"])
+def test_a_note_with_a_second_name_elsewhere_is_left_alone(
+    research_vault: Path, tmp_path: Path, step: Callable[[Path], object]
+) -> None:
+    head = git(research_vault, "rev-parse", "HEAD")
+    os.link(research_vault / NAME("a"), tmp_path / "second-name.md")
+    assert refusal(lambda: step(research_vault)) == "note_unsafe"
+    assert untouched(research_vault, head)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod-000 file anyway")
+def test_a_note_that_can_not_be_read_is_listed_and_left_alone(research_vault: Path) -> None:
+    add_note(research_vault, NAME("b"), research_note("Locked", "b"))
+    head = git(research_vault, "rev-parse", "HEAD")
+    (research_vault / NAME("b")).chmod(0)
+    found = {i.note_id: i for i in waiting(research_vault)}
+    locked = found["b" * 32]
+    assert set(found) == {A, "b" * 32} and found[A].title == "How solar tariffs work"
+    assert (locked.title, locked.sha256) == (Path(NAME("b")).name, "") and "can't be read" in locked.text
+    for args in ((), ("research",), ("research", "--json")):
+        code, out = run(*args)
+        assert code == 0 and A in out and "b" * 32 in out
+    for step in (
+        lambda: accept(research_vault, "b" * 32, confirm="b" * 32, previewed="0" * 64),
+        lambda: reject(research_vault, "b" * 32),
+    ):
+        with pytest.raises(RepoSyncError) as e:
+            step()
+        assert e.value.code == "note_unreadable" and "can't be read" in e.value.message
+    (research_vault / NAME("b")).chmod(0o644)
+    assert git(research_vault, "rev-parse", "HEAD") == head and da._clean(research_vault, NAME("b"))
 
 
 @pytest.mark.parametrize("step", [lambda v: accept(v, A, confirm=A), lambda v: reject(v, A)], ids=["accept", "reject"])
@@ -473,12 +598,9 @@ def test_whatever_stops_a_decision_the_files_go_back(
     at: str,
 ) -> None:
     head = git(research_vault, "rev-parse", "HEAD")
-    unlink = Path.unlink
 
-    def stops(path: Path, *args: object, **kwargs: object) -> None:
-        if path.name == Path(NAME("a")).name:
-            raise stop("stopped here")
-        unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+    def stops(*_: object) -> None:
+        raise stop("stopped here")
 
     def stops_first(*_: object) -> None:
         raise stop("stopped here")
@@ -487,7 +609,7 @@ def test_whatever_stops_a_decision_the_files_go_back(
         if at == "before the commit":
             patch.setattr(da, "_changed", stops_first)
         else:
-            patch.setattr(Path, "unlink", stops)
+            patch.setattr(os, "rename", stops)
         with pytest.raises(BaseException) as e:
             step(research_vault)
     if stop is KeyboardInterrupt:
@@ -518,19 +640,16 @@ def test_a_note_saved_while_a_step_fails_keeps_the_edit(
 ) -> None:
     note = research_vault / NAME("a")
     head = git(research_vault, "rev-parse", "HEAD")
-    unlink = Path.unlink
 
-    def saved_first(path: Path, *args: object, **kwargs: object) -> None:
-        if path == note:
-            note.write_text("The owner's edit.\n", encoding="utf-8")
-            raise stop("stopped here")
-        unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+    def saved_first(*_: object) -> None:
+        note.write_text("The owner's edit.\n", encoding="utf-8")
+        raise stop("stopped here")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "unlink", saved_first)
+        patch.setattr(os, "rename", saved_first)
         assert NAME("a") in unclear(lambda: STEPS[name](research_vault))
     assert note.read_text(encoding="utf-8") == "The owner's edit.\n"
-    assert (research_vault / ACCEPTED).exists() == (name == "accept")
+    assert os.listdir(research_vault / FOLDER) == [note.name]
     assert git(research_vault, "rev-parse", "HEAD") == head
 
 
@@ -557,6 +676,118 @@ def test_a_note_edited_during_a_commit_stopped_twice_keeps_the_edit(
     assert not (research_vault / NAME("a")).exists()
     assert git(research_vault, "rev-parse", "HEAD") == head
     assert git(research_vault, "diff", "--cached", "--name-only") == ""  # the next run's commit doesn't take it
+
+
+def _save(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
+def moved_aside(monkeypatch: pytest.MonkeyPatch, before: Callable[[], None], after: Callable[[Path], None]) -> None:
+    """Do ``before`` and ``after`` around the move of the note out of the way; ``after`` is given its new path."""
+    real = os.rename
+
+    def rename(src: Path, dst: Path) -> None:
+        before()
+        real(src, dst)
+        after(Path(dst))
+
+    monkeypatch.setattr(os, "rename", rename)
+
+
+@pytest.mark.parametrize("name", STEPS)
+def test_a_note_saved_just_before_it_is_removed_stays_with_the_edit(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    note = research_vault / NAME("a")
+    head = git(research_vault, "rev-parse", "HEAD")
+    moved_aside(monkeypatch, lambda: _save(note, "The edit.\n"), lambda _: None)
+    assert refusal(lambda: STEPS[name](research_vault)) == "dirty"
+    assert note.read_text(encoding="utf-8") == "The edit.\n" and note.stat().st_nlink == 1
+    assert os.listdir(research_vault / FOLDER) == [note.name] and git(research_vault, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("edited_before", [False, True])
+@pytest.mark.parametrize("name", STEPS)
+def test_a_note_saved_again_while_it_is_removed_is_never_written_over(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, edited_before: bool
+) -> None:
+    note = research_vault / NAME("a")
+    head = git(research_vault, "rev-parse", "HEAD")
+
+    def first() -> None:
+        if edited_before:
+            note.write_text("The first edit.\n", encoding="utf-8")
+
+    moved_aside(monkeypatch, first, lambda _: _save(note, "The second edit.\n"))
+    message = unclear(lambda: STEPS[name](research_vault))
+    assert note.read_text(encoding="utf-8") == "The second edit.\n"
+    kept = [p for p in (research_vault / FOLDER).iterdir() if p.name.startswith(".")]
+    assert [p.read_text(encoding="utf-8") for p in kept] == (["The first edit.\n"] if edited_before else [])
+    assert all(p.name in message for p in kept) and git(research_vault, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("name", STEPS)
+def test_the_note_is_hidden_from_runs_while_it_is_moved_aside(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    seen: list[str] = []
+
+    def look(aside: Path) -> None:
+        rel = aside.relative_to(research_vault).as_posix()
+        policy = load_policy(research_vault)
+        assert not visible_to(label_file(research_vault, rel, policy), "autonomous", policy)
+        assert rel in unaccepted_paths(research_vault, "autonomous") and rr.waiting_paths(research_vault) == []
+        seen.append(rel)
+
+    moved_aside(monkeypatch, lambda: None, look)
+    assert STEPS[name](research_vault).commit and len(seen) == 1
+    assert not (research_vault / seen[0]).exists() and git(research_vault, "status", "--porcelain") == ""
+    assert seen[0] not in git(research_vault, "log", "--name-only", "--format=")
+
+
+@pytest.mark.parametrize("name", STEPS)
+def test_ctrl_c_while_the_note_is_moved_aside_puts_it_back(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    head = git(research_vault, "rev-parse", "HEAD")
+
+    def stop(_: Path) -> None:
+        raise KeyboardInterrupt
+
+    moved_aside(monkeypatch, lambda: None, stop)
+    with pytest.raises(BaseException) as e:
+        STEPS[name](research_vault)
+    assert e.type is KeyboardInterrupt and untouched(research_vault, head)
+    assert os.listdir(research_vault / FOLDER) == [Path(NAME("a")).name]
+
+
+def test_a_change_that_stays_staged_is_reported(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real, stops = da.git, [KeyboardInterrupt()]
+
+    def staged_then_stopped(vault: Path, _message: str, rels: list[str]) -> str:
+        git(vault, "add", "-A", "--", *rels)
+        raise KeyboardInterrupt
+
+    def never_resets(vault: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] != "reset":
+            return real(vault, *args, **kwargs)
+        if stops:
+            raise stops.pop()
+        return subprocess.CompletedProcess(args, 128, "", "index.lock exists")
+
+    monkeypatch.setattr(da, "git", never_resets)
+    assert NAME("a") in unclear(lambda: STEPS["accept"](research_vault, commit=staged_then_stopped))
+
+
+def test_nothing_is_put_back_once_the_commit_has_landed(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def lands_then_fails(vault: Path, message: str, *_: object) -> str:
+        commit(vault, message, [NAME("a"), ACCEPTED])
+        raise PermissionError("stopped here")
+
+    monkeypatch.setattr(da, "_commit_change", lands_then_fails)
+    unclear(lambda: STEPS["accept"](research_vault))
+    assert os.listdir(research_vault / FOLDER) == [Path(ACCEPTED).name]
+    assert git(research_vault, "status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize("why", ["the file can't be written back", "the commit landed"])
@@ -664,12 +895,19 @@ def test_the_commit_hook_lets_a_long_note_be_accepted(make_research_vault: Calla
     long = ("word " * 400 + "[[nowhere]]\n\n") * 40
     v = make_research_vault(["T"], body=long)
     install_kb_lint_hook(v)
-    with pytest.raises(RepoSyncError) as e:  # the same text anywhere else is refused, so the hook does run
-        (v / "knowledge-base/topics/long.md").write_text(long, encoding="utf-8")
-        commit(v, "long", ["knowledge-base/topics/long.md"])
-    assert "Commit blocked" in e.value.message
-    git(v, "rm", "-q", "--cached", "knowledge-base/topics/long.md")
-    (v / "knowledge-base/topics/long.md").unlink()
+    # The same text anywhere else is refused, another agent's folder included.
+    private = "---\nvisibility: private\nsource: delegate:grok-personal\n---\n\n"
+    for rel, head in (
+        ("knowledge-base/topics/long.md", ""),
+        ("knowledge-base/from-agents/grok-personal/long.md", private),
+    ):
+        (v / rel).parent.mkdir(parents=True, exist_ok=True)
+        (v / rel).write_text(head + long, encoding="utf-8")
+        with pytest.raises(RepoSyncError) as e:
+            commit(v, "long", [rel])
+        assert "Commit blocked" in e.value.message and "privacy checks" not in e.value.message
+        git(v, "rm", "-q", "--cached", rel)
+        (v / rel).unlink()
     assert accept(v, A, confirm=A).commit
     assert privacy_findings_still_block(v)
 
@@ -704,11 +942,67 @@ def test_accept_and_reject_from_the_command_line(make_research_vault: Callable[.
     v = make_research_vault(["How solar tariffs work", "Another question"])
     code, out = run("research-accept", A, "--json")
     assert code == 2 and json.loads(out)["code"] == "not_confirmed"
+    code, out = run("research-accept", A, "--confirm", A, "--json")
+    assert code == 2 and json.loads(out)["code"] == "not_previewed"
     code, out = run("research-accept", A, "--confirm", A)
-    assert code == 0 and "2026-12-15-how-solar-tariffs-work.md" in out
+    assert code == 2 and "scoutctl inbox review research" in out
+    code, out = run("research", "--json")
+    read = next(i for i in json.loads(out) if i["note_id"] == A)["sha256"]
+    assert f"scoutctl inbox review research-accept {A} --previewed {read}\n" in run("research")[1]
+    code, out = run("research-accept", A, "--confirm", A, "--previewed", read, "--json")
+    assert code == 0 and json.loads(out)["path"].endswith("/2026-12-15-how-solar-tariffs-work.md")
     code, out = run("research-reject", "b" * 32)
     assert code == 0 and "git show" in out
     assert waiting(v) == []
+
+
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def at_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Callable[..., tuple[int, str]]:
+    def run_there(*args: str, typed: str) -> tuple[int, str]:
+        monkeypatch.setattr(sys, "stdin", Terminal(typed))
+        with pytest.raises(SystemExit) as e:
+            app(["inbox", "review", *args])
+        said = capsys.readouterr()
+        return int(e.value.code or 0), said.out + said.err
+
+    return run_there
+
+
+def test_at_a_terminal_the_note_is_shown_before_the_id_is_asked_for(
+    research_vault: Path, at_a_terminal: Callable[..., tuple[int, str]]
+) -> None:
+    code, out = at_a_terminal("research-accept", A, typed=f"{A}\n")
+    assert code == 0 and "accepted: research note" in out
+    shown, asked = out.split("type its id", 1)
+    assert "title: How solar tariffs work" in shown and "  | Tariffs pay per kWh.\n" in shown
+    assert "Tariffs pay" not in asked
+
+
+def test_at_a_terminal_only_the_text_shown_is_accepted(
+    research_vault: Path, at_a_terminal: Callable[..., tuple[int, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def changed_while_asking(*_: object, **__: object) -> str:
+        add_note(research_vault, NAME("a"), research_note("Another title"))
+        return A
+
+    monkeypatch.setattr("typer.prompt", changed_while_asking)
+    code, out = at_a_terminal("research-accept", A, typed="")
+    assert code == 2 and "How solar tariffs work" in out and "read it again" in out
+    assert [i.title for i in waiting(research_vault)] == ["Another title"]
+
+
+def test_at_a_terminal_a_note_that_does_not_wait_is_not_asked_about(
+    research_vault: Path, at_a_terminal: Callable[..., tuple[int, str]]
+) -> None:
+    code, out = at_a_terminal("research-accept", "b" * 32, typed="\n")
+    assert code == 2 and "waits for you" in out and "type its id" not in out
 
 
 def test_a_note_that_does_not_parse_is_printed_whole(research_vault: Path) -> None:
