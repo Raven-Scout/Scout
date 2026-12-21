@@ -19,19 +19,18 @@ struct ExtraSectionsView: View {
 
     var body: some View {
         if !sections.isEmpty {
-            DisclosureGroup(isExpanded: $isOpen) {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(sections) { section in
-                        sectionBody(section)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.top, 10)
-            } label: {
+            // One button with its own arrow, not a `DisclosureGroup`: on macOS 15 a collapsed group gave
+            // accessibility only its triangle, with no label, and none of the title or count (CI's runner).
+            VStack(alignment: .leading, spacing: 0) {
                 Button {
                     withMotion(.easeInOut(duration: 0.15)) { isOpen.toggle() }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(DS.font(.caption2, weight: .semibold))
+                            .foregroundStyle(DS.Ink.p4)
+                            .rotationEffect(.degrees(isOpen ? 90 : 0))
+                            .accessibilityHidden(true)
                         SectionHeading(title: Self.title(day: day, today: today),
                                        count: sections.count == 1 ? "1 section" : "\(sections.count) sections",
                                        style: .plain)
@@ -44,6 +43,15 @@ struct ExtraSectionsView: View {
                 }
                 .buttonStyle(.plainHit)
                 .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+                if isOpen {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(sections) { section in
+                            sectionBody(section)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.top, 10)
+                }
             }
             .padding(.top, 24)
         }

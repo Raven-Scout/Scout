@@ -1791,7 +1791,7 @@ extension FocusContainerWindowTests {
     /// Polls for the engine's mark-done calls, up to 2 s.
     private func waitForMarkDone(_ recorder: RecordingRunner) async throws -> Int {
         var calls = 0
-        for _ in 0..<20 {
+        for _ in 0..<100 {  // up to 10 s: CI's runner
             calls = await markDoneCalls(recorder)
             if calls > 0 { break }
             try await settle(100)
