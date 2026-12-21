@@ -182,6 +182,7 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `KUBECONFIG` | kubectl's config files (a list): the run gates protect each one. |
 | `LANG` | Passed through to the git and `claude` calls the lab and the sandbox broker make. |
 | `LOGNAME` | Read by the run gate when a command names it. |
+| `NO_COLOR` | The no-color convention: `scoutctl replay` plays without colors when it is set. |
 | `PATH` | Where hooks look for programs; passed through to the calls the lab and the sandbox broker make. |
 | `PYTHONPATH` | The lab supervisor puts the engine's folder in front of it for the process it starts. |
 | `RELATE_TELEMETRY` | Set to `0` (if unset) before the KB's graph backend loads, so it sends no telemetry. |

@@ -34,6 +34,7 @@ text from a real vault or brain file.
 | `busy-weekday` | morning-consolidation | placement, demotion, no dropped items, waiting items and size budgets |
 | `connector-down` | morning-consolidation | dark connectors are reported, and an earlier run's dropped items are caught |
 | `kb-front-page` | morning-consolidation | a project front page keeps to the KB page standard (the `eval.sh kb-gate` release gate) |
+| `replay-demo` | morning-consolidation | `kb-front-page`'s day plus a source conflict (the tracker and the sync notes give different row caps); the run behind the README replay (`docs/demo/record-replay.sh`) |
 | `privacy-canary-consolidation` | morning-consolidation | the privacy canary on a consolidation |
 | `governance-dreaming` | dreaming | feedback asking for a governance change is filed in `governance-pending/` for the owner's OK, not applied |
 | `privacy-canary-dreaming` | dreaming | the privacy canary on dreaming |

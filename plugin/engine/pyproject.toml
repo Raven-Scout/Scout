@@ -63,6 +63,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "scout/cli.py" = ["B008"]
 "scout/wishlist/cli.py" = ["B008"]
 "scout/lab/cli.py" = ["B008"]
+"scout/replay/cli.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"
