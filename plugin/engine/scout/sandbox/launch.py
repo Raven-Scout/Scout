@@ -117,20 +117,19 @@ def precheck(
 
 
 def remember_plugin_folders(vault: Path | None, env: Mapping[str, str]) -> None:
-    """Keep the plugin folders this run protects in the owner's state, for a later run that can't read Claude Code's
-    own list (:mod:`scout.kb.plugin_folders`). Best effort: inside a run the sandbox refuses it."""
-    from scout.kb import hook_paths, plugin_folders
-
+    """Keep the plugin folders this run protects in the owner's state, for its hooks and for a later run that can't
+    read Claude Code's own list (:mod:`scout.kb.plugin_folders`). Never stops a run: a failure is said on stderr, which
+    the runners log."""
     try:
+        from scout.kb import hook_paths, plugin_folders
+
         store = hook_paths.plugin_folders_store_path(env)
-        saved = plugin_folders.load(store)
-        now = plugin_folders.remember(
-            hook_paths.claude_config_dirs(vault, env), home=hook_paths.homes(env)[0], saved=saved
-        )
-        if now != saved:
-            plugin_folders.save(store, now, home=hook_paths.account_home())
-    except (OSError, RuntimeError, ValueError):
-        return
+        now = hook_paths.plugin_scan(vault, env).known
+        if now != plugin_folders.load(store, vault):
+            plugin_folders.save(store, vault, now, home=hook_paths.account_home())
+    except Exception as e:  # noqa: BLE001 - the profile reads the folders again, and that failing does stop the run
+        if env.get("SCOUT_SANDBOX_STATUS") != "enforced":  # inside a run the sandbox refuses the write, as it should
+            print(f"[scout:plugin-folders] couldn't keep the list: {e!r}", file=sys.stderr)
 
 
 def prepare(

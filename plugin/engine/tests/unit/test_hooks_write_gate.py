@@ -2060,7 +2060,8 @@ def market(home: Path) -> Path:
 @pytest.mark.parametrize("tool", WRITE_TOOLS)
 @pytest.mark.parametrize("rel", [".claude-plugin/marketplace.json", "plugins/one/hooks/hooks.json"])
 def test_a_run_cant_write_a_folder_plugins_load_from(vault: Path, market: Path, tool: str, rel: str) -> None:
-    assert "loads plugins from" in _denied(_decision(vault, tool, _input(tool, str(market / rel))))
+    said = _denied(_decision(vault, tool, _input(tool, str(market / rel))))
+    assert "loads plugins from" in said and "takes part in every later run" in said
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 from scout.kb import hook_paths, plugin_folders
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
+from scout.scripts import bootstrap_doctor
 
 
 class World:
@@ -27,7 +29,7 @@ class World:
         self.env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("CLAUDE_CONFIG_DIR", "GIT_DIR", "CLAUDE_CODE_PLUGIN_DIRS", launch.ENV_SWITCH)
+            if k not in ("CLAUDE_CONFIG_DIR", "GIT_DIR", launch.ENV_SWITCH) and not k.startswith("CLAUDE_CODE_PLUGIN")
         }
         self.env.update(HOME=str(self.home), SCOUT_STATE_DIR=str(self.state))
         self.market = self.home / "code" / "market"
@@ -52,6 +54,12 @@ class World:
         self.registry(market={"source": kind, "path": str(listing if kind == "file" else self.market)})
         return listing
 
+    def notes(self) -> str:
+        """What the doctor is told."""
+        warnings, notes = bootstrap_doctor._check_plugin_folders(vault=self.vault, home=self.home)
+        assert not notes
+        return "\n".join(warnings)
+
     def denied(self, path: Path) -> bool:
         """Whether a run is refused a write to ``path``, asserting that the hooks and the sandbox agree."""
         hook_paths._ROOTS_CACHE.clear()
@@ -62,8 +70,12 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
-    return World(tmp_path.resolve())
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World(tmp_path.resolve())
+    for name in [k for k in os.environ if k.startswith("CLAUDE_CODE_PLUGIN")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("SCOUT_STATE_DIR", str(w.state))  # the doctor reads the process's own environment
+    return w
 
 
 # -- a marketplace kept in a folder --------------------------------------------------------------------------------
@@ -98,7 +110,7 @@ def test_a_marketplace_that_is_its_own_plugin_is_protected_whole(world: World, s
 
 
 def test_a_plugin_fetched_from_elsewhere_adds_nothing(world: World) -> None:
-    world.local_market({"source": "git-subdir", "url": "https://example.com/x.git", "path": "plugin"}, 7, None)
+    world.local_market({"source": "git-subdir", "url": "https://example.com/x.git", "path": "plugin"})
     assert world.denied(world.market / ".claude-plugin" / "marketplace.json")
     assert not world.denied(world.market / "plugin" / "x")
 
@@ -227,14 +239,25 @@ def test_the_saved_list_is_under_the_account_home_by_default(world: World) -> No
     assert store == hook_paths.account_home() / ".local" / "state" / "scout" / hook_paths.PLUGIN_FOLDERS_NAME
     world.local_market("./one")
     launch.remember_plugin_folders(world.vault, world.env)
-    assert str(world.market) in plugin_folders.load(store)[str(world.claude)]
+    assert str(world.market) in plugin_folders.load(store, world.vault).markets[str(world.store)]
 
 
-@pytest.mark.parametrize("text", ["{", "[]", '{"schema": 9, "configs": {}}', '{"schema": 1, "configs": {"/c": 4}}'])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{",
+        "[]",
+        '{"schema": 9, "vaults": {"VAULT": {"registries": {"/c": true}}}}',
+        '{"schema": 2, "vaults": {"VAULT": 4}}',
+        '{"schema": 2, "vaults": {"VAULT": {"markets": {"/c": 4}}}}',
+        '{"schema": 2, "vaults": {"VAULT": {"links": {"/a": 1, "/b": {"/x\\n": "tree", "/y": "odd"}}}}}',
+    ],
+)
 def test_a_damaged_saved_list_is_no_list(world: World, text: str) -> None:
     store = hook_paths.plugin_folders_store_path(world.env)
-    store.write_text(text)
-    assert plugin_folders.load(store) == {}
+    store.write_text(text.replace("VAULT", str(world.vault)))
+    kept = plugin_folders.load(store, world.vault)
+    assert not kept.markets and not kept.registries and not any(kept.links.values())
 
 
 def test_a_saved_list_that_cant_be_written_stops_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,7 +291,7 @@ def test_an_installed_plugin_that_is_a_link_is_protected_where_it_leads(world: W
     assert not world.denied(world.home / "work" / "other")
 
 
-def test_a_linked_skill_folder_cant_become_a_plugin(world: World) -> None:
+def test_a_linked_skill_folder_is_protected_whole(world: World) -> None:
     plain, plugin = world.home / "skills" / "plain", world.home / "skills" / "plugin"
     plain.mkdir(parents=True)
     world.json(plugin / ".claude-plugin" / "plugin.json", {"name": "p"})
@@ -276,7 +299,8 @@ def test_a_linked_skill_folder_cant_become_a_plugin(world: World) -> None:
     (world.claude / "skills" / "plain").symlink_to(plain)
     (world.claude / "skills" / "plugin").symlink_to(plugin)
     assert world.denied(plain / ".claude-plugin" / "plugin.json")
-    assert not world.denied(plain / "SKILL.md")
+    assert world.denied(plain / "SKILL.md")
+    assert not world.denied(world.home / "skills" / "other" / "SKILL.md")
     assert world.denied(plugin / "hooks" / "x")
 
 
@@ -318,3 +342,456 @@ def test_odd_entries_are_skipped(world: World) -> None:
     world.json(world.vault / ".claude" / "settings.json", {"extraKnownMarketplaces": [1], "env": 4})
     specs = hook_paths.protected_specs(world.vault, world.env)
     assert not [s for s in specs if s.form == hook_paths.PLUGIN_FOLDERS]
+
+
+# -- links, at any depth ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rel", ["skills", "commands", "agents", "scripts", "hooks/lib", ".claude-plugin", "a/b/c/d/e"])
+def test_a_link_anywhere_in_a_plugin_is_followed(world: World, rel: str) -> None:
+    world.local_market("./one")
+    shared = world.home / "shared"
+    (shared / "part").mkdir(parents=True)
+    (shared / "second").mkdir()
+    (shared / "part" / "hop").symlink_to(shared / "second")  # a link in what a link leads to
+    folder = world.market / "one" / rel
+    folder.mkdir(parents=True)
+    (folder / "x").symlink_to(shared / "part")
+    assert world.denied(shared / "part" / "x")
+    assert world.denied(shared / "second" / "x")
+    assert not world.denied(shared / "other")
+
+
+def test_a_link_beside_the_marketplaces_list_is_followed(world: World) -> None:
+    listing = world.local_market("./one")
+    (world.home / "part").mkdir()
+    (listing.parent / "x").symlink_to(world.home / "part")
+    assert world.denied(world.home / "part" / "x")
+
+
+def test_every_hop_of_a_chain_of_links_is_protected(world: World) -> None:
+    world.local_market("./one")
+    real, links = world.home / "real", world.home / "links"
+    real.mkdir()
+    links.mkdir()
+    (links / "inner").symlink_to("../real")
+    (links / "outer").symlink_to(links / "inner")
+    (world.market / "one").symlink_to(links / "outer")
+    for path in (real / "x", links / "inner", links / "outer", world.market / "one"):
+        assert world.denied(path), path
+    assert not world.denied(links / "other")
+
+
+def test_a_link_that_leads_round_in_a_ring_ends(world: World) -> None:
+    world.local_market("./one")
+    one = world.market / "one"
+    one.mkdir()
+    (one / "a").symlink_to(one / "b")
+    (one / "b").symlink_to(one / "a")
+    (one / "up").symlink_to(one)
+    assert world.denied(one / "x")
+    (world.vault / "skills").symlink_to(world.vault)  # and one that only a folder's parts are followed through
+    world.registry(m={"source": "directory", "path": str(world.vault)})
+    assert not world.denied(world.vault / "notes" / "a.md")
+
+
+@pytest.mark.parametrize("limit", ["MAX_ENTRIES", "MAX_TOTAL", "MAX_SECONDS"])
+def test_the_doctor_says_when_a_folder_is_too_big_to_look_through(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    world.local_market("./one")
+    for name in ("a", "b", "c"):
+        (world.market / "one" / name).mkdir(parents=True)
+    out = world.home / "out"
+    out.mkdir()
+    (world.market / "one" / "c" / "x").symlink_to(out)
+    launch.remember_plugin_folders(world.vault, world.env)
+    assert world.notes() == ""
+    monkeypatch.setattr(plugin_folders, limit, -1 if limit == "MAX_SECONDS" else 2)
+    assert "links" in world.notes() and "may be missed" in world.notes()
+    assert world.denied(world.market / "one" / "x")
+    assert world.denied(out / "x")  # the links last found in it still count
+
+
+@pytest.mark.parametrize("name", plugin_folders.CONFIG_PARTS)
+def test_a_link_beside_the_settings_is_protected_where_it_leads(world: World, name: str) -> None:
+    (world.vault / ".claude").mkdir()
+    for n, config in enumerate((world.claude, world.vault / ".claude")):
+        real = world.home / "dotfiles" / str(n) / name
+        real.mkdir(parents=True)
+        (config / name).symlink_to(real)
+        assert world.denied(real / "x"), config
+
+
+def test_a_link_deep_in_a_skill_is_followed(world: World) -> None:
+    (world.home / "out").mkdir()
+    (world.claude / "skills" / "one").mkdir(parents=True)
+    (world.claude / "skills" / "one" / "hooks").symlink_to(world.home / "out")
+    assert world.denied(world.home / "out" / "hooks.json")
+
+
+# -- a folder that is missing ----------------------------------------------------------------------------------------
+
+
+def test_each_missing_folder_on_the_way_is_protected_by_name(world: World) -> None:
+    world.registry(market={"source": "directory", "path": str(world.home / "a" / "b" / "market")})
+    assert world.denied(world.home / "a")
+    assert world.denied(world.home / "a" / "b")
+    assert not world.denied(world.home / "a" / "other")
+    world.local_market("./plugins/one")
+    assert world.denied(world.market / "plugins")
+    assert not world.denied(world.market / "plugins" / "other")
+
+
+def test_a_missing_folder_runs_write_in_is_left_to_them(world: World) -> None:
+    logs = world.vault / ".scout-logs"
+    world.registry(market={"source": "directory", "path": str(logs / "x" / "market")})
+    assert world.denied(logs / "x" / "market" / "y")
+    assert not world.denied(logs)
+
+
+# -- a value that can't be used --------------------------------------------------------------------------------------
+
+BAD = [["x"], {}, 7, None, "", "./a\ud800", "./a\nb", "./a\0b", "./" + "a" * 100_000, "./" + "a" * 256]
+
+
+@pytest.mark.parametrize("bad", [*BAD, {"source": ["x"]}, {"source": {}}, {"source": "local"}], ids=repr)
+def test_a_plugin_entry_that_cant_be_used_protects_its_marketplace_whole(world: World, bad: Any) -> None:
+    world.local_market("../elsewhere", bad)
+    result = launch.prepare(world.vault, world.env, available=lambda: True, self_test=lambda _p: None)
+    assert result.status == "enforced", result.reason
+    assert world.denied(world.market / "anything")
+    assert world.denied(world.market.parent / "elsewhere" / "x")
+    assert "is protected" in world.notes()
+
+
+@pytest.mark.parametrize("bad", [["directory"], {}, None, 3], ids=repr)
+def test_a_marketplace_entry_that_cant_be_used_is_protected_whole(world: World, bad: Any) -> None:
+    listing = world.local_market("./one")
+    entry = {"m": {"source": {"source": bad, "path": str(world.market)}}}
+    world.registry()
+    for path in (world.store / "known_marketplaces.json", world.vault / ".claude" / "settings.json"):
+        world.json(path, entry if path.parent == world.store else {"extraKnownMarketplaces": entry})
+        assert world.denied(world.market / "anything")
+        assert "can't be used" in world.notes()
+        path.write_text("{}")
+    assert listing.exists() and not world.denied(world.market / "anything")
+
+
+@pytest.mark.parametrize("bad", BAD, ids=repr)
+def test_an_odd_path_anywhere_stops_no_run(world: World, bad: Any) -> None:
+    world.json(world.store / "known_marketplaces.json", {"m": {"source": {"source": "directory", "path": bad}}})
+    world.json(world.store / "installed_plugins.json", {"plugins": {"p@m": [{"installPath": bad}]}})
+    env = {"CLAUDE_CODE_PLUGIN_DIRS": bad, "CLAUDE_CODE_PLUGIN_CACHE_DIR": bad}
+    world.json(world.claude / "settings.json", {"env": env, "extraKnownMarketplaces": bad})
+    result = launch.prepare(world.vault, world.env, available=lambda: True, self_test=lambda _p: None)
+    assert result.status == "enforced", result.reason
+    assert "can't" in world.notes()
+
+
+def test_a_marketplace_with_too_many_plugins_is_protected_whole(world: World) -> None:
+    world.local_market(*(f"./p{i}" for i in range(plugin_folders.MAX_LISTED + 1)), "../outside")
+    assert world.denied(world.market / "anything")
+    assert world.denied(world.market.parent / "outside" / "x")
+    assert len(hook_paths.plugin_scan(world.vault, world.env).places()) < 10
+
+
+def test_a_failure_while_keeping_the_list_stops_no_run(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*_a: object, **_k: object) -> None:
+        raise KeyError("odd")
+
+    monkeypatch.setattr(plugin_folders, "Scan", broken)
+    assert launch.prepare(world.vault, {**world.env, launch.ENV_SWITCH: "off"}).status == "off"
+    assert "[scout:plugin-folders]" in capsys.readouterr().err
+    assert "couldn't check" in world.notes()
+
+
+# -- what runs write in stays theirs ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "vault", "vault/knowledge-base", "vault/.scout-logs", "home/.scout-worktrees", "home/.scout-worktrees/x",
+        "home/.claude/projects", "home/.claude/projects/p", "home",
+    ],
+)  # fmt: skip
+def test_a_link_to_where_runs_write_protects_only_what_names_a_plugin(world: World, rel: str) -> None:
+    target = world.home.parent / rel
+    target.mkdir(parents=True, exist_ok=True)
+    world.local_market("./one")
+    one = world.market / "one"
+    one.mkdir()
+    (one / "x").symlink_to(target)
+    assert not world.denied(target / "clone" / "a.md")
+    for part in (".claude-plugin/plugin.json", "hooks/hooks.json", "SKILL.md", "bin/x", ".mcp.json"):
+        assert world.denied(target / part), part
+    assert world.denied(one / "x")
+    assert str(target) in world.notes()
+
+
+def test_the_folder_a_link_names_is_not_the_link(world: World) -> None:
+    """The link's own name is protected; the notes folder it leads to can still be touched as a folder."""
+    world.local_market("./one")
+    notes = world.vault / "knowledge-base"
+    notes.mkdir()
+    (world.market / "one").symlink_to(notes)
+    assert not world.denied(notes)
+    assert sbx.decide(sbx.build_rules(world.vault, world.env), str(world.market / "one")) == "deny"
+
+
+def test_a_link_to_one_file_runs_write_is_left_to_them(world: World) -> None:
+    world.local_market("./one")
+    one = world.market / "one"
+    one.mkdir()
+    for name in (".scout-logs/run.log", "script.sh"):
+        (world.vault / name).parent.mkdir(exist_ok=True)
+        (world.vault / name).write_text("x")
+        (one / Path(name).name).symlink_to(world.vault / name)
+    assert not world.denied(world.vault / ".scout-logs" / "run.log")
+    assert world.denied(world.vault / "script.sh")
+    assert "run.log" in world.notes()
+
+
+def test_a_temp_folder_is_never_protected_whole(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    temp = world.home.parent / "temp"
+    (temp / "one").mkdir(parents=True)
+    world.env["TMPDIR"] = str(temp)
+    world.registry(market={"source": "directory", "path": str(temp)})
+    assert not world.denied(temp / "x")
+    assert world.denied(temp / ".claude-plugin" / "marketplace.json")
+
+
+def test_every_default_part_of_a_plugin_is_protected_in_a_broad_folder(world: World) -> None:
+    world.registry(market={"source": "directory", "path": str(world.vault)})
+    parts = (
+        ".claude-plugin", "hooks", "commands", "agents", "skills", "output-styles", "workflows", "themes", "monitors",
+        "bin", "SKILL.md", ".mcp.json", ".lsp.json",
+    )  # fmt: skip
+    for part in parts:
+        assert world.denied(world.vault / part), part
+
+
+def test_a_folder_is_the_same_in_any_case_and_unicode_form(world: World) -> None:
+    root = world.home.parent / unicodedata.normalize("NFC", "Café")
+    vault = root / "vault"
+    vault.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    world.vault = vault
+    spelled = world.home.parent / unicodedata.normalize("NFD", "cAFÉ")
+    if not spelled.exists():
+        pytest.skip("this disk tells the two spellings apart")
+    world.registry(market={"source": "directory", "path": str(spelled)})
+    assert not world.denied(vault / "notes" / "a.md")
+
+
+# -- what was last read ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("closed", ["code", "code/market", "code/market/one"])
+def test_what_a_links_target_was_is_kept_while_its_folder_cant_be_listed(world: World, closed: str) -> None:
+    if os.getuid() == 0:
+        pytest.skip("root lists any folder")
+    world.local_market("./one")
+    out = world.home / "out"
+    out.mkdir()
+    (world.market / "one").mkdir()
+    (world.market / "one" / "hooks").symlink_to(out)
+    launch.remember_plugin_folders(world.vault, world.env)
+    folder = world.home / closed
+    folder.chmod(0)
+    try:
+        for _ in range(2):  # kept again by a run in that state
+            assert world.denied(out / "x")
+            launch.remember_plugin_folders(world.vault, world.env)
+        assert "can't be" in world.notes()
+    finally:
+        folder.chmod(0o755)
+    (world.market / "one" / "hooks").unlink()  # the owner's change, once it can be read again
+    launch.remember_plugin_folders(world.vault, world.env)
+    assert not world.denied(out / "x")
+
+
+def test_a_hook_takes_links_from_the_runs_start(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.local_market("./one")
+    out = world.home / "out"
+    out.mkdir()
+    (world.market / "one" / "deep").mkdir(parents=True)
+    (world.market / "one" / "deep" / "x").symlink_to(out)
+    launch.remember_plugin_folders(world.vault, world.env)
+    monkeypatch.setattr(plugin_folders.Scan, "_follow", lambda *_a: pytest.fail("a hook looked through a folder"))
+    hook_paths._ROOTS_CACHE.clear()
+    assert hook_paths.protected_write(out / "y", world.vault, world.env) == hook_paths.PLUGIN_FOLDERS
+
+
+def test_a_marketplace_taken_out_of_the_vaults_settings_is_released(world: World) -> None:
+    """The vault has no list of marketplaces of its own, so a missing one there means nothing."""
+    world.local_market("./one")
+    world.registry()
+    entry = {"m": {"source": {"source": "directory", "path": str(world.market)}}}
+    settings = world.json(world.vault / ".claude" / "settings.json", {"extraKnownMarketplaces": entry})
+    launch.remember_plugin_folders(world.vault, world.env)
+    assert world.denied(world.market / "one" / "x")
+    settings.write_text("{}")
+    (world.vault / ".claude" / "plugins").mkdir()
+    assert not world.denied(world.market / "one" / "x")
+    assert world.notes() == ""
+
+
+def test_two_vaults_keep_their_own_lists(world: World, tmp_path: Path) -> None:
+    world.local_market("./one")
+    store = hook_paths.plugin_folders_store_path(world.env)
+    other = tmp_path / "other"
+    other.mkdir()
+    launch.remember_plugin_folders(world.vault, world.env)
+    launch.remember_plugin_folders(other, world.env)
+    assert plugin_folders.load(store, world.vault).markets and plugin_folders.load(store, other).markets
+    other.rmdir()
+    world.registry()
+    launch.remember_plugin_folders(world.vault, world.env)
+    assert not plugin_folders.load(store, world.vault).markets and not plugin_folders.load(store, other).markets
+
+
+# -- where the lists are, and how they spell a folder ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rel", ["lists/market.json", ".claude-plugin/team.json"])
+def test_a_marketplace_file_starts_two_folders_up(world: World, rel: str) -> None:
+    listing = world.json(world.market / rel, {"plugins": [{"name": "one", "source": "./one"}]})
+    world.registry(market={"source": "file", "path": str(listing)})
+    assert world.denied(listing)
+    assert world.denied(world.market / "one" / "x")
+    assert not world.denied(world.market / "other" / "x")
+    listing.write_text("{")
+    assert world.denied(world.market / "other" / "x")
+
+
+def test_a_marketplace_known_only_by_where_it_is_installed_is_protected(world: World) -> None:
+    world.local_market("./one")
+    entry = {"m": {"source": {"source": "github", "repo": "example/x"}, "installLocation": str(world.market)}}
+    world.json(world.store / "known_marketplaces.json", entry)
+    assert world.denied(world.market / "one" / "x")
+
+
+def test_a_marketplace_in_the_local_settings_is_protected(world: World) -> None:
+    world.local_market("./one")
+    world.registry()
+    entry = {"m": {"source": {"source": "directory", "path": str(world.market)}}}
+    world.json(world.vault / ".claude" / "settings.local.json", {"extraKnownMarketplaces": entry})
+    assert world.denied(world.market / "one" / "x")
+
+
+def test_a_relative_path_in_the_vaults_settings_starts_at_the_vault(world: World) -> None:
+    entry = {"m": {"source": {"source": "directory", "path": "../code/market"}}}
+    world.market = world.vault.parent / "code" / "market"
+    world.local_market("./one")
+    world.registry()
+    world.json(world.vault / ".claude" / "settings.json", {"extraKnownMarketplaces": entry})
+    assert world.denied(world.market / "one" / "x")
+
+
+def test_a_plugin_source_spelled_as_an_object_is_protected(world: World) -> None:
+    world.local_market({"source": "directory", "path": "./one"})
+    assert world.denied(world.market / "one" / "x")
+    assert not world.denied(world.market / "other")
+
+
+def test_a_list_too_big_to_be_one_is_not_read(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.local_market("./one")
+    listing = world.market / ".claude-plugin" / "marketplace.json"
+    assert not world.denied(world.market / "other")
+    monkeypatch.setattr(plugin_folders, "MAX_JSON", 2000)
+    listing.write_text(listing.read_text().ljust(2000))
+    assert not world.denied(world.market / "other")
+    listing.write_text(listing.read_text() + " ")
+    assert world.denied(world.market / "other")
+
+
+def test_tilde_means_every_home(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_paths, "account_home", lambda: world.home)
+    world.local_market("./one")
+    world.registry()
+    entry = {"m": {"source": {"source": "directory", "path": "~/code/market"}}}
+    env = {"CLAUDE_CODE_PLUGIN_DIRS": "~/more"}
+    world.json(world.claude / "settings.json", {"extraKnownMarketplaces": entry, "env": env})
+    run_home = world.home.parent / "run-home"
+    run_home.mkdir()
+    world.env["HOME"] = str(run_home)
+    assert world.denied(world.market / "one" / "x")
+    assert world.denied(world.home / "more" / "x")
+
+
+def test_a_store_kept_elsewhere_and_seed_folders_are_protected(world: World) -> None:
+    store, seed = world.home / "store", world.home / "seed"
+    world.local_market("./one")
+    world.registry()
+    world.json(store / "known_marketplaces.json", {"m": {"source": {"source": "directory", "path": str(world.market)}}})
+    world.env["CLAUDE_CODE_PLUGIN_CACHE_DIR"] = str(store)
+    world.env["CLAUDE_CODE_PLUGIN_SEED_DIR"] = f"{seed}{os.pathsep}{seed}2"
+    for path in (
+        store / "known_marketplaces.json", store / "cache" / "m" / "p" / "x", world.market / "one" / "x", seed / "x",
+        world.home / "seed2" / "x",
+    ):  # fmt: skip
+        assert world.denied(path), path
+    assert not world.denied(store / "data" / "p" / "x")
+
+
+@pytest.mark.parametrize("name", ["PLUGIN_DIRS_ENV", "SEED_DIRS_ENV", "CACHE_DIR_ENV"])
+def test_a_hook_sees_a_variable_that_changes(world: World, name: str) -> None:
+    variable = getattr(plugin_folders, name)
+    path = world.home / "later" / "cache" / "x"
+    hook_paths._ROOTS_CACHE.clear()
+    assert hook_paths.protected_write(path, world.vault, world.env) is None
+    assert hook_paths.protected_write(path, world.vault, {**world.env, variable: str(world.home / "later")})
+
+
+def test_a_marketplace_in_the_stores_data_folder_is_protected(world: World) -> None:
+    """Plugins keep their state there, so runs may write the rest of it."""
+    world.market = world.store / "data" / "market"
+    world.local_market("./one")
+    path = str(world.market / "one" / "x")
+    assert sbx.decide(sbx.build_rules(world.vault, world.env), path) == "deny"
+    assert sbx.decide(sbx.build_rules(world.vault, world.env), str(world.store / "data" / "p" / "x")) == "allow"
+
+
+# -- a .claude folder below the vault's top --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("rel", "refused"),
+    [
+        ("projects/.claude", True),
+        ("projects/one/.claude/skills/x/SKILL.md", True),
+        ("projects/one/.Claude/agents/x.md", True),
+        ("projects/one/new/deep/.claude/anything", True),
+        (".claude/skills/x/SKILL.md", True),
+        ("projects/one/claude/skills/x.md", False),
+        ("projects/one/.claudette/x.md", False),
+        ("projects/one/a.claude/x.md", False),
+    ],
+)
+def test_a_claude_folder_at_any_depth_is_the_owners(world: World, rel: str, refused: bool) -> None:
+    (world.vault / "projects" / "one").mkdir(parents=True)
+    assert world.denied(world.vault / rel) is refused
+    form = hook_paths.protected_write(world.vault / rel, world.vault, world.env)
+    assert form == (hook_paths.AGENT_SETTINGS if refused else None)
+
+
+def test_a_link_to_one_is_the_same_folder(world: World) -> None:
+    (world.vault / "projects" / ".claude").mkdir(parents=True)
+    (world.vault / "short").symlink_to(world.vault / "projects" / ".claude")
+    form = hook_paths.protected_write(world.vault / "short" / "agents" / "x.md", world.vault, world.env)
+    assert form == hook_paths.AGENT_SETTINGS
+
+
+def test_another_projects_folder_outside_the_vault_stays_writable(world: World) -> None:
+    """A clone of a repository that holds one, in a scratch folder."""
+    assert not world.denied(world.home / "clone" / ".claude" / "skills" / "x" / "SKILL.md")
+
+
+def test_a_vault_that_is_itself_below_a_claude_folder_stays_writable(world: World) -> None:
+    world.vault = world.home / "x" / ".claude" / "worktrees" / "vault"
+    (world.vault / "projects").mkdir(parents=True)
+    assert not world.denied(world.vault / "projects" / "a.md")

@@ -111,7 +111,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -298,7 +298,7 @@ AGENT_DIRS_ENV: tuple[tuple[str, str, bool], ...] = (("CODEX_HOME", "", True),)
 AGENT_HOMES_DIR = ".scout-agent-homes"
 AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
-VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents")
+VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents", "skills")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
 # Files another program runs as its first commands: sqlite3's (`.sqliterc`; `~/.config/sqlite3/sqliterc` in newer
 # ones) may hold `.shell` or `.read`, which the gate refuses on its command line (#911 review, round 3).
@@ -343,6 +343,7 @@ class Spec:
     path: str  # as built: absolute, ``~`` expanded by the caller's HOME, symlinks not resolved, case kept
     form: str
     tree: bool  # a directory and everything under it, else this one file
+    link: bool = False  # this name only, never what it leads to
 
 
 @dataclass(frozen=True)
@@ -693,6 +694,7 @@ _ENV_KEYS = (
     "GIT_CONFIG_SYSTEM", "PATH", "SCOUT_CLAUDE_BIN", "SCOUT_STATE_DIR", "XDG_CACHE_HOME", "HF_HOME", "HF_TOKEN_PATH",
     "GH_CONFIG_DIR", "XDG_DATA_HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "DOCKER_CONFIG", "GNUPGHOME",
     "CLOUDSDK_CONFIG", "KUBECONFIG", "SCOUT_DATA_DIR", "TMPDIR", "CLAUDE_CODE_PLUGIN_DIRS",
+    "CLAUDE_CODE_PLUGIN_SEED_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR",
 )  # fmt: skip
 _ROOTS_CACHE: dict[tuple[str, ...], list[Root]] = {}
 
@@ -715,7 +717,7 @@ def protected_roots(vault: Path | None, env: Mapping[str, str] | None = None) ->
 def _build_roots(vault: Path | None, env: Mapping[str, str], *, deadline: float | None = None) -> list[Root]:
     roots: list[Root] = []
     for spec in protected_specs(vault, env, deadline=deadline):
-        for key in {canon(spec.path, env), spelled(spec.path, env)}:
+        for key in {spelled(spec.path, env)} if spec.link else {canon(spec.path, env), spelled(spec.path, env)}:
             if key == "/dev" or key.startswith("/dev/"):
                 # GIT_CONFIG_GLOBAL=/dev/null (the eval harness sets it) names no file a run could change, and
                 # protecting it would refuse every `2>/dev/null`. The sandbox profile skips devices the same way.
@@ -836,6 +838,33 @@ def _run_homes(runs: Path) -> list[Path]:
     return [runs / name for name in names[:MAX_LISTED_RUN_HOMES]]
 
 
+def _run_places(vault: Path | None, env: Mapping[str, str]) -> plugin_folders.RunPlaces:
+    """Where runs write: no plugin's folder or link closes it to them (:class:`scout.kb.plugin_folders.RunPlaces`)."""
+    vaults = [vault] if vault is not None else []
+    user_homes = homes(env)
+    worktrees = [home / ".scout-worktrees" for home in user_homes]
+    records = [d / name for d in claude_dirs(env) for name in ("projects", "plugins/data")]
+    logs = [v / ".scout-logs" for v in vaults]
+    temp = [Path(p) for p in ("/tmp", "/var/tmp", f"/tmp/claude-{os.getuid()}", tempfile.gettempdir())]
+    if env.get("TMPDIR"):
+        temp.append(Path(env["TMPDIR"]))
+    inside = [*vaults, *worktrees, *records]
+    return plugin_folders.RunPlaces([*user_homes, *inside, *logs, *temp], inside, [*logs, *records])
+
+
+def plugin_scan(vault: Path | None, env: Mapping[str, str], *, quick: bool = False) -> plugin_folders.Scan:
+    """What Claude Code loads plugins from now, with what was last read well (:data:`PLUGIN_FOLDERS_NAME`)."""
+    return plugin_folders.Scan(
+        claude_config_dirs(vault, env),
+        env,
+        homes=homes(env),
+        vault=vault,
+        runs=_run_places(vault, env),
+        saved=plugin_folders.load(plugin_folders_store_path(env), vault),
+        quick=quick,
+    )
+
+
 def owner_state_folders(env: Mapping[str, str]) -> list[Path]:
     """``~/.local``, ``~/.local/state`` and ``~/.local/state/scout`` under each of :func:`homes`: the folders every
     owner store sits under (:data:`OWNER_STATE_NAMES`, ``engine.json``). Each is protected as its own name only, so
@@ -931,14 +960,8 @@ def protected_specs(
         for name in AGENT_DIRS:
             add(home / name, AGENT_SETTINGS, tree=True)
         add(home / AGENT_HOMES_DIR, AGENT_HOMES, tree=True)
-    for plugin_folder in plugin_folders.folders(
-        claude_config_dirs(vault, env),
-        env,
-        home=user_homes[0],
-        keep_open=[*user_homes, *([vault] if vault is not None else [])],
-        saved=plugin_folders.load(plugin_folders_store_path(env)),
-    ):
-        add(plugin_folder, PLUGIN_FOLDERS, tree=True)
+    for place in plugin_scan(vault, env, quick=deadline is not None).places():
+        roots.append(Spec(place.path, PLUGIN_FOLDERS, place.tree, place.link))
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
         # The three that may sit in $SCOUT_STATE_DIR instead carry their own names.
@@ -1197,6 +1220,13 @@ def _engine_git_write(target: str | Path, env: Mapping[str, str]) -> str | None:
     return None
 
 
+def _in_nested_claude_dir(keys: Iterable[str], vault: Path, env: Mapping[str, str]) -> bool:
+    """Whether one of ``keys`` is or is in a ``.claude`` folder below the vault's top, at any depth. Claude Code reads a
+    folder's own skills, commands and agents from there. The vault's own ``.claude`` is in :func:`protected_specs`."""
+    roots = {canon(vault, env), spelled(vault, env)}
+    return any(_under(k, r) and ".claude" in k[len(r) :].strip("/").split("/")[1:] for k in keys for r in roots)
+
+
 def protected_write(
     target: str | Path, vault: Path | None, env: Mapping[str, str] | None = None, *, file_tool: bool = False
 ) -> str | None:
@@ -1209,6 +1239,8 @@ def protected_write(
     found = _match(keys, protected_roots(vault, env))
     if found is None and any(tuple(Path(k).parts[-2:]) in TOOL_STARTUP_TAILS for k in keys):
         found = STARTUP
+    if found is None and vault is not None and _in_nested_claude_dir(keys, vault, env):
+        found = AGENT_SETTINGS
     if found is None:
         found = _engine_git_write(target, env)
     if found is None:
