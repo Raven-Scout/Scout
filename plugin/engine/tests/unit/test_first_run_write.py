@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime, timedelta, timezone
 from importlib.resources import files
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -14,7 +15,8 @@ from scout.action_items.parser import parse_file
 from scout.first_run import write
 from scout.first_run.claude import Briefing, Entry
 from scout.first_run.model import Item, SourceReport
-from scout.first_run.write import MARKER, TargetRefused, TargetState, WriteResult, write_vault
+from scout.first_run.write import MARKER, TargetRefused, TargetState, WriteResult, target_state, write_vault
+from scout.scripts.bootstrap_auto import AutoAction, detect
 
 TZ = timezone(timedelta(hours=1), "CET")
 DAY1 = datetime(2026, 12, 18, 23, 30, tzinfo=UTC)  # 00:30 CET on the 19th: the local date wins
@@ -467,3 +469,75 @@ def test_naive_now_is_rejected_and_caps_hold(tmp_path: Path) -> None:
         i for i in parse_file(vault / "action-items" / "action-items-2026-12-19.md") if "Run notes" not in i.section
     ]
     assert len(tasks) == 5 + 10 + 3
+
+
+def _tree(vault: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(vault)): p.read_bytes() for p in sorted(vault.rglob("*")) if p.is_file()}
+
+
+def _again(vault: Path, briefing: Briefing, *, now: datetime = DAY1, keep: bool = True, **kw: Any) -> WriteResult:
+    args: dict[str, Any] = {"items": _items(), "reports": _reports(), **kw}
+    return write_vault(
+        vault, briefing, args["items"], args["reports"], now=now, tz=TZ, engine_version="9.9.9", keep_claude=keep
+    )
+
+
+def test_a_failed_claude_step_keeps_todays_claude_briefing(tmp_path: Path) -> None:
+    vault = tmp_path / "v"
+    _write(vault)
+    before = _tree(vault)
+    result = _again(vault, _briefing("local"), items=_items()[:1])
+    assert result.kept_briefing and not (result.written or result.removed or result.kept_edited)
+    assert _tree(vault) == before
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "keep", "now"),
+    [
+        ("claude", "claude", True, DAY1),  # a newer Claude briefing
+        ("claude", "local", False, DAY1),  # --local-only was asked for
+        ("local", "local", True, DAY1),  # nothing better to keep
+        ("claude", "local", True, DAY3),  # another day needs its own file
+    ],
+    ids=["claude-again", "local-only", "both-local", "next-day"],
+)
+def test_otherwise_a_second_run_refreshes_the_folder(
+    tmp_path: Path, first: str, second: str, keep: bool, now: datetime
+) -> None:
+    vault = tmp_path / "v"
+    _write(vault, briefing=_briefing(first))
+    result = _again(vault, _briefing(second), keep=keep, now=now)
+    assert not result.kept_briefing and any(rel.startswith("action-items/") for rel in result.written)
+
+
+@pytest.mark.parametrize("gap", [{"skipped": "timed out"}, {"unreadable": ["~/notes"]}], ids=["skipped", "unreadable"])
+def test_a_missing_source_removes_no_project_page(tmp_path: Path, gap: dict[str, Any]) -> None:
+    vault = tmp_path / "v"
+    _write(vault)
+    page = "knowledge-base/projects/docs/docs.md"
+    fewer = [i for i in _items() if i.project != "Docs"]
+    result = _again(vault, _briefing(), items=fewer, reports=[*_reports(), SourceReport("notes", [], {}, **gap)])
+    assert (vault / page).is_file() and page not in result.removed
+    assert "[[docs]]" in (vault / write.PROJECTS_INDEX).read_text()  # still reachable
+    result = _again(vault, _briefing(), items=fewer)  # a run that saw everything
+    assert page in result.removed and not (vault / page).exists()
+    assert "[[docs]]" not in (vault / write.PROJECTS_INDEX).read_text()
+
+
+def test_a_killed_first_marker_write_does_not_lose_the_folder(tmp_path: Path) -> None:
+    vault = tmp_path / "v"
+    vault.mkdir()
+    temp = vault / f".{MARKER}.0123456789ab.tmp"
+    temp.write_text('{"schema')
+    assert target_state(vault) is TargetState.NEW
+    assert detect(vault).action is AutoAction.INSTALL  # setup takes it too
+    _write(vault)
+    assert not temp.exists() and target_state(vault) is TargetState.OURS
+
+    other = tmp_path / "w"
+    other.mkdir()
+    (other / temp.name).symlink_to(tmp_path)
+    assert target_state(other) is TargetState.FOREIGN
+    (other / temp.name).unlink()
+    (other / ".something.0123456789ab.tmp").write_text("mine")
+    assert target_state(other) is TargetState.FOREIGN

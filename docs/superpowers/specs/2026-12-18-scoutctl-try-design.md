@@ -31,7 +31,7 @@ wanting to connect the rest.
   refusing it, asking for connectors and keeping what `try` wrote.
 - It ends by pointing at connector setup, naming the gaps connectors would fill.
 - A one-line install that runs it, with no PyPI account and no new repo:
-  `uvx --from 'git+https://github.com/Raven-Scout/Scout#subdirectory=plugin/engine' scoutctl try`.
+  `uvx --from 'git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/engine' scoutctl try`.
 
 ## Non-goals (this PR)
 
@@ -75,7 +75,8 @@ Top of your list (local ranking, 4.1 s)
   notes          ▸ [ ] book the dentist (Daily/2026-12-17.md:12)
   …
 
-Writing your briefing with Claude (short, redacted snippets; --local-only skips this)…  done in 48 s
+About to send 80 short, redacted snippets to Claude for your briefing (--local-only sends nothing; --dry-run shows them)…
+  done in 48 s
 
 ✅ ~/Scout/action-items/action-items-2026-12-18.md      today's briefing
 ✅ ~/Scout/knowledge-base/projects/                       9 starter project pages
@@ -187,9 +188,9 @@ instead (exit 0).
 
 Default target: the same vault default `scoutctl setup` uses. `try` writes only if
 the target is missing, empty (Finder metadata aside), or was made by an earlier
-`try` (marker present, not installed). Otherwise it prints and writes nothing:
-an installed vault gets "You already have Scout; this is a preview" and a non-Scout
-non-empty folder gets "pick an empty folder with --vault".
+`try` (marker present, not installed). An installed vault gets "You already have
+Scout; this is a preview" and nothing is written. A non-Scout non-empty folder, or
+one that can't be opened, is refused before anything is read or sent (exit 1).
 
 Files:
 
@@ -222,7 +223,9 @@ recorded file only if its current hash still matches; a file the user edited is
 left alone and named in the output. A re-run on a later day deletes its own
 earlier daily file (if unedited), so the folder never holds two `try`
 briefings, and removes its own unedited pages for projects that no longer
-appear.
+appear; removals are listed in the output. A run where a source was skipped or
+unreadable removes no project page. If Claude can't be used and Claude wrote
+today's file earlier, the folder is left as it is.
 
 ## Handing off to setup
 
@@ -236,24 +239,32 @@ appear.
 - `setup_wizard.run_setup`: says "Found the Scout folder `scoutctl try` started;
   finishing it" and goes on to the usual questions (connectors included). The Mac
   app's vault step calls `bootstrap auto`, so it inherits the same behaviour.
-- `install.sh`: before `exec scoutctl setup`, if the default vault doesn't exist
-  and the run is interactive (no `--yes`), run `scoutctl try` so the user sees
-  their briefing before the connector questions. `SCOUT_SKIP_TRY=1` skips it
-  (goes in `env_registry.py` and the generated environment reference).
+- `install.sh`: before `exec scoutctl setup`, on a first install at a terminal
+  (no arguments, no `SCOUT_DATA_DIR`, no `~/Scout`, no engine pointer), run
+  `scoutctl try --from-installer` so the user sees their briefing before the
+  connector questions. `SCOUT_SKIP_TRY=1` skips it (in `env_registry.py` and the
+  generated environment reference).
+- **The installer asks before anything is sent** (Jordan, 2026-12-20). `try`
+  prints the local results, then every snippet Claude would get, then "Send these
+  snippets to Claude for a first briefing? y/N". Its stdin is the terminal device,
+  not the piped script. Enter, end of input, no terminal, or anything typed before
+  the question means no: the local briefing is written and setup carries on.
+  Ctrl-C sends and writes nothing, and setup still runs. Scan, question and send
+  are one process, so what is shown is what is sent. Run by hand, `try` doesn't
+  ask; it says it is about to send, and how not to.
 
 ## Privacy policy
 
 `PRIVACY.md` says Scout sends Claude content "from the tools you connect". `try`
 sends redacted snippets of local prompts, notes and code TODOs with no connector,
-and the installer runs it by default. This PR adds a short paragraph to
-`PRIVACY.md` saying what `try` reads, what it sends (redacted snippets, on the
-user's own Claude login), that `--local-only` sends nothing, and that
-`--dry-run` shows the exact payload. Flagged in the PR description for Jordan's
+and the installer offers it on a first install. This PR adds a section to
+`PRIVACY.md` saying what `try` reads, sends, removes and keeps, that removal is by
+pattern and can miss some, and how to limit it. Flagged in the PR description for Jordan's
 review (Jordan, 2026-12-18). The README gets the "Try it" section.
 
 ## Install paths (for the PR description)
 
-1. **Shipped here:** `uvx --from 'git+https://github.com/Raven-Scout/Scout#subdirectory=plugin/engine' scoutctl try`.
+1. **Shipped here:** `uvx --from 'git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/engine' scoutctl try`.
    Works because `try` uses only code inside the `scout` package (no
    `plugin/phases`, no `plugin/templates`). A test asserts the `first_run`
    package never resolves the plugin root. Verified by hand with `uvx --from

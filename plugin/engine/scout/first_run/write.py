@@ -29,6 +29,8 @@ from scout.ids import new_short_prefix
 from scout.safe_write import atomic_write_text
 
 MARKER = ".scout-try.json"
+# What a first write of the marker leaves behind if the process is killed during it (scout.safe_write's temp name).
+_MARKER_TEMP = re.compile(re.escape(f".{MARKER}.") + r"[0-9a-f]{12}\.tmp")
 SCHEMA_VERSION = 1
 FINDER_METADATA = frozenset({".DS_Store", ".localized", "Icon\r"})
 INSTALLED_NAMES = ("scout-config.yaml", ".scout-state")
@@ -92,6 +94,7 @@ class WriteResult:
     written: list[str] = field(default_factory=list)
     kept_edited: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
+    kept_briefing: bool = False  # today's briefing from Claude was left in place, and nothing else was touched
 
 
 def is_try_marker(path: Path) -> bool:
@@ -107,18 +110,37 @@ def is_try_marker(path: Path) -> bool:
     return isinstance(raw, dict) and "schema_version" in raw
 
 
+def is_leftover(path: Path) -> bool:
+    """True for something that doesn't make a folder the user's: Finder metadata, or half a first marker."""
+    if path.name in FINDER_METADATA:
+        return True
+    return bool(_MARKER_TEMP.fullmatch(path.name)) and _is_plain_file(path)
+
+
+def _is_plain_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def target_state(vault: Path) -> TargetState:
-    if vault.is_symlink():
-        return TargetState.FOREIGN
-    if not os.path.lexists(vault):
-        return TargetState.NEW
-    if not vault.is_dir():
+    """What ``vault`` is. ``os.path`` tests, which don't raise on a folder that can't be read: that one is FOREIGN."""
+    if os.path.islink(vault):
         return TargetState.FOREIGN
     try:
-        names = {p.name for p in vault.iterdir()}
+        os.lstat(vault)
+    except (FileNotFoundError, NotADirectoryError):
+        return TargetState.NEW
     except OSError:
         return TargetState.FOREIGN
-    if names <= FINDER_METADATA:
+    if not os.path.isdir(vault):
+        return TargetState.FOREIGN
+    try:
+        names = set(os.listdir(vault))
+    except OSError:
+        return TargetState.FOREIGN
+    if all(is_leftover(vault / name) for name in names):
         return TargetState.NEW
     if any(n in names for n in INSTALLED_NAMES):
         return TargetState.INSTALLED
@@ -261,10 +283,12 @@ def render_project(name: str, summary: str | None, items: list[Item], *, day: da
     return "\n".join(fm + body)
 
 
-def _render_index(slugs: dict[str, str], summaries: dict[str, str]) -> str:
+def _render_index(slugs: dict[str, str], summaries: dict[str, str], kept: set[str]) -> str:
+    """The projects page: this run's projects, and the ``kept`` slugs whose pages an earlier run wrote."""
+    summary_of = {slug: _inline(summaries.get(name, "")) for name, slug in slugs.items()}
     lines = ["# Projects", ""]
-    for name, slug in sorted(slugs.items(), key=lambda kv: kv[1]):
-        summary = _inline(summaries.get(name, ""))
+    for slug in sorted({*summary_of, *kept}):
+        summary = summary_of.get(slug, "")
         lines.append(f"- [[{slug}]] — {_first_sentence(summary) if summary else INDEX_FALLBACK}")
     return "\n".join(lines) + "\n"
 
@@ -326,6 +350,9 @@ def _parents_are_plain(vault: Path, rel: str) -> bool:
     return True
 
 
+_PROJECT_PAGE = re.compile(r"knowledge-base/projects/([^/]+)/\1\.md")
+
+
 def _rmdirs(vault: Path, rel: str) -> None:
     cur = (vault / rel).parent
     while cur != vault and vault in cur.parents:
@@ -345,7 +372,14 @@ def write_vault(
     now: datetime,
     tz: tzinfo,
     engine_version: str,
+    keep_claude: bool = False,
 ) -> WriteResult:
+    """Write or refresh the seed folder.
+
+    ``keep_claude``: this briefing is local only because Claude couldn't be used, so if Claude wrote today's file
+    earlier, leave the folder as it is. A project page is removed once its project is gone from the user's work,
+    but only by a run that could read every source.
+    """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     state = target_state(vault)
@@ -358,14 +392,21 @@ def write_vault(
     now_local = now.astimezone(tz)
     day = now_local.date()
     tz_label = now_local.strftime("%Z")
+    today = f"action-items/action-items-{day.isoformat()}.md"
+    claude_wrote_today = old_marker.get("local_only") is False and today in files and _is_plain_file(vault / today)
+    if keep_claude and briefing.by == "local" and claude_wrote_today:
+        return WriteResult(kept_briefing=True)
     items_by_id = {i.id: i for i in items if i.id}
     slugs = _slug_map({i.project for i in items})
+    recorded = {m.group(1): rel for rel in files if (m := _PROJECT_PAGE.fullmatch(rel))}
+    saw_everything = all(r.skipped is None and not r.unreadable for r in reports)
+    kept_slugs = set() if saw_everything else {s for s, rel in recorded.items() if os.path.lexists(vault / rel)}
     by_project: dict[str, list[Item]] = {}
     for item in items:
         by_project.setdefault(item.project, []).append(item)
 
     planned: dict[str, str] = {
-        f"action-items/action-items-{day.isoformat()}.md": render_daily(
+        today: render_daily(
             briefing,
             items_by_id,
             day=day,
@@ -374,7 +415,7 @@ def write_vault(
             tags=_item_tags(),
             slugs=slugs,
         ),
-        PROJECTS_INDEX: _render_index(slugs, briefing.summaries),
+        PROJECTS_INDEX: _render_index(slugs, briefing.summaries, kept_slugs),
     }
     for name, slug in slugs.items():
         planned[f"knowledge-base/projects/{slug}/{slug}.md"] = render_project(
@@ -394,6 +435,10 @@ def write_vault(
 
     prior = old_marker.get("created_at")
     created = prior if isinstance(prior, str) else None
+    if state is TargetState.NEW and os.path.isdir(vault):
+        for leftover in vault.iterdir():
+            if leftover.name not in FINDER_METADATA and is_leftover(leftover):
+                leftover.unlink()
     save(created)  # claims a NEW folder, and lists what is about to be written before any of it is
 
     result = WriteResult()
@@ -413,6 +458,8 @@ def write_vault(
         path = vault / rel
         if not os.path.lexists(path):
             del files[rel]
+        elif rel in {recorded[s] for s in kept_slugs}:
+            continue
         elif _disk_sha(path) == files[rel]:
             path.unlink()
             _rmdirs(vault, rel)

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,6 +83,7 @@ class Briefing:
     by: Literal["claude", "local"]
 
 
+_clock = time.monotonic
 Runner = Callable[..., tuple[int, list[dict[str, object]], list[str]]]
 
 
@@ -199,6 +201,8 @@ def parse_reply(
     focus = _entries(raw.get("focus"), known_ids, FOCUS_MAX, recent_ids, used)
     todo = _entries(raw.get("todo"), known_ids, TODO_MAX, recent_ids, used)
     watching = _entries(raw.get("watching"), known_ids, WATCHING_MAX, None, used)
+    if not (focus or todo or watching):
+        raise ValueError("it cited none of the items it was given")
     return Briefing(
         focus=focus,
         todo=todo,
@@ -238,6 +242,18 @@ def _reason(text: str) -> str:
     return _clip(redact(text, home=Path.home()), 120)
 
 
+SIGNED_OUT = "claude isn't signed in (run `claude`, sign in, then try again)"
+_SIGNED_OUT = re.compile(r"/login\b|not logged in|log ?in again|invalid api key|authentication", re.IGNORECASE)
+
+
+def _reported(result: dict[str, object]) -> str:
+    """Why ``claude`` says it failed, from its own result message."""
+    said = str(result.get("result") or result.get("subtype") or "no reason given")
+    if _SIGNED_OUT.search(said):
+        return SIGNED_OUT
+    return f"claude reported an error: {_reason(said)}"
+
+
 def ask(
     items: list[Item], now: datetime, *, runner: Runner | None = None, env: Mapping[str, str] | None = None
 ) -> Briefing:
@@ -248,6 +264,7 @@ def ask(
         raise ClaudeUnavailable("nothing to summarise")
     known = {p["id"] for p in sent}
     by_id = {i.id: i for i in items}
+    started = _clock()
     recent_ids = {i for i in known if by_id[i] in rank.recent([by_id[i]], now, days=RECENT_DAYS)}
     try:
         with tempfile.TemporaryDirectory(prefix="scout-try-") as cwd:  # no project CLAUDE.md
@@ -262,17 +279,21 @@ def ask(
         raise ClaudeUnavailable("the claude CLI isn't installed or isn't on PATH") from e
     except retitle.PaidKeyRefused as e:
         raise ClaudeUnavailable("claude isn't running on your Claude login (it would bill a key)") from e
-    except (OSError, RuntimeError) as e:
+    except (OSError, RuntimeError, ValueError) as e:  # ValueError: output that isn't UTF-8
         raise ClaudeUnavailable(f"couldn't run claude: {type(e).__name__}") from e
-    if code < 0:  # _stream_claude's timer stops the process group: killed by a signal, maybe before init
-        raise ClaudeUnavailable(f"Claude took longer than {TIMEOUT_S} s")
-    if not any(e.get("type") == "system" and e.get("subtype") == "init" for e in events):
-        raise ClaudeUnavailable("claude sent no init message, so its login couldn't be checked")
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if code != 0 and _clock() - started >= TIMEOUT_S:  # stopped by the timer, whatever exit code that left
+        raise ClaudeUnavailable(f"Claude took longer than {TIMEOUT_S} s")
+    if result is not None and result.get("is_error"):
+        raise ClaudeUnavailable(_reported(result))
+    if code < 0:
+        raise ClaudeUnavailable(f"claude was stopped by signal {-code}")
+    if not any(e.get("type") == "system" and e.get("subtype") == "init" for e in events):
+        if _SIGNED_OUT.search(" ".join(other[-5:])):
+            raise ClaudeUnavailable(SIGNED_OUT)
+        raise ClaudeUnavailable("claude sent no init message, so its login couldn't be checked")
     if code != 0 or result is None:
         raise ClaudeUnavailable(f"claude exited {code}: {_reason(' '.join(other[-5:]))}".strip(": "))
-    if result.get("is_error"):
-        raise ClaudeUnavailable(f"claude reported an error: {_reason(str(result.get('result')))}")
     try:
         return parse_reply(
             str(result.get("result", "")), known, projects={i.project for i in items}, recent_ids=recent_ids

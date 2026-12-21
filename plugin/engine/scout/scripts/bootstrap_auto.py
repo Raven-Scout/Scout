@@ -62,7 +62,10 @@ def _is_effectively_empty(vault: Path) -> bool:
     `detect()` treat the directory as occupied and refuse to install. Any
     other entry — dotfiles included, e.g. `.git` — is real content.
     """
-    return all(p.name in _FINDER_METADATA for p in vault.iterdir())
+    from scout.first_run.write import is_leftover
+
+    # is_leftover: also the temp file of a `scoutctl try` killed as it claimed the folder.
+    return all(p.name in _FINDER_METADATA or is_leftover(p) for p in vault.iterdir())
 
 
 def _is_try_folder(vault: Path) -> bool:

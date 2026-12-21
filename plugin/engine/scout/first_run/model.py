@@ -6,7 +6,8 @@ code that ever sees raw text.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -32,6 +33,18 @@ class SourceReport:
     items: list[Item]
     counts: dict[str, int]
     skipped: str | None = None
+    unreadable: list[str] = field(default_factory=list)  # folders that are there but can't be listed, as shown
+
+
+def cannot_list(folder: Path) -> bool:
+    """True for a folder that is there but can't be listed (permissions, macOS privacy settings); False if missing."""
+    try:
+        os.scandir(folder).close()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
 
 
 @dataclass(frozen=True)

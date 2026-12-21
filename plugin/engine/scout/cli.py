@@ -8424,7 +8424,8 @@ def try_cmd(
         False, "--dry-run", help="Print exactly what Claude would receive, then stop: no model call, nothing written."
     ),
     no_write: bool = typer.Option(False, "--no-write", help="Print the result; write no folder."),
-    as_json: bool = typer.Option(False, "--json", help="Print one JSON result document and nothing else."),
+    as_json: bool = typer.Option(False, "--json", help="Print one JSON result document on stdout, nothing else."),
+    from_installer: bool = typer.Option(False, "--from-installer", hidden=True),
 ) -> None:
     """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
     import os as _os
@@ -8445,6 +8446,7 @@ def try_cmd(
         dry_run=dry_run,
         no_write=no_write,
         as_json=as_json,
+        from_installer=from_installer,
         ask=_claude.ask,
     )
     raise typer.Exit(code=run_try(opts, sys.stdout))

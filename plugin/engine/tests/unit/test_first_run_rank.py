@@ -100,12 +100,26 @@ def test_mine_respects_deadline(monkeypatch) -> None:
         return SourceReport("git", [_item("branch")], {})
 
     _patch(monkeypatch, git=slow)
+    monkeypatch.setattr(mine_mod, "HANDOVER_S", 0.1)
     t0 = time.monotonic()
     res = mine_mod.mine(_ctx(deadline_in=0.5))
     assert time.monotonic() - t0 < 1.2
     assert res.reports[1].skipped == "timed out"
     assert res.reports[1].items == []
     assert res.reports[2].skipped is None
+
+
+def test_a_source_that_stops_at_the_deadline_still_hands_over(monkeypatch) -> None:
+    def stops_at_deadline(ctx, repos):
+        while time.monotonic() <= ctx.deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)  # finishing the file it was in, sorting, a busy machine
+        return SourceReport("git", [_item("branch")], {"repos": 1})
+
+    _patch(monkeypatch, git=stops_at_deadline)
+    res = mine_mod.mine(_ctx(deadline_in=0.2))
+    assert res.reports[1].skipped == "timed out (partial results)"
+    assert len(res.reports[1].items) == 1
 
 
 def test_mine_sessions_past_deadline_skips_rest(monkeypatch) -> None:
@@ -145,6 +159,7 @@ def test_hung_source_is_daemon_and_does_not_block(monkeypatch) -> None:
         return SourceReport("git", [], {})
 
     _patch(monkeypatch, git=hung)
+    monkeypatch.setattr(mine_mod, "HANDOVER_S", 0.1)
     t0 = time.monotonic()
     res = mine_mod.mine(_ctx(deadline_in=0.3))
     assert time.monotonic() - t0 < 1.0

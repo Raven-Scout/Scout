@@ -48,7 +48,9 @@ a processor of that data, because it is never transmitted to us.
 The plugin runs inside Claude Code on your machine. It reads from the tools *you* connect —
 for example Slack, Gmail, Google Calendar, Linear, GitHub, and meeting transcripts — using
 *your own* credentials and connector authorizations, and it writes the results to local files
-in your Scout vault (`~/Scout/` by default).
+in your Scout vault (`~/Scout/` by default). The one exception is `scoutctl try`, which reads
+files on your machine before you connect anything: see "Trying Scout before you connect anything"
+below.
 
 To do its work, the plugin sends relevant content to **Claude (Anthropic)** for processing —
 this is inherent to how Claude Code works, and it happens under *your own* Claude Code / API
@@ -118,7 +120,8 @@ phone's activity back into Scout. Specifically:
 This is the most important thing to understand: **Scout's entire purpose is to read your work
 data and reason over it.** When it runs, it sends relevant content from the tools you connect to
 **Claude (Anthropic)** so the model can cross-check and summarize it, and it reads from (and may
-update) those connected tools. All of this happens:
+update) those connected tools. (`scoutctl try` can do this before you connect a tool: see the end of
+this section.) All of this happens:
 
 - on your machine,
 - under *your own* accounts, API keys, and connector authorizations, and
@@ -129,15 +132,31 @@ We are not a party to any of it. To understand how your data is handled there, s
 [Anthropic's Privacy Policy](https://www.anthropic.com/legal/privacy) and the privacy policy of
 each service you connect.
 
-**Trying Scout before you connect anything.** The command `scoutctl try`, which the installer runs
-on a first interactive install, needs no connectors. It reads files already on your machine: your
-Claude Code session history, the commit history and TODO lines of your git repositories, and your
-Markdown notes, and it writes a starter `~/Scout` folder on this machine. Unless you pass `--local-only`,
-it then sends short snippets of what it found to Claude for a first briefing, after removing your home
-folder path and what it recognises as keys, tokens and email addresses. It does so
-through your own Claude Code login, as scheduled runs do, so the same Anthropic terms apply and nothing
-reaches us. With `--local-only` nothing leaves your machine, and `--dry-run` prints the exact text that
-would be sent without sending it. To skip it in the installer, set `SCOUT_SKIP_TRY=1`.
+**Trying Scout before you connect anything.** `scoutctl try` needs no connectors. It reads files already
+on your machine, writes a starter `~/Scout` folder and, unless you pass `--local-only`, sends short
+snippets to Claude for a first briefing. The installer runs it on a first install at a terminal, and
+there it asks first: it shows you every snippet it would send, and sends them only if you type yes.
+
+- **What it reads.** Your Claude Code sessions from the last 14 days, including the start of what you
+  typed. Git repositories those sessions ran in, or in the folders `code`, `src`, `projects`, `dev`,
+  `Developer`, `GitHub`, `repos` and `work` in your home folder: branch names, commit subjects, TODO
+  lines you added, and files such as `TODO.md`. Markdown notes in your `notes` and `Documents/Notes`
+  folders and in every Obsidian vault registered on this computer, wherever it is. Claude's own memory
+  files (`~/.claude/CLAUDE.md` and each project's `memory` folder). Notes in a folder named Private, or
+  marked `private: true`, are left out.
+- **What it sends.** Up to 80 snippets of up to 200 characters each, with the name of the project each
+  came from, what kind of item it is and its age. They go to Claude through your own Claude Code login,
+  as scheduled runs do, so the same Anthropic terms apply and nothing reaches us.
+- **What it removes first.** Your home folder path and account name, and what it recognises as
+  passwords, keys, tokens, email addresses and phone, card and social security numbers. It recognises
+  these by their pattern, so it can miss some. It does not remove other people's names, client names or
+  anything else you wrote.
+- **What it keeps.** The snippets it used are saved in `~/Scout` on this machine. If you go on to set
+  Scout up, they become part of that folder's local git history.
+- **How to limit it.** `--dry-run` prints the exact text Scout would send, without sending it or writing
+  anything. (Claude Code adds its own instructions to what it sends.) With `--local-only`, Scout sends
+  nothing. To install without running it:
+  `curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash`.
 
 ### The installer's version check
 

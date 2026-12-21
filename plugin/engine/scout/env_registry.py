@@ -992,8 +992,8 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_TTY_DEVICE",
         (
-            "The terminal device `install.sh` tries to open before it runs `scoutctl try`; a test points it at a "
-            "pseudo-terminal, or at a missing path to see the skip."
+            "The terminal device `install.sh` tries to open before it runs `scoutctl try`, and then gives it as "
+            "stdin to ask on; a test points it at a pseudo-terminal, or at a missing path to see the skip."
         ),
         default="`/dev/tty`",
         set_by=("test",),

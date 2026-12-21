@@ -8,8 +8,10 @@
 # Anything else goes to `scoutctl setup`, e.g. headless:
 #   curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
 # Environment: SCOUT_SKIP_TRY set to any non-empty value (e.g. SCOUT_SKIP_TRY=1) skips the first look
-# (`scoutctl try`) the installer runs before setup, when it has a terminal to show it on, no ~/Scout yet
-# and no other vault named (SCOUT_DATA_DIR or --vault).
+# (`scoutctl try`) the installer runs before setup on a first install: at a terminal, with no arguments,
+# no SCOUT_DATA_DIR, no ~/Scout and no Scout engine set up yet. It shows what it found and asks before
+# it sends anything to Claude. Set it on bash, not curl:
+#   curl -fsSL …/install.sh | SCOUT_SKIP_TRY=1 bash
 # SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
 # downloads one public file from GitHub Releases. Set it on bash, not curl:
 #   curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
@@ -262,20 +264,27 @@ echo
 # before it asks any questions. `scoutctl try` needs no connectors and never stops the install.
 # "A person is there" is judged as setup judges it: under `curl | bash` stdin is the pipe, so test that
 # stdout is a terminal and that the controlling terminal (SCOUT_TTY_DEVICE, default /dev/tty; a test seam)
-# can really be opened. SCOUT_SKIP_TRY (any non-empty value) skips it, and so does --yes (a headless
-# install). So does naming a vault (SCOUT_DATA_DIR, --vault): setup will use that one, and try only
-# writes a seed when the target is ~/Scout and it doesn't exist yet. try reads nothing from stdin.
+# can really be opened. SCOUT_SKIP_TRY (any non-empty value) skips it. So does any argument: they are
+# setup's (--yes, --vault, --help, a typo), and setup should answer them first. So does a vault named by
+# SCOUT_DATA_DIR, a ~/Scout of any kind, or an engine already set up here (engine.json; its vault can be
+# anywhere): try only seeds a ~/Scout that doesn't exist. An engine older than `try` skips it too.
+# try's stdin is the terminal, never the piped script: it asks there before it sends anything to Claude,
+# and Enter, end of input or Ctrl-C all mean nothing is sent.
 run_try=1
+[ "$#" = 0 ] || run_try=0
 [ -z "${SCOUT_SKIP_TRY:-}" ] || run_try=0
 [ -z "${SCOUT_DATA_DIR:-}" ] || run_try=0
 [ -t 1 ] || run_try=0
 { : <"${SCOUT_TTY_DEVICE:-/dev/tty}"; } 2>/dev/null || run_try=0
-[ ! -e "$HOME/Scout" ] || run_try=0
-for arg in "$@"; do
-  case "$arg" in --yes | --vault | --vault=*) run_try=0 ;; esac
+for existing in "$HOME/Scout" "$HOME/.local/state/scout/engine.json"; do
+  if [ -e "$existing" ] || [ -L "$existing" ]; then run_try=0; fi
 done
-if [ "$run_try" = 1 ]; then
-  "$ROOT/.venv/bin/scoutctl" try </dev/null || true
+if [ "$run_try" = 1 ] && "$ROOT/.venv/bin/scoutctl" try --help </dev/null >/dev/null 2>&1; then
+  echo "First, a look at what's already on this Mac. Nothing is sent to Claude unless you say yes."
+  echo "Ctrl-C skips it. To install without it:"
+  echo "  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash"
+  echo
+  "$ROOT/.venv/bin/scoutctl" try --from-installer <"${SCOUT_TTY_DEVICE:-/dev/tty}" || true
   echo
 fi
 

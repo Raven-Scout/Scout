@@ -1,4 +1,4 @@
-"""Run the three local sources and merge their items, bounded by ``ctx.deadline``."""
+"""Run the three local sources and merge their items, bounded by ``ctx.deadline`` (plus a moment to hand over)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from scout.first_run.sources.git import discover_repos, mine_git
 from scout.first_run.sources.notes import mine_notes
 from scout.first_run.sources.sessions import mine_sessions, session_cwds
 
+# How long past the deadline to wait for a source that stopped at it to hand over what it has.
+HANDOVER_S = 1.5
 _PREFIX = {"sessions": "s", "git": "g", "notes": "n"}
 
 
@@ -33,7 +35,7 @@ def _mark_late(report: SourceReport, finished_at: float, ctx: MineContext) -> So
     if finished_at <= ctx.deadline or report.skipped is not None:
         return report
     reason = "timed out (partial results)" if report.items else "timed out"
-    return SourceReport(report.name, report.items, report.counts, skipped=reason)
+    return replace(report, skipped=reason)
 
 
 def _worker(name: str, fn: Callable[[], SourceReport], out: queue.Queue) -> None:
@@ -47,7 +49,7 @@ def _worker(name: str, fn: Callable[[], SourceReport], out: queue.Queue) -> None
 def _finish(name: str, report: SourceReport, ctx: MineContext) -> SourceReport:
     prefix = _PREFIX[name]
     items = [replace(item, id=f"{prefix}{n}") for n, item in enumerate(ranked(report.items, ctx.now), start=1)]
-    return SourceReport(name, items, report.counts, report.skipped)
+    return replace(report, items=items)
 
 
 def mine(ctx: MineContext) -> MineResult:
@@ -65,9 +67,13 @@ def mine(ctx: MineContext) -> MineResult:
         reports["notes"] = _skipped("notes", "timed out")
         return _result(reports, ctx, started)
 
+    try:
+        cwds = session_cwds(ctx)
+    except Exception:  # noqa: BLE001 - unreadable sessions must not cost the code and notes folders
+        cwds = []
     repos: list = []
     try:
-        repos = discover_repos(ctx, session_cwds(ctx))
+        repos = discover_repos(ctx, cwds)
     except Exception as exc:  # noqa: BLE001
         for name in ("git", "notes"):
             reports[name] = _skipped(name, f"error: {type(exc).__name__}")
@@ -84,7 +90,7 @@ def mine(ctx: MineContext) -> MineResult:
     for name, fn in jobs.items():
         threading.Thread(target=_worker, args=(name, fn, out), name=f"try-mine-{name}", daemon=True).start()
     while True:
-        remaining = ctx.deadline - time.monotonic()
+        remaining = ctx.deadline + HANDOVER_S - time.monotonic()
         try:
             name, result, finished_at = out.get(timeout=max(0.0, remaining))
         except queue.Empty:

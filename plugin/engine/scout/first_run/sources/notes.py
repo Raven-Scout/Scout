@@ -18,7 +18,7 @@ from pathlib import Path
 
 from scout.first_run.model import Item, Kind, MineContext, SourceReport
 from scout.first_run.redact import RAW_MAX, clip, redact, redact_path, scrub
-from scout.first_run.sources.git import _shown, has_own_commit, repo_name
+from scout.first_run.sources.git import _shown, has_own_commit, repo_name, shown_unreadable
 from scout.first_run.sources.sessions import _excluded, same_folder
 
 NOTES_DAYS = 60
@@ -124,6 +124,13 @@ def _marked_private(text: str) -> bool:
     return False
 
 
+def _note_dirs(ctx: MineContext) -> list[tuple[str, Path]]:
+    """(project, folder) for every vault and conventional notes folder ``try`` may read, whether or not it exists."""
+    dirs = [(_clean(v.name, ctx), v) for v in _obsidian_vaults(ctx)]
+    dirs += [("notes", ctx.home.joinpath(*parts)) for parts in _NOTE_DIRS]
+    return [(p, d) for p, d in dirs if not _hidden(d, ctx) and not _in_private(d, ctx)]
+
+
 def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path]]:
     """(project, root) pairs: directories to walk or single files, de-duplicated and never the Scout vault.
 
@@ -132,8 +139,6 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
     spelling of the same folder counts once; each file costs one stat per folder above it (no pairwise checks: a
     heavy user has hundreds of Claude memory files).
     """
-    dirs: list[tuple[str, Path]] = [(_clean(v.name, ctx), v) for v in _obsidian_vaults(ctx)]
-    dirs += [("notes", ctx.home.joinpath(*parts)) for parts in _NOTE_DIRS]
     files: list[tuple[str, Path]] = [("claude-memory", f) for f in _claude_memory(ctx)]
     for repo in repo_roots:
         # Only a real file in the repo (a link could lead anywhere), and only where the user commits: a list in someone
@@ -144,12 +149,9 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
             files += [(project, f) for f in listed_here]
 
     cands: list[tuple[str, Path]] = []
-    for project, d in dirs:
-        try:
-            if d.is_dir() and not _hidden(d, ctx) and not _in_private(d, ctx) and not _excluded(d, ctx.vault):
-                cands.append((project, d))
-        except OSError:
-            continue
+    for project, d in _note_dirs(ctx):
+        if os.path.isdir(d) and not _excluded(d, ctx.vault):
+            cands.append((project, d))
     cache: dict[Path, _Key | None] = {}
     cand_keys = [_key(d, cache) for _, d in cands]
     all_dirs = {k for k in cand_keys if k is not None}
@@ -304,9 +306,10 @@ def mine_notes(ctx: MineContext, repo_roots: list[Path]) -> SourceReport:
             files += 1
             items += _file_items(path, root, project, ctx)
     items.sort(key=lambda i: i.at, reverse=True)
-    folders = sum(1 for _, root in roots if root.is_dir())
+    folders = sum(1 for _, root in roots if os.path.isdir(root))
     return SourceReport(
         name="notes",
         items=items,
         counts={"roots": len(roots), "folders": folders, "files": files, "items": len(items)},
+        unreadable=shown_unreadable([d for _, d in _note_dirs(ctx)], ctx),
     )

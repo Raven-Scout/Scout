@@ -17,6 +17,7 @@ from scout.first_run import claude, write
 from scout.first_run import mine as mine_module
 from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry, parse_reply
 from scout.first_run.model import Item, MineContext, SourceReport
+from scout.first_run.run import _source_line
 from scout.first_run.sources import git as git_source
 from scout.first_run.sources import sessions as sessions_source
 from scout.first_run.sources.git import discover_repos
@@ -133,6 +134,55 @@ def test_scan_skips_vendored_and_unreadable_folders() -> None:
     with _locked(locked):
         found = discover_repos(_ctx(), [Path.home() / "gone"])
     assert found == [repo.resolve()]
+
+
+@needs_permissions
+@pytest.mark.parametrize("group", ["", "org"], ids=["level-1", "level-2"])
+def test_one_locked_neighbour_never_hides_the_other_repos(tmp_path: Path, group: str) -> None:
+    """A link that leads into a locked folder, and a locked folder itself, beside a repo at either scan level."""
+    base = Path.home() / "code" / group
+    repo = _init(base / "app")
+    outside = tmp_path / "outside"
+    (outside / "inner").mkdir(parents=True)
+    (base / "a-link").symlink_to(outside / "inner")
+    locked = base / "b-locked"
+    locked.mkdir()
+    with _locked(outside), _locked(locked):
+        assert discover_repos(_ctx(), []) == [repo.resolve()]
+
+
+@needs_permissions
+def test_unreadable_sessions_do_not_cost_git_and_notes() -> None:
+    _init(Path.home() / "code" / "app")
+    _note(Path.home() / "notes" / "a.md", "- [ ] call Priya\n")
+    root = claude_home()
+    root.mkdir(parents=True, exist_ok=True)
+    with _locked(root):
+        result = mine_module.mine(_ctx())
+    sessions, git_report, notes = result.reports
+    assert sessions.unreadable == ["~/.claude/projects"] and sessions.items == []
+    assert git_report.counts["repos"] == 1 and git_report.skipped is None
+    assert [i.text for i in notes.items] == ["call Priya"]
+
+
+def test_failing_session_folders_do_not_cost_git_and_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mine_module, "session_cwds", _raise)
+    _note(Path.home() / "notes" / "a.md", "- [ ] call Priya\n")
+    assert [r.skipped for r in mine_module.mine(_ctx()).reports] == [None, None, None]
+
+
+@needs_permissions
+def test_a_folder_that_cannot_be_listed_is_named_not_counted_as_empty() -> None:
+    code, notes = Path.home() / "code", Path.home() / "notes"
+    code.mkdir()
+    notes.mkdir()
+    with _locked(code), _locked(notes):
+        reports = {r.name: r for r in mine_module.mine(_ctx()).reports}
+    assert reports["git"].unreadable == ["~/code"]
+    assert reports["notes"].unreadable == ["~/notes"]  # once, though ~/Notes is the same folder here
+    assert _source_line(reports["notes"], 14) == ("Notes", "couldn't read ~/notes")
+    partial = SourceReport("git", [_item()], {"repos": 1, "todos": 1}, unreadable=["~/work"])
+    assert _source_line(partial, 14)[1].endswith("0 open branches · couldn't read ~/work")
 
 
 # --- notes -------------------------------------------------------------------------------------------------------

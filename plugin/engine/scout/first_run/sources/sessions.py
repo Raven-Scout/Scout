@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from scout.first_run.model import Item, MineContext, SourceReport
+from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
 from scout.first_run.redact import clip, redact, redact_path, scrub
 from scout.sessions.cli_home import project_path_from_dirname, transcript_paths
 
@@ -51,6 +51,13 @@ def _display_path(path: Path, ctx: MineContext) -> str:
         parts = [*path.parent.parts]
     name = path.name if _UUID_FILE.fullmatch(path.name) else redact(path.name, home=ctx.home)
     return f"{redact_path(parts, home=ctx.home)}/{name}"
+
+
+def _display_folder(path: Path, ctx: MineContext) -> str:
+    try:
+        return redact_path(["~", *path.relative_to(ctx.home).parts], home=ctx.home)
+    except ValueError:
+        return redact_path([*path.parts], home=ctx.home)
 
 
 def _row(raw: bytes) -> dict[str, Any] | None:
@@ -158,7 +165,7 @@ def _excluded(cwd: Path, vault: Path) -> bool:
         for d in (cwd, resolved, *resolved.parents):
             if d in vaults or (d / "scout-config.yaml").exists():
                 return True
-    except OSError:
+    except (OSError, ValueError, RuntimeError):  # locked, not a possible path, or a link loop
         return True  # can't tell, so leave it out
     return False
 
@@ -166,7 +173,7 @@ def _excluded(cwd: Path, vault: Path) -> bool:
 def same_folder(a: Path, b: Path) -> bool:
     try:
         return a == b or a.samefile(b)
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -242,6 +249,10 @@ def _repeat_key(project: str, prompt: str) -> tuple[str, str]:
 
 
 def mine_sessions(ctx: MineContext) -> SourceReport:
+    root = ctx.claude_home / "projects"
+    if cannot_list(root):
+        counts = {"sessions": 0, "projects": 0}
+        return SourceReport(name="sessions", items=[], counts=counts, unreadable=[_display_folder(root, ctx)])
     groups: dict[tuple[str, str], list[tuple[_Session, str]]] = {}
     for s in _sessions(ctx):
         if s.prompt is not None:

@@ -17,7 +17,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scout.first_run.model import Item, MineContext, SourceReport
+from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
 from scout.first_run.redact import RAW_MAX, clip, redact, redact_path, scrub
 from scout.first_run.sources.sessions import HOME_PROJECT, _excluded, same_folder
 
@@ -86,16 +86,20 @@ def _email(repo: Path, ctx: MineContext) -> str:
 
 
 def _scan_candidates(ctx: MineContext) -> list[Path]:
-    """Directories holding a ``.git`` entry, one or two levels below each conventional code folder."""
+    """Directories holding a ``.git`` entry, one or two levels below each conventional code folder.
+
+    ``os.path`` tests throughout: ``Path.is_dir`` and ``Path.exists`` raise on an entry behind a locked folder, and
+    one such entry must not hide its neighbours.
+    """
     found: list[Path] = []
     for name in CODE_DIRS:
         base = ctx.home / name
         try:
-            level1 = sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith("."))
+            level1 = sorted(p for p in base.iterdir() if os.path.isdir(p) and not p.name.startswith("."))
         except OSError:
             continue
         for d in level1:
-            if os.path.exists(d / ".git"):  # not Path.exists(), which raises on an unreadable folder
+            if os.path.exists(d / ".git"):
                 found.append(d)
                 continue
             if d.name in _SKIP_DIRS:
@@ -105,7 +109,7 @@ def _scan_candidates(ctx: MineContext) -> list[Path]:
                     sorted(
                         c
                         for c in d.iterdir()
-                        if c.is_dir() and not c.name.startswith(".") and os.path.exists(c / ".git")
+                        if os.path.isdir(c) and not c.name.startswith(".") and os.path.exists(c / ".git")
                     )
                 )
             except OSError:
@@ -213,6 +217,15 @@ def _shown(path: Path, ctx: MineContext) -> str:
         except ValueError:
             continue
     return redact_path([*path.parts], home=ctx.home)
+
+
+def shown_unreadable(folders: list[Path], ctx: MineContext) -> list[str]:
+    """The ``folders`` that are there but can't be listed, each once (``notes`` and ``Notes`` can be one folder)."""
+    out: list[Path] = []
+    for folder in folders:
+        if cannot_list(folder) and not any(same_folder(folder, seen) for seen in out):
+            out.append(folder)
+    return [_shown(folder, ctx) for folder in out]
 
 
 def _default_branch(repo: Path, ctx: MineContext) -> str | None:
@@ -385,4 +398,5 @@ def mine_git(ctx: MineContext, repos: list[Path]) -> SourceReport:
             "todos": sum(i.kind == "todo" for i in items),
             "branches": sum(i.kind == "branch" for i in items),
         },
+        unreadable=shown_unreadable([ctx.home / name for name in CODE_DIRS], ctx),
     )

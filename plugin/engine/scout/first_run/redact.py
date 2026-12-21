@@ -26,7 +26,7 @@ _SECRET = "\ue000"
 # terminal or disguise text in the vault, and invisible characters, which could split a name the patterns look for.
 # Tab and newline stay: clip() collapses them where they don't belong.
 _CONTROLS = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ue000]"
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ue000\ud800-\udfff]"
 )
 
 # --- secrets known by their own shape ---------------------------------------------------------------------------------
@@ -135,7 +135,8 @@ def _looks_random(token: str) -> bool:
 
 
 def strip_controls(text: str) -> str:
-    """``text`` without terminal control bytes (all but tab and newline), bidi controls and invisible characters."""
+    """``text`` without terminal control bytes (all but tab and newline), bidi controls, invisible characters and lone
+    surrogates (an emoji cut in half by an escape: it can't be written out as UTF-8)."""
     return _CONTROLS.sub("", text)
 
 

@@ -40,11 +40,17 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "cat > \"$d/scoutctl\" <<'STUB'\n"
         "#!/bin/bash\n"
         '[ "$1" = --help ] && exit 0\n'
+        # STUB_TRY_REAL names a python that runs the real `try`.
+        '[ "$1" = try ] && [ -n "${STUB_TRY_REAL:-}" ] && '
+        'exec "$STUB_TRY_REAL" -c \'from scout.cli import main; main()\' "$@"\n'
+        '[ "$1 ${2:-}" = "try --help" ] && exit "${STUB_TRY_HELP_EXIT:-0}"\n'
         # One argument per line, so a split argument shows up as two lines.
         f"printf '%s\\n' \"$@\" >> '{log}'\n"
         # `try` can be told to fail, to show the installer carries on.
-        # STUB_TRY_STDIN names a file that receives whatever `try` could read on its stdin.
-        '[ "$1" = try ] && { [ -z "${STUB_TRY_STDIN:-}" ] || cat > "$STUB_TRY_STDIN"; exit "${STUB_TRY_EXIT:-0}"; }\n'
+        # STUB_TRY_STDIN names a file that receives "a terminal", or whatever `try` could read on its stdin.
+        '[ "$1" = try ] || exit 0\n'
+        '[ -z "${STUB_TRY_STDIN:-}" ] || { [ -t 0 ] && echo "a terminal" || cat; } > "$STUB_TRY_STDIN"\n'
+        'exit "${STUB_TRY_EXIT:-0}"\n'
         "exit 0\n"
         "STUB\n"
         'chmod +x "$d/scoutctl"\n',
@@ -260,6 +266,8 @@ def _install_curl_pipe(
     stdout_tty: bool = True,
     probe_ok: bool = True,
     home_scout: bool = False,
+    engine_pointer: bool = False,
+    dangling_scout: bool = False,
     stdin: str = "",
     **extra: str,
 ):
@@ -272,6 +280,12 @@ def _install_curl_pipe(
     env.update(extra)
     if home_scout:
         (Path(env["HOME"]) / "Scout").mkdir()
+    if dangling_scout:
+        (Path(env["HOME"]) / "Scout").symlink_to(tmp_path / "gone")
+    if engine_pointer:
+        state = Path(env["HOME"]) / ".local" / "state" / "scout"
+        state.mkdir(parents=True)
+        (state / "engine.json").write_text("{}")
     seen: list[bytes] = []
 
     def drain() -> None:
@@ -307,7 +321,8 @@ def _install_curl_pipe(
 
 def test_installer_runs_try_before_setup_when_interactive(tmp_path):
     calls, out = _install_curl_pipe(tmp_path)
-    assert calls == ["try", "setup", "--managed-by", "install.sh"]
+    assert calls == ["try", "--from-installer", "setup", "--managed-by", "install.sh"]
+    assert "| SCOUT_SKIP_TRY=1 bash" in out  # the form that works, before anything is read
     # A blank line separates the briefing from setup's first question.
     assert "\n\n" in out.split("Scout plugin + engine installed.")[1]
 
@@ -323,6 +338,11 @@ def test_installer_runs_try_before_setup_when_interactive(tmp_path):
         ({"SCOUT_DATA_DIR": "/somewhere/else"}, ()),
         ({}, ("--vault", "/somewhere/else")),
         ({}, ("--vault=/somewhere/else",)),
+        ({}, ("--help",)),
+        ({}, ("--nmae", "Alex")),
+        ({"engine_pointer": True}, ()),
+        ({"dangling_scout": True}, ()),
+        ({"STUB_TRY_HELP_EXIT": "2"}, ()),
     ],
     ids=[
         "env-skip",
@@ -333,6 +353,11 @@ def test_installer_runs_try_before_setup_when_interactive(tmp_path):
         "scout-data-dir-set",
         "vault-flag",
         "vault-flag-equals",
+        "help",
+        "mistyped-flag",
+        "engine-already-set-up",
+        "dangling-link",
+        "engine-without-try",
     ],
 )
 def test_installer_skips_try_when_it_should(tmp_path, kwargs, args):
@@ -341,12 +366,12 @@ def test_installer_skips_try_when_it_should(tmp_path, kwargs, args):
     assert "try" not in calls
 
 
-def test_try_gets_no_stdin(tmp_path):
+def test_try_reads_the_terminal_and_never_the_piped_script(tmp_path):
     # Under `curl | bash` the rest of the script is on stdin; try must never be able to read it.
     seen = tmp_path / "try-stdin.txt"
     calls, _ = _install_curl_pipe(tmp_path, stdin="echo the rest of install.sh\n", STUB_TRY_STDIN=str(seen))
     assert calls[0] == "try"
-    assert seen.read_text() == ""
+    assert seen.read_text() == "a terminal\n"
 
 
 def test_the_header_says_any_value_of_scout_skip_try_skips():
@@ -356,7 +381,7 @@ def test_the_header_says_any_value_of_scout_skip_try_skips():
 
 def test_a_failing_try_never_stops_setup(tmp_path):
     calls, _ = _install_curl_pipe(tmp_path, STUB_TRY_EXIT="3")
-    assert calls == ["try", "setup", "--managed-by", "install.sh"]
+    assert calls == ["try", "--from-installer", "setup", "--managed-by", "install.sh"]
 
 
 def test_install_sh_still_reads_the_variables_the_registry_says_it_reads():

@@ -7,21 +7,24 @@ modules. Nothing here reads the plugin root: ``try`` has to work from a bare ``u
 from __future__ import annotations
 
 import json
+import os
+import signal
 import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
-from typing import TextIO
+from typing import NoReturn, TextIO
 
 from scout import config
 from scout.first_run import claude, rank
 from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
 from scout.first_run.mine import mine
 from scout.first_run.model import Item, MineContext, SourceReport
-from scout.first_run.write import TargetRefused, TargetState, WriteResult, write_vault
+from scout.first_run.write import TargetRefused, TargetState, WriteResult, target_state, write_vault
 
 SCHEMA_VERSION = 1
 DEADLINE_S = 15.0
@@ -30,6 +33,8 @@ DRY_RUN_EMPTY = "--- dry run: nothing found, so nothing would be sent to Claude;
 INSTALLER = "curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash"
 GIT_DIRS = ("~/code", "~/src", "~/projects", "~/dev", "~/Developer", "~/GitHub", "~/repos", "~/work")
 NOTE_DIRS = ("~/notes", "~/Notes", "~/Documents/Notes", "your Obsidian vaults")
+QUESTION = "Send these snippets to Claude for a first briefing? y/N "
+DECLINED = "you chose not to send anything"
 LABEL_WIDTH = 24
 SESSION_KINDS = frozenset({"session_open", "session_ask"})
 
@@ -44,6 +49,7 @@ class TryOptions:
     dry_run: bool = False
     no_write: bool = False
     as_json: bool = False
+    from_installer: bool = False  # show what would be sent and ask first; setup runs next
     now: datetime | None = None
     ask: Callable[..., Briefing] = field(default=claude.ask)
 
@@ -77,6 +83,12 @@ def _source_line(report: SourceReport, days: int) -> tuple[str, str]:
     if report.skipped:
         label = {"sessions": "Claude Code sessions", "git": "Git repos", "notes": "Notes"}[report.name]
         return label, f"skipped: {report.skipped}"
+    if report.unreadable:
+        blocked = f"couldn't read {', '.join(report.unreadable)}"
+        if not report.items:
+            return {"sessions": "Claude Code sessions", "git": "Git repos", "notes": "Notes"}[report.name], blocked
+        label, found = _source_line(replace(report, unreadable=[]), days)
+        return label, f"{found} · {blocked}"
     if report.name == "sessions":
         n, p = c.get("sessions", 0), c.get("projects", 0)
         return "Claude Code sessions", f"{n} in the last {days} days, across {_count(p, 'project')}"
@@ -119,8 +131,11 @@ def _print_nothing_found(home: Path, claude_home: Path, out: TextIO) -> None:
     print(f"    notes     {', '.join(NOTE_DIRS)}", file=out)
 
 
-def _print_handoff(out: TextIO) -> None:
+def _print_handoff(out: TextIO, *, from_installer: bool) -> None:
     print("\nWhat Scout couldn't see: meetings, email, Slack, tickets.", file=out)
+    if from_installer:
+        print("Setup is next: it connects them, and Scout keeps this current on a schedule.", file=out)
+        return
     print("Connect them and Scout keeps this current on a schedule:", file=out)
     print(f"  {INSTALLER}", file=out)
     print("  (already installed? run: scoutctl setup)", file=out)
@@ -134,10 +149,13 @@ def _json_doc(
     skipped: str | None,
     refused: TargetState | None,
     home: Path,
+    write_error: str | None = None,
 ) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
-        "sources": [{"name": r.name, "counts": r.counts, "skipped": r.skipped} for r in reports],
+        "sources": [
+            {"name": r.name, "counts": r.counts, "skipped": r.skipped, "unreadable": r.unreadable} for r in reports
+        ],
         "top": [
             {
                 "project": name,
@@ -151,7 +169,10 @@ def _json_doc(
         "briefing_by": briefing.by if briefing else None,
         "written": list(result.written) if result else [],
         "kept_edited": list(result.kept_edited) if result else [],
+        "removed": list(result.removed) if result else [],
+        "kept_briefing": result.kept_briefing if result else False,
         "claude_skipped": skipped,
+        "write_error": write_error,
         "write_refused": refused.value if refused else None,
     }
 
@@ -186,18 +207,92 @@ def _print_briefing(view: dict[str, list[dict[str, object]]], by: str, out: Text
                 print(f"      {' · '.join(str(r) for r in e['refs'])}", file=out)  # type: ignore[attr-defined]
 
 
+class _Stopped(BaseException):
+    """The terminal closed or the process was told to stop."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+@contextmanager
+def _stops_cleanly() -> Iterator[None]:
+    """Turn SIGHUP and SIGTERM into an exception, so a running ``claude`` (its own process group) is stopped too."""
+
+    def stop(signum: int, _frame: object) -> NoReturn:
+        raise _Stopped(signum)
+
+    old: dict[int, object] = {}
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        with suppress(ValueError):  # not the main thread
+            if signal.getsignal(sig) is not signal.SIG_IGN:  # nohup: leave it ignored
+                old[sig] = signal.signal(sig, stop)
+    try:
+        yield
+    finally:
+        for signum, handler in old.items():
+            signal.signal(signum, handler)  # type: ignore[arg-type]
+
+
 def run_try(opts: TryOptions, out: TextIO) -> int:
     try:
-        return _run_try(opts, out)
+        with _stops_cleanly():
+            return _run_try(opts, out)
     except KeyboardInterrupt:
         print("Stopped.", file=sys.stderr)
         return 130
+    except _Stopped as exc:
+        return 128 + exc.signum
+
+
+def _said_yes(sent: list[dict[str, str]], out: TextIO) -> bool:
+    """Show every snippet in ``sent`` and ask. Only a typed yes counts: Enter, end of input, anything typed before the
+    question was shown, or no terminal to ask on all mean no."""
+    if not sys.stdin.isatty():
+        print("\nThere's no terminal to ask on, so nothing goes to Claude.", file=out)
+        return False
+    print(f"\nClaude can turn these {_count(len(sent), 'snippet')} into a first briefing. All it would get:", file=out)
+    for p in sent:
+        print(f"  {p['id']:<4} {p['project']} · {p['kind']} · {p['age']} · {p['text']}", file=out)
+    out.flush()
+    try:
+        import termios
+
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except (ImportError, OSError, ValueError, termios.error):
+        return False  # can't rule out an answer typed before the question
+    out.write(f"\n{QUESTION}")
+    out.flush()
+    try:
+        answer = sys.stdin.readline()
+    except (OSError, ValueError):
+        answer = ""
+    if not answer.endswith("\n"):
+        print(file=out)
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def _refuse(opts: TryOptions, out: TextIO) -> int:
+    """The target can't take a seed folder, so stop before reading or sending anything."""
+    if opts.as_json:
+        doc = _json_doc([], [], None, None, None, TargetState.FOREIGN, opts.home)
+        print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
+        return 1
+    shown = _tilde(opts.vault, opts.home)
+    if os.path.isdir(opts.vault) and not os.access(opts.vault, os.R_OK | os.X_OK):
+        why = f"Scout can't open {shown} (permission denied)"
+    else:
+        why = f"{shown} isn't empty and wasn't made by scoutctl try"
+    print(f"{why}, so nothing was read or written.\nPick an empty folder with --vault.", file=out)
+    return 1
 
 
 def _run_try(opts: TryOptions, out: TextIO) -> int:
     now = opts.now or datetime.now(UTC)
     home = opts.home
     text = not opts.as_json
+    if not (opts.no_write or opts.dry_run) and target_state(opts.vault) is TargetState.FOREIGN:
+        return _refuse(opts, out)
     ctx = MineContext(
         home=home,
         claude_home=opts.claude_home,
@@ -236,13 +331,24 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
 
     briefing: Briefing | None = None
     skipped: str | None = None
+    sent = claude.payload(items, now)  # what ask() sends: the same items, the same clock, no second scan
     if not items:
         skipped = "nothing to summarise"
         if text:
             print(f"\nClaude step skipped: {skipped}.", file=out)
-    elif not opts.local_only:
+    elif opts.from_installer and not opts.local_only and (opts.as_json or not _said_yes(sent, out)):
+        skipped = DECLINED
         if text:
-            print("\nWriting your briefing with Claude (short, redacted snippets; --local-only skips this)…", file=out)
+            print("Nothing was sent. Here is the local version.", file=out)
+    elif not opts.local_only:
+        n = _count(len(sent), "short, redacted snippet")
+        if opts.from_installer:
+            print("\nWriting your briefing with Claude…", file=out)
+        else:
+            print(
+                f"\nAbout to send {n} to Claude for your briefing (--local-only sends nothing; --dry-run shows them)…",
+                file=out if text else sys.stderr,
+            )
         started = time.monotonic()
         try:
             briefing = opts.ask(items, now)
@@ -261,26 +367,35 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
 
     result: WriteResult | None = None
     refused: TargetState | None = None
+    write_error: str | None = None
     if not opts.no_write:
-        tz = config.resolve_timezone(opts.vault if (opts.vault / "scout-config.yaml").is_file() else None)
+        tz = config.resolve_timezone(opts.vault if os.path.isfile(opts.vault / "scout-config.yaml") else None)
         try:
             result = write_vault(
-                opts.vault, briefing, items, mined.reports, now=now, tz=tz, engine_version=_engine_version()
+                opts.vault,
+                briefing,
+                items,
+                mined.reports,
+                now=now,
+                tz=tz,
+                engine_version=_engine_version(),
+                keep_claude=not opts.local_only,
             )
         except TargetRefused as exc:
             refused = exc.state
         except OSError as exc:
-            print(
-                f"Couldn't write to {_tilde(opts.vault, home)}: {exc.strerror or exc}",
-                file=sys.stderr if opts.as_json else out,
-            )
-            return 1
+            write_error = f"Couldn't write to {_tilde(opts.vault, home)}: {exc.strerror or exc}"
+            if text:
+                print(write_error, file=out)
+                return 1
 
     if opts.as_json:
-        doc = _json_doc(mined.reports, rank.top_by_project(items, now), briefing, result, skipped, refused, home)
+        doc = _json_doc(
+            mined.reports, rank.top_by_project(items, now), briefing, result, skipped, refused, home, write_error
+        )
         doc["briefing"] = view
         print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
-        return 0
+        return 1 if write_error else 0
 
     print(file=out)
     vault_shown = _tilde(opts.vault, home)
@@ -296,14 +411,18 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
             "Pick an empty folder with --vault.",
             file=out,
         )
+    elif result is not None and result.kept_briefing:
+        print(f"Claude's briefing from earlier today is still in {vault_shown}; nothing was changed.", file=out)
     elif result is not None:
         for rel in result.written:
             print(f"✅ {vault_shown}/{rel}", file=out)
         for rel in result.kept_edited:
             print(f"✋ {vault_shown}/{rel} (you edited it, so it was left alone)", file=out)
-        if not result.written and not result.kept_edited:
+        for rel in result.removed:
+            print(f"🗑  {vault_shown}/{rel} (an earlier try wrote it; out of date, so it was removed)", file=out)
+        if not (result.written or result.kept_edited or result.removed):
             print("Nothing new to write.", file=out)
     else:
         print("--no-write: nothing was written.", file=out)
-    _print_handoff(out)
+    _print_handoff(out, from_installer=opts.from_installer)
     return 0

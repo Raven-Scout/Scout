@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
+import pty
+import signal
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -289,6 +293,66 @@ def test_try_write_oserror_is_one_line(fake_ask: list[int], monkeypatch: pytest.
     assert "Traceback" not in result.output
 
 
+def test_a_write_failure_under_json_is_still_json(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    def _deny(*a: object, **k: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(run_mod, "write_vault", _deny)
+    _fake_home(Path.home())
+    result = _invoke("--json")
+    assert result.exit_code == 1
+    doc = json.loads(result.stdout)
+    assert doc["write_error"] == "Couldn't write to ~/Scout: Permission denied" and doc["written"] == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_a_folder_scout_cannot_open_is_refused_before_anything_is_read(
+    fake_ask: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_home(Path.home())
+    monkeypatch.delenv("SCOUT_DATA_DIR", raising=False)
+    monkeypatch.chdir(Path.home())
+    vault = Path.home() / "Scout"
+    vault.mkdir()
+    vault.chmod(0)
+    try:
+        shown, as_json = runner.invoke(cli.app, ["try"]), runner.invoke(cli.app, ["try", "--json"])
+        preview = runner.invoke(cli.app, ["try", "--no-write", "--local-only"])
+    finally:
+        vault.chmod(0o755)
+    assert shown.exit_code == 1 and "Scout can't open ~/Scout (permission denied)" in shown.stdout
+    assert as_json.exit_code == 1 and json.loads(as_json.stdout)["write_refused"] == "foreign"
+    assert preview.exit_code == 0, preview.output
+    assert fake_ask == []
+
+
+def test_try_says_it_is_about_to_send_before_it_sends(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _ask(items: list[Item], now: datetime, **_: object) -> Briefing:
+        print("SENT")
+        return _briefing(items)
+
+    monkeypatch.setattr(claude_mod, "ask", _ask)
+    _fake_home(Path.home())
+    before, sent, _ = _invoke().stdout.partition("SENT")
+    assert sent and "About to send 3 short, redacted snippets to Claude" in before and "--local-only" in before
+    assert "About to send" in _invoke("--json").stderr
+
+
+def test_try_reports_kept_and_removed_files(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_home(Path.home())
+    assert _invoke().exit_code == 0
+
+    def _down(*a: object, **k: object) -> Briefing:
+        raise ClaudeUnavailable("offline")
+
+    with monkeypatch.context() as m:
+        m.setattr(claude_mod, "ask", _down)
+        assert "Claude's briefing from earlier today is still in ~/Scout" in _invoke().stdout
+    (Path.home() / "notes" / "today.md").unlink()
+    result = _invoke()
+    assert "knowledge-base/projects/notes/notes.md (an earlier try wrote it" in result.stdout
+
+
 def test_try_ctrl_c_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
     def _interrupt(items: list[Item], now: datetime, **_: object) -> Briefing:
         raise KeyboardInterrupt
@@ -358,8 +422,9 @@ def test_try_on_foreign_folder_asks_for_an_empty_one(fake_ask: list[int]) -> Non
     vault.mkdir()
     (vault / "thesis.md").write_text("mine")
     result = _invoke(vault=vault)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "--vault" in result.stdout and "empty" in result.stdout
+    assert "Claude Code sessions" not in result.stdout and fake_ask == []  # stopped before reading or sending
     assert sorted(p.name for p in vault.iterdir()) == ["thesis.md"]
 
 
@@ -416,3 +481,89 @@ def test_first_run_imports_never_load_plugin_root_modules() -> None:
     loaded = json.loads(out.strip().splitlines()[-1])
     hit = [m for m in loaded if m.startswith(BANNED)]
     assert hit == []
+
+
+# --- asking first (the real terminal runs are in test_first_run_terminal.py) ------------------------------------------
+
+
+class _Asked(io.StringIO):
+    """Output that types ``answer`` on the terminal as soon as the question shows."""
+
+    def __init__(self, terminal: int, answer: bytes) -> None:
+        super().__init__()
+        self.terminal, self.answer = terminal, answer
+
+    def write(self, text: str) -> int:
+        if run_mod.QUESTION in text:
+            os.write(self.terminal, self.answer)
+        return super().write(text)
+
+
+SENT = [{"id": "s1", "project": "app", "kind": "session_ask", "text": "finish the install path", "age": "2h"}]
+
+
+@pytest.mark.parametrize(("answer", "expected"), [(b"y\n", True), (b"Yes\n", True), (b"n\n", False), (b"\x04", False)])
+def test_only_a_typed_yes_counts(monkeypatch: pytest.MonkeyPatch, answer: bytes, expected: bool) -> None:
+    master, slave = pty.openpty()
+    try:
+        with os.fdopen(slave, encoding="utf-8") as stdin:
+            monkeypatch.setattr(sys, "stdin", stdin)
+            out = _Asked(master, answer)
+            assert run_mod._said_yes(SENT, out) is expected
+    finally:
+        os.close(master)
+    assert "s1   app · session_ask · 2h · finish the install path" in out.getvalue()
+
+
+def test_a_terminal_that_cannot_be_used_means_no(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    class Stdin:
+        def __init__(self, fd: int) -> None:
+            self.fd = fd
+
+        def isatty(self) -> bool:
+            return True
+
+        def fileno(self) -> int:
+            return self.fd
+
+        def readline(self) -> str:
+            raise OSError("the terminal went away")
+
+    with (tmp_path / "plain").open("w+") as plain:
+        monkeypatch.setattr(sys, "stdin", Stdin(plain.fileno()))
+        out = io.StringIO()
+        assert run_mod._said_yes(SENT, out) is False
+        assert run_mod.QUESTION not in out.getvalue()
+    master, slave = pty.openpty()
+    try:
+        monkeypatch.setattr(sys, "stdin", Stdin(slave))
+        assert run_mod._said_yes(SENT, io.StringIO()) is False
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_the_installer_sends_only_after_a_yes(fake_ask: list[int], monkeypatch: pytest.MonkeyPatch, yes: bool) -> None:
+    monkeypatch.setattr(run_mod, "_said_yes", lambda sent, out: yes)
+    _fake_home(Path.home())
+    out = _invoke("--from-installer").stdout
+    assert bool(fake_ask) is yes
+    assert ("Nothing was sent. Here is the local version." in out) is not yes
+    assert "Setup is next" in out and "About to send" not in out
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM])
+def test_a_closed_terminal_or_a_stop_ends_the_run(monkeypatch: pytest.MonkeyPatch, sig: signal.Signals) -> None:
+    before = signal.getsignal(sig)
+
+    def _ask(items: list[Item], now: datetime, **_: object) -> Briefing:
+        os.kill(os.getpid(), sig)
+        time.sleep(5)
+        raise AssertionError("not stopped")
+
+    monkeypatch.setattr(claude_mod, "ask", _ask)
+    _fake_home(Path.home())
+    assert _invoke().exit_code == 128 + sig
+    assert not (Path.home() / "Scout").exists()
+    assert signal.getsignal(sig) == before

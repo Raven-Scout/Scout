@@ -225,14 +225,52 @@ def test_claudes_reply_loses_control_and_bidi_characters() -> None:
     assert not re.search(CONTROL, claude._sanitize(nasty))
 
 
-def test_timeout_is_reported_by_killed_exit() -> None:
-    with pytest.raises(ClaudeUnavailable, match=r"Claude took longer than 120 s"):
-        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (-15, _result("x"), []))
+@pytest.mark.parametrize("code", [-15, -9, 143, 1])
+@pytest.mark.parametrize("events", [[], _result("x"), _result("x", is_error=True)], ids=["no-init", "reply", "error"])
+def test_a_timeout_is_told_by_the_clock(monkeypatch: pytest.MonkeyPatch, code: int, events: list) -> None:
+    ticks = iter([0.0, 121.0])
+    monkeypatch.setattr(claude, "_clock", lambda: next(ticks))
+    with pytest.raises(ClaudeUnavailable, match=r"^Claude took longer than 120 s$"):
+        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (code, events, []))
 
 
-def test_timeout_before_init_is_still_a_timeout() -> None:
-    with pytest.raises(ClaudeUnavailable, match=r"Claude took longer than 120 s"):
-        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (-15, [], []))
+def test_a_plain_not_logged_in_is_named() -> None:
+    with pytest.raises(ClaudeUnavailable, match="isn't signed in"):
+        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (1, [], ["Not logged in"]))
+
+
+def test_an_early_signal_is_not_called_a_timeout() -> None:
+    with pytest.raises(ClaudeUnavailable, match=r"^claude was stopped by signal 9$"):
+        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (-9, [], []))
+
+
+@pytest.mark.parametrize(
+    ("said", "reason"),
+    [
+        ("Invalid API key · Please run /login", "isn't signed in"),
+        ("Not logged in", "isn't signed in"),
+        ("Usage limit reached, resets at 5pm", "claude reported an error: Usage limit reached, resets at 5pm"),
+    ],
+)
+def test_the_reason_is_claudes_own_even_when_it_exits_1(said: str, reason: str) -> None:
+    with pytest.raises(ClaudeUnavailable, match=reason):
+        claude.ask([_item(1)], NOW, runner=lambda *a, **k: (1, _result(said, is_error=True), []))
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        _raise(UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")),
+        lambda *a, **k: (0, _result('{"focus": ' + "[" * 200_000), []),
+        lambda *a, **k: (0, _result('{"focus": ' + "[" * 200_000 + "]" * 200_000 + "}"), []),
+        lambda *a, **k: (0, _result('{"focus": [], "todo": [], "watching": []}'), []),
+        lambda *a, **k: (0, _result('{"focus": [{"title": "Fix it", "ids": ["N1"]}]}'), []),
+    ],
+    ids=["not-utf8", "deep-open", "deep-closed", "all-empty", "only-unknown-ids"],
+)
+def test_unusable_output_falls_back(runner) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(ClaudeUnavailable):
+        claude.ask([_item(1)], NOW, runner=runner)
 
 
 def test_ask_sends_exactly_prompt_text() -> None:
@@ -240,7 +278,7 @@ def test_ask_sends_exactly_prompt_text() -> None:
 
     def runner(argv: list[str], stdin: str, **_: object) -> tuple[int, list[dict[str, object]], list[str]]:
         seen.append(stdin)
-        return 0, _result(_reply(focus=[], todo=[], watching=[])), []
+        return 0, _result(_reply(focus=[{"title": "Fix it", "ids": ["n1"]}])), []
 
     items = [_item(1), _item(2)]
     claude.ask(items, NOW, runner=runner)
