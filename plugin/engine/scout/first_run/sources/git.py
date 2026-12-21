@@ -88,7 +88,7 @@ def _scan_candidates(ctx: MineContext) -> list[Path]:
         except OSError:
             continue
         for d in level1:
-            if (d / ".git").exists():
+            if os.path.exists(d / ".git"):  # not Path.exists(), which raises on an unreadable folder
                 found.append(d)
                 continue
             if d.name in _SKIP_DIRS:
@@ -96,7 +96,9 @@ def _scan_candidates(ctx: MineContext) -> list[Path]:
             try:
                 found.extend(
                     sorted(
-                        c for c in d.iterdir() if c.is_dir() and not c.name.startswith(".") and (c / ".git").exists()
+                        c
+                        for c in d.iterdir()
+                        if c.is_dir() and not c.name.startswith(".") and os.path.exists(c / ".git")
                     )
                 )
             except OSError:

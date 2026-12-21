@@ -161,7 +161,7 @@ def note_roots(ctx: MineContext, repo_roots: list[Path]) -> list[tuple[str, Path
 def _pruned(d: Path, ctx: MineContext) -> bool:
     if d.name.startswith(".") or d.name.lower() in _SKIP_DIRS:
         return True
-    return (d / "scout-config.yaml").exists() or _same(d, ctx.vault)
+    return os.path.exists(d / "scout-config.yaml") or _same(d, ctx.vault)
 
 
 def _markdown_files(root: Path, ctx: MineContext) -> Iterator[Path]:

@@ -8,6 +8,7 @@ Transcripts are read-only and bounded: the head is scanned for at most 20 user p
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from collections.abc import Iterator
@@ -228,7 +229,7 @@ def session_cwds(ctx: MineContext) -> list[Path]:
     """Distinct recorded working directories of in-window sessions that still exist, newest first."""
     out: list[Path] = []
     for s in _sessions(ctx):
-        if s.cwd not in out and s.cwd.is_dir():
+        if s.cwd not in out and os.path.isdir(s.cwd):
             out.append(s.cwd)
     return out
 
