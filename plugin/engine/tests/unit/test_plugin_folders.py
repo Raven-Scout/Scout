@@ -56,9 +56,8 @@ class World:
 
     def notes(self) -> str:
         """What the doctor is told."""
-        warnings, notes = bootstrap_doctor._check_plugin_folders(vault=self.vault, home=self.home)
-        assert not notes
-        return "\n".join(warnings)
+        warnings, links = bootstrap_doctor._check_plugin_folders(vault=self.vault, home=self.home)
+        return "\n".join([*warnings, *links])
 
     def denied(self, path: Path) -> bool:
         """Whether a run is refused a write to ``path``, asserting that the hooks and the sandbox agree."""
@@ -283,9 +282,12 @@ def test_an_installed_plugin_that_is_a_link_is_protected_where_it_leads(world: W
     holds = world.store / "cache" / "m" / "q" / "1.0"
     holds.mkdir(parents=True)
     (holds / "hooks").symlink_to(part)
-    if listed:
-        rows = {"p@m": [{"installPath": str(linked)}], "q@m": {"installPath": str(holds)}, "r@m": ["odd"]}
-        world.json(world.store / "installed_plugins.json", {"plugins": rows})
+    rows = {"p@m": [{"installPath": str(linked)}], "q@m": {"installPath": str(holds)}, "r@m": ["odd"]}
+    listing = world.json(world.store / "installed_plugins.json", {"plugins": rows})
+    if not listed:  # those of the last run's start count while the list can't be read
+        launch.remember_plugin_folders(world.vault, world.env)
+        listing.write_text("{")
+        assert "can't be read in full" in world.notes()
     assert world.denied(outside / "x")
     assert world.denied(part / "x")
     assert not world.denied(world.home / "work" / "other")
@@ -328,7 +330,7 @@ def test_a_marketplace_holding_the_vault_or_home_is_protected_by_its_parts(world
     world.local_market("./")
     other = world.home / "code" / "other"
     other.mkdir(parents=True, exist_ok=True)
-    (world.market / "a-link").symlink_to(other)  # in a folder too broad to protect whole, so not followed
+    (world.market / "a-link").symlink_to(other)
     assert not world.denied(other / "x")
     assert world.denied(world.market / ".claude-plugin" / "marketplace.json")
     assert world.denied(world.market / "hooks" / "hooks.json")
@@ -395,7 +397,7 @@ def test_a_link_that_leads_round_in_a_ring_ends(world: World) -> None:
     assert not world.denied(world.vault / "notes" / "a.md")
 
 
-@pytest.mark.parametrize("limit", ["MAX_ENTRIES", "MAX_TOTAL", "MAX_SECONDS"])
+@pytest.mark.parametrize("limit", ["MAX_TOTAL", "MAX_SECONDS"])
 def test_the_doctor_says_when_a_folder_is_too_big_to_look_through(
     world: World, monkeypatch: pytest.MonkeyPatch, limit: str
 ) -> None:
@@ -837,3 +839,239 @@ def test_a_skills_folder_linked_to_where_runs_write_doesnt_close_it(world: World
     (world.claude / "skills").symlink_to(notes)
     assert world.denied(world.claude / "skills")
     assert not world.denied(notes / "a.md")
+
+
+# -- where runs write is a folder, not a link in its place -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", [*(f"vault/{n}" for n in hook_paths.RUN_FOLDERS), "home/.claude/projects", "home/.claude/plugins/data"]
+)
+def test_a_link_in_place_of_a_folder_runs_write_in_opens_nothing(world: World, name: str) -> None:
+    world.local_market("./one")
+    one = world.market / "one"
+    one.mkdir()
+    (world.home.parent / name).symlink_to(one)
+    assert world.denied(one / "x")
+
+
+def test_a_link_in_place_of_the_temp_folder_opens_nothing(world: World) -> None:
+    world.local_market("./one")
+    one = world.market / "one"
+    (one / "deep").mkdir(parents=True)
+    temp = world.home.parent / "temp"
+    temp.symlink_to(one)
+    for tmpdir in (temp, temp / "deep"):
+        world.env["TMPDIR"] = str(tmpdir)
+        assert world.denied(one / "x") and world.denied(one / "deep" / "x")
+
+
+def test_the_systems_own_links_dont_hide_a_temp_folder(tmp_path: Path) -> None:
+    for path in ("/tmp", "/var/tmp"):
+        assert hook_paths._is_itself(Path(path)), path
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert hook_paths._is_itself(tmp_path.resolve() / "real") and not hook_paths._is_itself(tmp_path / "link")
+
+
+def test_the_folders_runs_keep_records_in_are_never_moved(world: World) -> None:
+    rules = sbx.build_rules(world.vault, world.env)
+    for folder in (world.vault / ".scout-logs", world.claude / "projects", world.store / "data"):
+        assert sbx.decide(rules, str(folder), "unlink") == "deny"
+        assert sbx.decide(rules, f"{folder}/x") == "allow" == sbx.decide(rules, f"{folder}/x", "unlink")
+
+
+# -- a link where a component is read --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "read"),
+    [
+        ("home/.claude/skills", "vault/skills", "foo/SKILL.md"),
+        ("home/.claude/skills/foo", "vault/skills/foo", "reference.md"),
+        ("home/.claude/commands", "vault/commands", "x.md"),
+        ("home/.claude/commands/team/a", "vault/commands", "b/x.md"),
+        ("home/.claude/skills", "home/.scout-worktrees/x/skills", "foo/SKILL.md"),
+        ("home/code/market/one/hooks", "vault/tools/hooks", "hooks.json"),
+        ("home/code/market/one/skills", "vault/skills", "bar/SKILL.md"),
+        ("home/code/market/one/commands/x", "vault/one-skill", "x.md"),
+        ("home/code/market/one/Skills", "vault/skills", "bar/SKILL.md"),
+    ],
+)
+def test_a_linked_component_in_the_vault_is_protected_whole(world: World, link: str, target: str, read: str) -> None:
+    root = world.home.parent
+    world.local_market("./one")
+    (root / target / read).parent.mkdir(parents=True)
+    (root / target / read).write_text("x")
+    (root / link).parent.mkdir(parents=True, exist_ok=True)
+    (root / link).symlink_to(root / target)
+    assert world.denied(root / target / read)
+    assert not world.denied(root / target.split("/")[0] / "notes.md")
+    assert f"{root / target}, so runs can't write there" in world.notes()
+
+
+@pytest.mark.parametrize("name", ["knowledge-base", "action-items", ".scout-logs", ""])
+def test_a_linked_component_never_closes_what_every_run_writes(world: World, name: str) -> None:
+    target = world.vault / name
+    target.mkdir(exist_ok=True)
+    (world.claude / "skills").mkdir()
+    (world.claude / "skills" / "kb").symlink_to(target)
+    assert not world.denied(target / "a.md")
+    assert world.denied(target / "SKILL.md")
+
+
+def test_a_link_that_closes_a_folder_many_programs_use_is_said(world: World) -> None:
+    world.local_market("./one")
+    (world.market / "one").mkdir()
+    for name in ("Library", ".cache", "mine"):
+        (world.home / name).mkdir()
+        (world.market / "one" / name).symlink_to(world.home / name)
+    notes = world.notes()
+    for name in ("Library", ".cache"):
+        assert world.denied(world.home / name / "x") and f"{world.home / name}, so runs can't write there" in notes
+    assert str(world.home / "mine") not in notes
+
+
+def test_the_owner_can_mark_a_links_warning_reviewed_and_no_other(world: World) -> None:
+    world.local_market("./one")
+    (world.market / "one").symlink_to(world.vault)
+    (world.claude / "settings.json").write_text("{")
+    warnings, links = bootstrap_doctor._check_plugin_folders(vault=world.vault, home=world.home)
+    assert [str(world.vault) in line for line in links] == [True]
+    assert len(warnings) == 1 and "settings.json" in warnings[0]
+
+
+# -- limits ----------------------------------------------------------------------------------------------------------
+
+
+def linked(world: World, count: int, to: str, below: str = "") -> Path:
+    """A plugin with ``count`` links, each to a file or folder of its own outside it, or into the plugin itself."""
+    world.local_market("./one")
+    one = world.market / "one"
+    (one / "real").mkdir(parents=True)
+    for n in range(count):
+        target = one / "real"
+        if to != "inside":
+            target = world.home / "out" / below / f"t{n}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.mkdir() if to == "folder" else target.write_text("x")
+        (one / f"l{n}").symlink_to(target)
+    return one
+
+
+def places(world: World) -> list[plugin_folders.Place]:
+    return hook_paths.plugin_scan(world.vault, world.env).places()
+
+
+def test_links_that_stay_inside_a_plugin_add_nothing(world: World) -> None:
+    linked(world, 50, "inside")
+    installed = world.store / "cache" / "m" / "p" / "1"
+    (installed / "node_modules" / ".bin").mkdir(parents=True)
+    for n in range(50):
+        (installed / "node_modules" / ".bin" / f"t{n}").symlink_to("../x")
+    world.json(world.store / "installed_plugins.json", {"plugins": {"p@m": [{"installPath": str(installed)}]}})
+    assert {Path(p.path) for p in places(world)} == {world.market / ".claude-plugin", world.market / "one"}
+
+
+@pytest.mark.parametrize("limit", ["MAX_PLACES", "MAX_BYTES", "MAX_NAMES"])
+def test_folders_come_first_when_there_are_too_many_places(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    linked(world, 60, "file")
+    for n in range(5):
+        (world.home / f"d{n}").mkdir()
+        (world.market / "one" / f"z{n}").symlink_to(world.home / f"d{n}")
+    every = places(world)
+    assert len(every) == 67 and "left out" not in world.notes()
+    # about half of them, whatever the length of the temp folder's path
+    half = {"MAX_PLACES": 40, "MAX_BYTES": sum(len(p.path) for p in every[:40]), "MAX_NAMES": len(every[0].path) + 200}
+    monkeypatch.setattr(plugin_folders, limit, half[limit])
+    some = places(world)
+    assert 7 < len(some) <= 60 and some == every[: len(some)]
+    assert [p.tree for p in some] == [True] * 7 + [False] * (len(some) - 7)
+    assert f"{67 - len(some)} left out" in world.notes()  # the doctor asks for the places itself
+
+
+def test_the_size_counts_the_folders_above_each_place_once() -> None:
+    def fit(*paths: str) -> int:
+        return plugin_folders._that_fit([plugin_folders.Place(p, True) for p in paths])
+
+    for limit, value in (("MAX_BYTES", len("/aa/bb/c/aa/bb/aa/aa/bb/d")), ("MAX_NAMES", len("/aa/bb/c/d"))):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(plugin_folders, limit, value)
+            assert fit("/aa/bb/c", "/aa/bb/d") == 2 and fit("/aa/bb/c", "/aa/xx/d") == 1
+            assert fit("/aa/bb/c", "/aa/bb/d", "/e") == 2
+
+
+def test_the_time_for_all_of_it_is_checked_between_links(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    one = linked(world, 200, "folder")
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += plugin_folders.MAX_SECONDS / 100
+        return now[0]
+
+    monkeypatch.setattr(plugin_folders.time, "monotonic", clock)
+    looked = []
+    real = plugin_folders.Scan._resolve
+    monkeypatch.setattr(plugin_folders.Scan, "_resolve", lambda self, p: looked.append(p) or real(self, p))
+    scan = hook_paths.plugin_scan(world.vault, world.env)
+    assert str(one) in {p.path for p in scan.places()}
+    assert len(looked) < 120 and len([n for n in scan.notes if "may be missed" in n]) == 1
+
+
+def test_what_a_session_reads_first_is_looked_at_first(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    linked(world, 0, "file")
+    for n in range(30):
+        (world.market / "one" / f"f{n}").write_text("x")
+    skill = world.home / "dot" / "skill"
+    skill.mkdir(parents=True)
+    (world.claude / "skills").mkdir()
+    (world.claude / "skills" / "one").symlink_to(skill)
+    monkeypatch.setattr(plugin_folders, "MAX_TOTAL", 10)
+    assert world.denied(skill / "SKILL.md") and "may be missed" in world.notes()
+
+
+def test_a_hook_looks_at_less(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    one = linked(world, 0, "file")
+    for n in range(30):
+        (one / f"f{n}").write_text("x")
+    monkeypatch.setattr(plugin_folders, "HOOK_ENTRIES", 10)
+
+    def short(quick: bool) -> bool:
+        return any("may be missed" in n for n in hook_paths.plugin_scan(world.vault, world.env, quick=quick).notes)
+
+    assert short(quick=True) and not short(quick=False)
+    monkeypatch.setattr(plugin_folders, "HOOK_ENTRIES", 100)
+    assert not short(quick=True)
+    monkeypatch.setattr(plugin_folders, "HOOK_SECONDS", -1.0)
+    assert short(quick=True) and not short(quick=False)
+
+
+def test_a_git_folder_isnt_looked_through(world: World) -> None:
+    one = linked(world, 0, "file")
+    out = world.home / "out"
+    out.mkdir()
+    (one / ".git").mkdir()
+    (one / ".git" / "x").symlink_to(out)
+    assert not world.denied(out / "y") and world.denied(one / ".git" / "config")
+
+
+def test_a_review_of_many_links_names_each(world: World) -> None:
+    world.local_market("./one")
+    (world.market / "one").mkdir()
+    for n in range(bootstrap_doctor.MAX_PLUGIN_FOLDER_LINES + 2):
+        (world.vault / f"v{n}").mkdir()
+        (world.market / "one" / f"l{n}").symlink_to(world.vault / f"v{n}")
+    _, links = bootstrap_doctor._check_plugin_folders(vault=world.vault, home=world.home)
+    assert len(links) == bootstrap_doctor.MAX_PLUGIN_FOLDER_LINES + 1 and "and 2 more" in links[-1]
+    assert all(str(world.vault / f"v{n}") in "\n".join(links) for n in range(7))
+
+
+def test_a_used_up_limit_is_said_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.local_market("./one", "./two")
+    for name in ("one", "two"):
+        (world.market / name / "deep").mkdir(parents=True)
+    monkeypatch.setattr(plugin_folders, "MAX_TOTAL", 1)
+    assert world.notes().count("may be missed") == 1
+    assert world.denied(world.market / "one" / "x") and world.denied(world.market / "two" / "x")

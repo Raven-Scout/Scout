@@ -785,21 +785,27 @@ def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[s
 
 
 def _check_plugin_folders(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
-    """What runs could still change of the folders Claude Code loads plugins from, and why: (warnings, notes)."""
+    """The folders Claude Code loads plugins from: (what couldn't be read, what each link of the owner's means for
+    where runs write). The owner may mark the second kind reviewed: its text names the link and where it leads, so it
+    is back when either changes."""
     import os
+
+    def shown(found: list[str], *, name_all: bool = False) -> list[str]:
+        out = [f"plugin folders: {note}" for note in found[:MAX_PLUGIN_FOLDER_LINES]]
+        if rest := found[len(out) :]:  # named when they can be reviewed: a review holds for the text it was given
+            out.append(
+                f"plugin folders: and {len(rest)} more like these" + (f": {'; '.join(rest)}" if name_all else "")
+            )
+        return out
 
     try:
         from scout.kb import hook_paths
 
         scan = hook_paths.plugin_scan(vault, {**os.environ, "HOME": str(home)} if home is not None else os.environ)
         scan.places()  # its own limit is said too
-        found = scan.notes
+        return shown(scan.notes), shown(scan.on_links, name_all=True)
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         return [f"plugin folders: couldn't check ({e})"], []
-    shown = [f"plugin folders: {note}" for note in found[:MAX_PLUGIN_FOLDER_LINES]]
-    if len(found) > len(shown):
-        shown.append(f"plugin folders: and {len(found) - len(shown)} more like these")
-    return shown, []
 
 
 def _run_broker_notes(vault: Path) -> list[str]:
@@ -2234,9 +2240,9 @@ def run_doctor(
         warnings.extend(protection(sandbox_warnings))
         notes.extend(sandbox_notes)
         if "claude-code" in runtimes:
-            folder_warnings, folder_notes = _check_plugin_folders(vault=vault, home=home)
+            folder_warnings, link_warnings = _check_plugin_folders(vault=vault, home=home)
             warnings.extend(protection(folder_warnings))
-            notes.extend(folder_notes)
+            warnings.extend(link_warnings)
         # How those runs sign in, per runtime. Claude Code: the interactive login or a stored long-lived token.
         for runtime_id, slots in runtimes.items():
             if runtime_id == "claude-code":

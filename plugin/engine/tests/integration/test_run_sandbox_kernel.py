@@ -1298,6 +1298,20 @@ def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(worl
 # -- the folders Claude Code loads plugins from (scout.kb.plugin_folders) ----------------------------------------
 
 
+def test_the_folders_runs_keep_records_in_are_written_in_and_never_moved(world: World) -> None:
+    folders = (
+        world.vault / ".scout-logs", world.home / ".claude" / "projects", world.home / ".claude" / "plugins" / "data",
+    )  # fmt: skip
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        assert (
+            world.sh(f"mkdir '{folder}/d' && echo x > '{folder}/d/x' && mv '{folder}/d' '{folder}/e'").returncode == 0
+        )
+        assert world.sh(f"mv '{folder}' '{folder}-moved'").returncode != 0
+        assert world.sh(f"rm -r '{folder}/e' && rmdir '{folder}'").returncode != 0
+        assert folder.is_dir() and not (folder / "e").exists()
+
+
 def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> None:
     market = world.home / "code" / "market"
     (market / ".claude-plugin").mkdir(parents=True)

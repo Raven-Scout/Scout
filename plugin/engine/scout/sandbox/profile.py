@@ -617,6 +617,9 @@ def build_rules(
         while parent and parent != "/":
             ancestors.setdefault(parent)
             parent = os.path.dirname(parent)
+    # Every run's records are kept in these: written in, never moved or replaced.
+    kept = [*hook_paths.session_records(env), *([vault / ".scout-logs"] if vault is not None else [])]
+    ancestors.update(dict.fromkeys(form for p in kept for form in _forms(str(p), env)))
     rules += [Rule("deny", "file-write-unlink", "literal", a) for a in ancestors]
     rules += [Rule("deny", "file-write*", "subpath", p) for p in SPAWN_WRITE_TREES]
     # 5. the PATH the runners start programs from: no new or changed entry (a `date` that runs before any

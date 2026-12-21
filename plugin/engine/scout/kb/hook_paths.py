@@ -177,8 +177,7 @@ NOTE_INDEX_NAME = "scout-note-index"
 # token.
 GATE_PROBE_NAME = "scout-gate-probe.json"
 # The local marketplaces and plugin folders the last run's sandbox was built with (scout.kb.plugin_folders): what stays
-# protected when Claude Code's own list can't be read, so a run that could write it could shorten that list. Also a
-# protected token.
+# protected when Claude Code's own list can't be read. Also a protected token.
 PLUGIN_FOLDERS_NAME = "scout-plugin-folders.json"
 
 
@@ -838,18 +837,38 @@ def _run_homes(runs: Path) -> list[Path]:
     return [runs / name for name in names[:MAX_LISTED_RUN_HOMES]]
 
 
+# The vault's own folders that every run writes in.
+RUN_FOLDERS = (
+    ".scout-logs", ".scout-cache", ".scout-state", "action-items", "drafts", "knowledge-base", "knowledge_base",
+)  # fmt: skip
+
+
+def session_records(env: Mapping[str, str]) -> list[Path]:
+    """The folders Claude Code keeps every session's own files in."""
+    return [d / name for d in claude_dirs(env) for name in ("projects", "plugins/data")]
+
+
 def _run_places(vault: Path | None, env: Mapping[str, str]) -> plugin_folders.RunPlaces:
-    """Where runs write: no plugin's folder or link closes it to them (:class:`scout.kb.plugin_folders.RunPlaces`)."""
+    """Where runs write: no plugin's folder or link closes it to them (:class:`scout.kb.plugin_folders.RunPlaces`).
+    Only a folder that is there itself counts, not a link in its place."""
     vaults = [vault] if vault is not None else []
     user_homes = homes(env)
     worktrees = [home / ".scout-worktrees" for home in user_homes]
-    records = [d / name for d in claude_dirs(env) for name in ("projects", "plugins/data")]
-    logs = [v / ".scout-logs" for v in vaults]
+    records = [p for p in session_records(env) if not p.is_symlink()]
+    stores = [p for v in vaults for p in (v / name for name in RUN_FOLDERS) if not p.is_symlink()]
     temp = [Path(p) for p in ("/tmp", "/var/tmp", f"/tmp/claude-{os.getuid()}", tempfile.gettempdir())]
     if env.get("TMPDIR"):
         temp.append(Path(env["TMPDIR"]))
+    temp = [p for p in temp if _is_itself(p)]
     inside = [*vaults, *worktrees, *records]
-    return plugin_folders.RunPlaces([*user_homes, *inside, *logs, *temp], inside, [*logs, *records])
+    logs = [p for p in stores if p.name == ".scout-logs"]
+    return plugin_folders.RunPlaces([*user_homes, *inside, *stores, *temp], inside, [*logs, *records])
+
+
+def _is_itself(path: Path) -> bool:
+    """Whether no link leads to ``path`` but one at the top of the disk, which is the system's (``/tmp``, ``/var``)."""
+    parts = Path(os.path.abspath(path)).parts
+    return os.path.realpath(path) == os.path.join(os.path.realpath(os.path.join(*parts[:2])), *parts[2:])
 
 
 def plugin_scan(vault: Path | None, env: Mapping[str, str], *, quick: bool = False) -> plugin_folders.Scan:
