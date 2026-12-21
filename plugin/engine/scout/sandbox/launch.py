@@ -26,6 +26,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from scout.agent_runtimes.base import SandboxPaths
 from scout.kb.hook_paths import SANDBOX_SWITCH_NAME
@@ -64,15 +65,47 @@ def switch(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
     return True, "default"
 
 
+def _switch_file(env: Mapping[str, str] | None) -> dict[str, Any]:
+    try:
+        data = json.loads(switch_path(env).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# Whether a scheduled run's reads of the vault's notes outside `scoutctl kb` are counted (scout.sandbox.note_reads).
+# No environment variable sets it, and only the brokers' owner side reads it, outside the run's sandbox.
+NOTE_READS_KEY = "note_reads"
+NOTE_READS = ("off", "shadow")
+
+
+def note_reads(env: Mapping[str, str] | None = None) -> str:
+    """The owner's setting. Missing, malformed or unknown is off, which leaves a run's profile as it was."""
+    value = _switch_file(env).get(NOTE_READS_KEY)
+    return value if isinstance(value, str) and value in NOTE_READS else "off"
+
+
+def set_note_reads(value: str, env: Mapping[str, str] | None = None) -> Path:
+    if value not in NOTE_READS:
+        raise ValueError(f"not one of {', '.join(NOTE_READS)}: {value!r}")
+    return _write_switch({NOTE_READS_KEY: value}, env)
+
+
 def set_switch(on: bool, env: Mapping[str, str] | None = None) -> Path:
+    return _write_switch({"scheduled_runs": on}, env)
+
+
+def _write_switch(change: Mapping[str, Any], env: Mapping[str, str] | None) -> Path:
+    """The owner's file with ``change`` made and its other keys kept."""
     path = switch_path(env)
+    data = {**_switch_file(env), **change}
     path.parent.mkdir(parents=True, exist_ok=True)
     # A fresh temp file of our own (mkstemp opens it O_CREAT|O_EXCL, mode 0600), never a fixed name that could
     # already exist as a link to somewhere else; then an atomic rename over the switch.
     fd, tmp = tempfile.mkstemp(prefix=f".{SANDBOX_SWITCH_NAME}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"scheduled_runs": on}) + "\n")
+            f.write(json.dumps(data) + "\n")
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):

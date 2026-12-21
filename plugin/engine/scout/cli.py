@@ -326,6 +326,72 @@ def cli_sandbox_on() -> None:
     typer.echo(f"run sandbox: on (wrote {path})")
 
 
+@sandbox_app.command("note-reads")
+def cli_sandbox_note_reads(
+    value: str | None = typer.Argument(None, help="off | shadow. Without it: what the runs' rows say."),
+    days: int = typer.Option(7, "--days", min=1, help="How many days of runs to count."),
+    as_json: bool = typer.Option(False, "--json", help="Print the state and counts as JSON."),
+) -> None:
+    """Count scheduled runs' reads of the vault's notes outside `scoutctl kb` (shadow), or stop counting (off).
+
+    Shadow refuses nothing. The counts name programs and kinds of store, never a note, and are a minimum: macOS doesn't
+    report every read. While it is on, macOS's own
+    system log on this Mac holds the names of the files read; runs can't read that log. The owner only: a scheduled or
+    engine-launched run is refused (exit 2).
+    """
+    import json
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from scout.sandbox import launch, note_read_shadow
+    from scout.scripts.privacy_migrate import headless_reason
+
+    if value is not None:
+        if value not in launch.NOTE_READS:
+            typer.echo(f"note reads: say one of {', '.join(launch.NOTE_READS)}", err=True)
+            raise typer.Exit(2)
+        why = headless_reason(os.environ)
+        if why:
+            typer.echo(f"refused: {why}. Only the owner may change this; nothing was changed.", err=True)
+            raise typer.Exit(2)
+        launch.set_note_reads(value)
+        typer.echo(f"note reads: {value}, from the next scheduled run")
+        if value == "shadow":
+            typer.echo(
+                "While it is on, macOS's system log on this Mac holds the names of the notes runs read. "
+                "Scheduled runs can't read that log; a sysdiagnose you share could include it."
+            )
+        return
+    found = note_read_shadow.rows(os.environ, since=datetime.now(UTC) - timedelta(days=days))
+    state = {"state": launch.note_reads(), "days": days, **note_read_shadow.summary(found)}
+    if as_json:
+        typer.echo(json.dumps(state))
+        return
+    runs = state["runs"]
+    typer.echo(f"note reads: {state['state']}")
+    typer.echo(
+        f"last {days} days: {runs['reads_seen']} runs with reads seen, {runs['none_seen']} with none seen, "
+        f"{runs['not_recorded']} not recorded"
+    )
+    typer.echo("  The counts are a minimum: macOS doesn't report every read, so none seen doesn't mean none were made.")
+
+    def show(others: dict[str, dict[str, dict[str, int]]], indent: str) -> None:
+        for program, stores in others.items():
+            parts = [f"{store} {how} {n}" for store, hows in stores.items() for how, n in hows.items()]
+            typer.echo(f"{indent}{program}: {', '.join(parts)}")
+
+    show(state["others"], "  ")
+    for burst in state["bursts"]:
+        typer.echo(f"  in a burst, run started {burst['started']}:")
+        show(burst["others"], "    ")
+    for reason, n in state["reasons"].items():
+        typer.echo(f"  {n} × {reason}")
+    for reader, label in (("apple", "Apple's head"), ("python", "Scout's Python")):
+        tests = state["test_reads"][reader]
+        if tests["made"]:
+            typer.echo(f"  test reads by {label}: {tests['seen']} of {tests['made']} reported")
+
+
 protection_app = typer.Typer(help="What protects scheduled runs: sandbox, privacy-check probe, integrity, limits.")
 app.add_typer(protection_app, name="protection")
 
