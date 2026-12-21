@@ -1312,6 +1312,43 @@ def test_the_folders_runs_keep_records_in_are_written_in_and_never_moved(world: 
         assert folder.is_dir() and not (folder / "e").exists()
 
 
+def test_the_logs_rotate_shard_and_prune_as_before(world: World) -> None:
+    """The engine's own log code, run inside the profile: nothing in it moves the folder itself."""
+    logs = world.vault / ".scout-logs"
+    code = """
+import json, sys
+from datetime import UTC, datetime
+from pathlib import Path
+from scout import connector_calls, jsonl_log
+logs = Path(sys.argv[1])
+for n in range(3):  # each finds the file full: made, moved aside, then over the older copy
+    jsonl_log.append(logs / "usage-tracker.jsonl", {"n": n}, max_bytes=1)
+now = datetime(2026, 12, 21, tzinfo=UTC)
+for day in ("2026-01-02", "2026-12-20"):  # a file a day, and the old ones deleted
+    connector_calls.day_path(logs, day).write_text("{}\\n")
+gone = [p.name for p in connector_calls.prune(logs, now=now)]
+(logs / "session-tokens.tmp").write_text("{}\\n")  # a log rewritten whole
+(logs / "session-tokens.tmp").replace(logs / "session-tokens.jsonl")
+print(json.dumps(gone))
+"""
+    (logs / "session-tokens.jsonl").write_text("old\n")
+    done = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", code, str(logs)],
+        cwd=world.vault, env=world.env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == ["connector-calls-2026-01-02.jsonl"]
+    assert (logs / "usage-tracker.jsonl").read_text() == '{"n":2}\n'
+    assert (logs / "usage-tracker.1.jsonl").read_text() == '{"n":1}\n'
+    assert (logs / "session-tokens.jsonl").read_text() == "{}\n"
+    assert {p.name for p in logs.glob("connector-calls-*")} == {"connector-calls-2026-12-20.jsonl"}
+    runs = world.sh(
+        "set -e; cd .scout-logs; echo a >> briefing.log; mv briefing.log briefing.1.log; echo b >> briefing.log; "
+        "mkdir runs; echo c > runs/x.log; mv runs old; rm -r old; rm briefing.1.log; ls"
+    )
+    assert runs.returncode == 0 and "briefing.log" in runs.stdout, runs.stderr
+
+
 def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> None:
     market = world.home / "code" / "market"
     (market / ".claude-plugin").mkdir(parents=True)
