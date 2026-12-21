@@ -68,7 +68,7 @@ _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _CHECKBOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
 _HEADING = re.compile(r"^(#{2,3})\s+(.*)")
 _PERSONAL_SECTION = re.compile(r"\bpersonal\b", re.IGNORECASE)
-_DAILY = re.compile(r"action-items/action-items-[\d-]+\.md")
+_DAILY = re.compile(r"action-items/action-items-\d{4}-\d{2}-\d{2}\.md")
 TEXT_MAX = 70
 NEUTRAL_SUBJECT = "vault update"  # what a commit says when its own words may not be shown
 
@@ -78,6 +78,8 @@ Step = tuple[str, str]  # (a commit's parent, the commit)
 class Shows(Protocol):
     """What a replay may show: a file as it was at a commit, and a line of it."""
 
+    left_out: bool  # set when something the run did isn't shown: the replay says so, and no more
+
     def file_ok(self, rel: str, rev: str) -> bool: ...
 
     def text_ok(self, text: str) -> bool: ...
@@ -85,6 +87,8 @@ class Shows(Protocol):
 
 class _Everything:
     """For a vault of invented data."""
+
+    left_out = False
 
     def file_ok(self, rel: str, rev: str) -> bool:
         return True
@@ -130,6 +134,7 @@ class ItemChange:
     change: str  # new, done, moved
     priority: str
     title: str
+    path: str = ""  # the list it is on
 
 
 @dataclass
@@ -384,11 +389,11 @@ def claims_added(
         return []
     last = steps[-1][1]
     left = {_said(text) for path, note in texts_at(vault, last, touched).items() for text in _claim_bodies(path, note)}
+    kept = [b for b in found.values() if b.said in left]
     bodies = [
         b
-        for b in found.values()
-        if b.said in left
-        and shows.file_ok(b.path, b.rev)
+        for b in kept
+        if shows.file_ok(b.path, b.rev)
         and shows.text_ok(b.text)
         and all(map(shows.text_ok, b.path.removesuffix(".md").split("/")))
     ]
@@ -397,10 +402,14 @@ def claims_added(
     known = set(trackers) | {key[4:].rsplit("-", 1)[0] for key in keys}
     notes = _source_notes(vault, last)
     claims: list[Claim] = []
-    for body in bodies:
+    shown = set(bodies)
+    for body in kept:
         marker = _marker(body.text)
         sources = count_sources(body.text, trackers=known, source_notes=notes)
         if marker is None and sources == 0:
+            continue
+        if body not in shown:
+            shows.left_out = True
             continue
         claims.append(Claim(marker or "cited", _shorten(_plain(body.text)), body.path.removesuffix(".md"), sources))
     return claims
@@ -484,13 +493,12 @@ def queue_added(vault: Path, steps: Sequence[Step], *, shows: Shows = EVERYTHING
         before |= {_queue_key(title) for title, _ in _queue_entries(vault, parent)}
         after = _queue_entries(vault, commit)
         added |= {_queue_key(title) for title, _ in after} - before
-    if not after or not shows.file_ok(QUEUE, steps[-1][1]):
-        return []
-    return [
-        QueueEntry(_shorten(_plain(title)), _marker(" ".join(lines)))
-        for title, lines in after
-        if _queue_key(title) in added and all(shows.text_ok(line) for line in lines)
-    ]
+    mine = [(title, lines) for title, lines in after if _queue_key(title) in added]
+    file_ok = not mine or shows.file_ok(QUEUE, steps[-1][1])
+    ok = [(title, lines) for title, lines in mine if file_ok and all(shows.text_ok(line) for line in lines)]
+    if len(ok) < len(mine):
+        shows.left_out = True
+    return [QueueEntry(_shorten(_plain(title)), _marker(" ".join(lines))) for title, lines in ok]
 
 
 def _queue_key(title: str) -> tuple[str, ...]:
@@ -557,49 +565,66 @@ def _title(item: ActionItem) -> str:
 def item_changes(
     vault: Path, day: str, steps: Sequence[Step], *, shows: Shows = EVERYTHING
 ) -> tuple[list[ItemChange], int] | str:
-    """What the steps did to the day's list: (changes, carried).
+    """What the steps did to the daily lists they touched (more than one when the run went on past midnight; the
+    day's own when they touched none): (changes, carried).
 
-    Each step is compared with the list as it found it: today's when there was one, else the newest one before it
-    (Friday's on a Monday). An item two steps touch counts once, from its first state to its last. With a list
-    missing, the answer says which one: the replay shows that, not "0 new".
+    Each step is compared with the list as it found it: the same day's when there was one, else the newest one
+    before it (Friday's on a Monday). An item two steps touch counts once, from its first state to its last. With a
+    list missing, the answer says which one: the replay shows that, not "0 new".
     """
-    today = f"action-items/action-items-{day}.md"
+    touched = [{f for _, f in _changed(vault, *step, "action-items") if _DAILY.fullmatch(f)} for step in steps]
     found: dict[str, ActionItem | None] = {}  # each item a step touched, as the first one found it
     hidden: set[str] = set()
-    after: _List | None = None
-    for parent, commit in steps:
-        if not texts_at(vault, commit, [today]):
-            after = None
-            continue
-        earlier = [f for f in files_at(vault, parent, "action-items") if _DAILY.fullmatch(f) and f <= today]
-        if not earlier:
-            return "no earlier list to compare"
-        before = _list_at(vault, parent, max(earlier), shows)
-        after = _list_at(vault, commit, today, shows)
-        hidden |= before.hidden | after.hidden
-        for key, item in after.items.items():
-            prev = before.items.get(key)
-            if prev is None or (prev.status, prev.priority) != (item.status, item.priority):
-                found.setdefault(key, prev)
-    if after is None:
+    for (parent, commit), paths in zip(steps, touched, strict=True):
+        for path in sorted(paths):
+            if not texts_at(vault, commit, [path]):
+                continue
+            earlier = [f for f in files_at(vault, parent, "action-items") if _DAILY.fullmatch(f) and f <= path]
+            if not earlier:
+                return "no earlier list to compare"
+            before, after = _list_at(vault, parent, max(earlier), shows), _list_at(vault, commit, path, shows)
+            hidden |= before.hidden | after.hidden
+            for key, item in after.items.items():
+                # An item the step gave a tag has a new key; its title says which one it was.
+                was = item.title if key not in before.items and item.title not in after.items else key
+                if was in before.hidden:
+                    hidden.add(key)
+                if was != key and was in found:
+                    found.setdefault(key, found.pop(was))
+                prev = before.items.get(was)
+                if prev is None or (prev.status, prev.priority) != (item.status, item.priority):
+                    found.setdefault(key, prev)
+    lists = sorted(set().union(*touched)) or [f"action-items/action-items-{day}.md"]
+    last = [(path, _list_at(vault, steps[-1][1], path, shows)) for path in lists if steps]
+    last = [(path, left) for path, left in last if left.items or texts_at(vault, steps[-1][1], [path])]
+    if not last:
         return "no list committed for the day"
     changes: list[ItemChange] = []
     carried = 0
-    for key, item in after.items.items():
+    newest = last[-1][1].items
+    items = {key: (path, item) for path, left in last for key, item in left.items.items()}
+    hidden = hidden.union(*(left.hidden for _, left in last))
+    for key, (path, item) in items.items():
+        change = _change(item, found[key]) if key in found else ""
+        carries = key in newest and item.status != "done" and change != "new"
         if key in hidden:
+            shows.left_out = shows.left_out or bool(change) or carries
             continue
-        prev = found.get(key)
-        done = item.status == "done"
-        if key in found and prev is None:
-            if not done:
-                changes.append(ItemChange("new", item.priority, _title(item)))
-            continue
-        if prev is not None and done and prev.status != "done":
-            changes.append(ItemChange("done", prev.priority or item.priority, _title(item)))
-        elif prev is not None and not done and item.priority and prev.priority and item.priority != prev.priority:
-            changes.append(ItemChange("moved", item.priority, _title(item)))
-        carried += not done
+        if change:
+            prev = found[key]
+            priority = prev.priority if prev and change == "done" else ""
+            changes.append(ItemChange(change, priority or item.priority, _title(item), path))
+        carried += carries
     return changes, carried
+
+
+def _change(item: ActionItem, prev: ActionItem | None) -> str:
+    """What became of an item since ``prev``: ``new``, ``done``, ``moved`` (to another priority) or nothing."""
+    if item.status == "done":
+        return "" if prev and prev.status == "done" else "done"
+    if prev is None:
+        return "new"
+    return "moved" if item.priority and prev.priority and item.priority != prev.priority else ""
 
 
 def uncommitted(vault: Path) -> list[str]:

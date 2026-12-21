@@ -1,7 +1,9 @@
 """scoutctl replay: play a run back in about 20 seconds, in the terminal or as an animated SVG.
 
-On its own it plays the vault's latest run. A recording is an events file made from a run of the vault, or of the eval
-harness, which works on a vault of invented data; the README's replay is one of those (docs/demo/record-replay.sh).
+On its own it plays the vault's latest run. In a terminal it shows the run's text, after a warning. A replay of your
+vault that goes anywhere else (a file, an SVG, a pipe) is saved, and holds no text from the vault
+(scout.replay.saved). A recording is an events file made from a run of the vault, or of the eval harness, which works
+on a vault of invented data; the README's replay is one of those (docs/demo/record-replay.sh).
 
 Top-level imports stay minimal (Typer + stdlib); the work is imported inside each command so scoutctl
 startup is unaffected (tests/perf/test_no_heavy_imports.py).
@@ -22,16 +24,11 @@ if TYPE_CHECKING:
     from scout.replay.events import ReplayEvent
 
 app = typer.Typer(
-    help="Play a run back in about 20 seconds: what it read, the claims it wrote, its commit.",
+    help="Play a run back in about 20 seconds: what it read, the claims it wrote, its commit. A replay of your vault "
+    "shows its text only in the terminal; a saved one (a file, an SVG, a pipe) holds counts, kinds and SHAs only.",
     invoke_without_command=True,
 )
-
-SHARE_NOTICE = (
-    "This replay holds text from your vault: claim lines, note names, item titles and commit subjects, with the people "
-    "they name, and any channel names and ids, repo names, issue keys and thread ids in them or in the run's calls. "
-    "Private notes are left out, but no check sees a paraphrase, and an edit of yours that the run committed counts as "
-    "the run's. Read it all before you share it."
-)
+SAVED_NOTE = "Saved replays of your vault leave out note text and names: they hold counts, kinds and commit SHAs."
 
 
 def _finite(value: float) -> float:
@@ -95,19 +92,31 @@ def _own_run(data_dir: Path | None, run_id: str | None) -> list[ReplayEvent]:
     from scout.replay.own import derive_own_run
 
     _check_owner()
+    typer.echo("reading the run from your vault; a large vault takes some seconds…", err=True)
     try:
         return derive_own_run(paths.data_dir(data_dir), run_id)
     except (LookupError, OSError) as exc:
         _fail(exc)
 
 
-def _show(events: list[ReplayEvent], *, seconds: float, svg: Path | None) -> None:
-    """Play the events, or write them as an SVG. What comes from somebody's vault goes out with the notice."""
-    from scout import safe_write
+def _demo(events: list[ReplayEvent]) -> bool:
+    """Whether the events come from the eval harness, whose data is invented: only they keep their text when saved."""
     from scout.replay.derive import EVAL_LABEL
-    from scout.replay.render import play, to_svg
 
-    own = next((e.data.get("label") for e in events if e.kind == "run"), None) != EVAL_LABEL
+    return next((e.data.get("label") for e in events if e.kind == "run"), None) == EVAL_LABEL
+
+
+def _show(events: list[ReplayEvent], *, seconds: float, svg: Path | None, vault: bool) -> None:
+    """Play the events, or write them as an SVG. Text from the vault (``vault``) is shown only in a terminal."""
+    from scout import safe_write
+    from scout.replay.render import play, to_svg
+    from scout.replay.saved import WARNING, saved
+
+    live = svg is None and sys.stdout.isatty()
+    if vault and not live:
+        events = saved(events)
+    if vault and live:
+        typer.echo(WARNING, err=True)
     if svg is not None:
         try:
             svg.parent.mkdir(parents=True, exist_ok=True)
@@ -115,13 +124,12 @@ def _show(events: list[ReplayEvent], *, seconds: float, svg: Path | None) -> Non
         except OSError as exc:
             _fail(f"can't write {svg}: {exc.strerror or exc}")
         typer.echo(f"wrote {svg}")
-        if own:
-            typer.echo(SHARE_NOTICE, err=True)
+        if vault:
+            typer.echo(SAVED_NOTE, err=True)
         return
     # Piped or redirected, the replay is text to keep: whole lines, no colour, no waiting.
-    live = sys.stdout.isatty()
-    if own and not live:
-        typer.echo(SHARE_NOTICE, err=True)
+    if vault and not live:
+        typer.echo(SAVED_NOTE, err=True)
     color = live and not os.environ.get("NO_COLOR")
     width = shutil.get_terminal_size((100, 24)).columns if live else None
     try:
@@ -143,14 +151,15 @@ def replay(
     data_dir: Path | None = DATA_DIR,
 ) -> None:
     """Play a run back in about 20 seconds: what it read, the claims it wrote, its commit. On its own, `scoutctl
-    replay` plays your vault's latest run that made a commit. Private notes are left out."""
+    replay` plays your vault's latest run that made a commit. Private notes are left out. In a terminal it shows the
+    run's text after a warning; with --svg, or into a file or a pipe, it leaves out all note text and names."""
     if ctx.invoked_subcommand is not None:
         if run_id or svg or force or data_dir or seconds != 20.0:
             _fail(f"put the options after `{ctx.invoked_subcommand}`", 2)
         return
     if svg is not None:
         _check_output(svg, force=force, data_dir=data_dir)
-    _show(_own_run(data_dir, run_id), seconds=seconds, svg=svg)
+    _show(_own_run(data_dir, run_id), seconds=seconds, svg=svg, vault=True)
 
 
 @app.command("record")
@@ -163,15 +172,17 @@ def record(
     force: bool = FORCE,
     data_dir: Path | None = DATA_DIR,
 ) -> None:
-    """Write a run's events to a file, to play later: your vault's latest run, unless you name another."""
+    """Write a run's events to a file, to play later: your vault's latest run, unless you name another. A recording of
+    your vault holds no text from it: counts, kinds of step, connector names and commit SHAs only."""
     from scout.replay.derive import derive_eval_result
     from scout.replay.events import write_events
+    from scout.replay.saved import saved
 
     if eval_result is not None and (run_id or data_dir):
         _fail("--eval-result is a run of its own; leave out --run and --data-dir", 2)
     _check_output(output, force=force, data_dir=data_dir)
     if eval_result is None:
-        events = _own_run(data_dir, run_id)
+        events = saved(_own_run(data_dir, run_id))
     else:
         try:
             events = derive_eval_result(eval_result)
@@ -183,7 +194,7 @@ def record(
         _fail(f"can't write {output}: {exc.strerror or exc}")
     typer.echo(f"wrote {len(events)} events to {output}")
     if eval_result is None:
-        typer.echo(SHARE_NOTICE, err=True)
+        typer.echo(SAVED_NOTE, err=True)
 
 
 @app.command("play")
@@ -193,8 +204,9 @@ def play_file(
     svg: Path | None = SVG,
     force: bool = FORCE,
 ) -> None:
-    """Play an events file."""
+    """Play an events file. One that isn't the eval harness's plays as a saved replay, without text."""
     from scout.replay.events import read_events
+    from scout.replay.saved import saved
 
     if svg is not None:
         _check_output(svg, force=force)
@@ -206,4 +218,4 @@ def play_file(
         _fail(exc)
     if not events:
         _fail(f"{file} holds no replay events")
-    _show(events, seconds=seconds, svg=svg)
+    _show(events if _demo(events) else saved(events), seconds=seconds, svg=svg, vault=False)

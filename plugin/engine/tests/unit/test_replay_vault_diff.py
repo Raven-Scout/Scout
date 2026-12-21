@@ -157,6 +157,7 @@ def test_count_sources_ignores_non_tickets_and_topic_links() -> None:
     assert count_sources("per [[2026-12-17-sync]]", source_notes={"2026-12-17-sync": ()}) == 1
 
 
+TODAY = "action-items/action-items-2026-12-18.md"
 YESTERDAY = (
     "# Action Items\n\n## 🔴 Urgent\n\n- [ ] [#LATE] **Send the numbers** — due\n\n"
     "## 🟡 To Do\n\n- [ ] [#LCHK] **Finish the checklist** — x\n- [ ] [#OVRD] **Send the survey** — x\n"
@@ -181,9 +182,9 @@ def test_item_changes_vs_yesterday(tmp_path: Path) -> None:
     assert not isinstance(found, str)
     changes, carried = found
     assert changes == [
-        ItemChange("new", "🔴", "Decide the quota"),
-        ItemChange("moved", "🟢", "Send the survey"),
-        ItemChange("done", "🟡", "Finish the checklist"),
+        ItemChange("new", "🔴", "Decide the quota", TODAY),
+        ItemChange("moved", "🟢", "Send the survey", TODAY),
+        ItemChange("done", "🟡", "Finish the checklist", TODAY),
     ]
     assert carried == 2
 
@@ -203,7 +204,7 @@ def test_item_changes_count_only_this_run(tmp_path: Path) -> None:
     found = item_changes(vault, "2026-12-18", [(base, "HEAD")])
     assert not isinstance(found, str)
     changes, carried = found
-    assert changes == [ItemChange("done", "🔴", "Send the numbers")]
+    assert changes == [ItemChange("done", "🔴", "Send the numbers", TODAY)]
     assert carried == 3
 
 
@@ -490,8 +491,54 @@ def test_items_after_a_gap_compare_with_the_last_list(tmp_path: Path) -> None:
     base = _commit(vault, "before")
     _write(vault, "action-items/action-items-2026-12-18.md", YESTERDAY + "- [ ] [#QUOTA] **Decide the quota** — new\n")
     _commit(vault, "run")
-    assert item_changes(vault, "2026-12-18", [(base, "HEAD")]) == ([ItemChange("new", "🟡", "Decide the quota")], 3)
+    assert item_changes(vault, "2026-12-18", [(base, "HEAD")]) == (
+        [ItemChange("new", "🟡", "Decide the quota", TODAY)],
+        3,
+    )
+    assert item_changes(vault, "2026-12-20", [(base, "HEAD")]) == item_changes(vault, "2026-12-18", [(base, "HEAD")])
+
+
+def test_a_run_that_touched_no_list_is_told_by_the_days_own(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path)
+    _write(vault, TODAY, YESTERDAY)
+    base = _commit(vault, "before")
+    _write(vault, WIDGETS, "- A\n")
+    _commit(vault, "run")
+    assert item_changes(vault, "2026-12-18", [(base, "HEAD")]) == ([], 3)
     assert item_changes(vault, "2026-12-20", [(base, "HEAD")]) == "no list committed for the day"
+    _git(vault, "rm", "-q", TODAY)
+    _commit(vault, "run")
+    assert item_changes(vault, "2026-12-18", [(base, "HEAD")]) == "no list committed for the day"
+
+
+def _today(vault: Path, *lists: str) -> tuple[list[ItemChange], int] | str:
+    """What the later lists changed, one commit each, after the first."""
+    _write(vault, TODAY, lists[0])
+    before = _commit(vault, "before")
+    steps = []
+    for text in lists[1:]:
+        _write(vault, TODAY, text)
+        steps.append((before, before := _commit(vault, "run")))
+    return item_changes(vault, "2026-12-18", steps)
+
+
+def test_an_item_that_gains_a_tag_is_the_same_item(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path)
+    plain, tagged = "## 🟡 To Do\n- [ ] **Call** — x\n", "## 🟡 To Do\n- [ ] [#CALL] **Call** — x\n"
+    done = tagged.replace("[ ]", "[x]")
+    assert _today(vault, plain, tagged) == ([], 1)
+    assert _today(vault, plain, done) == ([ItemChange("done", "🟡", "Call", TODAY)], 0)
+    # done first, tagged later: counted once, from its first state
+    assert _today(vault, plain, plain.replace("[ ]", "[x]"), done) == ([ItemChange("done", "🟡", "Call", TODAY)], 0)
+    # a second item of that title, while the first is still there, is a new one
+    assert _today(vault, plain, plain + "- [ ] [#CALL] **Call** — x\n") == ([ItemChange("new", "🟡", "Call", TODAY)], 1)
+
+
+def test_an_item_added_already_done_is_shown_as_done(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path)
+    more = YESTERDAY + "- [x] [#FAST] **Fix the link** — y\n"
+    assert _today(vault, YESTERDAY, more) == ([ItemChange("done", "🟡", "Fix the link", TODAY)], 3)
+    assert _today(vault, more + "\n", more) == ([], 3)
 
 
 @pytest.mark.parametrize(

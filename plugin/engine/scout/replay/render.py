@@ -110,10 +110,10 @@ def _mode(run: ReplayEvent) -> str:
 
 
 def _reads(end: dict[str, Any]) -> str:
-    if end.get("reads_known") == "none":
+    connectors, reads = int(end.get("connectors", 0)), int(end.get("reads", 0))
+    if end.get("reads_known") == "none" or (end.get("reads_known") and not reads):
         return "what it read is unknown"
     least = "at least " if end.get("reads_known") else ""
-    connectors, reads = int(end.get("connectors", 0)), int(end.get("reads", 0))
     return f"{least}{_count(connectors, 'connector')} · {least}{_count(reads, 'read')}"
 
 
@@ -122,7 +122,8 @@ def _layout(event: ReplayEvent) -> list[Span]:
     at = (f" {_elapsed(event.t)}  ", "dim")
     if event.kind == "run":
         tail = " · ".join(x for x in (_date(str(d.get("date", ""))), str(d.get("label", ""))) if x)
-        guess = [(" · its commits are a guess, by their subject", "single")] if d.get("guess") else []
+        some = "some of " if d.get("guess") == "some" else ""
+        guess = [(f" · {some}its commits are a guess", "single")] if d.get("guess") else []
         return [(" scout ▸ ", "head"), (_mode(event), "head"), *guess, (f" · {tail}", "dim")]
     if event.kind in VERBS:
         error = d.get("error") or ""
@@ -166,6 +167,7 @@ def _layout(event: ReplayEvent) -> list[Span]:
         items = d.get("items") or "no list to compare"
         marked = ", ".join(f"{int(n)} {tag}" for tag, n in (d.get("marked") or {}).items())
         status, failed, unclear = str(d.get("status", "ok")), int(d.get("failed", 0)), int(d.get("unclear", 0))
+        commits, guessed = int(d.get("commits", 0)), int(d.get("guess", 0))
         parts = [
             _duration(float(d.get("duration_s", 0))),
             _reads(d),
@@ -174,9 +176,11 @@ def _layout(event: ReplayEvent) -> list[Span]:
             f"{items.get('new', 0)} new · {items.get('done', 0)} done · {items.get('carried', 0)} carried"
             if not isinstance(items, str)
             else items,  # why there is nothing to count
-            _count(int(d.get("commits", 0)), "commit") + (" (a guess)" if d.get("guess") else ""),
+            _count(commits, "commit")
+            + (f" ({'a guess' if guessed == commits else f'{guessed} a guess'})" if guessed else ""),
         ]
-        wrong = [f"run {status}"] if status != "ok" else []
+        parts += ["some left out"] if d.get("left_out") else []
+        wrong = [f"run {status.replace('_', ' ')}"] if status != "ok" else []
         wrong += [f"{_count(failed, 'call')} failed"] if failed else []
         wrong += [f"{_count(unclear, 'call')} unclear"] if unclear else []
         trouble = [(" " + " · ".join(wrong) + " ·", "contradicted")] if wrong else []
@@ -209,9 +213,31 @@ def _truncate(spans: Sequence[Span], width: int) -> list[Span]:
     return out
 
 
-def to_ansi(spans: Sequence[Span], *, color: bool, width: int | None) -> str:
+def lines_of(event: ReplayEvent, width: int | None) -> list[list[Span]]:
+    """The event as it is drawn at ``width`` columns (None: as wide as it is). The last line holds the totals, so it
+    goes on below instead of being cut."""
+    spans = layout(event)
+    if width is None or sum(_width(text) for text, _ in spans) <= width:
+        return [spans]
+    if event.kind != "end":
+        return [_truncate(spans, width)]
+    lines: list[list[Span]] = [[]]
+    used = 0
+    for text, style in spans:
+        for part in re.findall(r".+?(?: · | ·$|$)", text):
+            if used and used + _width(part.rstrip()) > width:
+                lines.append([(" ", style)])
+                part, used = part.lstrip(), 1
+            lines[-1].append((part, style))
+            used += _width(part)
+    for line in lines:  # a line ends at its last word, not at the space after it
+        line[-1] = (line[-1][0].rstrip(), line[-1][1])
+    return [_truncate(line, width) for line in lines]
+
+
+def to_ansi(spans: Sequence[Span], *, color: bool) -> str:
     parts = []
-    for text, style in spans if width is None else _truncate(spans, width):
+    for text, style in spans:
         code = ANSI.get(style, "")
         parts.append(f"\x1b[{code}m{text}\x1b[0m" if color and code else text)
     return "".join(parts)
@@ -238,7 +264,8 @@ def play(
             at = when
         if _blank_before(event):
             out.write("\n")
-        out.write(to_ansi(layout(event), color=color, width=width) + "\n")
+        for line in lines_of(event, width):
+            out.write(to_ansi(line, color=color).rstrip(" ") + "\n")
         if event.kind == "run":
             out.write("\n")
         out.flush()
@@ -259,8 +286,10 @@ def to_svg(events: Sequence[ReplayEvent], *, seconds: float = 20.0, width_cols: 
     for event, when in zip(events, times, strict=True):
         if _blank_before(event):
             y += 1
-        rows.append((y, _truncate(layout(event), width_cols), when))
-        y += 2 if event.kind == "run" else 1
+        for line in lines_of(event, width_cols):
+            rows.append((y, line, when))
+            y += 1
+        y += event.kind == "run"
     width = int(width_cols * CHAR_W + 2 * PAD)
     height = (y + 1) * LINE_H + 2 * PAD + 18
     css = [

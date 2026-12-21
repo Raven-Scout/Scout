@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from scout import jsonl_log
 from scout.changes import run_commits, store
 from scout.replay.events import ReplayEvent, to_lines
 from scout.replay.own import derive_own_run
@@ -262,6 +264,22 @@ def test_masking() -> None:
 # ----- which commits are the run's -----
 
 
+def _log(vault: Vault, run_id: str, mode: str = "research", *, add: bool = True, **steps: tuple[float, ...]) -> None:
+    """A run's rows: each step's name with when it started and ended, in seconds after T0, and how it ended."""
+    rows = []
+    for step, (start, *end) in steps.items():
+        rows.append((start, {"event": "start", "step": step}))
+        if end:
+            rows.append((end[0], {"event": "end", "step": step, "status": end[1]}))
+    path = vault.root / ".scout-logs/run-events.jsonl"
+    kept = path.read_text(encoding="utf-8") if add and path.exists() else ""
+    whose = {"run_id": run_id, "mode": mode}
+    new = "".join(
+        json.dumps({"ts": _iso(T0 + at), **row, **whose}) + "\n" for at, row in sorted(rows, key=lambda r: r[0])
+    )
+    vault.write(".scout-logs/run-events.jsonl", kept + new)
+
+
 def _runs(vault: Vault, *runs: tuple[str, float, float, str]) -> None:
     rows = []
     for run_id, start, end, mode in runs:
@@ -272,12 +290,14 @@ def _runs(vault: Vault, *runs: tuple[str, float, float, str]) -> None:
 
 
 def test_a_commit_matched_by_its_subject_is_called_a_guess(vault: Vault) -> None:
-    from scout.replay.render import layout
-
     vault.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n")
     vault.commit("research [08:01]: exports", T0 + 90)
-    lines = ["".join(text for text, _ in layout(e)) for e in vault.events()]
-    assert "a guess" in lines[0][:60] and "a guess: research [08:01]" in lines[-2] and "1 commit (a guess)" in lines[-1]
+    lines = _lines(vault)
+    assert (
+        " · its commits are a guess · " in lines[0]
+        and "a guess: research [08:01]" in lines[-2]
+        and "1 commit (a guess)" in lines[-1]
+    )
 
 
 @pytest.mark.parametrize(
@@ -287,7 +307,11 @@ def test_a_commit_matched_by_its_subject_is_called_a_guess(vault: Vault) -> None
         ("broker", "morning-briefing", "research [08:01]: exports", "none"),  # another run's
         ("broker", "unknown", "research [08:01]: exports", "guess"),
         ("run", "research", "research [08:01]: exports", "guess"),  # git's own window is best effort
-        ("run", "research", "my notes", "none"),
+        ("run", "research", "my notes", "guess"),  # so is what it says of whose they are
+        ("run", "unknown", "research [08:01]: exports", "guess"),
+        ("run", "unknown", "my notes", "none"),
+        ("run", "morning-briefing", "research [08:01]: exports", "none"),
+        ("broker", "unknown", "my notes", "none"),
         ("worktree", "research", "research [08:01]: exports", "none"),  # the owner vouched for it
         ("", "", "briefing [08:01]: exports", "none"),  # a run's, but not of this kind
         ("", "", "work [08:01]: exports", "none"),
@@ -306,7 +330,7 @@ def test_whose_commit_it_is(
         with pytest.raises(LookupError, match="made a commit"):
             vault.events()
     else:
-        assert (vault.end()["commits"], vault.end().get("guess", False)) == (1, want == "guess")
+        assert (vault.end()["commits"], vault.end().get("guess", False)) == (1, want == "guess")  # 1 of 1
 
 
 def test_a_gap_in_the_record_leaves_the_rest_to_a_guess(vault: Vault, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -318,15 +342,50 @@ def test_a_gap_in_the_record_leaves_the_rest_to_a_guess(vault: Vault, monkeypatc
     assert vault.end()["commits"] == 1
     gap = run_commits.Gap(store.vault_key(vault.root), "b", "research", datetime.fromtimestamp(T0 + 90, UTC))
     _record(monkeypatch, (named, "research", "broker"), gaps=(gap,))
-    assert (vault.end()["commits"], vault.end()["guess"]) == (2, True)
+    assert (vault.end()["commits"], vault.end()["guess"]) == (2, 1)
+    elsewhere = run_commits.Gap("another vault", "b", "research", datetime.fromtimestamp(T0 + 90, UTC))
+    _record(monkeypatch, (named, "research", "broker"), gaps=(elsewhere,))
+    assert vault.end()["commits"] == 1
 
 
-def test_two_runs_of_a_kind_at_once_make_the_record_a_guess(vault: Vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    _runs(vault, ("RUN1", T0, T0 + 100, "research"), ("RUN2", T0 + 50, T0 + 200, "research"))
+@pytest.mark.parametrize("by", ["run", "broker"])
+def test_a_commit_the_record_is_not_sure_of_is_shown_beside_a_sure_one(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
     vault.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n")
-    sha = vault.commit("research [08:01]: exports", T0 + 90)
-    _record(monkeypatch, (sha, "research", "broker"))
-    assert vault.end()["guess"] is True
+    sure = vault.commit("research [08:01]: exports", T0 + 80)
+    vault.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n- Imports do too {CITE}\n")
+    unsure = vault.commit("research [08:02]: imports", T0 + 90)
+    _record(monkeypatch, (sure, "research", "broker"), (unsure, "unknown", by))
+    first, *_, one, two, last = _lines(vault)
+    assert "some of its commits are a guess" in first and "2 commits (1 a guess)" in last
+    assert ("a guess" in one, "a guess" in two) == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("mode", "other", "sure"),
+    [
+        ("research", {"run": (50, 200, "ok")}, False),
+        ("research", {"run": (100, 200, "ok")}, True),  # after the commit
+        ("research", {"run": (-300, -10, "ok")}, True),
+        ("research", {"run": (-600, 89.5, "ok")}, True),
+        ("research", {"run": (-600, 90.5, "ok")}, False),  # git keeps whole seconds
+        ("morning-briefing", {"run": (50, 200, "ok")}, True),  # the record names the mode
+        ("research", {"run": (-600,), "lock": (-599, -598, "ok")}, False),  # killed, or still going
+        ("research", {"run": (-600,)}, False),
+        ("research", {"run": (-90_000,)}, True),  # that was yesterday
+        ("research", {"run": (50,), "lock": (51,)}, True),  # it waits for its turn
+        ("research", {"run": (50, 300, "ok"), "lock": (51, 200, "ok")}, True),  # it waited
+        ("research", {"run": (50, 300, "skipped_lock"), "lock": (51, 299, "failed")}, True),
+    ],
+)
+def test_another_run_at_work_at_the_time_makes_the_record_a_guess(
+    ran: Vault, monkeypatch: pytest.MonkeyPatch, mode: str, other: dict, sure: bool
+) -> None:
+    _record(monkeypatch, (ran.git("rev-parse", "HEAD"), "research", "broker"))
+    _log(ran, "RUN2", mode, **other)
+    end = ran.events("RUN1")[-1].data
+    assert (end["commits"], "guess" not in end) == (1, sure)
 
 
 @pytest.mark.parametrize("at", [T0 - 2, T0 + 101])
@@ -400,12 +459,66 @@ def test_a_run_that_has_not_ended_is_not_replayed(vault: Vault) -> None:
         vault.events()
 
 
-def test_a_rotated_log_still_counts(vault: Vault) -> None:
-    log = vault.root / ".scout-logs/run-events.jsonl"
-    log.rename(log.with_name("run-events.jsonl.1"))
-    vault.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n")
-    vault.commit("research [08:01]: exports", T0 + 90)
-    assert vault.end()["commits"] == 1
+def test_a_log_that_was_moved_aside_when_full_still_counts(ran: Vault) -> None:
+    log = ran.root / ".scout-logs/run-events.jsonl"
+    log.rename(jsonl_log.rotated(log))
+    assert ran.end()["commits"] == 1
+    _log(ran, "RUN2", run=(200, 300, "ok"))  # and the file that took its place
+    assert ran.end()["commits"] == 1 and ran.events("RUN2")[-1].data["commits"] == 0
+
+
+def test_a_session_named_in_a_log_that_was_moved_aside_counts(ran: Vault) -> None:
+    log = ran.root / ".scout-logs/session-tokens.jsonl"
+    ran.write(".scout-logs/session-tokens.jsonl", json.dumps({"run_id": "RUN1", "session_id": "only"}) + "\n")
+    log.rename(jsonl_log.rotated(log))
+    _session(ran, "only", _call("1", 10))
+    assert _read(ran) == ["PROJ-1"]
+
+
+SKIPPED = ("skipped_lock", "queued", "skipped_budget", "gates_unsafe_probe_stale", "lease_held")
+
+
+@pytest.mark.parametrize("status", [*SKIPPED, "failed"])
+def test_a_run_that_did_nothing_is_never_shown_with_anothers_work(
+    ran: Vault, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """RUN2 started while RUN1 had the vault, and never got it (``failed``: it was killed while it waited)."""
+    _record(monkeypatch, (ran.git("rev-parse", "HEAD"), "research", "broker"))
+    _log(ran, "RUN2", run=(50, 700, status), lock=(51, *([699, "failed"] if status != "failed" else [])))
+    _log(ran, "RUN3", run=(60, 800, status if status != "failed" else "skipped_budget"))  # it never asked for the lock
+    assert (ran.events()[0].data["mode"], ran.end()["duration_s"], ran.end()["commits"]) == ("research", 100, 1)
+    asked = _lines(ran, "RUN2")
+    assert len(asked) == 2 and "guess" not in asked[0]
+    assert asked[1].startswith(f" run {status.replace('_', ' ')} · 10m50s · 0 connectors · 0 reads · 0 claims")
+    assert asked[1].endswith("0 commits")
+
+
+@pytest.mark.parametrize("got_it", ["lock", "session"])
+def test_a_run_counts_from_when_it_got_the_vault(ran: Vault, got_it: str) -> None:
+    """RUN2 waited for RUN1, whose commit has a subject that could be RUN2's."""
+    _log(ran, "RUN2", run=(50, 300, "ok"), **{got_it: (51 if got_it == "lock" else 150, 150, "ok")})
+    ran.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n- Imports do too {CITE}\n")
+    ran.commit("research [08:04]: imports", T0 + 200)
+    events = ran.events("RUN2")
+    assert [(e.t, e.data["subject"]) for e in events if e.kind == "commit"] == [(50.0, "research [08:04]: imports")]
+    assert events[-1].data["duration_s"] == 150
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_run_that_was_queued_and_started_again_is_two_runs(ran: Vault, ended: bool) -> None:
+    """``ended``: the first try's log says how it ended (with no end row, it was killed while it waited)."""
+    _log(ran, "RUN1", add=False, run=(-900, *([-300, "queued"] if ended else [])), lock=(-899, -301, "failed"))
+    _log(ran, "RUN1", run=(0, 100, "ok"), session=(3, 99, "ok"))
+    assert (ran.end()["duration_s"], ran.end()["status"], ran.end()["commits"]) == (97, "ok", 1)
+
+
+def test_a_damaged_log_is_read_as_far_as_it_goes(ran: Vault) -> None:
+    log = ran.root / ".scout-logs/run-events.jsonl"
+    rows = log.read_text(encoding="utf-8")
+    bad = [{"run_id": ["x"]}, {"ts": "never"}, {"step": 5, "event": {}}]
+    start = {"ts": _iso(T0), "event": "start", "step": "run"}
+    log.write_text("nonsense\n[]\n" + "".join(json.dumps(start | b) + "\n" for b in bad) + rows, encoding="utf-8")
+    assert ran.end()["commits"] == 1
 
 
 # ----- what it read -----
@@ -426,7 +539,7 @@ def _session(vault: Vault, name: str, *calls: str) -> None:
     folder = "".join(c if c.isalnum() else "-" for c in str(vault.root.resolve()))
     path = vault.root.parent / "home/.claude/projects" / folder / f"{name}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(calls), encoding="utf-8")
+    path.write_text("".join(calls) + json.dumps({"type": "assistant", "message": {"content": []}}), encoding="utf-8")
 
 
 def _logged(vault: Vault, *sessions: str, run_id: str = "RUN1") -> None:
@@ -445,10 +558,14 @@ def _read(vault: Vault) -> list[str]:
     return [e.data["what"] for e in vault.events() if e.kind == "read"]
 
 
-def _last_line(vault: Vault) -> str:
+def _lines(vault: Vault, run_id: str | None = None) -> list[str]:
     from scout.replay.render import layout
 
-    return "".join(text for text, _ in layout(vault.events()[-1]))
+    return ["".join(text for text, _ in layout(e)) for e in vault.events(run_id)]
+
+
+def _last_line(vault: Vault) -> str:
+    return _lines(vault)[-1]
 
 
 def test_every_session_of_the_run_and_its_subagents_count(ran: Vault) -> None:
@@ -473,6 +590,94 @@ def test_a_missing_session_is_unknown_not_nothing(ran: Vault) -> None:
     assert "what it read is unknown" in _last_line(ran)
     _session(ran, "first", _call("1", 10))
     assert "at least 1 read ·" in _last_line(ran)
+
+
+def _started(uid: str, tool: str = "Agent", *, refused: bool = False, **result: str) -> str:
+    """The main session starts a subagent or a workflow."""
+    use = {"type": "tool_use", "id": uid, "name": tool, "input": {}}
+    got = {"type": "tool_result", "tool_use_id": uid, "content": "ok", "is_error": refused}
+    lines = [
+        {"type": "assistant", "timestamp": _iso(T0 + 5), "message": {"content": [use]}},
+        {"type": "user", "message": {"content": [got]}, "toolUseResult": result or "x"},
+    ]
+    return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+def test_the_subagents_of_a_workflow_count(ran: Vault) -> None:
+    _logged(ran, "main")
+    folder = "/x/main/subagents/workflows/wf_1"
+    _session(ran, "main", _call("1", 10), _started("w", "Workflow", runId="wf_1", transcriptDir=folder))
+    _session(ran, "main/subagents/workflows/wf_1/agent-b", _call("2", 20))
+    _session(ran, "main/subagents/workflows/wf_1/journal")  # not a transcript
+    assert _read(ran) == ["PROJ-1", "PROJ-2"] and "· 1 connector · 2 reads ·" in _last_line(ran)
+
+
+@pytest.mark.parametrize(
+    ("started", "beside", "known"),
+    [
+        (_started("a", agentId="a1"), ("agent-a1.jsonl",), "all"),
+        (_started("a", agentId="a1"), (), "some"),
+        (_started("a", agentId="a1"), ("agent-a2.jsonl",), "some"),
+        (_started("a", "Skill", agentId="a1"), (), "some"),
+        (_started("w", "Workflow", transcriptDir="/x/workflows/wf_1/"), (), "some"),
+        (_started("a", "Task"), (), "some"),  # it doesn't say which one it started
+        (_started("a", refused=True), (), "all"),  # it started none
+        (_call("9", 10), ("agent-a1.meta.json",), "some"),
+        (_call("9", 10), ("agent-a1.jsonl", "agent-a1.meta.json"), "all"),
+        (_call("9", 10), ("agent-a1.jsonl", "workflows/wf_1/agent-b.meta.json"), "some"),
+    ],
+)
+def test_a_missing_subagent_makes_the_reads_at_least(
+    ran: Vault, started: str, beside: tuple[str, ...], known: str
+) -> None:
+    _logged(ran, "main")
+    _session(ran, "main", _call("1", 10), started)
+    for name in beside:
+        _session(ran, f"main/subagents/{name.removesuffix('.jsonl')}")
+        if name.endswith(".json"):
+            path = next(ran.root.parent.rglob(f"{Path(name).name}.jsonl"))
+            path.rename(path.with_suffix(""))
+    assert ran.end().get("reads_known", "all") == known
+    assert ("at least" in _last_line(ran)) == (known == "some")
+
+
+@pytest.mark.parametrize("which", ["main", "main/subagents/agent-a"])
+@pytest.mark.parametrize("damage", ["empty", "cut", "no answer", "prompt only"])
+def test_a_transcript_that_is_not_all_there_makes_the_reads_at_least(ran: Vault, which: str, damage: str) -> None:
+    _logged(ran, "main")
+    _session(ran, "main", _call("1", 10))
+    _session(ran, "main/subagents/agent-a", _call("2", 20))
+    assert "reads_known" not in ran.end()
+    path = next(p for p in ran.root.parent.rglob(f"{Path(which).name}.jsonl"))
+    text = path.read_text(encoding="utf-8")
+    prompt = json.dumps({"type": "user", "message": {"content": "go"}}) + "\n"
+    left = {"empty": "", "cut": text[:-9], "no answer": text.split("\n")[0] + "\n", "prompt only": prompt}[damage]
+    path.write_text(left, encoding="utf-8")
+    assert ran.end()["reads_known"] == "some" and "· at least 1 connector · at least " in _last_line(ran)
+
+
+def test_an_empty_transcript_alone_tells_nothing(ran: Vault) -> None:
+    _logged(ran, "main")
+    _session(ran, "main")
+    next(ran.root.parent.rglob("main.jsonl")).write_text("", encoding="utf-8")
+    assert "what it read is unknown" in _last_line(ran)
+
+
+def test_what_the_owner_did_in_the_session_after_the_run_does_not_count(ran: Vault) -> None:
+    _logged(ran, "main")
+    _session(ran, "main", _call("1", 10), _call("2", 101))
+    assert _read(ran) == ["PROJ-1"]
+
+
+def test_a_session_logged_the_day_after_it_started_counts(vault: Vault) -> None:
+    late = 15 * 3600 + 3500  # 23:58:20
+    _log(vault, "RUN1", add=False, run=(late, late + 600, "ok"))
+    vault.write(WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n")
+    vault.commit("research [23:59]: exports", T0 + late + 60)
+    row = {"run_id": "RUN1", "session_id": "main", "tool": "x"}
+    vault.write(".scout-logs/connector-calls-2026-12-19.jsonl", json.dumps(row) + "\n")
+    _session(vault, "main", _call("1", late + 300))
+    assert _read(vault) == ["PROJ-1"]
 
 
 def test_a_session_id_that_is_not_an_id_is_ignored(ran: Vault) -> None:
@@ -537,8 +742,8 @@ def test_an_item_two_commits_touch_counts_from_first_to_last(vault: Vault) -> No
     vault.commit("research [08:01]: list", T0 + 50)
     vault.write(path, LIST + new.replace("[ ]", "[x]"))
     vault.commit("research [08:02]: list", T0 + 60)
-    # It was never open for the owner: neither new nor done.
-    assert [e for e in vault.events() if e.kind == "item"] == []
+    # Added and done within the run: shown as done, like an item added already done.
+    assert [(e.data["change"], e.data["title"]) for e in vault.events() if e.kind == "item"] == [("done", "Call back")]
 
 
 def test_the_same_call_from_two_sessions_is_one_line(ran: Vault) -> None:
@@ -581,13 +786,13 @@ def test_a_folder_whose_case_changed_is_private(vault: Vault) -> None:
 
 
 def test_a_gone_note_is_labelled_by_its_folders_name_now(vault: Vault) -> None:
-    vault.write("knowledge-base/Personal/orchid.md", "---\nname: Orchid Clinic\n---\n")
-    vault.write("knowledge-base/Personal/other.md", "x\n")
+    vault.write("knowledge-base/projects/Hush/orchid.md", "---\nname: Orchid Clinic\n---\n")
+    vault.write("knowledge-base/projects/Hush/other.md", "x\n")
     vault.write(WIDGETS, f"# Widgets\n- LEAK the Orchid Clinic called {CITE}\n- Exports stream now {CITE}\n")
     vault.commit("research [08:01]: notes", T0 + 90)
-    folder = vault.root / "knowledge-base/Personal"
+    folder = vault.root / "knowledge-base/projects/Hush"
     (folder / "orchid.md").unlink()
-    folder.rename(folder.with_name("x")).rename(folder.with_name("personal"))
+    folder.rename(folder.with_name("x")).rename(folder.with_name("hush"))  # private by the vault's settings
     assert "LEAK" not in vault.replay() and vault.end()["claims"] == 1
 
 
@@ -708,3 +913,74 @@ def test_a_vault_that_is_a_worktree_of_its_own_repository_replays(ran: Vault, tm
     log = ".scout-logs/run-events.jsonl"
     (tmp_path / "tree" / log).write_bytes((ran.root / log).read_bytes())
     assert derive_own_run(tmp_path / "tree", home=tmp_path / "home")[-1].data["claims"] == 1
+
+
+# ----- what is left out, and the lists -----
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "said"),
+    [
+        ("knowledge-base/projects/hush/hush.md", f"- Quiet work {CITE}\n", True),
+        ("knowledge-base/projects/hush/hush.md", "- Nothing cited, so no claim\n", False),
+        (WIDGETS, f"# Widgets\n- Zed Quill joins {CITE}\n", True),
+        ("knowledge-base/review-queue.md", "### Is Zed Quill in?\n", True),
+        (f"action-items/action-items-{DAY}.md", LIST + "\n## Personal\n\n- [ ] [#BBBB] **Dentist** — x\n", True),
+        (f"action-items/action-items-{DAY}.md", LIST, False),
+        (WIDGETS, f"# Widgets\n- Exports stream now {CITE}\n", False),
+    ],
+)
+def test_the_last_line_says_when_something_is_left_out(vault: Vault, rel: str, text: str, said: bool) -> None:
+    vault.write(rel, text)
+    vault.commit("research [08:01]: exports", T0 + 90)
+    assert _last_line(vault).endswith(" · some left out") == said
+    assert vault.end().get("left_out", False) == said
+
+
+def test_a_run_past_midnight_is_compared_with_the_lists_it_changed(vault: Vault) -> None:
+    late = 15 * 3600 + 3000  # 23:50
+    _log(vault, "RUN1", add=False, run=(late, late + 1200, "ok"))
+    today, tomorrow = (f"action-items/action-items-2026-12-{d}.md" for d in (18, 19))
+    vault.write(today, LIST + "- [ ] [#BBBB] **Second** — y\n")
+    vault.commit("consolidation [20:00]: list", T0 + 12 * 3600)
+    vault.write(today, LIST.replace("[ ]", "[x]") + "- [ ] [#BBBB] **Second** — y\n")
+    vault.commit("research [23:55]: done", T0 + late + 300)
+    vault.write(
+        tomorrow, "# Action Items\n\n## 🟡 To Do\n\n- [ ] [#BBBB] **Second** — y\n- [ ] [#CCCC] **Third** — z\n"
+    )
+    vault.commit("research [00:05]: new day", T0 + late + 900)
+    changes = [(e.data["change"], e.data["title"]) for e in vault.events() if e.kind == "item"]
+    assert sorted(changes) == [("done", "Old one"), ("new", "Third")]
+    assert vault.end()["items"] == {"new": 1, "done": 1, "moved": 0, "carried": 1}
+
+
+# ----- saved replays -----
+
+
+def test_a_saved_replay_of_a_real_vault_holds_none_of_its_text(vault: Vault) -> None:
+    from scout.replay.render import play, to_svg
+    from scout.replay.saved import saved
+
+    p = "zq7planted"
+    note = f"knowledge-base/projects/{p}folder/{p}note.md"
+    vault.write(note, f"# {p}title\n- {p}claim is 5 {CITE}\n")
+    vault.write("knowledge-base/review-queue.md", f"# Review queue\n\n### {p}question\n- [contradicted] {p}why\n")
+    vault.write(f"action-items/action-items-{DAY}.md", LIST + f"- [ ] [#BBBB] **{p}item** — {p}detail\n")
+    vault.commit(f"research [08:01]: {p}subject", T0 + 90)
+    _logged(vault, "main")
+    _session(
+        vault,
+        "main",
+        _call("1", 10, id=f"{p.upper()}-1"),
+        _call("2", 20, "Bash", command=f"gh pr merge 5 --repo {p}org/{p}repo"),
+        _call("3", 30, "mcp__claude_ai_Slack__slack_read_channel", channel_id="C0PLANTED1"),
+    )
+    events = vault.events()
+    shown = "\n".join(to_lines(events))
+    for planted in ("claim", "question", "item", "subject", "folder", "org/"):
+        assert p + planted in shown, planted  # the terminal form shows them
+    out = io.StringIO()
+    play(saved(events), seconds=0.0, out=out, color=False, width=None, sleep=lambda _: None)
+    for text in ("\n".join(to_lines(saved(events))), to_svg(saved(events)), out.getvalue()):
+        assert p not in text.lower() and "PLANTED" not in text
+    assert [e.kind for e in saved(events)] == [e.kind for e in events]

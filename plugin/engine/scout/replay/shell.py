@@ -1,11 +1,14 @@
-"""The commands a shell line ran, and whether it is certain that they did.
+"""The ``gh`` commands on a shell line, and which of them are certain to have run.
 
-A replay says what a run did, so a command that is only written on the line must not read as done: one after ``||``,
-in a branch, in a function that may never be called. Those come back with ``sure=False``. Text the shell never runs
-(comments, single-quoted ``$(…)``, a here-document's body) gives no command at all.
+A replay says what a run did, so a command that is only written on the line must not read as done. The rule is small
+on purpose. The line is a chain of plain commands joined by ``&&``, and the command is the last of them: then the
+chain got to it if the line ended well, and the line's exit status is the command's own (:data:`ALONE`,
+:data:`LAST`). When the last one also feeds a pipe, it ran, but the pipe hides how it ended (:data:`PIPED`). Every
+other command on the line (after ``;`` or ``||``, in a loop, a branch, a function or a ``$(…)``) may not have run or
+may have failed.
 
-This reads the shell the way a run writes it; it is not a full parser and never decides what is allowed (that is
-:mod:`scout.kb.live_run`). Where it can't tell, the answer is "not sure".
+Text the shell never runs (comments, single-quoted ``$(…)``, a here-document's body) gives no command at all. This is
+not a shell and never decides what is allowed (that is :mod:`scout.kb.live_run`).
 """
 
 from __future__ import annotations
@@ -21,31 +24,30 @@ _ENDS_WORD = " \t\r\n;&|()<>"
 _VARIABLE = re.compile(r"\$(?:[A-Za-z_]\w*|[0-9@*#?$!-])")
 _ARITHMETIC = re.compile(r"\$?\(\((?:[^()\n]|\([^()\n]*\))*\)\)")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
-_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
-# Programs that run the rest of their line: their options that take a value (short letters, long names).
-_WRAPPERS: dict[str, tuple[str, frozenset[str]]] = {
-    "timeout": ("ks", frozenset({"--signal", "--kill-after"})),
-    "gtimeout": ("ks", frozenset({"--signal", "--kill-after"})),
-    "nice": ("n", frozenset({"--adjustment"})),
-    "env": ("uCPS", frozenset({"--unset", "--chdir", "--split-string"})),
-    "command": ("", frozenset()),
-    "builtin": ("", frozenset()),
-    "exec": ("a", frozenset()),
-    "sudo": ("ugCDhpRrTtU", frozenset({"--user", "--group", "--chdir", "--host", "--prompt"})),
-    "time": ("fo", frozenset({"--format", "--output"})),
-    "nohup": ("", frozenset()),
-    "setsid": ("", frozenset()),
-    "caffeinate": ("tw", frozenset()),
-    "stdbuf": ("ioe", frozenset({"--input", "--output", "--error"})),
-    "xargs": ("adEIJLnPRsS", frozenset({"--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"})),
-}
+# What may come before `&& gh …`: programs that neither end the shell nor change what the rest of the line means.
+# ("" is a bare NAME=value.)
+_PLAIN = frozenset({"", "[", "cat", "cd", "echo", "gh", "git", "ls", "mkdir", "printf", "pwd", "sleep", "test", "true"})
+_KEYWORDS = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do"})
+# Programs that run what comes after them, and ones that run a line of shell.
+_WRAPPERS = frozenset(
+    """
+    builtin caffeinate command env exec gtimeout nice nohup setsid stdbuf sudo time timeout xargs
+    """.split()
+)
+_SHELLS = frozenset({"bash", "dash", "eval", "sh", "zsh"})
 _MAX_DEPTH = 20
+# Where on its line a command is, so what the line's exit status says about it.
+ALONE = "alone"  # it is the whole line: the exit status is its own
+LAST = "last"  # it ends a chain: if the line ended well, so did it; if not, any of the chain may have failed
+PIPED = "piped"  # it ends a chain and feeds a pipe: a line that ended well got to it, and no more
+UNSURE = ""
+MAX_LINE = 100_000  # characters: a longer line is not read, only searched for the word gh
 
 
 @dataclass(frozen=True)
 class Command:
-    words: tuple[str, ...]  # the program and its arguments, seen through env, timeout, eval, bash -c …
-    sure: bool  # False when only the shell knows whether it ran
+    words: tuple[str, ...]  # gh and its arguments
+    place: str = UNSURE
 
 
 class _Open(Exception):
@@ -58,30 +60,6 @@ class _Token:
     text: str = ""
     quoted: bool = False
     inner: list[list[_Token]] = field(default_factory=list)  # the command lists substituted into the word
-
-
-@dataclass
-class _Chain:
-    """Pipelines joined by ``&&`` and ``||``."""
-
-    only_and: bool = True
-
-
-@dataclass
-class _Frame:
-    kind: str
-    sure: bool
-    chain: _Chain = field(default_factory=_Chain)
-    at: int = 0  # how many pipelines of the chain came before
-    function: bool = False  # a function's body: it runs when something calls it
-
-
-@dataclass
-class _Found:
-    words: list[_Token]
-    sure: bool  # as far as the frames around it go
-    chain: _Chain
-    at: int
 
 
 class _Reader:
@@ -272,201 +250,82 @@ class _Reader:
         word.text += UNKNOWN
 
 
-class _Walk:
-    """One command list: which of its commands ran for certain."""
-
-    def __init__(self, tokens: Sequence[_Token], *, ok: bool) -> None:
-        self.ok = ok
-        self.found: list[_Found] = []
-        self.frames = [_Frame("", True)]
-        self.stopped = False  # after an exit that may have ended the line
-        self.function = False  # the next group is a function's body
-        self.words: list[_Token] = []
-        self.skipping = ""  # inside `for x in …` or `case x in`, whose words are no command
-        self.after = "\n"  # the operator before the current command
-        tokens = [*tokens, _Token(op="\n")]
-        i = 0
-        while i < len(tokens):
-            token = tokens[i]
-            if token.op == "(" and len(self.words) == 1 and i + 1 < len(tokens) and tokens[i + 1].op == ")":
-                self.words, self.function, i = [], True, i + 2
-                continue
-            if token.op == "inner":
-                self._add([_Token(inner=token.inner)])
-            elif token.op:
-                self._operator(token.op)
-            else:
-                self._word(token)
-            i += 1
-
-    @property
-    def _top(self) -> _Frame:
-        return self.frames[-1]
-
-    def _sure(self) -> bool:
-        return not self.stopped and all(f.sure for f in self.frames)
-
-    def _push(self, kind: str) -> None:
-        self.frames.append(_Frame(kind, self._top.at == 0 and not self.function, function=self.function))
-        self.function = False
-        self.after = "\n"
-
-    def _pop(self, *kinds: str) -> None:
-        if len(self.frames) > 1 and self._top.kind in kinds:
-            self.frames.pop()
-
-    def _add(self, words: list[_Token]) -> None:
-        self.found.append(_Found(words, self._sure(), self._top.chain, self._top.at))
-
-    def _word(self, token: _Token) -> None:
-        name = "" if token.quoted else token.text
-        if self.skipping == "function":
-            self.skipping = ""  # its name
-        elif self.skipping:
-            self.words.append(token)
-            if self.skipping == "case" and name == "in":
-                self._add([_Token(inner=[s for w in self.words for s in w.inner])])
-                self.words, self.skipping = [], ""
-                self._top.sure = False
-        elif self.words:
-            self.words.append(token)
-        elif name in ("if", "while", "until"):
-            self._push(name)
-        elif name in ("then", "else", "elif", "do"):
-            # A loop over words that are written on the line runs at least once.
-            self._top.sure = self._top.sure and name == "do" and self._top.kind == "for+"
-            self._top.at = 0
-        elif name in ("for", "select"):
-            self._push("for")
-            self.skipping = "for"
-        elif name == "case":
-            self._push("case")
-            self.skipping = "case"
-        elif name in ("fi", "done", "esac"):
-            self._pop("if", "while", "until", "for", "for+", "case")
-        elif name == "function":
-            self.function = True
-            self.skipping = "function"
-        elif name == "{":
-            self._push("{")
-        elif name == "}":
-            self._pop("{")
-        elif name != "!":
-            self.words.append(token)
-
-    def _end_of_command(self) -> None:
-        words, self.words = self.words, []
-        if self.skipping:
-            names = [w.text for w in words]
-            if self.skipping == "for" and "in" in names[:2] and any(set(n) - {UNKNOWN} for n in names[2:]):
-                self._top.kind = "for+"
-            self.skipping = ""
-            words = [_Token(inner=[s for w in words for s in w.inner])]
-        if not words:
-            return
-        self._add(words)
-        name, code = words[0].text, words[1].text if len(words) > 1 else "0"
-        if name in ("exit", "return") and not any(f.function for f in self.frames):
-            # An exit that certainly ran ends the line. One in a branch may have, unless it would have failed the line.
-            certain = self._sure() and not self._top.at
-            self.stopped = self.stopped or certain or not (self.ok and re.fullmatch(r"[1-9]\d*", code))
-
-    def _operator(self, op: str) -> None:
-        if op == "\n" and not self.words and self.after in ("&&", "||", "|", "|&"):
-            return  # the line goes on
-        top = self._top
-        if op == ")" and top.kind == "case":
-            self.words = []  # a pattern
-            return
-        self._end_of_command()
-        if op == "(":
-            self._push("(")
-            return
-        if op == ")":
-            self._pop("(")
-        elif op in ("&&", "||"):
-            top.at += 1
-            top.chain.only_and = top.chain.only_and and op == "&&"
-        elif op not in ("|", "|&"):
-            top.chain.only_and = top.chain.only_and and op != "&"  # in the background, its end is not the line's
-            top.chain, top.at = _Chain(), 0
-        self.after = op
-
-
-def _names(words: Sequence[_Token]) -> list[str]:
-    return [w.text for w in words]
-
-
-def _run(tokens: Sequence[_Token], *, ok: bool, sure: bool, depth: int) -> Iterator[Command]:
+def _found(tokens: Sequence[_Token], depth: int = 0) -> Iterator[tuple[tuple[str, ...], bool]]:
+    """Every ``gh`` command written on the line, in order, however it is run, and whether it is one of the line's
+    own (not in a ``$(…)``, nor in a script the line runs)."""
     if depth > _MAX_DEPTH:
         return
-    walk = _Walk(tokens, ok=ok)
-    real = [f for f in walk.found if any(w.text or w.quoted for w in f.words)]
-    last = real[-1].chain if real else None
-    for found in walk.found:
-        # `a && b` that ended well ran both; anywhere but at the end of the line, only the first is certain.
-        in_chain = found.at == 0 or (ok and found.chain is last and found.chain.only_and)
-        ran = sure and found.sure and in_chain
-        for word in found.words:
-            for inner in word.inner:
-                yield from _run(inner, ok=False, sure=ran, depth=depth + 1)
-        yield from _program(_names(found.words), ok=ok and len(real) == 1, sure=ran, depth=depth)
+    words: list[_Token] = []
+    for token in (*tokens, _Token(op=";")):
+        for inner in token.inner:
+            yield from _found(inner, depth + 1)
+        if not token.op:
+            words.append(token)
+        elif token.op != "inner":
+            yield from _run([w.text for w in words], depth)
+            words = []
 
 
-def _program(words: list[str], *, ok: bool, sure: bool, depth: int) -> Iterator[Command]:
-    """The program a command ran, through the ones that only run another."""
-    while words:
-        if _ASSIGNMENT.match(words[0]):
-            words = words[1:]
+def _run(words: Sequence[str], depth: int) -> Iterator[tuple[tuple[str, ...], bool]]:
+    while words and words[0] in _KEYWORDS:
+        words = words[1:]
+    name, words = _program(words)
+    if name in _WRAPPERS:
+        at = next((i for i, w in enumerate(words) if _base(w) in _SHELLS | {"gh"}), len(words))
+        name, words = _program(words[at:])
+    if name == "gh":
+        yield tuple(words), depth == 0
+    elif name in _SHELLS:
+        at = (
+            0
+            if name == "eval"
+            else next((i for i, w in enumerate(words) if re.fullmatch(r"-[A-Za-z]*c", w)), len(words))
+        )
+        script = " ".join(words[at + 1 :] if name == "eval" else words[at + 1 : at + 2])
+        yield from _found(_read(script)[0], depth + 1)
+
+
+def _base(word: str) -> str:
+    return word.rsplit("/", 1)[-1]
+
+
+def _program(words: Sequence[str]) -> tuple[str, Sequence[str]]:
+    """(the program's name, its words) of a simple command, after any ``NAME=value``."""
+    at = next((i for i, w in enumerate(words) if not _ASSIGNMENT.match(w)), len(words))
+    return (_base(words[at]) if at < len(words) else ""), words[at:]
+
+
+def _last(tokens: Sequence[_Token]) -> tuple[int, str]:
+    """The ``gh`` command that ends a line which is nothing but a chain of plain commands: which of the line's own it
+    is (1 is the first, 0 is none), and its place."""
+    chain: list[list[str]] = [[]]
+    piped, after = False, ""
+    words = [i for i, t in enumerate(tokens) if not t.op]
+    begin, end = (words[0], words[-1] + 1) if words else (0, 0)
+    if any(t.op not in ("\n", "inner") for t in (*tokens[:begin], *tokens[end:])):
+        return 0, UNSURE
+    for token in tokens[begin:end]:
+        if token.op == "\n" and after in ("&&", "|", "|&"):
+            continue  # the line goes on
+        if token.op == "inner":
             continue
-        name = words[0].rsplit("/", 1)[-1]
-        if name == "eval":
-            yield from _script(" ".join(words[1:]), ok=ok, sure=sure, depth=depth)
-            return
-        if name in _SHELLS:
-            at = next((i for i, w in enumerate(words[1:-1], 1) if re.fullmatch(r"-[A-Za-z]*c", w)), 0)
-            if at:
-                yield from _script(words[at + 1], ok=ok, sure=sure, depth=depth)
-                return
-        if name not in _WRAPPERS:
-            break
-        rest, script = _unwrap(name, words[1:])
-        if script:
-            yield from _script(" ".join([script, *rest]), ok=ok, sure=sure, depth=depth)
-            return
-        sure = sure and name != "xargs"  # with nothing to read, xargs may run nothing
-        words = rest
-    if words:
-        yield Command(tuple(words), sure)
+        if token.op in ("|", "|&"):
+            piped = True
+        elif token.op == "&&" and not piped:
+            chain.append([])
+        elif token.op:
+            return 0, UNSURE
+        elif not piped:
+            chain[-1].append(token.text)
+        after = token.op
+    names = [_program(words)[0] for words in chain]
+    if names[-1] != "gh" or not set(names) <= _PLAIN:
+        return 0, UNSURE
+    return names.count("gh"), PIPED if piped else LAST if len(chain) > 1 else ALONE
 
 
-def _unwrap(name: str, words: list[str]) -> tuple[list[str], str]:
-    """(the command a wrapper runs, the line ``env -S`` splits)."""
-    letters, long = _WRAPPERS[name]
-    i, script = 0, ""
-    while i < len(words) and words[i].startswith("-") and words[i] != "-":
-        word, i = words[i], i + 1
-        if word == "--":
-            break
-        if name == "command" and re.fullmatch(r"-p?[vV]", word):
-            return [], ""  # it only looks the command up
-        if word.startswith("--"):
-            option, takes_next = word.partition("=")[0], word in long
-            value = word.partition("=")[2]
-        else:
-            at = next((k for k, c in enumerate(word) if k and c in letters), 0)
-            option, value, takes_next = "-" + word[at : at + 1], word[at + 1 :], bool(at) and at == len(word) - 1
-            option = option if at else word
-        if takes_next:
-            value, i = " ".join(words[i : i + 1]), i + 1
-        if name == "env" and option in ("-S", "--split-string"):
-            script = value
-    if name in ("timeout", "gtimeout"):
-        i += 1  # how long
-    return words[i:], script
-
-
-def _script(text: str, *, ok: bool, sure: bool, depth: int) -> Iterator[Command]:
+def _read(text: str) -> tuple[list[_Token], bool]:
+    """(the line's tokens, whether all of it could be read)."""
     tokens: list[_Token] = []
     try:
         _Reader(text).tokens(tokens, closing=False)
@@ -474,9 +333,18 @@ def _script(text: str, *, ok: bool, sure: bool, depth: int) -> Iterator[Command]
         # An open quote: the shell ran the commands before it at most.
         while tokens and not tokens[-1].op:
             tokens.pop()
-    yield from _run(tokens, ok=ok, sure=sure, depth=depth + 1)
+        return tokens, False
+    return tokens, True
 
 
-def commands(line: str, *, ok: bool) -> list[Command]:
-    """The commands on a shell line, in order. ``ok``: the line as a whole ended without an error."""
-    return list(_script(line, ok=ok, sure=True, depth=0))
+def commands(line: str) -> list[Command]:
+    """The ``gh`` commands on a shell line, in order."""
+    if len(line) > MAX_LINE:
+        return [Command(("gh", UNKNOWN))] if re.search(r"\bgh\b", line) else []
+    tokens, whole = _read(line)
+    which, place = _last(tokens) if whole else (0, UNSURE)
+    found = []
+    for words, own in _found(tokens):
+        which -= own
+        found.append(Command(words, place if own and which == 0 else UNSURE))
+    return found

@@ -12,8 +12,8 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,15 +27,22 @@ EVAL_LABEL = "demo vault · invented data"
 FIXTURE = "alex@example.com fixture"  # the harness's first commit in every vault it builds
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 _TICKET = re.compile(r"^([A-Z][A-Z0-9]+)-\d+$")
-_MODE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+_MODE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_STATUS = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+# How a run ends that wasn't skipped. Any other word says why it was (scout_record_skip in scripts/scout-lock.sh).
+_NOT_SKIPPED = frozenset({"ok", "failed", "error", "unknown", "unfinished"})
+_UNFINISHED_S = 24 * 3600.0  # a run with no end was killed or is still going: for how long is a guess, on the long side
 
 
 @dataclass(frozen=True)
 class RunWindow:
     mode: str
     status: str  # "ok", or how the run or its session ended
-    start: float
+    start: float  # when it got the vault's lock: before that, another run may still have been at work
     end: float
+    asked: float = 0.0  # when it was started
+    worked: bool = True  # False: it was skipped, or never got the lock
+    ended: bool = True  # False: the log has no end for it, and ``end`` is a guess
 
 
 def _ts(value: Any) -> float | None:
@@ -57,34 +64,58 @@ def _jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _word(value: Any, default: str) -> str:
+def _word(value: Any, default: str, shape: re.Pattern[str] = _MODE) -> str:
     """A log's own word, when it is a plain one."""
-    return value if isinstance(value, str) and _MODE.fullmatch(value) else default
+    return value if isinstance(value, str) and shape.fullmatch(value) else default
 
 
-def finished_runs(rows: Sequence[dict[str, Any]]) -> list[tuple[Any, RunWindow]]:
-    """(run id, window) of each run that ended, as ``run-events.jsonl`` tells it."""
-    starts = [r for r in rows if r.get("step") == "run" and r.get("event") == "start" and _ts(r.get("ts")) is not None]
-    ends = {r.get("run_id"): r for r in rows if r.get("step") == "run" and r.get("event") == "end"}
-    finished = [(s, e) for s in starts if (e := ends.get(s.get("run_id"))) and _ts(e.get("ts")) is not None]
-    sessions = {r.get("run_id"): r for r in rows if r.get("step") == "session" and r.get("event") == "end"}
-    runs = []
-    for start, end in finished:
-        session = _word(sessions.get(start.get("run_id"), {}).get("status"), "unknown")
-        run = _word(end.get("status"), "unknown")
-        mode = _word(start.get("mode") or end.get("mode"), "run")
-        window = RunWindow(mode, run if run != "ok" else session, _ts(start["ts"]) or 0.0, _ts(end["ts"]) or 0.0)
-        runs.append((start.get("run_id"), window))
-    return runs
+def runs_in(rows: Iterable[dict[str, Any]]) -> list[tuple[Any, RunWindow]]:
+    """(run id, window) of each run ``run-events.jsonl`` tells of, in the order they were started."""
+    runs: list[dict[str, Any]] = []
+    going: dict[str | None, dict[str, Any]] = {}
+    for row in rows:
+        run_id, what, ts = row.get("run_id"), (row.get("step"), row.get("event")), _ts(row.get("ts"))
+        if ts is None or not isinstance(run_id, str | None):
+            continue
+        if what == ("run", "start"):  # a run that was queued starts again under its own id
+            going[run_id] = {"id": run_id, "asked": ts, "mode": row.get("mode")}
+            runs.append(going[run_id])
+        elif (run := going.get(run_id)) is None:
+            continue
+        elif what == ("run", "end"):
+            run |= {"end": ts, "status": row.get("status"), "mode": run["mode"] or row.get("mode")}
+            del going[run_id]
+        elif what[0] == "lock":
+            run["lock"] = ts if what[1] == "end" and row.get("status") == "ok" else run.get("lock")
+        elif what == ("session", "start"):
+            run.setdefault("session", ts)
+        elif what == ("session", "end"):
+            run["outcome"] = row.get("status")
+    return [(run["id"], _window(run)) for run in runs]
+
+
+def _window(run: dict[str, Any]) -> RunWindow:
+    waited = "lock" in run and run["lock"] is None
+    ended = "end" in run
+    status = _word(run.get("status"), "unknown", _STATUS) if ended else "unfinished"
+    return RunWindow(
+        mode=_word(run["mode"], "run"),
+        status=status if status != "ok" else _word(run.get("outcome"), "unknown", _STATUS),
+        start=run.get("lock") or run.get("session") or run["asked"],
+        end=run["end"] if ended else run["asked"] + _UNFINISHED_S,
+        asked=run["asked"],
+        worked=not waited and status in _NOT_SKIPPED,
+        ended=ended,
+    )
 
 
 def run_window(vault: Path) -> RunWindow:
-    """The one finished run a harness vault holds."""
+    """The one finished run a harness vault holds, from when it was started: nothing else is in that vault."""
     log = vault / ".scout-logs" / "run-events.jsonl"
-    runs = finished_runs(_jsonl(log) if log.is_file() else [])
+    runs = [window for _, window in runs_in(_jsonl(log) if log.is_file() else []) if window.ended]
     if len(runs) != 1:
         raise LookupError(f"expected one finished run in {log}, found {len(runs)}")
-    return runs[0][1]
+    return replace(runs[0], start=runs[0].asked)
 
 
 def _last_write(uses: Sequence[ToolUse], suffix: str) -> float | None:
@@ -103,7 +134,7 @@ class Wrote:
 
     commits: Sequence[vault_diff.Commit]
     steps: Sequence[vault_diff.Step]
-    guessed: frozenset[str] = frozenset()  # the commits (whole SHAs) taken for the run's by their subject alone
+    guessed: frozenset[str] = frozenset()  # the commits (whole SHAs) that no exact record gives to this run
 
 
 def derive(
@@ -159,7 +190,7 @@ def derive(
     changes, carried = ([], 0) if isinstance(compared, str) else compared
     for change in changes:
         data = {"change": change.change, "priority": change.priority, "title": change.title}
-        add(_last_write(uses, f"action-items/action-items-{day}.md") or written, "item", data)
+        add(_last_write(uses, change.path) or written, "item", data)
     for commit in commits:
         data = {"sha": commit.sha, "subject": vault_diff.shown_subject(commit, shows)}
         if data["subject"] == commit.subject:  # neutral words keep the size of the change to themselves, too
@@ -187,7 +218,10 @@ def derive(
     if reads_known != "all":
         totals["reads_known"] = reads_known
     if wrote.guessed:
-        totals["guess"] = head.data["guess"] = True
+        totals["guess"] = len(wrote.guessed)
+        head.data["guess"] = "all" if len(wrote.guessed) == len(commits) else "some"
+    if shows.left_out:
+        totals["left_out"] = True
     events = [e for _, _, e in sorted(timed, key=lambda x: (x[0], x[1]))]
     return [head, *events, ReplayEvent(round(end - start, 1), "end", totals)]
 

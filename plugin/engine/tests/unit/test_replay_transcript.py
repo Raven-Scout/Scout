@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from scout.replay.transcript import Call, ToolUse, calls_of, parse_tool_uses
+from scout.replay.transcript import MAYBE, Call, ToolUse, calls_of, parse_tool_uses
 
 
 def _use(uid: str, name: str, inp: dict, ts: str | None = None) -> str:
@@ -147,6 +147,13 @@ API = "repos/example-org/api/issues/5"
         ("gh run view 57 --repo example-org/api", [("read", "run view example-org/api")]),  # a run, not #57
         ("gh workflow view 57 --repo example-org/api", [("read", "workflow view example-org/api")]),
         ("gh pr comment 57 --body -h", [("send", "pr comment")]),
+        ("gh pr comment 57 --body --repo=acme/hush", [("send", "pr comment")]),
+        ("gh pr merge 57 --squash --help", []),
+        ("gh pr create --draft -h", []),
+        ("gh pr create --dry-run --title x", [("call", "pr")]),
+        ("gh issue develop 5 --list", [("read", "issue develop")]),
+        ("gh issue develop 5", [("send", "issue develop")]),
+        ("gh label clone example-org/api", [("send", "label clone")]),
         ("gh repo clone example-org/api", [("read", "repo clone")]),
         ("gh pr checkout 57", [("read", "pr checkout")]),
         ("gh search prs acquisition --repo example-org/api", [("read", "search prs")]),
@@ -205,47 +212,56 @@ def test_gh_commands(command: str, want: list[tuple[str, str]]) -> None:
     assert _calls("Bash", {"command": command}) == [("github", *w) for w in want]
 
 
-SURE, MAYBE = "", "may not have run"
+SURE = ""
 MERGE = "gh pr merge 57"
 
 
 @pytest.mark.parametrize(
     ("command", "want"),
     [
-        # it ran
+        # the line's exit status is its own
         (MERGE, [SURE]),
+        (f"\n{MERGE}  # the last one\n", [SURE]),
         (f"cd x && {MERGE}", [SURE]),
-        (f"cd x || exit 1; {MERGE}", [SURE]),
-        (f"echo hi; {MERGE} | tee log", [SURE]),
-        (f"for n in 57 58; do {MERGE}; done", [SURE]),
-        (f"env -u GH_HOST {MERGE}", [SURE]),
-        (f"timeout -s KILL 10 {MERGE}", [SURE]),
-        (f"timeout --signal=KILL -k 5 10s {MERGE}", [SURE]),
-        (f"stdbuf -oL {MERGE}", [SURE]),
-        (f"stdbuf -o L {MERGE}", [SURE]),
-        (f"nice -n 10 {MERGE}", [SURE]),
-        (f"eval '{MERGE}'", [SURE]),
-        (f"eval {MERGE}", [SURE]),
-        (f"env -S '{MERGE}'", [SURE]),
-        (f"bash -c 'cd x && {MERGE}'", [SURE]),
-        (f"({MERGE})", [SURE]),
-        (f"if {MERGE}; then echo ok; fi", [SURE]),
-        # only the shell knows
-        (f"gh pr view 57 || {MERGE}", [SURE, MAYBE]),
-        (f"test -f x && {MERGE}; echo done", [MAYBE]),
-        (f"if false; then {MERGE}; fi", [MAYBE]),
-        (f"if true; then echo; else {MERGE}; fi", [MAYBE]),
+        (f"cd x &&\n  git push -q && {MERGE} --squash 2>&1", [SURE]),
+        (f"GH_HOST=x {MERGE} > log", [SURE]),
+        (f'BODY=$(sed 1d x) && {MERGE} --body "$BODY"', [SURE]),
+        (f"{MERGE} --body-file - <<'EOF'\nit's; gh pr close 9 || true\nEOF", [SURE]),
+        (f"{MERGE} && gh pr close 58", [MAYBE, SURE]),
+        # a pipe, or what comes after, hides how it ended
+        (f"{MERGE} | tee log", [MAYBE]),
+        (f"{MERGE} 2>&1 | tail -3", [MAYBE]),
+        (f"{MERGE}; echo $?", [MAYBE]),
+        (f"{MERGE} || true", [MAYBE]),
+        (f"{MERGE} & wait", [MAYBE]),
+        (f"{MERGE} &", [MAYBE]),
+        (f"! {MERGE}", [MAYBE]),
+        (f"{MERGE} && echo merged", [MAYBE]),
+        (f"echo $({MERGE})", [MAYBE]),
+        # the line may not get to it
+        (f"cd x; {MERGE}", [MAYBE]),
+        (f"cd x\n{MERGE}", [MAYBE]),
+        (f"exit 0 && {MERGE}", [MAYBE]),
+        (f"exec true && {MERGE}", [MAYBE]),
+        (f"$SETUP && {MERGE}", [MAYBE]),
+        (f"set -e; false; {MERGE}", [MAYBE]),
+        (f"(set -e; false; {MERGE}); true", [MAYBE]),
+        (f"gh pr view 57 || {MERGE}", [MAYBE, MAYBE]),
+        (f"if true; then {MERGE}; fi", [MAYBE]),
+        (f"for n in 57 58; do continue; {MERGE}; done", [MAYBE]),
         (f"while read -r n; do {MERGE}; done < list", [MAYBE]),
-        (f"for n in $LIST; do {MERGE}; done", [MAYBE]),
         (f"case $x in a) {MERGE};; esac", [MAYBE]),
-        (f"merge() {{ {MERGE}; }}", [MAYBE]),
-        (f"function merge {{\n  {MERGE}\n}}\necho hi", [MAYBE]),
-        (f"false || {{ {MERGE}; }}", [MAYBE]),
-        (f"false || bash -c '{MERGE}'", [MAYBE]),
-        (f'false || echo "$({MERGE})"', [MAYBE]),
-        (f"exit 0; {MERGE}", [MAYBE]),
-        (f"[ -f x ] && exit 0\n{MERGE}", [MAYBE]),
+        (f"up() {{ {MERGE}; }}", [MAYBE]),
+        (f"function up {{\n  {MERGE}\n}}\necho hi", [MAYBE]),
         (f"echo 57 | xargs {MERGE}", [MAYBE]),
+        # another program runs it
+        (f"timeout -s KILL 10 {MERGE}", [MAYBE]),
+        (f"env -u GH_HOST {MERGE}", [MAYBE]),
+        (f"eval '{MERGE}'", [MAYBE]),
+        (f"bash -c 'cd x && {MERGE}'", [MAYBE]),
+        # a line that can't be read to its end
+        (f"{MERGE} && echo 'open", [MAYBE]),
+        (f"{MERGE}\necho 'open", [MAYBE]),  # the shell stops at the open quote, after the merge
         # it is only text
         (f"# {MERGE}", []),
         (f"echo hi # {MERGE}", []),
@@ -255,11 +271,42 @@ MERGE = "gh pr merge 57"
         (f"command -v gh; echo {MERGE}", []),
         (f"sed 1d <<'EOF'\n$({MERGE})\nEOF", []),
         # an unquoted here-document's body does run its substitutions
-        (f'sed 1d <<EOF\n{MERGE} $({MERGE}) "open\nEOF', [SURE]),
+        (f'sed 1d <<EOF\n{MERGE} $({MERGE}) "open\nEOF', [MAYBE]),
+        (f"{MERGE} --body-file - <<EOF\n$(gh pr close 9)\nEOF", [SURE, MAYBE]),
     ],
 )
-def test_a_command_that_may_not_have_run_says_so(command: str, want: list[str]) -> None:
+def test_a_send_is_certain_only_when_the_lines_exit_status_is_its_own(command: str, want: list[str]) -> None:
     assert [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None))] == want
+
+
+VIEW = "gh pr view 57"
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        (VIEW, SURE),
+        (f"{VIEW} 2>&1 | head -40", SURE),  # it ran; that it failed would change nothing
+        (f"cd x && {VIEW} | jq . | head", SURE),
+        (f"{VIEW} | head; true", MAYBE),
+        (f"{VIEW} | head && true", MAYBE),
+        (f"false || {VIEW} | head", MAYBE),
+        (f"exit 0 && {VIEW} | head", MAYBE),
+        (f"sed 1d x | xargs {VIEW}", MAYBE),
+        (f"{VIEW} || true", MAYBE),
+    ],
+)
+def test_a_read_is_certain_when_it_ran(command: str, want: str) -> None:
+    assert [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None))] == [want]
+    assert {c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None, "failed"))} == {
+        "failed" if command == VIEW else MAYBE
+    }
+
+
+def test_a_line_too_long_to_read_is_not_read() -> None:
+    long = f"gh pr merge 57 --body '{'x' * 200_000}'"
+    assert calls_of(ToolUse(0, "Bash", {"command": long}, None)) == [Call("github", "call", "gh", MAYBE)]
+    assert calls_of(ToolUse(0, "Bash", {"command": "echo " + "x" * 200_000}, None)) == []
 
 
 def test_a_deeply_nested_line_is_read_without_trouble() -> None:
@@ -268,15 +315,15 @@ def test_a_deeply_nested_line_is_read_without_trouble() -> None:
 
 
 def test_how_a_call_ended() -> None:
-    def errors(command: str, error: str) -> list[str]:
-        return [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command}, None, error))]
+    def errors(command: str, error: str = "", **more: bool) -> list[str]:
+        return [c.error for c in calls_of(ToolUse(0, "Bash", {"command": command, **more}, None, error))]
 
     assert errors("gh pr merge 57", "failed") == ["failed"]
-    assert errors("gh pr list; gh pr merge 57", "failed") == ["may have failed"] * 2  # the line failed, not which
-    assert errors("gh pr merge 57; false", "failed") == ["may have failed"]  # it may be the other command that did
-    assert errors("cd x && gh pr merge 57", "failed") == ["may not have run"]
-    assert errors("gh pr list; gh pr merge 57", "no result") == ["no result"] * 2
-    started = ToolUse(0, "Bash", {"command": "gh pr merge 57", "run_in_background": True}, None)
-    assert [c.error for c in calls_of(started)] == ["no result"]
+    assert errors("gh pr list; gh pr merge 57", "failed") == [MAYBE] * 2
+    assert errors("gh pr merge 57; false", "failed") == [MAYBE]  # it may be the other command that did
+    assert errors("cd x && gh pr merge 57", "failed") == [MAYBE]  # or there was no x
+    assert errors("gh pr merge 57", "no result") == ["no result"]
+    assert errors("gh pr merge 57", run_in_background=True) == ["no result"]
+    assert errors("gh pr view 57 | head", run_in_background=True) == [MAYBE]
     (call,) = calls_of(ToolUse(0, "mcp__slack__slack_send_message", {}, None, "failed"))
     assert call == Call("slack", "send", "send message", "failed")

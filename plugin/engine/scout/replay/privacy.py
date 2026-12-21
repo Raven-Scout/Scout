@@ -86,6 +86,7 @@ class Gate:
     def __init__(
         self, vault: Path, policy: privacy.Policy, terms: outbound.PrivateTerms, names: dict[str, list[str]]
     ) -> None:
+        self.left_out = False  # scout.replay.vault_diff sets it when it leaves out something the run did
         self._vault = vault
         self._policy = policy
         self._terms = terms

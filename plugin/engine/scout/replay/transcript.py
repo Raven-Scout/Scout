@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from scout.replay.shell import UNKNOWN, commands
+from scout.replay.shell import ALONE, LAST, PIPED, UNKNOWN, commands
 
+_STARTERS = frozenset({"Agent", "Task", "Workflow"})  # tools whose work is in transcripts of its own
 OTHER = "other"  # a connector Scout doesn't know: its name is the owner's business
 # An MCP server's name → the connector it is. claude.ai serves its connectors as claude_ai_<Name>, a plugin its
 # servers as plugin_<plugin>_<server>.
@@ -55,6 +56,7 @@ _TOOL_PREFIXES = {
     "jira": "jira",
     "fathom": "fathom",
 }
+CONNECTORS = frozenset({*_SERVERS.values(), *(v for v in _TOOL_PREFIXES.values() if v), OTHER})  # every name
 # What a call may name, per connector: the argument, and the only shape its value may have.
 _TICKET = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d{1,7}")
 _TARGETS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
@@ -108,6 +110,8 @@ _GH_SENDS = frozenset(
         "transfer", "archive", "rename", "item-add", "item-edit", "item-delete", "item-archive", "item-create",
     }
 )  # fmt: skip
+# gh's options whose value is free text: it may look like an option, but isn't one.
+_GH_TEXT = frozenset({"-b", "--body", "-F", "--body-file", "-t", "--title", "-n", "--notes", "--subject"})
 _GH_SEARCHES = frozenset({"prs", "issues", "code", "commits", "repos"})
 # `gh pr view 57`: the number right after names the thing. (`gh run view 57` names a run, not #57.)
 _GH_NUMBERED = {"pr": frozenset({"view", "diff", "checks"}), "issue": frozenset({"view"})}
@@ -123,9 +127,8 @@ _GRAPHQL_NOISE = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*')  # 
 
 FAILED = "failed"
 NO_RESULT = "no result"  # the run was cut off before the call answered
-MAY_HAVE_FAILED = "may have failed"  # one of several commands on a line that failed
-MAY_NOT_HAVE_RUN = "may not have run"  # the line holds it, but only the shell knows whether it got there
-UNCLEAR = (NO_RESULT, MAY_HAVE_FAILED, MAY_NOT_HAVE_RUN)
+MAYBE = "may not have run or may have failed"  # on a line whose exit status isn't its own (scout.replay.shell)
+UNCLEAR = (NO_RESULT, MAYBE)
 
 
 @dataclass(frozen=True)
@@ -193,6 +196,42 @@ def parse_tool_uses(lines: Iterable[str]) -> list[ToolUse]:
     ]
 
 
+def transcript_of(lines: Sequence[str]) -> tuple[bool, set[str]]:
+    """(whether a transcript is there in full, the names of the ones its session started): ``agent-<id>.jsonl`` for a
+    subagent, the folder's name for a workflow, "?" for one it doesn't name."""
+    answered = False
+    starts: set[str] = set()
+    started: set[str] = set()
+    entry: Any = None
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            entry = None  # the last line of one that was cut off
+        if not isinstance(entry, dict):
+            continue
+        answered = answered or entry.get("type") == "assistant"
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        result = entry.get("toolUseResult")
+        result = result if isinstance(result, dict) else {}
+        for block in content if isinstance(content, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and block.get("name") in _STARTERS:
+                starts.add(str(block.get("id", "")))
+            elif block.get("type") == "tool_result":
+                if agent := result.get("agentId"):
+                    started.add(f"agent-{agent}.jsonl")
+                elif folder := result.get("transcriptDir"):
+                    started.add(str(folder).rstrip("/").rsplit("/", 1)[-1])
+                elif str(block.get("tool_use_id", "")) in starts and not block.get("is_error"):  # a refusal starts none
+                    started.add("?")
+    return answered and isinstance(entry, dict), started
+
+
 def calls_of(use: ToolUse) -> list[Call]:
     """The connector calls a tool use made: one for an MCP tool, one per ``gh`` command for a shell line, none for
     vault and engine work."""
@@ -212,17 +251,18 @@ def calls_of(use: ToolUse) -> list[Call]:
 
 
 def _shell_calls(use: ToolUse) -> list[Call]:
+    """A send counts as done only when the line's exit status is its own. A read may feed a pipe
+    (``gh pr view 57 | head``): it ran, and had it failed, it would have changed nothing."""
     background = bool(use.input.get("run_in_background"))  # its result only says that it started
-    ran = commands(str(use.input.get("command", "")), ok=not use.error and not background)
+    ended = use.error or (NO_RESULT if background else "")
     calls = []
-    for command in ran:
+    for command in commands(str(use.input.get("command", ""))):
         if (call := _gh_call(command.words)) is None:
             continue
-        error = NO_RESULT if background and not use.error else use.error
-        if error != NO_RESULT and not command.sure:
-            error = MAY_NOT_HAVE_RUN
-        elif error == FAILED and len(ran) > 1:
-            error = MAY_HAVE_FAILED
+        if command.place == ALONE or (command.place == LAST and ended != FAILED):
+            error = ended
+        else:
+            error = "" if command.place == PIPED and call.kind == "read" and not ended else MAYBE
         calls.append(Call(call.connector, call.kind, call.what, error))
     return calls
 
@@ -283,6 +323,12 @@ def _gh_call(words: Sequence[str]) -> Call | None:
     while i < len(args):
         arg = args[i]
         value = None
+        if arg in _GH_TEXT:
+            rest += args[i : i + 2]
+            i += 2
+            continue
+        if arg in ("--help", "-h"):
+            return None
         if arg in ("-R", "--repo"):
             value, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
         elif arg.startswith("--repo="):
@@ -294,9 +340,7 @@ def _gh_call(words: Sequence[str]) -> Call | None:
         elif _REPO.fullmatch(value) and ".." not in value:
             repo = value
         i += 1
-    # After an option, --help may be that option's value (a comment's body), so the command counts.
-    helps = any(a in ("--help", "-h") and not rest[max(i - 1, 0)].startswith("-") for i, a in enumerate(rest))
-    if not rest or rest[0].startswith("-") or rest[0] in _GH_LOCAL or helps:
+    if not rest or rest[0].startswith("-") or rest[0] in _GH_LOCAL:
         return None
     group = rest[0]
     if group == "api":
@@ -309,6 +353,12 @@ def _gh_call(words: Sequence[str]) -> Call | None:
     if group == "search":
         return Call("github", "read", f"search {word}" if word in _GH_SEARCHES else "search")
     kind = "read" if word in _GH_READS else "send" if word in _GH_SENDS else "call"
+    if (group, word) == ("label", "clone"):
+        kind = "send"  # it copies the labels to this repository
+    elif (group, word) == ("issue", "develop") and {"-l", "--list"} & set(rest):
+        kind = "read"
+    elif "--dry-run" in rest:
+        kind = "call"
     if repo and word in _GH_NUMBERED.get(group, ()) and len(rest) > 2 and re.fullmatch(r"\d{1,9}", rest[2]):
         return Call("github", kind, f"{repo}#{rest[2]}"[:TARGET_MAX])
     label = " ".join(p for p in (group, word if kind != "call" else "", repo) if p)
