@@ -27,6 +27,7 @@ EVENTS = [
 @pytest.fixture(autouse=True)
 def _no_live_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests never depend on what runs on the machine they run on."""
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
     monkeypatch.setattr(live_run, "commit_source_now", lambda _vault: None)
 
 
@@ -96,6 +97,28 @@ def test_an_existing_file_is_kept_unless_forced(tmp_path: Path) -> None:
     assert out.read_text(encoding="utf-8") == "mine" and link.is_symlink()
     assert runner.invoke(app, ["replay", "play", str(_file(tmp_path)), "--svg", str(out), "--force"]).exit_code == 0
     assert out.read_text(encoding="utf-8").startswith("<svg")
+
+
+@pytest.mark.parametrize("how", ["mode", "process"])
+def test_replay_does_not_write_files_during_a_scheduled_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    if how == "mode":
+        monkeypatch.setenv("SCOUT_MODE", "research")
+    else:
+        source = live_run.CommitSource(True, "research", "ancestry")
+        monkeypatch.setattr(live_run, "commit_source_now", lambda _vault: source)
+    events, out = str(_file(tmp_path)), tmp_path / "out"
+    for args in (
+        ["play", events, "--svg", str(out)],
+        ["play", events, "--svg", str(out), "--force"],
+        ["record", "--eval-result", str(tmp_path), "-o", str(out)],
+    ):
+        result = runner.invoke(app, ["replay", *args])
+        assert result.exit_code == 2 and "refused" in result.output, args
+        assert not out.exists()
+    assert runner.invoke(app, ["replay", "play", events]).exit_code == 0  # playing one is fine
 
 
 def test_an_output_that_cannot_be_written_is_an_error_not_a_crash(tmp_path: Path) -> None:
