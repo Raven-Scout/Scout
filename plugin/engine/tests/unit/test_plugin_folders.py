@@ -795,3 +795,45 @@ def test_a_vault_that_is_itself_below_a_claude_folder_stays_writable(world: Worl
     world.vault = world.home / "x" / ".claude" / "worktrees" / "vault"
     (world.vault / "projects").mkdir(parents=True)
     assert not world.denied(world.vault / "projects" / "a.md")
+
+
+# -- what Claude Code reads beside its own settings ------------------------------------------------------------------
+
+USER_PARTS = (*plugin_folders.CONFIG_PARTS, "settings.json", "settings.local.json", "plugins")
+
+
+@pytest.mark.parametrize("name", USER_PARTS)
+def test_what_claude_reads_beside_the_settings_is_the_owners(world: World, name: str) -> None:
+    config = world.home / "config"
+    world.env["CLAUDE_CONFIG_DIR"] = str(config)
+    for base in (world.claude, config):
+        assert world.denied(base / name), base
+        if "." not in name:
+            assert world.denied(base / name / "x" / "SKILL.md"), base
+        assert hook_paths.protected_write(base / name, world.vault, world.env) == hook_paths.AGENT_SETTINGS
+
+
+@pytest.mark.parametrize("name", sbx.CLAUDE_HOME_CARVE_DIRS)
+def test_what_a_session_writes_there_stays_writable(world: World, name: str) -> None:
+    path = str(world.claude / name / "x")
+    assert sbx.decide(sbx.build_rules(world.vault, world.env), path) == "allow"
+    if not name.startswith("plugins/"):  # the hooks refuse every file tool and command in the plugin store
+        assert hook_paths.protected_write(path, world.vault, world.env) is None
+
+
+def test_a_config_folder_that_is_a_link_is_protected_at_both_ends(world: World) -> None:
+    real = world.home / "dotfiles" / "claude"
+    real.parent.mkdir()
+    world.claude.rename(real)
+    world.claude.symlink_to(real)
+    for base in (world.claude, real):
+        assert world.denied(base / "skills" / "x" / "SKILL.md"), base
+        assert world.denied(base / "CLAUDE.md"), base
+
+
+def test_a_skills_folder_linked_to_where_runs_write_doesnt_close_it(world: World) -> None:
+    notes = world.vault / "knowledge-base"
+    notes.mkdir()
+    (world.claude / "skills").symlink_to(notes)
+    assert world.denied(world.claude / "skills")
+    assert not world.denied(notes / "a.md")

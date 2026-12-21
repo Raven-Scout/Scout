@@ -343,7 +343,7 @@ class Spec:
     path: str  # as built: absolute, ``~`` expanded by the caller's HOME, symlinks not resolved, case kept
     form: str
     tree: bool  # a directory and everything under it, else this one file
-    link: bool = False  # this name only, never what it leads to
+    link: bool = False  # by this name only (and what is under it), never where it leads
 
 
 @dataclass(frozen=True)
@@ -955,6 +955,12 @@ def protected_specs(
         for name in (*CLAUDE_SETTINGS_FILES, ".claude.json"):
             add(base / name, AGENT_SETTINGS, tree=False)
         add(base / "plugins", AGENT_SETTINGS, tree=True)
+        # Skills, commands, CLAUDE.md …: a later session follows what is there. By name only, where the folder really
+        # is too: what one links to is plugin_folders' to judge, so a link never closes where runs write.
+        for spelling in dict.fromkeys((os.path.abspath(base), os.path.realpath(base))):
+            roots += [
+                Spec(f"{spelling}/{name}", AGENT_SETTINGS, True, link=True) for name in plugin_folders.CONFIG_PARTS
+            ]
     for home in user_homes:
         add(home / ".claude.json", AGENT_SETTINGS, tree=False)
         for name in AGENT_DIRS:
