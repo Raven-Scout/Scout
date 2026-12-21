@@ -148,11 +148,6 @@ privacy bug, not a reason to reword the rule.
   order, ``local_only_add``, ``shared_files_add``, the ``delegates`` order and each ``never``
   list change no label and no reader's view. (``visibility_defaults``, ``federation_defaults``
   and ``federation_ceilings`` are first-match lists, so their order does matter.)
-
-Known gap (R8/R9, a test marked xfail): :func:`holds_delegate` matches :data:`FROM_AGENTS`
-case-sensitively while :func:`under_from_agents` folds case, so an unpromoted agent note at a
-case-variant path (``knowledge-base/From-Agents/…``) is hidden from ``autonomous`` but shown to
-listed delegates and ``elsewhere``.
 """
 
 from __future__ import annotations
@@ -184,9 +179,10 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 7
+CLASSIFIER_VERSION = 8
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -1340,9 +1336,9 @@ def from_agent(label: Mapping[str, Any] | Label | None) -> str | None:
     if isinstance(label, Label):
         if label.delegate_author is not None:
             return f"[from-agent: delegate-{label.delegate_author}] "
-        return _FROM_AGENT if label.delegate_source or label.path.startswith(FROM_AGENTS) else None
+        return _FROM_AGENT if label.delegate_source or under_from_agents(label.path) else None
     path = label.get("path") if label else None
-    return _FROM_AGENT if isinstance(path, str) and path.startswith(FROM_AGENTS) else None
+    return _FROM_AGENT if isinstance(path, str) and under_from_agents(path) else None
 
 
 def holds_shared(facts: NoteFacts) -> bool:
@@ -1351,9 +1347,10 @@ def holds_shared(facts: NoteFacts) -> bool:
 
 
 def holds_delegate(rel_path: str, facts: NoteFacts) -> bool:
-    """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note not promoted, or unreadable
-    frontmatter (fail closed)."""
-    return facts.state != "ok" or facts.delegate_source or (rel_path.startswith(FROM_AGENTS) and not facts.promoted)
+    """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note (in any letter case, as
+    :func:`under_from_agents` and :func:`holds_unaccepted` read it) not promoted, or unreadable frontmatter (fail
+    closed)."""
+    return facts.state != "ok" or facts.delegate_source or (under_from_agents(rel_path) and not facts.promoted)
 
 
 def under_from_agents(rel_path: str) -> bool:

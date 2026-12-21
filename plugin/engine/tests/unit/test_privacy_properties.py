@@ -547,25 +547,19 @@ def test_r7_no_overlay_widens_the_engine_default() -> None:
 # ----- R8: readers nest ------------------------------------------------------------------------
 
 
-def _from_agents_case_gap(rel: str) -> bool:
-    """A path under ``from-agents/`` in another case (``knowledge-base/From-Agents/…``): KNOWN GAP, see
-    :func:`test_r8_known_gap_from_agents_in_another_case`. The generated R8 check skips only these paths, and only
-    for the one assertion that gap breaks; remove this once that test passes."""
-    return privacy.under_from_agents(rel) and not rel.startswith(privacy.FROM_AGENTS)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap, not fixed here: holds_delegate() matches from-agents/ case-sensitively, "
-    "under_from_agents() case-insensitively, so an unpromoted agent note at a case-variant path is hidden "
-    "from autonomous runs but shown to every listed delegate and to elsewhere",
-)
-def test_r8_known_gap_from_agents_in_another_case() -> None:
-    policy = policy_from_overlay({"delegates": {"duet": {}}})
-    label = classify("knowledge-base/From-Agents/duet/x.md", "---\nname: x\n---\n", policy)
-    assert not visible_to(label, "autonomous", policy)  # treated as an unaccepted agent note...
-    assert not visible_to(label, "delegate:duet", policy)  # ...so no delegate should see it either
-    assert not visible_to(label, "elsewhere", policy)
+def test_r8_an_agent_note_in_another_letter_case_is_still_an_agents() -> None:
+    """Found by R8 on main: ``holds_delegate`` matched ``from-agents/`` case-sensitively while ``under_from_agents``
+    folded case, so this note was hidden from autonomous runs but shown to delegates and elsewhere."""
+    policy = build({"delegates": {"duet": {"include_private": True, "profile": "owner"}}}, frozenset({"duet"}))
+    for folder in ("from-agents", "From-Agents", "FROM-AGENTS", "from-Agents"):
+        for top in ("knowledge-base", "Knowledge-Base"):
+            rel = f"{top}/{folder}/duet/x.md"
+            label = classify(rel, "---\nname: x\n---\n", policy)
+            assert label.delegate_source, rel
+            assert privacy.from_agent(label) is not None, rel
+            assert seen_by(label, policy) == {"owner"}, rel  # unaccepted, so not even autonomous
+            accepted = classify(rel, "---\nname: x\naccepted_at: 2026-12-01\n---\n", policy)
+            assert seen_by(accepted, policy) == {"owner", "autonomous"}, rel  # accepted, not promoted
 
 
 def test_r8_readers_nest_and_strangers_see_nothing() -> None:
@@ -574,7 +568,7 @@ def test_r8_readers_nest_and_strangers_see_nothing() -> None:
         label = c.label()
         seen = seen_by(label, policy)
         assert "owner" in seen, fail(c, "R8", "the owner can't see a file")
-        if "elsewhere" in seen and not _from_agents_case_gap(c.rel):
+        if "elsewhere" in seen:
             assert "autonomous" in seen, fail(c, "R8", "elsewhere sees what autonomous doesn't")
         for stranger in ("delegate:nobody", "agent:person:priya@example.com", "Owner", "", "delegate:"):
             assert stranger not in seen, fail(c, "R8", f"{stranger!r} sees it")

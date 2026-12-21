@@ -90,7 +90,6 @@ import yaml
 
 from scout.kb.ordinary_words import ORDINARY_WORDS
 from scout.kb.privacy import (
-    FROM_AGENTS,
     FULL_READERS,
     Policy,
     classifier_block,
@@ -99,6 +98,7 @@ from scout.kb.privacy import (
     load_policy,
     read_head,
     surface_class,
+    under_from_agents,
 )
 from scout.kb.read import Output, UsageError, all_labels, policy_hash
 from scout.kb.shared_reads import (
@@ -364,7 +364,7 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     # redact an entity from every delegate's mirror and get the owner's sends naming it refused (delegate inbox
     # Phase 0, H10). Its path terms stay. A ``source:`` claiming ``delegate:`` elsewhere doesn't make a note an
     # agent's, so an owner's note keeps its terms (#1043 N2).
-    agents = rel.startswith(FROM_AGENTS) and not facts_from_frontmatter(data).promoted  # #1043 N2
+    agents = under_from_agents(rel) and not facts_from_frontmatter(data).promoted  # #1043 N2
     for key in () if agents else ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)
