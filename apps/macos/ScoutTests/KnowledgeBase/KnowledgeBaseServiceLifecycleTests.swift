@@ -133,10 +133,10 @@ struct KnowledgeBaseServiceLifecycleTests {
         #expect(svc.searchContent("a").isEmpty)
     }
 
-    @Test("a content match returns the first matching line as a snippet")
-    func searchContent_returnsFirstMatchingLine() async throws {
+    @Test("a content match shows the note's first paragraph, not just the matching line")
+    func searchContent_showsFirstParagraph() async throws {
         let root = try makeKB([
-            "notes.md": "# Notes\nnothing here\nthe tracing job failed twice\nmore text\n",
+            "notes.md": "# Notes\n\nWhat this note is about, in a sentence.\n\nthe tracing job failed twice\n",
         ])
         defer { try? FileManager.default.removeItem(at: root) }
         let svc = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS())
@@ -144,12 +144,12 @@ struct KnowledgeBaseServiceLifecycleTests {
 
         let hits = svc.searchContent("tracing")
         #expect(hits.count == 1)
-        #expect(hits.first?.snippet == "the tracing job failed twice")
+        #expect(hits.first?.snippet == "What this note is about, in a sentence.")
     }
 
-    @Test("a name-only match yields a hit with an empty snippet")
-    func searchContent_nameMatchHasEmptySnippet() async throws {
-        let root = try makeKB(["priya.md": "no body match at all\n"])
+    @Test("a name match shows the note's first paragraph too")
+    func searchContent_nameMatchHasSummary() async throws {
+        let root = try makeKB(["priya.md": "# Priya\n\nLeads the demo project for the example team.\n"])
         defer { try? FileManager.default.removeItem(at: root) }
         let svc = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS())
         await svc.reparseAndWait()
@@ -157,7 +157,17 @@ struct KnowledgeBaseServiceLifecycleTests {
         let hits = svc.searchContent("priya")
         #expect(hits.count == 1)
         #expect(hits.first?.name == "priya")
-        #expect(hits.first?.snippet == "")
+        #expect(hits.first?.match == .name(rank: 0))
+        #expect(hits.first?.snippet == "Leads the demo project for the example team.")
+    }
+
+    @Test("a note with no paragraph shows its matching line instead")
+    func searchContent_noParagraphFallsBackToLine() async throws {
+        let root = try makeKB(["notes.md": "# Notes\n## the tracing job\n"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let svc = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS())
+        await svc.reparseAndWait()
+        #expect(svc.searchContent("tracing").first?.snippet == "## the tracing job")
     }
 
     @Test("a free-text search is case-insensitive")
@@ -191,9 +201,9 @@ struct KnowledgeBaseServiceLifecycleTests {
         #expect(svc.searchContent("Iota").count == 2)
     }
 
-    @Test("a long matching line is truncated to 120 characters")
+    @Test("a long first paragraph is cut to 320 characters")
     func searchContent_truncatesLongSnippets() async throws {
-        let long = String(repeating: "x", count: 300) + " needle"
+        let long = String(repeating: "x", count: 400) + " needle"
         let root = try makeKB(["a.md": "# A\n\(long)\n"])
         defer { try? FileManager.default.removeItem(at: root) }
         let svc = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS())
@@ -201,18 +211,19 @@ struct KnowledgeBaseServiceLifecycleTests {
 
         let hits = svc.searchContent("xxx")
         #expect(hits.count == 1)
-        #expect(hits.first?.snippet.count == 120)
+        #expect(hits.first?.snippet.count == 320)
+        #expect(hits.first?.snippet.hasSuffix("…") == true)
     }
 
-    @Test("results are capped at 30 hits")
-    func searchContent_capsAtThirtyHits() async throws {
+    @Test("there is no cap: every matching note is returned")
+    func searchContent_hasNoCap() async throws {
         var files: [String: String] = [:]
         for i in 0..<45 { files["note-\(i).md"] = "# Note \(i)\nthe needle is here\n" }
         let root = try makeKB(files); defer { try? FileManager.default.removeItem(at: root) }
         let svc = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS())
         await svc.reparseAndWait()
 
-        #expect(svc.searchContent("needle").count == 30)
+        #expect(svc.searchContent("needle").count == 45)
     }
 
     @Test("a query matching nothing returns no hits")

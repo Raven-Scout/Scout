@@ -17,6 +17,7 @@ stops running sessions.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -247,10 +248,14 @@ def test_read_tracker_stats_falls_back_when_the_tracker_is_unreadable(
     tracker = tmp_path / "usage-tracker.jsonl"
     tracker.write_text(json.dumps({"ts": "2026-05-28T12:00:00Z"}) + "\n", encoding="utf-8")
 
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
+    real = os.open
 
-    monkeypatch.setattr(Path, "open", boom)
+    def boom(path: object, *a: object, **k: object) -> int:
+        if Path(str(path)).name.startswith(tracker.stem):
+            raise PermissionError("permission denied")
+        return real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", boom)
     assert hb.read_tracker_stats(tracker, now=_now()) == hb.TrackerStats.empty()
 
 

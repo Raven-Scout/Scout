@@ -60,7 +60,7 @@ def tripwires(monkeypatch):
     monkeypatch.setattr(self_update, "fetch_release", trip("fetch_release"))
     monkeypatch.setattr("scout.config.load_config", trip("load_config"))
     monkeypatch.setattr("scout.scripts.bootstrap_doctor.run_doctor", trip("doctor"))
-    monkeypatch.setattr("scout.scripts.bootstrap_lock.is_lock_held_by_live_pid", trip("lock"))
+    monkeypatch.setattr("scout.run_state.lock_held", trip("lock"))
     monkeypatch.setattr("scout.scripts.bootstrap.blocking_sidecars", trip("sidecars"))
     return reached
 

@@ -93,14 +93,15 @@ struct ScoutStatusTests {
         #expect(s.fix == .openHealth)
     }
 
-    @Test("warnings keep Ready but drop the green")
+    @Test("what waits for the owner keeps Ready but drops the green")
     func readyWithWarnings() {
-        let s = derive(.external(install, .devCheckout),
-                       doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w"]), run: run(.success))
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["w"])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
         #expect(s.kind == .ready)
         #expect(s.tone == .warn)
-        #expect(s.title == "Ready · 1 warning")
-        #expect(s.detail == "w")   // the reason, not a bare count
+        #expect(s.title == "Ready · 1 waits for you")
+        #expect(s.detail == HealthSummary(doctor: doctor).reason)   // the reason, not a bare count
+        #expect(s.detail == "Something in Scout's setup needs a look")
         #expect(s.fix == .openHealth)
     }
 
@@ -112,8 +113,10 @@ struct ScoutStatusTests {
         let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
         #expect(s.tone == .warn)
         // The same count Settings and the Health page show; the run's failure first.
-        #expect(s.title == "Ready · 3 warnings")
-        #expect(s.detail.hasPrefix("morning-briefing (at 08:00, unknown) failed today"))
+        #expect(s.title == "Ready · 3 wait for you")
+        let summary = HealthSummary(doctor: doctor)
+        #expect(summary.issues.first?.id == "runs.failed_today.0")
+        #expect(s.detail == summary.reason)
     }
 
     @Test("34 grouped warnings count once")
@@ -123,8 +126,26 @@ struct ScoutStatusTests {
                                   warningGroups: [.init(kind: "privacy.script-raw-kb-read", summary: summary,
                                                         items: (1...34).map { "scripts/s\($0).py" })])
         let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
-        #expect(s.title == "Ready · 1 warning")
-        #expect(s.detail == "34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels")
+        // A quick fix, in its card's words.
+        #expect(s.title == "Ready · 1 quick fix")
+        #expect(s.detail == "34 helper scripts read your notes without Scout's privacy labels")
+    }
+
+    @Test("notes and what the safety checks stopped are never counted")
+    func foldedGroupsAreNotCounted() {
+        let doctor = DoctorReport(severity: .yellow, errors: [],
+                                  warnings: ["privacy: 2 blocked outbound checks or denied reads in the last 7 days"],
+                                  notes: ["write protection is on"])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
+        #expect(s.kind == .ready && s.title == "Ready" && s.tone != .warn)
+    }
+
+    @Test("something broken that the engine didn't call red says Scout isn't working")
+    func brokenByGroup() {
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["w"],
+                                  items: [.init(id: "warning.w", group: "broken", text: "w", source: "warning")])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
+        #expect(s.title == "Scout isn't working" && s.tone == .err && s.fix == .openHealth)
     }
 
     /// UI audit T4: the panel's problem button said "Open Settings" where Control Center

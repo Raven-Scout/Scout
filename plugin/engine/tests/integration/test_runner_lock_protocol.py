@@ -29,7 +29,7 @@ TEMPLATES = REPO_ROOT / "templates"
 RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl")
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 
-RUN_TIMEOUT_S = 30
+RUN_TIMEOUT_S = 120  # a ceiling for a hang, not a speed check
 RACE_ROUNDS = 20
 
 

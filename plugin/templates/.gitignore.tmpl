@@ -12,10 +12,18 @@
 .scout-state/repo-sync.json
 .scout-state/repo-sync-host.json
 .scout-state/repo-sync-pending.json
+# Whether research from Agnes comes home on the tick, and how the last pull went (scoutctl repo pull-research).
+.scout-state/research-pull.json
+.scout-state/research-pull.lock
+.scout-state/research-pull-state.lock
 # The Lab migration marker (scoutctl lab migration): this host's state; another clone reads lab.md's
 # committed "Before the lab" section instead. And the lock every lab write takes: empty, this host's.
 .scout-state/lab-migration.json
 .scout-state/lab.lock
+# The run queue (scoutctl run-queue): runs waiting for this host's session lock. Never committed: a run's
+# commit or the integrity check's restore would put back an entry the tick already started.
+.scout-state/run-queue.json
+.scout-state/run-queue.lock
 .obsidian/
 .DS_Store
 __pycache__/

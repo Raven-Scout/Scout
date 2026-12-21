@@ -5,8 +5,8 @@ import Testing
 /// Settings ▸ Agent copies (#550): the `scoutctl delegate status --json` contract, its
 /// plain-language model, and the only commands the card runs.
 ///
-/// `delegate-status.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/delegate-status.json` (root CLAUDE.md). When it is
+/// `delegate-status.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/delegate-status.json`, bundled (root CLAUDE.md). When it is
 /// regenerated, update the pins in `decodesTheSharedFixture`.
 @Suite("Agent copies")
 @MainActor
@@ -196,6 +196,26 @@ struct DelegateStatusTests {
         #expect(svc.lastError == nil && svc.work == nil)
         #expect(runner.calls.first?.environment["SCOUT_DATA_DIR"] == "/v")
         #expect(runner.calls(to: "scoutctl") == [["delegate", "status", "--json"]])
+    }
+
+    @Test func backgroundReadsThatArriveTogetherStartOneReadAndOneReread() async throws {
+        // A read that takes a moment, so the three below really overlap, as two folder watches do.
+        let fixture = try Self.sharedFixture()
+        let runner = RuleBasedRunner()
+        runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.starts(with: ["delegate", "status"]) }) { _, _, _ in
+            try await Task.sleep(for: .milliseconds(200))
+            return ProcessResult(exitCode: 0, stdout: fixture, stderr: Data())
+        }
+        let svc = service(runner)
+        // Three background reads at once: the first runs; the other two are one re-read after it, not two more.
+        let first = Task { await svc.refreshInBackground() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(svc.work == .checking)
+        await svc.refreshInBackground()
+        await svc.refreshInBackground()
+        await first.value
+        #expect(runner.calls(to: "scoutctl").count == 2, "\(runner.calls(to: "scoutctl"))")
+        #expect(svc.work == nil && svc.status?.delegates.count == 3)
     }
 
     @Test func previewReadsOnlyTheCounts() async throws {

@@ -75,27 +75,28 @@ def locate_vault(env: Mapping[str, str], cwd: Path | None) -> VaultLocation:
     """The vault for a KB read (see the module docstring). ``cwd`` only sets ``in_vault``. Never raises."""
     here = _resolved(cwd) if cwd is not None else None
     home = Path(env.get("HOME") or Path.home())
-    pointer = read_pointer(home=home)
-    pointed = pointer.vault if pointer is not None and pointer.vault else None
+    # The precedence is paths.resolve_vault's, without the cwd; this function only judges what it picked.
+    choice = paths.resolve_vault(env=env, walk_up=False, pointer=True, home=home)
 
-    explicit = env.get("SCOUT_DATA_DIR")
-    if explicit:
-        v, why = _vault_at(explicit, "SCOUT_DATA_DIR")
+    if choice.source == "env":
+        v, why = _vault_at(choice.raw, "SCOUT_DATA_DIR")
         if v is None:
             return VaultLocation(None, "none", False, why)
+        pointer = read_pointer(home=home)
+        pointed = pointer.vault if pointer is not None and pointer.vault else None
         installed = _resolved(pointed) if pointed and Path(pointed).expanduser().is_absolute() else None
         note = f"SCOUT_DATA_DIR ({v}) overrides the installed vault ({installed})" if installed not in (None, v) else ""
         return VaultLocation(v, "env", _inside(here, v), note)
 
-    if pointed:
-        v, why = _vault_at(pointed, "the engine pointer's vault")
+    if choice.source == "pointer":
+        v, why = _vault_at(choice.raw, "the engine pointer's vault")
         if v is None:
             return VaultLocation(None, "none", False, why)
         return VaultLocation(v, "pointer", _inside(here, v))
 
     # A pointer file that read_pointer rejects (unreadable, malformed, unknown schema) counts as no pointer.
     bad = f"the engine pointer ({pointer_path(home)}) is unreadable or malformed" if pointer_path(home).exists() else ""
-    default = _resolved(home / paths.DEFAULT_DATA_DIR_NAME)
+    default = _resolved(choice.value)
     if default is not None and _is_vault(default):
         return VaultLocation(default, "default", _inside(here, default), f"{bad}; using {default}" if bad else "")
 

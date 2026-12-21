@@ -19,8 +19,7 @@ struct SlotFormDraft: Equatable {
 /// another slot, adding a slot or leaving the Schedules page never discards
 /// edits (the form keeps its draft in `@State` and is torn down on every
 /// switch). The form writes its state here on every change; reopening the
-/// slot restores it. Only dirty drafts are kept. Same model as
-/// `KBDraftStore`.
+/// slot restores it. Only dirty drafts are kept.
 ///
 /// `ScheduleEditService` reconciles it after every successful load, on the
 /// Schedules page or not, so a draft that was saved, or whose slot is gone,

@@ -144,6 +144,7 @@ def evaluate(
                         "match_type": event.match_type,
                         "action": trigger.action.kind.value,
                         "status": outcome.status,
+                        **_spawned(outcome),
                     },
                 )
                 result.fired.append(outcome)
@@ -159,6 +160,16 @@ def evaluate(
                         )
 
     return result
+
+
+def _spawned(outcome: FireOutcome) -> dict[str, Any]:
+    """The runner a run_skill fire started, as the tick's ``slot.fired`` names one (``pid_spawned``, ``runner``,
+    and the run's ``mode``), or nothing. ``scoutctl schedule run-once`` reads it to refuse while that runner
+    has not taken the session lock yet (schedule_tick._starting_run)."""
+    detail = outcome.detail
+    if outcome.status != "ok" or not isinstance(detail.get("pid"), int):
+        return {}
+    return {"pid_spawned": detail["pid"], "runner": str(detail.get("runner", "")), "mode": str(detail.get("skill", ""))}
 
 
 def _throttle(

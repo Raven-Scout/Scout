@@ -5,9 +5,9 @@ import Testing
 /// Layout v2 (ADR 0011): every vault path the app hardcodes (`VaultLayout`) equals what the engine publishes in
 /// `scoutctl vault layout --json`. The app doesn't call the command yet; this keeps its constants from drifting.
 ///
-/// `vault-layout.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/vault-layout.json` (root CLAUDE.md). When it is regenerated, check the
-/// pins below still hold.
+/// `vault-layout.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/vault-layout.json`, bundled (root CLAUDE.md). When it is regenerated,
+/// check the pins below still hold.
 @Suite("Vault layout contract")
 struct VaultLayoutContractTests {
     private final class FixtureAnchor {}

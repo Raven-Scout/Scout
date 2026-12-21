@@ -172,6 +172,9 @@ KNOWN_ROOT_ENTRIES = frozenset(
         # Changes waiting for the owner's OK (scout.changes.governance). Where it belongs under layout v2 is
         # undecided; until then it is Scout's own, not an unknown file.
         "governance-pending",
+        # The vault's own brain rules (scout.scripts.brain_overlay, #929), written at the root by main before
+        # the move. The same open question as governance-pending/.
+        "phases.local",
         ".git",
         ".gitignore",
         ".gitattributes",

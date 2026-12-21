@@ -55,7 +55,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any
 
-from scout import claude_ai_offer, connector_calls
+from scout import claude_ai_offer, connector_calls, error_log
+from scout import run_id as run_ids
 from scout.config import today as config_today
 from scout.events import Event, now_iso
 from scout.hooks import run_context
@@ -340,6 +341,7 @@ def write_records(
             row["err"] = err_snippet
         if rec.tool_use_id:
             row["id"] = rec.tool_use_id
+        run_ids.stamp(row)  # the run's id, when this session is a run's (#941)
         lines.append(json.dumps(row) + "\n")
     try:
         # Same lock as the PostToolUse hook, which may be appending to this
@@ -365,6 +367,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     try:
         payload = json.load(src)
     except Exception:
+        error_log.record("hook:session-tool-log:payload")
         return None
     if not isinstance(payload, dict) or not run_context.may_be_a_run(payload):
         return None
@@ -416,8 +419,8 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
 def main() -> int:
     try:
         run()
-    except Exception:
-        pass
+    except Exception:  # never break the session
+        error_log.record("hook:session-tool-log")
     return 0
 
 

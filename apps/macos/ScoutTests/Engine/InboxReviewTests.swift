@@ -5,8 +5,8 @@ import Testing
 /// Settings ▸ Agent copies ▸ Review (#550 V4b3): the `scoutctl inbox review … --json` contract, the words the
 /// confirmations use, and the only commands the sheet runs.
 ///
-/// `inbox-review.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/inbox-review.json` (root CLAUDE.md): one document with each command's
+/// `inbox-review.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/inbox-review.json`, bundled (root CLAUDE.md): one document with each command's
 /// output under its own key. When it is regenerated, update the pins in `decodesTheSharedFixture`.
 @Suite("Inbox review")
 @MainActor
@@ -56,9 +56,9 @@ struct InboxReviewTests {
         let preview = try #require(InboxReview.preview(try Self.part("promote_preview")))
         #expect(preview.ulid == Self.promoted && preview.status == "accepted")
         #expect(preview.audience == ["grok-personal", "duet", "research-bot"])
-        #expect(preview.sha256 == "5b1dac7154ace241fba063394ab879dce343a4c69498ed74a7fa93669c5020dd")
+        #expect(preview.sha256 == "73722d42c9f11bfedced4d69482169a58ae7c2b40380f8a85dfe8c2898a026f7")
         #expect(preview.text.contains("> The team meeting moved to Thursdays."))
-        #expect(preview.about == "Observation from grok-personal" && preview.source == nil)   // the title it publishes
+        #expect(preview.about == nil && preview.source == nil)   // its title is Scout's neutral one, not the agent's
 
         #expect(try #require(InboxReview.decision(try Self.part("promote"))).outcome == "promoted")
         let back = try #require(InboxReview.preview(try Self.part("unpromote_preview")))
@@ -188,7 +188,7 @@ struct InboxReviewTests {
         await svc.promote(preview)
         #expect(runner.calls(to: "scoutctl")[3] == [
             "inbox", "review", "promote", Self.promoted, "--to", "grok-personal,duet,research-bot",
-            "--previewed", "5b1dac7154ace241fba063394ab879dce343a4c69498ed74a7fa93669c5020dd",
+            "--previewed", "73722d42c9f11bfedced4d69482169a58ae7c2b40380f8a85dfe8c2898a026f7",
             "--confirm", Self.promoted, "--json",
         ])
         #expect(svc.message?.contains("Visible to grok-personal, duet, research-bot") == true)
@@ -201,7 +201,7 @@ struct InboxReviewTests {
         let back = try #require(await svc.previewUnpromote(svc.accepted[1]))
         await svc.unpromote(back)
         #expect(runner.calls(to: "scoutctl")[3] == ["inbox", "review", "unpromote", Self.promoted, "--previewed",
-                                                    "004dcda7593a3c700f9b1db08f64a86f0eafd085d114469e775ae2bb09ac81a7",
+                                                    "cc6a23aab355eb4970fb149fae99ac2f5b46483ca1ef54879bd06f097b2a9cf0",
                                                     "--json"])
         #expect(svc.message?.hasPrefix("Private again") == true)
     }

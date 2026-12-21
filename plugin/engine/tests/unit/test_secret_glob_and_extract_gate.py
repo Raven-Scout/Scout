@@ -297,7 +297,13 @@ def test_a_command_that_leaves_the_glob_options(command: str) -> None:
     ],
 )
 def test_a_review_form_that_could_name_a_secret_is_denied(vault: Path, home: Path, command: str) -> None:
-    assert "Scout's secrets" in _denied(_bash(vault, command)), command
+    reason = _denied(_bash(vault, command))
+    assert command in _FAILS_CLOSED or "Scout's secrets" in reason, command
+
+
+# Review of #1036, round 18: a ksh group with no `|` may be zsh glob qualifiers even under KSH_GLOB, so one with an
+# `e` or a `[…]` subscript the walk can't read fails closed before the secret check.
+_FAILS_CLOSED = {"setopt kshglob; cat ~/@(.scout-secrets)/new-key", "setopt kshglob; cat ~/.+([a-z-])/new-key"}
 
 
 @pytest.mark.parametrize(
@@ -491,25 +497,71 @@ SLOW_FORMS = [
 ]
 
 
+@pytest.fixture
+def matches(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
+    """Per :func:`hook_paths.secret_glob` call, the names it matched against a part of the pattern with ``_fits``
+    (one pass per token over the name: what replaced the regex that backtracked, #861) and the most its walk may
+    match: each part but ``**`` against each component of each secrets path once, for each of the pattern's two
+    spellings. A name matched some other way (a regex again) counts none; a walk that matches a part again for each
+    way there goes past the most."""
+    calls: list[list[int]] = []
+    secret_glob, fits = hook_paths.secret_glob, hook_paths._fits
+
+    def counted_glob(pattern: str, env=None, **options):
+        env_ = os.environ if env is None else env
+        parts = [p for p in os.path.normpath(hook_paths._expand(pattern, env_)).split("/") if p not in ("**", "***")]
+        components = sum(len(root.split("/")) + 1 for root, _label, _ok in hook_paths._read_roots(env_))
+        calls.append([0, 2 * (len(parts) + 2) * components])  # resolved, it may hold more folders (/private/var)
+        inside.append(calls[-1])
+        try:
+            return secret_glob(pattern, env, **options)
+        finally:
+            inside.pop()
+
+    def counted_fits(tokens, name: str) -> bool:
+        if inside:
+            inside[-1][0] += 1
+        return fits(tokens, name)
+
+    inside: list[list[int]] = []
+
+    monkeypatch.setattr(hook_paths, "secret_glob", counted_glob)
+    monkeypatch.setattr(hook_paths, "_fits", counted_fits)
+    return calls
+
+
+# A backstop only, for a match that hangs: these take 0.001-0.05 s here, and a shared CI runner is ~20x slower. The
+# counts are the check that names go through the one-pass matcher; how long one name takes inside it, no count sees.
+GROSS_SLOWDOWN_S = 30.0
+
+
 @pytest.mark.parametrize("command", SLOW_FORMS)
-def test_a_pattern_that_would_backtrack_is_judged_in_time(vault: Path, secrets: Path, command: str) -> None:
+def test_a_pattern_that_would_backtrack_is_judged_in_time(
+    vault: Path, secrets: Path, matches: list[list[int]], command: str
+) -> None:
     import time
 
     start = time.monotonic()
     _denied(_bash(vault, command))  # as a secret read, or (`**/` × 60) as too many wildcard parts to expand
-    assert time.monotonic() - start < 3.0, command
+    assert all(made <= most for made, most in matches), (command, matches)
+    # A call with no wildcard left (`/dev/null`) matches nothing; `**/` × 60 never reaches the matcher (refused first,
+    # as too many wildcard parts). Any other form's names go through the one-pass matcher.
+    assert not matches or any(made > 0 for made, _most in matches), (command, matches)
+    assert time.monotonic() - start < GROSS_SLOWDOWN_S, command
 
 
 @pytest.mark.parametrize(
     "pattern",
     ["~/" + "**/" * 60 + "zz", "~/" + "**/" * 60 + ".scout-secrets/x", "~/." + "*x" * 400 + "zz", "~/" + "*/" * 40],
 )
-def test_the_matcher_takes_no_exponential_path(home: Path, pattern: str) -> None:
+def test_the_matcher_takes_no_exponential_path(home: Path, matches: list[list[int]], pattern: str) -> None:
     import time
 
     start = time.monotonic()
     hook_paths.secret_glob(hook_paths._expand(pattern, os.environ), os.environ, options=True)
-    assert time.monotonic() - start < 0.5, pattern
+    [(made, most)] = matches
+    assert 0 < made <= most, (pattern, made, most)
+    assert time.monotonic() - start < GROSS_SLOWDOWN_S, pattern
 
 
 def test_a_match_past_its_budget_is_a_secret_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

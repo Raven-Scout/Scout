@@ -7,18 +7,33 @@
 #   SCOUT_DIR  LOG_DIR  LOG_FILE  LOCK_FILE  MODE  RUN_START
 #   RUNNER_KIND   scout | dreaming | research | respond
 # and then calls, in order:
+#   scout_run_begin             the run's start: its id in the run log, its
+#                               `run` start event, and the EXIT trap that
+#                               writes the `run` end event (#941)
 #   scout_keep_awake            hold an idle-sleep assertion until this runner
 #                               exits (always 0)
 #   scout_lock_acquire          0 = the lock is ours (released on EXIT), with
 #                               the run marker beside it (#595);
-#                               1 = it stayed busy for the whole wait
+#                               1 = it stayed busy for the whole wait: call
+#                               scout_lock_lost and exit 0
+#   scout_lock_lost             queue the run (#936) and record how it ended
 #   scout_redundant_wait_guard  0 = run; 1 = a session of this kind just did
 #                               this run's work, so skip it (#218)
-#   scout_record_skip <outcome> record a deliberate skip in the run ledger
+#   scout_record_skip <outcome> record a deliberate skip in the run ledger;
+#                               a gate's skip makes today's action-items
+#                               file first (#922)
 #   scout_lease_acquire         0 = run: the Repository Writer Lease is ours
 #                               (released on EXIT), or the vault isn't linked to
 #                               Agnes; 1 = skip, SCOUT_LEASE_SKIP says why
 #                               (lease_held | lease_unavailable)
+#   scout_prepare_session       after every gate: the sign-in check, then the
+#                               pre-session hooks, each within a time budget
+#                               (#922)
+#   scout_step <step> <cmd> …   run <cmd> as it would run, between a start and
+#                               an end event in .scout-logs/run-events.jsonl;
+#                               returns <cmd>'s status
+#
+# Sourcing it sets and exports SCOUT_RUN_ID, the run's id (#941).
 #
 # Env knobs:
 #   SCOUT_LOCK_WAIT_SECS=1800       how long a busy lock is waited for
@@ -50,6 +65,30 @@ for _scout_path_entry in ${_scout_path_entries[@]+"${_scout_path_entries[@]}"}; 
 done
 export PATH="${_scout_safe_path:-/usr/bin:/bin}"
 unset _scout_safe_path _scout_path_entries _scout_path_entry
+
+# The run's id (#941; engine/scout/run_id.py), exported so every process the run starts writes it on its
+# rows: the run ledger, run-events.jsonl, the connector-call log, session-tokens.jsonl and the engine error
+# log; the repository lease's id ends with it. Whatever started this runner (the tick, Run now, a one-off
+# run, a trigger, the heartbeat) minted one and set SCOUT_RUN_ID_FRESH=1 beside it. Only then is it kept,
+# and the flag is cleared: a runner started from inside another run inherits that run's id without the
+# flag, and mints its own, as a run started by hand does.
+_scout_run_id_ok() {
+    case "$1" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._:-]*) return 1 ;; esac
+    [ "${#1}" -ge 8 ] && [ "${#1}" -le 64 ]
+}
+if [ "${SCOUT_RUN_ID_FRESH:-}" != 1 ] || ! _scout_run_id_ok "${SCOUT_RUN_ID:-}"; then
+    SCOUT_RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM$RANDOM"
+fi
+export SCOUT_RUN_ID
+unset SCOUT_RUN_ID_FRESH
+# What the run ended as, for its `run` end event: a skip's outcome (scout_record_skip), else ok or
+# failed from the session's EXIT_CODE, else from the runner's own exit status.
+SCOUT_RUN_OUTCOME=""
+_SCOUT_RUN_BEGUN=0
+_SCOUT_RUN_T0=""
+# Set by scout_prepare_session and scout_record_skip for this run's ledger row and its wrapper (#922): never
+# taken from whatever started the runner.
+unset SCOUT_LOGIN_REFRESH SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
 
 # scoutctl takes this same lock (bootstrap install|upgrade|resolve, connectors
 # custom add|remove — engine/scout/scripts/bootstrap_lock.py), so this file
@@ -140,9 +179,236 @@ SCOUT_LOCK_SESSION_PIDS=""
 # scout/scripts/run-outcome.sh is an optional vault helper, as at the end of the run.
 scout_record_skip() {
     local outcome_sh="$SCOUT_DIR/scout/scripts/run-outcome.sh"
+    # A gate's skip: the run holds the lock and the lease, and before #922 had made today's action-items
+    # file by now, so it still does (no session or app surface should see a missing list). The others
+    # (queued, skipped_lock, skipped_redundant, lease_*) hold no lock or no lease: they write nothing.
+    case "$1" in
+        skipped_budget | skipped_gates | gates_unsafe_* | skipped_runtime | skipped_sandbox) scout_materialize_today ;;
+    esac
+    SCOUT_RUN_OUTCOME="$1"
     if [ -x "$outcome_sh" ]; then
-        "$outcome_sh" record "$MODE" 0 "$RUN_START" "$LOG_FILE" "$1" >> "$LOG_FILE" 2>&1 || true
+        scout_step outcome "$outcome_sh" record "$MODE" 0 "$RUN_START" "$LOG_FILE" "$1" >> "$LOG_FILE" 2>&1 || true
     fi
+}
+
+# ----- run events (#941) ----------------------------------------------------
+# .scout-logs/run-events.jsonl: a start and an end event for each step of the run, the run as a whole
+# (`run`) included, so a step's time is read off its end event instead of guessed from timestamps in
+# three files. The format is engine/scout/run_steps.py's, written the way engine/scout/jsonl_log.py
+# writes it: one append per row, never through a link, hard link or non-file a run put at the name
+# (it is removed and made again), a row that starts its own line when the file ends partway through
+# one, and the file moved to run-events.1.jsonl once it reaches 2 MB. Best effort: no python3, or a
+# write that fails, loses the event and never the run.
+#
+# A run writes some 45 of these, so each must start fast: `-S` skips site (and its .pth files) and the
+# program imports nothing but os and time, building its one JSON line by hand. With site, json and re
+# it cost about three times as much, and doubled a short run's time (#941, macOS CI timeouts).
+_scout_event() {
+    # <start|end> <step> [<status> <start ms> <exit code>]. A start prints its time in ms.
+    # fd 3 is the runner's stderr: the writer says there, once a run, when the log can't be written. With
+    # stderr closed `3>&2` would fail and the row be lost, so fd 3 is then /dev/null.
+    if [ -e /dev/fd/2 ]; then
+        _scout_event_write "$@" 3>&2 || true
+    else
+        _scout_event_write "$@" 3>/dev/null || true
+    fi
+}
+
+_scout_event_write() {
+    python3 -I -S - "$LOG_DIR/run-events.jsonl" "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${SCOUT_RUN_ID:-}" \
+        "${RUNNER_KIND:-}" "${MODE:-}" "$$" 2>/dev/null <<'PY' || true
+import errno, os, sys, time
+path, event, step, status, started, code, run_id, runner, mode, pid = sys.argv[1:11]
+MAX_BYTES = 2 * 1024 * 1024  # run_steps.MAX_BYTES
+FLAGS = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+ms = time.time_ns() // 1_000_000
+
+SHORT = {"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+def text(value):
+    # A JSON string, as json.dumps writes it.
+    out = []
+    for c in value:
+        if c in '"\\':
+            out.append("\\" + c)
+        elif c in SHORT:
+            out.append(SHORT[c])
+        elif c < " " or c > "~":
+            n = ord(c)
+            if n > 0xFFFF:
+                n -= 0x10000
+                out.append("\\u%04x\\u%04x" % (0xD800 + (n >> 10), 0xDC00 + (n & 0x3FF)))
+            else:
+                out.append("\\u%04x" % n)
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
+row = [("ts", text(time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + ".%03dZ" % (ms % 1000))),
+       ("event", text(event)), ("step", text(step))]
+# run_id.RUN_ID_RE: [A-Za-z0-9][A-Za-z0-9._:-]{7,63}
+if 8 <= len(run_id) <= 64 and run_id[0].isascii() and run_id[0].isalnum() and set(run_id) <= ID_CHARS:
+    row.append(("run_id", text(run_id)))
+if runner:
+    row.append(("runner", text(runner)))
+if mode:
+    row.append(("mode", text(mode)))
+row.append(("pid", str(int(pid))))
+if event == "end":
+    if status:
+        row.append(("status", text(status)))
+    if code.isascii() and code.isdigit():
+        row.append(("exit_code", str(int(code))))
+    if started.isascii() and started.isdigit():
+        row.append(("duration_ms", str(max(0, ms - int(started)))))
+line = "{" + ",".join(text(k) + ":" + v for k, v in row) + "}\n"
+
+# jsonl_log._open, _rotate and append, step for step: other runs and the engine share the file.
+def regular(st):
+    return (st.st_mode & 0o170000) == 0o100000  # S_ISREG
+
+def same(a, b):
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+def opened():
+    for _ in range(8):
+        try:
+            fd = os.open(path, FLAGS, 0o600)
+        except OSError:
+            if not os.path.islink(path):
+                raise
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            continue
+        st = os.fstat(fd)
+        if regular(st) and st.st_nlink == 1:
+            return fd
+        os.close(fd)
+        if regular(st) and st.st_nlink == 0:
+            continue  # moved or deleted by another writer: open the name again
+        # The race jsonl_log._open accepts: the live file can land at the name before the unlink.
+        try:
+            if same(os.lstat(path), st):  # still the hard link or non-file we opened
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+    raise OSError("no plain file")
+
+def lock(fd):
+    # jsonl_log._lock: never a blocking LOCK_EX, which a holder could keep forever and so hang the run's exit
+    import fcntl
+    for _ in range(50):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError as exc:
+            if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                return None  # no flock here: rotate unlocked
+        time.sleep(0.01)
+    return False  # held too long: the row goes on the full file
+
+def rotate(fd):
+    import fcntl
+    locked = lock(fd)
+    if locked is False:
+        return
+    try:
+        try:
+            if not same(os.lstat(path), os.fstat(fd)) or os.fstat(fd).st_size < MAX_BYTES:
+                return  # another writer moved it first
+        except FileNotFoundError:
+            return
+        target = path[: -len(".jsonl")] + ".1.jsonl"
+        try:
+            os.replace(path, target)
+        except OSError:
+            try:
+                st = os.lstat(target)
+                if not regular(st):
+                    if (st.st_mode & 0o170000) == 0o040000:
+                        os.rmdir(target)
+                    else:
+                        os.unlink(target)
+                os.replace(path, target)
+            except OSError:
+                pass  # the row goes on the full file rather than nowhere
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+try:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = opened()
+    try:
+        size = os.fstat(fd).st_size
+        if size >= MAX_BYTES:
+            rotate(fd)
+            os.close(fd)
+            fd = -1
+            fd = opened()
+            size = os.fstat(fd).st_size
+        data = (b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b"")
+        data += line.encode("utf-8")
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        if fd >= 0:
+            os.close(fd)
+except Exception as exc:
+    if event == "start" and step == "run":  # once a run: a log that can't be written is said, not lost
+        try:
+            os.write(3, ("scout: run-events.jsonl can't be written (%s); this run's step events are lost\n"
+                         % type(exc).__name__).encode())
+        except OSError:
+            pass
+if event == "start":
+    print(ms)
+PY
+}
+
+# scout_step <step> <command> [args…]: the command, run as it would run (in this shell, so a function
+# can set variables and traps), between a start and an end event. The end says ok or failed with the
+# exit code and the time it took. Returns the command's status.
+scout_step() {
+    local _scout_step_name="$1" _scout_step_t0 _scout_step_rc=0
+    shift
+    _scout_step_t0="$(_scout_event start "$_scout_step_name")"
+    "$@" || _scout_step_rc=$?
+    if [ "$_scout_step_rc" -eq 0 ]; then
+        _scout_event end "$_scout_step_name" ok "$_scout_step_t0" 0 >/dev/null
+    else
+        _scout_event end "$_scout_step_name" failed "$_scout_step_t0" "$_scout_step_rc" >/dev/null
+    fi
+    return "$_scout_step_rc"
+}
+
+# The run's start: its id in the run log, the `run` start event, and an EXIT trap that writes the `run`
+# end event. scout_lock_acquire's trap replaces this one and writes it too (_scout_on_exit).
+scout_run_begin() {
+    echo "=== run id: $SCOUT_RUN_ID ===" >> "$LOG_FILE"
+    _SCOUT_RUN_BEGUN=1
+    _SCOUT_RUN_T0="$(_scout_event start run)"
+    trap '_scout_run_end $?' EXIT
+}
+
+_scout_run_end() {
+    # $1: the shell's exit status. Once per run. The code reported is the runner's EXIT_CODE when it set
+    # one (the session's), else $1; the status is SCOUT_RUN_OUTCOME when a skip set it, else ok for 0.
+    # A runner that bash 3.2 ended on an unset variable (`set -u`) exits 0 there, so it reads `ok 0`.
+    [ "$_SCOUT_RUN_BEGUN" = 1 ] || return 0
+    _SCOUT_RUN_BEGUN=0
+    local rc="${1:-0}" status="$SCOUT_RUN_OUTCOME" code
+    code="${EXIT_CODE:-$rc}"
+    if [ -z "$status" ]; then
+        case "$code" in 0) status=ok ;; *) status=failed ;; esac
+    fi
+    _scout_event end run "$status" "$_SCOUT_RUN_T0" "$code" >/dev/null
 }
 
 _scout_mtime() {
@@ -397,6 +663,9 @@ _scout_take_guard() {
 }
 
 _scout_on_exit() {
+    local rc=$?
+    # First: a cleanup step below that fails under `set -e` ends the trap, and the run's end event with it.
+    _scout_run_end "$rc" || true
     _scout_agent_home_remove
     _scout_lease_release
     _scout_progress_stop
@@ -553,6 +822,37 @@ _scout_lock_try() {
     return 1
 }
 
+# A run that waited the whole LOCK_WAIT_SECS is queued, not dropped (#936):
+# `scoutctl run-queue add` records it in .scout-state/run-queue.json and the
+# schedule tick starts it again, as the same run, once no run is going
+# (engine/scout/run_queue.py: an expiry; under SCOUT_REDUNDANT_WAIT=enforce, a
+# run of a scheduled kind already queued is redundant, rc 4, as #218 would
+# skip it at the lock). Its row says queued; the run the queue
+# starts writes the real outcome. Without scoutctl, or when it won't queue the
+# run (expired, refused), the row says skipped_lock as before.
+scout_lock_lost() {
+    local rc=0
+    _SCOUT_QUEUE_SAID=""
+    if [ -x "${SCOUTCTL_BIN:-}" ]; then
+        scout_step queue _scout_queue_add || rc=$?
+    else
+        rc=3
+    fi
+    [ -z "$_SCOUT_QUEUE_SAID" ] || echo "=== Run queue: $_SCOUT_QUEUE_SAID ===" >> "$LOG_FILE"
+    case "$rc" in
+        0) scout_record_skip queued ;;
+        4) scout_record_skip skipped_redundant ;;
+        *) scout_record_skip skipped_lock ;;
+    esac
+}
+
+# The `queue` step of scout_lock_lost (run-events.jsonl): what `scoutctl run-queue add` said goes in
+# _SCOUT_QUEUE_SAID, its exit status is the step's (0 queued, 4 a queued run does this one's work, else not queued).
+_scout_queue_add() {
+    _SCOUT_QUEUE_SAID=$("$SCOUTCTL_BIN" run-queue add --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE" \
+        --run-start "$RUN_START" --log "$LOG_FILE" </dev/null 2>>"$LOG_FILE")
+}
+
 # Take the lock, waiting up to LOCK_WAIT_SECS for a busy one. Every poll is a
 # full try, so a holder that dies or wedges during the wait is still recovered.
 scout_lock_acquire() {
@@ -641,6 +941,11 @@ PY
 # only logs (#218, second comment).
 scout_redundant_wait_guard() {
     local policy="${SCOUT_REDUNDANT_WAIT:-}" witness w_finished w_slot w_log ago
+    # A run the run queue started (#936) waited from its first request: SCOUT_QUEUED_SINCE.
+    local since="$RUN_START" contended="$SCOUT_LOCK_CONTENDED" waited="$SCOUT_LOCK_WAITED"
+    if _scout_uint "${SCOUT_QUEUED_SINCE:-}" && [ "$SCOUT_QUEUED_SINCE" -le "$RUN_START" ]; then
+        since="$SCOUT_QUEUED_SINCE"; contended=1; waited=$(( $(date +%s) - since ))
+    fi
     case "$policy" in
         off) return 0 ;;
         warn|enforce) ;;
@@ -650,8 +955,8 @@ scout_redundant_wait_guard() {
     [ -n "$witness" ] || return 0
     read -r w_finished w_slot w_log <<<"$witness"
     ago=$(( $(date +%s) - w_finished ))
-    if [ "$policy" = enforce ] && [ "$SCOUT_LOCK_CONTENDED" = 1 ] && [ "$w_finished" -ge "$RUN_START" ]; then
-        echo "=== Redundant run: a $RUNNER_KIND run (slot $w_slot, log $w_log) finished ok ${ago}s ago, during this run's ${SCOUT_LOCK_WAITED}s lock wait — skipping ===" >> "$LOG_FILE"
+    if [ "$policy" = enforce ] && [ "$contended" = 1 ] && [ "$w_finished" -ge "$since" ]; then
+        echo "=== Redundant run: a $RUNNER_KIND run (slot $w_slot, log $w_log) finished ok ${ago}s ago, during this run's ${waited}s lock wait — skipping ===" >> "$LOG_FILE"
         return 1
     fi
     echo "=== Note: a $RUNNER_KIND run (slot $w_slot, log $w_log) finished ok ${ago}s ago — running anyway ===" >> "$LOG_FILE"
@@ -681,7 +986,10 @@ SCOUT_LEASE_SKIP=""
 scout_lease_acquire() {
     local rc=0 run_id
     [ -f "$SCOUT_DIR/.scout-state/repo-sync.json" ] || return 0
-    run_id="$RUNNER_KIND-$MODE-$(date +%Y%m%dT%H%M%S)-$$"
+    # Ends with the run's id (#941), so the lease's log lines join the run's other rows; the lease's own
+    # limit is 120 characters, which a very long mode name could pass: then the id it had before.
+    run_id="$RUNNER_KIND-$MODE-$SCOUT_RUN_ID"
+    [ "${#run_id}" -le 120 ] || run_id="$RUNNER_KIND-$MODE-$(date +%Y%m%dT%H%M%S)-$$"
     if [ ! -x "${SCOUTCTL_BIN:-}" ]; then
         echo "=== This vault is linked to Agnes, but scoutctl is missing at ${SCOUTCTL_BIN:-?}: can't take the repository lease — skipping (lease_unavailable) ===" >> "$LOG_FILE"
         SCOUT_LEASE_SKIP=lease_unavailable
@@ -719,4 +1027,139 @@ _scout_lease_release() {
         wait "$SCOUT_LEASE_KEEPALIVE_PID" 2>/dev/null || true
         SCOUT_LEASE_KEEPALIVE_PID=""
     fi
+}
+
+# ----- the end of the start (#922) ------------------------------------------
+# scout_prepare_session: the last step before the session, after every gate (budget, runtime, gate probe,
+# sandbox, model), so a run that is skipped never pays for it. First the sign-in check (the pre-run login
+# refresh claude-with-retry.sh made before, #952), then the pre-session hooks, each within its time budget
+# in a process group of its own: `scoutctl run-start prepare` (engine/scout/run_start.py). When Claude
+# rejects the login, only today's action-items file is made. Sets and exports, for the run's ledger row:
+#   SCOUT_PRE_SESSION_HOOKS  ran | skipped_sign_in | failed (run-start failed: the hooks ran untimed)
+#   SCOUT_HOOK_TIMEOUTS      the hooks stopped at their budget, comma-separated (usually empty)
+# and SCOUT_LOGIN_REFRESH when the check refreshed the login, so the wrapper doesn't do it again.
+# What `run-start` exiting means:
+#   0 with a `hooks=` line   done
+#   2 with none              an engine from before #922 (or none): the hooks run here as they did,
+#                            untimed, and the wrapper makes the sign-in check itself
+#   129, 130, 143            a HUP, an INT (Ctrl-C on a run started by hand) or a TERM stopped it: the
+#                            run ends here, with that status, as it would have with the hooks in its
+#                            own group
+#   anything else            it failed: an engine bug, or a crash (134 SIGABRT, 137 a kill for memory,
+#                            139 SIGSEGV). Logged, and the hooks run here untimed, as before #922, so
+#                            the session never starts without them
+# The runner sets, besides the variables at the top: SCOUTCTL_BIN, CLAUDE_BIN, SCOUT_AGENT_RUNTIME.
+scout_prepare_session() {
+    unset SCOUT_LOGIN_REFRESH
+    local hooks="" timeouts="" verdict=0
+    _scout_run_start prepare --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE" \
+        --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" --claude-bin "${CLAUDE_BIN:-}"
+    _scout_run_start_verdict "Sign-in check and pre-session hooks" || verdict=$?
+    case "$verdict" in
+        0)
+            hooks="$_SCOUT_RS_HOOKS" timeouts="$_SCOUT_RS_TIMEOUTS"
+            case "$_SCOUT_RS_LOGIN" in
+                ok | rejected | failed | timed_out) export SCOUT_LOGIN_REFRESH="$_SCOUT_RS_LOGIN" ;;
+            esac
+            ;;
+        1)
+            echo "=== Pre-session hooks: this engine has no \`scoutctl run-start\` — running them untimed ===" >> "$LOG_FILE"
+            _scout_hooks_untimed
+            hooks=ran
+            ;;
+        3) exit "$_SCOUT_RS_RC" ;;
+        *)
+            echo "=== Pre-session hooks: running them untimed instead ===" >> "$LOG_FILE"
+            _scout_hooks_untimed
+            hooks=failed
+            ;;
+    esac
+    SCOUT_PRE_SESSION_HOOKS="$hooks"
+    SCOUT_HOOK_TIMEOUTS="$timeouts"
+    export SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
+    return 0
+}
+
+# scout_materialize_today: only today's action-items file, within its budget, for a run a gate skipped
+# (scout_record_skip). Never ends the run: a skip is recorded either way.
+scout_materialize_today() {
+    local verdict=0
+    _scout_run_start materialize --vault "$SCOUT_DIR" --runner "$RUNNER_KIND" --mode "$MODE"
+    _scout_run_start_verdict "Today's action-items file" || verdict=$?
+    case "$verdict" in
+        0)
+            SCOUT_HOOK_TIMEOUTS="$_SCOUT_RS_TIMEOUTS"
+            export SCOUT_HOOK_TIMEOUTS
+            ;;
+        1 | 2)
+            # No `run-start`, or it failed: the script itself, untimed, as before #922.
+            if [ -x "$SCOUT_DIR/scout/scripts/materialize-daily-file.sh" ]; then
+                scout_step materialize_daily_file "$SCOUT_DIR/scout/scripts/materialize-daily-file.sh" >> "$LOG_FILE" 2>&1 || true
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# `scoutctl run-start <step> …`, its stderr to the run log. Sets _SCOUT_RS_RC (2 when there is no scoutctl,
+# as an engine without the command says) and the stdout lines' values: _SCOUT_RS_LOGIN, _SCOUT_RS_HOOKS and
+# _SCOUT_RS_TIMEOUTS (hook names only, run_start.HOOK_NAMES: anything else is dropped).
+_scout_run_start() {
+    local out="" line
+    _SCOUT_RS_RC=2 _SCOUT_RS_LOGIN="" _SCOUT_RS_HOOKS="" _SCOUT_RS_TIMEOUTS=""
+    if [ -x "${SCOUTCTL_BIN:-}" ]; then
+        _SCOUT_RS_RC=0
+        out="$("$SCOUTCTL_BIN" run-start "$@" </dev/null 2>>"$LOG_FILE")" || _SCOUT_RS_RC=$?
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            login=*) _SCOUT_RS_LOGIN="${line#login=}" ;;
+            hooks=*) _SCOUT_RS_HOOKS="${line#hooks=}" ;;
+            hook_timeouts=*) _SCOUT_RS_TIMEOUTS="${line#hook_timeouts=}" ;;
+        esac
+    done <<<"$out"
+    case "$_SCOUT_RS_TIMEOUTS" in *[!a-z_,]*) _SCOUT_RS_TIMEOUTS="" ;; esac
+    return 0
+}
+
+# What _scout_run_start's run came to: 0 done; 1 no `run-start` (run the hooks here); 2 it failed (logged);
+# 3 a stop signal (HUP, INT, TERM) stopped it (logged: the caller decides whether the run ends). Any other
+# signal's status is a crash, which is a failure: the run must not end on it with no session and no row.
+_scout_run_start_verdict() {
+    if [ "$_SCOUT_RS_RC" -eq 0 ]; then
+        case "$_SCOUT_RS_HOOKS" in ran | skipped_sign_in) return 0 ;; esac
+    fi
+    if [ "$_SCOUT_RS_RC" -eq 2 ] && [ -z "$_SCOUT_RS_HOOKS" ]; then
+        return 1
+    fi
+    case "$_SCOUT_RS_RC" in
+        129 | 130 | 143)
+            echo "=== $1: stopped by signal $((_SCOUT_RS_RC - 128)) ===" >> "$LOG_FILE"
+            return 3
+            ;;
+    esac
+    echo "=== $1: \`scoutctl run-start\` failed (exit $_SCOUT_RS_RC) ===" >> "$LOG_FILE"
+    return 2
+}
+
+# The hooks as every runner ran them before #922, for an engine without `scoutctl run-start`. Keep in step
+# with run_start.RUNNER_HOOKS and hook_argv (tests/unit/test_run_start.py checks).
+_scout_hooks_untimed() {
+    local hook_mode="$RUNNER_KIND"
+    if [ "$RUNNER_KIND" = scout ]; then hook_mode="$MODE"; fi
+    if [ "$RUNNER_KIND" != research ]; then
+        if [ -x "$SCOUT_DIR/scout/hooks/kb-pre-filter.sh" ]; then
+            scout_step kb_pre_filter "$SCOUT_DIR/scout/hooks/kb-pre-filter.sh" "$hook_mode" >> "$LOG_FILE" 2>&1 || true
+        fi
+        if [ -x "$SCOUT_DIR/scout/scripts/pre-session-data.sh" ]; then
+            scout_step pre_session_data "$SCOUT_DIR/scout/scripts/pre-session-data.sh" "$hook_mode" >> "$LOG_FILE" 2>&1 || true
+        fi
+        if [ -x "$SCOUT_DIR/scout/scripts/cc-session-cache.sh" ]; then
+            scout_step cc_session_cache "$SCOUT_DIR/scout/scripts/cc-session-cache.sh" 24 >> "$LOG_FILE" 2>&1 || true
+        fi
+    fi
+    if [ -x "$SCOUT_DIR/scout/scripts/materialize-daily-file.sh" ]; then
+        scout_step materialize_daily_file "$SCOUT_DIR/scout/scripts/materialize-daily-file.sh" >> "$LOG_FILE" 2>&1 || true
+    fi
+    return 0
 }

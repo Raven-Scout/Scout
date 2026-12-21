@@ -110,7 +110,7 @@ def _install(
         _stub(tmp_path / "bin" / "curl", "printf '%s\\n' \"$@\" '' >> \"$CURL_ARGS\"\n" + curl)
     env.update(extra)
     argv = ["bash", str(INSTALL_SH), *(args or ("--yes",))]
-    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
     return done, log
 
 
@@ -180,7 +180,9 @@ def test_a_server_that_never_answers_costs_seconds_not_the_install(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "could not reach GitHub Releases" in done.stdout
     assert log.read_text().splitlines()[0] == "setup"
-    assert took < 20, f"the release check held the install for {took:.0f}s"
+    # curl's --max-time 5 ends it (about 5.6 s on a dev Mac); without it the install hangs until the 120 s timeout
+    # above. The bound is ten times the run, for a loaded runner.
+    assert took < 60, f"the release check held the install for {took:.0f}s"
 
 
 @pytest.mark.parametrize(

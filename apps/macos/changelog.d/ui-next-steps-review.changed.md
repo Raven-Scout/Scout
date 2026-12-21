@@ -1,2 +1,0 @@
-- **The new Sessions list works from the keyboard** (`Scout/Sessions/Views/SessionsSectionsView.swift`): it is one Tab stop, ↑ ↓ Home End move between sessions and open each one's pane, and VoiceOver names the session the keys reach. A session listed twice (it needs you and its helpers are working) is one stop.
-- **A schedule's row carries its needs-a-look action** (`Scout/Schedules/SlotWarningLink.swift`): VoiceOver's "See what happened" opens Health from the row the arrow keys are on.

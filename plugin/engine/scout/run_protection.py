@@ -2,7 +2,7 @@
 
 ``scoutctl protection status --json`` prints :func:`report`. The macOS app's Settings ▸ Engine "Run protection"
 card reads only this, so it is a contract: ``tests/fixtures/contract/protection-status.json`` is generated from
-``tests/unit/test_run_protection_contract.py`` and byte-copied to ``apps/macos/ScoutTests/Fixtures/``.
+``tests/unit/test_run_protection_contract.py`` and read by the macOS app's tests.
 
 It gathers what other commands already decide, and decides nothing new:
 
@@ -11,8 +11,8 @@ It gathers what other commands already decide, and decides nothing new:
   ``conflict`` come from :func:`scout.sandbox.launch.precheck`, which only reads files. Telling ``enforced`` from
   ``failed`` takes building and self-testing the profile (``sandbox-exec`` and a temp dir), so the plain report takes
   that from the newest run that recorded it, and only ``--check-sandbox`` (an owner's click in the app) self-tests;
-- **gate_probe**: the last privacy-check probe the runners ran (the ``.scout-state/gate-probe.json`` cache; reading
-  it never starts claude);
+- **gate_probe**: the last privacy-check probe the runners ran (the owner's ``scout-gate-probe.json`` cache in
+  ``~/.local/state/scout/``, :func:`scout.agent_runtimes.gate_probe.store_path`; reading it never starts claude);
 - **last_run**: the newest run that wasn't skipped, from the run ledger (:func:`scout.health.read_outcomes`), with
   its sandbox and post-run integrity result;
 - **broker**: the commit and Telegram broker status the newest run recorded (``.scout-logs/.run-broker.json``);

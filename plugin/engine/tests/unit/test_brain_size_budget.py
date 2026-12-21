@@ -114,7 +114,19 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-12-07, merging main into de-scout-next: every kind re-pinned to the merged measure. Layout v2's longer paths
 # (above) now apply to main's Lab, Changes tab and kb-edit text too (scout/scripts/scoutctl, scout/brain/...,
 # scout/records/...), on top of each side's own growth: SKILL 49,371, DREAMING 25,133, RESEARCH 11,834, RESPOND 6,763.
-PINS = {"SKILL": 49_371, "DREAMING": 25_133, "RESEARCH": 11_834, "RESPOND": 6_763}
+# 2026-12-13 (#931 part 1): SKILL re-pinned to the new measure (48,450 on main -> 47,292, -1,158): the action-items
+# phase runs one `scoutctl action-items precommit` instead of eight check commands and two greps, each with its
+# own exit-code text; its new `layout` and `parents` checks replace prose, and duplicated text is gone (one file
+# template in the fixed section order, the board's placement steps, the restated budget and run-notes rules).
+# 2026-12-13 (#931 part 2): SKILL re-pinned to the new measure (47,292 -> 47,194, -98): the pre-session step now
+# writes the mistake audit's Open patterns, the task surface-rule verdicts and the day counts into the session
+# context, and `materialize` does Step 0's archive move, so the phase reads lists instead of explaining the reading,
+# the date arithmetic and the move. The bigger saving is at run time: no whole-audit read per run. Its review
+# added +54 back: a `judge` row's conditions, date distances included, are the run's to decide on daily tasks too.
+# 2026-12-21, merging main into de-scout-next again: every kind re-pinned to the merged measure. Main's #931 trims
+# (above) meet layout v2's longer paths and its space, identity-note and records rules, and main's own growth since
+# its last pin is inside these too: SKILL 48,225, DREAMING 25,753, RESEARCH 12,027, RESPOND 6,780.
+PINS = {"SKILL": 48_225, "DREAMING": 25_753, "RESEARCH": 12_027, "RESPOND": 6_780}
 GROWTH = 0.05
 SHRINK = 0.10
 

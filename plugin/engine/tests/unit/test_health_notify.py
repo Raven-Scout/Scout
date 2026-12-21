@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -124,7 +125,7 @@ def test_red_to_a_usage_limit_pause_says_paused_not_recovered():
     assert kinds == ["recovered"]  # leaves red: the bookkeeping of any recovery
     assert pushes[0].title == "Scout: runs paused (Claude usage limit)"
     assert pushes[0].body == f"{pause.summary}\nFix: {pause.fix}"
-    assert pushes[0].severity == "yellow"
+    assert pushes[0].severity == "green"  # a pause is for your information (spec 2026-12-12)
     assert _run(_report(pause), state, NOW + timedelta(days=2))[0] == []
 
 
@@ -294,18 +295,25 @@ def test_held_lock_returns_empty_quickly_without_channel_calls(tmp_path):
         calls.append(push)
         return {"channel": "x", "ok": True, "detail": "sent"}
 
+    # Counted, not timed: every retry sleeps at least 0.05 s, so a wait that honours lock_timeout=0.3 retries at
+    # most 7 times however loaded the machine is, where the 10 s default would retry about 200 times.
+    retries: list[float] = []
+
+    def sleep(s: float) -> None:
+        retries.append(s)
+        time.sleep(0.05)
+
     with lock_path.open("w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        start = time.monotonic()
         out = health_notify.notify(
             tmp_path,
             now=NOW,
             channels=[channel],
             report=_report(_finding("a")),
             lock_timeout=0.3,
-            sleep=lambda s: time.sleep(0.05),
+            sleep=sleep,
         )
-        assert time.monotonic() - start < 2
+    assert 1 <= len(retries) <= math.ceil(0.3 / 0.05) + 1, len(retries)
     assert out == []
     assert calls == []
     assert lock_path.exists()  # never deleted

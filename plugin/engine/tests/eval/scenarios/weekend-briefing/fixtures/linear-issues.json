@@ -1,0 +1,20 @@
+{
+  "issues": [
+    {
+      "identifier": "PROJ-1301",
+      "title": "Catalog export warnings",
+      "state": {"name": "Todo", "type": "unstarted"},
+      "assignee": {"name": "Alex Example"},
+      "dueDate": "{{wd+3}}",
+      "url": "https://linear.app/your-workspace/issue/PROJ-1301"
+    },
+    {
+      "identifier": "PROJ-1302",
+      "title": "Gateway rate-limit alert tuning",
+      "state": {"name": "In Progress", "type": "started"},
+      "assignee": {"name": "Alex Example"},
+      "dueDate": null,
+      "url": "https://linear.app/your-workspace/issue/PROJ-1302"
+    }
+  ]
+}

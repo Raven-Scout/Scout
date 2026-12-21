@@ -1,1 +1,0 @@
-- **The Action Items View menu's code** (`Scout/Profile/ActionItemsDisplayMenu.swift`): nothing showed it once Action Items became one view.

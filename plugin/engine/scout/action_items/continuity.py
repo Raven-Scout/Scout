@@ -4,7 +4,10 @@ The brain used to carry this as a multi-line shell script (variables, command su
 function, process substitution), which a run's permission rules can refuse (#545). It is one call now:
 ``scoutctl action-items check-continuity``. Same rule: the open ``[#TAG]`` rows in today's file and the
 working ``backlog.md`` must be at least those in the latest earlier daily file and the committed backlog,
-minus the rows closed today and the rows auto-archived today.
+minus the rows closed today and the rows auto-archived today. A row closed today is a tag open in the earlier
+file (or committed backlog) and checked, `- [x] [#TAG]`, in today's file: a ✅ row carried from an earlier day
+closes nothing today (#931). A drop the user asks for is a closure too (action-items.md), so there is no other way
+for an open tag to leave.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from pathlib import Path
 from scout import paths
 
 OPEN_TAG = re.compile(r"^[ \t]*- \[ \] \[#([A-Z0-9]{2,8})\]")
-CLOSED = re.compile(r"^\s*- \[x\] ")
+CLOSED_TAG = re.compile(r"^[ \t]*- \[[xX]\] \[#([A-Z0-9]{2,8})\]")
 OPEN_ROW = re.compile(r"^[ \t]*- \[ \] ")
 
 
@@ -31,7 +34,7 @@ class Continuity:
     previous: str | None  # the earlier daily file's date, or None when there is none
     prev_open: int
     today_open: int
-    closed_today: int
+    closed_today: int  # open before, checked today and not open now
     archived_today: int
     missing: tuple[str, ...]  # open before, not open now: what the dropoff audit accounts for
 
@@ -66,6 +69,10 @@ def open_tags(*texts: str) -> set[str]:
     return {m.group(1) for text in texts for line in text.splitlines() if (m := OPEN_TAG.match(line))}
 
 
+def closed_tags(text: str) -> set[str]:
+    return {m.group(1) for line in text.splitlines() if (m := CLOSED_TAG.match(line))}
+
+
 def archived_on(archive: Path, day: _dt.date) -> int:
     """Open rows (nested ones too) under ``day``'s heading in the stale-items archive files."""
     mark = f"## {day.isoformat()} "
@@ -98,7 +105,7 @@ def check_continuity(data_dir: Path | None, day: _dt.date) -> Continuity:
         previous=earlier[0].isoformat() if earlier else None,
         prev_open=len(prev),
         today_open=len(today),
-        closed_today=sum(1 for line in today_text.splitlines() if CLOSED.match(line)),
+        closed_today=len(closed_tags(today_text) & (prev - today)),
         archived_today=archived_on(folder / "archive", day),
         missing=tuple(sorted(prev - today)),
     )

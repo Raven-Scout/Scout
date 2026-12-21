@@ -14,6 +14,7 @@ import subprocess
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -633,6 +634,50 @@ def test_a_mirror_commit_replays_onto_the_vault_as_one_commit(vault: Path, host:
     assert _bare_git(host.bare, "rev-parse", "main~1").strip() == mirror_sha
     assert (vault / TRADING).exists()
     assert rs.sync(vault, host).pushed == []
+
+
+def test_a_research_note_is_hidden_from_git_before_it_lands(
+    vault: Path, host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import agent_git
+
+    attributes = vault / ".git/info/attributes"
+    attributes.unlink(missing_ok=True)
+    note = "knowledge-base/from-agents/agnes/2026-12-10-0123456789abcdef0123456789abcdef.md"
+    seen: list[bool] = []
+    real = rs.replay_one
+
+    def replay_one(*args: Any, **kw: Any) -> str | None:
+        seen.append(agent_git.is_hidden(vault))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(rs, "replay_one", replay_one)
+    _link(vault, host)
+    _commit_on_mirror(tmp_path, host, {"knowledge-base/topics/misc/cloud.md": "cloud\n"}, "no note")
+    rs.sync(vault, host)
+    assert seen == [False] and not attributes.exists()  # nothing to hide: no file made
+
+    _commit_on_mirror(tmp_path / "two", host, {"knowledge-base/topics/misc/cloud.md": "again\n"}, "first")
+    _commit_on_mirror(tmp_path / "three", host, {note: "---\ntitle: Q\n---\nquokka\n"}, "a research note")
+    rs.sync(vault, host)
+    assert seen == [False, True, True] and (vault / note).exists()
+    assert attributes.read_text() == f"{agent_git.PATTERN}\n"
+    assert "quokka" not in git(vault, "log", "-p", "--all")
+
+
+def test_a_research_note_git_would_print_is_not_replayed(vault: Path, host: FakeHost, tmp_path: Path) -> None:
+    attributes = vault / ".git/info/attributes"
+    attributes.parent.mkdir(exist_ok=True)
+    attributes.unlink(missing_ok=True)
+    attributes.symlink_to(tmp_path / "elsewhere")
+    _link(vault, host)
+    note = "knowledge-base/from-agents/agnes/a.md"
+    _commit_on_mirror(tmp_path, host, {note: "quokka\n"}, "a research note")
+    head = git(vault, "rev-parse", "HEAD")
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "attributes_unsafe"
+    assert git(vault, "rev-parse", "HEAD") == head and not (vault / note).exists()
 
 
 def test_a_server_removal_of_a_new_local_only_path_leaves_the_laptop_copy(
