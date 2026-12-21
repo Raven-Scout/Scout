@@ -4269,8 +4269,8 @@ def _read_text_arg(path: str | Path) -> str:
 
 
 def _register_connectors() -> None:
-    """scoutctl connectors {list,show,reload} — read-only roster ops in v0.4."""
-    connectors_app = typer.Typer(help="Connector roster operations (read-only in v0.4).")
+    """scoutctl connectors — roster operations."""
+    connectors_app = typer.Typer(help="The connector roster: list, inspect, detect and set up connectors.")
     app.add_typer(connectors_app, name="connectors")
 
     @connectors_app.command("list")
@@ -4330,7 +4330,7 @@ def _register_connectors() -> None:
 
     @connectors_app.command("reload")
     def cli_connectors_reload() -> None:
-        """Force-reload the YAML (operational signal; load_registry is uncached in v0.4)."""
+        """Force-reload the YAML (operational signal)."""
         from scout.connectors import load_registry
 
         load_registry()  # exercise the path; raises ConfigError on bad YAML
@@ -4837,7 +4837,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("reload")
     def cli_schedule_reload() -> None:
-        """Force-reload the schedule (forward-compat signal; loader has no cache in v0.5)."""
+        """Force-reload the schedule (forward-compat signal)."""
         from scout.schedule import load_default_schedule
 
         load_default_schedule()
