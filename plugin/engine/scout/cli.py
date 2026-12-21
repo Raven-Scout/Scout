@@ -34,9 +34,9 @@ INTERNAL_ERROR_EXIT_CODE = 70
 
 
 class _ScoutGroup(TyperGroup):
-    """The root command group. ``lab`` is added the first time it is looked up (a ``scoutctl lab ...`` call, or
-    ``--help`` listing the commands), so every other command starts without importing the Lab
-    (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
+    """The root command group. ``lab`` and ``replay`` are added the first time they are looked up (a
+    ``scoutctl lab ...`` call, or ``--help`` listing the commands), so every other command starts without
+    importing them (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
 
     def _add_lab(self) -> None:
         if "lab" not in self.commands:
@@ -44,13 +44,22 @@ class _ScoutGroup(TyperGroup):
 
             self.add_command(typer.main.get_group(lab_app), "lab")
 
+    def _add_replay(self) -> None:
+        if "replay" not in self.commands:
+            from scout.replay.cli import app as replay_app
+
+            self.add_command(typer.main.get_group(replay_app), "replay")
+
     def list_commands(self, ctx: Any) -> list[str]:
         self._add_lab()
+        self._add_replay()
         return super().list_commands(ctx)
 
     def get_command(self, ctx: Any, cmd_name: str) -> Any:
         if cmd_name == "lab":
             self._add_lab()
+        elif cmd_name == "replay":
+            self._add_replay()
         return super().get_command(ctx, cmd_name)
 
 
@@ -4196,9 +4205,9 @@ def session_list_cmd(
         [], "--state", help="Only these states (repeatable): needs_you, running, waiting, parked, stale, done."
     ),
     project: str = typer.Option(None, "--project", help="Project name, folder name or key."),
-    include_archived: bool = typer.Option(False, "--include-archived"),
-    include_scout_runs: bool = typer.Option(False, "--include-scout-runs"),
-    json_out: bool = typer.Option(False, "--json"),
+    include_archived: bool = typer.Option(False, "--include-archived", help="Also list archived sessions."),
+    include_scout_runs: bool = typer.Option(False, "--include-scout-runs", help="Also list Scout's own runs."),
+    json_out: bool = typer.Option(False, "--json", help="Print the sessions as JSON."),
 ) -> None:
     """List sessions from the written index (builds it first if missing)."""
     from scout.sessions.index import list_main
@@ -4922,7 +4931,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-plist")
     def cli_schedule_install_plist(
-        force: bool = typer.Option(False, "--force", "-f"),
+        force: bool = typer.Option(False, "--force", "-f", help="Overwrite the existing file."),
         bootstrap: bool = typer.Option(
             True,
             "--bootstrap/--no-bootstrap",
@@ -4960,8 +4969,8 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-wake-schedule")
     def cli_schedule_install_wake_schedule(
-        uninstall: bool = typer.Option(False, "--uninstall"),
-        dry_run: bool = typer.Option(False, "--dry-run"),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change without changing it."),
     ) -> None:
         """Install (or remove) a pmset repeat rule that wakes the Mac for the earliest weekday slot.
 
@@ -5125,9 +5134,13 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-heartbeat-plist")
     def cli_schedule_install_heartbeat_plist(
-        force: bool = typer.Option(False, "--force", "-f"),
-        bootstrap: bool = typer.Option(True, "--bootstrap/--no-bootstrap"),
-        uninstall: bool = typer.Option(False, "--uninstall"),
+        force: bool = typer.Option(False, "--force", "-f", help="Overwrite the existing file."),
+        bootstrap: bool = typer.Option(
+            True,
+            "--bootstrap/--no-bootstrap",
+            help="Run launchctl bootstrap to load the job after writing the plist.",
+        ),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
     ) -> None:
         """Install or remove com.scout.heartbeat.plist."""
         from scout import paths as _paths
@@ -5151,7 +5164,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-cron")
     def cli_schedule_install_cron(
-        uninstall: bool = typer.Option(False, "--uninstall"),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
     ) -> None:
         """Install or remove the Linux scout-managed crontab block.
 
@@ -5183,8 +5196,8 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-all")
     def cli_schedule_install_all(
-        uninstall: bool = typer.Option(False, "--uninstall"),
-        force: bool = typer.Option(False, "--force"),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
+        force: bool = typer.Option(False, "--force", help="Overwrite existing files."),
     ) -> None:
         """Platform-aware installer (launchd on macOS, cron on Linux)."""
         import platform as _platform
