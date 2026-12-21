@@ -831,6 +831,13 @@ def test_a_shell_fed_from_somewhere_the_gate_cant_read_is_unresolved(vault: Path
     ],
 )
 def test_ordinary_run_commands_with_substitutions_pass(vault: Path, command: str) -> None:
+    """In a real repository whose history never touched knowledge-base/from-agents/: the fixture's bare ``.git``
+    can't answer git, and the read gate refuses a whole-patch ``git diff`` when git can't say."""
+    (vault / "notes" / "a.md").write_text("a\n")
+    git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    subprocess.run([*git, "add", "notes/a.md"], check=True)
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "a note"], check=True)
     assert _bash(vault, command) is None, command
 
 
@@ -966,6 +973,28 @@ def test_a_run_cant_write_the_owner_state_folder_names(vault: Path, home: Path, 
     from scout.kb import hook_paths
 
     assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(home / rel))))
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+def test_a_run_cant_write_the_gate_probe_cache(vault: Path, home: Path, tool: str) -> None:
+    """The runners' cached gate probe is the owner's state: a run can't write a pass into it."""
+    from scout.kb import hook_paths
+
+    store = home / ".local" / "state" / "scout" / hook_paths.GATE_PROBE_NAME
+    assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(store))))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '{}' > ~/.local/state/scout/scout-gate-probe.json",
+        "cp /tmp/pass.json ~/.local/state/scout/scout-gate-probe.json",
+        "python3 -c \"import pathlib; pathlib.Path.home().joinpath('.local/state/scout/scout-gate-probe.json')"
+        ".write_text('x')\"",
+    ],
+)
+def test_a_run_cant_write_the_gate_probe_cache_from_the_shell(vault: Path, home: Path, command: str) -> None:
+    _denied(_bash(vault, command))
 
 
 def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -> None:
@@ -1565,6 +1594,7 @@ def test_a_run_cant_change_scouts_secrets_from_the_shell(vault: Path, home: Path
         ".scout-state/delegate-inbox/state.json",
         ".scout-state/delegate-inbox/.state.json.123.tmp",
         ".scout-state/delegate-inbox/fetch-x/inbox.git/HEAD",
+        ".scout-state/research-pull.json",
     ],
 )
 def test_a_run_cant_write_the_delegate_state(vault: Path, rel: str) -> None:

@@ -1123,3 +1123,17 @@ def test_default_deps_has_token_reads_the_store(monkeypatch, tmp_path):
     assert deps.has_token() is False
     claude_auth.save_token(claude_auth.default_store(), "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000")
     assert deps.has_token() is True
+
+
+def test_setup_help_descriptions():
+    runner = CliRunner()
+    result = runner.invoke(app, ["setup", "--help"], env={"COLUMNS": "400"})
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    assert "Name of the Scout instance." in output
+    assert "Your Slack member ID." in output
+    assert "Your GitHub username." in output
+    assert "GitHub repositories to watch" in output
+    assert "Run the first briefing immediately after setup." in output
+    assert "Path to the Claude CLI executable." in output

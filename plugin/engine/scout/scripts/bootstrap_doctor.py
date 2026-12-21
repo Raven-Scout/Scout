@@ -631,12 +631,19 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
     auth = auth_cache.status(adapter, binary)
 
+    if auth.signed_in is False and (how := run_home.SIGN_IN.get(runtime)):
+        # Each run gets its own HOME, cloned from a template the owner signs in once (#889).
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, cloned from Scout's template, and that template "
+            f"isn't signed in ({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
+            f"refused until it is. Signing in to your own {name} doesn't reach it. Fix: {how}."
+        ], []
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
-            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
-            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
-            f"your own {name} doesn't change that."
+            f"{name} runs each scheduled run in a HOME of its own, cloned from a template that isn't signed in "
+            f"({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it "
+            f"is. Signing in to your own {name} doesn't reach it. Fix: scoutctl agent-runtime signin {runtime}"
         ], []
     if auth.signed_in is False:
         return [
@@ -644,9 +651,21 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
             f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it fail until it is. Sign in to {name}, then "
             "start one of them to check."
         ], []
+    notes = [f"{name} signs in by {auth.mode} ({auth.detail})"]
     if auth.signed_in is None:
-        return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
-    return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+        notes = [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
+    if run_home.uses_run_home(runtime):
+        notes.append(_RUN_HOME_TOKEN_RISK.format(name=name))
+    return [], notes
+
+
+# Plan 2C.5 (the owner's decision): the residual risk of a sign-in each run's HOME carries, said where the owner
+# looks. Never the account or the token.
+_RUN_HOME_TOKEN_RISK = (
+    "Each {name} run gets its own copy of your {name} sign-in, because {name} needs it to work. Scout blocks the "
+    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy, for "
+    "example with a program that builds the file's name from pieces. That is the risk you accepted for {name} runs"
+)
 
 
 def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
@@ -663,6 +682,19 @@ def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list
         if kind not in limits.CONNECTOR_FREE_KINDS:
             warnings.append(f"{check.needs_connectors(adapter, slot, kind)}; until then its runs are skipped.")
     return warnings
+
+
+def _in_run() -> bool:
+    """Whether this doctor runs inside a scheduled run's sandbox (the runner exports its status)."""
+    import os
+
+    return os.environ.get("SCOUT_SANDBOX_STATUS") == "enforced"
+
+
+def _uses_run_home(runtime: str) -> bool:
+    from scout.agent_runtimes import run_home
+
+    return run_home.uses_run_home(runtime)
 
 
 def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
@@ -2187,6 +2219,14 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_claude_auth(home=home, vault=vault, now=now)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to Claude: {e}"]
+            elif _in_run() and _uses_run_home(runtime_id):
+                # A run can't read any run template (#889 review, B1): the doctor checks it outside runs.
+                auth_notes = [f"{runtime_id}'s run template isn't checked inside a run, which can't read it"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots)
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_warnings = []
+                    auth_notes.append(f"could not check which kinds of run {runtime_id} has: {e}")
             else:
                 try:
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)

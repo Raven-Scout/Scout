@@ -8,7 +8,7 @@ requires: null
 
 ## Step 0: Archive Old Action Items
 
-Before every session, `scoutctl action-items materialize` moves each daily file dated more than 7 days back into `action-items/archive/`. When you commit, name both paths of each move that `git status --short -uall action-items/` shows.
+Before every session, `scoutctl action-items materialize` moves each daily file dated more than 7 days back into `action-items/archive/`. When you commit, name both paths of each move that `scripts/scoutctl kb git status -u action-items/` shows.
 
 ## Step 0.5: Critical Blocks Check
 

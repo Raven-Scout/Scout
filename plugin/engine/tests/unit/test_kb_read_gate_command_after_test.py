@@ -14,6 +14,7 @@ runs them in test_hook_prefilter_differential).
 
 from __future__ import annotations
 
+import gc
 import re
 import shutil
 import subprocess
@@ -565,6 +566,16 @@ def test_a_continued_line_is_joined(command: str, joined: str) -> None:
     assert live_run._joined_lines(command) == joined
 
 
+def test_a_judged_command_leaves_no_reading_behind(home: Path) -> None:
+    """A command with an even run is judged again with each other reading of it; once it is judged, the reading in
+    force is the plain one again, so what reads lines next (here, outside any command) is not read as the last
+    reading left it. Before, ``joins_even`` stayed at the last reading ("glue"), and the joins above came out
+    differently on an xdist worker that had judged such a command first."""
+    assert _run(home, f"echo a{_B * 2}\necho b") is None  # judged three times, "glue" last
+    assert live_run._STATE["joins_even"] == ""
+    assert live_run._joined_lines("a;\\\\\n b") == "a;\\\\ \n b"
+
+
 @pytest.mark.parametrize("end", ["\n", " x"])
 def test_a_run_of_backslashes_is_read_once(end: str) -> None:
     """Only the run's first backslash starts a match, with a line end after it or not, so a long run is read through
@@ -655,34 +666,58 @@ def test_each_reading_starts_afresh(home: Path) -> None:
     assert len([text for text in live_run.RESOLVED if text.split()[0] == "grep"]) == 3
 
 
+def _ended_tests_seconds(small: str, large: str) -> tuple[float, float]:
+    """Each text's fastest of five runs in this thread's CPU time, the two taken in turn, with the garbage collector
+    off. A collection lands on whichever run allocates past its threshold and costs what the whole test process holds,
+    not this input; a shared runner's slow moments are noise too, and taking the sizes in turn puts a slow stretch on
+    both, not only one. The minimum is the run nothing got in the way of.
+
+    CPU time, not the wall clock: CI runs six test workers on a three-core macOS runner, so a worker waits for a core
+    about half the time. A run of a few milliseconds still finds a stretch with a core to itself in five tries; a run
+    of a second never does, so the wall clock charged only the large size the waits. That took two linear shapes to 36
+    and 43 times on main after #1148, and 32 busy processes on a 16-core laptop take every shape, a plain one too,
+    to 18-22 times while their CPU time stays at 10-11. Waiting for a core costs no CPU time; a quadratic term does."""
+    best = {small: float("inf"), large: float("inf")}
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            for text in best:
+                started = time.thread_time()
+                live_run.zsh_ended_tests(text)
+                best[text] = min(best[text], time.thread_time() - started)
+    finally:
+        if enabled:
+            gc.enable()
+    return best[small], best[large]
+
+
 def test_finding_the_tests_is_linear() -> None:
-    """One pass: four times the text takes about four times as long, not sixteen. The bound is the growth, not a
-    clock: a shared CI runner is several times slower than a laptop."""
-
-    def seconds(text: str) -> float:
-        best = float("inf")
-        for _ in range(3):
-            started = time.perf_counter()
-            live_run.zsh_ended_tests(text)
-            best = min(best, time.perf_counter() - started)
-        return best
-
+    """One pass: ten times the text takes about ten times as long, not a hundred. The bound is the growth, not a
+    clock (a shared CI runner is several times slower than a laptop), and it sits between the two: 30 times leaves a
+    linear pass three times its growth for noise, and a quadratic term that costs even half the linear pass at the
+    small size (measured near 40 times) lands over it. Each shape's small size takes 10-12 ms on a laptop: at 2 ms, a
+    runner's slow stretch took one shape to 36 times (measured ten times, on macOS and Linux, from n to 100n). Each
+    shape is timed in CPU time (:func:`_ended_tests_seconds` says why): ``case x in`` repeated and ``echo ]]``
+    repeated, the two that failed on main, grow 103 times from n to 100n, as the plain ``[[ a ]] b;`` does."""
     shapes = [
-        lambda n: "[[ a ]] b; " * n,
-        lambda n: "[[ a ]] >x >y b; " * n,
-        lambda n: "[[ ( a " * n,
-        lambda n: "[[ a ]] " + ">x " * n,
-        lambda n: "[[ a " + "(" * n + "`" * n,
-        lambda n: '[[ a "$(' * n,
-        lambda n: "case x in " * n + "[[ a ]] b",
-        lambda n: "[[ " + "(" * n + "a" + ")" * n + "]] b",
-        lambda n: "echo ]] " * n + "[[ a ]] b",
-        lambda n: "[[ a \\\n]] \\\nb; " * n,
-        lambda n: "[[ a ]]" + "\\\n" * n + " b",
+        (lambda n: "[[ a ]] b; " * n, 6000),
+        (lambda n: "[[ a ]] >x >y b; " * n, 4500),
+        (lambda n: "[[ ( a " * n, 9000),
+        (lambda n: "[[ a ]] " + ">x " * n, 30000),
+        (lambda n: "[[ a " + "(" * n + "`" * n, 16000),
+        (lambda n: '[[ a "$(' * n, 8000),
+        (lambda n: "case x in " * n + "[[ a ]] b", 16000),
+        (lambda n: "[[ " + "(" * n + "a" + ")" * n + "]] b", 14000),
+        (lambda n: "echo ]] " * n + "[[ a ]] b", 12000),
+        (lambda n: "[[ a \\\n]] \\\nb; " * n, 4500),
+        (lambda n: "[[ a ]]" + "\\\n" * n + " b", 60000),
     ]
-    for shape in shapes:
-        small, large = seconds(shape(2000)), seconds(shape(8000))
-        assert large < 8 * small + 0.05, (shape(1), small, large)
+    for shape, small_n in shapes:
+        small, large = _ended_tests_seconds(shape(small_n), shape(10 * small_n))
+        assert large < 30 * small + 0.01, (shape(1), small, large)
+        assert large < 10  # a backstop only
 
 
 def test_each_text_is_read_for_arithmetic_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

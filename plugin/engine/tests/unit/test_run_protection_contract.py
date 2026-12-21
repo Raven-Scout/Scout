@@ -20,6 +20,7 @@ import pytest
 
 from scout import run_protection
 from scout.agent_runtimes import limits
+from tests._gate_probe import write_entry
 
 # Read at import: tests/conftest.py scrubs SCOUT_* from the environment before each test runs.
 REGEN = os.environ.get("SCOUT_REGEN_CONTRACT") == "1"
@@ -106,23 +107,19 @@ def build_vault(root: Path) -> tuple[Path, dict[str, str]]:
         encoding="utf-8",
     )
     # And the probe the runners ran an hour ago found claude not loading Scout's hooks.
-    (vault / ".scout-state" / "gate-probe.json").write_text(
-        json.dumps(
-            {
-                "ok": False,
-                "reason": "claude ran, but Scout's kb-read-gate never fired",
-                "claude_version": "2.9.0 (Claude Code)",  # `claude --version`'s first line, as stored
-                "hooks_sha256": "0" * 64,
-                "flags": ["--permission-mode", "auto"],
-                "env_key": "1" * 64,
-                "config_sha256": "2" * 64,
-                "checked_at": (NOW - timedelta(hours=1)).isoformat(),
-                "unsafe": "",
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    write_entry(
+        vault,
+        {
+            "ok": False,
+            "reason": "claude ran, but Scout's kb-read-gate never fired",
+            "claude_version": "2.9.0 (Claude Code)",  # `claude --version`'s first line, as stored
+            "hooks_sha256": "0" * 64,
+            "flags": ["--permission-mode", "auto"],
+            "env_key": "1" * 64,
+            "config_sha256": "2" * 64,
+            "checked_at": (NOW - timedelta(hours=1)).isoformat(),
+            "unsafe": "",
+        },
     )
     return vault, env
 

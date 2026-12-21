@@ -612,7 +612,7 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     # Lazily: only the commits up to the limit (and one more, to say there are more) are labelled;
     # labelling all of a busy two days took most of a minute.
     try:
-        rows, labels, more = _change_rows(commits, limit, None if view is None else view.paths)
+        rows, labels, more = _change_rows(commits, limit, vault, None if view is None else view.paths)
     finally:
         commits.close()
     capped = commits.capped and not more  # stopped by the cap, not by the limit: older commits weren't walked
@@ -629,11 +629,23 @@ def changes(vault: Path, reader: str, since: str, limit: int) -> QueryResult:
     )
 
 
+def _through_link(root: Path, rel: str) -> bool:
+    """Whether ``rel`` is, or lies under, a symlink in ``root``'s working tree: a path no read follows, since its
+    target can be outside the vault (another account's vault, on a server that serves several)."""
+    here = root
+    for part in rel.split("/"):
+        here = here / part
+        if here.is_symlink():
+            return True
+    return False
+
+
 def _change_rows(
-    commits: Any, limit: int, shown: frozenset[str] | None = None
+    commits: Any, limit: int, root: Path, shown: frozenset[str] | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, Mapping[str, Any]], bool]:
     """Up to ``limit`` commits as rows. ``shown``: a delegate's view, whose notes are the only ones listed, under a
-    generic subject and no author."""
+    generic subject and no author. Else a path that is a symlink in ``root``, or under one, isn't listed, as no
+    other verb lists or reads it."""
     rows: list[dict[str, Any]] = []
     labels: dict[str, Mapping[str, Any]] = {}
     more = False
@@ -647,6 +659,8 @@ def _change_rows(
                 continue  # Scout's own state and attachments: not notes
             if shown is not None and rel not in shown:
                 continue  # not in the delegate's view: hidden, redacted out, or not committed
+            if shown is None and _through_link(root, rel):
+                continue  # a symlink: its name, never what it points at, which may be outside the vault
             notes.append({"path": rel, "private": label.visibility == "private"})
             labels.setdefault(rel, label.to_json())
         if not notes and not c.shallow_boundary:
@@ -719,10 +733,12 @@ def _link_key(target: str) -> str:
 
 def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
     """One note's ``[[wikilinks]]``: the notes it links to and the notes that link to it, among the
-    notes this reader sees. A link to a note it can't see, or to none, comes back as ``unresolved``."""
+    notes this reader sees. A link to a note it can't see, or to none, comes back as ``unresolved``; one
+    to an agent's note the owner hasn't accepted, only for a reader who sees that note."""
     from scout.kb.lint_rules import wikilink_targets
     from scout.kb.read import search as kb_search
     from scout.kb.read import visible_files
+    from scout.kb.unaccepted import names_one, unaccepted_keys
 
     if not 1 <= limit <= MAX_LINKS:
         raise QueryError("bad_limit", f"--limit takes 1 to {MAX_LINKS}", 2)
@@ -743,6 +759,7 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
 
     outgoing: list[dict[str, Any]] = []
     unresolved: list[str] = []
+    hidden = unaccepted_keys(vault, reader)
     seen: set[str] = set()
     labels: dict[str, Mapping[str, Any]] = {rel: label.to_json()}
     for target in wikilink_targets(body):
@@ -752,7 +769,8 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
         seen.add(key)
         hits = by_key.get(key)
         if not hits:
-            unresolved.append(target)
+            if not names_one(target, hidden):
+                unresolved.append(target)
             continue
         path, lab = kb_first(hits)
         outgoing.append({"target": target, "path": path, "private": lab.visibility == "private"})

@@ -1690,6 +1690,83 @@ def _sync_inboxes(
         )
 
 
+# Research notes from Agnes (repo_research): git hides them on every tick; the owner's pull runs between runs.
+_RESEARCH_STATE = ".scout-state/research-pull.json"
+_RESEARCH_LOG = "research-pull.log"
+
+
+def _spawn_research_pull(vault: Path, log_dir: Path) -> int:
+    """Start ``scoutctl repo pull-research`` detached, as the owner: ``SCOUT_MODE`` and ``SCOUT_READER`` are removed,
+    since the pull refuses a run's reader, and it holds the session lock only for its commits."""
+    env = os.environ.copy()
+    env["SCOUT_DATA_DIR"] = str(vault)
+    env.pop("SCOUT_MODE", None)
+    env.pop("SCOUT_READER", None)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    from scout._spawn import python_module_argv
+
+    with safe_write.open_append(log_dir / _RESEARCH_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
+        proc = subprocess.Popen(
+            python_module_argv("scout", "repo", "pull-research"),
+            cwd=str(Path.home()),  # never the vault: the vault reaches it as SCOUT_DATA_DIR
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    return proc.pid
+
+
+def _pull_research(
+    *, vault: Path, log_dir: Path, now: _dt.datetime, spawn: Callable[[Path, Path], int] | None = None
+) -> None:
+    """Have git hide agents' notes when the vault's history holds one, pulling on or off, then start a research pull
+    when the owner turned it on, none started for 15 minutes, no slot fires within the next 5 and no run is going.
+    Never raises; a failure is an event. Outside a run only, as the other owner steps."""
+    if _in_a_run():
+        return
+    try:
+        from scout import repo_research
+
+        repo_research.keep_hidden(vault)
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="research_pull.hide_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+    if not (vault / _RESEARCH_STATE).exists():
+        return
+    try:
+        from scout import delegate_inbox_sync, repo_research
+
+        schedule = _load_or_default(vault)
+        soon = now + delegate_inbox_sync.SLOT_GUARD
+        targets = [
+            t for slot in schedule.values() for t in (slot.target_today(now=now), slot.target_today(now=soon)) if t
+        ]
+        if not repo_research.due(vault, now=now, slot_times=targets) or _run_busy(vault, log_dir, now):
+            return
+        repo_research.mark_started(vault, now=now)
+        pid = (spawn or _spawn_research_pull)(vault, log_dir)
+        _emit_event(log_dir, kind="research_pull.started", source="cli:schedule_tick", payload={"pid": pid})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="research_pull.spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+        try:
+            from scout import repo_research
+
+            repo_research.record(vault, last_error=f"spawn_failed: {type(exc).__name__}")
+        except Exception:
+            pass
+
+
 # The run brokers' queue (Phase 1d, scout.sandbox.broker): what a run asked for while its broker didn't answer.
 _BROKER_QUEUE = ".scout-state/broker-queue"
 _BROKER_LOG = "broker-drain.log"
@@ -1836,6 +1913,7 @@ def _do_tick(
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
     _sync_inboxes(vault=vault, log_dir=log_dir, now=_now())
+    _pull_research(vault=vault, log_dir=log_dir, now=_now())
     _drain_brokers(vault=vault, log_dir=log_dir)
 
     schedule = _load_or_default(vault)

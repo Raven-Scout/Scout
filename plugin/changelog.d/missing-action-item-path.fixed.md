@@ -1,1 +1,0 @@
-- `scoutctl action-items list <path>` now reports a missing explicit file with exit code 21, rather than treating a typo as an empty day. Omitting the path still returns an empty list when today's file is absent.

@@ -300,6 +300,17 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/kb/backend.py",),
     ),
     _v(
+        "SCOUT_KB_BROKER_RUN",
+        (
+            "The run a `scoutctl kb` call is made for when the run's broker runs it outside the sandbox (`broker` when "
+            "the broker has no run id): the kb audit line (`.scout-logs/kb-reads.jsonl`) records it as `run`, and "
+            "`--repo`, `--kb-root` and `--schema` are refused."
+        ),
+        default="unset (a call the run made itself, or not a run's)",
+        set_by=("engine",),
+        where=("engine/scout/kb/read_log.py",),
+    ),
+    _v(
         "SCOUT_KB_GRAPH_CONTEXT",
         "Switches precomputing `graph_context` in session-context.json on or off, over `kb.precompute_graph_context`.",
         default="the vault's `kb.precompute_graph_context` value (off)",
@@ -454,6 +465,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="unset (no inbox)",
         set_by=("deploy",),
         where=("engine/deploy/mcp/mac-setup.sh",),
+    ),
+    _v(
+        "SCOUT_MCP_ACCOUNTS",
+        (
+            "Path of the accounts file `scoutctl mcp serve` serves one vault per account from (each token reads only "
+            "its account's vault), used when no `--accounts` is given; re-read whenever it changes."
+        ),
+        default="unset (one vault: `--tokens` and `--repo`)",
+        set_by=("deploy",),
+        where=("engine/scout/mcp_accounts.py",),
     ),
     _v(
         "SCOUT_MCP_INBOXES",
@@ -998,8 +1019,8 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_STATE_DIR",
         (
-            "An absolute folder where kb-read-gate keeps its gate-scripts record, so a test or replay stays out of "
-            "the owner's real state store."
+            "An absolute folder where kb-read-gate kept its gate-scripts record and the runners cache their gate "
+            "probe, so a test, eval or replay stays out of the owner's real state store."
         ),
         default="`~/.local/state/scout/`",
         set_by=("test",),
@@ -1130,6 +1151,10 @@ EXTERNAL: dict[str, str] = {
     "DOCKER_CONFIG": "Docker's config folder: the run gates protect its `config.json`.",
     "DO_NOT_TRACK": "Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry.",
     "GH_CONFIG_DIR": "Where the GitHub CLI keeps its config and logins: the run gates protect it.",
+    "GIT_CONFIG_COUNT": (
+        "How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the "
+        "count a host's git environment already sets, so it can add the fetch's stall limit after them."
+    ),
     "GIT_CONFIG_GLOBAL": (
         "git's global config file: the run gates protect the file it names, and refuse a run's command that sets it."
     ),

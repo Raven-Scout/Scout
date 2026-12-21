@@ -61,6 +61,12 @@ def test_trigger_list_without_file_reports_none(fake_data_dir: Path):
     assert "no triggers" in result.output.lower()
 
 
+def test_trigger_list_without_file_json_is_empty_array(fake_data_dir: Path):
+    result = runner.invoke(app, ["trigger", "list", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == []
+
+
 def test_trigger_list_tab_separated(fake_data_dir: Path):
     _write_triggers(fake_data_dir, [_notify_trigger(), _internal_trigger()])
     result = runner.invoke(app, ["trigger", "list"])
@@ -102,6 +108,12 @@ def test_trigger_show_unknown_id_exits_nonzero(fake_data_dir: Path):
     result = runner.invoke(app, ["trigger", "show", "no-such-trigger"])
     assert result.exit_code != 0
     assert "no-such-trigger" in result.output
+
+
+def test_trigger_show_unknown_id_names_the_known_ids(fake_data_dir: Path):
+    _write_triggers(fake_data_dir, [_notify_trigger()])
+    result = runner.invoke(app, ["trigger", "show", "no-such-trigger"])
+    assert "unknown trigger: no-such-trigger (known: slack_mention_alex)" in result.output
 
 
 # ----- validate / reload ---------------------------------------------------------

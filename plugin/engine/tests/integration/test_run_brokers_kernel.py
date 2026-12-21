@@ -248,7 +248,7 @@ def _wrapper(w: World) -> Path:
     return path
 
 
-def _wrapper_env(w: World) -> dict[str, str]:
+def _wrapper_env(w: World, tmpdir: Path = Path("/tmp")) -> dict[str, str]:
     return {
         **w.env,
         "SCOUT_SANDBOX_PROFILE": w.base,
@@ -256,7 +256,7 @@ def _wrapper_env(w: World) -> dict[str, str]:
         "SCOUTCTL_BIN": str(w.scoutctl),
         "SCOUT_RETRY_DISABLE": "1",
         "SCOUT_NO_CAFFEINATE": "1",
-        "TMPDIR": "/tmp",
+        "TMPDIR": str(tmpdir),
     }
 
 
@@ -266,6 +266,7 @@ def _stub_claude(w: World) -> Path:
     path.write_text(
         "#!/bin/bash\n"
         'echo "broker=${SCOUT_RUN_BROKER:+set}" > notes/ran.txt\n'
+        'echo "sock=${SCOUT_RUN_BROKER:-}" >> notes/ran.txt\n'
         'echo wrap > notes/w.md && scripts/git-safe-commit.sh "notes: w" notes/w.md 2>> notes/ran.txt; '
         'echo "helper=$?" >> notes/ran.txt\n'
         'echo d > notes/d.md && git add notes/d.md 2>/dev/null; echo "direct=$?" >> notes/ran.txt\n'
@@ -284,23 +285,30 @@ def _broker_processes(w: World) -> list[str]:
 def test_the_wrapper_runs_the_session_with_its_broker_and_cleans_up(tmp_path: Path, broker_dir: Path) -> None:
     w = World(tmp_path.resolve(), broker_dir)
     log = w.vault / ".scout-logs" / "run.log"
-    folders_before = set(Path("/tmp").glob("scout-broker.*"))
-    res = subprocess.run(
-        [str(_wrapper(w)), str(log), str(_stub_claude(w)), "-p", "x"],
-        cwd=w.vault, env=_wrapper_env(w), capture_output=True, text=True, timeout=180,
-    )  # fmt: skip
-    assert res.returncode == 0, log.read_text()
-    ran = (w.vault / "notes" / "ran.txt").read_text()
-    assert "broker=set" in ran and "helper=0" in ran and "committed " in ran, ran
-    assert "direct=0" not in ran and "token=0" not in ran, ran
-    assert w.git("log", "-1", "--format=%s").strip() == "notes: w"
-    assert json.loads((w.vault / ".scout-logs" / broker.STATUS_FILE).read_text())["status"] == "on"
-    assert "run brokers on" in log.read_text()
-    deadline = time.monotonic() + 10
-    while _broker_processes(w) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert _broker_processes(w) == []
-    assert set(Path("/tmp").glob("scout-broker.*")) <= folders_before  # the wrapper removed its broker folder
+    # The wrapper makes its broker folder under $TMPDIR. A temp folder of this test's own, short enough for the
+    # socket's path, so the check below sees only this run's folder: other tests' and runs' brokers share /tmp.
+    tmpdir = Path(tempfile.mkdtemp(prefix="sbw.", dir="/tmp")).resolve()
+    try:
+        res = subprocess.run(
+            [str(_wrapper(w)), str(log), str(_stub_claude(w)), "-p", "x"],
+            cwd=w.vault, env=_wrapper_env(w, tmpdir), capture_output=True, text=True, timeout=180,
+        )  # fmt: skip
+        assert res.returncode == 0, log.read_text()
+        ran = (w.vault / "notes" / "ran.txt").read_text()
+        assert "broker=set" in ran and "helper=0" in ran and "committed " in ran, ran
+        assert "direct=0" not in ran and "token=0" not in ran, ran
+        assert w.git("log", "-1", "--format=%s").strip() == "notes: w"
+        assert json.loads((w.vault / ".scout-logs" / broker.STATUS_FILE).read_text())["status"] == "on"
+        assert "run brokers on" in log.read_text()
+        deadline = time.monotonic() + 10
+        while _broker_processes(w) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert _broker_processes(w) == []
+        sock = Path(next(line[len("sock=") :] for line in ran.splitlines() if line.startswith("sock=")))
+        assert sock.parent.parent == tmpdir and sock.parent.name.startswith("scout-broker."), ran  # made under $TMPDIR
+        assert not sock.parent.exists() and list(tmpdir.iterdir()) == []  # the wrapper removed its broker folder
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def test_a_vault_with_an_older_helper_keeps_the_1c_sandbox(tmp_path: Path, broker_dir: Path) -> None:

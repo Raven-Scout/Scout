@@ -5,6 +5,11 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.38] - 2026-12-19
+
+### Documentation
+- **The macOS app README's repo-layout block now matches the tree.** It listed a `docs/` folder that doesn't exist under `apps/macos/`, missed seven source folders (`Engine`, `Health`, `Help`, `Onboarding`, `Profile`, `Resources`, `Sessions`), and quoted stale test counts; the block now lists every top-level folder under `Scout/` plus `changelog.d/`, `design/` and `scripts/`, with no test counts.
+
 ## [0.18.37] - 2026-12-17
 
 ### Added

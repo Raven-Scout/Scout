@@ -14,7 +14,8 @@ run are reused without reopening (closes #76).
 
 **Privacy labels (#453, spec §6.3).** The cache is read as the reader the
 environment names (``resolve_reader(None, os.environ)``: ``autonomous`` in a
-scheduled run). Every KB path and every task in it carries its
+scheduled run), and as ``autonomous`` when that is the ``owner``: the file is
+the next run's input whoever writes it. Every KB path and every task in it carries its
 ``visibility`` from the engine classifier, the same label ``scoutctl kb``
 gives. Tasks come from the engine's labelled ``KnowledgeGraph`` in process,
 not the vault ``parser.py`` shim, so nothing depends on PATH. A reader that
@@ -40,7 +41,7 @@ from typing import Any
 
 from scout import config as scout_config
 from scout import paths, safe_write
-from scout.kb.privacy import FULL_READERS, reads_any
+from scout.kb.privacy import FULL_READERS, reads_any, under_from_agents
 from scout.kb.read import visibility_map
 from scout.kb.reader import resolve_reader
 from scout.linear_activity import OwnActivity, fetch_own_activity
@@ -159,7 +160,7 @@ class _KbEntry:
 
 
 def _kb_path_excluded(rel_posix: str) -> bool:
-    return any(frag in rel_posix for frag in _SKIP_PATH_FRAGMENTS)
+    return under_from_agents(rel_posix) or any(frag in rel_posix for frag in _SKIP_PATH_FRAGMENTS)
 
 
 def extract_last_updated(path: Path) -> str:
@@ -482,6 +483,8 @@ def gather(
     generated_at = now_dt.astimezone(tz).strftime("%Y-%m-%dT%H:%M:%S")
 
     reader = resolve_reader(None, os.environ)
+    if reader == "owner":
+        reader = "autonomous"  # the file is the next run's input, so it holds what a run may see
     full = reader in FULL_READERS
     kb_dates: dict[str, dict[str, str]] = {}
     labels: dict[str, str] = {}

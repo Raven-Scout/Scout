@@ -24,11 +24,12 @@ expansion, or convention-aware ``[[wikilink]]`` resolution:
 2. The visible file set comes from :func:`~scout.kb.read.all_labels` (ruling R13),
    so engine plumbing (``.scout-state/``, ``.scout-logs/``, ``.claude/`` ...) is
    never exported.
-3. Under narrowed readers (``elsewhere``, ``delegate:<id>``), hidden files are
-   absent as nodes *and* any body link or ontology relationship targeting a
-   hidden file is dropped rather than turned into an ``Unresolved`` placeholder
-   (which would leak the hidden note's name or slug). Ambiguity flags count
-   visible candidate notes only.
+3. Files the reader can't see are absent as nodes *and* any body link or
+   ontology relationship targeting one is dropped rather than turned into an
+   ``Unresolved`` placeholder (which would leak the hidden note's name or slug).
+   That is most of a vault for the narrowed readers (``elsewhere``,
+   ``delegate:<id>``), and an agent's unaccepted notes for ``autonomous``.
+   Ambiguity flags count visible candidate notes only.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from typing import Any
 
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import FULL_READERS, Label, load_policy, reads_any, visible_to
+from scout.kb.unaccepted import names_one, unaccepted_keys
 from scout.kb.wikilinks import (  # noqa: F401 (re-exported: the export's callers import them from here)
     HEADING_RE,
     ISSUE_ID_RE,
@@ -143,7 +145,6 @@ def build_property_graph(
     root = vault.resolve()
     ont_graph = graph if graph is not None else load_graph(root, reader, kb_root, schema)
     policy = load_policy(root)
-    full = reader in FULL_READERS
     file_labels: dict[str, Label] = all_labels(root, policy)
 
     nodes: dict[str, dict[str, Any]] = {}
@@ -153,11 +154,11 @@ def build_property_graph(
 
     visible_md_index: dict[str, str] = {}
     visible_att_index: dict[str, str] = {}
-    hidden_keys: set[str] = set()
+    hidden_keys: set[str] = set(unaccepted_keys(root, reader, policy))
     stem_candidates: dict[str, set[str]] = defaultdict(set)
 
     for rel, lbl in sorted(file_labels.items()):
-        is_vis = full or visible_to(lbl, reader, policy)
+        is_vis = visible_to(lbl, reader, policy)
         full_path = root / rel
         if rel.endswith(".md"):
             try:
@@ -242,7 +243,11 @@ def build_property_graph(
         src_name, dst_name, rel_type = r["source"], r["target"], r["type"]
         src_key = entity_keys.get(src_name)
         dst_key = entity_keys.get(dst_name)
-        if not full and (src_key is None or dst_key is None):
+        if reader not in FULL_READERS and (src_key is None or dst_key is None):
+            continue
+        if any(
+            key is None and names_one(name, hidden_keys) for key, name in ((src_key, src_name), (dst_key, dst_name))
+        ):
             continue
         resolved_src = src_key if src_key is not None else placeholder("Unresolved", src_name)
         resolved_dst = dst_key if dst_key is not None else placeholder("Unresolved", dst_name)
@@ -290,7 +295,7 @@ def build_property_graph(
             elif att_hit is not None:
                 buckets["resolved"] += 1
                 dst_key = placeholder("Attachment", att_hit)
-            elif not full and (target in hidden_keys or (norm_t and norm_t in hidden_keys)):
+            elif target in hidden_keys or (norm_t and norm_t in hidden_keys):
                 # Dropped without a trace: not even a count, which would tell a restricted
                 # reader how much of the vault is hidden from it.
                 continue
