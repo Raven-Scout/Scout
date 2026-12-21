@@ -87,14 +87,34 @@ struct ResearchReviewSectionTests {
     }
 
     /// The open note is the one the owner read, whatever a later read says, so a refusal can leave text on screen that
-    /// the note no longer holds. Then the sheet goes back to the list, where the owner opens it again.
+    /// the note no longer holds. Then the sheet goes back to the list, where the owner opens it again; the engine's
+    /// word for it counts even when the list couldn't be read again.
     @Test func aDecisionLeavesTheNoteOnlyWhenItIsDecidedOrHasChanged() throws {
         let list = try notes()
         let changed = try InboxReviewTests.note(InboxReviewTests.first, ["sha256": String(repeating: "e", count: 64)])
-        #expect(ResearchReviewSheet.leaves(list[0], decided: true, now: list))
-        #expect(!ResearchReviewSheet.leaves(list[0], decided: false, now: list))      // refused: still there to read
-        #expect(ResearchReviewSheet.leaves(changed, decided: false, now: list))       // refused: it changed
-        #expect(ResearchReviewSheet.leaves(list[0], decided: false, now: [list[1]]))  // refused: it is gone
+        func leaves(_ note: InboxReview.Research, _ outcome: InboxReviewService.ResearchOutcome,
+                    _ now: [InboxReview.Research]) -> Bool {
+            ResearchReviewSheet.leaves(note, after: outcome, now: now)
+        }
+        #expect(leaves(list[0], .decided, list))
+        #expect(leaves(list[0], .refused(code: "note_changed"), list))   // the re-read failed: the list is the old one
+        #expect(leaves(list[0], .refused(code: "not_waiting"), list))
+        #expect(!leaves(list[0], .refused(code: "dirty"), list))         // still there to read, and to decide later
+        #expect(!leaves(list[0], .failed, list))
+        #expect(leaves(changed, .refused(code: "dirty"), list))          // the list has another text for it
+        #expect(leaves(list[0], .failed, [list[1]]))                     // it is gone
+    }
+
+    /// An agent's title has no length limit: the list shows the start of it, the note all of it, in pieces.
+    @Test func aLongTitleIsClippedInTheListAndWholeInTheNote() throws {
+        let title = String(repeating: "Tariffs pay per kWh. ", count: 5_000)
+        let row = ResearchReviewSheet.rowTitle(title)
+        #expect(row.count <= ResearchReviewSheet.rowTitleLength + 1 && row.hasSuffix("…"))
+        #expect(title.hasPrefix(row.dropLast()))
+        #expect(ResearchReviewSheet.rowTitle("How tariffs work") == "How tariffs work")
+        let shown = ResearchNoteView.Shown(try InboxReviewTests.note(InboxReviewTests.first, ["title": title]))
+        #expect(shown.title.count > 1 && shown.title.joined() == title)
+        #expect(shown.text == ResearchNoteView.pieces(shown.note.text))
     }
 
     @Test func aNoteWithNoAgentRunOrDateLeavesThoseLinesOut() async throws {

@@ -10,9 +10,9 @@ struct ResearchReviewSheet: View {
     @ObservedObject var service: InboxReviewService
     var onClose: () -> Void = {}
 
-    /// The open note as the owner opened it. A later read of the list never changes the text under their eyes, and
-    /// Accept passes this text's hash.
-    @State private var opened: InboxReview.Research?
+    /// The open note as the owner opened it, split once. A later read of the list never changes the text under their
+    /// eyes, and Accept passes this text's hash.
+    @State private var opened: ResearchNoteView.Shown?
 
     static let intro = "An agent in Agnes wrote these notes and nobody has checked them. Scout's scheduled runs can't "
         + "read a note until you accept it. Leaving one alone is fine: it stays as it is, and nothing asks again."
@@ -20,7 +20,7 @@ struct ResearchReviewSheet: View {
 
     var body: some View {
         // By path: two notes can carry one id. One that no longer waits gives way to the list.
-        let open = opened.flatMap { note in service.research.contains { $0.path == note.path } ? note : nil }
+        let open = opened.flatMap { shown in service.research.contains { $0.path == shown.note.path } ? shown : nil }
         VStack(alignment: .leading, spacing: 14) {
             Text("Research from agents")
                 .font(DS.font(.headline, weight: .semibold))
@@ -48,10 +48,10 @@ struct ResearchReviewSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let open {
-                ResearchNoteView(note: open, work: service.work,
-                                 accept: { decide(open) { await service.acceptResearch(open) } },
-                                 reject: { decide(open) { await service.rejectResearch(open.noteID) } })
-                    .id(open.path)
+                ResearchNoteView(open, work: service.work,
+                                 accept: { decide(open.note) { await service.acceptResearch(open.note) } },
+                                 reject: { decide(open.note) { await service.rejectResearch(open.note.noteID) } })
+                    .id(open.note.path)
             } else {
                 list
             }
@@ -72,17 +72,30 @@ struct ResearchReviewSheet: View {
     }
 
     /// Run `step` on `note`, then go back to the list when `leaves` says so, unless another note was opened meanwhile.
-    private func decide(_ note: InboxReview.Research, _ step: @escaping () async -> Bool) {
+    private func decide(_ note: InboxReview.Research,
+                        _ step: @escaping () async -> InboxReviewService.ResearchOutcome) {
         Task {
-            let decided = await step()
-            if opened == note, Self.leaves(note, decided: decided, now: service.research) { opened = nil }
+            let outcome = await step()
+            if opened?.note == note, Self.leaves(note, after: outcome, now: service.research) { opened = nil }
         }
     }
 
-    /// Whether to go back to the list from `note`: it is decided, or the list read since no longer has the text on
-    /// screen, so the owner has to open the note again to decide on it.
-    static func leaves(_ note: InboxReview.Research, decided: Bool, now list: [InboxReview.Research]) -> Bool {
-        decided || list.first { $0.path == note.path }?.sha256 != note.sha256
+    /// Whether to go back to the list from `note` after a step: it is decided; the engine says it changed or no
+    /// longer waits; or the list read since has another text for it, or none. Then the owner opens it again.
+    static func leaves(_ note: InboxReview.Research, after outcome: InboxReviewService.ResearchOutcome,
+                       now list: [InboxReview.Research]) -> Bool {
+        switch outcome {
+        case .decided, .refused(code: "note_changed"), .refused(code: "not_waiting"): return true
+        case .refused, .failed: return list.first { $0.path == note.path }?.sha256 != note.sha256
+        }
+    }
+
+    /// How much of a title a row shows: the note shows all of it.
+    static let rowTitleLength = 300
+
+    /// `title` as a row shows it and reads it out: its start, and "…" when there is more.
+    static func rowTitle(_ title: String) -> String {
+        title.count > rowTitleLength ? String(title.prefix(rowTitleLength)) + "…" : title
     }
 
     private var list: some View {
@@ -106,11 +119,11 @@ struct ResearchReviewSheet: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 service.clearResearchMessage()   // it was about another note
-                opened = note
+                opened = ResearchNoteView.Shown(note)
             } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: note.title)
+                        Text(verbatim: Self.rowTitle(note.title))
                             .font(DS.font(.label, .mono, weight: .medium))
                             .foregroundStyle(DS.Ink.p1)
                             .lineLimit(1)
@@ -131,7 +144,7 @@ struct ResearchReviewSheet: View {
                 .padding(.vertical, 10)
             }
             .buttonStyle(.plainHit)
-            .accessibilityLabel(Text(verbatim: ([note.title] + byline).joined(separator: ", ")))
+            .accessibilityLabel(Text(verbatim: ([Self.rowTitle(note.title)] + byline).joined(separator: ", ")))
             .accessibilityHint("Shows the whole note. Nothing changes until you accept or reject it.")
             Rectangle().fill(DS.Rule.soft).frame(height: 0.5).opacity(0.6)
         }
@@ -145,10 +158,38 @@ struct ResearchReviewSheet: View {
 
 /// One research note: what is known about it, its whole text, and under that the decision.
 struct ResearchNoteView: View {
-    let note: InboxReview.Research
+    /// A note with its title and text already in pieces, split once when it is opened rather than on every render.
+    struct Shown: Equatable {
+        let note: InboxReview.Research
+        let title: [String]
+        let text: [String]
+
+        init(_ note: InboxReview.Research) {
+            self.note = note
+            title = ResearchNoteView.pieces(note.title)
+            text = ResearchNoteView.pieces(note.text)
+        }
+    }
+
+    let shown: Shown
     let work: InboxReviewService.Work?
     let accept: () -> Void
     let reject: () -> Void
+
+    private var note: InboxReview.Research { shown.note }
+
+    init(_ shown: Shown, work: InboxReviewService.Work?, accept: @escaping () -> Void,
+         reject: @escaping () -> Void) {
+        self.shown = shown
+        self.work = work
+        self.accept = accept
+        self.reject = reject
+    }
+
+    init(note: InboxReview.Research, work: InboxReviewService.Work?, accept: @escaping () -> Void,
+         reject: @escaping () -> Void) {
+        self.init(Shown(note), work: work, accept: accept, reject: reject)
+    }
 
     static let decision = "Accept lets Scout's scheduled runs read this note from then on. Reject takes it out of the "
         + "vault; git history keeps it."
@@ -157,17 +198,23 @@ struct ResearchNoteView: View {
         ScrollView {
             // Lazy, and the text in pieces: one `Text` of a long note is laid out whole before the sheet can draw.
             LazyVStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: note.title)
+                // The title in pieces too: an agent's title has no length limit. Its ids are below the text's: a lazy
+                // stack keeps one child per id across both.
+                ForEach(shown.title.enumerated().map { (id: -1 - $0.offset, text: $0.element) }, id: \.id) { piece in
+                    Text(verbatim: piece.text)
                         .font(DS.font(.body, .mono, weight: .medium))
                         .foregroundStyle(DS.Ink.p1)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 4) {
                     if !note.agentName.isEmpty { field("Agent: \(note.agentName)") }
                     if !note.createdAt.isEmpty { field("Saved: \(ResearchReviewSheet.saved(note.createdAt))") }
                     if !note.agnesRun.isEmpty { field("Run: \(note.agnesRun)") }
                 }
+                .padding(.top, 4)
                 .padding(.bottom, 10)
-                let pieces = Self.pieces(note.text)
+                let pieces = shown.text
                 ForEach(Array(pieces.enumerated()), id: \.offset) { i, piece in
                     Text(verbatim: piece)
                         .font(DS.font(.body, .mono))

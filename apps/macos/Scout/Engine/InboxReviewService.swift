@@ -41,6 +41,15 @@ final class InboxReviewService: ObservableObject {
         }
     }
 
+    /// What accepting or rejecting a research note came to.
+    nonisolated enum ResearchOutcome: Equatable, Sendable {
+        case decided
+        /// The engine refused, with this code (`note_changed`, `not_waiting`, `dirty`, …).
+        case refused(code: String)
+        /// Nothing ran, or the engine's answer couldn't be read.
+        case failed
+    }
+
     /// The `scoutctl inbox review` steps the app may run, and no others.
     nonisolated enum Command: String, Sendable, CaseIterable {
         case review, accept, reject, promote, unpromote
@@ -138,12 +147,12 @@ final class InboxReviewService: ObservableObject {
 
     // MARK: - Research from agents
 
-    /// Read the research notes that wait, after any other step that is running. Read-only.
+    /// Read the research notes that wait, after any other step that is running. Read-only. A research step that was
+    /// running read the list on its way out, so there is nothing more to read, and its words stay.
     func loadResearch() async {
         while let running = work {
-            if running == .loadingResearch { return }
             await stepEnds()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !running.isResearch else { return }
         }
         if let exe = scoutctl() {
             work = .loadingResearch
@@ -157,13 +166,13 @@ final class InboxReviewService: ObservableObject {
     }
 
     /// Accept `note` as it was shown: the owner pressed the button under its whole text. The engine refuses when it
-    /// has changed since. Takes the note, not its id, so the hash is never a newer read's. True once it is accepted.
+    /// has changed since. Takes the note, not its id, so the hash is never a newer read's.
     @discardableResult
-    func acceptResearch(_ note: InboxReview.Research) async -> Bool {
+    func acceptResearch(_ note: InboxReview.Research) async -> ResearchOutcome {
         guard InboxReview.isSHA256(note.sha256) else {
             researchMessage = "Nothing was accepted: the engine didn't say which text of the note you read."
             researchFailed = true
-            return false
+            return .failed
         }
         let id = note.noteID
         return await decideResearch(id, .acceptingResearch(id), .acceptResearch,
@@ -171,9 +180,9 @@ final class InboxReviewService: ObservableObject {
                                     "Accepted. Scheduled runs can read it from now on.")
     }
 
-    /// Take the note out of the vault. True once the engine has.
+    /// Take the note out of the vault.
     @discardableResult
-    func rejectResearch(_ id: String) async -> Bool {
+    func rejectResearch(_ id: String) async -> ResearchOutcome {
         await decideResearch(id, .rejectingResearch(id), .rejectResearch, [id], outcome: "rejected",
                              "Rejected. The note is out of the vault; git history keeps it.")
     }
@@ -185,16 +194,21 @@ final class InboxReviewService: ObservableObject {
     }
 
     private func decideResearch(_ id: String, _ kind: Work, _ command: Command, _ args: [String], outcome: String,
-                                _ done: String) async -> Bool {
-        guard work == nil, InboxReview.isResearchID(id), research.contains(where: { $0.noteID == id }) else { return false }
+                                _ done: String) async -> ResearchOutcome {
+        // After any step that is running, as a read waits: a press that beat the buttons' redraw isn't dropped.
+        while work != nil {
+            await stepEnds()
+            guard !Task.isCancelled else { return .failed }
+        }
+        guard InboxReview.isResearchID(id), research.contains(where: { $0.noteID == id }) else { return .failed }
         guard let exe = scoutctl() else {
             researchMessage = Self.noEngine
             researchFailed = true
-            return false
+            return .failed
         }
         work = kind
         defer { work = nil }
-        var decided = false
+        var cameTo = ResearchOutcome.failed
         do {
             let result = try await runInbox(command, args, exe)
             guard result.exitCode == 0, let decision = InboxReview.researchDecision(result.stdout) else {
@@ -204,22 +218,28 @@ final class InboxReviewService: ObservableObject {
                 throw Failure("The engine's answer wasn't about this note. Run scoutctl inbox review research in "
                     + "Terminal to see what still waits.")
             }
-            decided = true
+            cameTo = .decided
             researchMessage = done
             researchFailed = false
         } catch {
-            researchMessage = (error as? Failure)?.message ?? EngineLaunchFailure.explain(error)
+            let failure = error as? Failure
+            if let code = failure?.code { cameTo = .refused(code: code) }
+            researchMessage = failure?.message ?? EngineLaunchFailure.explain(error)
             researchFailed = true
         }
         await readResearch(exe)
-        return decided
+        return cameTo
     }
 
     /// Read the list. A read that fails keeps the last one; one the view gave up on (it went away) says nothing.
     private func readResearch(_ exe: URL) async {
         do {
             let listed = try await runInbox(.research, [], exe)
-            if listed.exitCode == 0, let notes = InboxReview.researchList(listed.stdout) {
+            let stdout = listed.stdout
+            // Off the main actor: the list carries every note's whole text.
+            let decoded = listed.exitCode == 0
+                ? await Task.detached(priority: .userInitiated) { InboxReview.researchList(stdout) }.value : nil
+            if let notes = decoded {
                 research = notes
                 researchReadError = nil
             } else if !Task.isCancelled {
@@ -235,7 +255,7 @@ final class InboxReviewService: ObservableObject {
         if String(decoding: result.stderr, as: UTF8.self).contains("No such command") {
             return "This engine is too old to show research from agents. Update the engine to see it."
         }
-        return "Couldn't read the research. Run scoutctl inbox review research in Terminal to see why."
+        return "Couldn't read the research from agents. Run scoutctl inbox review research in Terminal to see why."
     }
 
     // MARK: -
@@ -255,7 +275,12 @@ final class InboxReviewService: ObservableObject {
         for continuation in ready { continuation.resume() }
     }
 
-    private struct Failure: Error { let message: String; init(_ m: String) { message = m } }
+    private struct Failure: Error {
+        let message: String
+        /// The engine's refusal code, when it refused.
+        let code: String?
+        init(_ m: String, code: String? = nil) { message = m; self.code = code }
+    }
 
     private func say(_ text: String) { message = text; failed = false }
     private func refuse(_ text: String) { message = text; failed = true }
@@ -288,7 +313,7 @@ final class InboxReviewService: ObservableObject {
 
     /// The engine's refusal in its own words, or a plain failure.
     private func refusalOrFailure(_ result: ProcessResult, _ command: Command?) -> Failure {
-        if let refused = InboxReview.refusal(result.stdout) { return Failure(refused.message) }
+        if let refused = InboxReview.refusal(result.stdout) { return Failure(refused.message, code: refused.code) }
         let what = command.map { "scoutctl inbox review \($0.rawValue)" } ?? "scoutctl inbox review"
         return Failure("That didn't finish. Run \(what) in Terminal to see why.")
     }

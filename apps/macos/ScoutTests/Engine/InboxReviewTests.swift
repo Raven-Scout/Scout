@@ -351,7 +351,7 @@ struct InboxReviewTests {
         let svc = service(runner)
         await svc.loadResearch()
         let shown = try #require(svc.research.first)
-        #expect(await svc.acceptResearch(shown))
+        #expect(await svc.acceptResearch(shown) == .decided)
         #expect(runner.calls(to: "scoutctl") == [
             Self.researchRead,
             ["inbox", "review", "research-accept", Self.first, "--confirm", Self.first, "--previewed", shown.sha256, "--json"],
@@ -370,7 +370,7 @@ struct InboxReviewTests {
         await svc.loadResearch()
         let shown = try Self.note(Self.first, ["sha256": String(repeating: "e", count: 64), "text": "What it said before."])
         #expect(!svc.research.contains(shown))
-        #expect(await svc.acceptResearch(shown) == false)
+        #expect(await svc.acceptResearch(shown) == .refused(code: "note_changed"))
         #expect(runner.calls(to: "scoutctl").dropFirst().first == [
             "inbox", "review", "research-accept", Self.first, "--confirm", Self.first,
             "--previewed", String(repeating: "e", count: 64), "--json",
@@ -384,7 +384,7 @@ struct InboxReviewTests {
         let svc = service(runner)
         await svc.loadResearch()
         for bad in ["", "abc", String(repeating: "A", count: 64), String(repeating: "a", count: 64) + "\n", "--json"] {
-            #expect(await svc.acceptResearch(try Self.note(Self.first, ["sha256": bad])) == false, "\(bad)")
+            #expect(await svc.acceptResearch(try Self.note(Self.first, ["sha256": bad])) == .failed, "\(bad)")
         }
         #expect(runner.calls(to: "scoutctl") == [Self.researchRead])
         #expect(svc.researchFailed && svc.researchMessage?.hasPrefix("Nothing was accepted") == true)
@@ -394,7 +394,7 @@ struct InboxReviewTests {
         let runner = try researchRunner()
         let svc = service(runner)
         await svc.loadResearch()
-        #expect(await svc.rejectResearch(Self.rejectable))
+        #expect(await svc.rejectResearch(Self.rejectable) == .decided)
         #expect(runner.calls(to: "scoutctl") == [
             Self.researchRead, ["inbox", "review", "research-reject", Self.rejectable, "--json"], Self.researchRead,
         ])
@@ -406,7 +406,7 @@ struct InboxReviewTests {
         let runner = try researchRunner(accept: try Self.text("refusal", of: "research-review"), exit: 2)
         let svc = service(runner)
         await svc.loadResearch()
-        #expect(await svc.acceptResearch(try Self.note(Self.broken)) == false)
+        #expect(await svc.acceptResearch(try Self.note(Self.broken)) == .refused(code: "note_unreadable"))
         let refusal = try #require(InboxReview.refusal(try Self.part("refusal", of: "research-review")))
         #expect(svc.researchFailed && svc.researchMessage == refusal.message)
         #expect(runner.calls(to: "scoutctl").last == Self.researchRead)   // read again, and the words are still there
@@ -420,23 +420,23 @@ struct InboxReviewTests {
         let other = try researchRunner()   // `accept` answers for the first note only
         let svc = service(other)
         await svc.loadResearch()
-        #expect(await svc.acceptResearch(try Self.note(Self.broken)) == false)
+        #expect(await svc.acceptResearch(try Self.note(Self.broken)) == .failed)
         #expect(svc.researchFailed && svc.researchMessage != nil)
         let rejected = #"{"ok": true, "outcome": "rejected", "note_id": "\#(Self.first)", "path": "p", "notes": []}"#
         let wrong = service(try researchRunner(accept: rejected))
         await wrong.loadResearch()
-        #expect(await wrong.acceptResearch(try Self.note(Self.first)) == false)
+        #expect(await wrong.acceptResearch(try Self.note(Self.first)) == .failed)
         #expect(wrong.researchFailed)
     }
 
     @Test func nothingRunsForResearchTheEngineDidNotList() async throws {
         let runner = try researchRunner()
         let svc = service(runner)
-        #expect(await svc.acceptResearch(try Self.note(Self.first)) == false)   // nothing listed yet
+        #expect(await svc.acceptResearch(try Self.note(Self.first)) == .failed)   // nothing listed yet
         await svc.loadResearch()
         for id in [String(repeating: "e", count: 32), "--confirm", "", Self.first + "\n"] {
-            #expect(await svc.acceptResearch(try Self.note(id)) == false)
-            #expect(await svc.rejectResearch(id) == false)
+            #expect(await svc.acceptResearch(try Self.note(id)) == .failed)
+            #expect(await svc.rejectResearch(id) == .failed)
         }
         #expect(runner.calls(to: "scoutctl") == [Self.researchRead])
     }
@@ -447,8 +447,8 @@ struct InboxReviewTests {
         let svc = service(runner)
         await svc.loadResearch()
         #expect(svc.research.last?.noteID == "--help")
-        #expect(await svc.rejectResearch("--help") == false)
-        #expect(await svc.acceptResearch(try #require(svc.research.last)) == false)
+        #expect(await svc.rejectResearch("--help") == .failed)
+        #expect(await svc.acceptResearch(try #require(svc.research.last)) == .failed)
         #expect(runner.calls(to: "scoutctl") == [Self.researchRead])
     }
 
@@ -465,7 +465,7 @@ struct InboxReviewTests {
                   stdout: try Self.text("accept", of: "research-review"))
         let svc = service(runner)
         await svc.loadResearch()
-        #expect(await svc.acceptResearch(try Self.note(Self.first)))
+        #expect(await svc.acceptResearch(try Self.note(Self.first)) == .decided)
         #expect(svc.research.count == 3 && svc.researchReadError != nil)
         #expect(svc.researchMessage?.hasPrefix("Accepted.") == true && !svc.researchFailed)
         await svc.loadResearch()
@@ -488,6 +488,13 @@ struct InboxReviewTests {
         let noEngine = service(none, exe: nil)
         await noEngine.loadResearch()
         #expect(none.calls.isEmpty && noEngine.researchReadError == "Scout's engine isn't set up yet.")
+
+        let garbled = RuleBasedRunner()
+        garbled.on(tool: "scoutctl", stdout: "not json", exit: 1)
+        let unreadable = service(garbled)
+        await unreadable.loadResearch()
+        #expect(unreadable.researchReadError
+                == "Couldn't read the research from agents. Run scoutctl inbox review research in Terminal to see why.")
         #expect(noEngine.message == nil)
     }
 
@@ -531,6 +538,68 @@ struct InboxReviewTests {
         await opening.value
         #expect(runner.calls(to: "scoutctl") == [Self.researchRead] + Self.reads)
         #expect(svc.items.count == 3 && svc.research.count == 3 && svc.work == nil)
+    }
+
+    /// A runner whose `at`-th read of the research list waits for `gate`, and whose accept answers `accept`.
+    private func gatedResearch(at: Int, _ gate: AsyncStream<Void>, accept: String? = nil, exit: Int32 = 0,
+                               gateAccept: Bool = false) throws -> RuleBasedRunner {
+        let runner = RuleBasedRunner()
+        let list = try Self.researchList()
+        var reads = 0
+        runner.on({ _, args in args == Self.researchRead }) { _, _, _ in
+            reads += 1
+            if reads == at { for await _ in gate {} }
+            return ProcessResult(exitCode: 0, stdout: Data(list.utf8), stderr: Data())
+        }
+        let answer = try accept ?? Self.text("accept", of: "research-review")
+        runner.on({ _, args in args.starts(with: ["inbox", "review", "research-accept"]) }) { _, _, _ in
+            if gateAccept { for await _ in gate {} }
+            return ProcessResult(exitCode: exit, stdout: Data(answer.utf8), stderr: Data())
+        }
+        return runner
+    }
+
+    /// Accept pressed while the list is read again waits for that read, then runs: it is never dropped unsaid.
+    @Test func aDecisionWaitsForARunningRead() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let runner = try gatedResearch(at: 2, gate)
+        let svc = service(runner)
+        await svc.loadResearch()
+        let shown = try #require(svc.research.first)
+        let reading = Task { await svc.loadResearch() }
+        while runner.calls.count < 2 { await Task.yield() }
+        let accepting = Task { await svc.acceptResearch(shown) }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(svc.work == .loadingResearch && runner.calls.count == 2)
+        release.finish()
+        await reading.value
+        #expect(await accepting.value == .decided)
+        #expect(runner.calls(to: "scoutctl") == [
+            Self.researchRead, Self.researchRead,
+            ["inbox", "review", "research-accept", Self.first, "--confirm", Self.first, "--previewed", shown.sha256, "--json"],
+            Self.researchRead,
+        ])
+        #expect(svc.researchMessage?.hasPrefix("Accepted.") == true)
+    }
+
+    /// A read asked for while a decision runs waits for it and reads nothing more: the decision read the list
+    /// again already, and its words stay.
+    @Test func aReadThatWaitedBehindADecisionKeepsItsWords() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let refusal = #"{"ok": false, "code": "dirty", "message": "refused: the note has edits not committed yet"}"#
+        let runner = try gatedResearch(at: 0, gate, accept: refusal, exit: 2, gateAccept: true)
+        let svc = service(runner)
+        await svc.loadResearch()
+        let accepting = Task { await svc.acceptResearch(try Self.note(Self.first)) }
+        while runner.calls.count < 2 { await Task.yield() }
+        let reading = Task { await svc.loadResearch() }
+        for _ in 0..<20 { await Task.yield() }
+        release.finish()
+        #expect(try await accepting.value == .refused(code: "dirty"))
+        await reading.value
+        #expect(runner.calls(to: "scoutctl").filter { $0 == Self.researchRead }.count == 2)
+        #expect(svc.researchFailed && svc.researchMessage == "refused: the note has edits not committed yet")
+        #expect(svc.work == nil)
     }
 
     /// Research is no proposal: it never counts in the agents' inbox, which Today and the sidebar badge show.

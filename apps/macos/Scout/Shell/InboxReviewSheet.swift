@@ -53,7 +53,8 @@ struct InboxReviewSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     groupLabel("WAITING FOR YOU")
                     if service.items.isEmpty {
-                        Text(service.work == .loading ? "Reading the inbox…" : "Nothing waits for review.")
+                        Text(service.work == .loading || service.work?.isResearch == true
+                             ? "Reading the inbox…" : "Nothing waits for review.")
                             .font(DS.font(.caption)).foregroundStyle(DS.Ink.p2)
                     }
                     ForEach(service.items) { item in itemCard(item) }
