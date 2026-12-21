@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import queue
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from scout.first_run import mine as mine_mod
 from scout.first_run.model import Item, MineContext, SourceReport
@@ -94,30 +97,49 @@ def test_mine_isolates_failing_source(monkeypatch) -> None:
     assert {i.id for i in res.items} == {"s1", "s2", "n1"}
 
 
-def test_mine_respects_deadline(monkeypatch) -> None:
-    def slow(ctx, repos):
-        time.sleep(1.5)
+def test_mine_does_not_wait_for_a_hung_source(monkeypatch) -> None:
+    """The wait is what's left of the time plus the hand-over, and no more."""
+    release = threading.Event()
+    waits: list[float] = []
+
+    class Queue(queue.Queue):
+        def get(self, block=True, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 1:
+                return super().get(timeout=60)  # the notes
+            raise queue.Empty  # that wait is over, and git is still hung
+
+    def hung(ctx, repos):
+        release.wait(60)
         return SourceReport("git", [_item("branch")], {})
 
-    _patch(monkeypatch, git=slow)
-    monkeypatch.setattr(mine_mod, "HANDOVER_S", 0.1)
-    t0 = time.monotonic()
-    res = mine_mod.mine(_ctx(deadline_in=0.5))
-    assert time.monotonic() - t0 < 1.2
+    _patch(monkeypatch, git=hung)
+    monkeypatch.setattr(mine_mod, "queue", SimpleNamespace(Queue=Queue, Empty=queue.Empty))
+    try:
+        res = mine_mod.mine(_ctx(deadline_in=30))
+        workers = [t for t in threading.enumerate() if t.name == "try-mine-git"]
+        assert workers and all(t.daemon for t in workers)  # interpreter exit doesn't wait for it either
+    finally:
+        release.set()
+    assert len(waits) == 2 and all(0 < w <= 30 + mine_mod.HANDOVER_S for w in waits)
     assert res.reports[1].skipped == "timed out"
     assert res.reports[1].items == []
     assert res.reports[2].skipped is None
 
 
 def test_a_source_that_stops_at_the_deadline_still_hands_over(monkeypatch) -> None:
+    ctx = _ctx(deadline_in=30)
+    now = [ctx.deadline - 30]
+
     def stops_at_deadline(ctx, repos):
-        while time.monotonic() <= ctx.deadline:
-            time.sleep(0.01)
-        time.sleep(0.2)  # finishing the file it was in, sorting, a busy machine
+        now[0] = ctx.deadline + 0.2  # finishing the file it was in, sorting, a busy machine
         return SourceReport("git", [_item("branch")], {"repos": 1})
 
+    assert mine_mod.HANDOVER_S > 0.2
     _patch(monkeypatch, git=stops_at_deadline)
-    res = mine_mod.mine(_ctx(deadline_in=0.2))
+    monkeypatch.setattr(mine_mod, "HANDOVER_S", 60)
+    monkeypatch.setattr(mine_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    res = mine_mod.mine(ctx)
     assert res.reports[1].skipped == "timed out (partial results)"
     assert len(res.reports[1].items) == 1
 
@@ -149,23 +171,6 @@ def test_ranked_total_order_tiebreak() -> None:
     a = _item(project="b", text="x")
     b = _item(project="a", text="x")
     assert [i.project for i in ranked([a, b], NOW)] == ["a", "b"]
-
-
-def test_hung_source_is_daemon_and_does_not_block(monkeypatch) -> None:
-    import threading
-
-    def hung(ctx, repos):
-        time.sleep(3)
-        return SourceReport("git", [], {})
-
-    _patch(monkeypatch, git=hung)
-    monkeypatch.setattr(mine_mod, "HANDOVER_S", 0.1)
-    t0 = time.monotonic()
-    res = mine_mod.mine(_ctx(deadline_in=0.3))
-    assert time.monotonic() - t0 < 1.0
-    assert res.reports[1].skipped == "timed out"
-    workers = [t for t in threading.enumerate() if t.name == "try-mine-git"]
-    assert workers and all(t.daemon for t in workers)
 
 
 def test_sessions_overrun_flags_partial_or_plain(monkeypatch) -> None:

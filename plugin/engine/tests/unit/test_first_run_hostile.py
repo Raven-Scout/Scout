@@ -19,7 +19,7 @@ from scout.first_run.sources import notes as notes_source
 from scout.first_run.sources.git import discover_repos, mine_git
 from scout.first_run.sources.notes import _lines_to_items, mine_notes, note_roots
 from scout.first_run.sources.sessions import mine_sessions
-from tests.unit.first_run_helpers import git, own_repo
+from tests.unit.first_run_helpers import assert_linear, git, own_repo
 from tests.unit.sessions_helpers import claude_home, write_transcript
 
 HOME = Path("/Users/alex")
@@ -234,12 +234,27 @@ def test_long_text_is_cut_before_matching_and_a_cut_value_is_masked() -> None:
     assert (scrub("plan the launch " * 30 + f"password={S}", home=HOME) or "").endswith("…")
 
 
-@pytest.mark.parametrize("piece", ["0a1b2c3d", "a.", "a@", "-", "eyJabcde-", "token ", "password:", "/x", "1 ", "~a"])
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "0a1b2c3d",
+        "a.",
+        "a@",
+        "-",
+        "eyJabcde-",
+        "token ",
+        "password:",
+        "/x",
+        "1 ",
+        "~a",
+        "| key ",
+        "'pw' ",
+        "\x1b[0;",
+    ],
+)
 def test_hostile_text_is_quick_to_redact(piece: str) -> None:
-    started = time.perf_counter()
-    redact(piece * (200_000 // len(piece)), home=HOME)
-    redact(piece * (RAW_MAX // len(piece)), home=HOME)
-    assert time.perf_counter() - started < 2
+    n = RAW_MAX // len(piece) // 4
+    assert_linear(lambda text: redact(text, home=HOME), piece * n, piece * n * 4)
 
 
 def test_paths_keep_their_shape() -> None:
@@ -484,21 +499,18 @@ def test_a_vault_at_the_home_folder_skips_library() -> None:
     assert [i.text for i in mine_notes(_ctx(), []).items] == ["reading list"]
 
 
-@pytest.mark.parametrize(
-    "line", ["# x" + " " * 6000 + "y", "#" + " " * 6000 + "y", "# " + "#" * 6000 + "y", "> " * 9000]
-)
-def test_hostile_note_lines_are_quick(line: str) -> None:
-    started = time.perf_counter()
-    _lines_to_items(f"{line}\n" * 20)
-    assert time.perf_counter() - started < 2
+@pytest.mark.parametrize(("start", "fill"), [("# x", " "), ("#", " "), ("# ", "#"), ("", "> ")])
+def test_hostile_note_lines_are_quick(start: str, fill: str) -> None:
+    def note(n: int) -> str:
+        return f"{start}{fill * (n // len(fill))}y\n" * 20
+
+    assert_linear(_lines_to_items, note(500), note(2000))  # a longer line is cut first
 
 
 def test_todo_comment_tails() -> None:
     assert git_source._todo_text(" fix it */ ") == "fix it"
     assert git_source._todo_text("fix it -->") == "fix it"
-    started = time.perf_counter()
-    git_source._todo_text("x" + " " * 200_000 + "y")
-    assert time.perf_counter() - started < 1
+    assert_linear(git_source._todo_text, "x" + " " * 50_000 + "y", "x" + " " * 200_000 + "y")
 
 
 # --- Claude's reply ------------------------------------------------------------------------------------------------

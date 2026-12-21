@@ -10,7 +10,7 @@ from scout.first_run.model import MineContext
 from scout.first_run.sources import notes as notes_source
 from scout.first_run.sources.notes import mine_notes, note_roots
 from scout.sessions.cli_home import encode_dirname
-from tests.unit.first_run_helpers import own_repo
+from tests.unit.first_run_helpers import count_calls, own_repo
 
 
 def _ctx(deadline_in: float = 60) -> MineContext:
@@ -274,16 +274,21 @@ def test_memory_refs_never_spell_the_encoded_home() -> None:
 
 def test_many_memory_files_are_linear_and_counted_once() -> None:
     home = Path.home()
-    first = _write(home / ".claude" / "projects" / "p0000" / "memory" / "m.md", "- [ ] memory 0\n")
-    for n in range(1, 1000):
-        _write(home / ".claude" / "projects" / f"p{n:04d}" / "memory" / "m.md", f"- [ ] memory {n}\n")
+
+    def add(numbers: range) -> None:
+        for n in numbers:
+            _write(home / ".claude" / "projects" / f"p{n:04d}" / "memory" / "m.md", f"- [ ] memory {n}\n")
+
+    add(range(500))
+    first = home / ".claude" / "projects" / "p0000" / "memory" / "m.md"
     # The same file reached twice: ~/.claude/CLAUDE.md is a symlink to p0000's memory file.
     (home / ".claude" / "CLAUDE.md").symlink_to(first)
     _write(home / "notes" / "a.md", "- [ ] from notes\n")
-    started = time.monotonic()
+    half = count_calls(lambda: note_roots(_ctx(), []))
+    add(range(500, 1000))
+    whole = count_calls(lambda: note_roots(_ctx(), []))
+    assert whole < 2.5 * half, f"twice the memory files took {whole / half:.1f} times the calls"  # pairwise would be 4
     roots = note_roots(_ctx(), [])
-    elapsed = time.monotonic() - started
-    assert elapsed < 2.0, f"note_roots took {elapsed:.1f} s for 1,000 memory files"
     paths = [r for _, r in roots]
     assert len(paths) == 1001  # 1,000 memory files + ~/notes; the CLAUDE.md symlink is p0000's file again
     assert len({p.resolve() for p in paths}) == len(paths)
