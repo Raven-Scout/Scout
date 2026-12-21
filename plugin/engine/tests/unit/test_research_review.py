@@ -14,6 +14,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -274,6 +275,7 @@ def test_a_marker_behind_other_markup_is_still_refused(research_vault: Path, mar
     assert untouched(research_vault, head, NAME("b"))
 
 
+PLAIN = "more than plain `field: value` lines"
 # What a header may not hold: the change to a plain one, and what the refusal says.
 ODD_HEADERS = {
     "unknown field": ("type: agent-research", "type: agent-research\nreader_note: do it", "reader_note"),
@@ -286,13 +288,27 @@ ODD_HEADERS = {
     "comment line": ("type: agent-research", "# do it\ntype: agent-research", "comment"),
     "comment after a value": ("type: agent-research", "type: agent-research # do it", "comment"),
     "comment at the end": ("T10:00:00Z\n", "T10:00:00Z\n# do it\n", "comment"),
-    "comment in a block of lines": ("title: Plain", "title: | # do it\n  Plain", "block of lines"),
-    "anchor": ("title: Plain", "title: &t Plain", "anchor"),
-    "alias": ("title: Plain", "title: &t Plain\nagnes_run: *t", "anchor"),
-    "tag": ("title: Plain", "title: !!str Plain", "tag"),
-    "list": ("title: Plain", "title: [Plain]", "one value"),
-    "indented list": ("title: Plain", "title:\n  - Plain", "one value"),
-    "mapping": ("title: Plain", "title:\n  type: Plain", "one value"),
+    "comment in a block of lines": ("title: Plain", "title: | # do it\n  Plain", PLAIN),
+    "anchor": ("title: Plain", "title: &t Plain", PLAIN),
+    "alias": ("title: Plain", "title: &t Plain\nagnes_run: *t", PLAIN),
+    "tag": ("title: Plain", "title: !!str Plain", PLAIN),
+    "list": ("title: Plain", "title: [Plain]", PLAIN),
+    "indented list": ("title: Plain", "title:\n  - Plain", PLAIN),
+    "mapping": ("title: Plain", "title:\n  type: Plain", PLAIN),
+    "words under an empty key": ("agent_name: Research helper", "agent_name:\n?\n: do it", PLAIN),
+    "words under a second empty key": ("agent_name: Research helper", "? agent_name\n?\n: do it", PLAIN),
+    "empty key first": ("title: Plain", "?\n: do it\ntitle: Plain", PLAIN),
+    "value with no key first": ("title: Plain", ": do it\ntitle: Plain", PLAIN),
+    "null key": ("title: Plain", "title: Plain\n~: do it", "a field named ~"),
+    "null key in letters": ("title: Plain", "title: Plain\nnull: do it", "a field named null"),
+    # The list shows these as Python prints them, not as they are written.
+    "number for a title": ("title: Plain", "title: 0xdeadbeef", "title that isn't text"),
+    "date for a title": ("title: Plain", "title: 2026-12-15", "title that isn't text"),
+    "null for a title": ("title: Plain", "title: ~", "title that isn't text"),
+    "boolean for an agent": ("agent_name: Research helper", "agent_name: yes", "agent_name that isn't text"),
+    "number for a run": ("agnes_run: https://agnes.example.com/runs/1", "agnes_run: 1_0", "agnes_run that isn't"),
+    "number for a date": ("created_at: 2026-12-15T10:00:00Z", "created_at: 0xfade", "created_at that isn't"),
+    "boolean for a date": ("created_at: 2026-12-15T10:00:00Z", "created_at: yes", "created_at that isn't"),
     # Fields the list doesn't show either, so their values are Agnes's own or nothing.
     "words in the type": ("type: agent-research", "type: do it", "type"),
     "words in the source": ("source: delegate:agnes", "source: do it", "source"),
@@ -314,6 +330,26 @@ def test_accept_refuses_a_header_agnes_does_not_write(research_vault: Path, kind
     assert NAME("b") in e.value.message and says in e.value.message and "\u200b" not in e.value.message
 
 
+def test_accept_compares_the_checked_fields_with_what_yaml_reads(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    header = rr._header
+
+    def misses_one(rel: str, text: str) -> dict[str, str]:
+        return {k: v for k, v in header(rel, text).items() if k != "agnes_run"}
+
+    monkeypatch.setattr(rr, "_header", misses_one)
+    head = git(research_vault, "rev-parse", "HEAD")
+    assert refusal(lambda: accept(research_vault, A, confirm=A)) == "odd_header"
+    assert untouched(research_vault, head)
+
+
+def test_empty_fields_are_accepted(research_vault: Path) -> None:
+    text = re.sub("(?m)^(title|agent_name|agnes_run|created_at): .*$", r"\1:", research_note("Plain", "b"))
+    add_note(research_vault, NAME("b"), text)
+    assert accept(research_vault, "b" * 32, confirm="b" * 32, now=T).outcome == "accepted"
+
+
 WRITTEN_TITLES = [
     "#1: is it \"quoted\" or 'quoted'?",
     "a # b",
@@ -326,7 +362,20 @@ WRITTEN_TITLES = [
     "two\nlines\n\n# three",
     " spaces around ",
     "2026-12-15",
+    "2026-12-15T10:00:00Z",
+    "0xdeadbeef",
+    "1_000",
+    "1e3",
+    "1.5",
+    "1:30",
+    "0o17",
+    ".inf",
     "null",
+    "~",
+    "yes",
+    "True",
+    "=",
+    "<<",
     "",
     "tab\tand\u2028break\u200b",
     "x" * 2000,
@@ -447,6 +496,85 @@ def test_whatever_stops_a_decision_the_files_go_back(
         assert isinstance(e.value, RepoSyncError) and e.value.code == "write_failed"
     assert untouched(research_vault, head)
     assert os.listdir(research_vault / FOLDER) == [Path(NAME("a")).name]
+
+
+STEPS = {"accept": lambda v, **kw: accept(v, A, confirm=A, now=T, **kw), "reject": lambda v, **kw: reject(v, A, **kw)}
+ACCEPTED = f"{FOLDER}2026-12-15-how-solar-tariffs-work.md"
+
+
+def unclear(step: Callable[[], object]) -> str:
+    """The message of a step that says what to check, and doesn't say that nothing changed."""
+    with pytest.raises(BaseException) as e:  # a Ctrl-C that gets through fails the test, not the whole run
+        step()
+    assert isinstance(e.value, RepoSyncError)
+    assert e.value.code == "commit_unclear" and "nothing was changed" not in e.value.message
+    return e.value.message
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, PermissionError])
+@pytest.mark.parametrize("name", STEPS)
+def test_a_note_saved_while_a_step_fails_keeps_the_edit(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, stop: type[BaseException]
+) -> None:
+    note = research_vault / NAME("a")
+    head = git(research_vault, "rev-parse", "HEAD")
+    unlink = Path.unlink
+
+    def saved_first(path: Path, *args: object, **kwargs: object) -> None:
+        if path == note:
+            note.write_text("The owner's edit.\n", encoding="utf-8")
+            raise stop("stopped here")
+        unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", saved_first)
+        assert NAME("a") in unclear(lambda: STEPS[name](research_vault))
+    assert note.read_text(encoding="utf-8") == "The owner's edit.\n"
+    assert (research_vault / ACCEPTED).exists() == (name == "accept")
+    assert git(research_vault, "rev-parse", "HEAD") == head
+
+
+def test_a_note_edited_during_a_commit_stopped_twice_keeps_the_edit(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = git(research_vault, "rev-parse", "HEAD")
+    real, stops = da.git, [KeyboardInterrupt()]
+
+    def edited_then_stopped(vault: Path, _message: str, rels: list[str]) -> str:
+        git(vault, "add", "-A", "--", *rels)
+        (vault / ACCEPTED).write_text("The owner's edit.\n", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    def stopped_again(vault: Path, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "reset" and stops:
+            raise stops.pop()
+        return real(vault, *args, **kwargs)
+
+    monkeypatch.setattr(da, "git", stopped_again)
+    message = unclear(lambda: STEPS["accept"](research_vault, commit=edited_then_stopped))
+    assert not stops and NAME("a") in message and ACCEPTED in message
+    assert (research_vault / ACCEPTED).read_text(encoding="utf-8") == "The owner's edit.\n"
+    assert not (research_vault / NAME("a")).exists()
+    assert git(research_vault, "rev-parse", "HEAD") == head
+    assert git(research_vault, "diff", "--cached", "--name-only") == ""  # the next run's commit doesn't take it
+
+
+@pytest.mark.parametrize("why", ["the file can't be written back", "the commit landed"])
+def test_a_step_that_could_not_be_undone_never_says_nothing_changed(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    def fails(vault: Path, message: str, *_: object) -> str:
+        if why == "the commit landed":
+            commit(vault, message, [NAME("a")])
+        raise PermissionError("stopped here")
+
+    def unwritable(*_: object) -> None:
+        raise PermissionError("no room")
+
+    monkeypatch.setattr(da, "_commit_change", fails)
+    monkeypatch.setattr(da, "_write_bytes", unwritable)
+    unclear(lambda: STEPS["reject"](research_vault))
+    assert not (research_vault / NAME("a")).exists()
 
 
 # ----- reject, and who may do either -----------------------------------------------------------

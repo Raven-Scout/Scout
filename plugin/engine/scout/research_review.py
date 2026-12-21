@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hmac
+import itertools
 import os
 import re
 import unicodedata
@@ -55,6 +56,16 @@ FIELDS = {
     "created_at": _SHOWN,
     "accepted_at": re.compile("(?:null|~)?", re.IGNORECASE),  # empty: nobody has accepted it
 }
+# The header's YAML tokens, a letter each, and the one order they may come in: ``name: value`` pairs, a value or none.
+_LETTERS: dict[type[yaml.Token], str] = {
+    yaml.StreamStartToken: "(",
+    yaml.BlockMappingStartToken: "{",
+    yaml.KeyToken: "K",
+    yaml.ValueToken: "V",
+    yaml.BlockEndToken: "}",
+    yaml.StreamEndToken: ")",
+}
+_PLAIN_HEADER = re.compile(r"\(\{(?:KsVs?)+\}\)")  # s: a scalar, plain or in quotes
 _ID = re.compile(r"[0-9a-f]{32}")
 _STAMP_LINE = re.compile(r"accepted_at\s*:")
 
@@ -195,58 +206,63 @@ def _header(rel: str, text: str) -> dict[str, str]:
         tokens = list(yaml.scan(source, Loader=yaml.SafeLoader))
     except (yaml.YAMLError, ValueError, OverflowError) as e:  # the last two: an escape for no character
         raise _unreadable(rel) from e
+    if _comment(source, tokens):
+        raise _odd_header(rel, "a comment")
+    if not _PLAIN_HEADER.fullmatch("".join(map(_letter, tokens))):
+        raise _odd_header(rel, "more than plain `field: value` lines")
     fields: dict[str, str] = {}
-    odd = _beside_tokens(source, tokens) or _fill(fields, tokens)
-    if odd:
-        raise RepoSyncError(
-            "odd_header",
-            f"refused: the frontmatter of {rel} holds {odd}. Agnes doesn't write that, and the review doesn't show it; "
-            "put it right and commit, then accept the note, or reject it",
-        )
+    name = ""
+    for before, token in itertools.pairwise(tokens):
+        if not isinstance(token, yaml.ScalarToken):
+            continue
+        if isinstance(before, yaml.ValueToken):
+            fields[name] = token.value
+            continue
+        name = token.value
+        if name not in FIELDS:
+            raise _odd_header(rel, f"a field named {_line(name)[:80]}")
+        if name in fields:
+            raise _odd_header(rel, f"{name} twice")
+        fields[name] = ""
+    for name, value in fields.items():
+        if not FIELDS[name].fullmatch(value):
+            raise _odd_header(rel, f"another value of {name} than Agnes gives it")
     return fields
 
 
-def _beside_tokens(source: str, tokens: Sequence[yaml.Token]) -> str | None:
-    """YAML gives a comment no token, so it is what stands between the tokens."""
+def _odd_header(rel: str, what: str) -> RepoSyncError:
+    return RepoSyncError(
+        "odd_header",
+        f"refused: the frontmatter of {rel} holds {what}. Agnes doesn't write that, and the review doesn't show it as "
+        "it is written; put it right and commit, then accept the note, or reject it",
+    )
+
+
+def _letter(token: yaml.Token) -> str:
+    if isinstance(token, yaml.ScalarToken):
+        return "s" if token.style not in ("|", ">") else "?"  # a block's first line can hold a comment in the token
+    return _LETTERS.get(type(token), "?")
+
+
+def _comment(source: str, tokens: Sequence[yaml.Token]) -> bool:
+    """Whether ``source`` holds a comment: YAML gives one no token, so it is what stands between the tokens."""
     at = 0
     for token in tokens:
         if source[at : token.start_mark.index].strip():
-            return "a comment"
+            return True
         at = max(at, token.end_mark.index)
-    return "a comment" if source[at:].strip() else None
+    return bool(source[at:].strip())
 
 
-def _fill(fields: dict[str, str], tokens: Sequence[yaml.Token]) -> str | None:
-    """Put each ``field: value`` in ``fields``; what is wrong when ``tokens`` hold anything more."""
-    key: str | None = None
-    after: yaml.Token | None = None  # the "key" or "value" token the next scalar belongs to
-    mappings = 0
-    for token in tokens:
-        if isinstance(token, yaml.AnchorToken | yaml.AliasToken | yaml.TagToken):
-            return "a YAML anchor, alias or tag"
-        if isinstance(token, yaml.BlockMappingStartToken) and not mappings:
-            mappings = 1
-        elif isinstance(token, yaml.KeyToken | yaml.ValueToken):
-            after = token
-        elif isinstance(token, yaml.ScalarToken):
-            if token.style in ("|", ">"):  # its first line can hold a comment inside the token
-                return "a value written as a block of lines"
-            if isinstance(after, yaml.KeyToken):
-                key = token.value
-                if key not in FIELDS:
-                    return f"a field named {_line(key)[:80]}"
-                if key in fields:
-                    return f"{key} twice"
-                fields[key] = ""
-            elif isinstance(after, yaml.ValueToken) and key is not None:
-                fields[key], key = token.value, None
-            else:
-                return "text outside its fields"
-            after = None
-        elif not isinstance(token, yaml.StreamStartToken | yaml.StreamEndToken | yaml.BlockEndToken):
-            return "more than one value in a field"
-    wrong = next((name for name, value in fields.items() if not FIELDS[name].fullmatch(value)), None)
-    return f"another value of {wrong} than Agnes gives it" if wrong else None
+def _refuse_other_readings(rel: str, header: Mapping[str, str], fm: Mapping[str, Any]) -> None:
+    """Refuse frontmatter whose values aren't the text it is written as: the list shows a number, a date or a boolean
+    as Python prints it. And, whatever :func:`_header` made of it, one with other fields than those it checked."""
+    if set(fm) != set(header):
+        raise _odd_header(rel, "other fields than it seems to")
+    for name in ("title", "agent_name", "agnes_run", "created_at"):
+        kinds = (str, dt.date) if name == "created_at" else (str,)  # a datetime is a date
+        if header.get(name) and not isinstance(fm[name], kinds):
+            raise _odd_header(rel, f"{name} that isn't text (put it in quotes)")
 
 
 def _stamped(rel: str, data: bytes, when: dt.datetime) -> tuple[bytes, str]:
@@ -260,6 +276,7 @@ def _stamped(rel: str, data: bytes, when: dt.datetime) -> tuple[bytes, str]:
         raise _unreadable(rel) from e
     except RepoSyncError as e:
         raise (_unreadable(rel) if e.code == "note_changed" else e) from e
+    _refuse_other_readings(rel, header, fm)
     _refuse_markers(rel, [text, *header.values()])
     lines = text.removesuffix(body).splitlines(keepends=True)  # the opening fence, the frontmatter, the closing fence
     ending = "\r\n" if lines[0].endswith("\r\n") else "\n"
@@ -308,29 +325,59 @@ def _free_name(vault: Path, rel: str, slug: str) -> str:
 
 
 @contextlib.contextmanager
-def _put_back_on_failure(vault: Path, saved: Mapping[Path, bytes | None], what: str) -> Iterator[None]:
-    """Around a change to the files of ``saved`` and its commit: whatever stops it, Ctrl-C included, the files are as
-    they were. Not after a refusal of ``_commit_change``, which has put them back or left them for the owner to check,
-    nor once HEAD has moved."""
+def _put_back_on_failure(
+    vault: Path, saved: Mapping[Path, bytes | None], left: Mapping[Path, bytes | None], what: str
+) -> Iterator[None]:
+    """Around a step that turns the files of ``saved`` into ``left`` (None: no file) and commits them: whatever stops
+    it, Ctrl-C included, they are put back (:func:`_put_back`). Not after a refusal of ``_commit_change``, which has
+    put them back or left them for the owner to check."""
     head = da._head(vault)
     try:
         yield
     except RepoSyncError:
         raise
     except BaseException as e:
-        if da._head(vault) == head:
-            _put_back(vault, saved)
+        if not _put_back(vault, saved, left, head):
+            rels = " and ".join(_rel(vault, path) for path in saved)
+            raise RepoSyncError(
+                "commit_unclear",
+                f"refused: this stopped part-way ({str(e) or type(e).__name__}), and the files couldn't be put back; "
+                f"an edit made meanwhile is kept. Check {rels} (git log -1, git status, git diff)",
+            ) from e
         if isinstance(e, OSError):
             raise RepoSyncError("write_failed", f"refused: {what} ({e}); nothing was changed") from e
         raise
 
 
-def _put_back(vault: Path, saved: Mapping[Path, bytes | None]) -> None:
-    for path, data in sorted(saved.items(), key=lambda kv: kv[1] is None):  # the note itself, then its copy
-        if data is None:
-            path.unlink(missing_ok=True)
-        elif da._read_plain(vault, path.relative_to(vault).as_posix()) != data:
-            da._write_bytes(path, data)
+def _put_back(
+    vault: Path, saved: Mapping[Path, bytes | None], left: Mapping[Path, bytes | None], head: str | None
+) -> bool:
+    """Whether every file is as it was in ``saved``. Nothing is restored once HEAD has moved, or while a file holds
+    neither that nor what the step left: someone has edited it since."""
+    if da._head(vault) != head:
+        return False
+    try:
+        da.git(vault, "reset", "-q", "--", *(_rel(vault, path) for path in saved), check=False)
+        changed = [path for path in saved if not _holds(vault, path, saved[path])]
+        if not all(_holds(vault, path, left[path]) for path in changed):
+            return False
+        for path in sorted(changed, key=lambda path: saved[path] is None):  # the note itself, then its copy
+            data = saved[path]
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                da._write_bytes(path, data)
+    except OSError:
+        return False
+    return True
+
+
+def _holds(vault: Path, path: Path, data: bytes | None) -> bool:
+    return not os.path.lexists(path) if data is None else da._read_plain(vault, _rel(vault, path)) == data
+
+
+def _rel(vault: Path, path: Path) -> str:
+    return path.relative_to(vault).as_posix()
 
 
 def accept(
@@ -358,7 +405,8 @@ def accept(
         new = _free_name(vault, old, _slug(title, note_id))
         saved = da._snapshot(vault, [old, new])
         subject = f"inbox: research note {note_id} accepted by the owner"
-        with _put_back_on_failure(vault, saved, f"{new} can't be written"):
+        left = {vault / old: None, vault / new: stamped}
+        with _put_back_on_failure(vault, saved, left, f"{new} can't be written"):
             da._write_bytes(vault / new, stamped)
             (vault / old).unlink()
             sha = da._commit_change(vault, subject, saved, commit or da._default_commit)
@@ -376,7 +424,7 @@ def reject(
         rel = _find(vault, note_id)
         saved = da._snapshot(vault, [rel])
         subject = f"inbox: research note {note_id} rejected by the owner"
-        with _put_back_on_failure(vault, saved, f"{rel} can't be removed"):
+        with _put_back_on_failure(vault, saved, {vault / rel: None}, f"{rel} can't be removed"):
             (vault / rel).unlink()
             sha = da._commit_change(vault, subject, saved, commit or da._default_commit)
     return ResearchDecision(
