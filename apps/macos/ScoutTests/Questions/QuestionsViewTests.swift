@@ -14,10 +14,13 @@ struct QuestionsViewTests {
     final class Writes {
         var ops: [QuestionOp] = []
         var answer: Result<QuestionWrite, WriteProblem> = .success(QuestionWrite(change: nil, commitFailed: nil))
+        /// Re-read before the result comes back, as `QuestionsWriter.run` does whatever the outcome.
+        var rereads: QuestionsService?
 
         var write: QuestionsView.Write {
             { [self] op, _ in
                 ops.append(op)
+                if let rereads { await rereads.refresh() }
                 return answer
             }
         }
@@ -315,11 +318,40 @@ struct QuestionsViewTests {
         }
     }
 
+    @Test func anAnswerToAQuestionThatIsGoneSaysSoInTheWindow() async throws {
+        // The engine's exit 2: the re-read after it no longer lists the question, so its bar closes.
+        var doc = try #require(try JSONSerialization.jsonObject(with: QuestionsTestData.fixtureData()) as? [String: Any])
+        doc["questions"] = (doc["questions"] as? [[String: Any]])?.filter { $0["id"] as? String != Self.open }
+        let without = try JSONSerialization.data(withJSONObject: doc)
+        // The stub answers the first read with the fixture and every read after it with `without`.
+        let service = QuestionsService(scoutctl: { URL(fileURLWithPath: "/usr/bin/scoutctl") }, argumentsPrefix: [],
+                                       runner: QuestionsStubRunner([QuestionsTestData.ok(try QuestionsTestData.fixtureData()),
+                                                                    QuestionsTestData.ok(without)]),
+                                       vault: Self.vault, fileEvents: NoopFS())
+        await service.refresh()
+        let writes = Writes()
+        let gone = WriteProblem(kind: .notFound, title: "Couldn't answer question",
+                                message: "That question is no longer there.", retryable: false)
+        writes.answer = .failure(gone)
+        let undo = VaultUndoController()
+        let (window, host) = host(service, writes, undo: undo, answering: Self.open, draft: "Sam")
+        defer { window.contentView = nil }
+        _ = await nodes(host) { $0.element(Self.sendID) != nil }
+        writes.rereads = service
+        try #require(await AccessibilityTree.press(Self.sendID, in: host))
+        for _ in 0..<40 where undo.problem == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(writes.ops == [.answer(id: Self.open, text: "Sam")])
+        #expect(undo.problem?.kind == .notFound)
+        #expect(undo.problem?.message == gone.message)
+        let after = await nodes(host) { $0.element(Self.fieldID) == nil }
+        #expect(after.element(Self.fieldID) == nil, "\(dump(after))")
+    }
+
     @Test func aFailedAnswerShowsUnderTheFieldWhichKeepsItsTextAndTheKeys() async throws {
         try await KeyWindowGate.run {
             let writes = Writes()
-            writes.answer = .failure(WriteProblem(kind: .notFound, title: "Couldn't answer question",
-                                                  message: "That question is no longer there.", retryable: false))
+            writes.answer = .failure(WriteProblem(kind: .failed, title: "Couldn't answer question",
+                                                  message: "That question is no longer there.", retryable: true))
             let undo = VaultUndoController()
             let (window, host) = host(try await fixtureService(), writes, undo: undo, answering: Self.open, draft: "Sam")
             defer { window.close() }

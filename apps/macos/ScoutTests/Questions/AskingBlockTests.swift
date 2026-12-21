@@ -357,8 +357,10 @@ struct AskingBlockTests {
 
     @Test func aFailedAnswerKeepsTheBarAndShowsTheProblemUnderItsField() async throws {
         let calls = Calls()
-        calls.answer = .failure(WriteProblem(kind: .notFound, title: "Couldn't answer question",
-                                             message: "That question is no longer there.", retryable: false))
+        // An ordinary failure: the question is still open, so the bar stays and says it. (A question that is gone
+        // closes its bar on the re-read, so its failure goes to the window instead: QuestionsViewTests.)
+        calls.answer = .failure(WriteProblem(kind: .failed, title: "Couldn't answer question",
+                                             message: "That question is no longer there.", retryable: true))
         let undo = VaultUndoController()
         let (window, host) = host(try await fixtureService(), calls, undo: undo, answering: Self.first, draft: "Sam")
         defer { window.contentView = nil }

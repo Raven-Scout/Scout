@@ -322,6 +322,9 @@ struct QuestionsView: View {
         defer { busy.remove(id) }
         switch await write(.answer(id: id, text: text), undoManager) {
         case .failure(let problem):
+            // A question that is gone closes its bar on the re-read that follows, and the line under the field
+            // goes with it: the window's overlay says why, as a quick action's failure does.
+            if problem.kind == .notFound { undo.problem = problem }
             return QuestionsListModel.failureLine(problem)
         case .success(let done):
             if let failed = done.commitFailed { undo.problem = LabActions.commitProblem(failed) }

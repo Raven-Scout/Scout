@@ -168,3 +168,60 @@ def test_git_log_search_without_git_finds_nothing(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(collect.subprocess, "run", missing)
     assert collect._git_log_search(tmp_path, "a.md", "[needs:") == []
+
+
+# --- review of #1086: safe reads, paths outside the vault, the ask cache and the answer cap ---------------------
+
+
+def test_a_fifo_or_a_link_at_the_inbox_is_refused_not_followed(tmp_path: Path) -> None:
+    import os
+
+    v = _vault(tmp_path)
+    (v / "inbox").mkdir()
+    os.mkfifo(v / "inbox" / "answers.md")
+    with pytest.raises(QuestionError, match="isn't a plain file"):
+        inbox.read(v)  # would block forever on a plain read
+    (v / "inbox" / "answers.md").unlink()
+    (tmp_path / "elsewhere.md").write_text(inbox.HEADER, encoding="utf-8")
+    (v / "inbox" / "answers.md").symlink_to(tmp_path / "elsewhere.md")
+    with pytest.raises(QuestionError, match="can't be read as a plain file"):
+        inbox.read(v)
+
+
+def test_a_link_at_the_state_file_is_refused(tmp_path: Path) -> None:
+    v = _vault(tmp_path)
+    (v / ".scout-state").mkdir()
+    (tmp_path / "state.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    (v / ".scout-state" / "questions.json").symlink_to(tmp_path / "state.json")
+    with pytest.raises(QuestionError, match="can't be read as a plain file"):
+        state.load(v)
+
+
+@pytest.mark.parametrize("file", ["../outside.md", "/etc/passwd", "knowledge-base/../../x.md", "~/notes.md"])
+def test_an_inbox_entry_naming_a_place_outside_the_vault_is_skipped(file: str) -> None:
+    chunk = f"## q-3f9a1c2b7d10 · decide · 2026-12-14 10:32\n- file: {file}\n- reason: pick-one\n- question: Who?\n"
+    assert inbox.parse(inbox.HEADER + "\n" + chunk) == []
+
+
+def test_a_path_outside_the_vault_is_never_allowed_or_given_a_space(tmp_path: Path) -> None:
+    from scout.questions import collect
+
+    v = _vault(tmp_path)
+    gate = report._Gate(v, "owner")
+    assert gate.allows("../outside.md") is False
+    assert collect.space_of_file(v, "../outside.md") is None
+
+
+def test_an_ask_cache_row_with_a_number_is_dropped(tmp_path: Path) -> None:
+    import json
+
+    from scout.questions import collect
+
+    v = _vault(tmp_path)
+    cache = v / collect.CACHE_REL
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        json.dumps({"entries": {"q-aaaaaaaaaaaa": {"asked_at": 5}, "q-bbbbbbbbbbbb": {"asked_at": None}}}),
+        encoding="utf-8",
+    )
+    assert set(collect._AskedCache(v).entries) == {"q-bbbbbbbbbbbb"}

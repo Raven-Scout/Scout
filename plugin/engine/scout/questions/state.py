@@ -15,6 +15,7 @@ from pathlib import Path
 from scout import config
 from scout.errors import QuestionError
 from scout.questions.collect import Found
+from scout.questions.files import read_regular
 from scout.questions.lock import questions_lock
 from scout.safe_write import atomic_write_text
 
@@ -77,9 +78,10 @@ def load(vault: Path) -> State:
     """The state; empty when the file is missing."""
     path = _file(vault)
     try:
-        raw = path.read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        return State()
+        data = read_regular(path)
+        if data is None:
+            return State()
+        raw = data.decode("utf-8")
     except UnicodeDecodeError:
         raise QuestionError(f"{path} is unreadable (not UTF-8); fix or remove it, nothing was changed") from None
     return _parse(path, raw)

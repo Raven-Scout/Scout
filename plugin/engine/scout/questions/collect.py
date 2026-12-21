@@ -171,6 +171,10 @@ def _frontmatter_space(text: str) -> str | None:
 
 def space_of_file(vault: Path, rel: str) -> str | None:
     """The space of the note ``rel`` as a collected marker in it would carry; works when the note is gone."""
+    from scout.questions.files import in_vault
+
+    if not in_vault(rel):
+        return None
     lay = layout.for_vault(vault)
     if rel.startswith(lay["context_notes_dir"] + "/"):
         try:
@@ -361,7 +365,12 @@ class _AskedCache:
             raw = json.loads((vault / CACHE_REL).read_text(encoding="utf-8"))
             entries = raw.get("entries") if isinstance(raw, dict) else None
             if isinstance(entries, dict):
-                self.entries = {k: v for k, v in entries.items() if isinstance(v, dict)}
+                # Only str or null values: anything else would reach fromisoformat as a TypeError.
+                self.entries = {
+                    k: v
+                    for k, v in entries.items()
+                    if isinstance(v, dict) and all(x is None or isinstance(x, str) for x in v.values())
+                }
         except (OSError, ValueError):
             pass
 

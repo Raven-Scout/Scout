@@ -13,6 +13,7 @@ from pathlib import Path
 
 from scout import layout
 from scout.errors import QuestionError
+from scout.questions.files import in_vault, read_regular
 from scout.questions.lock import questions_lock
 from scout.safe_write import atomic_write_text
 
@@ -92,8 +93,8 @@ def _parse_chunk(chunk: str) -> Entry | None:
         if body or not f:
             return None
         fields[f.group(1)] = f.group(2)
-    if "file" not in fields or "question" not in fields:
-        return None
+    if "file" not in fields or "question" not in fields or not in_vault(fields["file"]):
+        return None  # an entry that names a place outside the vault is a hand edit, never the app's
     return Entry(
         m.group(1),
         m.group(2),
@@ -116,9 +117,8 @@ def _path(vault: Path) -> Path:
 
 def _read_text(path: Path) -> str | None:
     try:
-        return path.read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        return None
+        raw = read_regular(path)
+        return None if raw is None else raw.decode("utf-8")
     except UnicodeDecodeError:
         raise QuestionError(f"{path} is not UTF-8 text; fix or remove it") from None
 

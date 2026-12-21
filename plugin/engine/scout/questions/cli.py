@@ -39,13 +39,22 @@ def _vault(ctx: typer.Context) -> Path:
     return paths.data_dir(explicit)
 
 
-def _refuse_in_a_run(what: str) -> None:
+# Every run reads the answers inbox: a stray paste stays out of its context.
+ANSWER_MAX = 10_000
+
+
+def _refuse_in_a_run(what: str, vault: Path) -> None:
+    """Refuse unless this process is shown to be the owner's: the Lab's owner verbs' test
+    (:func:`scout.sandbox.broker.scheduled_caller`), so not the environment alone. A run that scrubbed
+    ``SCOUT_MODE`` is still refused by its sandbox or its wrapper among the ancestors, and the run hook denies
+    these verbs by name too (:data:`scout.kb.live_run.QUESTIONS_OWNER_FORM`)."""
     import os
 
-    from scout.kb.reader import is_scheduled
+    from scout.sandbox import broker
 
-    if is_scheduled(os.environ):
-        raise QuestionError(f"{what} is the owner's: a scheduled run only reads the questions")
+    why = broker.scheduled_caller(os.environ, vault)
+    if why:
+        raise QuestionError(f"{what} is the owner's, and {why}: a scheduled run only reads the questions")
 
 
 def _changed(paths_: list[str], as_json: bool) -> None:
@@ -104,8 +113,8 @@ def _known(vault: Path, qid: str) -> Found:
 def _put(ctx: typer.Context, qid: str, verb: str, text: str, as_json: bool, *, stop: bool = False) -> None:
     from scout.questions import inbox, state
 
-    _refuse_in_a_run(f"`questions {verb}`")
     vault = _vault(ctx)
+    _refuse_in_a_run(f"`questions {verb}`", vault)
     found = _known(vault, qid)
     changed = []
     if stop:
@@ -127,6 +136,11 @@ def cli_answer(
     """Answer a question: the next run writes the fact and removes the marker."""
     if not text.strip():
         raise QuestionError("an answer needs some text")
+    if len(text) > ANSWER_MAX:
+        raise QuestionError(
+            f"an answer is at most {ANSWER_MAX:,} characters (this one has {len(text):,}); "
+            "put a long one in a note and link it"
+        )
     # A pasted CRLF answer would leave a lone "\r" at the end of each quoted line.
     _put(ctx, id, "answer", text.replace("\r\n", "\n").replace("\r", "\n").strip(), as_json)
 
@@ -156,8 +170,8 @@ def cli_snooze(
     from scout import config
     from scout.questions import state
 
-    _refuse_in_a_run("`questions snooze`")
     vault = _vault(ctx)
+    _refuse_in_a_run("`questions snooze`", vault)
     today = config.today(vault)
     if until is None:
         day = today + timedelta(days=1)
@@ -178,8 +192,8 @@ def cli_reopen(ctx: typer.Context, id: str = typer.Argument(...), as_json: bool 
     """Undo: drop the snooze, the inbox entry and the stoplist row of a question, whichever exist."""
     from scout.questions import inbox, state
 
-    _refuse_in_a_run("`questions reopen`")
     vault = _vault(ctx)
+    _refuse_in_a_run("`questions reopen`", vault)
     st = state.load(vault)
     has_entry = any(e.id == id for e in inbox.read(vault))
     if id not in st.snoozed and not has_entry and not st.stopped(id):

@@ -729,6 +729,32 @@ def _lab_owner_verb(name: str, args: list[str]) -> bool:
     return words[1] == "comment" and (not authors or any(a != "scout" for a in authors))
 
 
+# The owner's question verbs: a run never answers, decides, dismisses, snoozes or reopens a question for the owner.
+# `list` and `done` stay open to runs. The engine refuses each in a scheduled run too
+# (scout.questions.cli._refuse_in_a_run); this denies it by name whatever the run did to its environment.
+QUESTIONS_OWNER_FORM = "scoutctl questions owner verb"
+_QUESTIONS_OWNER_VERBS = {"answer", "decide", "dismiss", "snooze", "reopen"}
+
+
+def _questions_owner_verb(name: str, args: list[str]) -> bool:
+    """``scoutctl questions answer|decide|dismiss|snooze|reopen``, by any path to scoutctl or as ``python -m
+    scout``. ``--vault`` and its value are skipped, and so is the value of ``--text`` or ``--until`` (an answer that
+    reads ``list`` is still an answer)."""
+    rest = _scoutctl_args(name, args)
+    if rest is None:
+        return False
+    words: list[str] = []
+    i = 0
+    while i < len(rest):
+        if rest[i] in ("--vault", "--text", "--until"):
+            i += 2
+            continue
+        if not rest[i].startswith("-"):
+            words.append(rest[i])
+        i += 1
+    return len(words) >= 2 and words[0] == "questions" and words[1] in _QUESTIONS_OWNER_VERBS
+
+
 # The owner's step for an engine branch a run staged (#837): only the owner sends it to Scout's public repository.
 ENGINE_OWNER_FORM = "scoutctl engine promote"
 _ENGINE_OWNER = {"promote", "discard", "list", "inspect"}
@@ -8578,6 +8604,8 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         return LAB_OWNER_FORM
     if _engine_owner(name, args):
         return ENGINE_OWNER_FORM
+    if _questions_owner_verb(name, args):
+        return QUESTIONS_OWNER_FORM
     script = _bound_script(args, name) if name in _SHELLS else None
     if script is not None:
         return _run_escape(script, depth + 1)

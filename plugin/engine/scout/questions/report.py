@@ -16,6 +16,7 @@ from typing import Any
 
 from scout.questions import collect, inbox, markers, state
 from scout.questions.collect import Found
+from scout.questions.files import in_vault
 
 SCHEMA_VERSION = 1
 STALE_DAYS = 7
@@ -74,6 +75,8 @@ class _Gate:
         self.all = self.reader in FULL_READERS
 
     def allows(self, rel: str) -> bool:
+        if not in_vault(rel):
+            return False  # a hand-edited row naming a place outside the vault: never looked at
         if self.all:
             return True  # also a row whose note is gone (archived, renamed): there is no label left to refuse
         if not self.reads:
@@ -178,6 +181,7 @@ def document(vault: Path, *, today: date, for_run: bool, reader: str | None = No
         gate = _Gate(vault, reader)
         rows = {k: r for k, r in rows.items() if gate.allows(r["file"])}
         reasked = [r for r in reasked if gate.allows(r["file"])]
+        bad = [m for m in bad if gate.allows(m.file)]  # a malformed marker carries its note's text too
 
     for qid, row in rows.items():
         entry = entries.get(qid)

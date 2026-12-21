@@ -143,6 +143,17 @@ def test_an_empty_answer_is_refused(vault: Path, run) -> None:  # type: ignore[n
     assert not (vault / "inbox" / "answers.md").exists()
 
 
+def test_an_answer_over_the_cap_is_refused(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
+    from scout.questions.cli import ANSWER_MAX
+
+    qid = _qid(vault, Q1)
+    code, _, err = run("answer", qid, "--text", "x" * (ANSWER_MAX + 1))
+    assert code == 2 and "at most" in err
+    assert not (vault / "inbox" / "answers.md").exists()
+    code, _, _ = run("answer", qid, "--text", "x" * ANSWER_MAX)
+    assert code == 0
+
+
 def test_snooze_until_must_be_after_today(vault: Path, run) -> None:  # type: ignore[no-untyped-def]
     qid = _qid(vault, Q1)
     assert run("snooze", qid, "--until", "2026-12-14")[0] == 2
@@ -246,11 +257,73 @@ def test_the_app_always_gets_passages(vault: Path) -> None:
     assert all(q["passage"] for q in _list(vault)["questions"])
 
 
+def test_for_run_leaves_out_a_malformed_marker_from_a_note_the_read_gate_refuses(  # type: ignore[no-untyped-def]
+    vault: Path, run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(vault, WORK, "# Client renewals\n\nPriya took it over. [needs: no reason given]\n")
+    _write(vault, PRIVATE, "# Health\n\nChecked the plan with Sam. [needs: no reason here either]\n")
+    _code, out, _ = run("list", "--json")
+    assert {m["file"] for m in json.loads(out)["malformed"]} == {WORK, PRIVATE}
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    monkeypatch.setenv("SCOUT_READER", "elsewhere")
+    code, out, _ = run("list", "--json")
+    assert code == 0
+    assert [m["file"] for m in json.loads(out)["malformed"]] == [WORK]
+    _code, text, _ = run("list")
+    assert PRIVATE not in text and "with Sam" not in text
+
+
 def test_a_run_may_not_write(vault: Path, run, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
     qid = _qid(vault, Q1)
     monkeypatch.setenv("SCOUT_MODE", "briefing")
     code, _, err = run("answer", qid, "--text", "me")
     assert code == 2 and "owner" in err
+
+
+@pytest.mark.parametrize("ancestor", ["/bin/bash /v/scripts/claude-with-retry.sh briefing", "sandbox-exec -f p claude"])
+def test_a_run_that_scrubbed_its_environment_may_not_write(  # type: ignore[no-untyped-def]
+    vault: Path, run, monkeypatch: pytest.MonkeyPatch, ancestor: str
+) -> None:
+    """No `SCOUT_MODE` and `SCOUT_READER=owner`, but a scheduled run's wrapper is an ancestor: still refused, as the
+    Lab's owner verbs are (`broker.scheduled_caller`), and nothing is written."""
+    import os
+
+    from scout.kb import live_run
+
+    qid = _qid(vault, Q1)
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+    monkeypatch.setenv("SCOUT_READER", "owner")
+    me, parent = os.getpid(), 4_000_001
+    table = {
+        me: live_run.Proc(me, parent, "S", "python3 -m scout questions answer", 1),
+        parent: live_run.Proc(parent, 1, "S", ancestor, 60),
+    }
+    monkeypatch.setattr(live_run, "process_table", lambda: table)
+    for args in (("answer", qid, "--text", "me"), ("decide", qid), ("dismiss", qid), ("snooze", qid), ("reopen", qid)):
+        code, _, err = run(*args)
+        assert code == 2 and "is the owner's" in err, (args, err)
+    assert not (vault / "inbox" / "answers.md").exists()
+    assert not (vault / ".scout-state" / "questions.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("scoutctl questions answer q-3f9a1c2b7d10 --text 'Priya'", True),
+        ("scripts/scoutctl questions decide q-3f9a1c2b7d10", True),
+        ("python3 -m scout questions dismiss q-3f9a1c2b7d10", True),
+        ("scoutctl --vault /v questions snooze q-3f9a1c2b7d10 --until 2026-12-20", True),
+        ("scoutctl questions reopen q-3f9a1c2b7d10", True),
+        ("scoutctl questions list", False),
+        ("scoutctl questions done q-3f9a1c2b7d10", False),
+        ("scoutctl questions list --text answer", False),
+        ("echo scoutctl questions answer q-3f9a1c2b7d10", False),
+    ],
+)
+def test_the_run_hook_denies_the_owner_verbs_by_name(command: str, denied: bool) -> None:
+    from scout.kb.live_run import QUESTIONS_OWNER_FORM, run_escape
+
+    assert (run_escape(command) == QUESTIONS_OWNER_FORM) is denied
 
 
 # --- the plain list a run reads names every question it must not ask again ---------------------------------------
