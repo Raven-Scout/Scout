@@ -34,7 +34,8 @@ Protected (each with the form name a deny and the audit row use):
 - ``the owner's Scout settings``: the owner-only stores in ``~/.local/state/scout/``
   (:data:`OWNER_STATE_NAMES`: the sandbox switch, provider consent, run limits, the run
   brokers' folder, the reviewed doctor warnings, the changes map's owner rows, the
-  agent runtimes' sign-in record, when the Claude login ends, and the note index);
+  agent runtimes' sign-in record, when the Claude login ends, the note index, and the runners'
+  last gate probe);
 - ``Scout's runner scripts``: the vault files bootstrap installs and runs (``run-*.sh``,
   ``scripts/claude-with-retry.sh``, ``scripts/scoutctl`` …; :data:`RUNNER_FILES`);
 - ``startup files``: the shell's login and rc files and ``~/Library/LaunchAgents``;
@@ -166,6 +167,10 @@ CLAUDE_LOGIN_NAME = "scout-claude-login.json"
 # full readers' stored graphs. Outside the vault, so a run can't link, swap or plant the file the owner's engine then
 # opens and writes. Also a protected token.
 NOTE_INDEX_NAME = "scout-note-index"
+# The runners' last pre-run gate probe (scout.agent_runtimes.gate_probe): a fresh pass lets the next runs skip
+# re-probing, so it is runtime state only the owner's processes write, never a file in the vault. Also a protected
+# token.
+GATE_PROBE_NAME = "scout-gate-probe.json"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -176,6 +181,17 @@ def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
     if given and os.path.isabs(given):
         return Path(given) / KB_GATE_SCRIPTS_NAME
     return Path(env.get("HOME") or Path.home()) / ".local" / "state" / "scout" / KB_GATE_SCRIPTS_NAME
+
+
+def gate_probe_store_path(env: Mapping[str, str]) -> Path:
+    """Where the runners cache their last gate probe (:data:`GATE_PROBE_NAME`): in ``$SCOUT_STATE_DIR`` when the
+    environment sets it to an absolute folder (a test, an eval or a replay, kept out of the owner's real store), else
+    in ``~/.local/state/scout/`` under the account's home (:func:`account_home`, never ``$HOME``). Protected either way
+    (engine_roots). A run can't choose the next run's: the runner's environment is the owner's."""
+    given = env.get("SCOUT_STATE_DIR")
+    if given and os.path.isabs(given):
+        return Path(given) / GATE_PROBE_NAME
+    return account_home() / ".local" / "state" / "scout" / GATE_PROBE_NAME
 
 
 # Every owner-only file and folder in ~/.local/state/scout/ (see engine_roots), protected under each of homes().
@@ -190,6 +206,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
+    GATE_PROBE_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -246,6 +263,20 @@ ANYWHERE = "a write the gate can't place"  # an option or variable it can't see 
 UNPACKED = "a write inside a folder this command unpacks an archive into"
 
 AGENT_DIRS = (".codex", ".gemini", ".agents", ".grok", ".cursor")
+# Those folders under each home (:func:`agent_cli_dirs`): the other agent CLIs' sign-ins, sessions, transcripts and
+# config. A run reads none of them, as it reads none of the owner's credential files: the hooks refuse its tools'
+# reads, and the OS sandbox every process's (scout.sandbox.profile.agent_dir_read_rules), but an agy run's own run
+# home's ~/.gemini, which agy itself reads.
+AGENT_CLI_DATA = "other agent CLIs' folders"
+# The one exception, by per-run-home runtime: the folders its CLI keeps under the run's own HOME (agy's ~/.gemini:
+# its config, data folder and sign-in), which that run reads, in that run home only. Both layers use this list.
+RUN_HOME_AGENT_DIRS: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini",)}
+# What stays readable inside them, in every home, by folder: the shared skills folder (`npx skills` keeps the
+# skills there and links them into ~/.claude/skills, and agy's run home links Scout's in). Skills hold no secrets,
+# and writes there stay protected (AGENT_DIRS). Both layers use this list.
+AGENT_DIRS_READABLE: Mapping[str, tuple[str, ...]] = {".agents": ("skills",)}
+# The variables that move one of them, as in CREDENTIAL_ENV: Codex's home. Counted only as set in ``env``.
+AGENT_DIRS_ENV: tuple[tuple[str, str, bool], ...] = (("CODEX_HOME", "", True),)
 # The agent CLIs' per-run homes and their templates (scout.agent_runtimes.run_home): only the runner, outside any
 # run, makes and removes them, and only install makes a template. An agy run writes only its own home's data folder,
 # a kernel carve-out for that run alone (scout.sandbox.profile).
@@ -620,10 +651,14 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
         # sandbox off for the next run), provider consent, run limits, the run brokers' limits, counts and the
         # Lab's vetoes (a run could lift its own send limit or un-veto its experiment), the reviewed doctor
         # warnings, the changes map's owner rows and run-commit ledger (a run could vouch for its own commits), and
-        # the agent runtimes' sign-in record (a run could block the next runs, or hide a signed-out template).
+        # the agent runtimes' sign-in record (a run could block the next runs, or hide a signed-out template), and
+        # the runners' last gate probe (a cached pass skips the next runs' probe).
         for name in OWNER_STATE_NAMES:
             roots.append(state / name)
     roots.append(kb_gate_scripts_path(env))  # in $SCOUT_STATE_DIR when that's set
+    given = env.get("SCOUT_STATE_DIR")
+    if given and os.path.isabs(given):
+        roots.append(gate_probe_store_path(env))  # else under the homes above
     return roots
 
 
@@ -731,7 +766,16 @@ def hf_token_files(env: Mapping[str, str]) -> list[Path]:
 # kernel can't tell agy from its shell children. So a determined run can still read or overwrite its own clone's
 # copy through what the gate doesn't model: the owner's decision (plan 2C.5) accepts that residual, and the doctor
 # says so.
-AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",)}
+# The other CLIs' sign-ins are listed the same way, by the id their runtime has or will have: Codex's `auth.json`
+# (an API key or a refresh token) and the Gemini CLI's OAuth credentials, account list and `.env` (which may hold an
+# API key). A run reads none of their folders at all (AGENT_CLI_DATA); naming the files here makes each one of
+# Scout's secrets too, in every copy, and has `scoutctl agent-runtime` check a template's copy once that runtime
+# gets one.
+AGENT_TOKEN_FILES: Mapping[str, tuple[str, ...]] = {
+    "antigravity": (".gemini/antigravity-cli/antigravity-oauth-token",),
+    "codex": (".codex/auth.json",),
+    "gemini": (".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/.env"),
+}
 
 
 # How many run homes of one runtime the hook lists (:func:`agent_token_files`): far more than run at once.
@@ -868,7 +912,9 @@ def protected_specs(
         add(home / AGENT_HOMES_DIR, AGENT_HOMES, tree=True)
     for root in engine_roots(env):
         # The owner's stores sit among the engine's roots but aren't the engine (review of #649, N2).
-        owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or root.name == KB_GATE_SCRIPTS_NAME)
+        # The two that may sit in $SCOUT_STATE_DIR instead carry their own names.
+        in_state_dir = root.name in (KB_GATE_SCRIPTS_NAME, GATE_PROBE_NAME)
+        owner = root.name in OWNER_STATE_NAMES and (root.parent.name == "scout" or in_state_dir)
         label = OWNER_STATE if owner else ENGINE
         # os.path.isdir, not Path.is_dir: the run's profile denies even the metadata of the note index's folder, and
         # Path.is_dir raises that EPERM, so inside a run the hooks and `scoutctl kb edit` failed on every write
@@ -1559,10 +1605,18 @@ TELEGRAM_SECRETS = ("telegram-bot-token", "telegram-chat-id")
 BROKER_ENV = "SCOUT_RUN_BROKER"
 
 
+def agent_templates(env: Mapping[str, str]) -> list[Path]:
+    """Each agent runtime's run template (``<home>/.scout-agent-homes/<runtime>/template``, by the ids in
+    :data:`AGENT_TOKEN_FILES`) under each of :func:`homes`. It holds the sign-in every clone is made from, so no run
+    reads any of it, in either layer (#889 review, B1): only ``agent-runtime install`` and ``home prepare``, outside
+    every run, do. A run's CLI reads its own clone (``sandbox.profile.run_home_read_rules``)."""
+    return [home / AGENT_HOMES_DIR / runtime_id / "template" for home in homes(env) for runtime_id in AGENT_TOKEN_FILES]
+
+
 def _secret_roots(env: Mapping[str, str]) -> set[str]:
-    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`) and the agent CLIs'
-    sign-in files (:func:`agent_token_files`), both spellings."""
-    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env)]
+    """Scout's secrets folders, the owner's Hugging Face login files (:func:`hf_token_files`), the agent CLIs'
+    sign-in files (:func:`agent_token_files`) and their run templates (:func:`agent_templates`), both spellings."""
+    found = [*secrets_dirs(env), *hf_token_files(env), *agent_token_files(env), *agent_templates(env)]
     return {key for d in found for key in (canon(d, env), spelled(d, env))}
 
 
@@ -1696,6 +1750,35 @@ def keychain_dirs(env: Mapping[str, str]) -> list[Path]:
     return [home.joinpath(*KEYCHAINS_REL) for home in homes(env)]
 
 
+def agent_cli_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Each :data:`AGENT_DIRS` folder under each of :func:`homes` (:data:`AGENT_CLI_DATA`): never read in a run. When
+    ``$HOME`` is a run home (a folder directly in a runtime's ``.scout-agent-homes/<runtime>/runs``), that runtime's
+    :data:`RUN_HOME_AGENT_DIRS` in it are left out: the run's own, as the OS sandbox leaves them (its sign-in there
+    is still one of Scout's secrets, :func:`agent_token_files`)."""
+    env_home = Path(env.get("HOME") or Path.home())
+    mine: set[str] = set()
+    for runtime_id, names in RUN_HOME_AGENT_DIRS.items():
+        runs = account_home() / AGENT_HOMES_DIR / runtime_id / "runs"
+        if canon(env_home.parent, env) == canon(runs, env):
+            mine.update(name.casefold() for name in names)
+    out = [
+        home / name for home in homes(env) for name in AGENT_DIRS if not (name.casefold() in mine and home == env_home)
+    ]
+    return out + agent_env_dirs(env)
+
+
+def agent_env_dirs(env: Mapping[str, str]) -> list[Path]:
+    """Where :data:`AGENT_DIRS_ENV` moves an agent CLI's folder, when set in ``env`` to an absolute path that is no
+    folder a run works in (:func:`_env_stores`)."""
+    return [path for path, _tree in _env_stores(env, AGENT_DIRS_ENV)]
+
+
+def _agent_dir_readable(root: Path) -> Callable[[str], bool]:
+    """Which paths below ``root``, one of :func:`agent_cli_dirs`, stay readable (:data:`AGENT_DIRS_READABLE`)."""
+    names = {n.casefold() for n in AGENT_DIRS_READABLE.get(root.name.casefold(), ())}
+    return lambda rest: rest.split("/", 1)[0] in names
+
+
 def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], bool]]]:
     """Every root a run doesn't read, with its label and which name directly below it stays readable."""
     readable = () if env.get(BROKER_ENV) else TELEGRAM_SECRETS
@@ -1706,6 +1789,8 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
         (root, CREDENTIALS, (lambda name: SSH_READABLE.fullmatch(name) is not None) if ssh else (lambda _name: False))
         for root, ssh in sorted(_credential_roots(env).items())
     ]
+    agent_dirs = {key: _agent_dir_readable(d) for d in agent_cli_dirs(env) for key in (canon(d, env), spelled(d, env))}
+    out += [(root, AGENT_CLI_DATA, readable_below) for root, readable_below in sorted(agent_dirs.items())]
     keychains = {key for d in keychain_dirs(env) for key in (canon(d, env), spelled(d, env))}
     out += [(root, KEYCHAINS, _no_keychain_named) for root in sorted(keychains)]
     return out
@@ -1713,7 +1798,8 @@ def _read_roots(env: Mapping[str, str]) -> list[tuple[str, str, Callable[[str], 
 
 def secret_read(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
     """:data:`SECRETS` when reading ``target`` reads one of Scout's secrets, :data:`CREDENTIALS` when it reads one of
-    the owner's credential files (:func:`credential_paths`; :data:`SSH_READABLE` excepted), else None.
+    the owner's credential files (:func:`credential_paths`; :data:`SSH_READABLE` excepted), :data:`AGENT_CLI_DATA`
+    when it reads in another agent CLI's folder (:func:`agent_cli_dirs`), :data:`KEYCHAINS` for a keychain, else None.
 
     The Telegram token and chat id are a run's to read, unless the run's send-only broker runs (``SCOUT_RUN_BROKER``
     in the environment Claude Code hands its hooks, which a run can't change). Both spellings are judged, so a link
@@ -2244,8 +2330,8 @@ def owner_snapshot_read(
 
 
 def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> str | None:
-    """:data:`SECRETS` or :data:`CREDENTIALS` when a folder searched from ``target`` takes in one of them (Scout's
-    secrets first: ``~`` holds both), else None."""
+    """:data:`SECRETS`, :data:`CREDENTIALS` or another read root's label (:func:`_read_roots`) when a folder searched
+    from ``target`` takes in one of them (Scout's secrets first: ``~`` holds them all), else None."""
     env = os.environ if env is None else env
     keys = {canon(target, env), spelled(target, env)}
     for root, label, _readable in _read_roots(env):
@@ -2277,6 +2363,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     AGENT_AUTH_NAME,
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
+    GATE_PROBE_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

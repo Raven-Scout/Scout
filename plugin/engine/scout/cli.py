@@ -34,9 +34,9 @@ INTERNAL_ERROR_EXIT_CODE = 70
 
 
 class _ScoutGroup(TyperGroup):
-    """The root command group. ``lab`` is added the first time it is looked up (a ``scoutctl lab ...`` call, or
-    ``--help`` listing the commands), so every other command starts without importing the Lab
-    (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
+    """The root command group. ``lab`` and ``replay`` are added the first time they are looked up (a
+    ``scoutctl lab ...`` call, or ``--help`` listing the commands), so every other command starts without
+    importing them (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
 
     def _add_lab(self) -> None:
         if "lab" not in self.commands:
@@ -44,13 +44,22 @@ class _ScoutGroup(TyperGroup):
 
             self.add_command(typer.main.get_group(lab_app), "lab")
 
+    def _add_replay(self) -> None:
+        if "replay" not in self.commands:
+            from scout.replay.cli import app as replay_app
+
+            self.add_command(typer.main.get_group(replay_app), "replay")
+
     def list_commands(self, ctx: Any) -> list[str]:
         self._add_lab()
+        self._add_replay()
         return super().list_commands(ctx)
 
     def get_command(self, ctx: Any, cmd_name: str) -> Any:
         if cmd_name == "lab":
             self._add_lab()
+        elif cmd_name == "replay":
+            self._add_replay()
         return super().get_command(ctx, cmd_name)
 
 
@@ -165,10 +174,10 @@ def cli_gates_probe(
         "", "--claude-bin", help="The claude the runners launch (default: as bootstrap finds it)."
     ),
     vault: str | None = typer.Option(
-        None, "--vault", help="Vault whose .scout-state caches the result (default: SCOUT_DATA_DIR / cwd)."
+        None, "--vault", help="Vault the probe checks, as a run of it would (default: SCOUT_DATA_DIR / cwd)."
     ),
     cached: bool = typer.Option(
-        False, "--cached", help="Reuse a fresh matching pass from .scout-state/gate-probe.json."
+        False, "--cached", help="Reuse a fresh matching pass from the owner's gate-probe cache (~/.local/state/scout)."
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
     plugin_root: str | None = typer.Option(None, "--plugin-root", hidden=True),
@@ -2686,7 +2695,7 @@ _SURFACE_HELP = "Where the text goes: a surface id from `kb policy` (slack, web_
 
 @kb_app.command("check-outbound")
 def kb_check_outbound(
-    file: str = typer.Argument(..., help="The draft to check (e.g. .scout-cache/outbound-draft.md)."),
+    file: str = typer.Argument(..., help="The draft to check (e.g. .scout-cache/outbound-draft.md); - for stdin."),
     surface: str = typer.Option(..., "--surface", help=_SURFACE_HELP),
     reader: str | None = _R,
     as_json: bool = typer.Option(False, "--json", help='Print {"ok": bool, "lines": [...]}.'),
@@ -3571,6 +3580,12 @@ def mcp_serve(
         "Default: $SCOUT_MCP_INBOXES (comma-separated).",
     ),
     repo: Path | None = _QREPO,
+    accounts: Path | None = typer.Option(
+        None,
+        "--accounts",
+        help="Serve many vaults, one per account, from this accounts file (re-read when it changes). "
+        "Default: $SCOUT_MCP_ACCOUNTS. Takes no --tokens, --inbox or --repo.",
+    ),
 ) -> None:
     """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
 
@@ -3578,59 +3593,82 @@ def mcp_serve(
     (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
     Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it. A delegate's
     agent with an inbox clone here (--inbox) can also propose changes, which the owner reviews.
+
+    With --accounts, one server serves one vault per account: each token belongs to one account and reads
+    only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md).
     """
     import os
 
+    from scout import mcp_accounts as ma
     from scout import mcp_server as ms
-    from scout.kb import agent_query as aq
 
-    try:
-        store = ms.TokenStore.load(tokens, os.environ)
-    except ms.TokenError as e:
-        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
-        raise typer.Exit(2) from e
-    vault = _query_vault(repo)
-    if vault is None:
-        print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
-        raise typer.Exit(2)
-    try:
-        inboxes = ms.inbox_clones(inbox, os.environ, store, vault)
-    except ms.TokenError as e:
-        print(f"scoutctl mcp serve: {e}", file=sys.stderr)
-        raise typer.Exit(2) from e
-    for agent in store.agents:
+    accounts_file = ma.accounts_path(accounts, os.environ)
+    grants: ma.GrantStore
+    if accounts_file is not None:
+        mixed = [
+            name
+            for name, given in (
+                ("--tokens", tokens),
+                ("--inbox", inbox),
+                ("--repo", repo),
+                (ms.TOKENS_ENV, os.environ.get(ms.TOKENS_ENV)),
+                (ms.INBOXES_ENV, os.environ.get(ms.INBOXES_ENV)),
+            )
+            if given
+        ]
+        if mixed:
+            print(
+                f"scoutctl mcp serve: an accounts file names each account's vault, tokens and inboxes, so it takes "
+                f"no {', '.join(mixed)}",
+                file=sys.stderr,
+            )
+            raise typer.Exit(2)
         try:
-            who = aq.reader_for(agent, vault, os.environ, known_delegate=agent in inboxes)
-            view = aq.view_of(who, vault)
-            seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
-            if view.get("profile") == "owner":
-                seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
-            if view["kind"] == "none":
-                seen += ": sees nothing (not under privacy.delegates)"
-            elif agent in inboxes:
-                seen += f"; proposes to its inbox from {inboxes[agent]}"
-            if view.get("warning"):
-                seen += f" (warning: {view['warning']})"
-        except aq.QueryError as e:
-            seen = f"refused: {e}"
-        print(f"scoutctl mcp serve: {agent} {seen}", file=sys.stderr)
-    server = ms.make_server(
-        ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], inboxes=inboxes),
-        host,
-        port,
-    )
+            grants = ma.AccountsFile(accounts_file, os.environ, log=_mcp_log, on_new=_mcp_new_grants)
+        except ma.AccountsError as e:
+            print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+            raise typer.Exit(2) from e
+        vaults = sorted({(g.account, g.vault) for g in grants.grants()})
+        app_ = ms.ScoutMCP(None, None, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], grants=grants)
+    else:
+        try:
+            store = ms.TokenStore.load(tokens, os.environ)
+        except ms.TokenError as e:
+            print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+            raise typer.Exit(2) from e
+        vault = _query_vault(repo)
+        if vault is None:
+            print("scoutctl mcp serve: no Scout vault is configured on this machine (pass --repo)", file=sys.stderr)
+            raise typer.Exit(2)
+        try:
+            inboxes = ms.inbox_clones(inbox, os.environ, store, vault)
+        except ms.TokenError as e:
+            print(f"scoutctl mcp serve: {e}", file=sys.stderr)
+            raise typer.Exit(2) from e
+        app_ = ms.ScoutMCP(vault, store, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], inboxes=inboxes)
+        grants, vaults = app_.grants, [("", vault)]
+    for grant in grants.grants():
+        print(f"scoutctl mcp serve: {grant.who} {_mcp_view_line(grant)}", file=sys.stderr)
+    server = ms.make_server(app_, host, port)
     bound_host, bound_port = server.server_address[:2]
+    where = str(vaults[0][1]) if accounts_file is None else f"{len(vaults)} account vaults"
     print(
-        f"scoutctl mcp serve: {vault} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
+        f"scoutctl mcp serve: {where} on http://{bound_host!s}:{bound_port}{ms.ENDPOINT}", file=sys.stderr, flush=True
     )
     from scout import mcp_handshake
 
-    # The engine-version handshake (#946): this server's engine against the vault's, in the log and for the doctor.
-    shake = mcp_handshake.handshake(vault)
-    print(f"scoutctl mcp serve: {shake.summary()}", file=sys.stderr, flush=True)
-    status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
-    if why:
-        print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
+    # The engine-version handshake (#946): this server's engine against each vault's, in the log (and for each vault
+    # a reload adds, _mcp_new_grants); for the doctor only when it serves the one vault of this machine's owner.
+    shakes = [(account, vault, mcp_handshake.handshake(vault)) for account, vault in vaults]
+    for account, _vault, shake in shakes:
+        label = f"{account}: " if account else ""
+        print(f"scoutctl mcp serve: {label}{shake.summary()}", file=sys.stderr, flush=True)
+    status_file = None
+    if accounts_file is None:
+        _account, vault, shake = shakes[0]
+        status_file, why = mcp_handshake.write_status(Path.home(), vault=vault, port=int(bound_port), result=shake)
+        if why:
+            print(f"scoutctl mcp serve: {why}, so `scoutctl bootstrap doctor` can't check this server", file=sys.stderr)
     from scout.kb.read import find_rg
 
     if find_rg() is None:
@@ -3648,6 +3686,66 @@ def mcp_serve(
         server.server_close()
         if status_file is not None:
             mcp_handshake.remove_status(Path.home(), int(bound_port))
+
+
+def _mcp_log(line: str) -> None:
+    print(f"scoutctl mcp serve: {line}", file=sys.stderr, flush=True)
+
+
+def _mcp_new_grants(grants: list[Any]) -> None:
+    """What the grants an accounts file reload added read, and each new vault's version handshake: as at startup."""
+    from scout import mcp_handshake
+
+    for grant in grants:
+        _mcp_log(f"{grant.who} {_mcp_view_line(grant)}")
+    for account, vault in sorted({(g.account, g.vault) for g in grants}):
+        _mcp_log(f"{account}: {mcp_handshake.handshake(vault).summary()}")
+
+
+def _mcp_view_line(grant: Any) -> str:
+    """What one grant's tokens read, for the startup report and ``mcp check-accounts``."""
+    from scout.kb import agent_query as aq
+
+    try:
+        who = aq.reader_for(grant.agent, grant.vault, grant.env, known_delegate=grant.inbox is not None)
+        view = aq.view_of(who, grant.vault)
+    except aq.QueryError as e:
+        return f"refused: {e}"
+    seen = f"reads as {who}" + (", private notes included" if view["includes_private"] else "")
+    if view.get("profile") == "owner":
+        seen = f"reads as {who}, the owner's own agent: private and kept-home notes included"
+    if view["kind"] == "none":
+        seen += ": sees nothing (not under privacy.delegates)"
+    elif grant.inbox is not None:
+        seen += f"; proposes to its inbox from {grant.inbox}"
+    if view.get("warning"):
+        seen += f" (warning: {view['warning']})"
+    return seen
+
+
+@mcp_app.command("check-accounts")
+def mcp_check_accounts(
+    file: Path = typer.Argument(..., help="The accounts file to check."),
+) -> None:
+    """Check an accounts file as `mcp serve --accounts` would load it, and say what each token reads. Exit 2 when it
+    doesn't load: a running server refuses every request until its file loads again, so check before you replace it.
+    """
+    import os
+
+    from scout import mcp_accounts as ma
+
+    try:
+        store = ma.AccountsFile(file, os.environ, check_owner=False)
+    except ma.AccountsError as e:
+        print(f"scoutctl mcp check-accounts: {e}", file=sys.stderr)
+        raise typer.Exit(2) from e
+    problem = ma.file_problem(file)
+    if problem is not None:  # whoever checks a file may not be the user who serves it: a warning, not a refusal
+        print(f"scoutctl mcp check-accounts: warning: {problem}; a server run as you would refuse it", file=sys.stderr)
+    grants = store.grants()
+    print(f"{file}: {len({g.account for g in grants})} accounts with tokens, {len(grants)} agents")
+    for grant in grants:
+        print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
 
 
 @mcp_app.command("token")
@@ -4103,7 +4201,9 @@ def session_index_cmd(
 
 @session_app.command("list")
 def session_list_cmd(
-    state: list[str] = typer.Option([], "--state", help="Only these states (repeatable)."),
+    state: list[str] = typer.Option(
+        [], "--state", help="Only these states (repeatable): needs_you, running, waiting, parked, stale, done."
+    ),
     project: str = typer.Option(None, "--project", help="Project name, folder name or key."),
     include_archived: bool = typer.Option(False, "--include-archived"),
     include_scout_runs: bool = typer.Option(False, "--include-scout-runs"),
@@ -4180,8 +4280,8 @@ def _read_text_arg(path: str | Path) -> str:
 
 
 def _register_connectors() -> None:
-    """scoutctl connectors {list,show,reload} — read-only roster ops in v0.4."""
-    connectors_app = typer.Typer(help="Connector roster operations (read-only in v0.4).")
+    """scoutctl connectors — roster operations."""
+    connectors_app = typer.Typer(help="The connector roster: list, inspect, detect and set up connectors.")
     app.add_typer(connectors_app, name="connectors")
 
     @connectors_app.command("list")
@@ -4211,7 +4311,9 @@ def _register_connectors() -> None:
             typer.echo(f"{key}\t{c.tier.value}\t{c.display_name}")
 
     @connectors_app.command("show")
-    def cli_connectors_show(key: str) -> None:
+    def cli_connectors_show(
+        key: str = typer.Argument(..., help="Connector key; `scoutctl connectors list` shows them."),
+    ) -> None:
         """Show one connector's full record as JSON."""
         import json as _json
 
@@ -4220,7 +4322,7 @@ def _register_connectors() -> None:
 
         reg = load_registry()
         if key not in reg:
-            raise ConfigError(f"unknown connector: {key}")
+            raise ConfigError(f"unknown connector: {key} (known: {', '.join(sorted(reg.keys()))})")
         c = reg[key]
         record = {
             "key": c.key,
@@ -4239,7 +4341,7 @@ def _register_connectors() -> None:
 
     @connectors_app.command("reload")
     def cli_connectors_reload() -> None:
-        """Force-reload the YAML (operational signal; load_registry is uncached in v0.4)."""
+        """Force-reload the YAML (operational signal)."""
         from scout.connectors import load_registry
 
         load_registry()  # exercise the path; raises ConfigError on bad YAML
@@ -4746,7 +4848,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("reload")
     def cli_schedule_reload() -> None:
-        """Force-reload the schedule (forward-compat signal; loader has no cache in v0.5)."""
+        """Force-reload the schedule (forward-compat signal)."""
         from scout.schedule import load_default_schedule
 
         load_default_schedule()
@@ -5588,16 +5690,17 @@ def _register_agent_runtime() -> None:
 
     @agent_runtime_app.command("install")
     def cli_agent_runtime_install(
-        runtime: str = typer.Argument(..., help="The runtime id (antigravity)."),
+        runtime: str = typer.Argument(..., help="The runtime id (antigravity, codex or gemini)."),
         check: bool = typer.Option(False, "--check", help="Write nothing; list how the template differs (exit 1)."),
         binary: str = typer.Option("", "--bin", help="The CLI for the first start (default: the adapter finds it)."),
         as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
     ) -> None:
-        """Make the per-run HOME template for RUNTIME (agy): its first start, outside the sandbox, then Scout's hooks.
+        """Make the per-run HOME template for RUNTIME: agy's first start, outside the sandbox, then Scout's hooks.
 
         Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 4). Writes only under
-        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing in the
-        template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
+        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini or ~/.codex. Codex and Gemini CLI
+        need no first start: their template holds Scout's hooks until the owner signs it in. --check writes nothing
+        in the template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
         installed, --check also checks whether a clone of the template is signed in and records the answer, which
         health and the runners' check read. Hook files in the vault that an agent CLI would load are reported as
         warnings: Scout writes none there.
@@ -5935,7 +6038,9 @@ def _register_triggers() -> None:
             typer.echo(f"{t.id}\t{t.source}\t{t.match_type}\t{t.action.kind.value}\t{enabled}\tcap={t.daily_fire_cap}")
 
     @trigger_app.command("show")
-    def cli_trigger_show(trigger_id: str) -> None:
+    def cli_trigger_show(
+        trigger_id: str = typer.Argument(..., help="Trigger id; `scoutctl trigger list` shows them."),
+    ) -> None:
         """Show one trigger's full record (incl. dedup/fire state) as JSON."""
         import json as _json
 
@@ -5946,7 +6051,8 @@ def _register_triggers() -> None:
         _path, triggers = _load_vault_triggers()
         found = next((t for t in (triggers or []) if t.id == trigger_id), None)
         if found is None:
-            typer.echo(f"unknown trigger: {trigger_id}", err=True)
+            known = ", ".join(t.id for t in (triggers or [])) or "none"
+            typer.echo(f"unknown trigger: {trigger_id} (known: {known})", err=True)
             raise typer.Exit(code=1)
         record = _trigger_record(found)
         record["fire_state"] = DedupStore(dedup_path(_paths.data_dir())).state(trigger_id)
@@ -9837,6 +9943,7 @@ _DELEGATE_COMMANDS = frozenset(
         *(("query", name) for name in ("info", "search", "get", "related", "changes", "list", "links")),
         ("mcp", "serve"),  # reads the vault; appends only to the audit log, like `query`
         ("mcp", "token"),  # prints a new token, touches no file
+        ("mcp", "check-accounts"),  # reads an accounts file and says what each token reads
         ("delegate", "init"),  # writes only the clone's .git/scout-delegate.env, never the tree
         ("inbox", "propose"),  # writes only the agent's inbox clone, never the vault or the mirror
     }

@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scout.kb.delta import _Labeller, agent_text_hidden, merge_labels
+from scout.kb.delta import _Labeller, merge_labels
 from scout.kb.git_io import BlobHeads
 from scout.kb.privacy import Label, load_policy, normalize_rel, reads_any, visible_to
 from scout.kb.read import Output, UsageError, _mark
@@ -160,8 +160,6 @@ class _Labels:
         return merge_labels([self.labeller.label(rel, self.head), index])
 
     def visible(self, rel: str) -> bool:
-        if agent_text_hidden(rel, self.reader):
-            return False  # the run's sandbox doesn't let it read the agent text folder; nor does this
         return visible_to(self.label(rel), self.reader, self.policy)
 
 
