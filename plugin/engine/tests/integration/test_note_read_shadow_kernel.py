@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -41,13 +42,19 @@ def _log_can_be_followed() -> bool:
 
 pytestmark = pytest.mark.skipif(not _log_can_be_followed(), reason="needs macOS and an account that may read its log")
 
+OWN_S = 8  # what the broker itself may take of a start or an end on a busy machine
+
 WRAPPER = r"""
 set -u
 "$SCOUTCTL" broker serve --vault "$VAULT" --dir "$BDIR" --parent $$ >"$OUT/serve.log" 2>&1 &
 serve=$!
+SECONDS=0
 "$SCOUTCTL" broker profile --vault "$VAULT" --dir "$BDIR" <"$OUT/base.sb" >"$OUT/run.sb" 2>"$OUT/profile.err" || exit 7
+echo "$SECONDS" >"$OUT/start.s"
 /usr/bin/sandbox-exec -f "$OUT/run.sb" "$PYTHON" "$OUT/launcher.py" >"$OUT/run.out" 2>&1
+SECONDS=0
 kill "$SIGNAL" "$serve"; wait "$serve"
+echo "$SECONDS" >"$OUT/end.s"
 exit 0
 """
 LAUNCHER = """
@@ -68,15 +75,26 @@ def shadowed(tmp_path: Path, broker_dir: Path) -> World:
     return w
 
 
-def _run(w: World, agent: str, *, sig: str = "-TERM") -> tuple[str, dict]:
+def _with_log(w: World, script: str) -> Path:
+    """A scoutctl whose `log` is ``script``."""
+    log, ctl = w.root / "log", w.root / "scoutctl-log"
+    log.write_text(f"#!/bin/sh\n{script}\n")
+    code = f"from scout.sandbox import note_read_shadow as s; s.LOG = {str(log)!r}; from scout.cli import app; app()"
+    ctl.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -P -c {shlex.quote(code)} "$@"\n')
+    for program in (log, ctl):
+        program.chmod(0o755)
+    return ctl
+
+
+def _run(w: World, agent: str, *, sig: str = "-TERM", scoutctl: Path | None = None) -> tuple[str, dict]:
     out = w.root / "out"
     out.mkdir()
     (out / "base.sb").write_text(w.base)
     (out / "launcher.py").write_text(LAUNCHER)
     (out / "agent.sh").write_text(agent)
     env = {
-        **w.env, "SCOUTCTL": str(w.scoutctl), "VAULT": str(w.vault), "BDIR": str(w.broker_dir), "OUT": str(out),
-        "PYTHON": sys.executable, "SIGNAL": sig,
+        **w.env, "SCOUTCTL": str(scoutctl or w.scoutctl), "VAULT": str(w.vault), "BDIR": str(w.broker_dir),
+        "OUT": str(out), "PYTHON": sys.executable, "SIGNAL": sig,
     }  # fmt: skip
     res = subprocess.run(
         ["/bin/bash", "-c", WRAPPER], env=env, cwd=w.vault, timeout=180, capture_output=True, text=True
@@ -127,6 +145,31 @@ OPS
     assert "Works on the launch." in out
     assert "Works on the landing." in (w.vault / note).read_text(), out
     assert (row["status"], row["others"]) == ("none_seen", {}), (row, out)
+
+
+def test_a_log_that_never_says_anything_costs_the_run_only_its_counts(shadowed: World) -> None:
+    w = shadowed
+    out, row = _run(w, "/usr/bin/head -1 knowledge-base/people/sam.md", scoutctl=_with_log(w, "exec sleep 300"))
+    assert out == "# sam\n"
+    assert (row["status"], row["reasons"]) == ("not_recorded", ["the system log couldn't be followed"])
+    assert "(with report)" not in (w.root / "out" / "run.sb").read_text()
+    assert int((w.root / "out" / "start.s").read_text()) <= shadow.START_LIMIT_S + OWN_S
+    assert int((w.root / "out" / "end.s").read_text()) <= OWN_S
+
+
+def test_a_log_that_falls_silent_during_the_run_is_said_in_time(shadowed: World) -> None:
+    w = shadowed
+    quiet = w.root / "quiet"
+    log = f"""{shadow.LOG} "$@" & p=$!
+trap 'kill "$p"; exit' TERM
+until [ -e '{quiet}' ]; do sleep 0.1; done
+kill "$p"; wait "$p"
+exec sleep 300"""
+    out, row = _run(w, f"touch '{quiet}'; sleep 2; echo done", scoutctl=_with_log(w, log))
+    assert out == "done\n" and "(with report)" in (w.root / "out" / "run.sb").read_text()
+    assert row["status"] == "not_recorded"
+    assert row["reasons"] == ["the test read at the end of the run was missing from the log"]
+    assert int((w.root / "out" / "end.s").read_text()) <= shadow.END_LIMIT_S + OWN_S
 
 
 def test_a_killed_broker_leaves_a_not_recorded_row_and_no_log_stream(shadowed: World) -> None:

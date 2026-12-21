@@ -6,6 +6,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -213,7 +216,9 @@ def test_a_program_of_the_runs_own_is_other() -> None:
 def recorder(vault, env, tmp_path) -> shadow.Recorder:
     folder = tmp_path / "scout-broker.t1"
     folder.mkdir(mode=0o700)
-    return shadow.Recorder(vault, folder, env, os.getpid())
+    rec = shadow.Recorder(vault, folder, env, os.getpid())
+    rec.prepare()
+    return rec
 
 
 def _read(rec: shadow.Recorder, program: str, pid: int, rel: str, n: int = 1, now: float = 0.0) -> None:
@@ -260,14 +265,10 @@ class _Stream:
 
 
 def _finish(rec: shadow.Recorder, monkeypatch, *, applied=True, ended=False, beat=True) -> dict:
-    import threading
-
     rec.stream = _Stream()
     if ended:
         rec.ended.set()
-    rec.threads = [threading.Thread(target=int)] * 1
-    rec.threads[0].start()
-    monkeypatch.setattr(rec, "_beat", lambda: beat)
+    monkeypatch.setattr(rec, "_beat", lambda _limit: beat)
     if applied:
         (rec.dir / shadow.APPLIED_FILE).write_text("x")
     rec.finish()
@@ -297,8 +298,9 @@ def test_reads_seen_in_a_burst_are_kept_with_the_reason(recorder, monkeypatch) -
 
 
 def test_a_missed_python_read_is_counted_and_not_a_problem(recorder, monkeypatch) -> None:
-    monkeypatch.setattr(recorder, "_read_and_see", lambda name, _t: name == shadow.BEAT)
-    assert recorder._beat() is True and recorder._beat() is True
+    monkeypatch.setattr(recorder, "_read_and_see", lambda name, *_a: name == shadow.BEAT)
+    limit = shadow.Limit(5)
+    assert recorder._beat(limit) is True and recorder._beat(limit) is True
     row = _finish(recorder, monkeypatch)
     assert row["test_reads"] == {"apple": {"made": 2, "seen": 2}, "python": {"made": 2, "seen": 0}}
     assert (row["status"], row["reasons"]) == ("none_seen", [])
@@ -322,7 +324,7 @@ def test_a_beat_missed_during_the_run_is_said(recorder, monkeypatch) -> None:
     answers = iter([True, False])
     monkeypatch.setattr(recorder, "_read_and_see", lambda *_a: True)
 
-    def beat():
+    def beat(_limit):
         answer = next(answers)
         if not answer:
             recorder.stop.set()
@@ -367,7 +369,7 @@ def fake_log(tmp_path: Path, monkeypatch):
         with lines.open("a") as f:
             f.write(_line(f"Sandbox: {program}({pid}) allow file-read-data {path.resolve()}\n{tag}") + "\n")
 
-    monkeypatch.setattr(shadow, "_canary_read", lambda folder, name, tag, _env: write(tag, folder / name))
+    monkeypatch.setattr(shadow, "_canary_read", lambda folder, name, tag, *_a: write(tag, folder / name))
     return write
 
 
@@ -377,7 +379,7 @@ def test_a_whole_run(vault, env, tmp_path, fake_log, monkeypatch) -> None:
     folder = tmp_path / "scout-broker.t9"
     folder.mkdir(mode=0o700)
     rec = shadow.start(vault, folder, env, os.getpid())
-    assert rec is not None and rec.stream is not None
+    assert rec is not None
     row = shadow.rows_dir(env) / "scout-broker.t9.json"
     assert json.loads(row.read_text())["status"] == "not_recorded"  # what a killed broker leaves
     assert shadow._wait_for(folder / shadow.TAG_FILE, 15)
@@ -415,21 +417,123 @@ def test_tighten_gives_the_profile_back_as_it_came_on_any_trouble(vault, env, tm
     folder.mkdir()
     assert shadow.tighten(vault, folder, BASE, env) == BASE  # off
     launch.set_note_reads("shadow", env)
-    monkeypatch.setattr(shadow, "READY_TIMEOUT_S", -2.0)
-    monkeypatch.setattr(shadow, "SEEN_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(shadow, "START_LIMIT_S", 0.2)
     assert shadow.tighten(vault, folder, BASE, env) == BASE  # the log isn't being followed
+    assert shadow._skipped(folder) == shadow.START_RAN_OUT
+    monkeypatch.setattr(shadow, "START_LIMIT_S", 30.0)
+    monkeypatch.setattr(shadow, "SEEN_TIMEOUT_S", 0.0)
     (folder / shadow.TAG_FILE).write_text(TAG + "\n")
     assert shadow.tighten(vault, folder, "(version 1)", env) == "(version 1)"  # a profile it can't report from
-    monkeypatch.setattr(sbx, "self_test", lambda _t: "no")
+    monkeypatch.setattr(sbx, "self_test", lambda _t, **_k: "no")
     assert shadow.tighten(vault, folder, BASE, env) == BASE  # the self-test fails
-    monkeypatch.setattr(sbx, "self_test", lambda _t: None)
-    monkeypatch.setattr(broker, "python_starts", lambda *_a: None)
+    monkeypatch.setattr(sbx, "self_test", lambda _t, **_k: None)
+    monkeypatch.setattr(broker, "python_starts", lambda *_a, **_k: None)
     monkeypatch.setattr(shadow.backend, "current", lambda: _Wrap())
     assert shadow.tighten(vault, folder, BASE, env) == BASE  # the test read never shows up
     assert not (folder / shadow.APPLIED_FILE).exists()
+    assert "missing from the log" in (shadow._skipped(folder) or "")
     (folder / shadow.SEEN_FILE).write_text("seen")
     assert "(with report)" in shadow.tighten(vault, folder, BASE, env)
     assert (folder / shadow.APPLIED_FILE).exists()
+
+
+# -- a step that hangs, and a log that says nothing ------------------------------------------------------------------
+
+
+@pytest.fixture
+def silent_log(tmp_path: Path, monkeypatch) -> None:
+    program = tmp_path / "log"
+    program.write_text("#!/bin/sh\nexec sleep 300\n")
+    program.chmod(0o755)
+    monkeypatch.setattr(shadow, "LOG", str(program))
+    monkeypatch.setattr(shadow, "_canary_read", lambda *_a: None)
+
+
+def _started(vault: Path, env: dict[str, str], tmp_path: Path, name: str) -> tuple[Path, shadow.Recorder]:
+    launch.set_note_reads("shadow", env)
+    folder = tmp_path / name
+    folder.mkdir(mode=0o700)
+    rec = shadow.start(vault, folder, env, os.getpid())
+    assert rec is not None
+    return folder, rec
+
+
+def _the_row(env: dict[str, str], rec: shadow.Recorder) -> dict:
+    return json.loads((shadow.rows_dir(env) / f"{rec.run}.json").read_text())
+
+
+def test_a_log_that_says_nothing_gives_the_run_its_own_profile(vault, env, tmp_path, silent_log, monkeypatch) -> None:
+    monkeypatch.setattr(shadow, "READY_TIMEOUT_S", 0.3)
+    folder, rec = _started(vault, env, tmp_path, "scout-broker.s1")
+    begun = time.monotonic()
+    assert shadow.tighten(vault, folder, BASE, env) == BASE
+    assert time.monotonic() - begun < shadow.START_LIMIT_S  # the recorder's word, not the overall limit, ended it
+    shadow.finish(rec)
+    row = _the_row(env, rec)
+    assert (row["status"], row["reasons"]) == ("not_recorded", ["the system log couldn't be followed"])
+
+
+def test_a_log_that_falls_silent_ends_within_the_limit(vault, env, tmp_path, silent_log, monkeypatch) -> None:
+    monkeypatch.setattr(shadow, "END_LIMIT_S", 3.0)
+    _folder, rec = _started(vault, env, tmp_path, "scout-broker.s2")
+    (rec.dir / shadow.APPLIED_FILE).write_text("x")
+    begun = time.monotonic()
+    shadow.finish(rec)
+    assert time.monotonic() - begun < 13
+    row = _the_row(env, rec)
+    assert row["status"] == "not_recorded"
+    assert "the test read at the end of the run was missing from the log" in row["reasons"]
+    assert rec.stream is None or rec.stream.poll() is not None
+
+
+def test_a_log_program_that_wont_end_is_killed(recorder, monkeypatch) -> None:
+    monkeypatch.setattr(shadow, "CLOSE_S", 0.2)
+    recorder.stream = subprocess.Popen(
+        ["/bin/sh", "-c", "trap '' TERM HUP; echo up; while :; do sleep 1; done"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )  # fmt: skip
+    assert recorder.stream.stdout is not None and recorder.stream.stdout.readline() == "up\n"
+    recorder._close(shadow.Limit(20))
+    assert recorder.stream.poll() == -9
+
+
+def test_a_step_that_hangs_at_the_start_holds_nothing_up(vault, env, tmp_path, monkeypatch) -> None:
+    """The vault's policy is read with no limit of its own, by the broker and by `broker profile`."""
+    go = threading.Event()
+    monkeypatch.setattr(note_reads, "stores", lambda *_a: (go.wait(60), ([], None))[1])
+    monkeypatch.setattr(shadow, "START_LIMIT_S", 0.5)
+    monkeypatch.setattr(shadow, "END_LIMIT_S", 0.5)
+    begun = time.monotonic()
+    folder, rec = _started(vault, env, tmp_path, "scout-broker.s3")  # the broker goes on to answer the run
+    (folder / shadow.TAG_FILE).write_text(TAG + "\n")
+    assert shadow.tighten(vault, folder, BASE, env) == BASE
+    shadow.finish(rec)
+    assert time.monotonic() - begun < 20
+    row = _the_row(env, rec)
+    assert row["status"] == "not_recorded" and {shadow.START_RAN_OUT, shadow.END_RAN_OUT} <= set(row["reasons"])
+    go.set()
+    assert rec.worker is not None
+    rec.worker.join(20)
+
+
+def test_the_end_of_a_run_cuts_a_test_read_short_without_counting_it(recorder, monkeypatch) -> None:
+    monkeypatch.setattr(shadow, "_canary_read", lambda *_a: None)
+    threading.Timer(0.2, lambda: (recorder.stop.set(), _wake(recorder))).start()
+    begun = time.monotonic()
+    assert recorder._beat(shadow.Limit(60, recorder.stop)) is None
+    assert time.monotonic() - begun < shadow.PYTHON_BEAT_TIMEOUT_S + shadow.END_TIMEOUT_S
+    assert not recorder.test_reads["apple"] and not recorder.test_reads["python"]
+
+
+def _wake(rec: shadow.Recorder) -> None:
+    with rec.changed:
+        rec.changed.notify_all()
+
+
+def test_a_report_after_the_row_isnt_counted(recorder, monkeypatch) -> None:
+    _finish(recorder, monkeypatch)
+    _read(recorder, "head", 72, "knowledge-base/a.md")
+    assert recorder.counts.to_json() == {"claude": {}, "others": {}}
 
 
 class _Wrap:

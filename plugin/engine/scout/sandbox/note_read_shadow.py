@@ -17,7 +17,9 @@ So a row says ``reads_seen``, ``none_seen``, which proves nothing, or ``not_reco
 a burst, or a test read that was missing. ``test_reads`` counts the recorder's own reads, by Apple's ``head`` and by the
 engine's Python, to show how often this Mac loses one.
 
-Nothing here can fail a run: without reports it gets the profile it would have had.
+Nothing here can fail a run, or hold one up for long: :data:`START_LIMIT_S` at its start and :data:`END_LIMIT_S` at its
+end cover every step together. Without reports, or when that time runs out, the run gets the profile it would have had
+and its row says why.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -46,18 +49,29 @@ from scout.sandbox import profile as sbx
 READS_SEEN, NONE_SEEN, NOT_RECORDED = "reads_seen", "none_seen", "not_recorded"
 ROWS_DIR = "note-reads"  # in broker.owner_dir
 KEEP = timedelta(days=60)
-# In the run's broker folder, which the run can't write: the tag, the test files, and `broker profile`'s two marks.
+# In the run's broker folder, which the run can't write: the tag, the test files, and `broker profile`'s marks. SKIPPED
+# holds why the run got its profile without the reports.
 TAG_FILE = "note-reads.tag"
 SEEN_FILE = "note-reads.seen"
 APPLIED_FILE = "note-reads.applied"
+SKIPPED_FILE = "note-reads.skipped"
 CANARY_DIR = "note-reads-test"
 START, BEAT, PYTHON_BEAT = "start", "beat", "beat-python"
 
 LOG = "/usr/bin/log"
-READY_TIMEOUT_S = 15.0
-SEEN_TIMEOUT_S = 10.0
+# What a run may wait for this in all: `broker profile` at its start, and the broker's end after it. The limits of the
+# single steps below only share that time out.
+START_LIMIT_S = 10.0
+END_LIMIT_S = 10.0
+READY_TIMEOUT_S = 5.0  # a healthy log takes about half a second
+SEEN_TIMEOUT_S = 5.0
 END_TIMEOUT_S = 5.0
 PYTHON_BEAT_TIMEOUT_S = 1.0
+READER_TIMEOUT_S = 3.0  # one test read's own process
+JOIN_TIMEOUT_S = 4.0
+CLOSE_S = 2.0  # of END_LIMIT_S, kept for ending the log
+START_RAN_OUT = f"counting wasn't ready within {START_LIMIT_S:.0f} seconds, so the run started without it"
+END_RAN_OUT = f"counting was stopped {END_LIMIT_S:.0f} seconds after the run ended, before it was done"
 BEAT_EVERY_S = 300.0
 # Measured on one busy Mac (macOS 26.5.2): one program reading 5,000 files in 0.3-0.4 s. Of six such bursts `log
 # stream` kept every line of two, and lost 0.2% to 30% of the others, with no word of it. Slower reading wasn't seen to
@@ -74,6 +88,19 @@ _REPORT = re.compile(
 )
 _PROGRAM_DIRS = ("/bin", "/usr/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin")
 _CLAUDE_CHILD = "claude (started by the run)"
+
+
+class Limit:
+    """Time several steps share. ``stop`` ends it early."""
+
+    def __init__(self, seconds: float, stop: threading.Event | None = None) -> None:
+        self.at = time.monotonic() + seconds
+        self.stop = stop
+
+    def left(self, most: float = float("inf")) -> float:
+        if self.stop is not None and self.stop.is_set():
+            return 0.0
+        return max(0.0, min(most, self.at - time.monotonic()))
 
 
 @dataclass(frozen=True)
@@ -181,18 +208,19 @@ def rows_dir(env: Mapping[str, str]) -> Path:
     return broker.owner_dir(env) / ROWS_DIR
 
 
-def _canary_read(folder: Path, name: str, tag: str, env: Mapping[str, str]) -> None:
+def _canary_read(folder: Path, name: str, tag: str, env: Mapping[str, str], timeout: float) -> None:
     """Read a test file from a process whose own small profile reports it as the run's does."""
     file = str(folder / name)
     reader = [sys.executable, "-S", "-E", "-c", "import sys; open(sys.argv[1]).read()", file]
     argv = reader if name == PYTHON_BEAT else ["/usr/bin/head", "-c", "1", file]
     rule = note_reads.report_rule(note_reads.canary(folder, env), tag)
     argv = backend.current().wrap(f"(version 1)\n(allow default)\n{rule}", argv)
-    subprocess.run(argv, capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL)
+    subprocess.run(argv, capture_output=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL)
 
 
 class Recorder:
-    """The broker's side: follow the log for one run, and write its row."""
+    """The broker's side: follow the log for one run, and write its row. All but the row's first draft happens on
+    threads of its own, so the broker answers the run while this gets ready."""
 
     def __init__(self, vault: Path, broker_dir: Path, env: Mapping[str, str], wrapper: int | None) -> None:
         self.dir = broker_dir
@@ -201,8 +229,9 @@ class Recorder:
         self.tag = f"scout-{secrets.token_hex(8)}"
         self.tree = Tree(wrapper)
         self.counts = Counts()
-        self.where, self.policy_problem = note_reads.stores(vault, env)
-        self.where += note_reads.canary(broker_dir / CANARY_DIR, env)
+        self.vault = vault
+        self.where: list[note_reads.Store] = []
+        self.policy_problem: str | None = None
         self.problems: list[str] = []
         self.test_reads: dict[str, Counter[str]] = {"apple": Counter(), "python": Counter()}
         self.started = datetime.now(UTC)
@@ -210,18 +239,39 @@ class Recorder:
         self.ended = threading.Event()  # the log stopped being followed
         self.seen: set[str] = set()
         self.changed = threading.Condition()
+        self.counting = threading.Lock()
+        self.closed = False  # the row is being written: a late report isn't counted
         self.second, self.in_second = 0, 0
         self.stream: subprocess.Popen[str] | None = None
-        self.threads: list[threading.Thread] = []
+        self.worker: threading.Thread | None = None
+        self.follower: threading.Thread | None = None
 
     # -- the log
 
     def start(self) -> None:
+        self._write(NOT_RECORDED, ["the run's broker stopped before it finished the row"])
+        self.worker = threading.Thread(target=self._work, name="note-reads-work", daemon=True)
+        self.worker.start()
+
+    def _work(self) -> None:
+        try:
+            self.prepare()
+            self._open_log()
+        except Exception as e:  # noqa: BLE001 - counting reads never stops the run's broker
+            self._problem(f"counting couldn't be started ({type(e).__name__})")
+            _no_tag(self.dir)
+            return
+        self._beats()
+
+    def prepare(self) -> None:
+        self.where, self.policy_problem = note_reads.stores(self.vault, self.env)
+        self.where += note_reads.canary(self.dir / CANARY_DIR, self.env)
+
+    def _open_log(self) -> None:
         folder = self.dir / CANARY_DIR
         folder.mkdir(mode=0o700)
         for name in (START, BEAT, PYTHON_BEAT):
             safe_write.atomic_write_text(folder / name, "x")
-        self._write(NOT_RECORDED, ["the run's broker stopped before it finished the row"])
         _prune(rows_dir(self.env))
         # The shell ends `log` when its own stdin closes, which happens however this process ends. `log` alone would
         # outlive a killed broker until it next had a line to write. The shell lets go of the output, so the output
@@ -234,10 +284,8 @@ class Recorder:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
             start_new_session=True,  # a signal to the wrapper's group doesn't end it before the last test read
         )  # fmt: skip
-        for work in (self._follow, self._beats):
-            t = threading.Thread(target=work, name=f"note-reads{work.__name__}", daemon=True)
-            t.start()
-            self.threads.append(t)
+        self.follower = threading.Thread(target=self._follow, name="note-reads-follow", daemon=True)
+        self.follower.start()
 
     def _follow(self) -> None:
         assert self.stream is not None and self.stream.stdout is not None
@@ -270,52 +318,69 @@ class Recorder:
             return
         key = (store or "other", _how(report.path))
         if self.tree.is_main(report.pid, report.program):
-            self.counts.claude[key] += report.count
-            return
-        program = _CLAUDE_CHILD if report.program in self.tree.names else _program_label(report.program)
-        self.counts.others.setdefault(program, Counter())[key] += report.count
+            counter = self.counts.claude
+        else:
+            program = _CLAUDE_CHILD if report.program in self.tree.names else _program_label(report.program)
+            counter = self.counts.others.get(program, Counter())
+        with self.counting:
+            if self.closed:
+                return
+            counter[key] += report.count
+            if counter is not self.counts.claude:
+                self.counts.others[program] = counter
 
-    def _read_and_see(self, name: str, timeout: float) -> bool:
+    def _read_and_see(self, name: str, timeout: float, limit: Limit) -> bool:
         with self.changed:
             self.seen.discard(name)
         with contextlib.suppress(OSError, subprocess.SubprocessError, backend.SandboxUnavailable, sbx.ProfileError):
-            _canary_read(self.dir / CANARY_DIR, name, self.tag, self.env)
+            _canary_read(self.dir / CANARY_DIR, name, self.tag, self.env, limit.left(READER_TIMEOUT_S))
         with self.changed:
-            return self.changed.wait_for(lambda: name in self.seen, timeout)
+            self.changed.wait_for(lambda: name in self.seen or not limit.left(), limit.left(timeout))
+            return name in self.seen
 
-    def _beat(self) -> bool:
-        """One test read by each reader. Whether Apple's was seen: the other's can go missing on a healthy log."""
-        python = self._read_and_see(PYTHON_BEAT, PYTHON_BEAT_TIMEOUT_S)
-        apple = self._read_and_see(BEAT, END_TIMEOUT_S)
+    def _beat(self, limit: Limit) -> bool | None:
+        """One test read by each reader. Whether Apple's was seen: the other's can go missing on a healthy log. None
+        when the run ended meanwhile: the reads then say nothing."""
+        python = self._read_and_see(PYTHON_BEAT, PYTHON_BEAT_TIMEOUT_S, limit)
+        apple = self._read_and_see(BEAT, END_TIMEOUT_S, limit)
+        if limit.stop is not None and limit.stop.is_set():
+            return None
         for reader, seen in (("apple", apple), ("python", python)):
             self.test_reads[reader].update(made=1, seen=int(seen))
         return apple
 
     def _beats(self) -> None:
-        deadline = time.monotonic() + READY_TIMEOUT_S
-        while not self._read_and_see(BEAT, 0.5):  # `log stream` takes a moment to start
-            if self.stop.is_set() or time.monotonic() > deadline or self.ended.is_set():
+        limit = Limit(READY_TIMEOUT_S, self.stop)
+        while not self._read_and_see(BEAT, 0.5, limit):  # `log stream` takes a moment to start
+            if not limit.left() or self.ended.is_set():
                 self._problem("the system log couldn't be followed")
                 _no_tag(self.dir)
                 return
         safe_write.atomic_write_text(self.dir / TAG_FILE, self.tag + "\n")
         while not self.stop.wait(BEAT_EVERY_S):
-            if not self._beat():
+            if self._beat(Limit(END_LIMIT_S, self.stop)) is False:
                 self._problem("a test read during the run was missing from the log")
 
     # -- the row
 
     def finish(self) -> None:
+        limit = Limit(END_LIMIT_S)
         self.stop.set()
-        if len(self.threads) == 2:
-            self.threads[1].join(READY_TIMEOUT_S)
+        with self.changed:
+            self.changed.notify_all()
+        if self.worker is not None:
+            self.worker.join(limit.left(JOIN_TIMEOUT_S))
         applied = (self.dir / APPLIED_FILE).is_file()
         if applied:
             if self.ended.is_set():
                 self._problem("the system log stopped being followed before the run ended")
-            elif not self._beat():
+            elif not self._beat(Limit(limit.left() - CLOSE_S)):
                 self._problem("the test read at the end of the run was missing from the log")
-        self._close()
+        self._close(limit)
+        if not limit.left():
+            self._problem(END_RAN_OUT)
+        with self.counting:
+            self.closed = True
         if self.counts.others and not self.tree.main:
             self._problem("Claude's own reads couldn't be told apart from its commands'")
         if self.policy_problem:
@@ -326,21 +391,27 @@ class Recorder:
             status = NOT_RECORDED
         else:
             status = NONE_SEEN
-        why = self.problems if applied else self.problems or ["the run's profile didn't report its reads"]
+        why = list(self.problems)
+        if not applied:
+            why += [w for w in [_skipped(self.dir)] if w and w not in why]
+            why = why or ["the run's profile didn't report its reads"]
         self._write(status, why)
 
-    def _close(self) -> None:
+    def _close(self, limit: Limit) -> None:
         if self.stream is None:
             return
         with contextlib.suppress(OSError):
             if self.stream.stdin is not None:
                 self.stream.stdin.close()
         try:
-            self.stream.wait(5)
+            self.stream.wait(limit.left(CLOSE_S / 2))
         except subprocess.TimeoutExpired:
-            self.stream.kill()
-            self.stream.wait()
-        self.threads[0].join(5)
+            with contextlib.suppress(OSError):
+                os.killpg(self.stream.pid, signal.SIGKILL)  # the shell and `log`: a session of their own
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.stream.wait(limit.left())
+        if self.follower is not None:
+            self.follower.join(limit.left())
 
     def _write(self, status: str, reasons: Sequence[str]) -> None:
         row = {
@@ -370,6 +441,13 @@ def _no_tag(broker_dir: Path) -> None:
     """Tell :func:`tighten` at once that there is nothing to wait for: an empty tag is refused."""
     with contextlib.suppress(OSError):
         safe_write.atomic_write_text(broker_dir / TAG_FILE, "")
+
+
+def _skipped(broker_dir: Path) -> str | None:
+    try:
+        return (broker_dir / SKIPPED_FILE).read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def start(vault: Path, broker_dir: Path, env: Mapping[str, str], wrapper: int | None) -> Recorder | None:
@@ -411,28 +489,62 @@ def _wait_for(path: Path, timeout: float) -> bool:
 
 def tighten(vault: Path, broker_dir: Path, run_text: str, env: Mapping[str, str]) -> str:
     """``run_text`` (the run's finished profile) with its note reads reported, once a test read under it shows up in the
-    log. On any trouble ``run_text`` as it came: the run is what it would have been, and its row says not recorded."""
-    from scout.sandbox import broker, launch
+    log. On any trouble, or after :data:`START_LIMIT_S`, ``run_text`` as it came: the run is what it would have been,
+    and its row says not recorded and why."""
+    from scout.sandbox import launch
 
     if launch.note_reads(env) != "shadow":
         return run_text
+    why: str | None = None
     try:
-        if not _wait_for(broker_dir / TAG_FILE, READY_TIMEOUT_S + 2):
-            return run_text
+        limit = Limit(START_LIMIT_S)
+        done: list[tuple[str | None, str | None]] = []
+        # On a thread, so a step that has no limit of its own (the vault's policy) can't hold the run up either.
+        work = threading.Thread(
+            target=lambda: done.append(_reported(vault, broker_dir, run_text, env, limit)), daemon=True
+        )
+        work.start()
+        work.join(limit.left())
+        text, why = done[0] if done else (None, None)
+        if text is not None:
+            safe_write.atomic_write_text(broker_dir / APPLIED_FILE, "applied\n")
+            return text
+        why = why if limit.left() else START_RAN_OUT
+    except Exception as e:  # noqa: BLE001 - never the run's problem
+        why = f"counting couldn't be started ({type(e).__name__})"
+    if why:
+        with contextlib.suppress(OSError):
+            safe_write.atomic_write_text(broker_dir / SKIPPED_FILE, why + "\n")
+    return run_text
+
+
+def _reported(
+    vault: Path, broker_dir: Path, run_text: str, env: Mapping[str, str], limit: Limit
+) -> tuple[str | None, str | None]:
+    """The profile with its reports, or None and why not (None when the recorder says it)."""
+    from scout.sandbox import broker
+
+    try:
+        if not _wait_for(broker_dir / TAG_FILE, limit.left()):
+            return None, START_RAN_OUT
         tag = (broker_dir / TAG_FILE).read_text(encoding="utf-8").strip()
+        if not tag:
+            return None, None
         folder = broker_dir / CANARY_DIR
         where, _problem = note_reads.stores(vault, env)
         text = note_reads.with_reports(run_text, [*where, *note_reads.canary(folder, env)], tag)
-        if sbx.self_test(text) is not None or broker.python_starts(text, vault, env) is not None:
-            return run_text
+        if sbx.self_test(text, timeout_s=limit.left(sbx.SELF_TEST_TIMEOUT_S)) is not None:
+            return None, "the profile that reports reads failed its self-test"
+        if broker.python_starts(text, vault, env, timeout_s=limit.left(broker.PYTHON_START_TIMEOUT_S)) is not None:
+            return None, "the engine's Python didn't start under the profile that reports reads"
         argv = backend.current().wrap(text, ["/usr/bin/head", "-c", "1", str(folder / START)])
-        subprocess.run(argv, capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL)
-        if not _wait_for(broker_dir / SEEN_FILE, SEEN_TIMEOUT_S):
-            return run_text
-        safe_write.atomic_write_text(broker_dir / APPLIED_FILE, "applied\n")
-        return text
-    except Exception:  # noqa: BLE001 - never the run's problem
-        return run_text
+        timeout = limit.left(READER_TIMEOUT_S)
+        subprocess.run(argv, capture_output=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL)
+        if not _wait_for(broker_dir / SEEN_FILE, limit.left(SEEN_TIMEOUT_S)):
+            return None, "a test read under the run's profile was missing from the log"
+        return text, None
+    except Exception as e:  # noqa: BLE001 - never the run's problem
+        return None, f"counting couldn't be started ({type(e).__name__})"
 
 
 # -- what the owner reads -------------------------------------------------------------------------------------------
