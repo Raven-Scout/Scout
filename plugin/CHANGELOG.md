@@ -7,6 +7,73 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.39] - 2026-12-21
+
+### Added
+- **One MCP server can serve one vault per account** (`scoutctl mcp serve --accounts <file>` or
+  `SCOUT_MCP_ACCOUNTS`; `engine/scout/mcp_accounts.py`). An accounts file names each account's vault, its
+  agents' inbox clones and their token hashes, with optional `expires` and `revoked`. Each token reads only
+  its own account's vault: every call takes its vault, environment and inbox from the token, the server's
+  kept answers are keyed by account and vault, vaults may not overlap, and a hash may belong to one token
+  only. An account's vault must be a delegate mirror clone, read as the delegate its committed manifest
+  names, and only that delegate's tokens may read it, so a whole vault is never served; the server's own
+  `SCOUT_DATA_DIR`, `SCOUT_READER` and `SCOUT_INBOX_DIR` never reach an account, and proposals wait only on
+  their own account's. The file is re-read when it changes, so a revocation applies to the next request; a
+  file that stops loading refuses every request until it loads again, and one that isn't the server user's
+  alone is refused. The state folders are hardened: an account is served only while its vault's
+  `.scout-logs`, `.scout-cache` and `.scout-state` are plain folders. Accounts a reload adds get the startup
+  report and the version handshake. `scoutctl mcp check-accounts <file>` checks one and says what each token
+  reads. Single-vault mode (`--tokens`, `--repo`) is unchanged. Design:
+  `docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
+- In a sandboxed scheduled run with the run broker, the broker also runs the kb reads and graph walks (`read`, `search`, `files`, `stat`, `query`, `resolve`, `related`, `entity`, `name-lookup`, `neighbors`, `path`, `paths`, `traverse`, `via`, `backlinks`, `link-gaps`, `classify`, `structure`, `policy`, `validate`, `stats`), the privacy checks (`check-query`, `check-outbound`) and `kb edit --ops -`, with the run's own reader and vault. `check-outbound` reads its draft in the run, as before, and hands the broker the text; `--schema` is refused there. `kb check-outbound -` reads the draft from stdin.
+- The broker runs each kb call, `kb git` and `kb delta` included, under the run's own sandbox profile (saved as `kb.sb` in the broker's folder), so a brokered call reads nothing the run itself couldn't. With no profile saved, the broker refuses kb calls.
+- In a brokered run, a `check-outbound` draft or `edit --ops -` input over 1 MiB, or input that isn't UTF-8 text, is refused (exit 2).
+- `kb read` reads a note only when it is a regular file with one link, opened without following a symlink. A hard-linked note is refused for every reader, the owner included ("can't read …: a hard link"), and so is `kb edit` of one; give the note its own copy to read or edit it. The agent text folder (`.scout-inbox/agents/`) is visible to no reader but the owner, in every kb verb and in `kb delta`.
+- Codex CLI and Gemini CLI runs now each get their own HOME, cloned from a template under `~/.scout-agent-homes`, as Antigravity CLI runs do. `scoutctl agent-runtime install codex` and `install gemini` make that template with Scout's hooks and never touch the owner's own `~/.codex` or `~/.gemini`. `install --check` reports drift and whether the template is signed in, and `scoutctl doctor` and `scoutctl health` say how to sign it in. Every run is still refused (`tier_too_low`) until a probe proves the hooks.
+- Codex CLI (`codex`) and Gemini CLI (`gemini`) are registered as preview agent runtimes, so `scoutctl agent-runtime list` shows them and a slot can name them. Their default models are each CLI's own: `gpt-6.2-sol` for Codex and `auto` for Gemini CLI. Registered is not allowed: until a probe proves their hooks and Scout installs them where a run loads them, `agent-runtime check` refuses every run (`tier_too_low`), as it does for Antigravity CLI.
+- **`scoutctl replay play FILE` plays a recorded demo run back in about 20 seconds** (`engine/scout/replay/`):
+  the connectors the run read, the knowledge-base claims it wrote (with the marker the run gave each one, or how
+  many sources the line cites), what it sent to the review queue, how the daily list changed, its commit, and any
+  call that failed. `--svg PATH` writes the same replay as a looping, self-contained animated SVG, and `--force`
+  replaces a file that exists. `scoutctl replay record --eval-result DIR -o FILE` makes the recording from a run
+  of the eval harness, which works on invented data, and refuses a folder that isn't one.
+- **The eval harness's `replay-demo` scenario** (`engine/tests/eval/scenarios/replay-demo/`): the
+  `kb-front-page` day plus one source conflict, the run behind the README's replay. Eval vaults now carry
+  the fixture's git identity, so a run's own commit lands instead of failing with "Author identity unknown".
+
+### Changed
+- Scheduled runs no longer use tools they don't need: Claude Code's Monitor, Skill, NotebookEdit, LSP, Workflow and MCP
+  resource tools, and a few for sharing and publishing. A run that tries one is told what to use instead. Your own
+  sessions keep them all.
+- `scoutctl connectors show` and `scoutctl trigger show` now name the known connector keys or trigger ids when given an unknown one, and their argument help points at the matching `list` command (#1100).
+
+### Fixed
+- The connector-degradation desktop alert now also fires on Linux (via `notify-send`), instead of failing silently when `osascript` is absent.
+- Seven `scoutctl action-items` subcommands (`mark-done`, `snooze`, `add-comment`, `delete-comment`, `edit-comment`, `render`, `list`) now show a one-line description in `--help` (#1091).
+- Scheduled runs can no longer read other agent CLIs' folders (`~/.codex`, `~/.gemini`, `~/.agents`, `~/.grok`, `~/.cursor`): their sign-ins, sessions and config are now kept from every run by both the run sandbox and the run hooks, as the owner's credential files already were. An Antigravity run still reads its own run home's `~/.gemini`. The Codex and Gemini CLIs' sign-in files are also treated as Scout's secrets wherever a copy sits.
+- **`changes` no longer lists a path that is a symlink in the vault** (`scoutctl query changes` and the MCP
+  `changes` tool, `engine/scout/kb/agent_query.py`), as no other verb lists or reads one. It judges the vault
+  as it is now, not the commit that changed the path.
+- Gemini CLI's sign-in check no longer crashes on a template `settings.json` whose `security` or `auth` isn't an object; it reads as signed out.
+- The Codex and Gemini sign-in steps recommend your ChatGPT account for Codex (an API key works too) and run `scoutctl agent-runtime install` before `install --check`, so what `codex login` leaves in the template doesn't read as drift.
+- `scoutctl session list --state` now rejects unknown states with exit code 2 and lists valid values before reading or building the index. The option help lists the accepted states.
+
+### Security
+- A scheduled run can no longer clone a whole folder. Copying one still works, file by file, with `cp`, `ditto`, `rsync`
+  or Python. The same goes for a Lab experiment's script.
+- **The runners' cached gate probe is now owner state, kept out of the vault** (`engine/scout/agent_runtimes/gate_probe.py`, `engine/scout/kb/hook_paths.py`). A passing pre-run gate probe lets the next runs skip re-probing for 24 h. It was cached in the vault's `.scout-state/gate-probe.json`; it now lives in `~/.local/state/scout/scout-gate-probe.json` under the account's home, one entry per vault, keyed by a digest of the vault's real path, with the same key fields and lifetime as before. The new name is one of the owner stores both layers of the run gate protect (`OWNER_STATE_NAMES`, `PROTECTED_TOKENS`), so only the owner's processes (the runners before a session starts, `scoutctl gates probe`) write it. The old file in the vault is never read: the first probe after the upgrade runs afresh and removes it. The doctor, `scoutctl protection status` and the diagnostics bundle read the new store. `SCOUT_STATE_DIR` (an absolute folder) keeps the cache of a test, an eval or a replay out of the owner's real store, and the run gate protects it there too; the eval harness sets it to the sample's result folder.
+- **The owner stores for the gate probe and the agent runtimes' sign-in are written with no link followed** (`engine/scout/agent_runtimes/gate_probe.py`, `engine/scout/agent_runtimes/auth_cache.py`). Each folder from the account's home down to `~/.local/state/scout` is opened without following a link, and a missing one is made owner-only (0700), before the store is replaced atomically through that folder. The gate-probe store is read the same way, and only as a regular file. The old in-vault gate-probe file is removed only through a real `.scout-state` folder.
+- Hardening for Codex CLI and Gemini CLI runs, before they are switched on: each CLI's sign-in files (Codex `.codex/auth.json`; Gemini `.gemini/.env`, `oauth_creds.json` and `google_accounts.json`) are among Scout's secrets to every run's tools in every copy, judged by path, the run's own clone included. No run, Claude Code's included, reads any runtime's run template under `~/.scout-agent-homes`, in the kernel sandbox or the hooks. A Codex, Gemini or Antigravity run reads nothing in `~/.claude` or `~/.claude.json`, apart from the Scout plugin its hooks start from.
+- `scoutctl agent-runtime install`, `install --check` and each new run home refuse a sign-in file that is a link or has a second name, and a clone refuses one others can read (`install` makes it yours-only).
+- `scoutctl agent-runtime install gemini` also writes the settings the hook probe runs with (hooks on, telemetry and usage statistics off, auto-update off), and `install --check` and `agent-runtime check` compare them, not just the hooks. Once the runner has made a run's home, `check` compares that clone, the one the run loads.
+- `scoutctl agent-runtime check` refuses a scheduled run of another vendor's CLI outside the enforced run sandbox (`sandbox_not_enforced`), and a Codex or Gemini run while the vault holds `.codex/config.toml`, `.codex/hooks.json` or `.gemini/settings.json` (`vault_agent_config`).
+- Scheduled runs can't read the macOS system log. They can still write to it.
+
+### Documentation
+- **The README opens on a replay of a real run** (`docs/assets/scout-replay.svg` at the repo root), in place
+  of the illustration with invented items: a consolidation run on the demo vault, recorded with
+  `scoutctl replay`. `docs/demo/record-replay.sh` re-records it.
+
 ## [0.18.38] - 2026-12-19
 
 ### Added
