@@ -1097,6 +1097,9 @@ EXTERNAL: dict[str, str] = {
         "Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that "
         "inherits it uses it instead of the stored login; the lab meter passes it through."
     ),
+    "CLAUDE_CODE_PLUGIN_CACHE_DIR": "Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected.",
+    "CLAUDE_CODE_PLUGIN_DIRS": "Folders Claude Code loads plugins from: a run can't write to them.",
+    "CLAUDE_CODE_PLUGIN_SEED_DIR": "Folders Claude Code takes ready-made plugins from: a run can't write to them.",
     "CLAUDE_CONFIG_DIR": "Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`.",
     "CLAUDE_PLUGIN_ROOT": (
         "The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a "

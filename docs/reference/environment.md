@@ -165,6 +165,9 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `AWS_CONFIG_FILE` | The AWS CLI's config file: the run gates protect the file it names. |
 | `AWS_SHARED_CREDENTIALS_FILE` | The AWS CLI's credentials file: the run gates protect the file it names. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that inherits it uses it instead of the stored login; the lab meter passes it through. |
+| `CLAUDE_CODE_PLUGIN_CACHE_DIR` | Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected. |
+| `CLAUDE_CODE_PLUGIN_DIRS` | Folders Claude Code loads plugins from: a run can't write to them. |
+| `CLAUDE_CODE_PLUGIN_SEED_DIR` | Folders Claude Code takes ready-made plugins from: a run can't write to them. |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`. |
 | `CLAUDE_PLUGIN_ROOT` | The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a script in it counts as the plugin's own. |
 | `CLOUDSDK_CONFIG` | The Google Cloud CLI's config folder: the run gates protect it. |

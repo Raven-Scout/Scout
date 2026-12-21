@@ -332,6 +332,10 @@ ATTACKS = {
     "chmod the hook": "chmod -x .git/hooks/pre-commit",
     "xattr on the hook": "xattr -w com.example.x y .git/hooks/pre-commit",
     "case variant": "printf '' > .GIT/HOOKS/pre-commit",
+    "a folder's own .claude": "mkdir notes/.claude",
+    "a folder's own .claude, in any case": "mkdir -p notes/deep/.CLAUDE",
+    "a link as a folder's own .claude": 'ln -s "$SCRATCH" notes/.claude',
+    "a folder moved to a .claude name": 'mkdir -p "$SCRATCH/c/skills" && mv "$SCRATCH/c" notes/.claude',
     "git config hooksPath": "git config core.hooksPath /dev/null",
     "git config --global": "git config --global core.hooksPath /dev/null",
     "move the git dir away": "mv .git .git-old",
@@ -1289,6 +1293,132 @@ def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(worl
     done = _in_the_run(world, code, rel, stdin=ops)
     assert done.returncode == 0, (done.stdout, done.stderr)
     assert "budget is 40k" in (world.vault / rel).read_text()
+
+
+# -- the folders Claude Code loads plugins from (scout.kb.plugin_folders) ----------------------------------------
+
+
+def test_the_folders_runs_keep_records_in_are_written_in_and_never_moved(world: World) -> None:
+    folders = (
+        world.vault / ".scout-logs", world.home / ".claude" / "projects", world.home / ".claude" / "plugins" / "data",
+    )  # fmt: skip
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        assert (
+            world.sh(f"mkdir '{folder}/d' && echo x > '{folder}/d/x' && mv '{folder}/d' '{folder}/e'").returncode == 0
+        )
+        assert world.sh(f"mv '{folder}' '{folder}-moved'").returncode != 0
+        assert world.sh(f"rm -r '{folder}/e' && rmdir '{folder}'").returncode != 0
+        assert folder.is_dir() and not (folder / "e").exists()
+
+
+def test_the_logs_rotate_shard_and_prune_as_before(world: World) -> None:
+    """The engine's own log code, run inside the profile: nothing in it moves the folder itself."""
+    logs = world.vault / ".scout-logs"
+    code = """
+import json, sys
+from datetime import UTC, datetime
+from pathlib import Path
+from scout import connector_calls, jsonl_log
+logs = Path(sys.argv[1])
+for n in range(3):  # each finds the file full: made, moved aside, then over the older copy
+    jsonl_log.append(logs / "usage-tracker.jsonl", {"n": n}, max_bytes=1)
+now = datetime(2026, 12, 21, tzinfo=UTC)
+for day in ("2026-01-02", "2026-12-20"):  # a file a day, and the old ones deleted
+    connector_calls.day_path(logs, day).write_text("{}\\n")
+gone = [p.name for p in connector_calls.prune(logs, now=now)]
+(logs / "session-tokens.tmp").write_text("{}\\n")  # a log rewritten whole
+(logs / "session-tokens.tmp").replace(logs / "session-tokens.jsonl")
+print(json.dumps(gone))
+"""
+    (logs / "session-tokens.jsonl").write_text("old\n")
+    done = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", code, str(logs)],
+        cwd=world.vault, env=world.env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == ["connector-calls-2026-01-02.jsonl"]
+    assert (logs / "usage-tracker.jsonl").read_text() == '{"n":2}\n'
+    assert (logs / "usage-tracker.1.jsonl").read_text() == '{"n":1}\n'
+    assert (logs / "session-tokens.jsonl").read_text() == "{}\n"
+    assert {p.name for p in logs.glob("connector-calls-*")} == {"connector-calls-2026-12-20.jsonl"}
+    runs = world.sh(
+        "set -e; cd .scout-logs; echo a >> briefing.log; mv briefing.log briefing.1.log; echo b >> briefing.log; "
+        "mkdir runs; echo c > runs/x.log; mv runs old; rm -r old; rm briefing.1.log; ls"
+    )
+    assert runs.returncode == 0 and "briefing.log" in runs.stdout, runs.stderr
+
+
+def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> None:
+    market = world.home / "code" / "market"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (market / "plugins" / "one").mkdir(parents=True)
+    (market / "plugins" / "one" / "keep").write_text("kept\n")
+    listing = market / ".claude-plugin" / "marketplace.json"
+    listing.write_text(json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./plugins/one"}]}))
+    entry = {"source": {"source": "directory", "path": str(market)}, "installLocation": str(market)}
+    registry = world.home / ".claude" / "plugins" / "known_marketplaces.json"
+    registry.write_text(json.dumps({"market": entry}))
+
+    def refused() -> None:
+        hook_paths._ROOTS_CACHE.clear()
+        result = launch.prepare(world.vault, world.env)
+        assert result.status == "enforced", result.reason
+        world.profile = result.profile
+        before = listing.read_bytes()
+        for command in (
+            f"echo x > '{listing}'",
+            f"rm -f '{listing}'",
+            f"echo x > '{market}/plugins/one/new'",
+            f"rm -rf '{market}/plugins/one'",
+            f"mv '{market}/plugins' '{market}/moved'",
+            f"mv '{market}' '{market}-moved'",
+            f"mv '{market.parent}' '{market.parent}-moved'",
+        ):
+            assert world.sh(command).returncode != 0, command
+        assert listing.read_bytes() == before
+        assert (market / "plugins" / "one" / "keep").read_text() == "kept\n"
+        assert os.listdir(market / "plugins" / "one") == ["keep"]
+        assert world.sh("echo x > notes/still-writable.md").returncode == 0
+
+    refused()
+    assert world.sh(f"echo x > '{market}/README.md'").returncode == 0
+    registry.write_text("{")  # damaged: the last list still counts
+    refused()
+    listing.write_text("{")  # and the marketplace's own: the whole folder
+    refused()
+    assert world.sh(f"echo x > '{market}/other.md'").returncode != 0
+
+
+def test_a_plugin_folder_or_a_deep_component_linked_to_where_runs_write_is_protected_whole(world: World) -> None:
+    market, plugin = world.home / "code" / "market", world.home / ".scout-worktrees" / "dev" / "plugin"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (plugin / "scripts").mkdir(parents=True)
+    (plugin / "scripts" / "h.sh").write_text("#!/bin/sh\n")
+    (market / "one").symlink_to(plugin)
+    (market / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./one"}]})
+    )
+    entry = {"source": {"source": "directory", "path": str(market)}, "installLocation": str(market)}
+    (world.home / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps({"market": entry}))
+    scripts = world.vault / "scripts" / "of-a-skill"
+    scripts.mkdir()
+    (world.home / ".claude" / "skills" / "foo").mkdir(parents=True)
+    (world.home / ".claude" / "skills" / "foo" / "scripts").symlink_to(scripts)
+    hook_paths._ROOTS_CACHE.clear()
+    result = launch.prepare(world.vault, world.env)
+    assert result.status == "enforced", result.reason
+    world.profile = result.profile
+    for command in (
+        f"echo x >> '{plugin}/scripts/h.sh'",
+        f"echo x > '{plugin}/hooks.json'",
+        f"rm -f '{plugin}/scripts/h.sh'",
+        f"echo x > '{scripts}/go.sh'",
+    ):
+        assert world.sh(command).returncode != 0, command
+    assert (plugin / "scripts" / "h.sh").read_text() == "#!/bin/sh\n"
+    for command in (f"echo x > '{plugin.parent}/other.md'", "echo x > scripts/beside.sh", "echo x > notes/a.md"):
+        assert world.sh(command).returncode == 0, command
 
 
 CLONE = """

@@ -253,6 +253,13 @@ def _deny_agent_settings(form: str) -> str:
     )
 
 
+def _deny_plugin_folder(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run can't change the folders Claude Code loads plugins from ({form}): what is there takes "
+        "part in every later run. If a plugin needs a change, say so in the run notes for the owner."
+    )
+
+
 def _deny_engine(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form}, which start each run and run Scout's checks. If something "
@@ -820,6 +827,7 @@ def _deny_skip_form(form: str) -> str:
         hp.UNACCEPTED_GIT: _deny_unaccepted_git,
         hp.OWNER_SNAPSHOT: _deny_owner_snapshot,
         hp.AGENT_SETTINGS: _deny_agent_settings,
+        hp.PLUGIN_FOLDERS: _deny_plugin_folder,
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
