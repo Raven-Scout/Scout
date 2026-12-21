@@ -48,7 +48,7 @@ def _check_output(path: Path, *, force: bool) -> None:
 
     why = headless_reason(os.environ)
     if not why:
-        for vault in {p.resolve() for p in (paths.data_dir(), Path.home() / "Scout")}:
+        for vault in {p.resolve() for p in (paths.data_dir(), paths.default_vault())}:
             source = live_run.commit_source_now(vault) if vault.is_dir() else None
             if source is not None and source.runs:
                 why = "a scheduled run is in progress and this may be part of it"
