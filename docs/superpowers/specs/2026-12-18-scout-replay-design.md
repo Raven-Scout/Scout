@@ -103,6 +103,14 @@ never enter the file.
 The vault is read with git's plumbing commands, so the owner's git settings change nothing, and a git error stops the
 recording instead of reading as "nothing changed".
 
+### Known limits
+
+- A paraphrased bullet shows as a new claim: only the same words, in any order, are recognised as old.
+- "Claims" counts every new bullet that cites a source or carries a marker, so an open question that cites one counts
+  too. One of the demo's four is such a question.
+- Two pages that differ only in their query string count as one source.
+- A `gh` command run from inside a script file isn't seen; only the commands on the shell line itself are.
+
 ### Pacing and look
 
 Real gaps are log-scaled between a minimum and a maximum, then the whole timeline is scaled to `--seconds`. The SVG
