@@ -64,8 +64,8 @@ writes the folder.
 uvx --from 'git+https://github.com/Raven-Scout/Scout#subdirectory=plugin/engine' scoutctl try
 ```
 
-What leaves your machine: short snippets of that list, with keys, tokens, email addresses and your home folder path
-redacted first, go to Claude through your own Claude Code sign-in, the same way Scout's scheduled runs do. Nothing goes to
+What leaves your machine: short snippets of that list, after removing your home folder path and what Scout recognises as
+keys, tokens and email addresses, go to Claude through your own Claude Code sign-in, the same way Scout's scheduled runs do. Nothing goes to
 Scout. Add `--local-only` and nothing leaves your machine at all. Add `--dry-run` to print the exact text Claude would
 receive, without sending or writing anything. To connect Slack, email, your calendar and the rest, run the installer. It
 finishes the folder `try` wrote instead of starting over:

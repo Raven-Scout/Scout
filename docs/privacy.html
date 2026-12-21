@@ -161,8 +161,9 @@
   <p><b>Trying Scout before you connect anything.</b> The command <code>scoutctl try</code>, which the installer runs
   on a first interactive install, needs no connectors. It reads files already on your machine: your Claude Code
   session history, the commit history and TODO lines of your git repositories, and your Markdown notes, and it writes a
-  starter <code>~/Scout</code> folder on this machine. Unless you pass <code>--local-only</code>, it then sends short snippets of what it found to Claude for a first briefing, with
-  keys, tokens, email addresses and your home folder path removed first. It does so through your own Claude Code
+  starter <code>~/Scout</code> folder on this machine. Unless you pass
+  <code>--local-only</code>, it then sends short snippets of what it found to Claude for a first briefing, after
+  removing your home folder path and what it recognises as keys, tokens and email addresses. It does so through your own Claude Code
   login, as scheduled runs do, so the same Anthropic terms apply and nothing reaches us. With
   <code>--local-only</code> nothing leaves your machine, and <code>--dry-run</code> prints the exact text that would
   be sent without sending it. To skip it in the installer, set <code>SCOUT_SKIP_TRY=1</code>.</p>
