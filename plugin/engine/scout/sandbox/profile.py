@@ -190,6 +190,10 @@ LOOPBACK_SSH = "localhost:22"
 SYSTEM_LOG_TREES: tuple[str, ...] = ("/private/var/db/diagnostics", "/private/var/db/uuidtext")
 SYSTEM_LOG_MACH: tuple[str, ...] = ("com.apple.diagnosticd", "com.apple.logd.admin", "com.apple.logd.events")
 
+# A run never clones a whole folder. cp, ditto, rsync and Python copy one file by file, and a single file may still be
+# cloned.
+NO_FOLDER_CLONES = "(deny file-clone (vnode-type DIRECTORY))"
+
 SELF_TEST_TIMEOUT_S = 10.0
 
 
@@ -715,6 +719,7 @@ def render(rules: Sequence[Rule], *, network: str = "") -> str:
     ]
     lines += [
         "(deny file-mount)",
+        NO_FOLDER_CLONES,
         "(deny job-creation)",
         "(deny appleevent-send)",
         "(deny process-exec\n" + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS) + ")",
