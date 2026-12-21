@@ -13,6 +13,10 @@ import Foundation
 ///   text the preview showed;
 /// - `unpromote <ULID> --preview`, then `unpromote <ULID> --previewed <sha>`.
 ///
+/// And for Settings ▸ Research from agents, whose notes belong to no delegate: `research --json` (read-only),
+/// `research-accept <id> --confirm <id> --previewed <sha>`, so only the text the owner read is accepted, and
+/// `research-reject <id>`. The two share `work`, so one inbox step runs at a time, but not their messages.
+///
 /// Pulling, applying, reverting and syncing an inbox stay with the schedule tick and Terminal. Every
 /// `scoutctl inbox` command in the app goes through `runInbox(_:_:)`, whose `Command` is the allow-list;
 /// `InboxReviewTests` fails on the quoted word inbox anywhere else.
@@ -25,22 +29,42 @@ final class InboxReviewService: ObservableObject {
         case previewing(String)
         case promoting(String)
         case unpromoting(String)
+        case loadingResearch
+        case acceptingResearch(String)
+        case rejectingResearch(String)
+
+        var isResearch: Bool {
+            switch self {
+            case .loadingResearch, .acceptingResearch, .rejectingResearch: return true
+            default: return false
+            }
+        }
     }
 
     /// The `scoutctl inbox review` steps the app may run, and no others.
     nonisolated enum Command: String, Sendable, CaseIterable {
         case review, accept, reject, promote, unpromote
+        case research, acceptResearch = "research-accept", rejectResearch = "research-reject"
     }
 
     /// The delegate whose inbox is open.
     @Published private(set) var delegate: String?
     @Published private(set) var items: [InboxReview.Item] = []
     @Published private(set) var accepted: [InboxReview.Accepted] = []
-    @Published private(set) var work: Work?
+    @Published private(set) var work: Work? { didSet { if work == nil { wakeWaiting() } } }
     /// What the last step said: the engine's notes after a decision, or its refusal in its own words.
     @Published private(set) var message: String?
     /// The last step was refused or failed.
     @Published private(set) var failed = false
+
+    /// The research notes that wait, newest first, as the last read that worked listed them.
+    @Published private(set) var research: [InboxReview.Research] = []
+    /// What the last research step said: what it did, or why not.
+    @Published private(set) var researchMessage: String?
+    /// The last research step was refused or failed.
+    @Published private(set) var researchFailed = false
+    /// Why the last read of the research list failed; nil when it worked. `research` is then the last list known.
+    @Published private(set) var researchReadError: String?
 
     private let runner: any ProcessRunner
     private let environment: [String: String]
@@ -54,7 +78,7 @@ final class InboxReviewService: ObservableObject {
 
     /// Open `id`'s inbox: read what waits and what was accepted. Read-only.
     func open(_ id: String) async {
-        guard DelegateStatus.isDelegateID(id), work == nil else { return }
+        guard DelegateStatus.isDelegateID(id), work?.isResearch ?? true else { return }
         if delegate != id { items = []; accepted = []; message = nil; failed = false }
         delegate = id
         await perform(.loading) { _ in }
@@ -112,7 +136,124 @@ final class InboxReviewService: ObservableObject {
         }
     }
 
+    // MARK: - Research from agents
+
+    /// Read the research notes that wait, after any other step that is running. Read-only.
+    func loadResearch() async {
+        while let running = work {
+            if running == .loadingResearch { return }
+            await stepEnds()
+            guard !Task.isCancelled else { return }
+        }
+        if let exe = scoutctl() {
+            work = .loadingResearch
+            defer { work = nil }
+            await readResearch(exe)
+        } else {
+            researchReadError = Self.noEngine
+        }
+        researchMessage = researchReadError
+        researchFailed = researchReadError != nil
+    }
+
+    /// Accept `note` as it was shown: the owner pressed the button under its whole text. The engine refuses when it
+    /// has changed since. Takes the note, not its id, so the hash is never a newer read's. True once it is accepted.
+    @discardableResult
+    func acceptResearch(_ note: InboxReview.Research) async -> Bool {
+        guard InboxReview.isSHA256(note.sha256) else {
+            researchMessage = "Nothing was accepted: the engine didn't say which text of the note you read."
+            researchFailed = true
+            return false
+        }
+        let id = note.noteID
+        return await decideResearch(id, .acceptingResearch(id), .acceptResearch,
+                                    [id, "--confirm", id, "--previewed", note.sha256], outcome: "accepted",
+                                    "Accepted. Scheduled runs can read it from now on.")
+    }
+
+    /// Take the note out of the vault. True once the engine has.
+    @discardableResult
+    func rejectResearch(_ id: String) async -> Bool {
+        await decideResearch(id, .rejectingResearch(id), .rejectResearch, [id], outcome: "rejected",
+                             "Rejected. The note is out of the vault; git history keeps it.")
+    }
+
+    /// Forget what the last research step said, once the owner moves on to another note.
+    func clearResearchMessage() {
+        researchMessage = nil
+        researchFailed = false
+    }
+
+    private func decideResearch(_ id: String, _ kind: Work, _ command: Command, _ args: [String], outcome: String,
+                                _ done: String) async -> Bool {
+        guard work == nil, InboxReview.isResearchID(id), research.contains(where: { $0.noteID == id }) else { return false }
+        guard let exe = scoutctl() else {
+            researchMessage = Self.noEngine
+            researchFailed = true
+            return false
+        }
+        work = kind
+        defer { work = nil }
+        var decided = false
+        do {
+            let result = try await runInbox(command, args, exe)
+            guard result.exitCode == 0, let decision = InboxReview.researchDecision(result.stdout) else {
+                throw refusalOrFailure(result, command)
+            }
+            guard decision.noteID == id, decision.outcome == outcome else {
+                throw Failure("The engine's answer wasn't about this note. Run scoutctl inbox review research in "
+                    + "Terminal to see what still waits.")
+            }
+            decided = true
+            researchMessage = done
+            researchFailed = false
+        } catch {
+            researchMessage = (error as? Failure)?.message ?? EngineLaunchFailure.explain(error)
+            researchFailed = true
+        }
+        await readResearch(exe)
+        return decided
+    }
+
+    /// Read the list. A read that fails keeps the last one; one the view gave up on (it went away) says nothing.
+    private func readResearch(_ exe: URL) async {
+        do {
+            let listed = try await runInbox(.research, [], exe)
+            if listed.exitCode == 0, let notes = InboxReview.researchList(listed.stdout) {
+                research = notes
+                researchReadError = nil
+            } else if !Task.isCancelled {
+                researchReadError = Self.whyNoResearch(listed)
+            }
+        } catch {
+            if !Task.isCancelled { researchReadError = EngineLaunchFailure.explain(error) }
+        }
+    }
+
+    nonisolated private static func whyNoResearch(_ result: ProcessResult) -> String {
+        if let refused = InboxReview.refusal(result.stdout) { return refused.message }
+        if String(decoding: result.stderr, as: UTF8.self).contains("No such command") {
+            return "This engine is too old to show research from agents. Update the engine to see it."
+        }
+        return "Couldn't read the research. Run scoutctl inbox review research in Terminal to see why."
+    }
+
     // MARK: -
+
+    private static let noEngine = "Scout's engine isn't set up yet."
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// Returns when the running step ends. Another may have started by then.
+    private func stepEnds() async {
+        guard work != nil else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func wakeWaiting() {
+        let ready = waiting
+        waiting = []
+        for continuation in ready { continuation.resume() }
+    }
 
     private struct Failure: Error { let message: String; init(_ m: String) { message = m } }
 
@@ -155,9 +296,14 @@ final class InboxReviewService: ObservableObject {
     /// Run `action`, then re-read the lists (unless `reload` is false).
     private func perform(_ kind: Work, reload: Bool = true,
                          _ action: @escaping @MainActor (URL) async throws -> Void) async {
+        // Settings reads the research list on its own: wait for that, so what the owner asked for isn't dropped.
+        while work?.isResearch == true {
+            await stepEnds()
+            guard !Task.isCancelled else { return }
+        }
         guard work == nil else { return }
         guard let exe = scoutctl() else {
-            message = "Scout's engine isn't set up yet."
+            message = Self.noEngine
             failed = true
             return
         }

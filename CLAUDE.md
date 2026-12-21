@@ -110,7 +110,7 @@ first.** The two have different languages, test runners, and release flows.
     | `kb-usage.json` | `scoutctl kb usage --json` (`scout/kb/usage/report.py`) | `test_kb_usage_contract.py` | no app reader yet |
     | `delegate-status.json` | `scoutctl delegate status --json` (#550) | `test_delegate_status_contract.py` | Agent copies card, `DelegateStatus.parse` (`DelegateStatusTests`) |
     | `inbox-review.json` | `scoutctl inbox review … --json` (#550 V4b3) | `test_inbox_review_contract.py` | `InboxReviewTests` |
-    | `research-review.json` | `scoutctl inbox review research … --json` | `test_research_review_contract.py` | no app reader yet |
+    | `research-review.json` | `scoutctl inbox review research … --json` | `test_research_review_contract.py` | `InboxReviewTests` |
     | `claude-auth.json` | `scoutctl auth status \| sign-in \| verify \| clear --json` (#894) | `test_claude_auth_contract.py` | `ClaudeSignIn` (`ClaudeSignInTests`) |
     | `resolve-prompt.json` | `scoutctl health resolve-prompt <kind> <key> --json` | `test_resolve_prompt_contract.py` | `ResolvePrompt.parse` (`ResolvePromptContractTests`) |
     | `run-progress.alive` | `.scout-logs/.scout-session.lock.alive` from `scoutctl progress watch` | `test_run_progress.py` | `RunProgress` (`RunProgressTests`) |

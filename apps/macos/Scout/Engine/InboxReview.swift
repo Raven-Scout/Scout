@@ -9,6 +9,9 @@ import Foundation
 /// already made hidden characters visible (`\u{…}`), and the app shows it as plain, monospaced text, never
 /// Markdown and never with links detected. Status values stay strings, so a value this build doesn't know never
 /// fails the decode.
+///
+/// Also the research notes an agent in Agnes saved (`scoutctl inbox review research … --json`, engine
+/// `scout/research_review.py`), whose generated fixture is `research-review.json`.
 nonisolated enum InboxReview {
     /// One proposal waiting for review, or a promote or unpromote preview of an accepted observation.
     nonisolated struct Item: Equatable, Sendable, Decodable, Identifiable {
@@ -76,6 +79,44 @@ nonisolated enum InboxReview {
         let notes: [String]
     }
 
+    /// A research note that waits for the owner. Its title, agent, run, date and text are the agent's.
+    nonisolated struct Research: Equatable, Sendable, Decodable, Identifiable {
+        let noteID: String
+        let path: String
+        let title: String
+        /// Empty, like the run and the date, when the note doesn't say or its frontmatter doesn't parse.
+        let agentName: String
+        let agnesRun: String
+        let createdAt: String
+        let text: String
+        /// The hash of the note as it was read, which the app passes back as `--previewed`.
+        let sha256: String
+
+        var id: String { noteID }
+
+        private enum CodingKeys: String, CodingKey {
+            case path, title, text, sha256
+            case noteID = "note_id", agentName = "agent_name", agnesRun = "agnes_run", createdAt = "created_at"
+        }
+    }
+
+    /// What accepting or rejecting a research note did.
+    nonisolated struct ResearchDecision: Equatable, Sendable, Decodable {
+        let ok: Bool
+        /// accepted | rejected
+        let outcome: String
+        let noteID: String
+        /// Where the note is now, or where it was when it was rejected.
+        let path: String
+        let commit: String?
+        let notes: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, outcome, path, commit, notes
+            case noteID = "note_id"
+        }
+    }
+
     /// A refused command: its code, and the engine's own sentence, which the app shows as it is.
     nonisolated struct Refusal: Equatable, Sendable, Decodable {
         let ok: Bool
@@ -94,6 +135,11 @@ nonisolated enum InboxReview {
         guard let d = try? JSONDecoder().decode(Decision.self, from: data), d.ok else { return nil }
         return d
     }
+    static func researchList(_ data: Data) -> [Research]? { try? JSONDecoder().decode([Research].self, from: data) }
+    static func researchDecision(_ data: Data) -> ResearchDecision? {
+        guard let d = try? JSONDecoder().decode(ResearchDecision.self, from: data), d.ok else { return nil }
+        return d
+    }
     static func refusal(_ data: Data) -> Refusal? {
         guard let r = try? JSONDecoder().decode(Refusal.self, from: data), !r.ok,
               DelegateStatus.isRefusalCode(r.code) else { return nil }
@@ -103,8 +149,11 @@ nonisolated enum InboxReview {
     /// A proposal's ULID as the engine writes one, matched whole. The app passes only these to scoutctl.
     static func isULID(_ text: String) -> Bool { wholeMatch(text, #"[0-7][0-9A-HJKMNP-TV-Z]{25}"#) }
 
-    /// A preview's sha256, matched whole.
+    /// A sha256 (a preview's, or a research note's), matched whole.
     static func isSHA256(_ text: String) -> Bool { wholeMatch(text, #"[0-9a-f]{64}"#) }
+
+    /// A research note's id, the 32 characters in its file name, matched whole.
+    static func isResearchID(_ text: String) -> Bool { wholeMatch(text, #"[0-9a-f]{32}"#) }
 
     private static func wholeMatch(_ text: String, _ pattern: String) -> Bool {
         guard let regex = try? Regex(pattern) else { return false }
