@@ -1,9 +1,9 @@
 """Where a vault's notes are, as the run sandbox names them, and the rules that report a run's reads of them.
 
-Spec ``docs/superpowers/specs/2026-12-17-sandbox-vault-read-denial-design.md`` (§5.1, §8). A scheduled run reads notes
-through ``scoutctl kb``, which the run broker answers (:mod:`scout.sandbox.kb_broker`). Before the profile refuses the
-other reads, the owner can have them reported: :func:`with_reports` adds rules that allow each read exactly as before
-and make the kernel log it. :mod:`scout.sandbox.note_read_shadow` counts what it logs.
+A scheduled run reads notes through ``scoutctl kb``, which the run broker answers (:mod:`scout.sandbox.kb_broker`).
+Before the profile refuses the other reads, the owner can have them reported: :func:`with_reports` adds rules that
+allow each read exactly as before and make the kernel log it. :mod:`scout.sandbox.note_read_shadow` counts what it
+logs.
 
 A note store (:class:`Store`) is a note tree, the vault's git folder (its objects hold every note and its history), the
 vault's front page (``knowledge-base.md``), or a place the privacy policy marks private or local-only by path. The

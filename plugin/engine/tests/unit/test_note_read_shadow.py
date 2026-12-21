@@ -140,7 +140,10 @@ def test_a_profile_it_doesnt_know_is_refused(vault, env, bad) -> None:
 def test_no_reports_for_a_run_that_could_read_them_back(vault, env) -> None:
     where = note_reads.stores(vault, env)[0]
     lines = LOG.splitlines()
-    for text in ("", lines[0], lines[1], LOG.replace(' (global-name "com.apple.logd.events")', "")):
+    one_open = [LOG.replace(f' (global-name "{n}")', "") for n in sbx.SYSTEM_LOG_MACH]
+    one_open += [LOG.replace(f' (subpath "{p}")', "") for p in sbx.SYSTEM_LOG_TREES]
+    assert LOG not in one_open
+    for text in ("", lines[0], lines[1], *one_open):
         with pytest.raises(sbx.ProfileError, match="system log"):
             note_reads.with_reports(f"(version 1)\n(allow default)\n{text}", where, TAG)
 
@@ -171,6 +174,74 @@ def test_the_switch_is_off_unless_the_file_says_shadow(env) -> None:
         assert launch.note_reads(env) == "off"
     with pytest.raises(ValueError):
         launch.set_note_reads("deny", env)
+
+
+def test_a_file_nested_too_deep_is_a_damaged_one(vault, env, tmp_path) -> None:
+    path = launch.set_note_reads("shadow", env)
+    path.write_text('{"a":' * 200_000)
+    assert launch.note_reads(env) == "off" and launch.switch(env) == (True, "default")
+    assert shadow.tighten(vault, tmp_path, BASE, env) == BASE
+
+
+def test_changes_made_at_once_are_all_kept(env) -> None:
+    for i in range(20):
+        launch.set_switch(True, env)
+        launch.set_note_reads("off", env)
+        go = threading.Barrier(2)
+        both = [
+            threading.Thread(target=lambda go=go: (go.wait(), launch.set_switch(False, env))),
+            threading.Thread(target=lambda go=go: (go.wait(), launch.set_note_reads("shadow", env))),
+        ]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        assert (launch.switch(env)[0], launch.note_reads(env)) == (False, "shadow"), i
+    assert [p.name for p in launch.switch_path(env).parent.iterdir()] == [launch.switch_path(env).name]
+
+
+def test_a_change_waits_for_the_one_before_it(env, monkeypatch) -> None:
+    """The lock is held from the read to the write, so the second change starts from the first one's file."""
+    launch.set_switch(True, env)
+    reading, go = threading.Event(), threading.Event()
+    real = launch._switch_file
+
+    def slow(e):
+        data = real(e)
+        if threading.current_thread().name == "first":
+            reading.set()
+            go.wait(20)
+        return data
+
+    monkeypatch.setattr(launch, "_switch_file", slow)
+    first = threading.Thread(target=launch.set_note_reads, args=("shadow", env), name="first")
+    first.start()
+    assert reading.wait(20)
+    second = threading.Thread(target=launch.set_switch, args=(False, env))
+    second.start()
+    second.join(0.3)
+    assert second.is_alive()
+    go.set()
+    first.join(20)
+    second.join(20)
+    assert (launch.switch(env)[0], launch.note_reads(env)) == (False, "shadow")
+
+
+def test_a_lock_that_is_never_let_go_doesnt_stop_the_owner(env, monkeypatch) -> None:
+    folder = launch.set_switch(True, env).parent
+    monkeypatch.setattr(launch, "SWITCH_LOCK_S", 0.1)
+    with launch._switch_lock(folder):
+        launch.set_switch(False, env)
+    assert launch.switch(env)[0] is False
+
+
+def test_a_disk_without_locks_still_takes_the_change(env, monkeypatch) -> None:
+    def refuse(*_a):
+        raise OSError("not supported")
+
+    monkeypatch.setattr(launch.fcntl, "flock", refuse)
+    launch.set_switch(False, env)
+    assert launch.switch(env)[0] is False
 
 
 def test_each_switch_keeps_the_other(env) -> None:
@@ -250,15 +321,42 @@ def test_claudes_reads_are_told_from_its_commands(recorder, monkeypatch) -> None
 
 
 def test_without_a_wrapper_nothing_is_claudes_own() -> None:
-    assert shadow.Tree(None).is_main(os.getpid(), "x") is False
-    assert shadow.Tree._leader(2**30) is False
+    tree = shadow.Tree(None)
+    assert tree.is_main(os.getpid(), "x") is False and tree.unsure
+    assert shadow.Tree._leader(2**30) is None
     assert shadow.Tree._parents()[os.getpid()] == os.getppid()
+
+
+def _boom(*_a) -> dict:
+    raise OSError("no ps")
+
+
+@pytest.mark.parametrize(
+    ("program", "leader", "parents", "unsure"),
+    [
+        ("head", None, dict, False),  # a command that is gone
+        ("2.1.7", None, dict, True),  # Claude's own program, gone: it, or a command that runs the same one
+        ("claude", None, dict, True),
+        ("head", True, dict, False),  # not below the wrapper
+        ("head", True, _boom, True),
+    ],
+)
+def test_claude_is_said_to_be_mixed_in_only_when_it_may_be(
+    recorder, monkeypatch, program, leader, parents, unsure
+) -> None:
+    monkeypatch.setattr(shadow.Tree, "_parents", staticmethod(parents))
+    monkeypatch.setattr(shadow.Tree, "_leader", staticmethod(lambda _pid: leader))
+    _read(recorder, program, 72, "knowledge-base/a.md")
+    said = ["Claude's own reads couldn't be told apart from its commands'"] if unsure else []
+    row = _finish(recorder, monkeypatch)
+    assert (row["status"], row["reasons"]) == ("reads_seen", said)
 
 
 class _Stream:
     """A log stream that closes when asked."""
 
     stdin = None
+    pid = 2**30  # no process
 
     def wait(self, _timeout: float | None = None) -> int:
         return 0
@@ -318,6 +416,38 @@ def test_a_log_that_never_starts_is_said(recorder, monkeypatch) -> None:
     recorder._beats()
     assert recorder.problems == ["the system log couldn't be followed"]
     assert (recorder.dir / shadow.TAG_FILE).read_text() == ""  # `broker profile` stops waiting
+
+
+def test_a_recorder_that_cant_get_ready_says_so_and_lets_the_run_go(recorder, monkeypatch) -> None:
+    monkeypatch.setattr(recorder, "prepare", _boom)
+    recorder._work()
+    assert recorder.problems == ["counting couldn't be started (OSError)"]
+    assert (recorder.dir / shadow.TAG_FILE).read_text() == ""
+
+
+def test_a_run_that_ends_during_the_setup_is_said(recorder, monkeypatch) -> None:
+    recorder.stop.set()
+    monkeypatch.setattr(recorder, "_read_and_see", lambda *_a: False)
+    recorder._beats()
+    assert recorder.problems == [shadow.ENDED_EARLY]
+    assert (recorder.dir / shadow.TAG_FILE).read_text() == ""
+
+
+@pytest.mark.parametrize(("name", "ready"), [(shadow.TAG_FILE, False), (shadow.APPLIED_FILE, True)])
+def test_a_test_read_that_raises_is_said(recorder, monkeypatch, name, ready) -> None:
+    """Before `broker profile` has the tag it is told not to wait; after that the tag stays."""
+    monkeypatch.setattr(recorder, "prepare", lambda: None)
+    monkeypatch.setattr(recorder, "_open_log", lambda: None)
+    monkeypatch.setattr(shadow, "BEAT_EVERY_S", 0.0)
+
+    def boom(*_a):
+        raise MemoryError
+
+    monkeypatch.setattr(recorder, "_read_and_see", (lambda *_a: True) if ready else boom)
+    monkeypatch.setattr(recorder, "_beat", boom)
+    recorder._work()
+    assert recorder.problems == ["the test reads stopped (MemoryError)"]
+    assert (recorder.dir / shadow.TAG_FILE).read_text() == (recorder.tag + "\n" if ready else "")
 
 
 def test_a_beat_missed_during_the_run_is_said(recorder, monkeypatch) -> None:
@@ -392,8 +522,51 @@ def test_a_whole_run(vault, env, tmp_path, fake_log, monkeypatch) -> None:
     got = json.loads(row.read_text())
     assert got["others"] == {"head": {"notes": {"read": 1}}, "ls": {"notes": {"list": 1}}}
     assert got["status"] == "reads_seen" and got["test_reads"]["python"]["seen"] >= 1
-    assert got["reasons"] == ["Claude's own reads couldn't be told apart from its commands'"]
+    assert got["reasons"] == []  # Claude read nothing: there was nothing of its own to tell apart
     assert rec.stream.poll() is not None  # the log isn't followed any longer
+
+
+def test_only_the_sandboxs_own_lines_are_asked_for(vault, env, tmp_path, monkeypatch) -> None:
+    """Another program's line that quotes the tag is no report."""
+    asked = tmp_path / "asked"
+    program = tmp_path / "log"
+    program.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >'{asked}.new'; mv '{asked}.new' '{asked}'\nexec sleep 300\n")
+    program.chmod(0o755)
+    monkeypatch.setattr(shadow, "LOG", str(program))
+    monkeypatch.setattr(shadow, "_canary_read", lambda *_a: None)
+    _folder, rec = _started(vault, env, tmp_path, "scout-broker.t7")
+    assert shadow._wait_for(asked, 15)
+    predicate = asked.read_text().splitlines()[-1]
+    assert predicate == f'eventMessage CONTAINS "{rec.tag}" AND senderImagePath ENDSWITH "/Sandbox"'
+    shadow.finish(rec)
+
+
+def test_a_log_that_ends_during_the_run_is_said(vault, env, tmp_path, fake_log, monkeypatch) -> None:
+    folder, rec = _started(vault, env, tmp_path, "scout-broker.t6")
+    assert shadow._wait_for(folder / shadow.TAG_FILE, 15) and (folder / shadow.TAG_FILE).read_text().strip()
+    (folder / shadow.APPLIED_FILE).write_text("x")
+    subprocess.run(["/usr/bin/pkill", "-g", str(rec.stream.pid), "tail"], check=True)
+    assert rec.ended.wait(20)
+    shadow.finish(rec)
+    row = _the_row(env, rec)
+    assert row["status"] == "not_recorded"
+    assert row["reasons"] == ["the system log stopped being followed before the run ended"]
+
+
+def test_no_log_is_left_when_only_its_shell_is_killed(vault, env, tmp_path, fake_log) -> None:
+    folder, rec = _started(vault, env, tmp_path, "scout-broker.t5")
+    assert shadow._wait_for(folder / shadow.TAG_FILE, 15)
+    (folder / shadow.APPLIED_FILE).write_text("x")
+    group = rec.stream.pid
+    os.kill(group, 9)
+    begun = time.monotonic()
+    shadow.finish(rec)
+    assert time.monotonic() - begun < shadow.END_LIMIT_S
+    assert not rec.follower.is_alive()
+    with pytest.raises(OSError):
+        for _ in range(100):  # nothing of the group is left
+            os.killpg(group, 0)
+            time.sleep(0.05)
 
 
 def test_a_log_program_that_ends_at_once_is_not_recorded(vault, env, tmp_path, monkeypatch) -> None:
@@ -424,8 +597,11 @@ def test_tighten_gives_the_profile_back_as_it_came_on_any_trouble(vault, env, tm
     monkeypatch.setattr(shadow, "SEEN_TIMEOUT_S", 0.0)
     (folder / shadow.TAG_FILE).write_text(TAG + "\n")
     assert shadow.tighten(vault, folder, "(version 1)", env) == "(version 1)"  # a profile it can't report from
-    monkeypatch.setattr(sbx, "self_test", lambda _t, **_k: "no")
+    tested: list[str] = []
+    monkeypatch.setattr(sbx, "self_test", lambda t, **_k: tested.append(t) or "no")
     assert shadow.tighten(vault, folder, BASE, env) == BASE  # the self-test fails
+    assert len(tested) == 1 and "(with report)" in tested[0]  # the profile that reports is the one tested
+    assert shadow._skipped(folder) == "the profile that reports reads failed its self-test"
     monkeypatch.setattr(sbx, "self_test", lambda _t, **_k: None)
     monkeypatch.setattr(broker, "python_starts", lambda *_a, **_k: None)
     monkeypatch.setattr(shadow.backend, "current", lambda: _Wrap())
@@ -544,20 +720,21 @@ class _Wrap:
 # -- what the owner reads ------------------------------------------------------------------------------------------
 
 
-def _row(env, name: str, status: str, *, days: int = 0, others=None, reasons=(), tests=(2, 1)) -> None:
+def _row(env, name: str, status: str, *, days: int = 0, others=None, reasons=(), tests=(2, 1), claude=None) -> None:
     folder = shadow.rows_dir(env)
     folder.mkdir(parents=True, exist_ok=True)
     started = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     row = {
         "run": name, "started": started, "status": status, "others": others or {}, "reasons": list(reasons),
+        "claude": claude or {},
         "test_reads": {"apple": {"made": 1, "seen": 1}, "python": {"made": tests[0], "seen": tests[1]}},
     }  # fmt: skip
     (folder / f"{name}.json").write_text(json.dumps(row))
 
 
 def test_the_summary_keeps_the_kinds_of_run_apart(env) -> None:
-    _row(env, "a", "none_seen")
-    _row(env, "b", "reads_seen", others={"head": {"notes": {"read": 2}}})
+    _row(env, "a", "none_seen", claude={"notes": {"read": 41}})
+    _row(env, "b", "reads_seen", others={"head": {"notes": {"read": 2}}}, claude={"notes": {"read": 1}})
     _row(env, "c", "reads_seen", others={"head": {"notes": {"read": 1}}}, reasons=["x"])
     _row(env, "d", "not_recorded", reasons=["x"])
     _row(env, "e", "reads_seen", others={"grep": {"notes": {"read": 9}}}, reasons=[shadow.BURST])
@@ -567,13 +744,35 @@ def test_the_summary_keeps_the_kinds_of_run_apart(env) -> None:
     burst = got.pop("bursts")
     assert [b["others"] for b in burst] == [{"grep": {"notes": {"read": 9}}}] and burst[0]["started"]
     assert got == {
-        "runs": {"reads_seen": 3, "none_seen": 1, "not_recorded": 1},
+        "runs": {"reads_seen": 3, "none_seen": 1, "not_recorded": 2},
+        "claude": {"notes": {"read": 42}},
         "others": {"grep": {"notes": {"read": 9}}, "head": {"notes": {"read": 3}}},
-        "reasons": {"x": 2, shadow.BURST: 1},
+        "reasons": {"x": 2, shadow.BURST: 1, shadow.DAMAGED: 1},
         "test_reads": {"apple": {"made": 5, "seen": 5}, "python": {"made": 10, "seen": 5}},
     }
-    assert len(shadow.rows(env)) == 6
+    assert len(shadow.rows(env)) == 7
     assert shadow.rows({"HOME": "/nonexistent"}) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{", "[]", "3", "{}", "[" * 200_000, '{"started": "2026-12-20T10:00:00", "status": "none_seen"}',
+        '{"started": "2026-12-20T10:00:00+00:00", "status": "fine"}',
+        '{"started": "2026-12-20T10:00:00+00:00", "status": "reads_seen", "others": {"head": {"notes": 3}}}',
+        '{"started": "2026-12-20T10:00:00+00:00", "status": "reads_seen", "claude": [1]}',
+        '{"started": "2026-12-20T10:00:00+00:00", "status": "reads_seen", "test_reads": [1]}',
+        '{"started": "2026-12-20T10:00:00+00:00", "status": "reads_seen", "reasons": 4}',
+    ],
+)  # fmt: skip
+def test_a_damaged_row_is_one_run_not_recorded(env, monkeypatch, text) -> None:
+    _row(env, "good", "none_seen")
+    (shadow.rows_dir(env) / "bad.json").write_text(text)
+    got = shadow.summary(shadow.rows(env, since=datetime.now(UTC) - timedelta(days=1)))
+    assert got["runs"] == {"reads_seen": 0, "none_seen": 1, "not_recorded": 1}
+    assert got["reasons"] == {shadow.DAMAGED: 1}
+    monkeypatch.setenv("HOME", env["HOME"])
+    assert CliRunner().invoke(app, ["sandbox", "note-reads"]).exit_code == 0
 
 
 def test_old_rows_are_pruned(env) -> None:
@@ -594,10 +793,14 @@ def test_the_command(env, monkeypatch) -> None:
     res = run(app, ["sandbox", "note-reads", "shadow"])
     assert res.exit_code == 0 and "system log" in res.output
     _row(env, "b", "reads_seen", others={"head": {"notes": {"read": 2}}}, reasons=["why", shadow.BURST])
+    assert "Claude itself" not in run(app, ["sandbox", "note-reads"]).output
+    _row(env, "c", "none_seen", claude={"notes": {"read": 41}})
     res = run(app, ["sandbox", "note-reads"])
     assert "note reads: shadow" in res.output and "head: notes read 2" in res.output and "1 × why" in res.output
-    assert "1 runs with reads seen" in res.output and "a minimum" in res.output
-    assert "Scout's Python: 1 of 2 reported" in res.output and "in a burst" in res.output
+    assert "1 runs whose commands were seen reading notes, 1 with none seen" in res.output
+    assert "a minimum" in res.output and "left no record at all" in res.output
+    assert "Claude itself, not its commands: notes read 41" in res.output
+    assert "Scout's Python: 2 of 4 reported" in res.output and "in a burst" in res.output
     assert json.loads(run(app, ["sandbox", "note-reads", "--json"]).output)["runs"]["reads_seen"] == 1
     monkeypatch.setenv("SCOUT_MODE", "briefing")
     assert run(app, ["sandbox", "note-reads", "off"]).exit_code == 2

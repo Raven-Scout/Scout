@@ -1,4 +1,4 @@
-"""A run's note reads counted from the real kernel's reports (macOS; spec 2026-12-17 §8).
+"""A run's note reads counted from the real kernel's reports (macOS).
 
 The run brokers' scratch world with the owner's switch on shadow. A small wrapper starts the broker, asks it for the
 profile and launches a stand-in for Claude (a bash script) the way :mod:`scout.agent_runtimes.exec` does: as

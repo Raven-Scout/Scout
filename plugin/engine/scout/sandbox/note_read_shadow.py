@@ -1,10 +1,9 @@
 """Count a scheduled run's reads of the vault's notes outside ``scoutctl kb``, without stopping any.
 
-Spec ``docs/superpowers/specs/2026-12-17-sandbox-vault-read-denial-design.md`` (§8). When the owner turns it on
-(``scoutctl sandbox note-reads shadow``), the run's profile reports each such read to the kernel's log under a tag of
-the run's own (:func:`scout.sandbox.note_reads.with_reports`). The run broker, outside the sandbox, follows that log for
-the run and counts: by program, kind of store, and file or listing. :class:`Recorder` is the broker's side;
-:func:`tighten` is ``broker profile``'s.
+When the owner turns it on (``scoutctl sandbox note-reads shadow``), the run's profile reports each such read to the
+kernel's log under a tag of the run's own (:func:`scout.sandbox.note_reads.with_reports`). The run broker, outside the
+sandbox, follows that log for the run and counts: by program, kind of store, and file or listing. :class:`Recorder` is
+the broker's side; :func:`tighten` is ``broker profile``'s.
 
 One JSON row per run, in the brokers' owner folder, which a run can't write. It holds counts, program names and reasons:
 never a path, a note's name or a command.
@@ -57,6 +56,7 @@ APPLIED_FILE = "note-reads.applied"
 SKIPPED_FILE = "note-reads.skipped"
 CANARY_DIR = "note-reads-test"
 START, BEAT, PYTHON_BEAT = "start", "beat", "beat-python"
+READERS = ("apple", "python")  # whose test reads: Apple's `head`, the engine's Python
 
 LOG = "/usr/bin/log"
 # What a run may wait for this in all: `broker profile` at its start, and the broker's end after it. The limits of the
@@ -72,6 +72,7 @@ JOIN_TIMEOUT_S = 4.0
 CLOSE_S = 2.0  # of END_LIMIT_S, kept for ending the log
 START_RAN_OUT = f"counting wasn't ready within {START_LIMIT_S:.0f} seconds, so the run started without it"
 END_RAN_OUT = f"counting was stopped {END_LIMIT_S:.0f} seconds after the run ended, before it was done"
+ENDED_EARLY = "the run ended before counting was ready"
 BEAT_EVERY_S = 300.0
 # Measured on one busy Mac (macOS 26.5.2): one program reading 5,000 files in 0.3-0.4 s. Of six such bursts `log
 # stream` kept every line of two, and lost 0.2% to 30% of the others, with no word of it. Slower reading wasn't seen to
@@ -88,6 +89,7 @@ _REPORT = re.compile(
 )
 _PROGRAM_DIRS = ("/bin", "/usr/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin")
 _CLAUDE_CHILD = "claude (started by the run)"
+_CLAUDE_NAME = re.compile(r"claude|\d+\.\d+\.\d+")  # the binary, or an installed version of it
 
 
 class Limit:
@@ -146,13 +148,15 @@ class Tree:
         self.wrapper = wrapper
         self.main: set[int] = set()
         self.names: set[str] = set()
+        self.unsure = False  # a read that may have been Claude's own was counted as a command's
 
     @staticmethod
-    def _leader(pid: int) -> bool:
+    def _leader(pid: int) -> bool | None:
+        """Whether ``pid`` leads its session; None when it is gone."""
         try:
             return os.getsid(pid) == pid
         except OSError:
-            return False
+            return None
 
     @staticmethod
     def _parents() -> dict[int, int]:
@@ -164,15 +168,20 @@ class Tree:
 
     def is_main(self, pid: int, name: str) -> bool:
         if pid not in self.main:
-            if self.wrapper is None or not self._leader(pid):
+            leader = self._leader(pid)
+            if self.wrapper is None or not leader:
+                self.unsure |= self.wrapper is None or (leader is None and _CLAUDE_NAME.match(name) is not None)
                 return False
-            with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            try:
                 parents = self._parents()
-                above = parents.get(pid)
-                while above and above != self.wrapper and above > 1 and not self._leader(above):
-                    above = parents.get(above)
-                if above == self.wrapper:
-                    self.main.add(pid)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                self.unsure = True
+                return False
+            above = parents.get(pid)
+            while above and above != self.wrapper and above > 1 and not self._leader(above):
+                above = parents.get(above)
+            if above == self.wrapper:
+                self.main.add(pid)
         if pid in self.main:
             self.names.add(name)
             return True
@@ -233,9 +242,10 @@ class Recorder:
         self.where: list[note_reads.Store] = []
         self.policy_problem: str | None = None
         self.problems: list[str] = []
-        self.test_reads: dict[str, Counter[str]] = {"apple": Counter(), "python": Counter()}
+        self.test_reads: dict[str, Counter[str]] = {reader: Counter() for reader in READERS}
         self.started = datetime.now(UTC)
         self.stop = threading.Event()
+        self.ready = False  # `broker profile` has the tag
         self.ended = threading.Event()  # the log stopped being followed
         self.seen: set[str] = set()
         self.changed = threading.Condition()
@@ -261,7 +271,12 @@ class Recorder:
             self._problem(f"counting couldn't be started ({type(e).__name__})")
             _no_tag(self.dir)
             return
-        self._beats()
+        try:
+            self._beats()
+        except Exception as e:  # noqa: BLE001 - as above
+            self._problem(f"the test reads stopped ({type(e).__name__})")
+            if not self.ready:
+                _no_tag(self.dir)
 
     def prepare(self) -> None:
         self.where, self.policy_problem = note_reads.stores(self.vault, self.env)
@@ -277,6 +292,8 @@ class Recorder:
         # outlive a killed broker until it next had a line to write. The shell lets go of the output, so the output
         # ends when `log` does.
         script = '"$@" & p=$!; exec >&-; read _; kill "$p" 2>/dev/null; wait "$p"'
+        # Only the sandbox's own lines count, not another program's that quotes the tag. The recorder relies on a run
+        # having no access to the system log service: with_reports refuses a profile that leaves it open.
         predicate = f'eventMessage CONTAINS "{self.tag}" AND senderImagePath ENDSWITH "/Sandbox"'
         self.stream = subprocess.Popen(
             ["/bin/sh", "-c", script, "sh", LOG, "stream", "--style", "ndjson", "--timeout", STREAM_MAX,
@@ -352,11 +369,13 @@ class Recorder:
     def _beats(self) -> None:
         limit = Limit(READY_TIMEOUT_S, self.stop)
         while not self._read_and_see(BEAT, 0.5, limit):  # `log stream` takes a moment to start
-            if not limit.left() or self.ended.is_set():
-                self._problem("the system log couldn't be followed")
+            early = self.stop.is_set() and not self.ended.is_set()
+            if early or not limit.left() or self.ended.is_set():
+                self._problem(ENDED_EARLY if early else "the system log couldn't be followed")
                 _no_tag(self.dir)
                 return
         safe_write.atomic_write_text(self.dir / TAG_FILE, self.tag + "\n")
+        self.ready = True
         while not self.stop.wait(BEAT_EVERY_S):
             if self._beat(Limit(END_LIMIT_S, self.stop)) is False:
                 self._problem("a test read during the run was missing from the log")
@@ -381,7 +400,7 @@ class Recorder:
             self._problem(END_RAN_OUT)
         with self.counting:
             self.closed = True
-        if self.counts.others and not self.tree.main:
+        if self.counts.others and self.tree.unsure and not self.tree.main:
             self._problem("Claude's own reads couldn't be told apart from its commands'")
         if self.policy_problem:
             self._problem(self.policy_problem)
@@ -403,13 +422,14 @@ class Recorder:
         with contextlib.suppress(OSError):
             if self.stream.stdin is not None:
                 self.stream.stdin.close()
-        try:
-            self.stream.wait(limit.left(CLOSE_S / 2))
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                os.killpg(self.stream.pid, signal.SIGKILL)  # the shell and `log`: a session of their own
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.stream.wait(limit.left())
+        if self.follower is not None:
+            self.follower.join(limit.left(CLOSE_S / 2))  # its lines end when `log` does
+        # The shell and `log` have a session of their own, and either can be left without the other. Killed before the
+        # shell is waited for, so its number can't be another program's yet.
+        with contextlib.suppress(OSError):
+            os.killpg(self.stream.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self.stream.wait(max(1.0, limit.left()))
         if self.follower is not None:
             self.follower.join(limit.left())
 
@@ -493,10 +513,10 @@ def tighten(vault: Path, broker_dir: Path, run_text: str, env: Mapping[str, str]
     and its row says not recorded and why."""
     from scout.sandbox import launch
 
-    if launch.note_reads(env) != "shadow":
-        return run_text
     why: str | None = None
     try:
+        if launch.note_reads(env) != "shadow":
+            return run_text
         limit = Limit(START_LIMIT_S)
         done: list[tuple[str | None, str | None]] = []
         # On a thread, so a step that has no limit of its own (the vault's policy) can't hold the run up either.
@@ -550,7 +570,34 @@ def _reported(
 # -- what the owner reads -------------------------------------------------------------------------------------------
 
 
+DAMAGED = "the run's row can't be read"
+
+
+def _tally(stores: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    return {str(store): {str(how): int(n) for how, n in hows.items()} for store, hows in stores.items()}
+
+
+def _checked(row: Any) -> dict[str, Any]:
+    """The parts of a row the summary uses. Raises on one that isn't as :meth:`Recorder._write` left it."""
+    if datetime.fromisoformat(row["started"]).tzinfo is None or row["status"] not in (
+        READS_SEEN,
+        NONE_SEEN,
+        NOT_RECORDED,
+    ):
+        raise ValueError("not a row")
+    tests = row.get("test_reads") or {}
+    return {
+        "started": row["started"],
+        "status": row["status"],
+        "reasons": [str(r) for r in row.get("reasons") or []],
+        "claude": _tally(row.get("claude") or {}),
+        "others": {str(program): _tally(stores) for program, stores in (row.get("others") or {}).items()},
+        "test_reads": {k: {n: int((tests.get(k) or {}).get(n, 0)) for n in ("made", "seen")} for k in READERS},
+    }
+
+
 def rows(env: Mapping[str, str], *, since: datetime | None = None) -> list[dict[str, Any]]:
+    """Every run's row, oldest first. A damaged one counts as not recorded, at the time its file was written."""
     out = []
     try:
         names = sorted(p for p in rows_dir(env).iterdir() if p.suffix == ".json")
@@ -558,13 +605,15 @@ def rows(env: Mapping[str, str], *, since: datetime | None = None) -> list[dict[
         return []
     for path in names:
         try:
-            row = json.loads(path.read_text(encoding="utf-8"))
-            started = datetime.fromisoformat(row["started"])
-        except (OSError, ValueError, KeyError, TypeError):
+            written = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            row = _checked(json.loads(path.read_text(encoding="utf-8")))
+        except OSError:
             continue
-        if since is None or started >= since:
+        except Exception:  # noqa: BLE001 - whatever is wrong with it, it is one row
+            row = {"started": written.isoformat(), "status": NOT_RECORDED, "reasons": [DAMAGED]}
+        if since is None or datetime.fromisoformat(row["started"]) >= since:
             out.append(row)
-    return sorted(out, key=lambda r: str(r["started"]))
+    return sorted(out, key=lambda r: datetime.fromisoformat(r["started"]))
 
 
 def _reads(others: Mapping[str, Mapping[str, Mapping[str, int]]]) -> dict[str, Counter[tuple[str, str]]]:
@@ -575,16 +624,20 @@ def _reads(others: Mapping[str, Mapping[str, Mapping[str, int]]]) -> dict[str, C
 
 
 def summary(found: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Runs by status, and the reads a deny would have refused, which are a minimum.
+    """Runs by status, the reads a deny would have refused (``others``) and Claude's own (``claude``), which it would
+    not. Both are a minimum, and a run that left no row is in neither.
 
     ``bursts`` lists the runs that read faster than the log can be trusted to keep, each with its own counts: a deny
     would affect those the most."""
     status: Counter[str] = Counter()
     others: dict[str, Counter[tuple[str, str]]] = {}
     reasons: Counter[str] = Counter()
-    tests: dict[str, Counter[str]] = {"apple": Counter(), "python": Counter()}
+    tests: dict[str, Counter[str]] = {reader: Counter() for reader in READERS}
+    claude: Counter[tuple[str, str]] = Counter()
     bursts = []
     for row in found:
+        for counts in _reads({"claude": row.get("claude") or {}}).values():
+            claude.update(counts)
         status[str(row.get("status"))] += 1
         by_program = row.get("others") or {}
         why = [str(r) for r in row.get("reasons") or []]
@@ -597,7 +650,7 @@ def summary(found: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             others.setdefault(program, Counter()).update(counts)
     return {
         "runs": {k: status.get(k, 0) for k in (READS_SEEN, NONE_SEEN, NOT_RECORDED)},
-        "others": Counts(others=others).to_json()["others"],
+        **Counts(claude=claude, others=others).to_json(),
         "bursts": bursts,
         "reasons": dict(sorted(reasons.items())),
         "test_reads": {k: {"made": c["made"], "seen": c["seen"]} for k, c in tests.items()},

@@ -19,11 +19,13 @@ eval harness), which a run can't set for a later run.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,7 +60,7 @@ def switch(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
         return True, f"{ENV_SWITCH}={raw}"
     try:
         data = json.loads(switch_path(env).read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         return True, "default"
     if isinstance(data, dict) and data.get("scheduled_runs") is False:
         return False, str(switch_path(env))
@@ -68,7 +70,7 @@ def switch(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
 def _switch_file(env: Mapping[str, str] | None) -> dict[str, Any]:
     try:
         data = json.loads(switch_path(env).read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -95,11 +97,40 @@ def set_switch(on: bool, env: Mapping[str, str] | None = None) -> Path:
     return _write_switch({"scheduled_runs": on}, env)
 
 
+SWITCH_LOCK_S = 5.0
+
+
+@contextlib.contextmanager
+def _switch_lock(folder: Path) -> Iterator[None]:
+    """One change to the owner's file at a time, by a lock on its folder, which leaves no lock file behind. After
+    :data:`SWITCH_LOCK_S` the change goes ahead without it: whatever holds the lock, the owner can use the switch."""
+    fd = os.open(folder, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        deadline = time.monotonic() + SWITCH_LOCK_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+            except OSError:
+                break  # a disk with no locks
+        yield
+    finally:
+        os.close(fd)
+
+
 def _write_switch(change: Mapping[str, Any], env: Mapping[str, str] | None) -> Path:
     """The owner's file with ``change`` made and its other keys kept."""
     path = switch_path(env)
-    data = {**_switch_file(env), **change}
     path.parent.mkdir(parents=True, exist_ok=True)
+    with _switch_lock(path.parent):
+        return _replace_switch(path, {**_switch_file(env), **change})
+
+
+def _replace_switch(path: Path, data: Mapping[str, Any]) -> Path:
     # A fresh temp file of our own (mkstemp opens it O_CREAT|O_EXCL, mode 0600), never a fixed name that could
     # already exist as a link to somewhere else; then an atomic rename over the switch.
     fd, tmp = tempfile.mkstemp(prefix=f".{SANDBOX_SWITCH_NAME}.", suffix=".tmp", dir=path.parent)

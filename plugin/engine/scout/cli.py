@@ -335,9 +335,9 @@ def cli_sandbox_note_reads(
     """Count scheduled runs' reads of the vault's notes outside `scoutctl kb` (shadow), or stop counting (off).
 
     Shadow refuses nothing. The counts name programs and kinds of store, never a note, and are a minimum: macOS doesn't
-    report every read. While it is on, macOS's own
-    system log on this Mac holds the names of the files read; runs can't read that log. The owner only: a scheduled or
-    engine-launched run is refused (exit 2).
+    report every read, and a run can be missing altogether. While it is on, macOS's own system log on this Mac holds
+    the names of the files read; runs can't read that log. The owner only: a scheduled or engine-launched run is
+    refused (exit 2).
     """
     import json
     import os
@@ -370,10 +370,11 @@ def cli_sandbox_note_reads(
     runs = state["runs"]
     typer.echo(f"note reads: {state['state']}")
     typer.echo(
-        f"last {days} days: {runs['reads_seen']} runs with reads seen, {runs['none_seen']} with none seen, "
-        f"{runs['not_recorded']} not recorded"
+        f"last {days} days: {runs['reads_seen']} runs whose commands were seen reading notes, "
+        f"{runs['none_seen']} with none seen, {runs['not_recorded']} not recorded"
     )
     typer.echo("  The counts are a minimum: macOS doesn't report every read, so none seen doesn't mean none were made.")
+    typer.echo("  A run that left no record at all is missing from them.")
 
     def show(others: dict[str, dict[str, dict[str, int]]], indent: str) -> None:
         for program, stores in others.items():
@@ -381,6 +382,8 @@ def cli_sandbox_note_reads(
             typer.echo(f"{indent}{program}: {', '.join(parts)}")
 
     show(state["others"], "  ")
+    if state["claude"]:
+        show({"Claude itself, not its commands": state["claude"]}, "  ")
     for burst in state["bursts"]:
         typer.echo(f"  in a burst, run started {burst['started']}:")
         show(burst["others"], "    ")
