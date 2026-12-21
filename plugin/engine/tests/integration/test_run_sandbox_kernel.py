@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1336,3 +1337,51 @@ def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> N
     listing.write_text("{")  # and the marketplace's own: the whole folder
     refused()
     assert world.sh(f"echo x > '{market}/other.md'").returncode != 0
+
+
+CLONE = """
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+how, source, to = sys.argv[1:]
+if how == "path":
+    failed = libc.clonefile(os.fsencode(source), os.fsencode(to), 0)
+else:
+    failed = libc.fclonefileat(os.open(source, os.O_RDONLY), -2, os.fsencode(to), 0)  # -2: AT_FDCWD
+if failed:
+    sys.exit(os.strerror(ctypes.get_errno()))
+"""
+
+
+@pytest.mark.parametrize("how", ["path", "descriptor"])
+def test_a_run_clones_a_file_and_never_a_folder(world: World, how: str) -> None:
+    out = world.root / "out"
+    (out / "tree" / "deep").mkdir(parents=True)
+    (out / "tree" / "deep" / "f").write_text("kept\n")
+    (world.root / "clone.py").write_text(CLONE)
+
+    def clone(source: Path, to: Path) -> subprocess.CompletedProcess[str]:
+        return world.sh(f"{shlex.quote(sys.executable)} -I '{world.root}/clone.py' {how} '{source}' '{to}'")
+
+    for folder in (out / "tree", out / "tree" / "deep", world.vault, world.home):
+        res = clone(folder, out / "copy")
+        assert res.returncode != 0 and "not permitted" in res.stderr, (folder, res.stderr)
+        assert not (out / "copy").exists()
+    res = clone(out / "tree" / "deep" / "f", out / "one")
+    assert res.returncode == 0 and (out / "one").read_text() == "kept\n", res.stderr
+
+
+def test_a_run_still_copies_a_folder(world: World) -> None:
+    out = world.root / "out"
+    (out / "tree" / "deep").mkdir(parents=True)
+    (out / "tree" / "deep" / "f").write_text("kept\n")
+    python = shlex.quote(sys.executable)
+    for n, command in enumerate(
+        (
+            "cp -R '{a}' '{b}'", "cp -Rp '{a}' '{b}'", "ditto '{a}' '{b}'", "rsync -a '{a}/' '{b}/'",
+            f"{python} -Ic \"import shutil; shutil.copytree('{{a}}', '{{b}}')\"",
+            "cp -R '{a}' '{b}.x' && mv '{b}.x' '{b}'",
+        )
+    ):  # fmt: skip
+        to = out / f"copy-{n}"
+        res = world.sh(command.format(a=out / "tree", b=to))
+        assert (to / "deep" / "f").read_text() == "kept\n", (command, res.stderr)
