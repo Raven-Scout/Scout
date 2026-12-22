@@ -368,7 +368,7 @@ def cli_set_actual(
 
 @app.command("list")
 def cli_list(
-    path: Path | None = typer.Argument(None),
+    path: Path | None = typer.Argument(None, help=_PATH_HELP),
     include_done: bool = typer.Option(False, "--include-done", help="Also list items already marked done."),
     priority: str | None = typer.Option(
         None, "--priority", help="Only items of this priority: high, medium, low, or its emoji (🔴 🟡 🟢)."
