@@ -180,6 +180,10 @@ SECRETS_READABLE: tuple[str, ...] = hook_paths.TELEGRAM_SECRETS
 
 # The ways out of a sandbox (spec §3): a daemon or service that runs a command for its client, outside it.
 SPAWN_EXECS: tuple[str, ...] = ("/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript")
+# git's credential helpers, by name, wherever they are installed (Xcode, the command line tools, Homebrew): a scheduled
+# run's git doesn't use the owner's sign-in, and the brokers, which do, run outside the sandbox. The kernel matches the
+# program a link leads to, in any case.
+CREDENTIAL_HELPERS_RX = "/git-credential-[^/]*$"
 SPAWN_MACH: tuple[str, ...] = ("com.apple.coreservices.launchservicesd",)
 SPAWN_SOCKETS: tuple[str, ...] = (r"docker\.sock$", r"^/private/tmp/tmux-[0-9]+/", r"/\.?screens?/")
 SPAWN_WRITE_TREES: tuple[str, ...] = ("/private/var/at", "/usr/lib/cron")
@@ -729,7 +733,9 @@ def render(rules: Sequence[Rule], *, network: str = "") -> str:
         NO_FOLDER_CLONES,
         "(deny job-creation)",
         "(deny appleevent-send)",
-        "(deny process-exec\n" + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS) + ")",
+        "(deny process-exec\n"
+        + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS)
+        + f'\n  (regex #"{CREDENTIAL_HELPERS_RX}"))',
         "(deny mach-lookup\n"
         + "\n".join(f"  (global-name {_quote(n)})" for n in (*SPAWN_MACH, *SYSTEM_LOG_MACH))
         + ")",
