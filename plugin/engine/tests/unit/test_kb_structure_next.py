@@ -444,14 +444,24 @@ TEAM = "['group:team']"
 
 
 @pytest.mark.parametrize("scope", ["org", TEAM], ids=["org", "group"])
-@pytest.mark.parametrize("glob", ["knowledge-base/sources/*/*-shared.md", "knowledge-base/**/x-*.md"])
-def test_a_wildcard_default_does_not_hide_a_person_default_on_sources(kb_repo, glob: str, scope: str) -> None:
+def test_a_wildcard_default_does_not_hide_a_person_default_on_sources(kb_repo, scope: str) -> None:
     """A meeting note's ceiling leaves nothing of the first scope, but the person default is the real match."""
+    glob = "knowledge-base/sources/*/*-shared.md"
     kb_repo.write(f"{P}/widgets/widgets.md", page("widgets", as_of=None))
     kb_repo.write("scout-config.yaml", _defaults((glob, scope)))
     assert picked(kb_repo.root) == "widgets"
     kb_repo.write("scout-config.yaml", _defaults((glob, scope), ("knowledge-base/sources/2026-09/**", ALEX)))
     assert picked(kb_repo.root) is None
+
+
+@pytest.mark.parametrize("scope", ["org", TEAM], ids=["org", "group"])
+def test_a_wildcard_default_across_folders_does_not_hide_a_person_default_on_sources(kb_repo, scope: str) -> None:
+    """The sources check on its own: this glob reaches the project folder too, which stops the pass by itself."""
+    first = ("knowledge-base/**/x-*.md", scope)
+    kb_repo.write("scout-config.yaml", _defaults(first))
+    assert not structure._new_sources_shared(load_policy(kb_repo.root), DAY)
+    kb_repo.write("scout-config.yaml", _defaults(first, ("knowledge-base/sources/2026-09/**", ALEX)))
+    assert structure._new_sources_shared(load_policy(kb_repo.root), DAY)
 
 
 @pytest.mark.parametrize("first", ["knowledge-base/sources/**", "knowledge-base/**", "**"])
