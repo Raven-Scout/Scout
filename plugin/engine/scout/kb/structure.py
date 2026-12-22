@@ -608,18 +608,34 @@ def _sources_wide(share_glob: str) -> str:
     return f"{sources}**" if reaches and ("*" in last or "?" in last) else probe_glob
 
 
-def _always_first(share_glob: str, probe_glob: str, rel: str) -> bool:
-    """Whether a default on ``share_glob`` takes every note ``rel`` stands for, not only the
-    names ``probe_glob`` opened it up to: no default behind it can apply then."""
-    folder = share_glob.removesuffix("**")
-    whole = folder != share_glob and not re.search(r"[*?]", folder) and (not folder or folder.endswith("/"))
-    return share_glob == probe_glob or (whole and rel.startswith(folder))
+def _always_first(share_glob: str, rel: str, every: tuple[str, int] | None) -> bool:
+    """Whether a default on ``share_glob`` takes every note the probe at ``rel`` stands for: no default behind it
+    can apply to any of them then. ``every`` is those notes, as a folder and how many levels below it they sit;
+    None: ``rel`` alone. Only a glob that plainly takes them all counts, so a doubt leaves the next default to be
+    tried too."""
+    if every is None:
+        return glob_match(share_glob, rel)
+    folder, levels = every
+    names = "/*" * levels
+    if share_glob.endswith(names) and glob_match(share_glob.removesuffix(names), folder):
+        return True
+    root = share_glob.removesuffix("**")
+    if root == share_glob or (root and not root.endswith("/")):
+        return False
+    parts = folder.split("/")
+    return not root or any(glob_match(root[:-1], "/".join(parts[:n])) for n in range(1, len(parts) + 1))
 
 
 def _probe_wider(
-    policy: Policy, rel: str, text: str | None, scope: FederationScope, widen: Callable[[str], str] = _any_file_name
+    policy: Policy,
+    rel: str,
+    text: str | None,
+    scope: FederationScope,
+    widen: Callable[[str], str] = _any_file_name,
+    every: tuple[str, int] | None = None,
 ) -> bool:
-    """Whether a note a rebuild writes at ``rel``, whatever it names it, could be shared wider than ``scope``.
+    """Whether a note a rebuild writes at ``rel``, or at any of the places it stands for (``every``, as
+    :func:`_always_first` reads it), could be shared wider than ``scope``.
 
     ``widen`` opens up the policy's globs for that. ``federation_defaults`` is first match
     wins, and one opened up here can match where the owner's own glob wouldn't, so each
@@ -637,7 +653,7 @@ def _probe_wider(
         probe = dataclasses.replace(alone, federation_defaults=(dataclasses.replace(default, glob=glob),))
         if _wider(classify(rel, text, probe), scope):
             return True
-        if _always_first(default.glob, glob, rel):
+        if _always_first(default.glob, rel, every):
             return False
     return False
 
@@ -647,7 +663,10 @@ def _new_sources_shared(policy: Policy, day: dt.date, scope: FederationScope = "
     page's; ``none``: shared at all). They sit outside every project folder, and a folder
     ceiling can depend on the note's ``kind``, so each kind is checked."""
     rel = f"{KB_PREFIX}sources/{day:%Y-%m}/{day}-new-note.md"
-    return any(_probe_wider(policy, rel, f"---\nkind: {kind}\n---\n", scope, _sources_wide) for kind in _SOURCE_KINDS)
+    every = (f"{KB_PREFIX}sources", 2)  # any month: <month>/<note>
+    return any(
+        _probe_wider(policy, rel, f"---\nkind: {kind}\n---\n", scope, _sources_wide, every) for kind in _SOURCE_KINDS
+    )
 
 
 def _may_declare_a_share(text: str | None) -> bool:
@@ -682,7 +701,8 @@ def _rebuild_writes_into_a_share(
     if a rule matches its path or :func:`_may_declare_a_share`: with neither, nothing
     can make it shared."""
     for sub in sorted(cfg.allowed_dirs | _STEP_DIRS):
-        if _probe_wider(policy, f"{folder.rel}/{sub}/{folder.name}-new-note.md", None, scope):
+        into = f"{folder.rel}/{sub}"
+        if _probe_wider(policy, f"{into}/{folder.name}-new-note.md", None, scope, every=(into, 1)):
             return True
     # The one note the step names itself, so an exact share on it counts.
     if _probe_wider(policy, f"{folder.rel}/knowledge/{folder.name}-decisions.md", None, scope):

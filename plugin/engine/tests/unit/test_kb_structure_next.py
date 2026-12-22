@@ -462,15 +462,58 @@ def test_a_default_on_every_source_note_does_shadow_the_one_behind_it(kb_repo, f
     assert not structure._new_sources_shared(load_policy(kb_repo.root), day)
 
 
+DAY = dt.date(2026, 12, 22)
+SOURCES = "knowledge-base/sources"
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        f"{SOURCES}/2026-12/**",
+        f"{SOURCES}/2026-12/*",
+        f"{SOURCES}/2026-1?/**",
+        f"{SOURCES}/2026-12/2026-12-22-new-note.md",
+        f"{SOURCES}/*/2026-12-22-new-note.md",
+    ],
+)
+def test_a_default_on_one_month_or_name_does_not_hide_one_on_another_month(kb_repo, first: str) -> None:
+    """A rebuild files a source note under its own date, so the current month's default says nothing of the rest."""
+    older = (f"{SOURCES}/2026-11/**", ALEX)
+    for entries in ([(first, TEAM), older], [older, (first, TEAM)], [older]):
+        kb_repo.write("scout-config.yaml", _defaults(*entries))
+        assert structure._new_sources_shared(load_policy(kb_repo.root), DAY), entries
+    kb_repo.write("scout-config.yaml", _defaults((first, TEAM)))  # a source note's ceiling leaves no group
+    assert not structure._new_sources_shared(load_policy(kb_repo.root), DAY)
+
+
+@pytest.mark.parametrize("first", [f"{SOURCES}/**", f"{SOURCES}/*/*", "knowledge-base/*/*/*", "*/**"])
+def test_a_default_on_every_month_hides_the_ones_behind_it_and_not_before_it(kb_repo, first: str) -> None:
+    every, older = (first, TEAM), (f"{SOURCES}/2026-11/**", ALEX)
+    kb_repo.write("scout-config.yaml", _defaults(every, older))
+    assert not structure._new_sources_shared(load_policy(kb_repo.root), DAY)
+    kb_repo.write("scout-config.yaml", _defaults(older, every))
+    assert structure._new_sources_shared(load_policy(kb_repo.root), DAY)
+
+
+def test_a_default_on_one_name_does_not_hide_the_one_on_its_project_folder(kb_repo) -> None:
+    folder = f"{P}/widgets/knowledge"
+    note = f"{folder}/widgets-new-note.md"
+    kb_repo.write("scout-config.yaml", _defaults((note, TEAM), (f"{folder}/**", ALEX)))
+    policy = load_policy(kb_repo.root)
+    assert structure._probe_wider(policy, note, None, ("group:team",), every=(folder, 1))
+    assert not structure._probe_wider(policy, note, None, ("group:team",))  # that one note only
+
+
 def test_a_wildcard_default_does_not_hide_a_wider_one_in_the_project_folder(kb_repo) -> None:
     folder = f"{P}/widgets/knowledge"
     note = f"{folder}/widgets-new-note.md"
     kb_repo.write("scout-config.yaml", _defaults((f"{folder}/x-*.md", TEAM), (f"{folder}/**", ALEX)))
     policy = load_policy(kb_repo.root)
-    assert structure._probe_wider(policy, note, None, ("group:team",))
-    kb_repo.write("scout-config.yaml", _defaults((f"{folder}/**", TEAM), (f"{folder}/**", ALEX)))
-    policy = load_policy(kb_repo.root)
-    assert not structure._probe_wider(policy, note, None, ("group:team",))
+    assert structure._probe_wider(policy, note, None, ("group:team",), every=(folder, 1))
+    for first in (f"{folder}/**", f"{folder}/*", f"{P}/*/knowledge/*", f"{P}/**"):
+        kb_repo.write("scout-config.yaml", _defaults((first, TEAM), (f"{folder}/**", ALEX)))
+        policy = load_policy(kb_repo.root)
+        assert not structure._probe_wider(policy, note, None, ("group:team",), every=(folder, 1)), first
 
 
 @pytest.mark.parametrize(
