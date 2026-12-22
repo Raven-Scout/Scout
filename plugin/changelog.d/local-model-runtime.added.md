@@ -7,14 +7,23 @@
     connectors may leave Claude Code). The server and the model are kept in a record runs can't write, and a run
     whose settings name another is skipped (`local_target_changed`).
   - The endpoint must be plain http on this machine. The session carries a dummy key and never your Claude sign-in,
-    and `agent-runtime exec` refuses to start anything else.
+    gets only a short list of environment variables, and uses the one model for its subagents too, which needs Claude
+    Code 2.1.257 or newer. `agent-runtime exec` refuses to start anything else.
+  - Only the model's traffic stays on your machine. Web tools, MCP servers and Slack or Telegram messages work as in
+    any other run. Scout takes the server's word for where the model runs.
+  - **It has not been tried with a real model yet**, only with stand-in servers.
+  - A run is skipped when a Claude Code settings file names another server, provider or model
+    (`local_settings_conflict`). That includes a default model you saved with `/model`: take it out to use a local one.
   - A run is skipped when the server isn't answering (`endpoint_unavailable`), or doesn't say that it runs the model
     on this machine (`model_not_local`): Ollama's cloud models, a proxy and a gateway are refused. Run health says
     why. Scout doesn't start the server.
   - A slot set to a local model never moves to Claude Code when its runtime can't be resolved: the run is skipped
     (`local_unresolved`).
   - A local run has no claude.ai connectors and no spend cap, so the run timeout and daily token ceiling apply. Its
-    usage row keeps the tokens and records $0, so the budget ignores it.
+    usage row keeps the tokens and records $0, so the budget ignores it. A Lab experiment it starts can't make metered
+    model calls, since those go to Anthropic. An error from its server isn't reported as a Claude login or limit.
+  - A one-off run (`scoutctl schedule run-once`, `/scout-research`) uses `agent_runtimes.default`, not a slot's
+    setting, and now prints which agent runtime it will use before it starts.
 - **The eval harness can measure a local model** (`scripts/eval.sh run --endpoint http://127.0.0.1:<port>
   --model <name> [--timeout <seconds>]`, `compare-models --b-endpoint …`). The session runs on the synthetic
   vault as before, and is stopped unless it reports that it is on the dummy key.
