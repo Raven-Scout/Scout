@@ -166,7 +166,8 @@ def tree() -> Scan:
 
 
 def _top_level_names() -> set[str]:
-    return {s.key.split(".")[0] for s in tc.SCHEMA} | {a.split(".")[0] for s in tc.SCHEMA for a in s.aliases}
+    keys = [s.key for s in tc.SCHEMA] + [a for s in tc.SCHEMA for a in s.aliases] + sorted(tc.OPEN_SECTIONS)
+    return {k.split(".")[0] for k in keys}
 
 
 def test_every_typed_read_names_a_key_the_schema_defines(tree: Scan) -> None:

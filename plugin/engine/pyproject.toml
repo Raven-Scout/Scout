@@ -71,10 +71,22 @@ strict = false
 warn_unused_ignores = true
 
 # Strict checking, module by module, starting with new code (#943). Never globally: add a module here once
-# `mypy scout` passes with it listed.
+# `mypy scout` passes with it listed. These are `--strict`'s per-module flags spelled out: `strict = true` in an
+# override switches strict on for every module (mypy 2.4), and its global-only flags (warn_unused_configs,
+# warn_redundant_casts) can't be set per module.
 [[tool.mypy.overrides]]
 module = ["scout.typed_config"]
-strict = true
+disallow_any_generics = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+warn_return_any = true
+no_implicit_reexport = true
+strict_equality = true
+extra_checks = true
 
 # Textual is in the [full] extras, not [dev]. CI lint runs in a [dev]-only
 # environment to keep that job lean, so its mypy invocation cannot resolve
