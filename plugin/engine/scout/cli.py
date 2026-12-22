@@ -5968,8 +5968,11 @@ def _register_agent_runtime() -> None:
             raise typer.Exit(126) from e
         except ConfigError as e:
             # The adapter refused the launch (a bad model, a renamed binary, no run home for a runtime that needs
-            # one): a refusal, never a traceback.
-            typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+            # one): a refusal, never a traceback. One with a code of its own is named, as the check above names it.
+            # A local run got past that check a moment ago, so what is left is its server.
+            fallback = "endpoint_unavailable" if _exec.is_local(adapter) else f"can't start {adapter.display_name}"
+            what = getattr(e, "refusal_code", None) or fallback
+            typer.echo(f"[scout:agent-runtime] {what}: {e}", err=True)
             raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)
 

@@ -58,7 +58,8 @@ _RUNNER_FIX = [
     # Record how the run ended, from the wrapper, out-of-band.
     'OUTCOME="$SCOUT_DIR/scripts/run-outcome.sh"',
     # (as a timed step of run-events.jsonl since #941)
-    'scout_step outcome "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true',
+    'scout_step outcome "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" '
+    '${SCOUT_RUN_OUTCOME:+"$SCOUT_RUN_OUTCOME"} >> "$LOG_FILE" 2>&1 || true',
     # Connector-health roll-up, so the surface refreshes even when a run dies early.
     # The runner calls the engine directly; no vault helper is involved.
     'scout_step connector_health "$SCOUTCTL_BIN" connector-health-report >> "$LOG_FILE" 2>&1 || true',

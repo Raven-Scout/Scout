@@ -220,3 +220,4 @@ Reads whose variable name is worked out at run time, and the names they can be.
 | --- | --- |
 | `SCOUT_DIR` | The vault path rendered into each run script: a shell variable the scripts it sources read too, never exported (the run's environment carries `SCOUT_DATA_DIR`). |
 | `SCOUT_LEASE_SKIP` | A shell variable `scout_lease_acquire` (in the sourced `scout-lock.sh`) sets for the run script that sourced it; never exported. |
+| `SCOUT_RUN_OUTCOME` | A shell variable the sourced `scout-lock.sh` sets for the run script: the outcome of a run it skipped, for the run's ledger row; empty at the start and never exported. |

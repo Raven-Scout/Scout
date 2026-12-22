@@ -888,3 +888,31 @@ def test_its_servers_401_or_limit_isnt_claudes(line: str) -> None:
     )
     assert claudes.kind in (FailureKind.AUTH, FailureKind.USAGE_LIMIT)
     assert ours.kind is FailureKind.OTHER and ours.resets_at is None
+
+
+@pytest.mark.parametrize(
+    ("raised", "code"),
+    [
+        (SettingsConflict("a settings file names another server"), "local_settings_conflict"),
+        (ConfigError("the server stopped"), "endpoint_unavailable"),
+    ],
+)
+def test_a_launch_refused_after_the_check_names_its_code(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: ConfigError, code: str
+) -> None:
+    """The runner records the run as skipped for that reason (scout-lock.sh's scout_session_refused)."""
+
+    def refuse(*_a: object, **_k: object) -> int:
+        raise raised
+
+    claude = tmp_path / "claude"
+    claude.write_text("#!/bin/sh\n", encoding="utf-8")
+    claude.chmod(0o755)
+    monkeypatch.setattr(rt_check, "check", lambda *_a, **_k: None)
+    monkeypatch.setattr(rt_exec, "run", refuse)
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
+    rc, out = _cli(
+        "agent-runtime", "exec", "--runtime", registry.LOCAL, "--bin", str(claude),
+        "--model", "inkling-2-mini", "--name", "r", "-p", "hi",
+    )  # fmt: skip
+    assert rc == 3 and f"[scout:agent-runtime] {code}: {raised}" in out

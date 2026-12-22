@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -111,8 +112,8 @@ def _stub_scoutctl(
         f'echo "$*" >> "{calls}"\n'
         f'if [ "$1 $2" = "agent-runtime resolve" ]; then {answer}; fi\n'
         f'if [ "$1 $2 $3" = "agent-runtime home prepare" ]; then {home}; fi\n'
-        'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] endpoint_unavailable: stub"; '
-        f"exit {check_rc}; fi\n"
+        f'if [ "$1 $2" = "agent-runtime check" ] && [ {check_rc} -ne 0 ]; then '
+        f'echo "[scout:agent-runtime] endpoint_unavailable: stub"; exit {check_rc}; fi\n'
         'if [ "$1 $2" = "model resolve" ]; then echo sonnet; exit 0; fi\n'
         f'if [ "$1 $2" = "sandbox profile" ]; then {sandbox}; fi\n'
         "exit 0\n",
@@ -555,3 +556,50 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     assert x_env["SCOUT_AGENT_RUNTIME"] == "claude-code"
     assert "SCOUT_AGENT_BIN" not in x_env  # the wrapper drops it before any attempt
     assert x_env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"
+
+
+def _refusing_wrapper(scout_dir: Path, *, says: str, exit_code: int = 3) -> None:
+    """A wrapper whose session step wrote *says* to the run log and exited *exit_code*."""
+    stub = scout_dir / "scripts" / "claude-with-retry.sh"
+    stub.write_text(f"#!/bin/bash\nprintf '%s\\n' {shlex.quote(says)} >> \"$1\"\nexit {exit_code}\n", encoding="utf-8")
+    stub.chmod(0o755)
+
+
+STOPPED = "[scout:agent-runtime] endpoint_unavailable: the local model server isn't answering"
+
+
+@pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
+def test_a_server_that_stops_before_the_session_is_a_skip_with_its_reason(
+    tmp_path: Path, name: str, slot_key: str
+) -> None:
+    scout_dir, script, calls, _ = _setup(tmp_path, name, resolve="claude-code-local", sandbox=ENFORCED)
+    _refusing_wrapper(scout_dir, says=STOPPED)
+    result = subprocess.run([str(script)], env=_sandboxed_env(slot_key), capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    row = _outcomes(scout_dir)[-1]
+    assert (row["outcome"], row["runtime_refusal"], row["exit_code"]) == ("skipped_runtime", "endpoint_unavailable", 0)
+    failures = scout_dir / ".scout-logs" / "failures.log"
+    assert not failures.exists() or "FAILED with exit code" not in failures.read_text(encoding="utf-8")
+    # Nothing for the budget check to back off from, and every step after the session still ran.
+    cost = [line for line in calls.read_text(encoding="utf-8").splitlines() if line.startswith("budget record-run")]
+    assert cost and all(line.endswith("--exit-code 0") for line in cost)
+    assert "changes scan" in calls.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("resolve", "says", "exit_code"),
+    [
+        ("claude-code-local", "the session failed", 3),  # no refusal line
+        ("claude-code-local", STOPPED, 1),  # a session's own exit
+        ("claude-code-local", f"=== Claude retry attempt 2/3 at noon ===\n{STOPPED}", 3),  # an attempt had started
+        ("claude-code", STOPPED, 3),
+    ],
+)
+def test_a_session_that_failed_is_still_a_failure(tmp_path: Path, resolve: str, says: str, exit_code: int) -> None:
+    name, slot_key = RUNNERS[0]
+    scout_dir, script, _calls, _ = _setup(tmp_path, name, resolve=resolve, sandbox=ENFORCED)
+    _refusing_wrapper(scout_dir, says=says, exit_code=exit_code)
+    subprocess.run([str(script)], env=_sandboxed_env(slot_key), capture_output=True, text=True, timeout=60)
+    row = _outcomes(scout_dir)[-1]
+    assert (row["outcome"], row["exit_code"]) == ("failed", exit_code)
+    assert "runtime_refusal" not in row

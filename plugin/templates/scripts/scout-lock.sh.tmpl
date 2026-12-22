@@ -170,6 +170,21 @@ LOCK_PID=""
 SCOUT_LOCK_STALLED=0
 SCOUT_LOCK_SESSION_PIDS=""
 
+# scout_session_refused: whether `agent-runtime exec` refused the run (exit 3 and its own `<code>: <reason>`
+# line) before any session started: a model server that stopped, or a setting that changed, since the runner's
+# check. Called once, after the session step. The run is then a skip with that reason, as if the check had
+# refused it: EXIT_CODE goes to 0, so the budget check doesn't back off from it as from a failure. Every step
+# after the session still runs, the integrity check too. A run that got past one attempt did start a session,
+# so a refusal of its retry stays a failure. claude-code has no such check and is never judged here.
+scout_session_refused() {
+    [ "${EXIT_CODE:-0}" -eq 3 ] && [ "${SCOUT_AGENT_RUNTIME:-claude-code}" != "claude-code" ] || return 0
+    grep -q '^=== Claude retry attempt ' "$LOG_FILE" 2>/dev/null && return 0
+    grep -qE '^\[scout:agent-runtime\] [a-z][a-z0-9_]*: ' "$LOG_FILE" 2>/dev/null || return 0
+    echo "=== agent runtime $SCOUT_AGENT_RUNTIME refused before any session started (see above) — skipping this run ===" >> "$LOG_FILE"
+    SCOUT_RUN_OUTCOME=skipped_runtime
+    EXIT_CODE=0
+}
+
 # A deliberate skip still records how the run ended (#401). Without a row in
 # .scout-logs/run-outcomes.jsonl, `scoutctl health` reads the fired slot as
 # silent (slot.fired_silent) for a run that was skipped on purpose.

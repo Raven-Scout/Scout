@@ -1243,5 +1243,9 @@ NOT_ENV: dict[str, str] = {
         "A shell variable `scout_lease_acquire` (in the sourced `scout-lock.sh`) sets for the run script that "
         "sourced it; never exported."
     ),
+    "SCOUT_RUN_OUTCOME": (
+        "A shell variable the sourced `scout-lock.sh` sets for the run script: the outcome of a run it skipped, "
+        "for the run's ledger row; empty at the start and never exported."
+    ),
 }
 """``SCOUT_*`` names in the code that are not environment variables: name -> what they are."""
