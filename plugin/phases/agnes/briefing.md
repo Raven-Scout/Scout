@@ -53,7 +53,7 @@ In lists and notes, text between `//==<<` and `>>==//` is a comment by {{USER_NA
 Work out the start once, before the first source, with the date of the previous list:
 
 ```bash
-python3 - YYYY-MM-DD <<'PY'
+python3 -I - YYYY-MM-DD <<'PY'
 import sys
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -95,7 +95,7 @@ This run has a limit on its calls, and a run that reaches it posts nothing. Make
 1. Read the sources with searches. Open a single thread, issue or pull request only when it can change an item.
 2. Then write a first version of all three files, in the shapes under *Write the Three Files*, and improve them from there. That way there is always something to post.
 3. Cross-check only these: a new candidate, an item in 🔴, one that is due within 7 days or overdue, and one that this run found something about. Look first in what you have already read, and search again only for what that doesn't answer.
-4. Carry every other item over without a search and without a marker. Only time can move it: a deadline that came near, or a wait of 2 working days. Look for the reply before you move one for waiting.
+4. Carry every other item over without a search and without a marker. Only time can move it: a deadline that came near, or a wait of 2 working days. Look for the reply before you move one for waiting. If you can't look, leave it where it is.
 5. At about 170 calls, stop checking and finish. Say in one line under *Please check* what you didn't get to.
 
 ## How to read the rules below
@@ -379,11 +379,13 @@ If `run.json` lists no connectors, write `{}`.
 1. **No item was dropped.** Run this with the previous list's date:
 
    ```bash
-   tags=$(scripts/scoutctl kb read action-items/action-items-YYYY-MM-DD.md | grep -E '^- \[ \]' | grep -oE '\[#[A-Za-z0-9]+\]' | sort -u)
-   echo "$(echo "$tags" | grep -c .) open tags in the previous list"
-   echo "$tags" | while read -r tag; do
-     grep -E '^- \[[ x]\]' "{{OUT_DIR}}/actions.md" | grep -qF -- "$tag" || echo "missing: $tag"
-   done
+   python3 -I - action-items/action-items-YYYY-MM-DD.md "{{OUT_DIR}}/actions.md" <<'PY'
+   import re, sys
+   before, now = (open(p, encoding="utf-8").read() for p in sys.argv[1:])
+   tags = sorted(set(re.findall(r"^[ \t]*- \[ \]\s+(\[#\w+\])", before, re.M)))
+   kept = set(re.findall(r"^[ \t]*- \[[ xX]\]\s+(\[#\w+\])", now, re.M))
+   print(len(tags), "open tags before, missing now:", *([x for x in tags if x not in kept] or ["none"]))
+   PY
    ```
 
    Put each missing item back, open or finished, until none is missing. Then look through the previous list for open items without a tag.

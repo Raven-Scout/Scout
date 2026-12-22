@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import textwrap
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -204,7 +205,15 @@ def test_the_commands_name_the_real_folder_and_command(tmp_path: Path, full: Ass
 
 @pytest.mark.parametrize(
     ("out", "command"),
-    [(Path("out"), SCOUTCTL), (OUT, ""), (OUT, "  "), (OUT, "scoutctl\nrm x"), (OUT, "`scoutctl`")],
+    [
+        (Path("out"), SCOUTCTL),
+        (Path('/a "b'), SCOUTCTL),
+        (Path("/a$b"), SCOUTCTL),
+        (OUT, ""),
+        (OUT, "  "),
+        (OUT, "scoutctl\nrm x"),
+        (OUT, "`scoutctl`"),
+    ],
 )
 def test_a_folder_or_command_the_text_cannot_use_is_an_error(tmp_path: Path, out: Path, command: str) -> None:
     with pytest.raises(ConfigError, match="output folder|scoutctl command"):
@@ -253,26 +262,25 @@ def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing,
     [
         (
             "- [ ] [#KEPT] **One**\n- [ ] [#LOST] **Two**\n- [ ] [#DONE] **Three**\n- [x] [#OLD] **Four**\n",
-            ["3 open tags in the previous list", "missing: [#LOST]"],
+            "3 open tags before, missing now: [#LOST]",
         ),
-        ("", ["0 open tags in the previous list"]),
+        ("- [ ] [#KEPT] **One**\n", "1 open tags before, missing now: none"),
+        ("", "0 open tags before, missing now: none"),
     ],
 )
-def test_the_check_before_finish_names_a_dropped_item(tmp_path: Path, previous: str, expected: list[str]) -> None:
+def test_the_check_before_finish_names_a_dropped_item(tmp_path: Path, previous: str, expected: str) -> None:
+    """A tag that another item only mentions is still missing."""
     out = tmp_path / "my out"
     out.mkdir()
     (out / "actions.md").write_text(
-        "- [ ] [#KEPT] **One**\n  - Refs: [#LOST]\n- [x] [#DONE] **Three**\n",
-        encoding="utf-8",
+        "- [ ] [#KEPT] **One**\n  - Refs: [#LOST]\n- [x] [#DONE] **Three**\n", encoding="utf-8"
     )
-    (tmp_path / "previous.md").write_text(previous, encoding="utf-8")
-    fake = tmp_path / "scoutctl"
-    fake.write_text(f'#!/bin/sh\ncat "{tmp_path}/previous.md"\n', encoding="utf-8")
-    fake.chmod(0o755)
-    text = assemble_briefing(_cfg(tmp_path, set()), plugin_root=PLUGIN_ROOT, out_dir=out, scoutctl=str(fake)).text
-    command = _block(text, "### Before You Run Finish")
-    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=False)
-    assert [line.strip() for line in done.stdout.splitlines()] == expected, done.stderr
+    (tmp_path / "action-items").mkdir()
+    (tmp_path / "action-items/action-items-YYYY-MM-DD.md").write_text(previous, encoding="utf-8")
+    text = assemble_briefing(_cfg(tmp_path, set()), plugin_root=PLUGIN_ROOT, out_dir=out, scoutctl=SCOUTCTL).text
+    command = textwrap.dedent("   " + _block(text, "### Before You Run Finish").strip())
+    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True, cwd=tmp_path)
+    assert done.stdout.strip() == expected
 
 
 # --- what is left out is said ---------------------------------------------------------------------------------

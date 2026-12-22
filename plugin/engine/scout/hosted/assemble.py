@@ -215,6 +215,8 @@ def assemble_briefing(
     for a shell. The agent runs them from the notes folder, so ``out_dir`` must be absolute."""
     if not out_dir.is_absolute():
         raise ConfigError(f"the output folder must be an absolute path, not {out_dir}")
+    if re.search(r'["$`\\\n]', str(out_dir)):
+        raise ConfigError(f"the output folder's path can't be put in a shell command: {str(out_dir)!r}")
     if not scoutctl.strip() or "\n" in scoutctl or "`" in scoutctl:
         raise ConfigError(f"the scoutctl command must be one line without backticks, not {scoutctl!r}")
     phases = plugin_root / "phases"

@@ -86,7 +86,7 @@ requires: null
 runs_in: [agnes]
 ---
 
-The sandbox's clock runs in UTC. {{USER_NAME}}'s zone is `{{TIMEZONE}}`, and every date and time you write is in that zone. Never use bare `date`: `scripts/scout-tz.sh` in the notes folder prints times in the right zone. Run it once without arguments: it must print `{{TIMEZONE}}`. If it prints anything else, don't use it: `generated_at` in `session-context.json` is a time in the right zone, so take today's date from it, work out the offset by comparing it with `date -u`, and say so in the briefing. For the weekday of another date: `python3 -c "import datetime as d; print(d.date(2026, 12, 24).strftime('%A'))"`.
+The sandbox's clock runs in UTC. {{USER_NAME}}'s zone is `{{TIMEZONE}}`, and every date and time you write is in that zone. Never use bare `date`: `scripts/scout-tz.sh` in the notes folder prints times in the right zone. Run it once without arguments: it must print `{{TIMEZONE}}`. If it prints anything else, don't use it: `generated_at` in `session-context.json` is a time in the right zone, so take today's date from it, work out the offset by comparing it with `date -u`, and say so in the briefing. For the weekday of another date: `python3 -I -c "import datetime as d; print(d.date(2026, 12, 24).strftime('%A'))"`.
 
 ---
 phase: core
