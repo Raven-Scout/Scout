@@ -53,6 +53,8 @@ PER_ACCOUNT_ENV = ("SCOUT_DATA_DIR", "SCOUT_READER", "SCOUT_INBOX_DIR")
 # What a refused lookup says, in the server's log only: every one of them gets the same 401, but unavailable (the
 # file doesn't load) and unsafe (the account's vault can't be written safely) get a 503.
 REFUSALS = ("missing", "unknown", "expired", "revoked", "unavailable", "unsafe")
+# A file that didn't load is tried again when it changes, and this often in case what stopped it has passed.
+RETRY_S = 10.0
 # Where the server writes in a vault it serves: the kb read log, the privacy index, the relate cache, the ledgers.
 STATE_DIRS = (".scout-logs", ".scout-cache", ".scout-state")
 
@@ -328,6 +330,10 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise AccountsError(f"{source} isn't YAML: {e}") from e
+    except RecursionError:
+        raise AccountsError(f"{source} is nested too deeply") from None
+    except (ValueError, OverflowError) as e:  # a date or number YAML recognises and Python can't hold
+        raise AccountsError(f"{source} holds a date or number that doesn't exist ({e}); is it missing quotes?") from e
     if not isinstance(raw, dict) or set(raw) - {"schema_version", "accounts"}:
         raise AccountsError(f"{source}: expected `schema_version` and `accounts` only")
     if raw.get("schema_version") != SCHEMA_VERSION:
@@ -346,7 +352,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         where = f"{source} account {n}"
         if not isinstance(entry, dict):
             raise AccountsError(f"{where}: expected a mapping")
-        unknown = sorted(set(entry) - _ACCOUNT_KEYS)
+        unknown = sorted(str(k) for k in set(entry) - _ACCOUNT_KEYS)
         if unknown:
             raise AccountsError(f"{where}: unknown {', '.join(unknown)}")
         account = entry.get("id")
@@ -356,7 +362,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         if account in vaults:
             raise AccountsError(f"{where} is listed twice")
         folder = entry.get("vault")
-        if not isinstance(folder, str) or not Path(folder).is_absolute():
+        if not isinstance(folder, str) or "\0" in folder or not Path(folder).is_absolute():
             raise AccountsError(f"{where}: vault must be an absolute path")
         try:
             vault = Path(folder).resolve(strict=True)
@@ -386,7 +392,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             at = f"{where} token {t}"
             if not isinstance(row, dict):
                 raise AccountsError(f"{at}: expected a mapping")
-            unknown = sorted(set(row) - _TOKEN_KEYS)
+            unknown = sorted(str(k) for k in set(row) - _TOKEN_KEYS)
             if unknown:
                 raise AccountsError(f"{at}: unknown {', '.join(unknown)}")
             agent = row.get("agent")
@@ -417,7 +423,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         for agent, clone_dir in inboxes.items():
             if agent not in agents:
                 raise AccountsError(f"{where}: inbox for {agent!r}, which has no token in this account")
-            if not isinstance(clone_dir, str) or not Path(clone_dir).is_absolute():
+            if not isinstance(clone_dir, str) or "\0" in clone_dir or not Path(clone_dir).is_absolute():
                 raise AccountsError(f"{where}: {agent}'s inbox must be an absolute path")
             try:
                 clone = inbox_clone(Path(clone_dir), {"SCOUT_DATA_DIR": str(vault)})
@@ -470,11 +476,13 @@ def file_problem(path: Path) -> str | None:
 
 class AccountsFile:
     """The accounts file at ``path``, re-read whenever its ``stat`` changes. Construction raises
-    ``AccountsError`` when it doesn't load; a later reload that fails makes every lookup ``unavailable``.
+    ``AccountsError`` when it doesn't load. While a changed file doesn't load, every lookup is ``unavailable``; it is
+    tried again when it changes, and every :data:`RETRY_S`.
 
     ``check_owner`` (on in a server) refuses a file :func:`file_problem` finds fault with; ``mcp check-accounts``
     only warns, as whoever checks a file may not be the user who serves it. ``on_new`` hears of the grants a reload
     adds (a new account, agent or vault), outside the lock, for the startup report and the version handshake.
+    ``ticks`` stands in for the monotonic clock in tests.
     """
 
     def __init__(
@@ -486,6 +494,7 @@ class AccountsFile:
         log: Callable[[str], None] | None = None,
         check_owner: bool = True,
         on_new: Callable[[list[Grant]], None] | None = None,
+        ticks: Callable[[], float] = time.monotonic,
     ) -> None:
         self.path = path
         self.env = dict(env)
@@ -493,14 +502,25 @@ class AccountsFile:
         self.log = log
         self.check_owner = check_owner
         self.on_new = on_new
+        self.ticks = ticks
         self._lock = threading.Lock()
         self._stat = _stat(path)
         self._accounts: Accounts | None = self._load()
         self._broken = ""
+        self._retry_at = 0.0
         self._guards: dict[str, _VaultGuard] = {}
         self._unsafe: dict[str, str] = {}  # account -> the problem last logged for it
 
     def _load(self) -> Accounts:
+        """The file as it is now, or ``AccountsError`` with what is wrong with it."""
+        try:
+            return self._read()
+        except AccountsError:
+            raise
+        except Exception as e:
+            raise AccountsError(f"{self.path} can't be loaded ({type(e).__name__})") from e
+
+    def _read(self) -> Accounts:
         if self.check_owner:
             problem = file_problem(self.path)
             if problem is not None:
@@ -509,27 +529,34 @@ class AccountsFile:
             text = self.path.read_text(encoding="utf-8")
         except OSError as e:
             raise AccountsError(f"can't read {self.path}: {e.strerror or e}") from e
+        except UnicodeDecodeError:
+            raise AccountsError(f"{self.path} isn't UTF-8 text") from None
         return parse_accounts(text, str(self.path), self.env)
 
     def _current(self) -> Accounts | None:
         fresh: list[Grant] = []
         with self._lock:
             now = _stat(self.path)
-            if now != self._stat:
-                self._stat = now
-                before = self._accounts
+            if now != self._stat or (self._accounts is None and self.ticks() >= self._retry_at):
+                before, said = self._accounts, self._broken
+                # unavailable until the file has loaded
+                self._stat, self._accounts, self._broken = now, None, "it didn't finish loading"
+                self._retry_at = self.ticks() + RETRY_S
                 try:
-                    self._accounts, self._broken = self._load(), ""
-                    self._say(f"accounts reloaded: {len(self._accounts.accounts)} accounts")
+                    loaded = self._load()
+                except AccountsError as e:
+                    self._broken = str(e)
+                    if self._broken != said:
+                        self._say(f"accounts file no longer loads, so every request is refused until it does: {e}")
+                else:
+                    self._accounts, self._broken = loaded, ""
                     old = set() if before is None else {(g.account, g.agent, g.vault) for g in before.by_agent.values()}
                     fresh = [
-                        self._accounts.by_agent[k]
-                        for k in sorted(self._accounts.by_agent)
-                        if (k[0], k[1], self._accounts.by_agent[k].vault) not in old
+                        loaded.by_agent[k]
+                        for k in sorted(loaded.by_agent)
+                        if (k[0], k[1], loaded.by_agent[k].vault) not in old
                     ]
-                except AccountsError as e:
-                    self._accounts, self._broken = None, str(e)
-                    self._say(f"accounts file no longer loads, so every request is refused until it does: {e}")
+                    self._say(f"accounts reloaded: {len(loaded.accounts)} accounts")
             accounts = self._accounts
         if fresh and self.on_new is not None:
             self.on_new(fresh)
