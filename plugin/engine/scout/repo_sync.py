@@ -86,7 +86,7 @@ import yaml
 import scout
 from scout import paths, safe_write
 from scout.kb import agent_git
-from scout.kb.lint_config import glob_match
+from scout.kb.lint_config import covers, glob_match
 from scout.kb.privacy import (
     CEILING_LEVELS,
     HEAD_BYTES,
@@ -359,7 +359,7 @@ class LocalOnlyRules:
         return cls(
             globs=tuple(dict.fromkeys(fold(g) for g in globs)),
             always=tuple(dict.fromkeys(fold(g) for g in always)),
-            sync_allow=tuple(dict.fromkeys(fold(g) for g in sync_allow)),
+            sync_allow=tuple(dict.fromkeys(sync_allow)),
             host_entries=tuple(dict.fromkeys(host_entries)),
             sync_only=_sync_lists([pinned, *(p.sync_only for p in policies)]),
         )
@@ -420,7 +420,7 @@ class LocalOnlyRules:
             return True
         if any(_host_matches(f, e) for e in self.host_entries):
             return True
-        if f in HOST_SYNCED_STATE or any(glob_match(g, f) for g in self.sync_allow):
+        if rel in HOST_SYNCED_STATE or any(glob_match(g, rel) for g in self.sync_allow):  # only as spelled
             return False
         if any(glob_match(g, f) for g in self.always):
             return True
@@ -693,7 +693,7 @@ def scoped_policy_json(policy: Policy, rules: LocalOnlyRules, mirrored: Sequence
     base = load_policy(None)
 
     def hit(glob: str) -> bool:
-        return any(glob_match(glob, rel) for rel in mirrored)
+        return any(covers(glob, rel) for rel in mirrored)
 
     doc = policy.outbound_json()
     doc["local_only"]["default"] = rules.in_scope_entries(policy.local_only)

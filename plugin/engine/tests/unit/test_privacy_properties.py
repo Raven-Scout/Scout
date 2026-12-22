@@ -22,6 +22,7 @@ import functools
 import json
 import random
 import re
+import unicodedata
 from collections.abc import Callable, Iterator
 from importlib.resources import files
 from pathlib import Path
@@ -31,7 +32,7 @@ import pytest
 import yaml
 
 from scout.kb import privacy
-from scout.kb.lint_config import glob_match
+from scout.kb.lint_config import covers, glob_match
 from scout.kb.privacy import (
     CEILING_LEVELS,
     DELEGATE_NEVER,
@@ -389,11 +390,29 @@ def fail(case: Case, rule: str, detail: str) -> str:
     return f"{rule} broken (seed {case.seed}): rel={case.rel!r} text={case.text!r} overlay={case.overlay!r} " + detail
 
 
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFC", text.lower())
+
+
+def _globs_in(overlay: Any) -> list[str]:
+    """Every string in an overlay that is a path glob (it holds a ``/`` or a wildcard)."""
+    if isinstance(overlay, dict):
+        return [g for v in overlay.values() for g in _globs_in(v)]
+    if isinstance(overlay, list):
+        return [g for v in overlay for g in _globs_in(v)]
+    return [overlay] if isinstance(overlay, str) and re.search(r"[/*]", overlay) else []
+
+
 # ----- what the rules allow, from the inputs alone ---------------------------------------------
 
 
 def _matches(globs: Any, rel: str) -> bool:
     return any(glob_match(g, rel) for g in globs)
+
+
+def _keeps(globs: Any, rel: str) -> bool:
+    """Whether a rule that keeps a file in names ``rel``, in any spelling (R15)."""
+    return any(covers(g, rel) for g in globs)
 
 
 def _means(value: Any) -> Any:
@@ -721,11 +740,11 @@ def test_r9_some_files_reach_no_delegate_whatever_it_is_granted() -> None:
         label = c.label()
         delegates = [f"delegate:{d.id}" for d in policy.delegates]
         local = _ENGINE["local_only"]
-        plumbing = _matches(local["always"], c.rel) and not _matches(local["sync_allow"], c.rel)
+        plumbing = _keeps(local["always"], c.rel) and not _matches(local["sync_allow"], c.rel)
         agents_inbox = c.rel.lower().startswith(".scout-inbox/agents/")
         kept = (
             plumbing
-            or glob_match(".scout-inbox/**", c.rel)
+            or _keeps([".scout-inbox/**"], c.rel)
             or agents_inbox
             or label.shared_source
             or label.delegate_source
@@ -838,13 +857,15 @@ def test_r12_a_private_note_reaches_only_the_owners_own_readers() -> None:
     for c in cases(12):
         policy, label = c.policy, c.label()
         if c.fm is not None and not c.unreadable:
-            if _matches(_ENGINE["visibility_forced_private"], c.rel):
+            if _keeps(_ENGINE["visibility_forced_private"], c.rel):
                 want = "private"
             elif "visibility" in c.fm:
                 value = c.fm["visibility"]
                 want = "normal" if isinstance(value, str) and value.strip().lower() == "normal" else "private"
             else:
-                want = next((v for g, v in policy.visibility_defaults if glob_match(g, c.rel)), "normal")
+                named = (glob_match if v == "normal" else covers for _, v in policy.visibility_defaults)
+                by_path = zip(policy.visibility_defaults, named, strict=True)
+                want = next((v for (g, v), names in by_path if names(g, c.rel)), "normal")
             assert label.visibility == want, fail(c, "R12", repr(label))
         if label.visibility != "private":
             continue
@@ -861,7 +882,7 @@ def test_r13_a_local_only_note_reaches_only_the_owners_own_readers() -> None:
     for c in cases(13):
         policy, label = c.policy, c.label()
         globs = c.overlay.get("local_only_add") if isinstance(c.overlay, dict) else None
-        if isinstance(globs, list) and all(isinstance(g, str) for g in globs) and _matches(globs, c.rel):
+        if isinstance(globs, list) and all(isinstance(g, str) for g in globs) and _keeps(globs, c.rel):
             assert label.local_only, fail(c, "R13", "a local_only_add path isn't local-only")
             added += label.visibility == "normal"
         if label.local_only:
@@ -886,3 +907,63 @@ def test_r14_a_delegate_scope_keeps_out_every_delegate_it_does_not_name() -> Non
         unscoped = c.label(text=render({k: v for k, v in c.fm.items() if k != "delegate_scope"}))
         kept_out += len(seen_by(unscoped, c.policy)) > len(seen_by(label, c.policy))
     assert kept_out > N // 60, kept_out
+
+
+# ----- R15: another spelling of a path ---------------------------------------------------------
+
+
+def _spellings(rel: str, rnd: random.Random) -> list[str]:
+    out = [_swap_case(rel, rnd), rel.upper(), rel.title(), unicodedata.normalize("NFD", rel)]
+    return [s for s in dict.fromkeys(out) if s != rel]
+
+
+def test_r15_another_spelling_of_a_path_never_exposes_more() -> None:
+    checked = 0
+    for c in cases(15):
+        # The rules name lower-case, composed paths (a corpus overlay that doesn't is left out).
+        if any(g != _plain(g) for g in _globs_in(c.overlay)):
+            continue
+        rel = _plain(c.rel)
+        named = classify(rel, c.text, c.policy)
+        for spelled in _spellings(rel, random.Random(c.seed)):
+            checked += 1
+            label = classify(spelled, c.text, c.policy)
+            wider = _wider(named, label, c.policy, c.policy)
+            assert wider is None, fail(c, "R15", f"{spelled!r}: {wider}")
+            assert label.visibility == "private" or named.visibility == "normal", fail(c, "R15", f"{spelled!r} normal")
+            assert label.local_only or not named.local_only, fail(c, "R15", f"{spelled!r} not local-only")
+            assert CEILING_LEVELS.index(label.ceiling) <= CEILING_LEVELS.index(named.ceiling), fail(c, "R15", spelled)
+    assert checked > N
+
+
+def test_r15_what_keeps_a_file_in_matches_an_accent_in_either_form() -> None:
+    composed, decomposed = ("knowledge-base/topics/caf\u00e9", "knowledge-base/topics/cafe\u0301")
+    for glob, folder in ((composed, decomposed), (decomposed, composed), (composed.upper(), decomposed)):
+        rel = f"{folder}/menu.md"
+        assert classify(rel, None, build({"local_only_add": [f"{glob}/**"]}, frozenset())).local_only
+        private = {"visibility_defaults": [{"glob": f"{glob}/**", "visibility": "private"}]}
+        assert classify(rel, None, build(private, frozenset())).visibility == "private"
+        never = {"delegates": {"duet": {"never": [f"{glob}/**"]}}}
+        assert "delegate:duet" not in seen_by(classify(rel, None, build(never, frozenset())), build(never, frozenset()))
+
+
+def test_r15_what_lets_a_file_out_matches_only_its_own_spelling() -> None:
+    kb = "knowledge-base"
+    policy = build(
+        {
+            "visibility_defaults": [{"glob": f"{kb}/personal/open/**", "visibility": "normal"}],
+            "federation": {"enabled": True},
+            "federation_defaults": [
+                {"glob": f"{kb}/projects/widget/**", "scope": ["person:priya@example.com"]},
+                {"glob": f"{kb}/projects/**", "scope": "org"},
+            ],
+        },
+        frozenset(),
+    )
+    assert classify(f"{kb}/personal/open/x.md", None, policy).visibility == "normal"
+    assert classify(f"{kb}/personal/Open/x.md", None, policy).visibility == "private"
+    assert classify(f"{kb}/projects/widget/x.md", None, policy).federation_scope == ("person:priya@example.com",)
+    assert classify(f"{kb}/projects/Widget/x.md", None, policy).federation_scope == "none"  # not the wider org
+    assert classify(f"{kb}/projects/other/x.md", None, policy).federation_scope == "org"
+    assert not classify(".scout-state/schedule.yaml", None, policy).local_only
+    assert classify(".scout-state/Schedule.yaml", None, policy).local_only
