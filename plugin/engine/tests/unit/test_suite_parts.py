@@ -145,20 +145,33 @@ def test_the_macos_leg_takes_its_parts_from_the_changes_job() -> None:
     assert _workflow()["jobs"]["test"]["needs"] == "changes"
 
 
-@pytest.mark.parametrize(("whole", "parts"), [("true", ["rest", "gate"]), ("false", ["all"])])
-def test_macos_is_two_jobs_only_where_it_runs_the_whole_suite(tmp_path: Path, whole: str, parts: list[str]) -> None:
+@pytest.mark.parametrize(
+    ("event", "head_ref", "parts"),
+    [
+        ("push", "", ["rest", "gate"]),
+        ("pull_request", "release/v1.2.3", ["rest", "gate"]),
+        ("pull_request", "claude/a-change", ["all"]),
+        ("pull_request", "fix/release/x", ["all"]),
+        ("workflow_dispatch", "", ["rest", "gate"]),
+    ],
+)
+def test_macos_is_two_jobs_only_where_it_runs_the_whole_suite(
+    tmp_path: Path, event: str, head_ref: str, parts: list[str]
+) -> None:
     changes = _workflow()["jobs"]["changes"]
     assert changes["outputs"]["macos_parts"] == "${{ steps.macos.outputs.parts }}"
     step = next(s for s in changes["steps"] if s.get("id") == "macos")
-    # The same condition, negated, that makes the Pytest step select a pull request's subset (MACOS_PR).
-    assert step["env"] == {
-        "WHOLE": "${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') }}"
-    }
-    assert "if" not in step
+    assert "if" not in step and "env" not in step
     output = tmp_path / "output"
     subprocess.run(
         ["bash", "-e", "-c", step["run"]],
-        env={"PATH": "/usr/bin:/bin", "WHOLE": whole, "GITHUB_OUTPUT": str(output)},
+        cwd=WORKFLOW.parents[2],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_HEAD_REF": head_ref,
+            "GITHUB_OUTPUT": str(output),
+        },
         check=True,
         timeout=30,
     )
