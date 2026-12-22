@@ -541,11 +541,14 @@ def tighten(vault: Path, broker_dir: Path, run_text: str, env: Mapping[str, str]
 def _reported(
     vault: Path, broker_dir: Path, run_text: str, env: Mapping[str, str], limit: Limit
 ) -> tuple[str | None, str | None]:
-    """The profile with its reports, or None and why not (None when the recorder says it)."""
+    """The profile with its reports, or None and why not (None when the recorder says it).
+
+    ``tighten`` stops waiting when ``limit`` runs out, but this thread goes on: so it looks at the limit before each
+    step that starts a process, and starts none after it."""
     from scout.sandbox import broker
 
     try:
-        if not _wait_for(broker_dir / TAG_FILE, limit.left()):
+        if not _wait_for(broker_dir / TAG_FILE, limit.left()) or not limit.left():
             return None, START_RAN_OUT
         tag = (broker_dir / TAG_FILE).read_text(encoding="utf-8").strip()
         if not tag:
@@ -553,10 +556,16 @@ def _reported(
         folder = broker_dir / CANARY_DIR
         where, _problem = note_reads.stores(vault, env)
         text = note_reads.with_reports(run_text, [*where, *note_reads.canary(folder, env)], tag)
+        if not limit.left():
+            return None, START_RAN_OUT
         if sbx.self_test(text, timeout_s=limit.left(sbx.SELF_TEST_TIMEOUT_S)) is not None:
             return None, "the profile that reports reads failed its self-test"
+        if not limit.left():
+            return None, START_RAN_OUT
         if broker.python_starts(text, vault, env, timeout_s=limit.left(broker.PYTHON_START_TIMEOUT_S)) is not None:
             return None, "the engine's Python didn't start under the profile that reports reads"
+        if not limit.left():
+            return None, START_RAN_OUT
         argv = backend.current().wrap(text, ["/usr/bin/head", "-c", "1", str(folder / START)])
         timeout = limit.left(READER_TIMEOUT_S)
         subprocess.run(argv, capture_output=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL)

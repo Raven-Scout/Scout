@@ -613,6 +613,38 @@ def test_tighten_gives_the_profile_back_as_it_came_on_any_trouble(vault, env, tm
     assert (folder / shadow.APPLIED_FILE).exists()
 
 
+@pytest.mark.parametrize("last", [None, "stores", "self_test", "python_starts"])
+def test_no_step_starts_once_the_time_has_run_out(vault, env, tmp_path, monkeypatch, last) -> None:
+    """``tighten`` has gone on without this thread by then. ``last`` is the step the time runs out in; None is a limit
+    that was spent before the tag came."""
+    folder = tmp_path / "scout-broker.t9"
+    folder.mkdir()
+    (folder / shadow.TAG_FILE).write_text(TAG + "\n")
+    (folder / shadow.SEEN_FILE).write_text("seen")
+    spent = threading.Event()
+    limit = shadow.Limit(600, spent)
+    ran: list[str] = []
+
+    def step(name: str, result):
+        def fake(*_a, **_k):
+            ran.append(name)
+            if name == last:
+                spent.set()
+            return result
+
+        return fake
+
+    if last is None:
+        spent.set()
+    monkeypatch.setattr(note_reads, "stores", step("stores", note_reads.stores(vault, env)))
+    monkeypatch.setattr(sbx, "self_test", step("self_test", None))
+    monkeypatch.setattr(broker, "python_starts", step("python_starts", None))
+    monkeypatch.setattr(shadow.backend, "current", step("test read", _Wrap()))
+    assert shadow._reported(vault, folder, BASE, env, limit) == (None, shadow.START_RAN_OUT)
+    steps = ["stores", "self_test", "python_starts"]
+    assert ran == (steps[: steps.index(last) + 1] if last else [])
+
+
 # -- a step that hangs, and a log that says nothing ------------------------------------------------------------------
 
 
