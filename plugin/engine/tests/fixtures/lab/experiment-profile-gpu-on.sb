@@ -67,6 +67,7 @@
   (literal "/usr/bin/open")
   (literal "/usr/bin/osascript"))
 (deny file-mount)
+(deny file-clone (vnode-type DIRECTORY))
 (deny job-creation)
 (deny appleevent-send)
 (deny signal)

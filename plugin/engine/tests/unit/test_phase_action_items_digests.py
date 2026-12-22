@@ -25,7 +25,7 @@ def skill() -> str:
 def test_every_digest_the_phase_names_is_a_session_context_field() -> None:
     fields = SessionContext.__dataclass_fields__
     text = PHASE.read_text(encoding="utf-8")
-    for name in ("open_audit_patterns", "surface_triggers", "day_counts"):
+    for name in ("open_audit_patterns", "surface_triggers", "day_counts", "unaccepted_research"):
         assert name in fields
         assert f"`{name}`" in text, name
 

@@ -22,7 +22,6 @@ import collections
 import contextlib
 import json
 import os
-import subprocess
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -31,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from scout import claude_ai_offer, connector_calls, paths, safe_write
+from scout import claude_ai_offer, connector_calls, notify_desktop, paths, safe_write
 from scout.config import resolve_timezone
 from scout.connectors import Capability, Connector, ConnectorRegistry, load_registry
 from scout.events import Event, now_iso
@@ -810,30 +809,15 @@ def render_alerts_state(
     return json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
-def fire_macos_notification(alerts: list[Alert]) -> None:
-    """Best-effort `osascript display notification` — swallow all exceptions."""
+def fire_desktop_notification(alerts: list[Alert]) -> None:
+    """Best-effort desktop notification (osascript on macOS, notify-send on Linux)."""
     if not alerts:
         return
     summary = "; ".join(a.name for a in alerts[:3])
     if len(alerts) > 3:
         summary += f" (+{len(alerts) - 3} more)"
-    # Pass the title and body as argv to an `on run argv` handler and read the
-    # script from stdin. Connector names and reasons come from user-controlled
-    # YAML and the JSONL log; interpolating them into the AppleScript *source*
-    # (the old `display notification "{body}"`) allowed a name containing
-    # quotes/backslashes/newlines to break the script or inject arbitrary
-    # AppleScript. As argv they are pure data — never parsed as code. (#51)
-    script = (
-        'on run argv\n    display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"\nend run'
-    )
     try:
-        subprocess.run(
-            ["osascript", "-", "Scout: connector degradation", summary],
-            input=script,
-            text=True,
-            check=False,
-            timeout=5,
-        )
+        notify_desktop.send("Scout: connector degradation", summary)
     except Exception:
         pass
 
@@ -982,7 +966,7 @@ def _run(*, data_dir: Path | None, now: datetime | None, cleanup: bool) -> Event
         except OSError:
             pass
 
-        fire_macos_notification(alerts)
+        fire_desktop_notification(alerts)
     else:
         # Clear stale pending file so the next run doesn't re-announce.
         try:

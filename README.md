@@ -30,11 +30,10 @@ Each morning you also get a short, sourced list of what needs you, and in the **
 
 <br>
 
-<img src="docs/assets/scout-demo.svg" alt="Illustration of a Scout morning briefing: three action items, tagged verified, single-source and contradicted, with the sources behind each" width="820">
+<img src="docs/assets/scout-replay.svg" alt="Replay of a real Scout run: it reads GitHub, Linear, Slack, Calendar and Gmail, writes four cited knowledge-base bullets, each citing one source, sends a 200,000 versus 100,000 row-cap conflict to the review queue as contradicted, updates the action items and commits" width="820">
 
-<sub>An illustration, not a screenshot, with invented names and items. In a real vault the confidence tags sit on
-knowledge-base notes, as in the <a href="#claude-duet-your-vault-on-your-phone">real output below</a>, and each item
-links to its note.</sub>
+<sub>A real Scout consolidation run, sped up: Claude Code on a demo vault of invented names and data, with its connectors
+stubbed (<a href="docs/demo/record-replay.sh">how it was recorded</a>).</sub>
 
 </div>
 
@@ -50,6 +49,37 @@ instructions, with every such change listed in the app for you to check or undo.
 > [!NOTE]
 > Scout runs on **your own Claude Code sign-in**, with no separate API key, no Scout account and no Scout server.
 > It needs a paid Claude plan; each run counts against your plan's usage like any other Claude Code session.
+
+## Try it in two minutes
+
+You can see what Scout finds before you install it or connect a single tool. One command reads three things already on
+your Mac: your recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and
+unmerged branches) and your Markdown notes, including Obsidian vaults, Claude's memory files and files such as
+`TODO.md`. It prints a ranked list, then asks Claude for a short briefing and writes a starter `~/Scout` folder. It
+needs [`uv`](https://docs.astral.sh/uv/) and no connectors. The briefing uses a signed-in Claude Code; without one,
+`try` builds the briefing from the local ranking instead and still writes the folder.
+
+```bash
+uvx --from 'git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/engine' scoutctl try
+```
+
+This runs the latest release. If it answers `No such command 'try'`, the release that adds it isn't out yet.
+
+What leaves your machine: up to 80 short snippets of what it found (more than the list shows) go to Claude through your
+own Claude Code sign-in, the same way Scout's scheduled runs do. Nothing goes to Scout's makers. Scout first removes your
+home folder path, your account name (unless it is under three letters or a common word such as `admin` or `dev`) and
+what it recognises as passwords, keys, tokens, email addresses and phone, card and social security numbers. It can miss
+some, and it does not remove names, client names or other content. Add `--dry-run` to read the exact text Scout would
+send, without sending or writing anything, or `--local-only` to send nothing. [The privacy policy](PRIVACY.md) lists
+everything it reads.
+
+To connect Slack, email, your calendar and the rest, run the installer. It finishes the folder `try` wrote instead of
+starting over. On a first install at a terminal, with no installer options, it runs `try` for you and asks before it
+sends anything to Claude:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+```
 
 ## Claude Duet: your vault on your phone
 

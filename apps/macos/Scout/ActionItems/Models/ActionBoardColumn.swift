@@ -103,10 +103,18 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
     let id = UUID()
     private(set) var task: ActionTask
     private(set) var column: ActionBoardColumn
+    /// The tags of the items with this one's title when last looked at: for an
+    /// untagged item, one of those is another item, never this one tagged.
+    private(set) var namesakes: Set<String> = []
 
     init(task: ActionTask, column: ActionBoardColumn) {
         self.task = task
         self.column = column
+    }
+
+    private init(task: ActionTask, column: ActionBoardColumn, in columns: [ActionBoardColumn]) {
+        self.init(task: task, column: column)
+        namesakes = Self.taggedNamesakes(of: task, in: columns)
     }
 
     /// The item a card shows, in `columns`: pass the board without its search,
@@ -114,7 +122,7 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
     init?(taskID: UUID, in columns: [ActionBoardColumn]) {
         for column in columns {
             if let task = column.tasks.first(where: { $0.id == taskID }) {
-                self.init(task: task, column: column)
+                self.init(task: task, column: column, in: columns)
                 return
             }
         }
@@ -126,16 +134,27 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
         let wanted = tag.lowercased()
         for column in columns {
             if let task = column.tasks.first(where: { $0.indentLevel == 0 && $0.shortPrefix?.lowercased() == wanted }) {
-                self.init(task: task, column: column)
+                self.init(task: task, column: column, in: columns)
                 return
             }
         }
         return nil
     }
 
+    private static func taggedNamesakes(of task: ActionTask, in columns: [ActionBoardColumn]) -> Set<String> {
+        Set(columns.flatMap(\.tasks).compactMap { row in
+            row.matchableSubject == task.matchableSubject ? row.shortPrefix : nil
+        })
+    }
+
     /// The same item after the file changed, or nil when it is gone: by its
     /// `[#TAG]` when it has one, else by its row while that still holds the
     /// same title, else by its title when only one item has it.
+    ///
+    /// An untagged item with no untagged namesake left may have been given its
+    /// tag (a run's end tags the items that lack one): then it is the newly
+    /// tagged item with its title, on its row, or the only one. Its comment
+    /// draft went there too (`CommentDraftStore.reconcile`).
     func followed(in columns: [ActionBoardColumn]) -> OpenBoardItem? {
         let rows = columns.flatMap { column in column.tasks.map { (task: $0, column: column) } }
         let found: (task: ActionTask, column: ActionBoardColumn)?
@@ -144,12 +163,21 @@ nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
                 ?? rows.first { $0.task.shortPrefix == tag }
         } else {
             let namesakes = rows.filter { $0.task.shortPrefix == nil && $0.task.matchableSubject == task.matchableSubject }
-            found = namesakes.first { $0.task.id == task.id } ?? (namesakes.count == 1 ? namesakes[0] : nil)
+            if namesakes.isEmpty {
+                let tagged = rows.filter { row in
+                    row.task.matchableSubject == task.matchableSubject
+                        && row.task.shortPrefix.map { !self.namesakes.contains($0) } == true
+                }
+                found = tagged.first { $0.task.id == task.id } ?? (tagged.count == 1 ? tagged[0] : nil)
+            } else {
+                found = namesakes.first { $0.task.id == task.id } ?? (namesakes.count == 1 ? namesakes[0] : nil)
+            }
         }
         guard let found else { return nil }
         var next = self
         next.task = found.task
         next.column = found.column
+        next.namesakes = Self.taggedNamesakes(of: found.task, in: columns)
         return next
     }
 

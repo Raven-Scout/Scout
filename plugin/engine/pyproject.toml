@@ -1,6 +1,6 @@
 [project]
 name = "scout-engine"
-version = "0.18.38"
+version = "0.18.39"
 description = "Scout engine: CLI, hooks, runners, and Python library for the Scout productivity system."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -63,6 +63,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "scout/cli.py" = ["B008"]
 "scout/wishlist/cli.py" = ["B008"]
 "scout/lab/cli.py" = ["B008"]
+"scout/replay/cli.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"

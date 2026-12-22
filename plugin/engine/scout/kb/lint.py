@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, TextIO
 from scout import paths, plural, safe_write
 from scout.action_items.context_notes import context_note_rel
 from scout.ids import leading_prefix_pattern
+from scout.kb.agent_git import FOLDER as RESEARCH_FOLDER
 from scout.kb.git_io import (
     changed_lines,
     head_files,
@@ -779,6 +780,8 @@ def lint_staged(repo: Path, cfg: LintConfig) -> LintResult:
             continue
         if not cfg.in_scope(sp.rel):
             continue
+        if sp.rel.startswith(RESEARCH_FOLDER):
+            continue  # an agent's text, kept as it was written; the privacy checks are a pass of their own
         size_base = sp.head_rel
         baseline_text: str | None = None
         if sp.head_rel is None:

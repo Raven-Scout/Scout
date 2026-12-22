@@ -58,6 +58,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_KB_BACKEND` | user, test | the vault's `kb.backend` value, else `files` | Which KB backend to use (`files` or `relate`), over the `kb.backend` setting in scout-config.yaml. | `engine/scout/kb/backend.py` |
 | `SCOUT_KB_BROKER_RUN` | engine | unset (a call the run made itself, or not a run's) | The run a `scoutctl kb` call is made for when the run's broker runs it outside the sandbox (`broker` when the broker has no run id): the kb audit line (`.scout-logs/kb-reads.jsonl`) records it as `run`, and `--repo`, `--kb-root` and `--schema` are refused. | `engine/scout/kb/read_log.py` |
 | `SCOUT_KB_GRAPH_CONTEXT` | user, test | the vault's `kb.precompute_graph_context` value (off) | Switches precomputing `graph_context` in session-context.json on or off, over `kb.precompute_graph_context`. | `engine/scout/scripts/session_context_kb.py` |
+| `SCOUT_KNOWN_MARKETPLACES` | test | `known_marketplaces.json` under `$CLAUDE_CONFIG_DIR/plugins` (`~/.claude/plugins`) | The `known_marketplaces.json` file `install.sh` checks for a marketplace pointing at another repo. | `install.sh` |
 | `SCOUT_LAB_EXPERIMENT_DIR` | engine | — | Resolved path of the lab experiment's folder, passed to the sandboxed experiment script. | `engine/scout/lab/runner.py` |
 | `SCOUT_LAB_METER` | engine | unset (model calls are refused outside an experiment) | Socket path of the lab meter, which `scoutctl lab experiment call` uses to make metered model calls from inside an experiment. | `engine/scout/lab/meter.py` |
 | `SCOUT_LAB_SOURCE_DIR` | engine | unset when the runner has no committed source | Folder with the experiment's committed scripts and files, which the experiment script reads from. | `engine/scout/lab/runner.py` |
@@ -90,6 +91,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_NOTIFY_SEVERITY` | engine | — | Severity of a health push, passed to the user's `notify.command`. | `engine/scout/health_notify.py` |
 | `SCOUT_NOTIFY_TITLE` | engine | — | Title of a health push, passed to the user's `notify.command`. | `engine/scout/health_notify.py` |
 | `SCOUT_NO_CAFFEINATE` | user | unset (assertion held) | `1` stops the retry wrapper holding an idle-sleep assertion (caffeinate / systemd-inhibit) during attempts and backoffs. | `templates/scripts/claude-with-retry.sh.tmpl` |
+| `SCOUT_NO_RELEASE_CHECK` | user | unset (the installer checks) | Any non-empty value skips the installer's check of the latest release (`DO_NOT_TRACK=1` does too). | `install.sh` |
 | `SCOUT_PRERUN_REFRESH` | user | `1` (refresh on) | `0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run. | `templates/scripts/claude-with-retry.sh.tmpl`<br>`engine/scout/run_login_refresh.py` |
 | `SCOUT_PRERUN_REFRESH_TIMEOUT_S` | user | `60` | Seconds the pre-run login refresh's single Claude call may take. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_PRERUN_REFRESH_WATCHDOG_S` | user | the refresh timeout plus 15 | Seconds after which the retry wrapper's watchdog stops the pre-run login refresh process. | `templates/scripts/claude-with-retry.sh.tmpl` |
@@ -101,6 +103,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_REDUNDANT_WAIT` | user | `enforce` for dreaming and research, `warn` otherwise | Redundant-run policy: `off` never checks, `warn` only logs, `enforce` skips a run that waited while a same-kind run finished ok. | `templates/scripts/scout-lock.sh.tmpl`<br>`engine/scout/run_queue.py` |
 | `SCOUT_REDUNDANT_WINDOW_MIN` | user | `60` | Minutes back a finished ok run of the same kind counts as a witness for the redundant-run check. | `templates/scripts/scout-lock.sh.tmpl` |
 | `SCOUT_REF` | deploy | `stable` | Engine branch or tag the Mac MCP setup script installs into its own venv. | `engine/deploy/mcp/mac-setup.sh` |
+| `SCOUT_RELEASE_MANIFEST_URL` | test | the latest GitHub release's `scout-release.json` | The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub. | `install.sh` |
 | `SCOUT_REPO_SYNC_TEST_VAULT` | test | unset | Resolved path of a test vault that may skip repo sync's privacy widening-guard gate; never applies to the live vault. | `engine/scout/repo_sync.py` |
 | `SCOUT_RETRY_BACKOFF_S` | user | `60` | Base backoff in seconds between Claude attempts in the retry wrapper; scales linearly per attempt. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_DISABLE` | user | `0` | `1` makes the retry wrapper run a single attempt with no retries. | `templates/scripts/claude-with-retry.sh.tmpl` |
@@ -128,12 +131,14 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_SESSION_START_S` | runner | — | Awake seconds until the last attempt's first transcript, parsed from the run log. run-outcome.sh passes it to its ledger writer as `session_start_s`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_SESSION_START_TIMEOUT_S` | user | `300` (or the config's longer `session_start_seconds`) | Awake seconds that `agent-runtime exec` watches each attempt for a session to start. `0`/`off` turns the watch off. | `engine/scout/agent_runtimes/exec.py` |
 | `SCOUT_SKIP_REASON` | runner | unset (not recorded) | Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap). run-outcome.sh records it in the skip's ledger row. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_SKIP_TRY` | user | unset (the installer runs `try` on a first interactive install) | Any non-empty value stops `install.sh` running `scoutctl try` before `scoutctl setup`. Read by the installer, not by the engine. | `install.sh` |
 | `SCOUT_START_TIMEOUT_RETRIED` | runner | unset (exec never stops an attempt) | `1` tells `agent-runtime exec` that the retry wrapper retries exit 75, so a session-start stop is allowed. | `engine/scout/agent_runtimes/exec.py`<br>`templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_STATE_DIR` | test | `~/.local/state/scout/` | An absolute folder where kb-read-gate kept its gate-scripts record and the runners cache their gate probe, so a test, eval or replay stays out of the owner's real state store. | `engine/scout/kb/hook_paths.py` |
 | `SCOUT_TEST_ACCOUNT_HOME` | test | unset (the home from the account database) | The test suite's stand-in for the account's home directory. It is honoured only in processes proven to be the owner's, so tests never touch the real owner stores. | `engine/scout/kb/hook_paths.py` |
 | `SCOUT_TRIGGER` | engine | unset (inferred: event, schedule, else manual) | What started the run (`heartbeat`, `manual` for Run now, `schedule`, `event`). run-outcome.sh records it as the ledger row's `trigger`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_TRIGGER_EVENT_PATH` | engine | unset (run started by hand) | Path of the JSON event payload for a connector-event trigger, so the started skill (for example respond) can read the message ids that fired it. | `engine/scout/triggers/actions/run_skill.py`<br>`phases/respond/respond.md` |
 | `SCOUT_TRIGGER_ID` | engine | unset | The id of the connector-event trigger that started the run. run-outcome.sh records such a run's trigger as `event`. | `templates/scripts/run-outcome.sh.tmpl`<br>`engine/scout/triggers/actions/run_skill.py` |
+| `SCOUT_TTY_DEVICE` | test | `/dev/tty` | The terminal device `install.sh` tries to open before it runs `scoutctl try`, and then gives it as stdin to ask on; a test points it at a pseudo-terminal, or at a missing path to see the skip. | `install.sh` |
 | `SCOUT_USER_EMAIL` | user | the vault's `scout-config.yaml` value | Overrides `user.email` from scout-config.yaml when the engine loads its config. | `engine/scout/config.py` |
 | `SCOUT_USER_TIMEZONE` | runner, user | scout-config.yaml timezone, else the host's zone | Timezone used for dates, ahead of the config and the host zone. The runners resolve it once and export it, so every process in a run uses the same zone. | `engine/scout/config.py`<br>`templates/scripts/scout-tz.sh.tmpl` |
 | `SCOUT_UV` | user | `uv` on PATH, else `~/.local/bin/uv` | Path to the uv binary that install-venv.sh uses to build the engine venv. | `scripts/install-venv.sh` |
@@ -142,7 +147,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_VENV_EXTRAS` | user, app | none (runtime dependencies only) | Comma-separated optional dependency extras that install-venv.sh installs into the engine venv (for example `full`, `dev`). | `scripts/install-venv.sh` |
 | `SESSION_TOKENS_TRACKER` | test | `<vault>/.scout-logs/session-tokens.jsonl` | Overrides the path of session-tokens.jsonl, where the session-tokens hook writes; for tests and parity bats. | `engine/scout/hooks/session_tokens.py` |
 
-Paths are relative to `plugin/`, except the desktop app's, which start at the repo root (`apps/`).
+Paths are relative to `plugin/`, except `install.sh` and the desktop app's, which start at the repo root.
 
 ## What a run can't change
 
@@ -167,6 +172,9 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `AWS_CONFIG_FILE` | The AWS CLI's config file: the run gates protect the file it names. |
 | `AWS_SHARED_CREDENTIALS_FILE` | The AWS CLI's credentials file: the run gates protect the file it names. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that inherits it uses it instead of the stored login; the lab meter passes it through. |
+| `CLAUDE_CODE_PLUGIN_CACHE_DIR` | Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected. |
+| `CLAUDE_CODE_PLUGIN_DIRS` | Folders Claude Code loads plugins from: a run can't write to them. |
+| `CLAUDE_CODE_PLUGIN_SEED_DIR` | Folders Claude Code takes ready-made plugins from: a run can't write to them. |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`. |
 | `CLAUDE_PLUGIN_ROOT` | The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a script in it counts as the plugin's own. |
 | `CLOUDSDK_CONFIG` | The Google Cloud CLI's config folder: the run gates protect it. |
@@ -184,6 +192,7 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `KUBECONFIG` | kubectl's config files (a list): the run gates protect each one. |
 | `LANG` | Passed through to the git and `claude` calls the lab and the sandbox broker make. |
 | `LOGNAME` | Read by the run gate when a command names it. |
+| `NO_COLOR` | The no-color convention: `scoutctl replay` plays without colors when it is set. |
 | `PATH` | Where hooks look for programs; passed through to the calls the lab and the sandbox broker make. |
 | `PYTHONPATH` | The lab supervisor puts the engine's folder in front of it for the process it starts. |
 | `RELATE_TELEMETRY` | Set to `0` (if unset) before the KB's graph backend loads, so it sends no telemetry. |

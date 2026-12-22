@@ -38,9 +38,13 @@ struct TaskCardView: View {
     /// Set when the caller decides the starting state (an opened done row);
     /// a density change then leaves the card alone.
     private let startsExpandedOverride: Bool?
+    /// Where the card's unsent comments are kept while it is collapsed.
+    private let drafts: CommentDraftStore
 
     @State private var inlineError: String?
     @State private var expanded: Bool
+    /// One of this card's comment editors has the keys.
+    @State private var editorHasKeys = false
     @State private var showingQuickSnooze = false
     /// The "What should Claude do?" box under the row is open.
     @State private var asking = false
@@ -68,6 +72,7 @@ struct TaskCardView: View {
         fields: ActionItemsDisplay.Fields = .init(),
         state: BoardState? = nil,
         note: String? = nil,
+        drafts: CommentDraftStore = .shared,
         onOp: @escaping @MainActor (WriteOp, Int?) async throws -> Void
     ) {
         self.task = task
@@ -83,6 +88,7 @@ struct TaskCardView: View {
         self.state = state
         self.note = note
         self.startsExpandedOverride = startsExpanded
+        self.drafts = drafts
         _expanded = State(initialValue: startsExpanded
             ?? Self.startsExpanded(kind: task.snoozedFromKind ?? kind, density: density))
     }
@@ -136,6 +142,8 @@ struct TaskCardView: View {
                 detail
                     .padding(.horizontal, 14)
                     .padding(.bottom, 14)
+                    .onPreferenceChange(CommentEditorFocusedKey.self) { editorHasKeys = $0 }
+                    .onDisappear { editorHasKeys = false }
             } else if let err = Self.collapsedError(expanded: expanded, inlineError: inlineError) {
                 inlineErrorLabel(err)
                     .padding(.horizontal, 14)
@@ -156,6 +164,11 @@ struct TaskCardView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isSelected)
         .onChange(of: keyboard.toggleRequest) { _, request in
             if request?.id == task.id { toggle() }
+        }
+        // Done's "send or cancel first" says nothing once there is nothing
+        // left to send or cancel.
+        .onChange(of: drafts.mark(for: draftTaskKey).isDrafted) { _, drafted in
+            inlineError = Self.errorAfterDraftChange(inlineError, drafted: drafted)
         }
         // `initial`: a row built by the jump itself (its section was folded,
         // or the row was past the window) opens as it appears.
@@ -203,6 +216,9 @@ struct TaskCardView: View {
                     // button inside ("Mark done, selected").
                     .accessibilityAddTraits(isCursor ? .isSelected : [])
                 if !expanded { quickActions }
+                if Self.showsDraftMarker(expanded: expanded, hasDraft: drafts.mark(for: draftTaskKey).isDrafted) {
+                    draftMarker
+                }
                 trailingStatus
                 if collapses { chevron }
             }
@@ -218,6 +234,18 @@ struct TaskCardView: View {
         .padding(.horizontal, density == .compact ? 8 : 14)
         .contentShape(Rectangle())
     }
+
+    /// The kept comment draft's marker (`CommentDraftStore`): on a collapsed
+    /// card only, where the draft itself isn't on screen.
+    static func showsDraftMarker(expanded: Bool, hasDraft: Bool) -> Bool {
+        !expanded && hasDraft
+    }
+
+    private var draftTaskKey: CommentDraftTaskKey {
+        CommentDraftTaskKey(task: task, displayedDate: displayedDate)
+    }
+
+    private var draftMarker: some View { CommentDraftMarker() }
 
     // MARK: - Where the item stands (closed row, second line)
 
@@ -344,6 +372,9 @@ struct TaskCardView: View {
 
     private func toggle() {
         guard collapses else { return }
+        // Collapsing tears the comment editor down: hand its keys to the list
+        // first, so no stop is left without a ring (`takeKeys`).
+        if expanded, editorHasKeys { keyboard.takeKeys?(task.id) }
         withMotion(.easeInOut(duration: 0.15)) { expanded.toggle() }
         if !expanded { onCollapse?() }
     }
@@ -594,8 +625,12 @@ struct TaskCardView: View {
             CommentListView(
                 comments: task.comments,
                 onEdit: editCommentHandler,
-                onDelete: deleteCommentHandler
+                onDelete: deleteCommentHandler,
+                keeping: .init(store: drafts, task: task, key: draftTaskKey)
             )
+            // A carried item can be the same row on another day's file: each
+            // day's comment boxes hold that day's drafts.
+            .id(draftTaskKey.day)
 
             if !task.deepLinks.isEmpty {
                 // The header's ref chips are these links' Tab stops while they show.
@@ -613,16 +648,17 @@ struct TaskCardView: View {
             }
 
             if Self.canComment(task) {
-                CommentComposerView(task: task, displayedDate: displayedDate) { text in
-                    let author = CommentAuthor.configuredName()
-                    return await runOp(.addComment(
+                CommentComposerView(task: task, displayedDate: displayedDate, drafts: drafts) { text in
+                    let op = WriteOp.addComment(
                         subject: task.matchableSubject,
                         shortPrefix: task.shortPrefix,
                         text: text,
-                        author: author
-                    ))
+                        author: CommentAuthor.configuredName()
+                    )
+                    return { await runOp(op) }
                 }
                 .disabled(!writesEnabled)
+                .id(draftTaskKey.day)
             }
 
             if let err = inlineError {
@@ -752,6 +788,10 @@ struct TaskCardView: View {
     /// keep their text on failure.
     @discardableResult
     private func runOp(_ op: WriteOp) async -> Bool {
+        if Self.finishingLosesADraft(op, task: task, hasDraft: drafts.hasDraft(draftTaskKey)) {
+            inlineError = UnsentCommentError().errorDescription
+            return false
+        }
         do {
             try await onOp(op, task.lineNumber)
             await MainActor.run { inlineError = nil }
@@ -760,6 +800,20 @@ struct TaskCardView: View {
             if let text = Self.inlineError(for: error) { await MainActor.run { inlineError = text } }
         }
         return false
+    }
+
+    /// Done on an untagged item takes its comment box away, and the kept
+    /// draft with it: refused, in the Board panel's words, until the comment
+    /// is sent or cancelled. A tagged item keeps its box when done.
+    static func finishingLosesADraft(_ op: WriteOp, task: ActionTask, hasDraft: Bool) -> Bool {
+        guard case .markDone = op, task.shortPrefix == nil else { return false }
+        return hasDraft
+    }
+
+    /// The card's error line once the task's draft comes or goes: Done's
+    /// refusal goes with the draft it was about; anything else stays.
+    static func errorAfterDraftChange(_ error: String?, drafted: Bool) -> String? {
+        !drafted && error == UnsentCommentError().errorDescription ? nil : error
     }
 
     /// What the card says about a write that failed; nil for one that was
@@ -801,4 +855,13 @@ struct TaskCardView: View {
     private func dateShort(_ d: Date) -> String { Self.dateShort(d) }
 
     static func dateShort(_ d: Date) -> String { shortDateFormatter.string(from: d) }
+}
+
+/// The small "Draft" tag on a closed item that keeps an unsent comment.
+struct CommentDraftMarker: View {
+    var body: some View {
+        DSPill("Draft", tone: .accent, symbol: "square.and.pencil")
+            .help("An unsent comment is kept here: open the item to send or cancel it")
+            .accessibilityLabel("Unsent comment draft")
+    }
 }
