@@ -1,6 +1,6 @@
 """The rules ``scout/kb/privacy.py`` must always keep, checked on generated inputs.
 
-The module docstring of :mod:`scout.kb.privacy` lists the rules (R1 to R11) in words. Each test here
+The module docstring of :mod:`scout.kb.privacy` lists the rules (R1 to R14) in words. Each test here
 checks one rule on thousands of (path, frontmatter, policy, reader) cases built by a seeded
 ``random.Random``, so a failure names its seed and reproduces exactly. The cases start from the
 contract corpus (``privacy-corpus.json``: its paths, frontmatter and overlays) and from the engine
@@ -8,7 +8,9 @@ default's own globs, then vary them: odd visibility values, broken frontmatter, 
 ``delegate:`` sources, delegates with every flag, case-changed paths.
 
 ``test_kb_privacy.py`` and ``test_privacy_corpus.py`` pin exact labels for chosen inputs. These tests
-pin no label: they check that whatever label comes out keeps the rules. A rule that fails here is a
+pin no label: they check that whatever label comes out keeps the rules. What a rule allows is worked
+out from the case's own inputs and the shipped ``privacy.yaml``, not by calling the classifier's own
+helpers, which would agree with their own mistakes. A rule that fails here is a
 privacy bug to report, never a reason to weaken the rule (or this file) to make it pass.
 """
 
@@ -16,9 +18,12 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import json
 import random
+import re
 from collections.abc import Callable, Iterator
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -38,15 +43,16 @@ from scout.kb.privacy import (
     label_from_facts,
     note_facts,
     policy_from_overlay,
-    scope_widens,
+    surface_class,
     visible_to,
 )
 
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "contract" / "privacy-corpus.json"
 _CASES: list[dict[str, Any]] = json.loads(CORPUS.read_text(encoding="utf-8"))
+_ENGINE: dict[str, Any] = yaml.safe_load((files("scout") / "defaults" / "privacy.yaml").read_text("utf-8"))
 
 # How many generated cases each property sees. Enough to reach every branch of the classifier many
-# times over; small enough that the file runs in a few seconds.
+# times over; small enough that the file runs in about ten seconds.
 N = 1200
 
 DELEGATE_IDS = ("duet", "helper", "ops")
@@ -129,7 +135,7 @@ def _path_from_glob(glob: str, rnd: random.Random) -> str:
             out.append(rnd.choice(("x", "widget", "duet", "local", "1")))
             i += 1
         elif glob[i] == "?":
-            out.append("q")
+            out.append(rnd.choice("qéß"))
             i += 1
         else:
             out.append(glob[i])
@@ -140,11 +146,20 @@ def _path_from_glob(glob: str, rnd: random.Random) -> str:
     return path
 
 
+def _each(path: str, change: Callable[[str], str]) -> str:
+    """``path`` with ``change`` applied to each letter that stays one letter, so a ``?`` still has one to match."""
+    changed = ((c, change(c)) for c in path)
+    return "".join(new if len(new) == 1 else c for c, new in changed)
+
+
 def _swap_case(path: str, rnd: random.Random) -> str:
-    return "".join(c.swapcase() if c.isalpha() and rnd.random() < 0.3 else c for c in path)
+    return _each(path, lambda c: c.swapcase() if rnd.random() < 0.3 else c)
 
 
 def gen_path(rnd: random.Random) -> str:
+    if rnd.random() < 0.12:  # an agent's folder, in some letter case
+        folder = _swap_case(rnd.choice((*["knowledge-base/from-agents"] * 3, ".scout-inbox/agents")), rnd)
+        return f"{folder}/{rnd.choice(DELEGATE_IDS)}/{rnd.choice(_NAMES)}"
     roll = rnd.random()
     if roll < 0.3:
         return rnd.choice(_CORPUS_PATHS)
@@ -154,20 +169,23 @@ def gen_path(rnd: random.Random) -> str:
     return "/".join([*parts, rnd.choice(_NAMES)])
 
 
+# Each ``federation_scope`` value and who it asks for.
+_SCOPES: tuple[tuple[Any, Any], ...] = (
+    ("none", "none"),
+    ("org", "org"),
+    ("Org", "org"),
+    (["person:priya@example.com"], ("person:priya@example.com",)),
+    (["person:Priya@Example.com", "group:eng"], ("person:priya@example.com", "group:eng")),
+    (["group:eng"], ("group:eng",)),
+    ([], "none"),
+    (["not-a-principal"], "none"),
+    ("everyone", "none"),
+    (7, "none"),
+)
+
 _VALUES: dict[str, tuple[Any, ...]] = {
     "visibility": ("normal", "private", "PRIVATE", " Normal ", "secret", "yes", True, 3, None, ["private"]),
-    "federation_scope": (
-        "none",
-        "org",
-        "Org",
-        ["person:priya@example.com"],
-        ["person:Priya@Example.com", "group:eng"],
-        ["group:eng"],
-        [],
-        ["not-a-principal"],
-        "everyone",
-        7,
-    ),
+    "federation_scope": tuple(value for value, _ in _SCOPES),
     "kind": ("meeting", "thread", "topic", " Meeting ", "", 4),
     "source": ("web", "shared:priya/a.md", "SHARED:x", "delegate:helper", ["web", "shared:x"], ["delegate:duet"], 9),
     "promoted_from": ("delegate:helper", "delegate:Bad!", "owner", 1),
@@ -200,17 +218,41 @@ _BROKEN = (
 )
 
 
-def gen_text(rnd: random.Random) -> str | None:
+def gen_text(rnd: random.Random) -> tuple[str | None, dict[str, Any] | None]:
+    """A note's text, and its frontmatter when this file made it (None: a corpus or broken text)."""
     roll = rnd.random()
     if roll < 0.08:
-        return None
+        return None, {}
     if roll < 0.12:
-        return ""
+        return "", {}
     if roll < 0.2:
-        return rnd.choice(_BROKEN)
-    if roll < 0.4:
-        return rnd.choice(_CORPUS_TEXTS)
-    return render(gen_frontmatter(rnd))
+        return rnd.choice(_BROKEN), None
+    if roll < 0.35:
+        return rnd.choice(_CORPUS_TEXTS), None
+    fm = gen_frontmatter(rnd)
+    return render(fm), fm
+
+
+def gen_shareable(rnd: random.Random, overlay: Any) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """A (path, frontmatter, overlay) that is often shared with someone: sharing on, in a folder with a ceiling
+    (``people`` for a meeting or thread under ``sources/``), and a scope asked for by the note or its folder."""
+    folder = rnd.choice(("sources/2026-12", "sources/2026-12", "projects/widget", "topics"))
+    scopes = [value for value, asked in _SCOPES for _ in range(1 if asked == "none" else 3)]
+    fm: dict[str, Any] = {"kind": rnd.choice(("meeting", "thread", " Meeting "))}
+    if rnd.random() < 0.6:
+        fm["federation_scope"] = rnd.choice(scopes)
+    for key in ("visibility", "source", "delegate_scope"):
+        if rnd.random() < 0.15:
+            fm[key] = rnd.choice(_VALUES[key])
+    out = dict(overlay) if isinstance(overlay, dict) else {}
+    if rnd.random() < 0.7:
+        out.pop("federation_ceilings", None)
+    out["federation"] = {"enabled": rnd.choice((*[True] * 6, False, "yes"))}
+    out["federation_defaults"] = [{"glob": "knowledge-base/**", "scope": rnd.choice(scopes)}]
+    return f"knowledge-base/{folder}/{rnd.choice(('note.md', 'a.md'))}", fm, out
+
+
+_SURFACES = (*_ENGINE["surfaces"]["owner_only"], *_ENGINE["surfaces"]["shared"], "pager")
 
 
 def gen_delegates(rnd: random.Random) -> dict[str, Any]:
@@ -239,10 +281,10 @@ def gen_overlay(rnd: random.Random) -> Any:
         return overlay  # a malformed overlay from the corpus, as it is
     if rnd.random() < 0.4:
         overlay["local_only_add"] = [
-            rnd.choice(
-                ("knowledge-base/finance/**", "knowledge-base/projects/**", "knowledge-base/topics/**", "**/x.md")
-            )
+            rnd.choice(("knowledge-base/projects/**", "knowledge-base/topics/**", ".scout-state/**", "**/x.md"))
         ]
+    if rnd.random() < 0.25:
+        overlay["surfaces"] = {"owner_only": rnd.sample(_SURFACES, 3), "shared": rnd.sample(_SURFACES, 3)}
     if rnd.random() < 0.3:
         overlay["visibility_defaults"] = [
             {"glob": rnd.choice(("knowledge-base/projects/**", "knowledge-base/personal/**")), "visibility": v}
@@ -297,8 +339,9 @@ class Case:
     overlay: Any
     trusted: frozenset[str]
     unreadable: bool
+    fm: dict[str, Any] | None  # the note's frontmatter; None when ``text`` isn't one this file made
 
-    @property
+    @functools.cached_property
     def policy(self) -> Policy:
         return build(self.overlay, self.trusted)
 
@@ -317,13 +360,19 @@ def cases(seed: int, n: int = N) -> Iterator[Case]:
         rnd = random.Random(seed * 1_000_003 + i)
         overlay = gen_overlay(rnd)
         trusted = frozenset(d for d in DELEGATE_IDS if rnd.random() < 0.5)
+        rel = gen_path(rnd)
+        text, fm = gen_text(rnd)
+        if rnd.random() < 0.2:
+            rel, fm, overlay = gen_shareable(rnd, overlay)
+            text = render(fm)
         yield Case(
             seed=seed * 1_000_003 + i,
-            rel=gen_path(rnd),
-            text=gen_text(rnd),
+            rel=rel,
+            text=text,
             overlay=overlay,
             trusted=trusted,
             unreadable=rnd.random() < 0.03,
+            fm=fm,
         )
 
 
@@ -338,6 +387,57 @@ def seen_by(label: Label, policy: Policy) -> frozenset[str]:
 
 def fail(case: Case, rule: str, detail: str) -> str:
     return f"{rule} broken (seed {case.seed}): rel={case.rel!r} text={case.text!r} overlay={case.overlay!r} " + detail
+
+
+# ----- what the rules allow, from the inputs alone ---------------------------------------------
+
+
+def _matches(globs: Any, rel: str) -> bool:
+    return any(glob_match(g, rel) for g in globs)
+
+
+def _means(value: Any) -> Any:
+    """Who a generated ``federation_scope`` value asks for; None for a value :data:`_SCOPES` doesn't list."""
+    return next((m for v, m in _SCOPES if type(v) is type(value) and v == value), None)
+
+
+def _within(scope: Any, asked: Any) -> bool:
+    """Whether ``scope`` admits nobody ``asked`` doesn't."""
+    if scope == "none" or asked == "org":
+        return True
+    return scope != "org" and asked != "none" and set(scope) <= set(asked)
+
+
+def _fits(scope: Any, ceiling: str) -> bool:
+    """Whether ``scope`` keeps to ``ceiling``: ``people`` admits named persons only, no group and not the org."""
+    if scope == "none" or ceiling == "org":
+        return True
+    return ceiling == "people" and scope != "org" and all(p.startswith("person:") for p in scope)
+
+
+def _engine_ceiling(rel: str, kind: Any) -> str:
+    kind = kind.strip().lower() if isinstance(kind, str) else None
+    for rule in _ENGINE["federation_ceilings"]:
+        if glob_match(rule["glob"], rel) and ("kinds" not in rule or kind in rule["kinds"]):
+            return str(rule["ceiling"])
+    return "none"
+
+
+def _claims(fm: dict[str, Any], prefix: str) -> bool:
+    source = fm.get("source")
+    values = source if isinstance(source, list) else [source]
+    return any(isinstance(v, str) and v.strip().lower().startswith(prefix) for v in values)
+
+
+def _agents_text(rel: str, fm: dict[str, Any]) -> bool:
+    """Whether a note holds an agent's text the owner hasn't promoted."""
+    promoted = fm.get("promoted_from") == "delegate:helper"  # the one well-formed value generated
+    return _claims(fm, "delegate:") or (rel.lower().startswith("knowledge-base/from-agents/") and not promoted)
+
+
+def _trusted(c: Case) -> set[str]:
+    """The delegates that are the owner's own agent: ``profile: owner`` and the owner's grant."""
+    return {f"delegate:{d.id}" for d in c.policy.delegates if d.profile == "owner" and d.id in c.trusted}
 
 
 # ----- R1: pure and deterministic --------------------------------------------------------------
@@ -379,44 +479,49 @@ def test_r3_private_local_only_shared_in_and_agent_text_are_never_shared() -> No
         if label.visibility == "private" or label.local_only or label.shared_source or label.delegate_source:
             assert label.federation_scope == "none", fail(c, "R3", repr(label))
             assert label.ceiling == "none", fail(c, "R3", repr(label))
+        if c.fm is not None and (_claims(c.fm, "shared:") or _agents_text(c.rel, c.fm)):
+            assert label.federation_scope == "none" and label.ceiling == "none", fail(c, "R3", repr(label))
 
 
 def test_r4_sharing_stays_inside_the_ceiling_and_the_notes_own_ask() -> None:
+    shared = under_people = 0
     for c in cases(4):
-        policy = c.policy
         label = c.label()
         scope = label.federation_scope
-        assert cap_scope(scope, label.ceiling) == scope, fail(c, "R4", f"{scope!r} past ceiling {label.ceiling}")
-        if not policy.federation_enabled:
+        assert _fits(scope, label.ceiling), fail(c, "R4", f"{scope!r} past ceiling {label.ceiling}")
+        overlay = c.overlay if isinstance(c.overlay, dict) else {}
+        federation = overlay.get("federation")
+        if not (isinstance(federation, dict) and federation.get("enabled") is True):
             assert scope == "none" and label.federation_source == "disabled", fail(c, "R4", repr(label))
-        facts = note_facts(c.text, unreadable=c.unreadable)
-        if facts.state == "ok":
-            default = privacy.first_default(policy, c.rel)
-            wanted = facts.declared if facts.declared_present else (default.scope if default else "none")
-            assert not scope_widens(wanted, scope), fail(c, "R4", f"{scope!r} wider than asked {wanted!r}")
-            if facts.declared_present and facts.declared == "none":
-                assert scope == "none", fail(c, "R4", "federation_scope: none was overridden")
+        if c.fm is None or c.unreadable:
+            continue
         # The ceiling a label carries is never above the engine's folder ceiling.
-        engine = folder_ceiling(policy_from_overlay(None), c.rel, facts.kind)
+        engine = _engine_ceiling(c.rel, c.fm.get("kind"))
         assert CEILING_LEVELS.index(label.ceiling) <= CEILING_LEVELS.index(engine), fail(c, "R4", label.ceiling)
+        assert _fits(scope, engine), fail(c, "R4", f"{scope!r} past the engine's ceiling {engine}")
+        if "federation_scope" in c.fm:
+            asked = _means(c.fm["federation_scope"])
+        else:
+            defaults = overlay.get("federation_defaults")
+            entries = [e for e in defaults if isinstance(e, dict)] if isinstance(defaults, list) else []
+            first = next((e for e in entries if glob_match(str(e.get("glob")), c.rel)), None)
+            asked = _means(first.get("scope")) if first else "none"
+        if asked is not None:  # a corpus overlay may hold a scope _SCOPES doesn't
+            assert _within(scope, asked), fail(c, "R4", f"{scope!r} wider than asked {asked!r}")
+        shared += scope != "none"
+        under_people += scope != "none" and label.ceiling == "people"
+    assert shared > N // 30 and under_people > N // 100, (shared, under_people)  # the generator still shares notes
 
 
 def test_r4_cap_scope_only_narrows() -> None:
-    rnd = random.Random(44)
-    scopes: list[Any] = ["none", "org"]
-    for value in _VALUES["federation_scope"]:
-        parsed = privacy._parse_federation_scope(value)
-        if parsed is not None:
-            scopes.append(parsed)
-    for _ in range(500):
-        s = rnd.choice(scopes)
-        for lo, hi in (
-            (a, b) for a in CEILING_LEVELS for b in CEILING_LEVELS if CEILING_LEVELS.index(a) <= CEILING_LEVELS.index(b)
-        ):
-            capped = cap_scope(s, hi)
-            assert not scope_widens(s, capped)
-            assert cap_scope(capped, hi) == capped
-            assert not scope_widens(capped, cap_scope(s, lo)), (s, lo, hi)
+    scopes = {m for _, m in _SCOPES}
+    for s in sorted(scopes, key=repr):
+        for i, lo in enumerate(CEILING_LEVELS):
+            for hi in CEILING_LEVELS[i:]:
+                capped = cap_scope(s, hi)
+                assert _within(capped, s) and _fits(capped, hi), (s, hi, capped)
+                assert cap_scope(capped, hi) == capped
+                assert _within(cap_scope(s, lo), capped), (s, lo, hi)
 
 
 # ----- R5: marking a note private never exposes more -------------------------------------------
@@ -427,15 +532,14 @@ def _wider(before: Label, after: Label, policy_before: Policy, policy_after: Pol
     more = seen_by(after, policy_after) - seen_by(before, policy_before)
     if more:
         return f"now seen by {sorted(more)}"
-    if scope_widens(before.federation_scope, after.federation_scope):
+    if not _within(after.federation_scope, before.federation_scope):
         return f"scope {before.federation_scope!r} -> {after.federation_scope!r}"
     return None
 
 
 def test_r5_marking_a_note_private_or_unshared_never_exposes_more() -> None:
     for c in cases(5):
-        rnd = random.Random(c.seed)
-        fm = gen_frontmatter(rnd)
+        fm = gen_frontmatter(random.Random(c.seed)) if c.fm is None else c.fm
         before = c.label(text=render(fm), unreadable=False)
         policy = c.policy
         for change in ({"visibility": "private"}, {"federation_scope": "none"}):
@@ -525,23 +629,32 @@ def test_r6_narrowing_the_overlay_never_exposes_more(name: str) -> None:
 # ----- R7: the overlay can't widen the engine default ------------------------------------------
 
 
-def test_r7_no_overlay_widens_the_engine_default() -> None:
-    engine = policy_from_overlay(None)
+def test_r7_no_overlay_changes_the_engine_limits() -> None:
+    local, engine_shared = _ENGINE["local_only"], set(_ENGINE["surfaces"]["shared"])
+    surfaces = 0
     for c in cases(7):
         p = c.policy
-        assert p.local_only_always == engine.local_only_always, fail(c, "R7", "local_only.always moved")
-        assert p.sync_allow == engine.sync_allow, fail(c, "R7", "sync_allow moved")
-        assert p.visibility_forced_private == engine.visibility_forced_private, fail(c, "R7", "forced moved")
-        assert set(engine.local_only) <= set(p.local_only), fail(c, "R7", "local_only.default lost a path")
-        assert engine.shared_surfaces <= p.shared_surfaces, fail(c, "R7", "a shared surface became owner_only")
-        assert not (p.owner_only_surfaces & engine.shared_surfaces), fail(c, "R7", "surface in both classes")
+        assert list(p.local_only_always) == local["always"], fail(c, "R7", "local_only.always moved")
+        assert list(p.sync_allow) == local["sync_allow"], fail(c, "R7", "sync_allow moved")
+        assert list(p.visibility_forced_private) == _ENGINE["visibility_forced_private"], fail(c, "R7", "forced moved")
+        assert set(local["default"]) <= set(p.local_only), fail(c, "R7", "local_only.default lost a path")
+        for sid in engine_shared:
+            assert surface_class(p, sid) == "shared", fail(c, "R7", f"shared surface {sid} became owner_only")
+        listed = c.overlay.get("surfaces") if isinstance(c.overlay, dict) else None
+        if isinstance(listed, dict) and set(listed) == {"owner_only", "shared"}:
+            surfaces += 1
+            for sid in listed["shared"]:
+                assert surface_class(p, sid) == "shared", fail(c, "R7", f"{sid} listed as shared isn't")
+            ignored = bool(engine_shared & set(listed["owner_only"]))
+            assert ignored == ("surface-widen-ignored" in p.warnings), fail(c, "R7", repr(p.warnings))
         rnd = random.Random(c.seed)
-        rels = [c.rel, *(_path_from_glob(r.glob, rnd) for r in engine.federation_ceilings)]
+        rels = [c.rel, *(_path_from_glob(r["glob"], rnd) for r in _ENGINE["federation_ceilings"])]
         for rel in rels:
             for kind in ("meeting", "thread", "topic", None):
                 assert CEILING_LEVELS.index(folder_ceiling(p, rel, kind)) <= CEILING_LEVELS.index(
-                    folder_ceiling(engine, rel, kind)
+                    _engine_ceiling(rel, kind)
                 ), fail(c, "R7", f"overlay ceiling above the engine's at {rel!r} kind {kind!r}")
+    assert surfaces > N // 10  # the generator still lists surfaces
 
 
 # ----- R8: readers nest ------------------------------------------------------------------------
@@ -601,24 +714,30 @@ def _everyone_trusted(policy: Policy) -> Policy:
 
 
 def test_r9_some_files_reach_no_delegate_whatever_it_is_granted() -> None:
+    recased = 0
     for c in cases(9):
         policy = c.policy
         widest = _everyone_trusted(policy)
         label = c.label()
         delegates = [f"delegate:{d.id}" for d in policy.delegates]
-        plumbing = privacy._plumbing(policy, c.rel)
+        local = _ENGINE["local_only"]
+        plumbing = _matches(local["always"], c.rel) and not _matches(local["sync_allow"], c.rel)
+        agents_inbox = c.rel.lower().startswith(".scout-inbox/agents/")
         kept = (
             plumbing
-            or any(glob_match(g, c.rel) for g in DELEGATE_NEVER)
-            or privacy.agent_text(c.rel)
+            or glob_match(".scout-inbox/**", c.rel)
+            or agents_inbox
             or label.shared_source
             or label.delegate_source
+            or (c.fm is not None and (_claims(c.fm, "shared:") or _agents_text(c.rel, c.fm)))
         )
+        folder = "knowledge-base/from-agents/"
+        recased += c.rel.lower().startswith(folder) and not c.rel.startswith(folder)
         if kept:
             for p in (policy, widest):
                 assert not any(visible_to(label, r, p) for r in delegates), fail(c, "R9", "a delegate sees it")
             assert not visible_to(label, "elsewhere", policy), fail(c, "R9", "elsewhere sees it")
-        if privacy.agent_text(c.rel):
+        if agents_inbox:
             assert seen_by(label, widest) == {"owner"}, fail(c, "R9", "agent text seen by someone but the owner")
         # The phone inbox stays home even for a note there that calls itself normal.
         rnd = random.Random(c.seed)
@@ -628,20 +747,21 @@ def test_r9_some_files_reach_no_delegate_whatever_it_is_granted() -> None:
         for rule in widest.delegates:
             if privacy.never_matches(rule, c.rel):
                 assert not visible_to(label, f"delegate:{rule.id}", widest), fail(c, "R9", f"never of {rule.id}")
+    assert recased > N // 30  # the generator still writes the folder in other letter cases
 
 
 def test_r9_a_never_glob_holds_under_any_case_of_the_path() -> None:
     checked = 0
     for c in cases(19, N // 2):
         rnd = random.Random(c.seed)
-        glob = rnd.choice([*_GLOBS, "knowledge-base/finance/**", "knowledge-base/Personal/**"])
+        glob = rnd.choice([*_GLOBS, "knowledge-base/finance/**", "knowledge-base/stra?e/**", "knowledge-base/?/*.md"])
         rel = _path_from_glob(glob, rnd)
         if not glob_match(glob, rel):
             continue
         checked += 1
         overlay = {"delegates": {"duet": {"include_private": True, "profile": "owner", "never": [glob]}}}
         policy = build(overlay, frozenset({"duet"}))
-        for spelled in (rel, _swap_case(rel, rnd), rel.upper(), rel.lower()):
+        for spelled in (rel, _swap_case(rel, rnd), _each(rel, str.upper), _each(rel, str.lower)):
             label = classify(spelled, c.text, policy)
             assert not visible_to(label, "delegate:duet", policy), fail(c, "R9", f"never {glob!r} missed {spelled!r}")
     assert checked > N // 4  # the generator still reaches the globs
@@ -696,7 +816,7 @@ def _reorder(overlay: Any, rnd: random.Random) -> Any:
 def test_r11_key_and_set_order_change_nothing() -> None:
     for c in cases(11):
         rnd = random.Random(c.seed)
-        fm = gen_frontmatter(rnd)
+        fm = gen_frontmatter(rnd) if c.fm is None else c.fm
         text = render(fm)
         before = c.label(text=text, unreadable=False)
         shuffled_text = render(fm, rnd)
@@ -708,3 +828,61 @@ def test_r11_key_and_set_order_change_nothing() -> None:
         assert seen_by(relabel, build(reordered, c.trusted)) == seen_by(before, c.policy), fail(
             c, "R11", f"overlay order changed who sees it: {reordered!r}"
         )
+
+
+# ----- R12, R13, R14: who a private, a local-only and a scoped note reaches ---------------------
+
+
+def test_r12_a_private_note_reaches_only_the_owners_own_readers() -> None:
+    private = granted = 0
+    for c in cases(12):
+        policy, label = c.policy, c.label()
+        if c.fm is not None and not c.unreadable:
+            if _matches(_ENGINE["visibility_forced_private"], c.rel):
+                want = "private"
+            elif "visibility" in c.fm:
+                value = c.fm["visibility"]
+                want = "normal" if isinstance(value, str) and value.strip().lower() == "normal" else "private"
+            else:
+                want = next((v for g, v in policy.visibility_defaults if glob_match(g, c.rel)), "normal")
+            assert label.visibility == want, fail(c, "R12", repr(label))
+        if label.visibility != "private":
+            continue
+        private += 1
+        grants = {f"delegate:{d.id}" for d in policy.delegates if d.include_private} | _trusted(c)
+        seen = seen_by(label, policy)
+        assert seen <= {"owner", "autonomous"} | grants, fail(c, "R12", f"a private note seen by {sorted(seen)}")
+        granted += bool(seen & grants)
+    assert private > N // 5 and granted > N // 60, (private, granted)
+
+
+def test_r13_a_local_only_note_reaches_only_the_owners_own_readers() -> None:
+    added = 0
+    for c in cases(13):
+        policy, label = c.policy, c.label()
+        globs = c.overlay.get("local_only_add") if isinstance(c.overlay, dict) else None
+        if isinstance(globs, list) and all(isinstance(g, str) for g in globs) and _matches(globs, c.rel):
+            assert label.local_only, fail(c, "R13", "a local_only_add path isn't local-only")
+            added += label.visibility == "normal"
+        if label.local_only:
+            seen = seen_by(label, policy)
+            assert seen <= {"owner", "autonomous"} | _trusted(c), fail(c, "R13", f"seen by {sorted(seen)}")
+    assert added > N // 100, added
+
+
+def test_r14_a_delegate_scope_keeps_out_every_delegate_it_does_not_name() -> None:
+    kept_out = 0
+    for c in cases(14):
+        if c.fm is None or "delegate_scope" not in c.fm or c.unreadable:
+            continue
+        value = c.fm["delegate_scope"]
+        well_formed = isinstance(value, list) and all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", v) for v in value)
+        named = set(value) if well_formed else set()
+        label = c.label()
+        assert label.delegate_scope is not None and set(label.delegate_scope) == named, fail(c, "R14", repr(label))
+        for policy in (c.policy, _everyone_trusted(c.policy)):
+            seen = {r.removeprefix("delegate:") for r in seen_by(label, policy) if r.startswith("delegate:")}
+            assert seen <= named, fail(c, "R14", f"seen by {sorted(seen)}")
+        unscoped = c.label(text=render({k: v for k, v in c.fm.items() if k != "delegate_scope"}))
+        kept_out += len(seen_by(unscoped, c.policy)) > len(seen_by(label, c.policy))
+    assert kept_out > N // 60, kept_out

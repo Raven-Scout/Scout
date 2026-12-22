@@ -117,7 +117,7 @@ privacy bug, not a reason to reword the rule.
 
 - R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
   policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
-- R2 Fail closed: a file that can't be read, or whose frontmatter doesn't parse, is private
+- R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse, is private
   (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
   ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
 - R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
@@ -132,9 +132,11 @@ privacy bug, not a reason to reword the rule.
   ``visibility_defaults`` private entry in front, a ``federation_ceilings`` ``none`` entry in
   front or a delegate ``never`` glob; turning ``federation.enabled``, ``include_private`` or
   ``profile: owner`` off; or removing a delegate.
-- R7 No overlay widens the engine default: ``local_only.always``, ``sync_allow`` and
+- R7 No overlay changes these engine limits: ``local_only.always``, ``sync_allow`` and
   ``visibility_forced_private`` stay the engine's, ``local_only.default`` only grows, no engine
-  shared surface becomes ``owner_only``, and no folder ceiling rises above the engine's.
+  shared surface becomes ``owner_only`` (nor does one the overlay lists in both classes), and no
+  folder ceiling rises above the engine's. (``visibility_defaults`` is the owner's to set either
+  way: an entry there may make an engine path default ``normal``.)
 - R8 Readers nest: ``owner`` sees every file; whatever ``elsewhere`` sees, ``autonomous`` sees; a
   delegate that doesn't see private notes sees no more than ``elsewhere``; ``include_private``
   and the owner's trust only add. An unlisted delegate, an ``agent:`` reader, any other id and
@@ -148,6 +150,13 @@ privacy bug, not a reason to reword the rule.
   order, ``local_only_add``, ``shared_files_add``, the ``delegates`` order and each ``never``
   list change no label and no reader's view. (``visibility_defaults``, ``federation_defaults``
   and ``federation_ceilings`` are first-match lists, so their order does matter.)
+- R12 A private note (by its own frontmatter, a path default or a forced folder) is seen by no
+  reader but ``owner``, ``autonomous`` and a listed delegate with ``include_private: true`` or
+  that is the owner's own agent (``profile: owner`` and the owner's grant). Never ``elsewhere``.
+- R13 Every file a ``local_only_add`` glob matches is local-only, and a local-only file is seen by
+  no reader but ``owner``, ``autonomous`` and the owner's own agent. Never ``elsewhere``.
+- R14 A note with a ``delegate_scope`` is seen by no delegate it doesn't name, whatever that
+  delegate is granted; an empty or malformed value names none.
 """
 
 from __future__ import annotations
@@ -1133,13 +1142,22 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
 
 
+def _fold_each(text: str) -> str:
+    """``text`` with each character's case folded on its own, so its length never changes and a ``?`` in a glob
+    still stands for one character of the path (:func:`_fold` turns ``ß`` into ``ss``)."""
+    return "".join(next((f for f in (c.casefold(), c.lower()) if len(f) == 1), c) for c in text)
+
+
 def never_matches(rule: DelegateRule, rel: str) -> bool:
-    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded. ``never`` only
-    narrows, so a fold that matches where the disk wouldn't only hides more."""
+    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded, as a whole and
+    character by character. ``never`` only narrows, so a fold that matches where the disk wouldn't only hides
+    more."""
     if not rule.never:
         return False
-    folded = _fold(rel)
-    return any(glob_match(_fold(g), folded) or glob_match(g, rel) for g in rule.never)
+    folded, each = _fold(rel), _fold_each(rel)
+    return any(
+        glob_match(_fold(g), folded) or glob_match(_fold_each(g), each) or glob_match(g, rel) for g in rule.never
+    )
 
 
 class _Unparseable(Exception):
