@@ -58,7 +58,11 @@ class Owner:
             "GIT_CONFIG_SYSTEM": str(root / "system.gitconfig"),
             "GIT_CONFIG_GLOBAL": str(root / "global.gitconfig"),
         }
-        (root / "system.gitconfig").write_text(self._helper("credential", "system"), encoding="utf-8")
+        # Apple's git first reads a system file of its own, which names the keychain helper and which GIT_CONFIG_SYSTEM
+        # doesn't replace. The empty helper clears it, so no test here starts the real one.
+        (root / "system.gitconfig").write_text(
+            "[credential]\n\thelper =\n" + self._helper("credential", "system"), encoding="utf-8"
+        )
         (root / "global.gitconfig").write_text(
             "[user]\n\tname = Alex\n\temail = alex@example.invalid\n[init]\n\tdefaultBranch = main\n"
             + self._helper("credential", "global")
@@ -152,8 +156,9 @@ def owner(tmp_path: Path, request: pytest.FixtureRequest) -> Owner:
 
 def test_outside_a_run_git_uses_every_one_of_them(owner: Owner) -> None:
     """The control: without the wrapper each stand-in is started, and the push arrives."""
-    owner.outside(FILL)
+    trace = owner.outside(f"export GIT_TRACE=1; {FILL}").stderr
     assert owner.uses() == HELPERS | {"git-askpass"}
+    assert "helper-system" in trace and "osxkeychain" not in trace  # every helper started is a stand-in
     owner.outside(f"unset GIT_ASKPASS; {FILL}")
     assert "core-askpass" in owner.uses()
     owner.outside(f"git ls-remote git@{HOST}:x.git")
@@ -238,7 +243,9 @@ def test_what_the_wrapper_runs_outside_the_run_keeps_the_sign_in(owner: Owner) -
     assert expected <= {p.name for p in seen.iterdir()}
     bins = owner.root / "bin"
     for name in expected:
-        assert (seen / name / "helpers").read_text(encoding="utf-8").splitlines() == [
+        # An empty helper clears those before it: what counts is what follows the last one, the stand-in system file's.
+        helpers = (seen / name / "helpers").read_text(encoding="utf-8").splitlines()
+        assert helpers[helpers.index("") + 1 :] == [
             str(bins / f"helper-{which}") for which in ("system", "global", "repository")
         ], name
         assert (seen / name / "programs").read_text(encoding="utf-8").splitlines() == [
@@ -329,9 +336,11 @@ def test_git_in_the_sandbox_gets_nothing_from_a_configured_helper(world: Sandbox
         "PATH": f"{helper.parent}:{world.env['PATH']}",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_ASKPASS": "/usr/bin/false",
-        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "credential.helper",
-        "GIT_CONFIG_VALUE_0": "standin",
+        "GIT_CONFIG_VALUE_0": "",  # this Mac's own helpers: the stand-in is the only one started
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": "standin",
     }
     outside = subprocess.run(
         ["/bin/bash", "-c", FILL], cwd=world.vault, env={**world.env, **env}, capture_output=True, text=True, timeout=60
