@@ -56,15 +56,21 @@ _PATHS = {
 
 _VAR = re.compile(r"\{\{(\w+)\}\}")
 _CALL = r"(?:\([^`\n]*\))?"
+# A tool by its first word. The words in the second group also start field names (`read_at`, `label_ids`), so a last
+# part that only a field has doesn't count.
 _TOOL_LIKE = re.compile(
-    r"(?<![\w-])(?:slack|gcal|gmail|list|get|search|read|pull|save|send|create|update|delete|fetch|find|query|post"
-    r"|respond|suggest|merge|add|remove|label|unlabel|mark|reply|forward|edit|move|trash|archive|schedule|upload|issue)"
-    r"_[a-z0-9_]+"
+    r"(?<![\w-])(?:"
+    r"(?:gcal|list|get|save|send|create|update|delete|fetch|find|respond|suggest|add|remove|trash|upload|download|copy"
+    r"|shared)_[a-z0-9_]+"
+    r"|(?:slack|gmail|search|read|pull|query|post|merge|label|unlabel|mark|reply|forward|edit|move|archive|schedule)_"
+    r"(?!(?:ids?|at|by|to|to_text|url|key|names?|date|time|type|count|number|only|state|state_status|status"
+    r"|channels|user_id|confirmation|\d+)(?!\w))[a-z0-9_]+"
+    r"|issue_(?:read|write)(?!\w))"
 )
 _LAPTOP_ONLY = re.compile(
-    r"mcp__\w+|\b(?:ToolSearch|WebSearch|WebFetch|materialize|precommit|osascript)\b|(?<![\w-])gh(?![\w-])"
+    r"mcp__\w+|\b(?:ToolSearch|WebSearch|WebFetch|materialize-daily-file|precommit|osascript)\b|(?<![\w-])gh(?![\w-])"
     r"|\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b|\b(?:Read|Edit|Write)`?\s+tools?\b"
-    r"|\.scout-cache\b|scripts/scoutctl(?![\w-])"
+    r"|\baction-items\s+materialize\b|\.scout-cache\b|scripts/scoutctl(?![\w-])"
 )
 
 
@@ -208,6 +214,9 @@ def assemble_briefing(cfg: BootstrapConfig, *, plugin_root: Path, overlay: bool 
     if left_out := sorted(cfg.enabled_connectors - tools.connectors.keys()):
         warnings.append(f"not used by a briefing on Agnes: {', '.join(left_out)}")
 
+    for c in active:
+        if not (file := phases / "connectors" / f"{c.key}.md").is_file():
+            raise ConfigError(f"{file} is missing, and {c.key} is on")
     placed = _sections(phases, {c.key for c in active}, tools.connectors.keys())
     vars_ = _template_vars(cfg)
     used = {name for _, s in placed for name in _VAR.findall(s.body)}
@@ -221,8 +230,8 @@ def assemble_briefing(cfg: BootstrapConfig, *, plugin_root: Path, overlay: bool 
 
     allowed = tools.own | {tool for c in active for tool in c.tools.values()}
     renamed = [name for name, tool in tools.names().items() if name != tool]
-    connections = "|".join(re.escape(c.connection) for c in active) or "(?!)"
-    with_connection = re.compile(rf"`\w+{_CALL}` of the (?:{connections}) connection")
+    named = [f"`(?:{'|'.join(c.tools.values())}){_CALL}` of the {re.escape(c.connection)} connection" for c in active]
+    with_connection = re.compile("|".join(named) or r"(?!)")
     rendered: list[tuple[int, str]] = []
     for (part, _, _), section in placed:
         body = section.body

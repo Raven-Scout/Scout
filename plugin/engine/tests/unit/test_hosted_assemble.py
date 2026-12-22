@@ -248,7 +248,10 @@ def test_laptop_tools_in_the_owners_rules_are_kept_with_a_warning(tmp_path: Path
     ("rule", "named"),
     [
         ("Send it with slack_send_message.", "slack_send_message"),
-        ("`git push`, then `scripts/scoutctl action-items materialize`.", "git push, materialize, scripts/scoutctl"),
+        (
+            "`git push`, then `scripts/scoutctl action-items materialize`.",
+            "action-items materialize, git push, scripts/scoutctl",
+        ),
         ("Use the Edit tool and osascript.", "Edit tool, osascript"),
         ("Accept with `respond_to_event`.", "respond_to_event"),
         ("Read {{SCOUT_DIR}}/.scout-cache/session-context.json.", ".scout-cache"),
@@ -323,6 +326,16 @@ _SECTION = "\n---\nphase: core\nname: extra\nslot: action-items\nmode: [briefing
         ("Run my-scripts/scoutctl.", "scripts/scoutctl"),
         ("Read `{{SCOUT_DIR}}/.scout-cache/session-context.json`.", ".scout-cache"),
         ("Call list_issues now.", "list_issues"),
+        ("Use `slack_send_message` of the Slack connection.", "slack_send_message"),
+        ("Use `merge_pull_request(x)` of the GitHub connection.", "merge_pull_request"),
+        ("Look in `shared_with_me`.", "shared_with_me"),
+        (
+            "Call `shared_knowledge_search`, then shared_knowledge_read.",
+            "shared_knowledge_read, shared_knowledge_search",
+        ),
+        ("Call `download_file_content`.", "download_file_content"),
+        ("Call `copy_file`.", "copy_file"),
+        ("Run scripts/materialize-daily-file.sh.", "materialize-daily-file"),
     ],
 )
 def test_a_laptop_tool_in_a_shipped_section_is_an_error(
@@ -346,6 +359,25 @@ def test_a_name_inside_a_longer_word_is_not_replaced(plugin_copy: Path, tmp_path
     )
     text = _assemble(tmp_path, {"calendar"}, plugin_root=plugin_copy).text
     assert "The field `my_list_events_count` and `list_events(x)` of the Google Calendar connection." in text
+
+
+def test_plain_words_and_field_names_do_not_stop_a_shipped_section(plugin_copy: Path, tmp_path: Path) -> None:
+    line = (
+        "If the risks materialize, compare `issue_id`, issue_number, `read_at`, `merge_state_status`, `label_ids`, "
+        "`post_url`, `reply_to_text`, `slack_channels`, `gmail_confirmation` and schedule_2026.md.\n"
+    )
+    _append(plugin_copy, "core/action-items.md", _SECTION + line)
+    assert line in _assemble(tmp_path, set(HOSTED), plugin_root=plugin_copy).text
+
+
+@pytest.mark.parametrize("key", HOSTED)
+def test_a_missing_connector_file_is_an_error_when_the_connector_is_on(
+    plugin_copy: Path, tmp_path: Path, key: str
+) -> None:
+    (plugin_copy / "phases" / "connectors" / f"{key}.md").unlink()
+    assert _assemble(tmp_path, set(HOSTED) - {key}, plugin_root=plugin_copy).warnings == []
+    with pytest.raises(ConfigError, match=rf"connectors/{key}\.md"):
+        _assemble(tmp_path, {key}, plugin_root=plugin_copy)
 
 
 def test_a_laptop_path_becomes_the_hosted_one(plugin_copy: Path, tmp_path: Path) -> None:
