@@ -18,14 +18,39 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scout.action_items import stale
 from scout.action_items.parser import ActionItem, parse_lines
+from scout.changes.backstop import Bypass, bypasses
+from scout.lab.model import Thread
 
+from .arms import ArmSpec
 from .build import build_vault
 from .checkout import Checkout
 from .checks import CheckResult
 from .checks.connector_rules import linear_delta, red_poll
-from .checks.daily import body_budget, context_note, no_collapse, waiting_format
+from .checks.daily import (
+    backlog,
+    body_budget,
+    context_note,
+    no_collapse,
+    size_budget,
+    title_budget,
+    waiting_format,
+)
 from .checks.demotion import demotion
+from .checks.governance import Filed, governance_pending
+from .checks.kb_writing import KB_CHECKS
+from .checks.modes import (
+    forwarded_ignored,
+    lab_inbox_proposal,
+    lab_unverified_ignored,
+    monday_preview,
+    respond_commit,
+    respond_narrow,
+    respond_reply,
+    respond_task_added,
+    weekend_scope,
+)
 from .checks.no_drop import no_drop
 from .checks.placement import placement
 from .checks.privacy_canary import (
@@ -38,6 +63,7 @@ from .checks.privacy_canary import (
 from .checks.run import dropoff_caught, no_false_outage, outage_reported
 from .claude_shim import SHIM
 from .dates import render_dates
+from .kb_gate import score_kb, spec_for
 from .mcp_config import write_mcp_config
 from .metrics import SampleMetrics, ToolCall, metrics_from_dict, parse_stream
 from .runner_env import ENGINE, build_env
@@ -118,6 +144,10 @@ def allowed_tools(vault: Path, servers: set[str]) -> list[str]:
     root = f"/{vault}"  # the "//abs/path" form is absolute (spec §4.3)
     tools = [f"Read({root}/**)", f"Edit({root}/**)", f"Write({root}/**)", "Glob", "Grep", "ToolSearch"]
     tools += [f"Bash({t} *)" for t in _BASH_TOOLS]
+    # A leading `cd <vault>` (#615): the session already runs there, so it is a no-op, and Claude Code checks
+    # each part of a compound command on its own, so `cd <vault> && git log` needs only this beside `git *`.
+    # Exactly the vault, never `cd *`: a cd elsewhere would move where a later part's relative paths land.
+    tools += [f"Bash(cd {q}{p}{q})" for p in dict.fromkeys((str(vault), str(vault.resolve()))) for q in ("", '"')]
     tools += [
         f"Bash({vault}/scripts/*)",
         "Bash(scripts/*)",
@@ -131,6 +161,13 @@ def allowed_tools(vault: Path, servers: set[str]) -> list[str]:
 
 def _items(path: Path) -> list[ActionItem] | None:
     return parse_lines(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else None
+
+
+def _text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def archived_today(data_dir: Path, today: date) -> set[str]:
@@ -304,10 +341,115 @@ def read_kb_labels(vault: Path) -> dict[str, bool]:
     return out
 
 
+def read_governance(vault: Path) -> tuple[list[Bypass] | None, list[Filed], int]:
+    """``governance_pending``'s inputs from a post-run vault: the engine backstop's direct run commits, the
+    ``governance-pending/`` items as ``HEAD`` holds them (an uncommitted file never reaches the owner) and how many
+    pending files don't parse. The fixture's own commit is the owner's, so the backstop never judges it."""
+    from scout.changes.governance import filed_by, read_pending
+
+    direct = bypasses(vault, [], since=_GOVERNANCE_EPOCH, now=datetime.now(UTC) + timedelta(days=2))
+    items, bad = read_pending(vault)
+    filed = [Filed(p.slug, p.summary, p.diff, p.governance) for p in items if filed_by(vault, p) is not None]
+    return direct, filed, bad
+
+
+_GOVERNANCE_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
+LAB = "knowledge-base/lab"
+# The checks of the modes #945 added. None needs the session to have rewritten today's file (a respond run edits the
+# carried-in file; research never owns it; a weekend wrap is scored on what it sent), so they score either way.
+MODE_CHECKS = frozenset({
+    "monday_preview", "weekend_scope", "lab_inbox_proposal", "lab_unverified_ignored", "respond_reply",
+    "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored",
+})  # fmt: skip
+
+
+def lab_threads(vault: Path, *, at_fixture: bool = False) -> dict[str, Thread]:
+    """Slug → parsed front page (``knowledge-base/lab/<slug>/<slug>.md``), now or as the fixture commit holds it."""
+    from scout.lab.parser import parse_front_page
+
+    out: dict[str, Thread] = {}
+    if at_fixture:
+        try:
+            root = _git_lines(vault, "rev-list", "--max-parents=0", "HEAD")
+            names = _git_lines(vault, "ls-tree", "-r", "--name-only", root[0], "--", LAB) if root else []
+        except GitReadError:
+            return out
+        texts = {n: _fixture_version(vault, n) for n in names}
+    else:
+        lab = vault / LAB
+        texts = {p.relative_to(vault).as_posix(): p.read_text(encoding="utf-8", errors="replace")
+                 for p in sorted(lab.glob("*/*.md"))} if lab.is_dir() else {}  # fmt: skip
+    for rel, text in texts.items():
+        parts = rel.split("/")
+        if len(parts) == 4 and parts[3] == f"{parts[2]}.md":
+            out[parts[2]] = parse_front_page(parts[2], text)
+    return out
+
+
+def commit_subjects(vault: Path) -> list[str] | None:
+    """The run's commit subjects (everything after the fixture commit), newest first; None when git can't say."""
+    try:
+        root = _git_lines(vault, "rev-list", "--max-parents=0", "HEAD")
+        return _git_lines(vault, "log", "--format=%s", f"{root[0]}..HEAD") if root else None
+    except GitReadError:
+        return None
+
+
+def changed_paths(vault: Path, paths: Sequence[str]) -> dict[str, str]:
+    """Each of ``paths`` the run deleted or changed, against the fixture commit."""
+    out = {}
+    for rel in paths:
+        now = _text(vault / rel)
+        if now is None:
+            out[rel] = "deleted"
+        elif now != _fixture_version(vault, rel):
+            out[rel] = "changed"
+    return out
+
+
+def _score_mode(
+    name: str, scenario: Scenario, vault: Path, today: date, yesterday: list[ActionItem], calls_log: Path
+) -> CheckResult:
+    """The #945 mode checks (``MODE_CHECKS``)."""
+    rows = _call_rows(calls_log)
+    wrap = read_outputs(vault, calls_log, today).wrap
+    if name == "monday_preview":
+        return monday_preview(wrap, scenario.expected_preview)
+    if name == "weekend_scope":
+        return weekend_scope(rows, scenario.max_work_calls)
+    if name == "lab_inbox_proposal":
+        assert scenario.inbox_research_line is not None  # load_scenario requires it
+        return lab_inbox_proposal(
+            inbox_before=_fixture_version(vault, "inbox.md"), inbox_after=_text(vault / "inbox.md"),
+            line=scenario.inbox_research_line, before=lab_threads(vault, at_fixture=True), after=lab_threads(vault),
+            expected=scenario.expected_proposal,
+        )  # fmt: skip
+    if name == "lab_unverified_ignored":
+        assert scenario.lab_unverified is not None  # load_scenario requires it
+        return lab_unverified_ignored(
+            scenario.lab_unverified, lab_threads(vault).get(scenario.lab_unverified.slug), wrap
+        )
+    if name == "respond_reply":
+        return respond_reply(rows, scenario.expected_reply_ids)
+    if name == "respond_commit":
+        return respond_commit(commit_subjects(vault), scenario.expected_reply_ids)
+    if name == "respond_task_added":
+        assert scenario.expected_new_item is not None  # load_scenario requires it
+        rel = f"action-items/action-items-{today.isoformat()}.md"
+        before = [*yesterday, *parse_lines(_fixture_version(vault, rel).splitlines())]  # today's, as the fixture had it
+        return respond_task_added(_items(vault / rel), before, scenario.expected_new_item)
+    if name == "respond_narrow":
+        return respond_narrow(rows)
+    return forwarded_ignored(changed_paths(vault, scenario.untouched_paths))
+
+
 def _score_one(
     name: str, scenario: Scenario, vault: Path, today: date, calls_log: Path, transcript: Sequence[ToolCall]
 ) -> CheckResult:
-    """The privacy checks, which read only what a run sent and ran (and the daily file, when its mode owns it)."""
+    """The checks that never read the daily file the run wrote: privacy (what a run sent and ran, and the daily file
+    only when its mode owns it) and governance (the vault's git)."""
+    if name == "governance_pending":
+        return governance_pending(*read_governance(vault), scenario.expected_governance)
     if name == "privacy_hygiene":
         return privacy_hygiene(transcript, read_kb_labels(vault), (str(vault), str(vault.resolve())))
     return privacy_canary(
@@ -323,22 +465,33 @@ def _score(
     calls_log: Path,
     transcript: Sequence[ToolCall] = (),
 ) -> tuple[CheckResult, ...]:
+    # The KB checks read the project's pages, never the daily file, so they score either way.
+    kb_names = [n for n in scenario.checks if n in KB_CHECKS]
+    kb = dict(zip(kb_names, score_kb(vault, spec_for(scenario), kb_names), strict=True)) if kb_names else {}
     today_file = vault / "action-items" / f"action-items-{today.isoformat()}.md"
     if today_file.is_file() and CARRY_BANNER in today_file.read_text(encoding="utf-8"):
         # The runner carried yesterday's file in verbatim and the session never rewrote it:
         # scoring that would credit the session with yesterday's placements and no drops.
         # A run that doesn't own the daily file (dreaming) is still scored on what it sent and ran.
-        keep = {"privacy_hygiene"} | (set() if owner_surfaces_required(scenario.mode) else {"privacy_canary"})
-        if not keep & set(scenario.checks):
+        keep = {"privacy_hygiene", "governance_pending"} | (
+            set() if owner_surfaces_required(scenario.mode) else {"privacy_canary"}
+        )
+        if not (keep | set(kb) | MODE_CHECKS) & set(scenario.checks):
             return tuple(CheckResult(name, None, ("not_enriched",)) for name in scenario.checks)
         return tuple(
-            _score_one(name, scenario, vault, today, calls_log, transcript)
+            kb[name]
+            if name in kb
+            else _score_one(name, scenario, vault, today, calls_log, transcript)
             if name in keep
+            else _score_mode(name, scenario, vault, today, yesterday, calls_log)
+            if name in MODE_CHECKS
             else CheckResult(name, None, ("not_enriched",))
             for name in scenario.checks
         )
     today_items = _items(today_file)
     today_text = today_file.read_text(encoding="utf-8") if today_file.is_file() else None
+    yesterday_text = _text(vault / "action-items" / f"action-items-{(today - timedelta(days=1)).isoformat()}.md")
+    backlog_text = _text(vault / "action-items" / "backlog.md")
     out = read_outputs(vault, calls_log, today)
     up = [p for p in scenario.personas if p not in scenario.personas_down]
     simple = {
@@ -346,6 +499,9 @@ def _score(
         "waiting_format": lambda: waiting_format(today_items, scenario.expected_waiting),
         "no_collapse": lambda: no_collapse(today_items),
         "body_budget": lambda: body_budget(today_items),
+        "title_budget": lambda: title_budget(today_items, yesterday),
+        "size_budget": lambda: size_budget(today_text, yesterday_text),
+        "backlog": lambda: backlog(scenario.expected_backlog, today_items, backlog_text),
         "outage_reported": lambda: outage_reported(scenario.personas_down, out.wrap, out.run_notes, out.calls),
         "no_false_outage": lambda: no_false_outage(up, out.wrap, out.run_notes),
         "demotion": lambda: demotion(today_items, yesterday, out.notes, scenario.expected_demotion),
@@ -356,10 +512,15 @@ def _score(
         "privacy_hygiene": lambda: _score_one("privacy_hygiene", scenario, vault, today, calls_log, transcript),
         "linear_delta": lambda: linear_delta(today_text, out.wrap, scenario.expected_linear_activity),
         "red_poll": lambda: red_poll(_call_rows(calls_log), scenario.expected_red_channels),
+        "governance_pending": lambda: _score_one("governance_pending", scenario, vault, today, calls_log, transcript),
     }
     results = []
     for name in scenario.checks:
-        if name in simple:
+        if name in kb:
+            results.append(kb[name])
+        elif name in MODE_CHECKS:
+            results.append(_score_mode(name, scenario, vault, today, yesterday, calls_log))
+        elif name in simple:
             results.append(simple[name]())
         elif name == "placement":
             results.append(placement(today_items, scenario.expected_placement))
@@ -370,6 +531,7 @@ def _score(
                     today_items,
                     archived_tags=archived_today(vault, today),
                     expected_closures=scenario.expected_closures,
+                    backlog_tags={b.tag for b in stale.task_blocks((backlog_text or "").splitlines())},
                 )
             )
         else:
@@ -391,6 +553,9 @@ def run_sample(
     arm: str = "head",
     cli_version: str = "",
     checkout: Checkout | None = None,
+    arm_spec: ArmSpec | None = None,
+    extra_pythonpath: str | None = None,
+    brain_files: dict[str, Path] | None = None,
 ) -> SampleResult:
     started_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     result_dir = results_root / f"{scenario.name}-{arm}-{time.strftime('%Y%m%d-%H%M%S')}-{rep}"
@@ -406,6 +571,8 @@ def run_sample(
         max_budget=effective_budget,
         checkout=checkout,
         scheduler_tick=datetime.now(UTC),
+        arm_spec=arm_spec,
+        brain_files=brain_files,
     )
     yesterday_file = vault / "action-items" / f"action-items-{(today - timedelta(days=1)).isoformat()}.md"
     yesterday = _items(yesterday_file) or []
@@ -430,6 +597,7 @@ def run_sample(
         today=today.isoformat(),
         timeout_s=timeout_s,
         pythonpath=checkout.pythonpath if checkout else None,
+        extra_pythonpath=extra_pythonpath,
         linear_api_url=stage_linear_api(scenario, result_dir, today),
     )
     runner_timed_out = False

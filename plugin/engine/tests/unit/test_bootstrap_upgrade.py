@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
+from scout.lab import migration as lab_migration
 from scout.scripts.bootstrap import (
     _INSTALL_ONLY_TEMPLATES,
     BootstrapConfig,
@@ -30,7 +32,6 @@ def _config(vault: Path, *, plugin_root: Path) -> BootstrapConfig:
         enabled_connectors=set(),
         connector_inputs={},
         skip_jobs=True,
-        skip_claude=True,
     )
 
 
@@ -159,6 +160,22 @@ def test_upgrade_never_overwrites_an_edited_cat2_file(tmp_path):
 
     upgrade(_config(vault, plugin_root=plugin))
     assert {rel: (vault / rel).read_text() for rel in edited} == edited
+
+
+def test_upgrade_leaves_an_existing_dreaming_proposals_untouched(tmp_path):
+    """An older vault keeps its dreaming-proposals.md (earlier proposals are still applied from it); upgrade neither
+    rewrites it nor seeds one into a vault that has none."""
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    proposals = vault / "dreaming-proposals.md"
+    assert not proposals.exists()
+    upgrade(_config(vault, plugin_root=plugin))
+    assert not proposals.exists()
+    mine = "# mine\n### 2026-11-01 — an old one\n**Status:** Approved\n"
+    proposals.write_text(mine)
+    upgrade(_config(vault, plugin_root=plugin))
+    assert proposals.read_text() == mine
 
 
 def test_upgrade_leaves_a_dangling_cat2_symlink_alone(tmp_path):
@@ -314,10 +331,16 @@ def test_upgrade_leaves_existing_version_at_last_setup_alone(tmp_path):
     assert after["plugin"]["version_at_last_update"] == "0.4.5"
 
 
+def _from_before_the_lab(vault: Path) -> None:
+    """Make a fresh install look like one from before this release, which had no Lab migration marker."""
+    (vault / lab_migration.MARKER).unlink()
+
+
 def test_upgrade_migrates_legacy_wishlist_and_research(tmp_path):
     plugin = Path(__file__).parent.parent.parent.parent
     vault = tmp_path / "Scout"
     install(_config(vault, plugin_root=plugin))
+    _from_before_the_lab(vault)
 
     # Simulate a pre-migration (legacy-format) vault: plant the old single files.
     (vault / "docs" / "Wishlist.md").write_text(
@@ -345,6 +368,12 @@ def test_upgrade_migrates_legacy_wishlist_and_research(tmp_path):
     assert "## Queue" not in rq_log and "- [ ]" not in rq_log
     assert "run log" in rq_log  # thin run-log header
     assert "Last verified" in rq_log  # continuity note preserved
+    # ... and the Lab step, which runs after the split, lists the legacy item under "Before the lab".
+    before_the_lab = (
+        (vault / "knowledge-base" / "lab" / "lab.md").read_text(encoding="utf-8").split("## Before the lab\n", 1)[1]
+    )
+    assert f"- [[{rq_items[0].stem}]] — " in before_the_lab
+    assert "Gamma topic" in before_the_lab
 
 
 def test_upgrade_migration_idempotent_second_run(tmp_path):
@@ -361,3 +390,106 @@ def test_upgrade_migration_idempotent_second_run(tmp_path):
     upgrade(_config(vault, plugin_root=plugin))
     second = sorted((vault / "docs" / "wishlist").glob("*.md"))
     assert [p.name for p in second] == [p.name for p in first]
+
+
+def test_upgrade_runs_the_lab_migration_once(tmp_path):
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    _from_before_the_lab(vault)
+    queue = vault / "knowledge-base" / "research-queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    (queue / "2026-04-02-summary-drift.md").write_text(
+        '---\ntitle: "Summary drift"\nstatus: open\n---\n# Summary drift\n'
+    )
+    (queue / "2026-04-03-cache-warmup.md").write_text('---\ntitle: "Cache warmup"\nstatus: done\n---\n# Cache warmup\n')
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    state = lab_migration.read_state(vault)
+    assert state is not None and state.state == "grouping-pending"
+    assert state.queue_items == ["knowledge-base/research-queue/2026-04-02-summary-drift.md"]
+    index = vault / "knowledge-base" / "lab" / "lab.md"
+    assert "- [[2026-04-02-summary-drift]] — Summary drift" in index.read_text(encoding="utf-8")
+    before = (index.read_bytes(), (vault / lab_migration.MARKER).read_bytes())
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    assert (index.read_bytes(), (vault / lab_migration.MARKER).read_bytes()) == before
+
+
+def test_upgrade_of_a_vault_with_nothing_to_migrate_marks_it_done(tmp_path):
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    state = lab_migration.read_state(vault)
+    assert state is not None and state.state == "done"
+    assert not (vault / "knowledge-base" / "lab").exists()
+
+
+def test_install_marks_the_lab_migration_done(tmp_path):
+    """Ruling R8: a vault born on this release never had a research queue, so there is nothing to move."""
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+
+    state = lab_migration.read_state(vault)
+    assert state is not None
+    assert (state.state, state.proposals, state.queue_items) == ("done", [], [])
+    assert state.started == state.finished
+    assert not (vault / "knowledge-base" / "lab").exists()
+    # The marker and the lab lock it was written under are this host's state: never in the initial commit.
+    tracked = subprocess.run(
+        ["git", "ls-files", ".scout-state"], cwd=vault, check=True, capture_output=True, text=True
+    ).stdout.split()
+    assert lab_migration.MARKER not in tracked and ".scout-state/lab.lock" not in tracked
+
+
+def _git(vault: Path, *args: str) -> None:
+    # The vault's kb-lint hook isn't what these tests check: skip it via an empty hooks path, not --no-verify.
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+        cwd=vault,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_a_vault_installed_on_this_release_gets_no_grouping_run(tmp_path):
+    """Lab-era research runs write topic notes too; they must never set off the one-time grouping run."""
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    note = vault / "knowledge-base" / "topics" / "ml" / "drift.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("# Drift\n", encoding="utf-8")
+    _git(vault, "add", "--", "knowledge-base/topics/ml/drift.md")
+    _git(vault, "commit", "-q", "-m", "research [01:11]: drift notes")
+
+    upgrade(_config(vault, plugin_root=plugin))
+
+    state = lab_migration.read_state(vault)
+    assert state is not None and state.state == "done"
+    index = vault / "knowledge-base" / "lab" / "lab.md"
+    assert not index.exists() or "Before the lab" not in index.read_text(encoding="utf-8")
+
+
+def test_a_broken_lab_step_never_fails_the_upgrade(tmp_path, capsys):
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    marker = vault / lab_migration.MARKER
+    marker.write_text("{not json", encoding="utf-8")
+    capsys.readouterr()
+
+    cfg = _config(vault, plugin_root=plugin)
+    cfg.plugin_version = "0.4.1"
+    upgrade(cfg)
+
+    err = capsys.readouterr().err
+    assert "lab migration skipped: " in err and "; the next scout-update retries" in err
+    assert yaml.safe_load((vault / "scout-config.yaml").read_text())["plugin"]["version_at_last_update"] == "0.4.1"
+    assert marker.read_text(encoding="utf-8") == "{not json"  # nothing written: the next upgrade retries

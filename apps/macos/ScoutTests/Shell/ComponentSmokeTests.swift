@@ -18,14 +18,25 @@ enum SmokeFixtures {
         deepLinks: [TaskDeepLink] = [],
         details: [TaskDetail] = [],
         snoozedUntil: Date? = nil,
-        carriedInFrom: Date? = nil
+        carriedInFrom: Date? = nil,
+        plan: TaskPlan = .none
     ) -> ActionTask {
         ActionTask(
             id: UUID(), lineNumber: 4, done: done,
             subject: subject, plainSubject: subject, body: body,
             comments: comments, deepLinks: deepLinks, details: details,
-            snoozedUntil: snoozedUntil, carriedInFrom: carriedInFrom)
+            snoozedUntil: snoozedUntil, carriedInFrom: carriedInFrom, plan: plan)
     }
+
+    static let plan: TaskPlan = {
+        var plan = TaskPlan()
+        plan.estimateMinutes = 45
+        plan.rawMinutes = 30
+        plan.kind = "deep"
+        plan.block = PlannedBlock(date: "2026-06-15", start: "10:00", end: "10:45", eventID: nil)
+        plan.actualMinutes = 60
+        return plan
+    }()
 
     static let comments: [TaskComment] = [
         TaskComment(author: "alex", timestamp: "2026-06-15 10:00 AM ET",
@@ -102,28 +113,15 @@ enum SmokeFixtures {
     ]
 
     static let errors: [DetectedError] = [
-        DetectedError(line: 12, pattern: "ERROR", snippet: "ERROR: the tracing job timed out"),
-        DetectedError(line: 88, pattern: "Traceback", snippet: "Traceback (most recent call last):"),
+        DetectedError(line: 12, pattern: "error", snippet: "ERROR: the tracing job timed out", kind: .error),
+        DetectedError(line: 88, pattern: "traceback", snippet: "ValueError: bad slot", kind: .traceback, block: [
+            "Traceback (most recent call last):",
+            "  File \"/tmp/scout/cli.py\", line 10, in main",
+            "    run()",
+            "ValueError: bad slot",
+        ]),
+        DetectedError(line: 120, pattern: "429", snippet: "429 Too Many Requests", kind: .api),
     ]
-
-    static func perFileItem(
-        status: ItemStatus = .open, priority: ItemPriority = .high
-    ) -> PerFileItem {
-        PerFileItem(
-            fileURL: URL(fileURLWithPath: "/tmp/2026-06-15-batch-the-digest.md"),
-            date: "2026-06-15", title: "Batch the digest",
-            status: status, priority: priority,
-            source: "briefing", area: "observability",
-            bodyMarkdown: "Group digest lines by source.\n\n```\nscoutctl digest --batch\n```")
-    }
-
-    static func proposal(status: ProposalStatus = .proposed) -> Proposal {
-        Proposal(
-            fileURL: URL(fileURLWithPath: "/tmp/2026-06-15-tighten-cadence.md"),
-            date: "2026-06-15", title: "Tighten the consolidation cadence",
-            status: status,
-            bodyMarkdown: "**Trigger:** the demo kept timing out.\n\n```\ncooldown_minutes: 30\n```")
-    }
 
     static func kbNode(name: String = "alex.md") -> KBNode {
         KBNode(kind: .file,
@@ -156,6 +154,8 @@ struct ComponentSmokeTests {
             SmokeFixtures.task(body: ""),
             SmokeFixtures.task(body: "", details: SmokeFixtures.details),
             SmokeFixtures.task(details: SmokeFixtures.details),
+            SmokeFixtures.task(plan: SmokeFixtures.plan),
+            SmokeFixtures.task(done: true, plan: SmokeFixtures.plan),
         ]
         for task in variants {
             for kind in [ActionSection.Kind.urgent, .todo, .watching, .personal, .done] {
@@ -208,17 +208,12 @@ struct ComponentSmokeTests {
         }
     }
 
-    @Test("the View menu and the Settings section render")
+    @Test("the Settings section renders")
     func displayControlsRender() throws {
         let vault = FileManager.default.temporaryDirectory.appendingPathComponent("controls-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: vault) }
         let service = DisplayProfileService(scoutDirectory: vault, fileEvents: InjectableFS())
-        for mode in [ActionItemsViewMode.list, .board] {
-            ViewHost.render(
-                ActionItemsDisplayMenu(mode: mode).environmentObject(service),
-                size: CGSize(width: 300, height: 60))
-        }
         try Data("{ broken".utf8).write(to: service.fileURL)
         service.reload()
         ViewHost.render(
@@ -261,10 +256,6 @@ struct ComponentSmokeTests {
                     onOp: { _, _ in }),
                 size: cardSize)
         }
-        ViewHost.render(
-            BoardView(sections: [SmokeFixtures.section(kind: .todo, tasks: tasks)],
-                      scoutDirectory: URL(fileURLWithPath: "/tmp/scout")),
-            size: cardSize)
     }
 
     @Test("a section renders bullets and tables")
@@ -314,7 +305,7 @@ struct ComponentSmokeTests {
             size: CGSize(width: 700, height: 300))
         ViewHost.render(
             CommentListView(comments: SmokeFixtures.comments,
-                            onEdit: { _, _ in }, onDelete: { _ in }),
+                            onEdit: { _, _ in { true } }, onDelete: { _ in { true } }),
             size: CGSize(width: 700, height: 300))
         ViewHost.render(CommentListView(comments: []), size: CGSize(width: 700, height: 80))
     }
@@ -322,7 +313,7 @@ struct ComponentSmokeTests {
     @Test("the comment composer renders")
     func commentComposerRenders() {
         ViewHost.render(
-            CommentComposerView(task: SmokeFixtures.task(), displayedDate: SmokeFixtures.day) { _ in },
+            CommentComposerView(task: SmokeFixtures.task(), displayedDate: SmokeFixtures.day) { _ in { true } },
             size: CGSize(width: 700, height: 80))
     }
 
@@ -330,7 +321,7 @@ struct ComponentSmokeTests {
     func editorialActionButtonRenders() {
         ViewHost.render(
             HStack {
-                EditorialActionButton("Send", style: .primary, shortcut: "⌘↵") {}
+                EditorialActionButton("Send", style: .primary, keyboardShortcut: AppShortcut.commit) {}
                 EditorialActionButton("Cancel") {}
                 EditorialActionButton("Add comment", systemImage: "text.bubble") {}
                 EditorialActionButton("Send", style: .primary) {}
@@ -348,34 +339,13 @@ struct ComponentSmokeTests {
 
     // MARK: - Schedules
 
-    @Test("the schedules timeline renders a full day of slots")
-    func schedulesTimelineRenders() {
-        var selected: String? = "morning-briefing"
-        let binding = Binding(get: { selected }, set: { selected = $0 })
-        ViewHost.render(
-            SchedulesTimelineView(slots: SmokeFixtures.slots, selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 900))
-    }
-
-    @Test("the schedules timeline renders with no slots and with one slot")
-    func schedulesTimelineRendersDegenerateCases() {
-        var selected: String? = nil
-        let binding = Binding(get: { selected }, set: { selected = $0 })
-        ViewHost.render(
-            SchedulesTimelineView(slots: [], selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 500))
-        ViewHost.render(
-            SchedulesTimelineView(slots: [SmokeFixtures.slot()], selectedSlotKey: binding),
-            size: CGSize(width: 900, height: 500))
-    }
-
     @Test("the slot edit form renders for an existing slot and a new draft")
     func slotEditFormRenders() {
         for isNew in [false, true] {
             ViewHost.render(
                 SlotEditForm(
                     liveSlot: SmokeFixtures.slot(), isNewDraft: isNew,
-                    onSave: { _ in }, onDelete: {}, onFireNow: { _ in },
+                    onSave: { _, _ in }, onDelete: {},
                     onRevertNewDraft: isNew ? {} : nil),
                 size: CGSize(width: 520, height: 900))
         }
@@ -387,49 +357,9 @@ struct ComponentSmokeTests {
             ViewHost.render(
                 SlotEditForm(
                     liveSlot: SmokeFixtures.slot(type: type), isNewDraft: false,
-                    onSave: { _ in }, onDelete: {}, onFireNow: { _ in },
+                    onSave: { _, _ in }, onDelete: {},
                     onRevertNewDraft: nil),
                 size: CGSize(width: 520, height: 900))
-        }
-    }
-
-    // MARK: - Proposals & per-file cards
-
-    @Test("a proposal card renders for every status")
-    func proposalCardRendersEveryStatus() {
-        let statuses: [ProposalStatus] = [
-            .proposed, .pending(autoApplyDate: "2026-06-20"), .approved,
-            .rejected, .applied(date: "2026-06-16"), .unknown("Weird"),
-        ]
-        for status in statuses {
-            ViewHost.render(
-                ProposalCardView(proposal: SmokeFixtures.proposal(status: status),
-                                 onDecide: { _ in }),
-                size: cardSize)
-        }
-    }
-
-    @Test("a per-file card renders across statuses and priorities")
-    func perFileCardRenders() {
-        for status in [ItemStatus.open, .inProgress, .done, .dropped, .unknown("Blocked")] {
-            for priority in [ItemPriority.urgent, .high, .medium, .low] {
-                ViewHost.render(
-                    PerFileItemCardView(
-                        item: SmokeFixtures.perFileItem(status: status, priority: priority),
-                        optionalLabel: "Source",
-                        priorityOptions: [.urgent, .high, .medium, .low],
-                        onResolve: { _ in }),
-                    size: cardSize)
-            }
-        }
-    }
-
-    @Test("the add-item sheet renders for both tabs")
-    func addItemSheetRenders() {
-        for config in [PerFileTabConfig.wishlist, .research] {
-            ViewHost.render(
-                AddItemSheet(config: config, onSubmit: { _, _, _, _ in }, onCancel: {}),
-                size: CGSize(width: 560, height: 620))
         }
     }
 }

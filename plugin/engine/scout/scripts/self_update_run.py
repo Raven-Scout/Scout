@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scout import events, paths, plural, safe_write
 from scout.scripts.engine_pointer import EnginePointer
 from scout.scripts.self_update import ReleaseStatus, UpdateStatus, _semver_tuple, release_status
 from scout.update_outcomes import UpdateOutcome
@@ -53,6 +54,8 @@ RETRY_AFTER_FAILURE = timedelta(hours=24)
 MAX_FAILURES_PER_TARGET = 3
 SLOT_LOOKAHEAD = timedelta(minutes=45)
 NETWORK_PREFIX = "network: "
+# The ledger folds `detail` to one clean line, so an empty error reads back as "network:", without the space.
+_NETWORK_MARK = NETWORK_PREFIX.rstrip()
 _LOCK_BUSY_MARK = "held by live PID"
 _STEP_TIMEOUT_S = 900
 _DETAIL_MAX = 300
@@ -211,7 +214,7 @@ def scheduled_gate(deps: Deps, rows: list[UpdateOutcome]) -> str | None:
 def _target_backoff(rows: list[UpdateOutcome], target: str, *, now: datetime) -> str | None:
     # A network outage says nothing about the release itself, so it never counts against it.
     failures = [
-        r for r in rows if r.result == "failed" and r.target == target and not r.detail.startswith(NETWORK_PREFIX)
+        r for r in rows if r.result == "failed" and r.target == target and not r.detail.startswith(_NETWORK_MARK)
     ]
     if len(failures) >= MAX_FAILURES_PER_TARGET:
         return f"{target} failed {len(failures)} times; waiting for a newer release or --force"
@@ -223,7 +226,7 @@ def _target_backoff(rows: list[UpdateOutcome], target: str, *, now: datetime) ->
 def _trailing_network_failures(rows: list[UpdateOutcome]) -> int:
     count = 0
     for row in reversed(rows):
-        if row.step == "check" and row.result in ("deferred", "failed") and row.detail.startswith(NETWORK_PREFIX):
+        if row.step == "check" and row.result in ("deferred", "failed") and row.detail.startswith(_NETWORK_MARK):
             if row.result == "failed":
                 break
             count += 1
@@ -364,7 +367,8 @@ def _vault_step(att: _Attempt, scoutctl: Path) -> list[str]:
     proc = att.run(argv, "vault", _vault_env(att.deps.vault))
     result = _parse_json(proc.stdout)
     if result is None:
-        raise att.stop("failed", "vault", f"bootstrap auto exited {proc.returncode} without a result: {proc.stderr}")
+        # Its stderr is in the update log (Attempt.run). The detail reaches pushes, and stderr can quote a file.
+        raise att.stop("failed", "vault", f"bootstrap auto exited {proc.returncode} without a result")
     if result.get("action") == "refused":
         error = str(result.get("error") or result.get("reason") or "")
         if result.get("mutated") is False and _LOCK_BUSY_MARK in error:
@@ -385,7 +389,7 @@ def _verify(att: _Attempt, scoutctl: Path, conflicts: list[str]) -> UpdateOutcom
         return att.row(
             "applied_with_sidecars",
             "verify",
-            f"left {len(conflicts)} file(s) to merge",
+            f"left {plural.count(len(conflicts), 'file')} to merge",
             doctor=severity,
             sidecars=tuple(conflicts),
         )
@@ -440,7 +444,9 @@ def run_update(deps: Deps, *, scheduled: bool, dry_run: bool = False, force: boo
                 return Attempt(row=None, reason=backoff, settled=True)
         sidecars = deps.blocking_sidecars()
         if sidecars:
-            raise att.stop("held", "check", f"unresolved merge file(s): {', '.join(sidecars)}")
+            raise att.stop(
+                "held", "check", f"unresolved merge {plural.noun(len(sidecars), 'file')}: {', '.join(sidecars)}"
+            )
         severity = deps.doctor_severity()
         if severity == "red":
             raise att.stop("held", "check", "the install doctor is red", doctor=severity)
@@ -470,6 +476,12 @@ def _finish(deps: Deps, row: UpdateOutcome, prior: list[UpdateOutcome], *, dry_r
 LOCK_NAME = ".scout-cache/self-update.lock"
 
 
+def _on_unsafe(log_dir: Path) -> safe_write.OnUnsafe:
+    """A link a run put at the self-update lock or log is removed and made again, never followed, and recorded:
+    refusing would stop every update."""
+    return events.unsafe_file_recorder(log_dir, kind="self_update.unsafe_file_replaced", source="self_update")
+
+
 @contextmanager
 def run_lock(vault: Path) -> Iterator[bool]:
     """Hold an exclusive, non-blocking lock for one attempt; yields False when another holds it.
@@ -480,7 +492,7 @@ def run_lock(vault: Path) -> Iterator[bool]:
     """
     path = vault / LOCK_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as fh:
+    with safe_write.open_lock(path, on_unsafe=_on_unsafe(paths.logs_dir(vault))) as fh:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -499,9 +511,12 @@ def spawn_detached(argv: list[str], *, log_path: Path, popen: Callable[..., Any]
     whatever is left in the job's process group when the heartbeat exits. A
     backgrounded ``nohup … &`` stays in that group; a new session does not. This is
     the same pattern ``heartbeat.launch_runner`` and ``schedule_tick`` use.
+
+    The child inherits the caller's cwd, which for the heartbeat is the vault, so
+    an argv that runs Python must come from ``scout._spawn.python_module_argv``.
     """
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("a", encoding="utf-8") as log_fh:
+    with safe_write.open_append(log_path, on_unsafe=_on_unsafe(log_path.parent)) as log_fh:
         proc = popen(
             argv,
             env=os.environ.copy(),
@@ -611,10 +626,10 @@ def info_pushes(row: UpdateOutcome, prior: list[UpdateOutcome]) -> list[Any]:
 
 def default_deps(vault: Path, *, home: Path | None = None, log_name: str | None = None, quiet: bool = False) -> Deps:
     from scout.config import load_config
+    from scout.run_state import lock_held
     from scout.scripts import self_update
     from scout.scripts.bootstrap import blocking_sidecars
     from scout.scripts.bootstrap_doctor import run_doctor
-    from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
     from scout.scripts.engine_pointer import read_pointer
 
     home = home or Path.home()
@@ -631,7 +646,7 @@ def default_deps(vault: Path, *, home: Path | None = None, log_name: str | None 
         check=self_update.check,
         fetch_release=self_update.fetch_release,
         run=_subprocess_runner,
-        lock_busy=lambda: is_lock_held_by_live_pid(vault / ".scout-logs" / ".scout-session.lock"),
+        lock_busy=lambda: lock_held(vault),
         slot_due_within=lambda window: _slot_due_within(vault, window),
         in_off_peak=lambda: _in_off_peak(vault),
         doctor_severity=lambda: run_doctor(vault=vault, home=home).severity.value,

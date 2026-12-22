@@ -81,7 +81,7 @@ def _write_ledger(log_dir: Path) -> None:
 
 def test_connector_health_report_budget(fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (fake_data_dir / "scout-config.yaml").write_text("user:\n  timezone: America/New_York\n", encoding="utf-8")
-    monkeypatch.setattr(chr_mod, "fire_macos_notification", lambda _alerts: None)
+    monkeypatch.setattr(chr_mod, "fire_desktop_notification", lambda _alerts: None)
     log_dir = fake_data_dir / ".scout-logs"
     _write_ledger(log_dir)
 

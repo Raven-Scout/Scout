@@ -17,6 +17,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from scout import run_id as run_ids
+from scout import safe_write
+from scout.schedule import check_runner
 from scout.triggers.config import Trigger
 from scout.triggers.sources.base import ConnectorEvent
 
@@ -56,7 +59,7 @@ def write_event_payload(trigger: Trigger, event: ConnectorEvent, *, vault: Path)
             "raw_payload": event.raw_payload,
         },
     }
-    payload_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    safe_write.atomic_write_text(payload_path, json.dumps(payload, indent=2))
     return payload_path
 
 
@@ -69,7 +72,7 @@ def run(
 ) -> dict[str, Any]:
     spawn = spawn or _default_spawn
     skill = str(trigger.action.params["skill"])
-    runner = str(trigger.action.params.get("runner", DEFAULT_RUNNER))
+    runner = check_runner(trigger.action.params.get("runner", DEFAULT_RUNNER), f"trigger {trigger.id}")
 
     payload_path = write_event_payload(trigger, event, vault=vault)
 
@@ -81,6 +84,7 @@ def run(
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
     # whatever runner the trigger names (a vault-local one may not export it).
     env["SCOUT_READER"] = "autonomous"
+    run_id = run_ids.for_spawn(env)  # the run's own id (#941)
 
     pid = spawn([str(vault / runner)], env)
-    return {"skill": skill, "runner": runner, "pid": pid, "event_payload_path": str(payload_path)}
+    return {"skill": skill, "runner": runner, "pid": pid, "event_payload_path": str(payload_path), "run_id": run_id}

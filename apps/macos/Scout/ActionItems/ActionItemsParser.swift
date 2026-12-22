@@ -160,14 +160,9 @@ nonisolated extension ActionItemsParser {
 
     /// `owner/repo#N` GitHub shorthand. Compiled once — `parseRefs` runs per
     /// task, and `NSRegularExpression` compilation dominates the cost
-    /// (cf. `InlineMarkdownText.wikilinkRe`).
+    /// (cf. `Wikilink.regex`).
     private static let ghShorthandRe = try! NSRegularExpression(
         pattern: #"^([A-Za-z0-9][\w.\-]*/[A-Za-z0-9][\w.\-]*)#(\d{1,7})$"#
-    )
-
-    /// `[[entity]]` / `[[entity|Label]]` wikilink ref.
-    private static let wikilinkRe = try! NSRegularExpression(
-        pattern: #"^\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]$"#
     )
 
     /// Parse the ` · `-separated token list from a task's `- Refs:` sub-bullet
@@ -201,11 +196,9 @@ nonisolated extension ActionItemsParser {
                 continue
             }
 
-            // 3. Entity wikilink `[[path]]` / `[[path|Label]]`.
-            if let m = wikilinkRe.firstMatch(in: token, range: full) {
-                let path = ns.substring(with: m.range(at: 1))
-                let label = m.range(at: 2).location == NSNotFound ? nil : ns.substring(with: m.range(at: 2))
-                result.append(.entity(path: path, label: label))
+            // 3. Entity wikilink `[[path]]` / `[[path|Label]]`, by `Wikilink`'s rule.
+            if let link = Wikilink.whole(token) {
+                result.append(.entity(path: link.target, label: link.alias))
                 continue
             }
 
@@ -324,6 +317,8 @@ nonisolated extension ActionItemsParser {
         /// Leading-whitespace width to strip from a continuation line: the
         /// last detail bullet's indent + 2 (`- `).
         var detailContentIndent = 0
+        /// Which `--index` the engine gives each comment line (#556).
+        var engineComments = EngineCommentIndex()
 
         func closeDetailWindow() {
             detailWindowOpen = false
@@ -425,6 +420,11 @@ nonisolated extension ActionItemsParser {
         let snoozeSubBulletRe = try NSRegularExpression(
             pattern: #"^\s+-\s+snoozed-until:\s*(\d{4}-\d{2}-\d{2})(?:\s*\(from-kind:\s*([A-Za-z]+)\))?\s*$"#
         )
+        /// `/scout-plan` markers: `  - estimate: 45m (raw: 30m, kind: deep)`,
+        /// `  - block: 2026-09-30 10:00-10:45 (event: <id>)`, `  - actual: 1h (2026-09-30)`.
+        /// Folded into `task.plan` when `TaskPlan.merging` accepts the value;
+        /// otherwise the line stays a comment from "estimate" / "block" / "actual".
+        let planSubBulletRe = try NSRegularExpression(pattern: #"^\s+-\s+(estimate|block|actual):\s*(.*?)\s*$"#)
         /// `_(carried in from YYYY-MM-DD)_` annotation extended with an
         /// optional `, was <kind>` tail. A future consolidation pass can
         /// emit the tail so the target-day's renderer recovers the source
@@ -454,6 +454,11 @@ nonisolated extension ActionItemsParser {
         // testing `i % n` because several branches below advance `i` by more
         // than one and would step over the multiple.
         var linesUntilCancellationCheck = cancellationCheckInterval
+        // Whether a plan marker here still belongs to the last task. Like the
+        // engine's `plan_marks._mark_lines`, its sub-list ends at a blank or
+        // unindented line, and the next task line starts a new one. Comments
+        // keep binding to the last task past a blank line; markers do not.
+        var planMarkWindowOpen = false
 
         while i < lines.count {
             linesUntilCancellationCheck -= 1
@@ -465,12 +470,18 @@ nonisolated extension ActionItemsParser {
             let line = lines[i]
             let stripped = line.trimmingCharacters(in: .whitespaces)
             let isIndented = line.first == " " || line.first == "\t"
+            // Fed every line, whatever branch handles it below: the engine's
+            // lister reads the raw file and knows nothing of fences or tables.
+            let engineIndexForLine = engineComments.advance(line)
 
             // A non-blank line at column 0 ends the task's sub-list: a new
             // task, a top-level bullet, a paragraph, an HTML comment, `---`,
             // a table, a `<details>` tag or a heading.
             if detailWindowOpen, !stripped.isEmpty, !isIndented {
                 closeDetailWindow()
+            }
+            if stripped.isEmpty || !isIndented {
+                planMarkWindowOpen = false
             }
 
             // Inside a fence that opened in a detail, every line is verbatim
@@ -654,6 +665,8 @@ nonisolated extension ActionItemsParser {
                 detailWindowOpen = true
                 inDetailFence = false
                 detailContentIndent = 0
+                planMarkWindowOpen = true
+                engineComments.sawTask(lineNumber: i + 1, line: line)
                 i += 1; continue
             }
 
@@ -682,7 +695,8 @@ nonisolated extension ActionItemsParser {
                     indentLevel: last.indentLevel,
                     shortPrefix: last.shortPrefix,
                     snoozedFromKind: last.snoozedFromKind,
-                    fields: last.fields
+                    fields: last.fields,
+                    plan: last.plan
                 )
                 currentTasks[currentTasks.count - 1] = updated
                 i += 1; continue
@@ -719,7 +733,8 @@ nonisolated extension ActionItemsParser {
                     indentLevel: last.indentLevel,
                     shortPrefix: last.shortPrefix,
                     snoozedFromKind: parsedKind ?? last.snoozedFromKind,
-                    fields: last.fields
+                    fields: last.fields,
+                    plan: last.plan
                 )
                 currentTasks[currentTasks.count - 1] = updated
                 i += 1; continue
@@ -755,7 +770,8 @@ nonisolated extension ActionItemsParser {
                     indentLevel: last.indentLevel,
                     shortPrefix: last.shortPrefix,
                     snoozedFromKind: last.snoozedFromKind,
-                    fields: last.fields
+                    fields: last.fields,
+                    plan: last.plan
                 )
                 currentTasks[currentTasks.count - 1] = updated
                 i += 1; continue
@@ -778,6 +794,24 @@ nonisolated extension ActionItemsParser {
                 i += 1; continue
             }
 
+            // `/scout-plan` marker sub-bullet. Must precede subBulletCommentRe,
+            // which would otherwise read it as a comment from "estimate". A line
+            // `TaskPlan.merging` turns down (unparseable value, second line for
+            // a key) falls through to the comment path, as in the engine.
+            if inSection,
+               planMarkWindowOpen,
+               let last = currentTasks.last,
+               let pm = planSubBulletRe.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) {
+                let nsLine = line as NSString
+                if let plan = last.plan.merging(
+                    key: nsLine.substring(with: pm.range(at: 1)),
+                    value: nsLine.substring(with: pm.range(at: 2))
+                ) {
+                    currentTasks[currentTasks.count - 1] = last.replacingPlan(plan)
+                    i += 1; continue
+                }
+            }
+
             // Sub-bullet comment line attached to the last task: scoutctl
             // writes `  - <author>: <text>`. Distinct from the blockquote
             // form above. Match must run BEFORE the bare-bullet `bulletRe`
@@ -789,7 +823,13 @@ nonisolated extension ActionItemsParser {
                 let nsLine = line as NSString
                 let author = nsLine.substring(with: cm.range(at: 2))
                 let body = nsLine.substring(with: cm.range(at: 3))
-                let newComment = TaskComment(author: author, timestamp: "", text: body)
+                // Addressable only when the engine lists this line under the
+                // same task the app binds it to. After a blank line, or under
+                // a child task, it does not.
+                let newComment = TaskComment(
+                    author: author, timestamp: "", text: body,
+                    engineIndex: engineComments.ownerLine == last.lineNumber ? engineIndexForLine : nil
+                )
                 let updated = ActionTask(
                     id: last.id,
                     lineNumber: last.lineNumber,
@@ -805,7 +845,8 @@ nonisolated extension ActionItemsParser {
                     indentLevel: last.indentLevel,
                     shortPrefix: last.shortPrefix,
                     snoozedFromKind: last.snoozedFromKind,
-                    fields: last.fields
+                    fields: last.fields,
+                    plan: last.plan
                 )
                 currentTasks[currentTasks.count - 1] = updated
                 i += 1; continue
@@ -833,7 +874,8 @@ nonisolated extension ActionItemsParser {
                     indentLevel: last.indentLevel,
                     shortPrefix: last.shortPrefix,
                     snoozedFromKind: last.snoozedFromKind,
-                    fields: last.fields
+                    fields: last.fields,
+                    plan: last.plan
                 )
                 currentTasks[currentTasks.count - 1] = updated
                 i += 1; continue

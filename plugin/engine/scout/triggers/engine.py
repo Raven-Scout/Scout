@@ -144,11 +144,32 @@ def evaluate(
                         "match_type": event.match_type,
                         "action": trigger.action.kind.value,
                         "status": outcome.status,
+                        **_spawned(outcome),
                     },
                 )
                 result.fired.append(outcome)
+                # Optional post-dispatch hook (the telegram source marks its snapshot
+                # dispatched); a failing hook is recorded, never raised into the tick.
+                hook = getattr(source, "on_fired", None)
+                if callable(hook):
+                    try:
+                        hook(event, outcome)
+                    except Exception as e:  # noqa: BLE001
+                        result.errors.append(
+                            {"source": source_name, "error": f"on_fired: {type(e).__name__}: {redact_secrets(str(e))}"}
+                        )
 
     return result
+
+
+def _spawned(outcome: FireOutcome) -> dict[str, Any]:
+    """The runner a run_skill fire started, as the tick's ``slot.fired`` names one (``pid_spawned``, ``runner``,
+    and the run's ``mode``), or nothing. ``scoutctl schedule run-once`` reads it to refuse while that runner
+    has not taken the session lock yet (schedule_tick._starting_run)."""
+    detail = outcome.detail
+    if outcome.status != "ok" or not isinstance(detail.get("pid"), int):
+        return {}
+    return {"pid_spawned": detail["pid"], "runner": str(detail.get("runner", "")), "mode": str(detail.get("skill", ""))}
 
 
 def _throttle(

@@ -1,0 +1,81 @@
+name: workflow-lint
+
+# actionlint (syntax, expressions, shellcheck of every `run:`) and zizmor
+# (security audits) over this repository's workflows and Dependabot config.
+# Both run offline: no token is passed, so zizmor's online audits (impostor
+# commits, known-vulnerable actions) are skipped. Their waivers, each with its
+# reason, are in .github/actionlint.yaml and .github/zizmor.yml.
+#
+# Not a required check: making it one is the maintainer's call
+# (docs/security/github-settings.md §8). So it can use `paths:` filters, which
+# would leave a required check stuck "Pending" (ruling R30).
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - ".github/actionlint.yaml"
+      - ".github/zizmor.yml"
+      - ".github/dependabot.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - ".github/actionlint.yaml"
+      - ".github/zizmor.yml"
+      - ".github/dependabot.yml"
+
+# Read-only token: checkout and lint, nothing writes back.
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-lint-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: workflow-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # Release tarballs, pinned by SHA-256 (GitHub's asset digest, and for
+      # actionlint its own checksums.txt). To bump: pick a release at least two
+      # weeks old, take the linux x86_64 asset's digest from
+      # `gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[] | [.name, .digest]'`,
+      # and run both tools locally on the workflows first.
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      ZIZMOR_VERSION: "1.32.0"
+      ZIZMOR_SHA256: bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint and zizmor (checksum-pinned)
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/workflow-lint-bin"
+          mkdir -p "$bin"
+          fetch() {  # fetch <url> <sha256> <member>: download, verify, extract one file
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/dl.tgz" "$1"
+            echo "$2  $RUNNER_TEMP/dl.tgz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/dl.tgz" -C "$bin" "$3"
+            rm "$RUNNER_TEMP/dl.tgz"
+          }
+          fetch "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            "$ACTIONLINT_SHA256" actionlint
+          fetch "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
+            "$ZIZMOR_SHA256" zizmor
+          echo "$bin" >> "$GITHUB_PATH"
+
+      # actionlint runs shellcheck on every `run:` when it is on PATH (the
+      # ubuntu image ships it); print its version so a new finding is traceable.
+      - name: actionlint
+        run: |
+          shellcheck --version | sed -n 2p
+          actionlint -version | head -1
+          actionlint
+
+      - name: zizmor
+        run: zizmor --offline --no-progress --config .github/zizmor.yml --format github .

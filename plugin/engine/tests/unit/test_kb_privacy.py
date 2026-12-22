@@ -10,6 +10,7 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scout.kb import privacy
 from scout.kb.privacy import Label, Policy, classify, load_policy, normalize_rel, surface_class, visible_to
@@ -80,6 +81,18 @@ _ROWS: list[tuple[str, str, str | None, dict[str, object]]] = [
         {"visibility": "private", "visibility_source": "forced", "warnings": ("frontmatter-unparseable",)},
     ),
     (
+        "impossible-date-is-forced-private",
+        "knowledge-base/topics/misc/impossible-date.md",
+        _fm("date: 2026-13-45\nvisibility: normal"),
+        {"visibility": "private", "visibility_source": "forced", "warnings": ("frontmatter-unparseable",)},
+    ),
+    (
+        "unbuildable-tagged-value-is-forced-private",
+        "knowledge-base/topics/misc/unbuildable-tag.md",
+        _fm("n: !!bool foo\nvisibility: normal"),
+        {"visibility": "private", "visibility_source": "forced", "warnings": ("frontmatter-unparseable",)},
+    ),
+    (
         "non-mapping-frontmatter-is-forced-private",
         "knowledge-base/topics/misc/broken.md",
         _fm("- just\n- a list"),
@@ -141,14 +154,15 @@ _ROWS: list[tuple[str, str, str | None, dict[str, object]]] = [
     ("sync-allow-schedule", ".scout-state/schedule.yaml", None, {"local_only": False}),
     ("sync-allow-policy", ".scout-state/privacy-policy.json", None, {"local_only": False}),
     (
-        "federation-org-reserved",
+        "federation-org-declared-sharing-off",
         "knowledge-base/projects/widget/widget.md",
         _fm("name: Widget\nfederation_scope: org"),
         {
             "visibility": "normal",
             "federation_scope": "none",
             "federation_scope_declared": "org",
-            "federation_source": "reserved",
+            "federation_source": "disabled",
+            "ceiling": "org",
             "shared_file": True,
             "warnings": (),
         },
@@ -256,8 +270,8 @@ _ROWS: list[tuple[str, str, str | None, dict[str, object]]] = [
 def test_classify_rules(policy: Policy, rel: str, text: str | None, expected: dict[str, object]) -> None:
     label = classify(rel, text, policy)
     assert label.path == rel
-    assert label.federation_scope == "none"
-    assert label.federation_source == "reserved"
+    assert label.federation_scope == "none"  # sharing is off in the engine default
+    assert label.federation_source == "disabled"
     for field, want in expected.items():
         assert getattr(label, field) == want, field
 
@@ -278,6 +292,21 @@ def test_overlay_local_only_add(tmp_path: Path) -> None:
     assert pol.warnings == ()
 
 
+def test_a_long_privacy_glob_is_never_dropped(tmp_path: Path) -> None:
+    """However many `*` it has, a privacy rule keeps protecting its path (kb-lint once dropped such globs)."""
+    glob = "**/x/**/y/**/z/**"
+    pol = load_policy(
+        _overlay(
+            tmp_path,
+            f'privacy:\n  local_only_add: ["{glob}"]\n'
+            f'  visibility_defaults:\n    - {{glob: "{glob}", visibility: private}}\n',
+        )
+    )
+    label = classify("w/x/y/z/note.md", _fm("name: Note"), pol)
+    assert label.local_only is True and label.visibility == "private"
+    assert pol.warnings == ()
+
+
 def test_overlay_local_only_add_beats_sync_allow(tmp_path: Path) -> None:
     pol = load_policy(_overlay(tmp_path, 'privacy:\n  local_only_add: [".scout-state/id-map.json"]\n'))
     assert classify(".scout-state/id-map.json", None, pol).local_only is True
@@ -293,7 +322,8 @@ def test_overlay_visibility_defaults_go_first(tmp_path: Path) -> None:
         )
     )
     assert pol.visibility_defaults[0] == ("knowledge-base/topics/billing/**", "private")
-    assert pol.visibility_defaults[-2:] == privacy.load_policy(None).visibility_defaults
+    engine = privacy.load_policy(None).visibility_defaults
+    assert pol.visibility_defaults[-len(engine) :] == engine
     rollout = classify("knowledge-base/topics/billing/rollout.md", _fm("name: Rollout"), pol)
     assert (rollout.visibility, rollout.visibility_source) == ("private", "path_default")
     shared = classify("knowledge-base/personal/shared/list.md", None, pol)
@@ -322,13 +352,188 @@ def test_overlay_shared_files_add(tmp_path: Path) -> None:
     assert classify("outbox/m.md", None, pol).shared_file is True
 
 
-@pytest.mark.parametrize("key", ["federation_ceilings", "federation_defaults", "federation"])
-def test_overlay_stage2_keys_warn_and_are_ignored(tmp_path: Path, key: str) -> None:
-    pol = load_policy(_overlay(tmp_path, f"privacy:\n  {key}:\n    enabled: true\n"))
-    assert pol.warnings == ("federation-reserved",)
-    label = classify("knowledge-base/projects/widget/widget.md", _fm("federation_scope: org"), pol)
+_WIDGET_SHARE = (
+    "privacy:\n  federation:\n    enabled: true\n  federation_defaults:\n"
+    '    - {glob: "knowledge-base/projects/widget/**", scope: ["person:Priya@example.com"]}\n'
+)
+
+
+def test_overlay_stage2_keys_are_honoured(tmp_path: Path) -> None:
+    pol = load_policy(_overlay(tmp_path, _WIDGET_SHARE))
+    assert pol.warnings == ()
+    assert pol.federation_enabled is True
+    assert pol.federation_defaults == (
+        privacy.ScopeDefault("knowledge-base/projects/widget/**", ("person:priya@example.com",)),
+    )
+    label = classify("knowledge-base/projects/widget/notes.md", _fm("name: Notes"), pol)
+    assert (label.federation_scope, label.federation_source, label.ceiling) == (
+        ("person:priya@example.com",),
+        "default",
+        "org",
+    )
+    assert label.shared_file is True
+
+
+def test_sharing_is_off_without_the_switch(tmp_path: Path) -> None:
+    pol = load_policy(_overlay(tmp_path, _WIDGET_SHARE.replace("enabled: true", "enabled: false")))
+    label = classify("knowledge-base/projects/widget/notes.md", _fm("name: Notes"), pol)
+    assert (label.federation_scope, label.federation_source) == ("none", "disabled")
+    assert label.shared_file is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "privacy:\n  federation: true\n",
+        "privacy:\n  federation:\n    enabled: yes-please\n",
+        "privacy:\n  federation_defaults: {glob: x}\n",
+        "privacy:\n  federation_ceilings: knowledge-base/**\n",
+    ],
+)
+def test_overlay_bad_federation_shapes_share_nothing(tmp_path: Path, body: str) -> None:
+    pol = load_policy(_overlay(tmp_path, body))
+    assert "privacy-overlay-invalid" in pol.warnings
+    assert pol.federation_enabled is False
+    assert pol.federation_defaults == ()
+
+
+def test_overlay_bad_default_scope_fails_closed_in_place(tmp_path: Path) -> None:
+    """A bad scope is kept as `none` so a broader entry below it can't match instead."""
+    pol = load_policy(
+        _overlay(
+            tmp_path,
+            "privacy:\n  federation: {enabled: true}\n  federation_defaults:\n"
+            '    - {glob: "knowledge-base/projects/widget/**", scope: [priya]}\n'
+            '    - {glob: "knowledge-base/projects/**", scope: ["person:priya@example.com"]}\n',
+        )
+    )
+    assert "privacy-overlay-invalid" in pol.warnings
+    label = classify("knowledge-base/projects/widget/notes.md", _fm("name: Notes"), pol)
     assert label.federation_scope == "none"
-    assert dataclasses.replace(pol, warnings=()) == load_policy(None)
+
+
+def test_overlay_ceilings_narrow_but_never_widen(tmp_path: Path) -> None:
+    pol = load_policy(
+        _overlay(
+            tmp_path,
+            "privacy:\n  federation_ceilings:\n"
+            '    - {glob: "knowledge-base/projects/widget/**", ceiling: people}\n'
+            '    - {glob: "knowledge-base/people/**", ceiling: org}\n'
+            '    - {glob: "knowledge-base/topics/**", ceiling: whatever}\n',
+        )
+    )
+    assert privacy.folder_ceiling(pol, "knowledge-base/projects/widget/a.md", None) == "people"
+    assert privacy.folder_ceiling(pol, "knowledge-base/projects/other/a.md", None) == "org"
+    assert privacy.folder_ceiling(pol, "knowledge-base/people/sam.md", None) == "none"
+    assert privacy.folder_ceiling(pol, "knowledge-base/topics/a.md", None) == "none"
+    assert "privacy-overlay-invalid" in pol.warnings
+
+
+@pytest.mark.parametrize(
+    ("rel", "kind", "want"),
+    [
+        ("knowledge-base/sources/2026-10/m.md", "meeting", "people"),
+        ("knowledge-base/sources/2026-10/t.md", "thread", "people"),
+        ("knowledge-base/sources/2026-10/e.md", "email", "none"),
+        ("knowledge-base/sources/2026-10/x.md", None, "none"),
+        ("knowledge-base/people/sam.md", None, "none"),
+        ("action-items/action-items-2026-10-31.md", None, "none"),
+        ("knowledge-base/research-queue/q.md", None, "org"),
+        ("knowledge-base/ontology/entities/e.md", None, "org"),
+    ],
+)
+def test_engine_folder_ceilings(policy: Policy, rel: str, kind: str | None, want: str) -> None:
+    assert privacy.folder_ceiling(policy, rel, kind) == want
+
+
+@pytest.mark.parametrize(
+    ("scope", "ceiling", "want"),
+    [
+        (("person:a@example.com", "group:g1"), "org", ("person:a@example.com", "group:g1")),
+        (("person:a@example.com", "group:g1"), "people", ("person:a@example.com",)),
+        (("group:g1",), "people", "none"),
+        ("org", "people", "none"),
+        ("org", "org", "org"),
+        (("person:a@example.com",), "none", "none"),
+    ],
+)
+def test_cap_scope(scope: privacy.FederationScope, ceiling: privacy.CeilingLevel, want: object) -> None:
+    assert privacy.cap_scope(scope, ceiling) == want
+
+
+def _engine_raw() -> dict[str, object]:
+    return yaml.safe_load((Path(privacy.__file__).parents[1] / "defaults" / "privacy.yaml").read_text("utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("federation_ceilings", [{"ceiling": "org"}]),
+        ("federation_ceilings", [{"glob": "a/**", "ceiling": "everyone"}]),
+        ("federation_defaults", ["a/**"]),
+        ("federation_defaults", [{"glob": "a/**", "scope": "everyone"}]),
+        ("federation", {"enabled": "yes"}),
+    ],
+)
+def test_a_bad_engine_federation_key_raises(key: str, value: object) -> None:
+    with pytest.raises(ValueError, match=r"privacy\.yaml"):
+        privacy._parse_engine_yaml({**_engine_raw(), key: value})
+
+
+def test_engine_federation_defaults_parse() -> None:
+    pol = privacy._parse_engine_yaml({**_engine_raw(), "federation_defaults": [{"glob": "a/**", "scope": "org"}]})
+    assert pol.federation_defaults == (privacy.ScopeDefault("a/**", "org"),)
+
+
+def test_overlay_ceiling_entry_shapes_fail_closed(tmp_path: Path) -> None:
+    pol = load_policy(
+        _overlay(
+            tmp_path,
+            "privacy:\n  federation_ceilings:\n"
+            "    - knowledge-base/**\n"
+            "    - {ceiling: none}\n"
+            '    - {glob: "knowledge-base/topics/a/**", ceiling: 3}\n'
+            '    - {glob: "knowledge-base/topics/b/**", ceiling: people, kinds: meeting}\n',
+        )
+    )
+    assert pol.warnings == ("privacy-overlay-invalid",)
+    assert [r.glob for r in pol.federation_ceilings_overlay] == [
+        "knowledge-base/topics/a/**",
+        "knowledge-base/topics/b/**",
+    ]
+    assert privacy.folder_ceiling(pol, "knowledge-base/topics/a/n.md", None) == "none"  # a bad ceiling is none
+    # bad kinds apply the narrowing to every kind
+    assert privacy.folder_ceiling(pol, "knowledge-base/topics/b/n.md", "doc") == "people"
+    assert privacy.folder_ceiling(pol, "knowledge-base/topics/c/n.md", None) == "org"
+
+
+def test_overlay_default_entry_with_no_glob_is_dropped(tmp_path: Path) -> None:
+    pol = load_policy(
+        _overlay(
+            tmp_path, 'privacy:\n  federation_defaults:\n    - notes/**\n    - {scope: org}\n    - {glob: "a/**"}\n'
+        )
+    )
+    assert pol.warnings == ("privacy-overlay-invalid",)
+    assert pol.federation_defaults == (privacy.ScopeDefault("a/**", "none"),)  # no scope: nothing shared
+
+
+def test_overlay_federation_without_enabled_stays_off(tmp_path: Path) -> None:
+    pol = load_policy(_overlay(tmp_path, "privacy:\n  federation: {note: later}\n"))
+    assert pol.federation_enabled is False and pol.warnings == ()
+
+
+def test_a_ceiling_rule_with_kinds_needs_a_matching_kind() -> None:
+    rule = privacy.CeilingRule("a/**", "people", ("meeting",))
+    assert rule.matches("a/n.md", "meeting") is True
+    assert rule.matches("a/n.md", "email") is False
+    assert rule.matches("a/n.md", None) is False
+    assert rule.matches("b/n.md", "meeting") is False
+    assert rule.to_json() == {"glob": "a/**", "ceiling": "people", "kinds": ["meeting"]}
+
+
+def test_kind_is_trimmed_and_lowercased() -> None:
+    assert privacy.note_facts(_fm("kind: ' Meeting '")).kind == "meeting"
+    assert privacy.note_facts(_fm("kind: 3")).kind is None
 
 
 def test_overlay_surfaces_add_and_move_to_shared(tmp_path: Path) -> None:
@@ -413,8 +618,9 @@ def test_engine_default_policy_matches_spec(policy: Policy) -> None:
         ".mcp.json",
         ".env*",
         ".scout-state/**",
+        ".scout-inbox/agents/**",
     )
-    assert policy.local_only == ()
+    assert policy.local_only == (".scout-inbox/agents/**",)  # also in `default`, so Agnes is told (#550 V4b1)
     assert policy.sync_allow == (
         ".scout-state/schedule.yaml",
         ".scout-state/id-map.json",
@@ -424,6 +630,7 @@ def test_engine_default_policy_matches_spec(policy: Policy) -> None:
         ("knowledge-base/personal/**", "private"),
         (".scout-inbox/**", "private"),
     )
+    assert policy.visibility_forced_private == ("knowledge-base/lab/*/experiments/*/**",)
     assert policy.owner_only_surfaces == frozenset(
         {"vault", "app", "telegram_private_chat", "agnes_owner_conversation", "agnes_personal_memory", "vault_sync"}
     )
@@ -452,7 +659,8 @@ def test_label_to_json_shape_matches_spec(policy: Policy) -> None:
         "visibility_source": "path_default",
         "federation_scope": "none",
         "federation_scope_declared": "none",
-        "federation_source": "reserved",
+        "federation_source": "disabled",
+        "ceiling": "none",
         "local_only": False,
         "shared_file": False,
         "warnings": [],
@@ -464,7 +672,7 @@ def test_label_to_json_shape_matches_spec(policy: Policy) -> None:
 def test_policy_to_json_round_trips_yaml_shape(policy: Policy) -> None:
     data = policy.to_json()
     assert data["local_only"]["always"][0] == ".scout-logs/**"
-    assert data["local_only"]["default"] == []
+    assert data["local_only"]["default"] == [".scout-inbox/agents/**"]
     assert data["visibility_defaults"][0] == {"glob": "knowledge-base/personal/**", "visibility": "private"}
     assert data["surfaces"]["shared"] == sorted(policy.shared_surfaces)
     assert data["shared_files"] == ["drafts/**"]
@@ -667,3 +875,129 @@ def test_label_file_matches_classify(tmp_path: Path, policy: Policy) -> None:
     assert privacy.label_file(tmp_path, "knowledge-base/personal/gone.md", policy).visibility_source == "path_default"
     (tmp_path / "x.md").mkdir()
     assert privacy.label_file(tmp_path, "x.md", policy).warnings == ("file-unreadable",)
+
+
+# ----- overlay_for_mirror (#550: a delegate mirror's privacy block) ----------------------------
+
+
+_MESSY_OVERLAY = {
+    "local_only_add": ["a/**", "elsewhere/**"],
+    "shared_files_add": ["a/shared/**", 3],  # a non-string entry: the policy ignores the whole list
+    "visibility_defaults": [
+        {"glob": "a/p/**", "visibility": "private", "note": "token-ABC123"},
+        {"glob": "a/n/**", "visibility": "loud"},  # kept fail-closed as private
+        {"visibility": "private"},
+        "a/x/**",
+    ],
+    "surfaces": {"owner_only": ["slack"], "shared": ["mail"], "comment": "ops@example.com"},
+    "federation": {"enabled": "yes", "note": "token-ABC123 ops@example.com"},  # not a bool: false
+    "federation_ceilings": [{"glob": "a/**", "ceiling": "huge", "kinds": "person", "why": "secret"}],
+    "federation_defaults": [{"glob": "a/**", "scope": ["group:abc"], "owner": "ops@example.com"}, {"x": 1}],
+    "sync_only": ["a/**"],
+    "delegates": {"other": {"include_private": True}},
+    "shared_edits": "refuse",
+    "notes": "token-ABC123",
+}
+
+
+def test_overlay_for_mirror_keeps_only_what_the_policy_reads_in_canonical_form() -> None:
+    out = privacy.overlay_for_mirror(_MESSY_OVERLAY, lambda g: g.startswith("a/"))
+    assert out == {
+        "local_only_add": ["a/**"],
+        "visibility_defaults": [
+            {"glob": "a/p/**", "visibility": "private"},
+            {"glob": "a/n/**", "visibility": "private"},
+        ],
+    }
+    assert "token" not in yaml.safe_dump(out) and "example.com" not in yaml.safe_dump(out)
+    assert privacy.overlay_for_mirror("not a mapping", lambda g: True) == {}
+    assert privacy.overlay_for_mirror({"surfaces": {"owner_only": [1]}, "federation": {}}, lambda g: True) == {}
+
+
+_NOT_FOR_DELEGATES = (
+    "sync_only",
+    "delegates",
+    "warnings",
+    "surfaces",
+    "federation",
+    "federation_ceilings",
+    "federation_ceilings_overlay",
+    "federation_defaults",
+)
+
+
+def test_overlay_for_mirror_builds_the_same_policy_bar_what_no_delegate_reads() -> None:
+    """Every key a delegate's labels read comes through; surfaces and federation take the engine defaults."""
+
+    def shape(p: Policy) -> dict[str, object]:
+        out = p.to_json()
+        for key in _NOT_FOR_DELEGATES:
+            out.pop(key, None)
+        return out
+
+    default = privacy.policy_from_overlay({}).to_json()
+    for overlay in (_MESSY_OVERLAY, {"federation": {"enabled": True}}, {}):
+        mirrored = privacy.overlay_for_mirror(overlay, lambda g: True)
+        assert shape(privacy.policy_from_overlay(mirrored)) == shape(privacy.policy_from_overlay(overlay))
+        got = privacy.policy_from_overlay(mirrored)
+        assert got.sync_only is None
+        assert {k: got.to_json()[k] for k in _NOT_FOR_DELEGATES[3:]} == {k: default[k] for k in _NOT_FOR_DELEGATES[3:]}
+
+
+FROM = "knowledge-base/from-agents/agnes/2026-12-15-" + "a" * 32 + ".md"
+
+
+@pytest.mark.parametrize(
+    ("rel", "fm", "unaccepted"),
+    [
+        (FROM, "source: delegate:agnes\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n", False),
+        (FROM, "source: delegate:agnes\naccepted_at: '2026-12-15T10:00:00Z'\n", False),
+        (FROM, "source: delegate:agnes\naccepted_at: ''\n", True),
+        (FROM, "accepted_at: '2026-12-15'\n", False),
+        (FROM, "accepted_at: 2026-12-15\n", False),
+        (FROM, "accepted_at: ' 2026-12-15T10:00:00Z '\n", False),
+        (FROM, "accepted_at: '2026-12-15T10:00:00+02:00'\n", False),
+        (FROM, "accepted_at: null\n", True),
+        (FROM, "accepted_at: TBD\n", True),
+        (FROM, "accepted_at: pending\n", True),
+        (FROM, "accepted_at: n/a\n", True),
+        (FROM, "accepted_at: yes\n", True),
+        (FROM, "accepted_at: 20261215\n", True),
+        (FROM, "accepted_at: 1.5\n", True),
+        (FROM, 'accepted_at: "\\u200b"\n', True),
+        (FROM, "accepted_at: not-a-date\n", True),
+        (FROM, "promoted_from: accepted\n", True),
+        (FROM, "promoted_from: delegate:Not An Id\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: '   '\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at:\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: [a]\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: true\n", True),
+        (FROM, "source: delegate:agnes\npromoted_from: ''\n", True),
+        (FROM, "source: delegate:agnes\npromoted_from:\n", True),
+        (FROM, "promoted_from: delegate:agnes\n", False),
+        (FROM, "source: [unclosed\n", True),
+        ("knowledge-base/From-Agents/agnes/x.md", "source: delegate:agnes\n", True),
+        ("knowledge-base/topics/x.md", "source: delegate:agnes\n", False),
+        ("knowledge-base/topics/from-agents/x.md", "source: delegate:agnes\n", False),
+    ],
+)
+def test_a_run_does_not_see_an_unaccepted_note(rel: str, fm: str, unaccepted: bool) -> None:
+    label = classify(rel, f"---\n{fm}---\nBody\n", load_policy(None))
+    assert label.unaccepted is unaccepted and "unaccepted" not in label.to_json()
+    assert visible_to(label, "autonomous") == (not unaccepted)
+    assert visible_to(label, "owner")
+
+
+def test_an_unreadable_note_in_from_agents_is_unaccepted() -> None:
+    label = classify(FROM, None, load_policy(None), unreadable=True)
+    assert label.unaccepted and not visible_to(label, "autonomous") and visible_to(label, "owner")
+
+
+def test_unaccepted_does_not_take_part_in_equality_and_other_readers_are_unchanged() -> None:
+    text = "---\nsource: delegate:agnes\n---\nBody\n"
+    label = classify(FROM, text, load_policy(None))
+    assert label == dataclasses.replace(label, unaccepted=False)
+    assert privacy.holds_unaccepted(FROM, privacy.note_facts(text))
+    assert not privacy.holds_unaccepted(FROM, privacy.note_facts("---\naccepted_at: 2026-12-15\n---\nB\n"))
+    assert not privacy.holds_unaccepted("knowledge-base/topics/x.md", privacy.note_facts(text))

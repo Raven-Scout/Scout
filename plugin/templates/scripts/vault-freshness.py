@@ -54,7 +54,7 @@ from pathlib import Path
 # (FRESHNESS_OVERRIDES, PRIORITY_FRESHNESS, DEFAULT_FRESHNESS_HOURS).
 BASENAME_HOURS = {
     "linear-issues.md": 6,
-    "knowledge-base.md": 6,
+    "knowledge-base.md": 336,
     "people.md": 168,
     "channels.md": 336,
     "meetings.md": 336,
@@ -74,6 +74,7 @@ ENTITY_DIRS = ("people", "personal", "ontology/entities")
 ENTITY_HOURS = 720
 
 ARCHIVE_DIRS = {"archive", "archived"}
+AGENT_DIRS = {"from-agents"}  # agents' accepted observations (#550 V4b2): an agent's text, never refreshed
 ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
 # The frontmatter `priority:` key, then a prose marker in the head. Both are
 # anchored at line start so a comment or value naming the key never wins.
@@ -84,13 +85,13 @@ PRIORITY_PROSE_RE = re.compile(
 FRONTMATTER_SCAN_LINES = 200
 
 # Claimed-date divergence: compare the date a file claims on its "Last verified"
-# / "Last updated" line with its last commit.
+# / "Last updated" line, or its `last_verified:` frontmatter, with its last commit.
 #   claim-lags-git     committed well after the claimed date: an edit that did
 #                      not re-verify the file
 #   claim-ahead-of-git claims a verification newer than any commit touching it;
 #                      writing the claim is itself a commit, so this should not
 #                      happen, and flags a claim that was never re-checked
-CLAIM_LABEL_RE = re.compile(r"(?:last\s+verified|last\s+updated|prior\s+verified)\b", re.IGNORECASE)
+CLAIM_LABEL_RE = re.compile(r"(?:last[\s_]+verified|last\s+updated|prior\s+verified)\b", re.IGNORECASE)
 MONTHS = {
     m: i
     for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)
@@ -220,9 +221,9 @@ def _priority_hours(value: str) -> int:
 
 
 def is_ranked(rel_parts: tuple[str, ...]) -> bool:
-    """False for archives and dated records, which are old by design."""
+    """False for archives and dated records, which are old by design, and for agents' observations."""
     for part in rel_parts:
-        if part.lower() in ARCHIVE_DIRS or ISO_DATE_RE.search(part):
+        if part.lower() in ARCHIVE_DIRS or part.lower() in AGENT_DIRS or ISO_DATE_RE.search(part):
             return False
     return "-archive" not in rel_parts[-1].lower()
 

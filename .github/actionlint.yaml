@@ -1,0 +1,15 @@
+# actionlint's config (workflow-lint.yml runs it). Each waiver says why.
+self-hosted-runner:
+  # Not self-hosted: `xcode-27` is GitHub's free preview image that app-ci's
+  # non-blocking Xcode 27 job runs on. actionlint's list of hosted labels
+  # doesn't have it yet; drop this once a release does.
+  labels:
+    - xcode-27
+paths:
+  .github/workflows/app-ci.yml:
+    ignore:
+      # "Select newest Xcode" runs `ls -d /Applications/Xcode_*.app | grep`.
+      # SC2010 is about file names with odd characters; these are the runner
+      # image's own Xcode bundles, and the grep keeps only Xcode_<digits.dots>.app.
+      # Rewriting it would spend an app-ci macOS run for no behaviour change.
+      - 'SC2010:'

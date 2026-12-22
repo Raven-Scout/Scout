@@ -7,7 +7,14 @@ Three layers, built fresh for every sample:
 2. the hand-written base overlay in ``tests/eval/vault/``;
 3. the scenario's own ``vault/`` overlay;
 4. the scenario's ``brain/<KIND>.md``, appended to that built brain file (a
-   vault-local brain edit, such as a Telegram copy of the wrap).
+   vault-local brain edit, such as a Telegram copy of the wrap). With
+   ``brain_files`` (``eval run --brain-file``), a named brain file (a vault's
+   actual ``SKILL.md``, say) replaces the built one first, so a scenario runs
+   against the brain a mature install follows rather than the assembled one (#929);
+5. the scenario's ``scout-config.add.yaml``, top-level keys added to the vault's
+   ``scout-config.yaml`` (a key it already has is an error). Such a scenario also gets the
+   kb-lint pre-commit hook, installed after the fixture commit, so its ``kb_lint`` rules
+   run on the session's commits as on a live vault.
 
 Overlay text files have their date macros rendered, in contents and in path
 components. The result is committed as a one-commit git repo.
@@ -17,15 +24,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 import scout
+from scout.repo_research import HISTORY_CACHE_REL
 from scout.scripts.bootstrap import BootstrapConfig, install
 
+from .arms import ArmSpec, apply_arm
 from .checkout import Checkout
 from .dates import UNRENDERED, render_dates
 from .index_gen import generate_index
@@ -42,6 +52,8 @@ FIXTURE_GITHUB_USER = "alex-example"
 FIXTURE_REPOS = "example-org/widgets,example-org/api"
 DEFAULT_CONNECTORS = frozenset({"slack", "calendar", "linear", "github"})
 NOOP_SCRIPT = "#!/bin/bash\nexit 0\n"
+CONFIG_ADD = "scout-config.add.yaml"
+ENGINE_SCOUTCTL = PLUGIN_ROOT / "engine" / ".venv" / "bin" / "scoutctl"
 
 
 class FixtureError(Exception):
@@ -86,6 +98,57 @@ def _append_brain(src: Path, dest: Path, today: date) -> None:
         target.write_text(target.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + text, encoding="utf-8")
 
 
+BRAIN_NAMES = ("SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md")
+_BASE_DIR_RE = re.compile(r"^\*\*BASE_DIR:\*\* `([^`\n]+)`", re.MULTILINE)
+
+
+def parse_brain_files(values: list[str] | None) -> dict[str, Path]:
+    """``--brain-file`` values (``PATH``, or ``NAME=PATH`` when the file isn't named like a brain file) →
+    {brain file name: path}. Raises ValueError for an unknown name, a missing file or a name given twice."""
+    out: dict[str, Path] = {}
+    for value in values or []:
+        name, sep, path_text = value.partition("=")
+        if not sep:
+            name, path_text = Path(value).name, value
+        name = name if name.endswith(".md") else f"{name}.md"
+        name = name.upper().removesuffix(".MD") + ".md"
+        if name not in BRAIN_NAMES:
+            raise ValueError(
+                f"--brain-file {value}: say which brain file it stands for (e.g. SKILL.md={path_text}); "
+                f"one of {', '.join(BRAIN_NAMES)}"
+            )
+        path = Path(path_text).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"--brain-file {value}: no such file")
+        if name in out:
+            raise ValueError(f"--brain-file names {name} twice")
+        out[name] = path
+    return out
+
+
+def use_brain_file(dest: Path, name: str, src: Path) -> None:
+    """Put ``src`` in place of the fixture vault's built ``name``. Its ``**BASE_DIR:**`` folder (the vault it came
+    from) is rewritten to the fixture vault wherever it appears as a whole path (itself, or under the home folder
+    as ``~/…``, ``$HOME/…`` or ``${HOME}/…``), so the session works in the fixture and never in the vault the file
+    came from."""
+    text = src.read_text(encoding="utf-8")
+    m = _BASE_DIR_RE.search(text)
+    if m is None:
+        raise ValueError(f"--brain-file {src}: no **BASE_DIR:** line, so its vault paths can't be rewritten")
+    source_vault = m.group(1).rstrip("/")
+    if not source_vault.startswith("/") or len(source_vault) < 2:
+        raise ValueError(f"--brain-file {src}: its BASE_DIR {source_vault!r} isn't an absolute folder")
+    forms = [re.escape(source_vault)]
+    home = str(Path.home()).rstrip("/")
+    if source_vault.startswith(home + "/"):  # the same folder written as ~/…, $HOME/… or ${HOME}/…
+        rest = re.escape(source_vault[len(home) :])
+        forms += [f"~{rest}", rf"\$HOME{rest}", rf"\$\{{HOME\}}{rest}"]
+    # Whole paths only: not the tail of a longer one, and not a sibling folder that starts the same (<vault>-other).
+    spelled = re.compile(rf"(?<![\w.~$/-])(?:{'|'.join(forms)})(?![\w.-])")
+    text = spelled.sub(lambda _m: str(dest), text)
+    (dest / name).write_text(text, encoding="utf-8")
+
+
 def _git_env(today: date) -> dict[str, str]:
     """Fixed identity and config, and no inherited GIT_* (a hook's GIT_DIR would redirect the commit)."""
     stamp = f"{today.isoformat()}T06:00:00+00:00"
@@ -117,9 +180,12 @@ def build_vault(
     max_budget: str = "5",
     checkout: Checkout | None = None,
     scheduler_tick: datetime | None = None,
+    arm_spec: ArmSpec | None = None,
+    brain_files: dict[str, Path] | None = None,
 ) -> Path:
     """Build the fixture vault. ``checkout`` (a comparison's base arm) installs from that
-    checkout's own engine and phases instead of this one's."""
+    checkout's own engine and phases instead of this one's. ``brain_files`` ({``SKILL.md``: path})
+    replace built brain files (see :func:`use_brain_file`)."""
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"eval vault destination is not empty: {dest}")
     inputs = {
@@ -132,12 +198,19 @@ def build_vault(
     if checkout is not None and checkout.pythonpath is not None:
         _install_from(checkout, dest, connectors, inputs)
     else:
-        _install_here(dest, connectors, inputs)
+        _install_here(dest, connectors, inputs, today)
+    for name, src in sorted((brain_files or {}).items()):
+        use_brain_file(dest, name, src)
     _overlay(BASE_OVERLAY, dest, today)
     if scenario_dir is not None and (scenario_dir / "vault").is_dir():
         _overlay(scenario_dir / "vault", dest, today)
     if scenario_dir is not None:
         _append_brain(scenario_dir / "brain", dest, today)
+    config_add = scenario_dir / CONFIG_ADD if scenario_dir is not None else None
+    if config_add is not None and config_add.is_file():
+        _add_config(config_add, dest / "scout-config.yaml")
+    if arm_spec is not None:
+        apply_arm(dest, arm_spec)
     (dest / "knowledge-base.md").write_text(render_dates(generate_index(), today), encoding="utf-8")
     if scheduler_tick is not None:
         _seed_scheduler_tick(dest, scheduler_tick)
@@ -148,21 +221,47 @@ def build_vault(
     # Install makes its own repo (#433): an undated commit and a kb-lint hook. Drop it, so
     # the fixture's history is the one dated commit below, the same for every checkout arm.
     shutil.rmtree(dest / ".git", ignore_errors=True)
+    # What install's health check cached about that repository's history goes with it.
+    (dest / HISTORY_CACHE_REL).unlink(missing_ok=True)
     _git(dest, env, "init", "-q", "-b", "main")
     # No detached auto-maintenance: its .git/maintenance.lock outlives the commit and races a caller's rmtree.
     _git(dest, env, "config", "maintenance.auto", "false")
     _git(dest, env, "config", "gc.auto", "0")
+    # The session runs with no global git config (runner_env), so the run's own commit needs the
+    # fixture identity in the repo, or git-safe-commit fails with "Author identity unknown".
+    _git(dest, env, "config", "user.name", FIXTURE_USER)
+    _git(dest, env, "config", "user.email", FIXTURE_EMAIL)
     _git(dest, env, "add", "-A")
     _git(dest, env, "commit", "-q", "-m", "fixture")
+    if config_add is not None and config_add.is_file():
+        # After the fixture commit: the hook would judge every fixture file as new debt.
+        from scout.kb.hook import install_hook
+
+        install_hook(dest, scoutctl=str(ENGINE_SCOUTCTL))
     return dest
+
+
+def _add_config(src: Path, target: Path) -> None:
+    """Add ``src``'s top-level keys to the vault's config, keeping the installed text as it is."""
+    import yaml
+
+    add = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
+    have = yaml.safe_load(target.read_text(encoding="utf-8")) or {} if target.is_file() else {}
+    if not isinstance(add, dict) or not isinstance(have, dict):
+        raise ValueError(f"{src}: a scenario config addition must be a mapping")
+    clash = sorted(set(add) & set(have))
+    if clash:
+        raise ValueError(f"{src}: the installed scout-config.yaml already sets {', '.join(clash)}")
+    old = target.read_text(encoding="utf-8") if target.is_file() else ""
+    target.write_text(old.rstrip("\n") + "\n\n" + src.read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def _refuse_system_side_effects(cmd: list[str], env: dict[str, str]) -> None:
     """A fixture install must never touch launchd, cron or ~/.local/bin. Without --no-jobs,
     `bootstrap install` boots out and replaces the user's real loaded scheduler jobs; a real HOME
     would put anything else that slips through into the user's own dotfiles."""
-    if "--no-jobs" not in cmd or "--skip-claude" not in cmd:
-        raise RuntimeError(f"refusing a fixture install without --no-jobs/--skip-claude: {cmd}")
+    if "--no-jobs" not in cmd:
+        raise RuntimeError(f"refusing a fixture install without --no-jobs: {cmd}")
     if Path(env.get("HOME", "")).resolve() == Path.home().resolve():
         raise RuntimeError("refusing a fixture install with the real HOME")
 
@@ -180,10 +279,10 @@ def _install_from(checkout: Checkout, dest: Path, connectors: frozenset[str], in
         HOME=str(install_home),
         PATH=f"{STUB_BIN}{os.pathsep}{env.get('PATH', '')}",  # refusing launchctl/crontab first
     )
-    # -P: the current directory must not shadow PYTHONPATH. --no-jobs and --skip-claude are what
-    # keep a fixture install off launchd: without them it replaces the user's real scheduler jobs.
+    # -P: the current directory must not shadow PYTHONPATH. --no-jobs is what keeps a fixture
+    # install off launchd: without it the install replaces the user's real scheduler jobs.
     cmd = [
-        sys.executable, "-P", "-m", "scout", "bootstrap", "install", "--no-jobs", "--skip-claude",
+        sys.executable, "-P", "-m", "scout", "bootstrap", "install", "--no-jobs",
         "--instance-name", "Scout", "--user-name", FIXTURE_USER, "--user-email", FIXTURE_EMAIL,
         "--timezone", "UTC", "--platform", "macos", "--connectors", ",".join(sorted(connectors)),
         "--user-slack-id", inputs["user_slack_id"], "--github-username", inputs["github_username"],
@@ -202,8 +301,8 @@ def _install_from(checkout: Checkout, dest: Path, connectors: frozenset[str], in
 def _refuse_jobs(cfg: BootstrapConfig) -> None:
     """The in-process install runs with the real HOME in a live eval run (the keychain login
     needs it), so jobs must be off: they'd replace the user's real scheduler jobs."""
-    if not (cfg.skip_jobs and cfg.skip_claude):
-        raise RuntimeError("refusing a fixture install without skip_jobs/skip_claude")
+    if not cfg.skip_jobs:
+        raise RuntimeError("refusing a fixture install without skip_jobs")
 
 
 def _seed_scheduler_tick(vault: Path, at: datetime) -> None:
@@ -217,7 +316,7 @@ def _seed_scheduler_tick(vault: Path, at: datetime) -> None:
         f.write(json.dumps({"ts": stamp, "kind": "schedule.tick.completed"}) + "\n")
 
 
-def _install_here(dest: Path, connectors: frozenset[str], inputs: dict[str, str]) -> None:
+def _install_here(dest: Path, connectors: frozenset[str], inputs: dict[str, str], today: date) -> None:
     cfg = BootstrapConfig(
         vault=dest,
         plugin_root=PLUGIN_ROOT,
@@ -231,7 +330,8 @@ def _install_here(dest: Path, connectors: frozenset[str], inputs: dict[str, str]
         enabled_connectors=set(connectors),
         connector_inputs=dict(inputs),
         skip_jobs=True,
-        skip_claude=True,
+        # The fixture commit's moment (_git_env), so install's stamps never read the wall clock.
+        now=datetime.combine(today, time(6, 0), tzinfo=UTC),
     )
     _refuse_jobs(cfg)
     install(cfg)

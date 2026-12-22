@@ -17,12 +17,29 @@ final class ScheduleService: ObservableObject {
     /// user saw an empty heartbeat strip with no clue why (e.g. scoutctl
     /// not on the GUI app's PATH).
     @Published private(set) var lastError: String? = nil
+    /// The engine has answered at least once, with a schedule or an error.
+    /// Until then an empty `upcoming` means "not read yet", not "nothing is
+    /// scheduled".
+    @Published private(set) var hasLoaded = false
 
     private let runner: any ProcessRunner
     private let scoutctl: URL
     private let argumentsPrefix: [String]
     private let clock: any ClockSource
     private var pollTimer: Timer?
+    /// The newest read's number: an older read that finishes late (a hung one) never overwrites a newer answer.
+    private var generation = 0
+
+    /// Reads still running (#938): the timer's `tick()` skips while one runs, unless it has hung (`ReadGate`).
+    /// Other callers (file events, a user action) still read at once.
+    var readGate = ReadGate.forInterval(60)
+    var isReading: Bool { readGate.isReading }
+
+    /// The timer's read: skipped while an earlier read is still running and not hung.
+    func tick() async {
+        guard readGate.tickMayRead() else { return }
+        await refresh()
+    }
 
     init(
         scoutctl: URL,
@@ -41,7 +58,7 @@ final class ScheduleService: ObservableObject {
                                  // a double-call doesn't orphan a still-firing one.
         Task { await self.refresh() }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 
@@ -49,6 +66,14 @@ final class ScheduleService: ObservableObject {
         pollTimer?.invalidate()
         pollTimer = nil
     }
+
+    /// The engine lists each slot's next fire inside the window, once. A
+    /// 24-hour window left out every slot that fires later in the week (the
+    /// weekend briefing on a Monday, a weekly research slot), so "Next up"
+    /// and the research and dreaming warnings read a slot that exists as one
+    /// that doesn't (finding #17). Eight days covers every weekday a slot can
+    /// name, with a day to spare for a clock change.
+    static let lookAheadHours = 8 * 24
 
     /// Internal refresh hook. Called by `start()` on the 60 s tick.
     /// `nonisolated` flavoured: it calls `await runner.run` (off-actor) and
@@ -60,21 +85,32 @@ final class ScheduleService: ObservableObject {
     /// order (by slot, not by time). The Control Center wants strict
     /// chronological order with past entries dropped, so every consumer
     /// (NowStripView.nextColumn, UpcomingStripView, StatusBarView) can take
-    /// `upcoming.first` and get the soonest fire.
+    /// `upcoming.first` and get the soonest fire. The window is
+    /// `lookAheadHours`, so every configured slot is in the list.
     func refresh() async {
+        let readToken = readGate.begin()
+        defer { readGate.end(readToken) }
+        generation += 1
+        let mine = generation
         let output: ProcessResult
         do {
             output = try await runner.run(
                 executable: scoutctl,
-                arguments: argumentsPrefix + ["schedule", "list-upcoming", "--window", "24", "--json"],
+                arguments: argumentsPrefix + [
+                    "schedule", "list-upcoming", "--window", String(Self.lookAheadHours), "--json",
+                ],
                 environment: [:],
                 workingDirectory: nil
             )
         } catch {
             // Exec failed entirely (scoutctl not on path, etc.).
+            guard mine == generation else { return }
+            hasLoaded = true
             self.lastError = formatRunnerError(error)
             return
         }
+        guard mine == generation else { return }
+        hasLoaded = true
         do {
             let parsed = try JSONDecoder().decode([RawUpcomingRun].self, from: output.stdout)
             let decoded = parsed.compactMap { raw in
@@ -162,11 +198,12 @@ final class ScheduleService: ObservableObject {
 }
 
 extension UpcomingRun {
-    /// Decode an entry from the engine JSON contract. Returns nil if the
-    /// `slot_key` doesn't map to a known `RunType` or if the timestamp can't
-    /// be parsed — the caller filters via `compactMap`.
+    /// Decode an entry from the engine JSON contract. A slot key the app
+    /// doesn't know (one made in the app) takes its type from `slot_type`.
+    /// Returns nil only for a `slot_type` this build doesn't know or a
+    /// timestamp that can't be parsed — the caller filters via `compactMap`.
     init?(slotKey: String, slotType: String, scheduledAtUTC: String) {
-        guard let type = RunType(slotKey: slotKey) else { return nil }
+        guard let type = RunType(slotKey: slotKey, slotType: slotType) else { return nil }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         guard let date = formatter.date(from: scheduledAtUTC) else { return nil }

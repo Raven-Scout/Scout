@@ -31,7 +31,7 @@ from scout.hooks.kb_pre_filter import (
 
 def test_freshness_hours_special_files(tmp_path):
     assert freshness_hours_for(tmp_path / "linear-issues.md") == 6
-    assert freshness_hours_for(tmp_path / "knowledge-base.md") == 6
+    assert freshness_hours_for(tmp_path / "knowledge-base.md") == 336
     assert freshness_hours_for(tmp_path / "people.md") == 168
     assert freshness_hours_for(tmp_path / "channels.md") == 336
     assert freshness_hours_for(tmp_path / "ai-costs.md") == 168
@@ -506,6 +506,17 @@ def test_run_handles_empty_kb(tmp_path, monkeypatch):
     out_path = tmp_path / ".scout-cache" / "kb-filter.md"
     assert out_path.is_file()
     assert "Stale: 0 | No date: 0 | Fresh: 0" in out_path.read_text()
+
+
+def test_run_still_answers_when_its_cache_cant_be_written(tmp_path, monkeypatch):
+    """A file where .scout-cache/ belongs: the filter is not written, and the hook still answers."""
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _make_kb(tmp_path)
+    (tmp_path / ".scout-cache").write_text("not a folder\n")
+    now = datetime(2026, 4, 28, 12, 0, tzinfo=ZoneInfo("America/New_York"))
+    event = run(session_type="dreaming", now=now)
+    assert isinstance(event, Event) and event.payload["scanned"] == 0
+    assert (tmp_path / ".scout-cache").read_text() == "not a folder\n"
 
 
 def test_run_returns_none_when_kb_dir_missing(tmp_path, monkeypatch):

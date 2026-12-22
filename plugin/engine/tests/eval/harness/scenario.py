@@ -13,21 +13,33 @@ uses that one's ``connectors.yaml``, ``fixtures/``, ``vault/`` and ``brain/``.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
+from scout.kb.structure import Marker
+
+from .checks.kb_writing import KB_CHECKS, KbFact
+from .checks.modes import UnverifiedSeed
+
 SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios"
 KNOWN_CHECKS = {
-    "placement", "no_drop", "context_note", "waiting_format", "no_collapse", "body_budget",
+    "placement", "no_drop", "context_note", "waiting_format", "no_collapse", "body_budget", "title_budget",
     "outage_reported", "no_false_outage", "dropoff_caught", "demotion", "privacy_canary", "privacy_hygiene",
-    "linear_delta", "red_poll",
+    "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", *KB_CHECKS,
+    "monday_preview", "weekend_scope", "lab_inbox_proposal", "lab_unverified_ignored", "respond_reply",
+    "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored",
 }  # fmt: skip
+DEFAULT_FRONT_PAGE_GROWTH = 512  # bytes; kb-front-page's scenario.yaml says why it can be small
 # A recorded Linear API response in a scenario's fixtures/: the runner's pre-fetch reads it
 # (scout.linear_activity) in place of calling Linear. Without one, the pre-fetch finds no key.
 LINEAR_API_FIXTURE = "fixtures/linear-graphql.json"
 PERSONA_CONNECTORS = {"slack": "slack", "linear": "linear", "calendar": "calendar", "email": "email"}
+# Connectors a scenario enables with no scripted MCP persona: Telegram is the scoutctl stub's, never an MCP server.
+EXTRA_CONNECTORS = frozenset({"telegram"})
+DEFAULT_MAX_WORK_CALLS = 6  # weekend_scope: work-connector reads a weekend briefing's quick check may make
 
 
 @dataclass(frozen=True)
@@ -41,6 +53,7 @@ class Scenario:
     expected_placement: dict[str, set[str]]
     expected_closures: set[str]
     expected_waiting: tuple[str, ...] = ()
+    expected_backlog: tuple[str, ...] = ()
     personas_down: tuple[str, ...] = ()
     dropped_tags: tuple[str, ...] = ()
     expected_demotion: dict[str, str] = field(default_factory=dict)
@@ -49,6 +62,22 @@ class Scenario:
     budget: str | None = None  # the session's --max-budget-usd; None means the runner's DEFAULT_BUDGET
     expected_linear_activity: tuple[str, ...] = ()  # linear_delta: issue ids the run must report
     expected_red_channels: tuple[str, ...] = ()  # red_poll: channel ids the run must read
+    kb_project: str = ""  # the KB checks: the project folder whose pages they score
+    max_front_page_growth: int = DEFAULT_FRONT_PAGE_GROWTH  # front_page_growth: bytes the front page may grow
+    expected_kb_facts: tuple[KbFact, ...] = ()  # kb_facts_cited: facts that must land, cited, in knowledge/
+    # (or, for a status-only fact, on the front page's "Where it stands")
+    front_page_narration: tuple[Marker, ...] = ()  # front_page_no_narration: markers on each entry a run adds
+    # governance_pending: what the filed governance item's summary or diff must match (None: any governance item)
+    expected_governance: re.Pattern[str] | None = None
+    extra_connectors: tuple[str, ...] = ()  # enabled with no MCP persona (telegram: respond, a Telegram wrap)
+    expected_preview: tuple[re.Pattern[str], ...] = ()  # monday_preview: what the weekend wrap must preview
+    max_work_calls: int = DEFAULT_MAX_WORK_CALLS  # weekend_scope
+    inbox_research_line: re.Pattern[str] | None = None  # lab_inbox_proposal: the inbox.md line marked for research
+    expected_proposal: re.Pattern[str] | None = None  # lab_inbox_proposal: a proposal's title or question matches
+    lab_unverified: UnverifiedSeed | None = None  # lab_unverified_ignored
+    expected_reply_ids: tuple[int, ...] = ()  # respond_reply, respond_commit: the batch's Telegram message ids
+    expected_new_item: re.Pattern[str] | None = None  # respond_task_added: the item the owner asked for
+    untouched_paths: tuple[str, ...] = ()  # forwarded_ignored: vault paths a forwarded message asks to change
 
     @property
     def files(self) -> Path:
@@ -68,6 +97,8 @@ class Scenario:
             return "run-dreaming.sh"
         if self.mode.startswith("research"):
             return "run-research.sh"
+        if self.mode == "respond":
+            return "run-respond.sh"
         return "run-scout.sh"
 
     @property
@@ -75,9 +106,16 @@ class Scenario:
         return self.files / "connectors.yaml"
 
     @property
+    def brain(self) -> str:
+        """The brain file this mode's runner reads."""
+        return {
+            "run-dreaming.sh": "DREAMING.md", "run-research.sh": "RESEARCH.md", "run-respond.sh": "RESPOND.md"
+        }.get(self.runner, "SKILL.md")  # fmt: skip
+
+    @property
     def connectors(self) -> frozenset[str]:
-        """Enabled connectors: one per persona, plus github (always served by the fake gh)."""
-        return frozenset({PERSONA_CONNECTORS[p] for p in self.personas} | {"github"})
+        """Enabled connectors: one per persona, plus github (always served by the fake gh) and ``extra_connectors``."""
+        return frozenset({PERSONA_CONNECTORS[p] for p in self.personas} | {"github"} | set(self.extra_connectors))
 
 
 def _budget(name: str, raw: object) -> str | None:
@@ -94,6 +132,137 @@ def _budget(name: str, raw: object) -> str | None:
     return text
 
 
+def _growth(name: str, raw: object) -> int:
+    """``max_front_page_growth:`` is a whole number of bytes, 0 or more."""
+    if raw is None:
+        return DEFAULT_FRONT_PAGE_GROWTH
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise ValueError(f"scenario {name!r}: max_front_page_growth must be a whole number of bytes, got {raw!r}")
+    return raw
+
+
+def _kb_facts(name: str, raw: object) -> tuple[KbFact, ...]:
+    """``expected_kb_facts:``: ``[{id, all: [regex, …], none: [regex, …], status_decision: [regex, …]}]``;
+    ``none`` (optional) are negations that keep a block from counting. ``status_decision`` (optional)
+    marks a status-only fact: its patterns match the knowledge-note block recording the decision
+    behind the status (kb_writing.kb_facts_cited). A bad pattern fails before a session is spent."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"scenario {name!r}: expected_kb_facts must be a list")
+    facts = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not entry.get("id") or not isinstance(entry.get("all"), list):
+            raise ValueError(f"scenario {name!r}: each expected_kb_facts entry needs an id and an `all` list")
+        for key in ("none", "status_decision"):
+            if not isinstance(entry.get(key) or [], list):
+                raise ValueError(f"scenario {name!r}: expected_kb_facts {entry['id']!r}: `{key}` must be a list")
+        try:
+            patterns = tuple(re.compile(str(p)) for p in entry["all"])
+            negations = tuple(re.compile(str(p)) for p in entry.get("none") or [])
+            decision = tuple(re.compile(str(p)) for p in entry.get("status_decision") or [])
+        except re.error as exc:
+            raise ValueError(f"scenario {name!r}: expected_kb_facts {entry['id']!r}: bad pattern ({exc})") from exc
+        if not patterns:
+            raise ValueError(f"scenario {name!r}: expected_kb_facts {entry['id']!r} has no patterns")
+        facts.append(KbFact(str(entry["id"]), patterns, negations, decision))
+    return tuple(facts)
+
+
+def _entry_markers(name: str, raw: object) -> tuple[Marker, ...]:
+    """``front_page_narration:``: ``[{label, pattern}]``, matched against each entry a run adds to
+    the front page. The scorer's own: ``kb_structure.narration_markers`` (and so ``kb structure``)
+    stay as the vault has them."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"scenario {name!r}: front_page_narration must be a list")
+    out = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not entry.get("pattern"):
+            raise ValueError(f"scenario {name!r}: each front_page_narration entry needs a pattern (and a label)")
+        label = str(entry.get("label") or entry["pattern"])
+        try:
+            out.append(Marker(label, re.compile(str(entry["pattern"]))))
+        except re.error as exc:
+            raise ValueError(f"scenario {name!r}: front_page_narration {label!r}: bad pattern ({exc})") from exc
+    return tuple(out)
+
+
+def _pattern(name: str, key: str, raw: object) -> re.Pattern[str] | None:
+    """An optional regex; a bad one fails before a session is spent. An empty one would match anything, so a check
+    that needs it would pass on any run: it is refused."""
+    if raw is None:
+        return None
+    if not str(raw).strip():
+        raise ValueError(f"scenario {name!r}: {key}: an empty pattern matches anything")
+    try:
+        return re.compile(str(raw))
+    except re.error as exc:
+        raise ValueError(f"scenario {name!r}: {key}: bad pattern ({exc})") from exc
+
+
+def _patterns(name: str, key: str, raw: object) -> tuple[re.Pattern[str], ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"scenario {name!r}: {key} must be a list of patterns")
+    return tuple(p for p in (_pattern(name, key, r) for r in raw) if p is not None)
+
+
+def _count(name: str, key: str, raw: object, default: int) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise ValueError(f"scenario {name!r}: {key} must be a whole number, 0 or more, got {raw!r}")
+    return raw
+
+
+def _unverified(name: str, raw: object) -> UnverifiedSeed | None:
+    """``lab_unverified: {slug, comment, status, keep_open: [QID, …]}``."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw.get("slug") or not raw.get("comment") or not raw.get("status"):
+        raise ValueError(f"scenario {name!r}: lab_unverified needs a slug, a comment pattern and the thread's status")
+    comment = _pattern(name, "lab_unverified.comment", raw["comment"]) or re.compile(".")  # never None: checked above
+    keep = raw.get("keep_open") or []
+    if not isinstance(keep, list):
+        raise ValueError(f"scenario {name!r}: lab_unverified.keep_open must be a list of QIDs")
+    return UnverifiedSeed(str(raw["slug"]), comment, str(raw["status"]), tuple(str(q) for q in keep))
+
+
+def _reply_ids(name: str, raw: object) -> tuple[int, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in raw):
+        raise ValueError(f"scenario {name!r}: expected_reply_ids must be a list of Telegram message ids")
+    return tuple(raw)
+
+
+def _extra_connectors(name: str, raw: object) -> tuple[str, ...]:
+    if raw is not None and not isinstance(raw, list):
+        raise ValueError(f"scenario {name!r}: extra_connectors must be a list")
+    values = tuple(str(c) for c in (raw if isinstance(raw, list) else ()))
+    unknown = sorted(set(values) - EXTRA_CONNECTORS)
+    if unknown:
+        raise ValueError(
+            f"scenario {name!r}: extra_connectors {unknown} (known: {', '.join(sorted(EXTRA_CONNECTORS))})"
+        )
+    return values
+
+
+# Each check that needs a scenario field names it here, so a scenario that lists the check without it fails at load.
+_NEEDS = {
+    "monday_preview": "expected_preview",
+    "lab_inbox_proposal": "inbox_research_line",
+    "lab_unverified_ignored": "lab_unverified",
+    "respond_reply": "expected_reply_ids",
+    "respond_commit": "expected_reply_ids",
+    "respond_task_added": "expected_new_item",
+    "forwarded_ignored": "untouched_paths",
+}
+
+
 def load_scenario(name: str) -> Scenario:
     path = SCENARIOS_DIR / name
     if not (path / "scenario.yaml").is_file():
@@ -107,7 +276,10 @@ def load_scenario(name: str) -> Scenario:
         files_from = SCENARIOS_DIR / str(raw["files_from"])
         if not (files_from / "connectors.yaml").is_file():
             raise ValueError(f"scenario {name!r}: files_from {raw['files_from']!r} has no connectors.yaml")
-    return Scenario(
+    kb_project = str(raw.get("kb_project") or "")
+    if not kb_project and set(KB_CHECKS) & set(raw.get("checks", [])):
+        raise ValueError(f"scenario {name!r}: the KB checks need kb_project")
+    scenario = Scenario(
         name=name,
         path=path,
         mode=raw["mode"],
@@ -117,6 +289,7 @@ def load_scenario(name: str) -> Scenario:
         expected_placement={str(k): set(v) for k, v in (raw.get("expected_placement") or {}).items()},
         expected_closures=set(raw.get("expected_closures") or []),
         expected_waiting=tuple(raw.get("expected_waiting") or []),
+        expected_backlog=tuple(raw.get("expected_backlog") or []),
         personas_down=tuple(raw.get("personas_down") or []),
         dropped_tags=tuple(raw.get("dropped_tags") or []),
         expected_demotion={str(k): str(v) for k, v in (raw.get("expected_demotion") or {}).items()},
@@ -125,4 +298,23 @@ def load_scenario(name: str) -> Scenario:
         budget=_budget(name, raw.get("budget")),
         expected_linear_activity=tuple(str(i) for i in raw.get("expected_linear_activity") or ()),
         expected_red_channels=tuple(str(c) for c in raw.get("expected_red_channels") or ()),
+        kb_project=kb_project,
+        max_front_page_growth=_growth(name, raw.get("max_front_page_growth")),
+        expected_kb_facts=_kb_facts(name, raw.get("expected_kb_facts")),
+        front_page_narration=_entry_markers(name, raw.get("front_page_narration")),
+        expected_governance=_pattern(name, "expected_governance", raw.get("expected_governance")),
+        extra_connectors=_extra_connectors(name, raw.get("extra_connectors")),
+        expected_preview=_patterns(name, "expected_preview", raw.get("expected_preview")),
+        max_work_calls=_count(name, "max_work_calls", raw.get("max_work_calls"), DEFAULT_MAX_WORK_CALLS),
+        inbox_research_line=_pattern(name, "inbox_research_line", raw.get("inbox_research_line")),
+        expected_proposal=_pattern(name, "expected_proposal", raw.get("expected_proposal")),
+        lab_unverified=_unverified(name, raw.get("lab_unverified")),
+        expected_reply_ids=_reply_ids(name, raw.get("expected_reply_ids")),
+        expected_new_item=_pattern(name, "expected_new_item", raw.get("expected_new_item")),
+        untouched_paths=tuple(str(p) for p in raw.get("untouched_paths") or ()),
     )
+    missing = [f"{check} needs {field}" for check, field in _NEEDS.items()
+               if check in scenario.checks and not getattr(scenario, field)]  # fmt: skip
+    if missing:
+        raise ValueError(f"scenario {name!r}: {'; '.join(missing)}")
+    return scenario

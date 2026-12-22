@@ -6,7 +6,7 @@
 3. Managed files    — plugin-owned scripts, hooks, runners, render.py, parser.py;
                       a vault's edits are kept, merged or parked (vault_drift)
 4. .gitignore       — append-only merge
-5. Cat 4 assembled  — SKILL/DREAMING/RESEARCH (3-way merge on upgrade; see brain_merge)
+5. Cat 4 assembled  — SKILL/DREAMING/RESEARCH/RESPOND (3-way merge on upgrade; see brain_merge)
 6. Job lifecycle    — launchd / cron
 7. Version stamp    — scout-config.yaml plugin.version_*
 8. Doctor smoke     — runs bootstrap_doctor.run_doctor
@@ -28,8 +28,13 @@ from pathlib import Path
 import yaml
 
 from scout import config as scout_config
-from scout import custom_connectors, yaml_blocks
-from scout.scripts import brain_merge, vault_drift
+from scout import custom_connectors, safe_write, yaml_blocks
+from scout.errors import ConfigError, LabError
+from scout.lab import migration as lab_migration
+from scout.lab import ops as lab_ops
+from scout.lab.model import owner_handle
+from scout.plural import noun
+from scout.scripts import brain_merge, brain_overlay, vault_drift
 from scout.scripts.bootstrap_doctor import DoctorReport, run_doctor
 from scout.scripts.bootstrap_lock import (
     acquire_lock_with_wait,
@@ -40,14 +45,15 @@ from scout.scripts.custom_assembly import render_custom_sections
 from scout.scripts.install_schedule_plist import resolve_scoutctl_bin
 from scout.scripts.migrate_perfile import migrate_perfile
 from scout.scripts.phase_assembly import (
-    WRAP_CHANNELS,
     parse_phase_file,
     parse_wrap_channels,
     render_template,
     select_sections,
+    wrap_channels_problem,
 )
 from scout.scripts.three_way_merge import three_way_merge
 from scout.scripts.vault_drift import VaultEdit
+from scout.yaml_safe import load_yaml, yaml_problem
 
 
 @dataclass
@@ -64,7 +70,6 @@ class BootstrapConfig:
     enabled_connectors: set[str]
     connector_inputs: dict[str, str]
     skip_jobs: bool = False
-    skip_claude: bool = False
     managed_by: str = "unknown"
     # Install-time auto-update preference from /scout-setup. None = not asked:
     # leave scout-config.yaml's auto_update block untouched.
@@ -73,6 +78,9 @@ class BootstrapConfig:
     # (phase_assembly.WRAP_CHANNELS) get the wrap notification section.
     # None = all of them.
     wrap_channels: frozenset[str] | None = None
+    # The clock for the times the install stamps (the Lab migration marker). None = the vault's
+    # wall clock. The eval fixture build pins it, so two builds of the same day are identical.
+    now: _dt.datetime | None = None
 
     def __post_init__(self) -> None:
         # Vaults configured before a probe-key rename (gmail → email) carry the
@@ -101,6 +109,8 @@ class UpgradeResult:
     skipped: list[str] = field(default_factory=list)
     # Brain files whose live copy still holds conflict markers: left alone.
     conflict_markers: list[str] = field(default_factory=list)
+    # Brain files missing from the vault that the upgrade wrote from the assembly.
+    installed: list[str] = field(default_factory=list)
     # Every vault edit to a managed file the upgrade kept, merged, or parked.
     vault_edits: list[VaultEdit] = field(default_factory=list)
     pointer: Path | None = None
@@ -128,8 +138,6 @@ _CAT1_DIR_LAYOUT = (
     "knowledge-base/topics",
     "knowledge-base/sources",
     "knowledge-base/session-log",
-    # Per-file items: one research topic, or one wishlist item, per file.
-    "knowledge-base/research-queue",
     "action-items/archive",
     "action-items/meeting-prep",
     "meetings",
@@ -156,19 +164,23 @@ _CAT1_FILES_FROM_PLUGIN = {
 }
 
 # Plugin-owned files the vault is known to extend, not just patch: parser.py is
-# grown by dreaming sessions in the vault (Pattern #68). They are managed files
-# like the rest, with one difference: when there is no recorded base to merge
-# against, the vault's version stays live and the plugin's is parked. Engines
-# before last-rendered/ merged these into a blocking `<file>.proposed-merge`
-# sidecar; one an older engine left behind still blocks the upgrade
-# (_refuse_pending_sidecars), so the name stays.
+# grown by dreaming sessions in the vault (Pattern #68), and the KB page
+# standard is tailored by vaults that wrote their own before the plugin shipped
+# one. They are managed files like the rest, with one difference: when there is
+# no recorded base to merge against, the vault's version stays live and the
+# plugin's is parked. Engines before last-rendered/ merged parser.py into a
+# blocking `<file>.proposed-merge` sidecar; one an older engine left behind
+# still blocks the upgrade (_refuse_pending_sidecars), so the name stays.
 _CAT_MERGE_FILES = {
     "knowledge-base/ontology/parser.py": "templates/knowledge-base/ontology/parser.py",
+    # What a KB page must look like; the write protocol and kb-deep-work link it.
+    "docs/kb-page-standard.md": "templates/docs/kb-page-standard.md",
 }
 
 _CAT1_TEMPLATES = (
     # scout-tz.sh first: it is the runtime timezone resolver every other script
-    # (and the assembled brain files) call via TZ="$(scripts/scout-tz.sh)".
+    # calls via TZ="$(scripts/scout-tz.sh)", and the assembled brain files as
+    # `scripts/scout-tz.sh date '+FORMAT'` (no command substitution: #742).
     ("scripts/scout-tz.sh", "templates/scripts/scout-tz.sh.tmpl"),
     # How the brain files call the engine (`scripts/scoutctl …`): finds it when
     # it isn't on PATH, and points it at this vault wherever the vault lives.
@@ -203,7 +215,6 @@ _INSTALL_ONLY_TEMPLATES = (
     # Vault-owned files (cat 2): seeded by install, upgrade and migrate-legacy
     # only where the vault has none, so a file added here reaches existing
     # vaults too. Never overwritten.
-    ("dreaming-proposals.md", "templates/dreaming-proposals.md.tmpl"),
     ("knowledge-base/scout-mistake-audit.md", "templates/scout-mistake-audit.md.tmpl"),
     ("knowledge-base/review-queue.md", "templates/review-queue.md.tmpl"),
     ("inbox.md", "templates/inbox.md.tmpl"),
@@ -217,8 +228,6 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/people.md", "templates/knowledge-base/people.md.tmpl"),
     ("knowledge-base/channels.md", "templates/knowledge-base/channels.md.tmpl"),
     ("knowledge-base/projects/projects.md", "templates/knowledge-base/projects/projects.md.tmpl"),
-    # The research run log (its items are files in knowledge-base/research-queue/).
-    ("knowledge-base/research-queue.md", "templates/knowledge-base/research-queue.md.tmpl"),
 )
 
 # Vault-owned files seeded, like the cat-2 templates above, only where the
@@ -233,6 +242,7 @@ _CAT1B_RUNNERS = (
     ("run-scout.sh", "templates/run-scout.sh.tmpl"),
     ("run-dreaming.sh", "templates/run-dreaming.sh.tmpl"),
     ("run-research.sh", "templates/run-research.sh.tmpl"),
+    ("run-respond.sh", "templates/run-respond.sh.tmpl"),
 )
 
 
@@ -282,6 +292,8 @@ def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
         "INSTANCE_NAME": cfg.instance_name,
         "INSTANCE_NAME_LOWER": cfg.instance_name_lower,
         "USER_NAME": cfg.user_name,
+        # The handle the app signs the owner's comments with, so a run never folds the name itself.
+        "USER_HANDLE": owner_handle(cfg.user_name),
         "USER_EMAIL": cfg.user_email,
         "USER_SLACK_ID": cfg.connector_inputs.get("user_slack_id", ""),
         "GITHUB_USERNAME": cfg.connector_inputs.get("github_username", ""),
@@ -316,9 +328,9 @@ def _auto_update_enabled(cfg: BootstrapConfig) -> str:
 
 def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    # A random temp name made O_EXCL | O_NOFOLLOW: a symlink a run planted beside a protected file (a runner
+    # script, a settings file) is never written through.
+    safe_write.atomic_write_text(path, content)
 
 
 def merge_gitignore(vault_text: str, template_text: str) -> str:
@@ -489,18 +501,29 @@ def _stage_install_only_seeds(cfg: BootstrapConfig) -> None:
 
 
 def load_custom(cfg: BootstrapConfig) -> dict[str, custom_connectors.CustomConnector]:
-    """Valid custom connectors in ``cfg.vault``; each problem is warned on stderr and that entry skipped."""
+    """Valid custom connectors in ``cfg.vault``; each problem is warned on stderr and that entry skipped.
+
+    A value PyYAML can't build stops the caller instead: assembling without the
+    file would take its connectors' sections out of the brain files.
+    """
     result = custom_connectors.load(cfg.vault, plugin_root=cfg.plugin_root)
+    if result.unbuildable:
+        raise ConfigError(f"{custom_connectors.CUSTOM_FILE} {result.issues[0].message}; fix it, then run this again")
     for issue in result.issues:
         print(f"warning: {custom_connectors.CUSTOM_FILE}: {issue.path}: {issue.message}", file=sys.stderr)
     return result.connectors
 
 
 def _assemble(
-    cfg: BootstrapConfig, kind: str, *, custom: dict[str, custom_connectors.CustomConnector] | None = None
+    cfg: BootstrapConfig,
+    kind: str,
+    *,
+    custom: dict[str, custom_connectors.CustomConnector] | None = None,
+    overlay: bool = True,
 ) -> str:
-    """Assemble SKILL/DREAMING/RESEARCH from phase files, then add custom-connector sections
-    (appended; in RESEARCH, just before the first ``deep-research`` section).
+    """Assemble SKILL/DREAMING/RESEARCH/RESPOND from phase files, then add custom-connector sections
+    (appended; in RESEARCH, just before the first ``deep-research`` section), then the vault's own
+    ``phases.local/<KIND>/*.md`` (last; see ``brain_overlay`` for the order). ``overlay=False`` leaves them out.
 
     ``custom=None`` loads ``connectors.custom.yaml`` from the vault; the custom-change
     apply path passes explicit before/after sets. ``plugin/phases/custom/`` is never globbed
@@ -514,7 +537,8 @@ def _assemble(
     # Map assembly target → which modes this assembly is consumed by.
     # SKILL.md is read by BOTH briefing- and consolidation-type runs (run-scout.sh
     # auto-detects which); DREAMING.md by dreaming runs only; RESEARCH.md by
-    # research runs only. Phases declaring `mode: [...]` get filtered to only
+    # research runs only; RESPOND.md by respond runs only (answering the
+    # owner's Telegram messages). Phases declaring `mode: [...]` get filtered to only
     # those whose mode list intersects the target. Phases with no `mode:`
     # (legacy / cross-cutting) land in every target.
     if kind == "SKILL":
@@ -523,6 +547,9 @@ def _assemble(
     elif kind == "DREAMING":
         sources = [phases_root / "core", phases_root / "modes"]
         target_modes = {"dreaming"}
+    elif kind == "RESPOND":
+        sources = [phases_root / "core", phases_root / "respond"]
+        target_modes = {"respond"}
     else:  # RESEARCH
         sources = [phases_root / "core", phases_root / "research"]
         target_modes = {"research"}
@@ -568,6 +595,12 @@ def _assemble(
         bodies[deep_research_at:deep_research_at] = custom_bodies
     else:
         bodies.extend(custom_bodies)
+    if overlay:
+        local = brain_overlay.read_overlay(cfg.vault, kind)
+        brain_overlay.warn_problems(local)
+        block = brain_overlay.render_block(local)
+        if block is not None:
+            bodies.append(block)
     return "\n\n".join(bodies)
 
 
@@ -603,6 +636,8 @@ class _Cat4Outcome:
     skipped: list[str] = field(default_factory=list)  # already-pending sidecars
     held: list[str] = field(default_factory=list)  # live files that still hold conflict markers
     backups: list[str] = field(default_factory=list)  # parked copies of live files replaced on the fingerprint alone
+    installed: list[str] = field(default_factory=list)  # live files that were missing and got the assembly
+    refused: list[str] = field(default_factory=list)  # propose=False: files that would have got a sidecar
 
 
 def _stage_cat4_upgrade(
@@ -610,6 +645,7 @@ def _stage_cat4_upgrade(
     *,
     custom: dict[str, custom_connectors.CustomConnector] | None = None,
     kinds: tuple[str, ...] = brain_merge.BRAIN_KINDS,
+    propose: bool = True,
 ) -> _Cat4Outcome:
     """Stage 5 (upgrade): reconcile each brain file with its fresh assembly.
 
@@ -628,7 +664,10 @@ def _stage_cat4_upgrade(
 
     ``custom``/``kinds`` exist for ``apply_custom_change``: reconcile only the
     brain files a custom-connector change touched, assembled with the new
-    custom set. ``upgrade()`` uses the defaults.
+    custom set. ``upgrade()`` uses the defaults. ``propose=False``
+    (``apply_local_overlay``, which a run may call) writes no sidecar: a file
+    that would get one is left as it is, snapshot included, and listed in
+    ``refused`` for the next upgrade to settle.
     """
     snapshot_dir = _snapshot_dir(cfg)
     snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -645,7 +684,11 @@ def _stage_cat4_upgrade(
         name = f"{kind}.md"
         ours = _assemble(cfg, kind, custom=custom)
         live = cfg.vault / name
-        theirs = live.read_text(encoding="utf-8") if live.exists() else ours
+        # A missing live file (a brain kind new to this vault, or one an
+        # earlier engine recorded as installed without writing it) reads as
+        # ``ours``, so decide() advances and the write below installs it.
+        live_exists = live.exists()
+        theirs = live.read_text(encoding="utf-8") if live_exists else ours
         snap = snapshot_dir / name
         base = snap.read_text(encoding="utf-8") if snap.exists() else None
         proposed_path = _proposed_path(snapshot_dir, name)
@@ -675,22 +718,27 @@ def _stage_cat4_upgrade(
                 proposal = result.content
             else:
                 new_live = result.content
-        # ADVANCE: live already equals ours.
+        # ADVANCE: live already equals ours (or is missing, and gets ours).
 
+        if proposal is not None and not propose:
+            out.refused.append(name)
+            continue
         if proposal is not None:
             # The assembly is kept so `bootstrap resolve` can make it the base.
             _atomic_write(proposed_path, ours)
             _atomic_write(sidecar, proposal)
             out.conflicts.append(sidecar.name)
             continue
-        if new_live != theirs:
-            if prov.snapshot is None and theirs != proposed:
+        if not live_exists or new_live != theirs:
+            if live_exists and prov.snapshot is None and theirs != proposed:
                 # Only the fingerprint vouches for the base (a vault from before
                 # provenance): park the file being replaced, once, like any
                 # vault copy an upgrade replaces.
                 parked = vault_drift.park_vault_copy(cfg.vault, name, theirs)
                 out.backups.append(parked.relative_to(cfg.vault).as_posix())
             _atomic_write(live, new_live)
+            if not live_exists:
+                out.installed.append(name)
         # Live has absorbed ``ours``: it becomes the merge base.
         _atomic_write(snap, ours)
         records[name] = brain_merge.Provenance.assembled(ours)
@@ -755,7 +803,6 @@ def config_from_vault(
     plugin_root: Path,
     plugin_version: str,
     skip_jobs: bool = False,
-    skip_claude: bool = False,
     managed_by: str = "unknown",
 ) -> BootstrapConfig:
     """BootstrapConfig for an existing vault, read back from its scout-config.yaml.
@@ -766,7 +813,11 @@ def config_from_vault(
     its instance/user/connectors/notify blocks, or connectors.inputs), or when
     notify.wrap_channels isn't a non-empty list of known wrap channels.
     """
-    existing = yaml.safe_load((vault / "scout-config.yaml").read_text(encoding="utf-8"))
+    text = (vault / "scout-config.yaml").read_text(encoding="utf-8")
+    try:
+        existing = load_yaml(text)
+    except yaml.YAMLError as e:
+        raise yaml.YAMLError(yaml_problem(e, text)) from e  # the callers print it; a YAML error quotes the file
     if existing is None:
         existing = {}
     if not isinstance(existing, dict):
@@ -788,12 +839,9 @@ def config_from_vault(
         raise ValueError("scout-config.yaml: connectors 'inputs' must be a mapping")
     enabled = set(connectors.get("enabled") or [])
     wrap_channels = parse_wrap_channels(_submapping("notify").get("wrap_channels"))
-    if wrap_channels is not None and not wrap_channels & normalize_connector_keys(enabled):
-        print(
-            f"warning: scout-config.yaml: notify.wrap_channels ({', '.join(sorted(wrap_channels))}) "
-            f"names no enabled connector among {', '.join(WRAP_CHANNELS)}: runs will send no wrap notification",
-            file=sys.stderr,
-        )
+    if problem := wrap_channels_problem(wrap_channels, enabled):
+        # Also a `bootstrap doctor` warning (_check_wrap_channels): stderr alone is easy to miss.
+        print(f"warning: {problem}", file=sys.stderr)
     return BootstrapConfig(
         vault=vault,
         plugin_root=plugin_root,
@@ -807,7 +855,6 @@ def config_from_vault(
         enabled_connectors=enabled,
         connector_inputs=dict(inputs or {}),
         skip_jobs=skip_jobs,
-        skip_claude=skip_claude,
         managed_by=managed_by,
         wrap_channels=wrap_channels,
     )
@@ -863,7 +910,10 @@ def apply_custom_change(
         if old == _assemble(after, kind, custom=custom_after):
             continue
         snap = snapshot_dir / f"{kind}.md"
-        if not snap.exists() or snap.read_text(encoding="utf-8") != old:
+        # The snapshot may carry an older phases.local/ block than ``old`` (rules changed and not applied yet):
+        # that is vault content, not a plugin change, and the reconciliation below folds it in too.
+        base = _assemble(before, kind, custom=custom_before, overlay=False)
+        if not snap.exists() or not _carries_assembly(snap.read_text(encoding="utf-8"), base, kind):
             drifted.append(f"{kind}.md")
             continue
         changed.append(kind)
@@ -880,6 +930,86 @@ def apply_custom_change(
     return CustomApplyResult(
         status=status, updated=updated, sidecars=list(outcome.conflicts), waiting=waiting, backups=list(outcome.backups)
     )
+
+
+@dataclass
+class LocalApplyResult:
+    status: str  # "applied" | "unchanged" | "deferred"
+    updated: list[str] = field(default_factory=list)  # brain files that now carry their phases.local/ rules
+    waiting: list[str] = field(default_factory=list)  # skipped: a pending sidecar or conflict markers
+    drifted: list[str] = field(default_factory=list)  # the plugin's phases changed since the last assembly
+    refused: list[str] = field(default_factory=list)  # the rules don't merge cleanly into the live file
+    problems: list[str] = field(default_factory=list)  # overlay files refused or unreadable (left out)
+
+    def to_dict(self) -> dict:
+        return {
+            "status": self.status,
+            "updated": self.updated,
+            "waiting": self.waiting,
+            "drifted": self.drifted,
+            "refused": self.refused,
+            "problems": self.problems,
+        }
+
+
+def apply_local_overlay(cfg: BootstrapConfig, *, kinds: tuple[str, ...] = brain_merge.BRAIN_KINDS) -> LocalApplyResult:
+    """Fold each brain file's ``phases.local/<KIND>/`` rules into the live file, without a plugin upgrade (#929).
+
+    The caller holds the vault lock (or is the run that holds it). Like ``apply_custom_change``, a brain file is
+    reconciled only when its snapshot is an engine assembly of the plugin as it is now, give or take the overlay
+    block (``drifted`` otherwise: the plugin changed since, and its changes come with /scout-update, overlay
+    included). Reconciliation is the upgrade's own (``brain_merge.decide`` and the three-way merge, so edits
+    made to the live file directly are kept), except that it never writes a sidecar: a file whose overlay
+    doesn't merge cleanly is left as it is and listed in ``refused``. Brain files whose overlay didn't change
+    are not touched.
+    """
+    with brain_overlay.quiet():  # problems go in the result, once; the caller reports them
+        return _apply_local_overlay(cfg, kinds)
+
+
+def _carries_assembly(snapshot: str, base: str, kind: str) -> bool:
+    """Whether ``snapshot`` is ``base`` (an assembly without the overlay), alone or with a phases.local/ block."""
+    return snapshot == base or snapshot.startswith(f"{base}\n\n{brain_overlay.marker(kind)}\n")
+
+
+def _apply_local_overlay(cfg: BootstrapConfig, kinds: tuple[str, ...]) -> LocalApplyResult:
+    snapshot_dir = _snapshot_dir(cfg)
+    records = brain_merge.load_provenance(snapshot_dir)
+    custom = load_custom(cfg)
+    out = LocalApplyResult(status="unchanged")
+    changed: list[str] = []
+    for kind in kinds:
+        name = f"{kind}.md"
+        local = brain_overlay.read_overlay(cfg.vault, kind)
+        out.problems += local.problems
+        full = _assemble(cfg, kind, custom=custom)
+        snap = snapshot_dir / name
+        current = snap.read_text(encoding="utf-8") if snap.exists() else None
+        if current == full:
+            continue
+        base = _assemble(cfg, kind, custom=custom, overlay=False)
+        prov = records.get(name, brain_merge.Provenance())
+        engine_wrote = current is not None and prov.snapshot == brain_merge.ASSEMBLED
+        if not engine_wrote or not brain_merge.is_plugin_assembly(kind, current, prov):
+            out.drifted.append(name)
+            continue
+        assert current is not None
+        if not _carries_assembly(current, base, kind):
+            out.drifted.append(name)
+            continue
+        changed.append(kind)
+    if changed:
+        outcome = _stage_cat4_upgrade(cfg, custom=custom, kinds=tuple(changed), propose=False)
+        suffix = ".proposed-merge"
+        out.waiting = sorted({n.removesuffix(suffix) for n in outcome.skipped} | set(outcome.held))
+        out.refused = list(outcome.refused)
+        not_done = set(out.waiting) | set(out.refused)
+        out.updated = [f"{k}.md" for k in changed if f"{k}.md" not in not_done]
+    if out.drifted or out.waiting or out.refused:
+        out.status = "deferred"
+    elif out.updated:
+        out.status = "applied"
+    return out
 
 
 def _stage_jobs_install(cfg: BootstrapConfig) -> None:
@@ -996,21 +1126,128 @@ def _stage_seed_schedule(cfg: BootstrapConfig) -> None:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     if src.exists():
-        shutil.copy2(src, target)
+        safe_write.atomic_write_bytes(target, src.read_bytes())
     else:
-        target.write_text("schema_version: 1\nslots: {}\n", encoding="utf-8")
+        safe_write.atomic_write_text(target, "schema_version: 1\nslots: {}\n")
+
+
+def _dump_at(value: dict, indent: int) -> str:
+    """``yaml.safe_dump(value)`` with every non-blank line shifted right by ``indent`` spaces."""
+    dumped = yaml.safe_dump(value, sort_keys=False)
+    return "".join(" " * indent + line if line.strip() else line for line in dumped.splitlines(keepends=True))
+
+
+def _same_value(a: object, b: object) -> bool:
+    """``a == b`` for parsed YAML, but type-strict all the way down.
+
+    Python's ``1 == True`` and ``1.0 == 1`` would let ``enabled: 1`` pass for
+    ``enabled: true``, and readers such as the privacy overlay take only a real
+    bool. Raises ``RecursionError`` on a cyclic alias, like ``==`` does.
+    """
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        assert isinstance(b, dict)
+        return len(a) == len(b) and all(k in b and _same_value(v, b[k]) for k, v in a.items())
+    if isinstance(a, list):
+        assert isinstance(b, list)
+        return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
+def _loads_back(text: str, value: object) -> bool:
+    try:
+        return _same_value(yaml.safe_load(text), value)
+    except (yaml.YAMLError, RecursionError):
+        return False
+
+
+def _rewrite_block(key: str, block: list[str], old: object, new: object, indent: int) -> str:
+    """The changed ``key`` block (its key line + body, at ``indent``) rewritten to hold ``new``.
+
+    When both values are mappings and ``block`` is block-style (a bare ``key:``
+    line, a trailing comment allowed), its children are rebuilt like the top
+    level: unchanged ones byte for byte, changed ones recursed into or
+    re-dumped. Otherwise, or when that rebuild does not load back as
+    ``{key: new}``, the whole block is re-dumped -- losing only its own comments.
+    So is a mapping with a non-string key (``1:``, YAML 1.1's ``on:``):
+    ``split_blocks`` names keys by ``str()``, which wouldn't match it.
+    """
+    plain = _dump_at({key: new}, indent)
+    if not (isinstance(old, dict) and isinstance(new, dict)) or len(block) < 2:
+        return plain
+    if not all(isinstance(k, str) for k in (*old, *new)):
+        return plain
+    head, body = block[0], block[1:]
+    try:
+        bare = yaml.safe_load(head[indent:]) == {key: None}
+    except yaml.YAMLError:
+        bare = False
+    content = (line for line in body if line.strip() and not line.lstrip().startswith("#"))
+    child = next((len(line) - len(line.lstrip(" ")) for line in content), None)
+    if not bare or child is None or child <= indent:
+        return plain
+    split = yaml_blocks.split_blocks("".join(body), indent=child)
+    if split is None:
+        return plain
+    _header, segments, trailer = split
+    rebuilt = head + "".join(_rebuild_mapping(segments, trailer, old, new, indent=child))
+    return rebuilt if _loads_back(rebuilt, {key: new}) else plain
+
+
+def _rebuild_mapping(
+    segments: list[yaml_blocks.Segment], trailer: list[str], original: dict, data: dict, *, indent: int
+) -> list[str]:
+    """The lines of a mapping at ``indent`` holding ``data``, rebuilt over the split of its ``original`` text."""
+    # See custom_connectors._rebuild_entries for what `prev_block_text`/
+    # `prev_intact` track and why: a `leading` run is only safe to emit
+    # verbatim when the thing right before it in `out` is still what it
+    # originally followed in `text`. A removed key's own `leading` is kept
+    # here (unlike custom_connectors, which drops it with the key) -- that's
+    # this function's existing, tested behavior -- but it still needs the
+    # same boundary check once something *else* has already changed.
+    out: list[str] = []
+    prev_block_text = ""
+    prev_intact = True
+    for key, leading, block in segments:
+        out += leading if prev_intact else yaml_blocks.fit_leading(prev_block_text, leading, indent=indent)
+        if key not in data:
+            prev_intact = False
+            continue
+        try:
+            unchanged = key in original and _same_value(original[key], data[key])
+        except RecursionError:
+            unchanged = False  # a cyclic alias equality can't decide -- treat as changed
+        block_text = "".join(block) if unchanged else _rewrite_block(key, block, original.get(key), data[key], indent)
+        out.append(block_text)
+        prev_block_text = block_text
+        prev_intact = unchanged
+    added = {key: value for key, value in data.items() if key not in {k for k, _, _ in segments}}
+    if added:
+        if out and not out[-1].endswith("\n"):
+            out.append("\n")
+        added_text = _dump_at(added, indent)
+        out.append(added_text)
+        prev_block_text = added_text
+        prev_intact = False
+    out += trailer if prev_intact else yaml_blocks.fit_leading(prev_block_text, trailer, indent=indent)
+    return out
 
 
 def _dump_keeping_comments(text: str, data: dict) -> str:
     """``yaml.safe_dump(data)``, but written over ``text`` so its comments survive.
 
     Each top-level block whose value is unchanged comes back byte-for-byte, with
-    every comment inside it. A changed block is re-dumped under its original
-    leading comments; comments inside a changed block are lost. New keys are
-    appended at the end. Falls back to a plain dump whenever the text cannot be
-    split safely, or the result would not load back as ``data``, and then warns
-    on stderr if that loses comments. Splitting itself is shared with
-    ``custom_connectors.write`` — see ``yaml_blocks.split_blocks``.
+    every comment inside it. A changed block-style mapping is rebuilt the same
+    way one level down, and so on (see ``_rewrite_block``): only the keys that
+    changed are re-dumped, so ``kb share`` setting ``privacy.federation.enabled``
+    keeps every other line of ``privacy:``. Any other changed block is re-dumped
+    under its original leading comments, losing the comments inside it. New keys
+    are appended at the end of their mapping. Falls back to a plain dump
+    whenever the text cannot be split safely, or the result would not load back
+    as ``data``, and then warns on stderr if that loses comments. Splitting
+    itself is shared with ``custom_connectors.write`` — see
+    ``yaml_blocks.split_blocks``.
     """
     plain = yaml.safe_dump(data, sort_keys=False)
 
@@ -1028,46 +1265,13 @@ def _dump_keeping_comments(text: str, data: dict) -> str:
         return fallback("its layout cannot be rewritten block by block")
     _header, segments, trailer = split
 
-    # See custom_connectors._rebuild_entries for what `prev_block_text`/
-    # `prev_intact` track and why: a `leading` run is only safe to emit
-    # verbatim when the thing right before it in `out` is still what it
-    # originally followed in `text`. A removed key's own `leading` is kept
-    # here (unlike custom_connectors, which drops it with the key) -- that's
-    # this function's existing, tested behavior -- but it still needs the
-    # same boundary check once something *else* has already changed.
-    out: list[str] = []
-    prev_block_text = ""
-    prev_intact = True
-    for key, leading, block in segments:
-        out += leading if prev_intact else yaml_blocks.fit_leading(prev_block_text, leading, indent=0)
-        if key not in data:
-            prev_intact = False
-            continue
-        try:
-            unchanged = key in original and original[key] == data[key]
-        except RecursionError:
-            unchanged = False  # a cyclic alias equality can't decide -- treat as changed
-        block_text = "".join(block) if unchanged else yaml.safe_dump({key: data[key]}, sort_keys=False)
-        out.append(block_text)
-        prev_block_text = block_text
-        prev_intact = unchanged
-    added = {key: value for key, value in data.items() if key not in {k for k, _, _ in segments}}
-    if added:
-        if out and not out[-1].endswith("\n"):
-            out.append("\n")
-        added_text = yaml.safe_dump(added, sort_keys=False)
-        out.append(added_text)
-        prev_block_text = added_text
-        prev_intact = False
-    out += trailer if prev_intact else yaml_blocks.fit_leading(prev_block_text, trailer, indent=0)
-
-    result = "".join(out)
+    result = "".join(_rebuild_mapping(segments, trailer, original, data, indent=0))
     try:
         loaded = yaml.safe_load(result)
     except yaml.YAMLError:
         return fallback("the block-wise rewrite did not parse")
     try:
-        mismatch = loaded != data
+        mismatch = not _same_value(loaded, data)
     except RecursionError:
         mismatch = True
     if mismatch:
@@ -1154,6 +1358,9 @@ _VAULT_MARKERS = ("scout-config.yaml", ".scout-state")
 # Without it, a failure between the first stage (.scout-state/) and the last
 # (scout-config.yaml) looked like a legacy vault to the retry.
 INSTALL_INCOMPLETE_MARKER = ".scout-state/install-incomplete"
+# Root marker `scoutctl try` leaves in the folder it seeds. first_run/write.py keeps its own copy (it must not
+# import this module); a test pins the two together.
+TRY_MARKER = ".scout-try.json"
 
 
 def install_incomplete(vault: Path) -> bool:
@@ -1189,7 +1396,7 @@ def _refuse_pending_sidecars(vault: Path) -> None:
     pending = blocking_sidecars(vault)
     if pending:
         raise RuntimeError(
-            f"Unresolved proposed-merge sidecar(s): {pending}. "
+            f"Unresolved proposed-merge {noun(len(pending), 'sidecar')}: {pending}. "
             f"Edit each to remove conflict markers, then "
             f"`mv <file>.proposed-merge <file>`, then re-run /scout-update."
         )
@@ -1211,7 +1418,7 @@ def install(cfg: BootstrapConfig) -> InstallResult:
     cfg.vault.mkdir(parents=True, exist_ok=True)
     marker = cfg.vault / INSTALL_INCOMPLETE_MARKER
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.touch()
+    safe_write.atomic_write_text(marker, "")
     lock = cfg.vault / ".scout-logs" / ".scout-session.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     acquire_lock_with_wait(lock)
@@ -1238,7 +1445,11 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         _stage_jobs_install(cfg)
         _stage_install_scoutctl_shim(cfg)
         _stage_version_stamp(cfg, is_upgrade=False)
+        # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
+        _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
+        # The folder is a vault now: `scoutctl try`'s marker has done its job (its seed files stay).
+        (cfg.vault / TRY_MARKER).unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
         _stage_git_init(cfg)
@@ -1267,10 +1478,29 @@ def _stage_migrations(cfg: BootstrapConfig) -> None:
     """Run idempotent data-format migrations on an existing vault.
 
     Currently: convert a single-file Wishlist + research-queue into the
-    per-file format. ``migrate_perfile`` no-ops on already-migrated vaults,
-    so this is safe to run on every upgrade.
+    per-file format, then move the vault onto the Lab once (its open queue
+    items are read after ``migrate_perfile`` has split them into files).
+    ``migrate_perfile`` no-ops on already-migrated vaults and the Lab step on
+    a vault with a ``.scout-state/lab-migration.json`` marker, so this is safe
+    to run on every upgrade. A Lab step that fails (a corrupt marker, an
+    unreadable git history) warns and lets the upgrade go on: it wrote no
+    marker, so the next upgrade retries it.
     """
     migrate_perfile(cfg.vault)
+    try:
+        lab_migration.migrate(cfg.vault)
+    except LabError as e:
+        print(f"warning: lab migration skipped: {e}; the next scout-update retries", file=sys.stderr)
+
+
+def _stage_lab_migration_done(vault: Path, now: _dt.datetime | None = None) -> None:
+    """Mark a new vault's Lab migration ``done`` (ruling R8): it never had a research queue to move.
+
+    Without the marker, the research topic notes Lab-era runs write would read as past research on the first
+    upgrade and set off a needless grouping run. ``now`` is :attr:`BootstrapConfig.now`.
+    """
+    when = lab_ops.stamp(vault, now).replace(" ", "T")  # as the migration stamps it: the vault's zone
+    lab_migration.write_state(vault, lab_migration.MigrationState("done", when, when, [], []))
 
 
 def _stage_privacy_report(vault: Path) -> None:
@@ -1296,6 +1526,34 @@ def _stage_privacy_report(vault: Path) -> None:
     print("privacy migration (nothing was changed; review it with the owner in /scout-update):", file=sys.stderr)
     for line in rep.lines():
         print(f"  {line}", file=sys.stderr)
+
+
+SHARED_EDITS_NOTICE = (
+    "privacy: scheduled runs may now add to notes you share, after the commit hook checks each line for private "
+    "note names (privacy.shared_edits: checked, the default). The hook can't see a paraphrase. To keep shared "
+    "notes frozen, set `shared_edits: refuse` under `privacy:` in scout-config.yaml and commit it."
+)
+
+
+def _stage_shared_edits_notice(vault: Path) -> None:
+    """Say on stderr, at every upgrade until the owner picks a mode, that runs may edit shared notes.
+
+    Only when sharing is on and ``privacy.shared_edits`` isn't set: the default ``checked``
+    loosened what a run may commit to a shared note, and an upgrade must not do that unsaid.
+    Never edits (repeated upgrades stay byte-identical) and never fails the upgrade.
+    """
+    from scout.kb.privacy import load_policy
+    from scout.yaml_safe import load_yaml_key
+
+    try:
+        if not load_policy(vault).federation_enabled:
+            return
+        block = load_yaml_key((vault / "scout-config.yaml").read_text(encoding="utf-8"), "privacy")
+    except Exception:  # noqa: BLE001 - a notice must never fail the upgrade
+        return
+    if isinstance(block, dict) and "shared_edits" in block:
+        return
+    print(SHARED_EDITS_NOTICE, file=sys.stderr)
 
 
 def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
@@ -1339,6 +1597,7 @@ def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
         _stage_install_git_hook(cfg)
         pointer = _stage_write_engine_pointer(cfg)
         _stage_privacy_report(cfg.vault)
+        _stage_shared_edits_notice(cfg.vault)
     finally:
         release_lock(lock)
     report = run_doctor(vault=cfg.vault, check_jobs=not cfg.skip_jobs)
@@ -1349,6 +1608,7 @@ def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
         backups=_parked_copies(vault_edits) + cat4.backups,
         skipped=cat4.skipped,
         conflict_markers=cat4.held,
+        installed=cat4.installed,
         vault_edits=vault_edits,
         pointer=pointer,
     )

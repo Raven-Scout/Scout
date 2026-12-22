@@ -1,5 +1,11 @@
 # Dynamic view — one scheduled run
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 What happens between a launchd tick and the wrap-up DM for a weekday morning
 briefing. The same shape applies to consolidation, dreaming and research runs;
 the differences are the runner script, the brain file and which pre-session
@@ -14,7 +20,7 @@ C4Dynamic
   Container_Ext(launchd, "launchd", "com.scout.schedule-tick, StartInterval 300")
 
   Container(engine, "scoutctl", "engine", "kb-pre-filter, pre-session data, session cc-cache, action-items materialize, budget check, backfill-prefixes, Stop hooks")
-  Container(runner, "run-scout.sh", "vault runtime script", "session lock, pre-session hooks, budget gate, claude-with-retry, post-session bookkeeping")
+  Container(runner, "run-scout.sh", "vault runtime script", "session lock, budget gate, sign-in check, pre-session hooks, claude-with-retry, post-session bookkeeping")
   Container(session, "Scout session", "claude -p, opus, permission-mode auto, max-budget-usd", "Reads SKILL.md, follows the Run Modes row for the mode, cross-checks, writes the vault, commits, sends the DM")
 
   Container_Ext(cc, "Claude Code", "fires the Stop hooks in hooks.json when the session ends")
@@ -46,20 +52,36 @@ C4Dynamic
 2. **The last-fire index is derived, not stored.** It is rebuilt from
    `usage-tracker.jsonl` and `session-tokens.jsonl` and cached in
    `.scout-state/last-fire.json`, keyed on their mtimes, so a fire is never
-   double-counted and a missing cache is harmless.
+   double-counted and a missing cache is harmless. A fire is recorded when the
+   run is spawned, so it does not say the run happened. The run ledger
+   (`run-outcomes.jsonl`) does: inside the slot's missed window, a slot whose
+   run lost the wait for the session lock or the writer lease, or failed before
+   a session started (`auth_race`, `org_settings`, `start_timeout`), is offered
+   again 10 minutes after that run ended, twice at most. A missed window also
+   runs past midnight: a 22:00 slot with a 6-hour window stays due until 04:00.
+   A window of 24 hours or more does not, or the slot would run at wake and again
+   at today's target. A run that happened, Run now included, ends the offers.
 3. **Offline means skip, not fail.** A 3-second TCP probe of
    `api.anthropic.com:443` (2 retries) precedes any spawn. If it fails the slot
    is skipped with `reason=network-offline` and nothing is recorded, so the slot
    stays eligible on the next tick. The runner is spawned detached with
    `SCOUT_FORCE_MODE` set to the slot key and `SCOUT_DATA_DIR` set to the vault,
    and the fire is recorded as a row in `usage-tracker.jsonl`.
-4. **Pre-session hooks trade shell seconds for session tokens.** `run-scout.sh`
-   runs `hook kb-pre-filter`, `pre-session data`, `session cc-cache --hours 24`
-   and `action-items materialize`, each writing one file into `.scout-cache/`
-   (or ensuring today's action-items file exists) that the brain file tells the
-   session to read instead of re-deriving. Hooks never block a run; failures
-   fall back to live queries. Then `budget check` decides whether to continue.
-   After the session exits, the same edge carries `backfill-prefixes`.
+4. **Pre-session hooks trade shell seconds for session tokens.** They run last
+   before the session, after the cheap gates (`budget check`, the gate probe,
+   the sandbox, the model) and a sign-in check, so a run that is skipped or
+   can't sign in never pays for them (#922; `scoutctl run-start prepare`).
+   `run-scout.sh` runs `hook kb-pre-filter`, `pre-session data`, `session
+   cc-cache --hours 24` and `action-items materialize`, each writing one file
+   into `.scout-cache/` (or ensuring today's action-items file exists) that the
+   brain file tells the session to read instead of re-deriving. Each has a time
+   budget (`run_start.hook_timeouts_s`); one that runs past it has its process
+   group stopped and the run goes on with what it left from earlier runs, and
+   the ledger row names it (`hook_timeouts`). Today's action-items file is the
+   exception to "never pays": a run a gate skips, or whose login Claude
+   rejected, still makes it, so no session or app surface sees a missing list.
+   Hooks never block a run; failures fall back to live queries. After the
+   session exits, the same edge carries `backfill-prefixes`.
 5. **Budget is a gate, backoff is a memory.** `budget check` exits 1 when the
    rolling-window spend crosses `daily_budget × window/24 × skip_pct`, and 2
    when a `rate_limit` row or a non-zero exit sits inside the backoff window.
@@ -100,6 +122,58 @@ C4Dynamic
     refreshes even after a run that died before its phases. The runner then
     appends its own `usage-tracker.jsonl` row (`source=runner`, exit code),
     which is what the next tick and the heartbeat read.
+
+## The weekly vault maintenance
+
+One thing the tick starts is not a run. Scout commits to the vault many times a
+day, and a killed git process can leave behind a lock that switches git's own
+packing off for good (#923). So about once a week the tick starts
+`scoutctl vault maintenance --scheduled`: `git gc --auto`, `git worktree prune`,
+and the removal of temp objects and of a maintenance lock more than a day old.
+It is a git job in its own process. It launches no Claude Code session and
+spends no tokens, which is why it is a step of the tick and not a slot in
+`schedule.yaml`: a slot exists to launch a session, and takes the session lock,
+the budget gate and the network probe with it.
+
+- **When.** Only on a tick with no slot to fire, with no slot's time within
+  the longest one maintenance run can take, and with no run holding the
+  vault's session lock. That longest run is added up from the timeouts of its
+  git calls (`LONGEST_RUN_S` in `scout/vault_maintenance.py`, about 37
+  minutes), so a run that started has finished or been stopped when the slot
+  fires. The timeouts do not count time the Mac sleeps, so after a sleep a
+  slot can still fire beside a pack, which is safe (see "Beside a run"). Each
+  of those conditions means "ask again on the next tick" and is not recorded
+  as anything. A week (`vault_maintenance.interval_days` in
+  `scout-config.yaml`) must have passed since the last good run;
+  `vault_maintenance.enabled: false` switches it off, and so does an
+  `enabled` that is neither `true` nor `false` (a mistyped off switch such as
+  `"false"` or `0`), which `scoutctl bootstrap doctor` names. A new install
+  is due on its first quiet tick.
+- **Never in the tick's way.** The tick stamps the start in
+  `.scout-logs/vault-maintenance.json`, spawns the command detached and moves
+  on. The first pack of a store nothing ever packed can take minutes and is
+  stopped after 30, which is why it is never awaited under the tick lock.
+  No second one starts within an hour of a start, and the command holds its
+  own lock (`.scout-logs/vault-maintenance.lock`, dropped by the system with
+  the process), so two never run at once even when a Mac slept through one.
+- **Beside a run.** The command refuses while a run holds the session lock,
+  and the scheduled one records that as put off, not failed, and is tried
+  again within hours. It does not take the session lock itself: git's packing
+  is safe beside commits, so a run that starts mid-pack is only slower.
+- **When it fails.** A failed step, a pack stopped at its timeout, or a
+  process that never reported back counts as a failure. "Never reported back"
+  is judged an hour after the start, and only when nothing holds the
+  command's own lock: a pack that is still running then (the Mac slept
+  through part of it) is left alone, and neither restarted nor called a
+  failure. It is retried a day
+  later, then after two days, then four, and never further apart than the
+  interval. `scoutctl bootstrap doctor` shows the reason until a good run
+  clears it, the output of every scheduled run is appended to
+  `.scout-logs/vault-maintenance.log`, and the tick's event log carries
+  `vault_maintenance.started` (or `spawn_failed`).
+
+`scoutctl vault maintenance` run by hand is separate: it reads and writes none
+of this state.
 
 ## The opportunistic path
 

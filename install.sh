@@ -1,22 +1,71 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Scout one-command installer.
 #   curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
 # Installs the plugin + engine, then runs `scoutctl setup` (your details, connectors,
 # the vault, the schedule). Re-running it on an existing vault upgrades it.
 #
 # Flags: --check  (verify preconditions only; make no changes)
+#        -h, --help  (print the usage below and exit; keep that text in step with this comment)
 # Anything else goes to `scoutctl setup`, e.g. headless:
 #   curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
+# Environment: SCOUT_SKIP_TRY set to any non-empty value (e.g. SCOUT_SKIP_TRY=1) skips the first look
+# (`scoutctl try`) the installer runs before setup on a first install: at a terminal, with no arguments,
+# no SCOUT_DATA_DIR, no ~/Scout and no Scout engine set up yet. It shows what it found and asks before
+# it sends anything to Claude. Set it on bash, not curl:
+#   curl -fsSL …/install.sh | SCOUT_SKIP_TRY=1 bash
+# SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
+# downloads one public file from GitHub Releases. Set it on bash, not curl:
+#   curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "run this installer with bash: curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash" >&2
+  exit 1
+fi
 set -euo pipefail
 
 MARKETPLACE="Raven-Scout/Scout"
 PLUGIN_ID="scout@scout-plugin"
 CHECK_ONLY=0
 if [ "${1:-}" = "--check" ]; then CHECK_ONLY=1; shift; fi
+# Help comes before every precondition and install step: asking for usage
+# must never install anything.
+case "${1:-}" in
+  -h | --help)
+    cat <<'EOF'
+Scout one-command installer.
+  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+Installs the plugin + engine, then runs `scoutctl setup` (your details, connectors,
+the vault, the schedule). Re-running it on an existing vault upgrades it.
+
+Flags: --check  (verify preconditions only; make no changes)
+       -h, --help  (print this usage and exit)
+Anything else goes to `scoutctl setup`, e.g. headless:
+  curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
+Environment: SCOUT_SKIP_TRY=1 skips the first look (`scoutctl try`) that a first install
+runs before setup. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_SKIP_TRY=1 bash
+SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check,
+which downloads one public file from GitHub Releases. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
+EOF
+    exit 0
+    ;;
+esac
 
 # The native Claude Code and uv installers both put binaries in ~/.local/bin,
 # which a fresh login shell may not have on PATH yet.
 export PATH="$HOME/.local/bin:$PATH"
+# Then keep only absolute entries. A relative one (`.`, `./bin`, `node_modules/.bin`, or an empty
+# one, which also means the working directory) would let a claude, git, uv or python3 planted in
+# whatever folder this runs from stand in for the real one, here and in everything it starts.
+# A leading `~` becomes $HOME, as bash's own PATH search reads it.
+safe_path=""
+IFS=: read -r -a path_entries <<<"$PATH" || true
+for path_entry in ${path_entries[@]+"${path_entries[@]}"}; do
+  case "$path_entry" in \~ | \~/*) [ -z "${HOME:-}" ] || path_entry="$HOME${path_entry#"~"}" ;; esac
+  case "$path_entry" in /*) safe_path="${safe_path:+$safe_path:}$path_entry" ;; esac
+done
+export PATH="${safe_path:-/usr/bin:/bin}"
+unset safe_path path_entries path_entry
 
 have() { command -v "$1" >/dev/null 2>&1; }
 fail() { echo "error: $*" >&2; exit 1; }
@@ -173,10 +222,99 @@ bash "$ROOT/scripts/install-venv.sh" \
   || fail "engine installed but scoutctl does not run. Retry with:
        bash \"$ROOT/scripts/install-venv.sh\""
 
+# --- release check ---
+# Download the latest release's scout-release.json and compare its version with the plugin just
+# installed, so a marketplace that hasn't caught up shows here rather than as a silently old Scout.
+# GitHub counts downloads of each release file; that public total is how the project counts
+# installer runs (PRIVACY.md, "The installer's version check"). It is a plain GET of a public
+# file: -q ignores ~/.curlrc, so no user agent, header, cookie or retry setting from it rides
+# along, and there is no query string. Proxies set in the environment (https_proxy, …) still
+# apply. Best effort: one try, 5 seconds at most, and a failure never stops the install.
+# SCOUT_NO_RELEASE_CHECK=1 or DO_NOT_TRACK=1 skips it.
+release_check() {
+  local url="${SCOUT_RELEASE_MANIFEST_URL:-https://github.com/$MARKETPLACE/releases/latest/download/scout-release.json}"
+  local manifest verdict installed latest
+  [ -z "${SCOUT_NO_RELEASE_CHECK:-}" ] || return 0
+  case "${DO_NOT_TRACK:-}" in 1 | true | yes) return 0 ;; esac
+  have curl || return 0
+  manifest="$(curl -q -fsSL --proto-redir =https --connect-timeout 3 --max-time 5 --max-filesize 65536 \
+    "$url" 2>/dev/null)" || {
+    echo "note: could not reach GitHub Releases to check for a newer Scout; continuing."
+    return 0
+  }
+  # Prints "<current|behind|ahead> <installed> <latest>", or nothing when either side is unreadable.
+  # Only plain version strings get through, so nothing from the network reaches the terminal as is.
+  verdict="$(printf '%s' "$manifest" | uv run --no-project --quiet python -I -c '
+import json, re, sys
+try:
+    latest = json.load(sys.stdin).get("version")
+    installed = json.load(open(sys.argv[1], encoding="utf-8")).get("version")
+except Exception:
+    sys.exit(0)
+release = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
+plugin = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-[0-9A-Za-z.]{1,40})?")
+if not (isinstance(latest, str) and release.fullmatch(latest)):
+    sys.exit(0)
+if not (isinstance(installed, str) and plugin.fullmatch(installed)):
+    sys.exit(0)
+have = tuple(map(int, plugin.fullmatch(installed).groups()))
+want = tuple(map(int, release.fullmatch(latest).groups()))
+print("behind" if want > have else "ahead" if have > want else "current", installed, latest)
+' "$ROOT/.claude-plugin/plugin.json" 2>/dev/null || true)"
+  read -r verdict installed latest <<<"$verdict" || true
+  case "$verdict" in
+    current) echo "Scout $installed is the latest release." ;;
+    behind)
+      cat >&2 <<EOF
+warning: this installed Scout $installed, but the latest release is $latest.
+         The plugin marketplace can take a few minutes to catch up with a new release.
+         Setup continues with $installed. To move to $latest later, run /scout-update
+         in Claude Code, or re-run this installer.
+EOF
+      ;;
+    # ahead: a release candidate or a local checkout newer than the latest release. Nothing to say.
+  esac
+}
+release_check
+
 echo
 echo "✅ Scout plugin + engine installed."
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "   Prefer a Mac app? Download Scout.app from https://raven-scout.github.io/Scout/ — it adopts this install."
 fi
 echo
+
+# --- first look ---
+# A first run with a person at the keyboard and no vault yet shows what Scout finds on this machine
+# before it asks any questions. `scoutctl try` needs no connectors and never stops the install.
+# "A person is there" is judged as setup judges it: under `curl | bash` stdin is the pipe, so test that
+# stdout is a terminal and that the controlling terminal (SCOUT_TTY_DEVICE, default /dev/tty; a test seam)
+# can really be opened. SCOUT_SKIP_TRY (any non-empty value) skips it. So does any argument: they are
+# setup's (--yes, --vault, a typo), and setup should answer them first. So does a vault named by
+# SCOUT_DATA_DIR, a ~/Scout of any kind, or an engine already set up here (engine.json; its vault can be
+# anywhere): try only seeds a ~/Scout that doesn't exist. An engine older than `try` skips it too.
+# try's stdin is the terminal, never the piped script: it asks there before it sends anything to Claude,
+# and Enter, end of input or Ctrl-C all mean nothing is sent.
+# The trap covers the moments before try can answer Ctrl-C itself (its Python is still starting): without
+# it, that Ctrl-C would end this script too, and setup would never run. Setup gets the default back.
+run_try=1
+trap 'run_try=0' INT
+[ "$#" = 0 ] || run_try=0
+[ -z "${SCOUT_SKIP_TRY:-}" ] || run_try=0
+[ -z "${SCOUT_DATA_DIR:-}" ] || run_try=0
+[ -t 1 ] || run_try=0
+{ : <"${SCOUT_TTY_DEVICE:-/dev/tty}"; } 2>/dev/null || run_try=0
+for existing in "$HOME/Scout" "$HOME/.local/state/scout/engine.json"; do
+  if [ -e "$existing" ] || [ -L "$existing" ]; then run_try=0; fi
+done
+if [ "$run_try" = 1 ] && "$ROOT/.venv/bin/scoutctl" try --help </dev/null >/dev/null 2>&1; then
+  echo "First, a look at what's already on this Mac. Nothing is sent to Claude unless you say yes."
+  echo "Ctrl-C skips it. To install without it:"
+  echo "  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash"
+  echo
+  [ "$run_try" = 0 ] || "$ROOT/.venv/bin/scoutctl" try --from-installer <"${SCOUT_TTY_DEVICE:-/dev/tty}" || true
+  echo
+fi
+trap - INT
+
 exec "$ROOT/.venv/bin/scoutctl" setup --managed-by install.sh "$@"

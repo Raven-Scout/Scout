@@ -61,7 +61,7 @@ def test_one_failure_is_yellow_two_are_red(tmp_path):
     report = health.evaluate(v, now=NOW)
     assert _ids(report) == {"runs.failing": "red"}
     assert report.findings[0].since == NOW - timedelta(hours=5)
-    assert "last 2 scheduled run(s) failed (unknown)" in report.findings[0].summary
+    assert "last 2 scheduled runs failed (unknown)" in report.findings[0].summary
 
 
 def test_a_success_ends_the_streak(tmp_path):
@@ -94,7 +94,7 @@ def test_the_233_shape_is_one_auth_finding_with_the_count(tmp_path):
     report = health.evaluate(v, now=NOW)
     assert _ids(report) == {"auth.expired": "red"}
     f = report.findings[0]
-    assert f.since == ok_at and "72 failed run(s)" in f.summary and health.iso_z(ok_at) in f.summary
+    assert f.since == ok_at and "72 failed runs" in f.summary and health.iso_z(ok_at) in f.summary
 
 
 def test_auth_is_judged_on_the_newest_non_skip_row(tmp_path):
@@ -120,7 +120,7 @@ def _failing(report: health.RunHealth) -> health.Finding:
         # #237: a run that committed before it died did not "produce nothing".
         (
             {"commits_in_window": 2, "newest_commit": "abc1234"},
-            "2 commit(s) in that run's window (newest abc1234).",
+            "2 commits in that run's window (newest abc1234).",
             "No commits",
         ),
         ({"commits_in_window": 0, "newest_commit": None}, "No commits in that run's window.", "commit(s)"),
@@ -135,7 +135,7 @@ def test_a_failing_run_states_only_what_was_measured_in_its_window(tmp_path, ext
 
     summary = _failing(health.evaluate(v, now=NOW)).summary
 
-    assert summary.startswith("The last 1 scheduled run(s) failed (network).")
+    assert summary.startswith("The last scheduled run failed (network).")
     assert said in summary
     assert unsaid not in summary
     assert "by this run" not in summary
@@ -155,14 +155,14 @@ def test_a_usage_limit_with_a_named_reset_is_one_paused_state(tmp_path):
 
     report = health.evaluate(v, now=NOW)
 
-    assert _ids(report) == {"runs.paused": "yellow"}
+    assert _ids(report) == {"runs.paused": "note"}
     finding = _paused(report)
     assert finding.summary.startswith("Claude usage limit — runs paused until 2026-10-11T15:00:00Z.")
     assert finding.fix.startswith("Nothing to fix")
     assert finding.source == "ledger"
 
 
-def test_a_pause_after_a_failing_streak_is_still_one_yellow_pause(tmp_path):
+def test_a_pause_after_a_failing_streak_is_still_one_pause(tmp_path):
     """#424: the slots that failed on the limit before its reset was parsed, and the
     skips the budget gate records while it holds, read as one pause, not red."""
     v = _vault(tmp_path)
@@ -181,11 +181,12 @@ def test_a_pause_after_a_failing_streak_is_still_one_yellow_pause(tmp_path):
 
     report = health.evaluate(v, now=NOW)
 
-    assert report.severity == "yellow"
-    assert _ids(report) == {"runs.paused": "yellow"}
+    # A pause clears by itself: for your information, not a problem (spec 2026-12-12).
+    assert report.severity == "green"
+    assert _ids(report) == {"runs.paused": "note"}
     summary = _paused(report).summary
     assert "paused until 2026-10-14T12:00:00Z" in summary
-    assert "3 scheduled run(s) failed on the limit" in summary
+    assert "3 scheduled runs failed on the limit" in summary
 
 
 @pytest.mark.parametrize(
@@ -204,7 +205,7 @@ def test_a_usage_limit_without_a_future_reset_reads_as_before(tmp_path, resets_a
 
     finding = _failing(health.evaluate(v, now=NOW))
 
-    assert finding.summary == "The last 1 scheduled run(s) failed (rate_limited)."
+    assert finding.summary == "The last scheduled run failed (rate_limited)."
     assert finding.fix.startswith("Run scoutctl bootstrap doctor")
 
 
@@ -266,6 +267,28 @@ def test_a_bare_401_in_a_run_log_is_not_an_auth_failure(tmp_path):
     assert health.evaluate(v, now=NOW).findings == ()
 
 
+def test_a_cloudflare_challenge_in_a_run_log_is_not_an_auth_failure(tmp_path):
+    """Cloudflare's 403 challenge page reads like the CLI's auth error, but no credential
+    was rejected; "log in again" would send the user to fix the wrong thing."""
+    v = _vault(tmp_path)
+    (v / ".scout-logs" / "scout-2026-10-11_08-00.log").write_text(
+        "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare\n", encoding="utf-8"
+    )
+    assert "auth.expired" not in {f.id for f in health.evaluate(v, now=NOW).findings}
+
+
+def test_cloudflare_then_a_real_401_is_still_an_auth_failure(tmp_path):
+    v = _vault(tmp_path)
+    (v / ".scout-logs" / "scout-2026-10-11_08-00.log").write_text(
+        "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare\n"
+        "=== Claude retry attempt 2/2 at now ===\n"
+        "Failed to authenticate. API Error: 401\n"
+        "=== Authentication failure (HTTP 401/403) — no retry (exit 1) ===\n",
+        encoding="utf-8",
+    )
+    assert "auth.expired" in {f.id for f in health.evaluate(v, now=NOW).findings}
+
+
 def test_three_lock_skips_in_a_day_are_yellow(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=h), outcome="skipped_lock") for h in (20, 10, 1)])
@@ -275,6 +298,47 @@ def test_three_lock_skips_in_a_day_are_yellow(tmp_path):
         "A long-running session is holding the vault lock; check .scout-logs/ for a run that took hours."
     )
     assert "#218" not in report.findings[0].fix
+
+
+def test_queued_runs_count_toward_the_lock_warning(tmp_path):
+    """#936: a wedged holder now shows as queued rows first; the warning doesn't wait for them to expire."""
+    v = _vault(tmp_path)
+    _ledger(
+        v, [_row(NOW - timedelta(hours=h), outcome=o) for h, o in ((5, "queued"), (3, "queued"), (1, "skipped_lock"))]
+    )
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"lock.skips": "yellow"}
+    assert report.findings[0].summary.startswith("3 runs waited out the vault lock")
+
+
+def _lost(asked: datetime, finished: datetime, outcome: str, *, queued_since: datetime | None = None) -> dict:
+    """A lost wait's ledger row as the runner (or the queue, for an expired run) writes it."""
+    row = _row(finished, outcome=outcome)
+    row["started_at"] = int(asked.timestamp())
+    if queued_since is not None:
+        row["queued_since"] = int(queued_since.timestamp())
+    return row
+
+
+def test_one_lost_run_counts_once_toward_the_lock_warning(tmp_path):
+    """A queued run leaves a `queued` row (started when it asked for the lock). If the queue starts it and it loses
+    the lock again, a second `queued` row under a new run id says `queued_since`; when it expires, a `skipped_lock`
+    row does too. All of them are one run."""
+    v = _vault(tmp_path)
+    first, second = NOW - timedelta(hours=6), NOW - timedelta(hours=5)
+    rows = [
+        _lost(first, first + timedelta(minutes=30), "queued"),
+        _lost(first + timedelta(hours=1), first + timedelta(hours=1, minutes=30), "queued", queued_since=first),
+        _lost(first, first + timedelta(hours=2), "skipped_lock", queued_since=first),
+        _lost(second, second + timedelta(minutes=30), "queued"),
+        _lost(second, second + timedelta(hours=2), "skipped_lock", queued_since=second),
+    ]
+    _ledger(v, rows)
+    assert health.evaluate(v, now=NOW).severity == "green"  # two runs, not five
+    _ledger(v, [*rows, _lost(NOW - timedelta(hours=1), NOW - timedelta(minutes=30), "skipped_lock")])
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"lock.skips": "yellow"}
+    assert report.findings[0].summary.startswith("3 runs waited out the vault lock")
 
 
 def test_two_lock_skips_are_fine(tmp_path):
@@ -307,6 +371,18 @@ def test_outcome_field_is_normalised_from_exit_code_when_absent_or_unknown(tmp_p
     assert [r.outcome for r in health.read_outcomes(v)] == ["ok", "failed", "ok"]
 
 
+@pytest.mark.parametrize("bad", [[], {}, ["usage_limit"], 3])
+@pytest.mark.parametrize("field", ["outcome", "skip_reason", "runner", "trigger", "sign_in", "agent_runtime_fallback"])
+def test_a_non_string_where_a_code_belongs_reads_as_no_code(tmp_path, field, bad):
+    """A hand-edited row with a list or an object in a coded field: membership in a set would raise
+    TypeError and fail every ledger reader (#919 review). It reads as no value instead."""
+    v = _vault(tmp_path)
+    _ledger(v, [_row(NOW, **{"outcome": "skipped_budget", "skip_reason": "usage_limit", field: bad})])
+    (row,) = health.read_outcomes(v)
+    assert getattr(row, field) == ("ok" if field == "outcome" else None)
+    health.evaluate(v, now=NOW)
+
+
 def test_report_to_dict_shape(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=1), code=1, klass="network")])
@@ -315,22 +391,26 @@ def test_report_to_dict_shape(tmp_path):
     assert d["findings"] == [
         {
             "id": "runs.failing",
+            "check": "runs.failing",
+            "group": "fix",
+            "action": {"kind": "investigate", "target": None},
             "severity": "yellow",
             "since": None,
-            "summary": "The last 1 scheduled run(s) failed (network).",
+            "summary": "The last scheduled run failed (network).",
             "fix": d["findings"][0]["fix"],
             "source": "ledger",
             # The row's log isn't on disk, so there is no line to quote and no log to open (#445).
             "detail": None,
             "log": None,
             "until": None,
+            "cause": None,
         }
     ]
     assert set(d) == {"severity", "evaluated_at", "last_ok_at", "findings", "slots"}
 
 
 def test_notes_never_raise_severity():
-    note = health.Finding(id="update.behind", severity="note", since=None, summary="s", fix="f", source="x")
+    note = health.Finding(id="update.last", severity="note", since=None, summary="s", fix="f", source="x")
     assert health.build_report([note], now=NOW, last_ok_at=None).severity == "green"
     assert health.build_report([note], now=NOW, last_ok_at=None).exit_code == 0
 
@@ -400,4 +480,145 @@ def test_log_fallback_reads_only_the_tail_and_survives_unreadable_logs(tmp_path)
     assert health._tail_text(v / ".scout-logs" / "gone.log") == ""
     broken = v / ".scout-logs" / "dreaming-broken.log"
     broken.symlink_to(v / "does-not-exist")  # glob finds it; stat() raises
+    assert health.evaluate(v, now=NOW).severity == "green"
+
+
+def _recurring(report: health.RunHealth) -> health.Finding:
+    (f,) = [f for f in report.findings if f.id == "runs.recurring"]
+    return f
+
+
+def test_failures_with_successes_between_them_stay_visible(tmp_path):
+    """A vault failing about twice a day must not read green after each success (runs.failing alone does)."""
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=40), code=1, klass="budget", slot="morning-consolidation"),
+            _row(NOW - timedelta(hours=38)),
+            _row(NOW - timedelta(hours=26), code=1, klass="budget", slot="evening-consolidation"),
+            _row(NOW - timedelta(hours=24)),
+            _row(NOW - timedelta(hours=9), code=1, klass="budget", slot="morning-consolidation"),
+            _row(NOW - timedelta(hours=3), outcome="skipped_lock"),
+            _row(NOW - timedelta(hours=1)),
+        ],
+    )
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"runs.recurring": "yellow"}
+    f = _recurring(report)
+    assert f.summary == (
+        "3 of the last 6 scheduled runs failed in the past 48 h, with successes in between (budget ×3). "
+        "Failed slots: evening-consolidation, morning-consolidation."
+    )
+    assert f.since == NOW - timedelta(hours=40)
+    assert "connectors.inputs.max_budget" in f.fix and "claude --max-budget-usd" in f.fix
+
+
+def test_two_failures_in_two_days_are_not_a_pattern(tmp_path):
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=30), code=1),
+            _row(NOW - timedelta(hours=20)),
+            _row(NOW - timedelta(hours=10), code=1),
+            _row(NOW - timedelta(hours=1)),
+        ],
+    )
+    assert health.evaluate(v, now=NOW).severity == "green"
+
+
+def test_recurring_failures_name_every_class_and_point_at_the_newest_log(tmp_path):
+    v = _vault(tmp_path)
+    rows = [
+        _row(NOW - timedelta(hours=10), code=1, klass="network"),
+        _row(NOW - timedelta(hours=8)),
+        _row(NOW - timedelta(hours=6), code=1, klass="network"),
+        _row(NOW - timedelta(hours=4), code=1, klass="budget"),
+        _row(NOW - timedelta(hours=2)),
+    ]
+    _ledger(v, rows)
+    f = _recurring(health.evaluate(v, now=NOW))
+    assert "(network ×2, budget ×1)" in f.summary
+    assert f.fix == f"Run scoutctl bootstrap doctor and read the newest failed log: .scout-logs/{rows[3]['log']}"
+
+
+def test_an_unbroken_streak_is_runs_failing_only(tmp_path):
+    v = _vault(tmp_path)
+    _ledger(v, [_row(NOW - timedelta(hours=h), code=1) for h in (6, 4, 2)])
+    assert _ids(health.evaluate(v, now=NOW)) == {"runs.failing": "red"}
+
+
+def test_a_failing_last_run_after_earlier_failures_is_both(tmp_path):
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=10), code=1),
+            _row(NOW - timedelta(hours=9)),
+            _row(NOW - timedelta(hours=8), code=1),
+            _row(NOW - timedelta(hours=6), code=1),
+            _row(NOW - timedelta(hours=4)),
+            _row(NOW - timedelta(hours=2), code=1),
+        ],
+    )
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"runs.failing": "yellow", "runs.recurring": "yellow"}
+    # The trailing failure is runs.failing's, not counted again here.
+    assert _recurring(report).summary.startswith("3 of the last 5 scheduled runs failed")
+
+
+def test_a_streak_that_has_ended_is_green(tmp_path):
+    """A login that expired for three runs and was renewed is fixed, not recurring."""
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=20)),
+            *[_row(NOW - timedelta(hours=h), code=1, klass="oauth_expired") for h in (16, 12, 8)],
+            *[_row(NOW - timedelta(hours=h)) for h in (6, 4, 2)],
+        ],
+    )
+    assert health.evaluate(v, now=NOW).severity == "green"
+
+
+def test_a_trailing_streak_is_left_to_its_own_finding(tmp_path):
+    """A usage-limit pause stays the only finding (#424), and a trailing login
+    failure isn't counted as one more class of the recurring pattern."""
+    v = _vault(tmp_path)
+    resets = int((NOW + timedelta(hours=3)).timestamp())
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=10), code=1, klass="network"),
+            _row(NOW - timedelta(hours=8)),
+            _row(NOW - timedelta(hours=4), code=1, klass="rate_limited"),
+            _row(NOW - timedelta(hours=2), code=1, klass="rate_limited", resets_at=resets),
+        ],
+    )
+    assert _ids(health.evaluate(v, now=NOW)) == {"runs.paused": "note"}
+
+    budget = [
+        _row(NOW - timedelta(hours=h), code=1, klass="budget") if h % 2 == 0 else _row(NOW - timedelta(hours=h))
+        for h in (30, 29, 28, 27, 26, 25)
+    ]
+    oauth = [_row(NOW - timedelta(hours=h), code=1, klass="oauth_expired") for h in (6, 4, 2)]
+    _ledger(v, [*budget, *oauth])
+    report = health.evaluate(v, now=NOW)
+    assert _ids(report) == {"auth.expired": "red", "runs.recurring": "yellow"}
+    assert "(budget ×3)" in _recurring(report).summary
+
+
+def test_failures_older_than_two_days_do_not_recur(tmp_path):
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=60), code=1),
+            _row(NOW - timedelta(hours=50), code=1),
+            _row(NOW - timedelta(hours=20)),
+            _row(NOW - timedelta(hours=10), code=1),
+            _row(NOW - timedelta(hours=1)),
+        ],
+    )
     assert health.evaluate(v, now=NOW).severity == "green"

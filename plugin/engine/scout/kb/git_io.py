@@ -46,10 +46,21 @@ def main_root(repo: Path) -> Path:
     return Path(common_dir).resolve().parent
 
 
+SYMLINK_MODE = "120000"
+GITLINK_MODE = "160000"  # a submodule's entry: a commit id, no blob to read
+
+
 @dataclass(frozen=True)
 class StagedPath:
+    """One staged path: ``head_rel`` is where its content was at HEAD (None for a new file or a copy),
+    ``symlink`` whether the staged entry is a symbolic link (its blob is then the target path),
+    ``type_change`` whether it was the other kind at HEAD (a file made a link, or a link made a file)."""
+
     rel: str
     head_rel: str | None
+    symlink: bool = False
+    type_change: bool = False
+    gitlink: bool = False
 
 
 def _has_head(repo: Path) -> bool:
@@ -57,21 +68,51 @@ def _has_head(repo: Path) -> bool:
 
 
 def staged_paths(repo: Path) -> list[StagedPath]:
-    out = git(repo, "diff", "--cached", "--name-status", "-z", "-M", "--diff-filter=ACMR").stdout
+    """What the commit adds, changes, renames or copies. A type change (``T``: a file replaced by a
+    symlink, or the reverse) is a modification: the path existed at HEAD and its content is new (#606).
+    Gitlinks are left out: they have no content to check (:func:`staged_gitlinks` lists them)."""
+    return [sp for sp in _staged(repo) if not sp.gitlink]
+
+
+def staged_gitlinks(repo: Path) -> list[str]:
+    """The paths the commit makes a gitlink (a submodule's entry), or whose gitlink it changes."""
+    return [sp.rel for sp in _staged(repo) if sp.gitlink]
+
+
+def head_paths(repo: Path) -> set[str]:
+    """Every path at HEAD (empty before the first commit)."""
+    return _names(repo, "ls-tree", "-r", "-z", "--name-only", "HEAD") if _has_head(repo) else set()
+
+
+def _staged(repo: Path) -> list[StagedPath]:
+    out = git(repo, "diff", "--cached", "--raw", "-z", "-M", "--abbrev=1", "--diff-filter=ACMRT").stdout
     parts = [p for p in out.split("\0") if p]
     result: list[StagedPath] = []
     i = 0
     while i < len(parts):
-        status = parts[i]
+        # ":<HEAD mode> <staged mode> <HEAD sha> <staged sha> <status>[score]", then the path or paths.
+        _, mode, _, _, status = parts[i].split(" ")
+        symlink, gitlink = mode == SYMLINK_MODE, mode == GITLINK_MODE
         if status[0] in "RC":
             src, dst = parts[i + 1], parts[i + 2]
-            result.append(StagedPath(dst, src if status[0] == "R" else None))
+            result.append(StagedPath(dst, src if status[0] == "R" else None, symlink, gitlink=gitlink))
             i += 3
         else:
             rel = parts[i + 1]
-            result.append(StagedPath(rel, rel if status[0] == "M" else None))
+            result.append(StagedPath(rel, rel if status[0] in "MT" else None, symlink, status[0] == "T", gitlink))
             i += 2
     return result
+
+
+def index_modes(repo: Path) -> dict[str, str]:
+    """Every path in the index with its mode (``120000`` is a symlink)."""
+    out = git(repo, "ls-files", "-s", "-z").stdout
+    modes: dict[str, str] = {}
+    for record in out.split("\0"):
+        if record:
+            meta, _, path = record.partition("\t")
+            modes[path] = meta.split(" ", 1)[0]
+    return modes
 
 
 def staged_size(repo: Path, rel: str) -> int:
@@ -124,6 +165,54 @@ def changed_lines(repo: Path, rel: str, head_rel: str | None = None) -> tuple[li
 _DIFF = ("diff", "--cached", "-U0", "--no-color", "--no-ext-diff")
 
 
+@dataclass(frozen=True)
+class StagedLines:
+    """One staged file's changed lines. ``old_rel`` is None for a new file,
+    ``new_rel`` None for a deleted one; a rename has both."""
+
+    old_rel: str | None
+    new_rel: str | None
+    removed: list[str]
+    added: list[str]
+
+
+def _diff_path(line: str, prefix: str) -> str | None:
+    path = _header_path(line)
+    return None if path == "/dev/null" else path.removeprefix(prefix)
+
+
+def staged_line_changes(repo: Path) -> list[StagedLines]:
+    """Every staged file's removed and added lines, deletions included (bad UTF-8 replaced).
+
+    One diff of the whole commit, with the same rename detection as
+    :func:`staged_paths`, so a true rename shows only the lines it changed."""
+    args = ("--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/")
+    proc = git_bytes(repo, *_DIFF, *args)
+    out: list[StagedLines] = []
+    old: str | None = None
+    new: str | None = None
+    removed: list[str] = []
+    added: list[str] = []
+    in_hunk = False
+    for ln in [*_text(proc.stdout).split("\n"), "diff --git "]:
+        if ln.startswith("diff --git "):
+            if removed or added:
+                out.append(StagedLines(old, new, removed, added))
+            old, new, removed, added, in_hunk = None, None, [], [], False
+        elif ln.startswith("@@ "):
+            in_hunk = True
+        elif in_hunk:
+            if ln.startswith("-"):
+                removed.append(ln[1:])
+            elif ln.startswith("+"):
+                added.append(ln[1:])
+        elif ln.startswith("--- "):
+            old = _diff_path(ln, "a/")
+        elif ln.startswith("+++ "):
+            new = _diff_path(ln, "b/")
+    return out
+
+
 # Lossy readers for the privacy checks (#453). Blobs are read raw (``cat-file``:
 # no textconv, no diff driver, no .gitattributes ``binary``/``-diff``) and text
 # that isn't UTF-8 is decoded with replacement characters instead of raising,
@@ -146,6 +235,17 @@ def head_text_lossy(repo: Path, rel: str) -> str | None:
     """``rel``'s content at HEAD (bad UTF-8 replaced), or None when it (or HEAD) does not exist."""
     proc = git_bytes(repo, "cat-file", "blob", f"HEAD:{rel}")
     return _text(proc.stdout) if proc.returncode == 0 else None
+
+
+def staged_blob(repo: Path, rel: str) -> bytes:
+    """``rel``'s staged bytes, raw (it must be in the index)."""
+    return git_bytes(repo, "cat-file", "blob", f":{rel}", check=True).stdout
+
+
+def head_blob(repo: Path, rel: str) -> bytes | None:
+    """``rel``'s bytes at HEAD, raw, or None when it (or HEAD) does not exist."""
+    proc = git_bytes(repo, "cat-file", "blob", f"HEAD:{rel}")
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def _names(repo: Path, *args: str) -> set[str]:
@@ -271,6 +371,7 @@ class LogCommit:
     parent: str | None  # the first parent; None for a root commit
     author: str
     subject: str
+    date: str = ""  # the committer date, ISO 8601 with its offset
 
 
 def resolve_commit(repo: Path, rev: str) -> str | None:
@@ -282,13 +383,17 @@ def resolve_commit(repo: Path, rev: str) -> str | None:
     return sha if proc.returncode == 0 and sha else None
 
 
-def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | None = None) -> list[LogCommit]:
+def log_commits(
+    repo: Path, *, since_sha: str | None = None, since_date: str | None = None, max_count: int | None = None
+) -> list[LogCommit]:
     """Commits reachable from HEAD, newest first: those after ``since_sha``
-    (``since_sha..HEAD``), or those since ``since_date`` (``git log --since``).
-    Empty when HEAD doesn't exist."""
+    (``since_sha..HEAD``), or those since ``since_date`` (``git log --since``),
+    at most ``max_count`` of them when given. Empty when HEAD doesn't exist."""
     if not _has_head(repo):
         return []
-    args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%s"]
+    args = ["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s"]
+    if max_count is not None:
+        args.append(f"--max-count={max_count}")
     if since_date is not None:
         args += [f"--since={since_date}", "HEAD"]
     else:
@@ -299,9 +404,9 @@ def log_commits(repo: Path, *, since_sha: str | None = None, since_date: str | N
         record = record.lstrip("\n")
         if not record:
             continue
-        sha, parents, author, subject = [*record.split("\x1f", 3), "", "", ""][:4]
+        sha, parents, author, date, subject = [*record.split("\x1f", 4), "", "", "", ""][:5]
         first = parents.split()[0] if parents.split() else None
-        commits.append(LogCommit(sha=sha, parent=first, author=author, subject=subject))
+        commits.append(LogCommit(sha=sha, parent=first, author=author, subject=subject, date=date))
     return commits
 
 
@@ -393,6 +498,97 @@ def blob_head(repo: Path, rev: str, rel: str, limit: int) -> bytes | None:
         proc.kill()
         proc.wait()
     return data
+
+
+class BlobHeads:
+    """:func:`blob_head` over one ``git cat-file --batch`` process, for a caller that reads many.
+
+    ``blob_head`` starts two git processes per read; ``kb delta`` reads a head for
+    every note each commit touched, and over a busy two days that was hundreds of
+    processes and most of a minute (the MCP ``changes`` verb timed out on it).
+    Same answers: None when the path isn't there, ``BlobUnreadable`` when it is
+    there but isn't a readable blob. A path git's batch input can't carry (a
+    newline) falls back to :func:`blob_head`. Close it, or use it as a context manager.
+    """
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def __enter__(self) -> BlobHeads:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        if self._proc is None:
+            self._proc = subprocess.Popen(
+                ["git", "-c", "core.quotepath=false", "cat-file", "--batch"],
+                cwd=self.repo,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        return self._proc
+
+    def head(self, rev: str, rel: str, limit: int) -> bytes | None:
+        if "\n" in rel or "\r" in rel:
+            return blob_head(self.repo, rev, rel, limit)
+        try:
+            proc = self._start()
+        except OSError as e:
+            raise BlobUnreadable(rel) from e
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write(f"{rev}:./{rel}\n".encode())
+            proc.stdin.flush()
+            header = proc.stdout.readline()
+        except OSError as e:
+            self._fail()
+            raise BlobUnreadable(rel) from e
+        fields = header.split()
+        if len(fields) == 2 and fields[1] in (b"missing", b"ambiguous"):
+            return None
+        if len(fields) != 3 or not fields[2].isdigit():  # the process died or answered something else
+            self._fail()
+            raise BlobUnreadable(rel)
+        size = int(fields[2])
+        data = proc.stdout.read(min(size, limit))
+        rest = size - len(data)
+        while rest > 0:  # the head is all we need, but the batch stream must be drained to stay in step
+            chunk = proc.stdout.read(min(rest, 1 << 16))
+            if not chunk:
+                break
+            rest -= len(chunk)
+        if rest or proc.stdout.read(1) != b"\n":
+            self._fail()
+            raise BlobUnreadable(rel)
+        if fields[1] != b"blob":  # a tree or a submodule commit at that path: there, but not a file
+            raise BlobUnreadable(rel)
+        return data
+
+    def _fail(self) -> None:
+        """Drop a process that is out of step; the next read starts a fresh one."""
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 def shallow_boundaries(repo: Path) -> frozenset[str]:

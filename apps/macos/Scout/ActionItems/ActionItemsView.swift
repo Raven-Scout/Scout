@@ -6,20 +6,32 @@ struct ActionItemsView: View {
     @EnvironmentObject var writerBox: ActionItemsWriterBox
     @EnvironmentObject var envCheck: ActionItemsEnvironmentState
     @EnvironmentObject var displayProfile: DisplayProfileService
+    @EnvironmentObject var vaultUndo: VaultUndoController
+    @Environment(\.undoManager) private var undoManager
     let scoutDirectory: URL
     let actionItemsDirectory: URL
 
     @State private var displayedDate: Date = Self.today()
-    @State private var filter = ActionItemsFilter(kinds: [], status: .all, searchText: "")
-    /// Sort and grouping for the current document, filter and profile, rebuilt
-    /// only when one of them changes (#83/#88). `nil` with the default profile.
-    @State private var layout: ActionItemsLayout?
+    @State private var search = ""
+    /// What the page draws for the current file, search and sort
+    /// (`ActionItemsPage`), rebuilt only when one of them changes (#83/#88).
+    @State private var page = ActionItemsPage()
+    /// The Board's columns for the same file, search and sort.
+    @State private var columns: [ActionBoardColumn] = []
+    /// The details panel over the Board.
+    @StateObject private var panel = BoardPanel()
+    /// How many rows each of the Board's columns builds. Reset per day.
+    @State private var boardWindows: [ActionSection.Kind: TaskWindow] = [:]
+    /// Inbox and Loose ends entries the reader closed (the engine's own list).
+    @State private var dismissed: Set<String> = []
+    /// Whether this engine can close an Inbox or Loose ends entry at all.
+    @State private var canDismissEntries = false
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
     @State private var isSelecting = false
     @State private var selectedTaskIDs: Set<UUID> = []
     /// Cached IDs the bulk bar's Select all / "all selected" check operate
-    /// on. Recomputed only when the document, filter, or selection mode
+    /// on. Recomputed only when the document, search, or selection mode
     /// changes — never per body evaluation, and never per checkbox tap
     /// (#83/#88 hot path).
     @State private var visibleSelectableIDs: Set<UUID> = []
@@ -28,56 +40,54 @@ struct ActionItemsView: View {
     /// revealed; it includes the section's position, so an engine rewrite
     /// that adds or drops a section above resets the ones below. Reset per day.
     @State private var windows: [UUID: TaskWindow] = [:]
+    /// Which sections are open (`ListFolding`). Page state, so the page opens
+    /// short on every visit; reset per day like `windows`.
+    @State private var folding = ListFolding()
     /// The row a cross-ref chip just scrolled to, outlined for a moment.
     @State private var highlightedTaskID: UUID?
     @State private var highlightTask: Task<Void, Never>?
     /// A row a cross-ref paged in; scrolled to once it appears.
     @State private var pendingScrollID: UUID?
     @FocusState private var searchFocused: Bool
+    /// The keyboard-current card (#50) and the list's own focus, which the
+    /// arrow keys need. See `ActionItemsKeyboardContext`.
+    @State private var cursorTaskID: UUID?
+    @State private var navigableRows: [ActionItemsKeyboardContext.Row] = []
+    /// Everything the arrow keys stop on: the cards, and the header line of
+    /// each section that folds (`ActionItemsKeyboardContext.stops`).
+    @State private var stops: [UUID] = []
+    @State private var commentEditorFocused = false
+    @State private var toggleRequest: ActionItemsKeyboardContext.ToggleRequest?
+    @FocusState private var listFocused: Bool
+    /// A click on a card gives the list the keys once its actions have run.
+    @State private var clickFocus = CardClickFocus()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openKBNote) private var openKBNote
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !envCheck.result.ok {
                 environmentBanner
             }
-            HStack(spacing: 10) {
-                if viewMode == .topics {
-                    Spacer(minLength: 0)
-                } else {
-                    FilterChipsView(filter: $filter)
-                }
-                EditorialSegmentedControl(
-                    selection: $displayProfile.currentView,
-                    options: ActionItemsViewMode.allCases.map { ($0.displayName, $0) }
-                )
-                if !ActionItemsDisplayMenu.options(for: viewMode).isEmpty {
-                    ActionItemsDisplayMenu(mode: viewMode)
-                }
-                if viewMode == .list, case .loaded = docService.state {
-                    Button {
-                        toggleSelectionMode()
-                    } label: {
-                        Label(isSelecting ? "Done" : "Select", systemImage: isSelecting ? "checkmark" : "checkmark.circle")
-                            .font(DS.sans(11.5, weight: .medium))
-                    }
-                    .buttonStyle(.borderless)
-                    .help(isSelecting ? "Finish selecting action items" : "Select multiple action items to copy")
+            // No control row: the List / Board switch sits beside the date, the
+            // search is in the toolbar, and what is rarely needed sits in the
+            // toolbar's one menu.
+            Group {
+                switch displayProfile.currentView.offered {
+                case .board: boardContent
+                default:     listContent
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 8)
-            .background(DS.Paper.base.opacity(0.94))
-            .overlay(alignment: .bottom) { EditorialRule() }
-            content
+            .environment(\.actionItemsWritesEnabled, Self.writesEnabled(envCheck.result))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
-        .searchable(text: $filter.searchText, placement: .toolbar, prompt: "Search tasks, tickets, people…")
+        .searchable(text: $search, placement: .toolbar, prompt: "Search tasks, tickets, people…")
         .searchFocused($searchFocused)
         .background {
             Button("Find") { searchFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
+                .keyboardShortcut(AppShortcut.find)
                 .frame(width: 0, height: 0)
                 .opacity(0)
         }
@@ -86,17 +96,28 @@ struct ActionItemsView: View {
                 DatePickerToolbarItem(date: $displayedDate, today: Self.today())
             }
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()])
+                Menu {
+                    Button(isSelecting ? "Finish Selecting" : "Select Items to Copy") {
+                        toggleSelectionMode()
+                    }
+                    // The Board has no rows to tick.
+                    .disabled(!isLoaded || displayProfile.currentView.offered == .board)
+                    Divider()
+                    Button("Show This Day's File in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([docServiceExpectedURL()])
+                    }
                 } label: {
-                    Image(systemName: "folder")
+                    // Named by an icon-only Label's title, not `.accessibilityLabel`: on
+                    // macOS 27 that modifier left a menu button reading its symbol's own
+                    // name as its label (#1024).
+                    Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
-                .help("Reveal in Finder")
+                .help("More: select items to copy, show the day's file")
             }
         }
         .overlay(alignment: .top) {
             if let t = toast {
-                toastView(t)
+                ActionItemsToast(text: t)
                     .padding(.top, 12)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -111,62 +132,141 @@ struct ActionItemsView: View {
         }
         .onAppear {
             load()
-            relayout()
+            dismissed = DismissedFileLoader.load(from: actionItemsDirectory)
+            rebuild()
+        }
+        // Opening the page with the check failed tries it once more.
+        .task {
+            if !envCheck.result.ok { await envCheck.recheck?() }
+            canDismissEntries = await writerBox.boardWriter.supportsBoardWrites()
         }
         .onChange(of: displayedDate) { _, _ in
             endSelectionMode()
             windows = [:]
+            boardWindows = [:]
+            folding = ListFolding()
             load()
-        }
-        .onChange(of: viewMode) { _, newValue in
-            if newValue != .list { endSelectionMode() }
         }
         // Selection may only reference tasks that still exist and are still
         // visible: parser stableIDs are index-derived, so any reparse (every
         // write op, every watched external rewrite) can invalidate them, and
-        // a filter/search change can hide checked rows that would otherwise
-        // be silently copied.
-        // Relayout first: the selection reads the drawn (arranged) rows.
+        // a search change can hide checked rows that would otherwise be
+        // silently copied. `rebuild` builds the page first: the selection and
+        // the keyboard read the rows as drawn.
         .onChange(of: docService.state) { _, _ in
-            relayout()
-            reconcileSelection()
+            dismissed = DismissedFileLoader.load(from: actionItemsDirectory)
+            rebuild()
         }
-        .onChange(of: filter) { _, _ in
-            relayout()
-            reconcileSelection()
+        .onChange(of: search) { _, _ in rebuild() }
+        .onChange(of: display.sort) { _, _ in rebuild() }
+        .onChange(of: dismissed) { _, _ in rebuild() }
+        // Another page: a write still under way has no panel to report to.
+        .onDisappear { panel.item = nil }
+        .onChange(of: displayProfile.currentView) { _, _ in
+            if isSelecting { endSelectionMode() }
+            panel.item = nil
+            // An editor open in the List leaves with it.
+            commentEditorFocused = false
         }
-        .onChange(of: display) { _, _ in
-            relayout()
+        .onChange(of: windows) { _, _ in reconcileCursor() }
+        // A folded section's rows are off screen: they leave the copy
+        // selection, and the keyboard's current card lets go if it was one.
+        .onChange(of: folding) { _, _ in
             reconcileSelection()
+            reconcileCursor(lettingGoOfFolded: true)
+        }
+    }
+
+    private var isLoaded: Bool {
+        if case .loaded = docService.state { return true }
+        return false
+    }
+
+    // MARK: - Board
+
+    /// The optional second view: the same file in status columns, at the
+    /// page's full width. A card opens its details in a panel over the board.
+    private var boardContent: some View {
+        ScrollView {
+            documentState { _ in
+                dateline
+                if ask.isSearching, columns.allSatisfy(\.tasks.isEmpty) {
+                    noBoardMatches
+                } else {
+                    BoardView(
+                        columns: columns, density: display.density, fields: display.fields,
+                        isSearching: ask.isSearching, windows: $boardWindows
+                    ) { task in
+                        panel.item = OpenBoardItem(taskID: task.id, in: wholeBoard)
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 28)
+            .padding(.bottom, 64)
+        }
+        .scrollIndicators(.visible)
+        .environment(\.revealTaggedTask, StableAction { openTagged($0) })
+        .sheet(item: $panel.item) { item in
+            BoardItemSheet(
+                item: item, displayedDate: displayedDate, scoutDirectory: scoutDirectory, fields: display.fields,
+                isSaving: panel.isSaving, isSavingSlowly: panel.isSavingSlowly, isGone: panel.isGone,
+                hasDraft: panel.hasDraft, notice: toast,
+                onDraft: { panel.hasDraft = $0 },
+                onUndo: { if let undoManager, undoManager.canUndo { undoManager.undo() } },
+                onRedo: { if let undoManager, undoManager.canRedo { undoManager.redo() } },
+                onClose: { panel.item = nil },
+                onOp: { op, line in try await handleBoardOp(op, lineNumber: line, from: item) }
+            )
+            // Another item's details start afresh; the same item's keep their draft.
+            .id(item.id)
+            .environment(\.actionItemsWritesEnabled, Self.writesEnabled(envCheck.result))
+            .environment(\.revealTaggedTask, StableAction { openTagged($0) })
+            // A note opens in the Knowledge Base page, behind this panel.
+            .environment(\.openKBNote, openKBNote.map { open in
+                StableAction { note in
+                    if let why = panel.staysBecause { return setToast(why) }
+                    panel.item = nil
+                    open(note)
+                }
+            })
+        }
+    }
+
+    /// The Board's columns without the search: what the panel follows its item
+    /// through, so a search never closes it.
+    private var wholeBoard: [ActionBoardColumn] {
+        guard case .loaded(let doc) = docService.state else { return [] }
+        return ActionBoardColumn.board(from: doc.sections, sort: display.sort)
+    }
+
+    /// A cross-ref chip on the Board opens the tagged item's details, one the
+    /// search hides too. One the board doesn't hold gets a toast, as in the
+    /// List, and an open panel stays.
+    private func openTagged(_ tag: String) {
+        guard let item = OpenBoardItem(tag: tag, in: wholeBoard) else {
+            setToast("#\(tag) isn't on the Board. It may be in the List or archived.")
+            return
+        }
+        if let why = panel.staysBecause { return setToast(why) }
+        panel.item = item
+    }
+
+    /// A write from `item`'s details panel, on the List's own path.
+    private func handleBoardOp(_ op: WriteOp, lineNumber: Int?, from item: OpenBoardItem) async throws {
+        try await panel.perform(op, from: item, board: { wholeBoard }) {
+            try await handleOp(op, lineNumber: lineNumber)
+        } report: { error in
+            // The window's own problem card: it is there on every page, so a
+            // save that fails after the reader went elsewhere still says so.
+            // An open panel covers it, so that one gets a toast as well.
+            let problem = WriteProblem.from(error, action: "save your change to “\(item.task.plainSubject)”")
+            vaultUndo.problem = problem
+            if panel.item != nil { setToast("\(problem.title). \(problem.message)", seconds: 10) }
         }
     }
 
     // MARK: - Content
-
-    @ViewBuilder
-    private var content: some View {
-        // Board mode renders a full-bleed, horizontally scrolling status board.
-        // Every other case (List mode, plus the loading/missing/failed states)
-        // uses the editorial reading page below.
-        if case .loaded(let doc) = docService.state, viewMode == .board {
-            BoardView(
-                columns: layout?.boardColumns ?? ActionBoardColumn.columns(from: boardSections(doc)),
-                scoutDirectory: scoutDirectory,
-                density: display.density,
-                fields: display.fields
-            )
-        } else if case .loaded(let doc) = docService.state, viewMode == .topics {
-            TopicBoardView(
-                sections: doc.sections,
-                fileDate: doc.date,
-                actionItemsDirectory: actionItemsDirectory,
-                scoutDirectory: scoutDirectory,
-                search: filter.searchText
-            )
-        } else {
-            listContent
-        }
-    }
 
     @ViewBuilder
     private var listContent: some View {
@@ -179,7 +279,137 @@ struct ActionItemsView: View {
                     scroll(to: id, proxy: proxy)
                 })
                 .environment(\.highlightedTaskID, highlightedTaskID)
+                .environment(\.actionItemsKeyboard, keyboardContext)
+                .environment(\.cardClickFocus, clickFocus)
+                .onAppear { clickFocus.start() }
+                .onDisappear { clickFocus.stop() }
+                .onPreferenceChange(CommentEditorFocusedKey.self) { focused in
+                    // A comment sent or cancelled takes its editor (and the
+                    // focus) away: hand the keys back to the list unless
+                    // another field took them.
+                    if commentEditorFocused, !focused, !searchFocused { listFocused = true }
+                    commentEditorFocused = focused
+                }
+                // The list takes keyboard focus (a click on a card, or opening
+                // the page) so the arrows move the current card rather than
+                // scroll; the current card rings while it has the keys (T4).
+                .dsFocusContainer($listFocused, showsCursor: listOwnsKeys)
+                // Each handler acts only while the list itself has focus, never
+                // for keys typed into a comment editor or left over by a
+                // focused button inside it (`listOwnsKeys`).
+                .keyboardListNavigation(
+                    when: listOwnsKeys,
+                    ids: { stops },
+                    selection: $cursorTaskID,
+                    announce: { id in announcement(for: id) }
+                ) { id in
+                    scroll(to: id, proxy: proxy, anchor: nil)
+                }
+                .onKeyPress(keys: [.return, .space], phases: .down) { press in
+                    guard listOwnsKeys, press.modifiers.isEmpty, let id = cursorTaskID else { return .ignored }
+                    if let section = page.sections.first(where: { $0.id == id }) {
+                        // A section's header line is current: open or fold it.
+                        withMotion(.easeInOut(duration: 0.15)) { folding.toggle(section, ask: ask) }
+                    } else {
+                        toggleRequest = .init(id: id, serial: (toggleRequest?.serial ?? 0) + 1)
+                    }
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    guard listOwnsKeys, cursorTaskID != nil else { return .ignored }
+                    cursorTaskID = nil
+                    return .handled
+                }
+                // Only when nothing holds the keys (the app just opened):
+                // arriving from the sidebar leaves them there.
+                .dsFocusOnAppear($listFocused)
         }
+    }
+
+    private var listOwnsKeys: Bool {
+        ActionItemsKeyboardContext.listOwnsKeys(listFocused: listFocused, commentEditorFocused: commentEditorFocused)
+    }
+
+    private var keyboardContext: ActionItemsKeyboardContext {
+        ActionItemsKeyboardContext(
+            cursorID: cursorTaskID,
+            ringID: KeyboardListNavigation.ringed(cursorTaskID, in: stops),
+            commitKeyFree: !commentEditorFocused && !searchFocused,
+            toggleRequest: toggleRequest,
+            focusCard: StableAction { id in
+                clickFocus.clicked(id, setCursor: { cursorTaskID = $0 }, focusList: { listFocused = true })
+            },
+            takeKeys: StableAction { id in
+                cursorTaskID = id
+                listFocused = true
+            })
+    }
+
+    /// Keep the current card on screen after a write or a new search: the
+    /// same card if it's still drawn, else the one now in its place.
+    ///
+    /// The arrow keys walk the open sections only. When the reader folds the
+    /// section the current card is in (`lettingGoOfFolded`), no card is
+    /// current afterwards: the one "now in its place" would be a card they
+    /// never chose.
+    private func reconcileCursor(lettingGoOfFolded: Bool = false) {
+        let previous = navigableRows
+        guard isLoaded else {
+            navigableRows = []
+            stops = []
+            cursorTaskID = nil
+            return
+        }
+        navigableRows = ActionItemsKeyboardContext.navigableRows(in: openSections, windows: windows)
+        stops = ActionItemsKeyboardContext.stops(
+            in: ListFolding.drawn(page.sections), folding: folding, ask: ask, windows: windows)
+        // A card still drawn, or a header line: the cursor stays put.
+        guard let cursor = cursorTaskID, !stops.contains(cursor) else { return }
+        if lettingGoOfFolded {
+            cursorTaskID = nil
+            return
+        }
+        cursorTaskID = ActionItemsKeyboardContext.reconcile(cursor: cursor, previous: previous, rows: navigableRows)
+    }
+
+    /// What VoiceOver hears when the arrow keys land on `id`: a card's title,
+    /// or a section's name and whether it is open.
+    private func announcement(for id: UUID) -> String? {
+        if let row = navigableRows.first(where: { $0.id == id }) {
+            return ActionItemsParser.plainSubject(row.subject)
+        }
+        guard let section = page.sections.first(where: { $0.id == id }) else { return nil }
+        let state = folding.isOpen(section, ask: ask) ? "expanded" : "collapsed"
+        return "\(page.title(for: section)), section, \(state)"
+    }
+
+    /// What the reader is asking the list for: the search.
+    private var ask: ListFolding.Ask {
+        ListFolding.Ask(search: search.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// The sections whose rows are on screen: drawn, and open.
+    private var openSections: [ActionSection] {
+        folding.openSections(in: page.sections, ask: ask)
+    }
+
+    /// Builds the page from the file as it is now, then brings the copy
+    /// selection and the keyboard's current card in line with it.
+    private func rebuild() {
+        if case .loaded(let doc) = docService.state {
+            page = ActionItemsPage.build(
+                sections: doc.sections, search: search, dismissed: dismissed,
+                sort: display.sort, fileDate: doc.date)
+            columns = ActionBoardColumn.board(from: doc.sections, search: search, sort: display.sort)
+        } else {
+            page = ActionItemsPage()
+            columns = []
+        }
+        if panel.item != nil { panel.follow(in: ask.isSearching ? wholeBoard : columns) }
+        // "Also urgent" folds; Urgent on a day without picks does not.
+        if folding.alsoUrgent != page.alsoUrgent { folding.alsoUrgent = page.alsoUrgent }
+        reconcileSelection()
+        reconcileCursor()
     }
 
     @ViewBuilder
@@ -192,40 +422,72 @@ struct ActionItemsView: View {
             // settles, so scrolling pins the main thread at 100% CPU forever. A
             // day's action items is a bounded list the parser has already fully
             // materialized, so laziness bought nothing here anyway.
-            VStack(alignment: .leading, spacing: 0) {
-                switch docService.state {
-                case .idle, .loading:
-                    ProgressView()
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 60)
-                case .missing(_, let url):
-                    missingState(url: url)
-                case .failed(let err):
-                    Text("Couldn't load file: \(err.localizedDescription)")
-                        .foregroundStyle(DS.Status.err)
-                        .padding()
-                case .loaded(let doc):
-                    loadedContent(doc)
-                }
-            }
-            .frame(maxWidth: 1040, alignment: .leading)
-            .padding(.horizontal, 42)
-            .padding(.top, 28)
-            .padding(.bottom, 64)
-            .frame(maxWidth: .infinity, alignment: .center)
+            documentState { loadedContent($0) }
+                .frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, 42)
+                .padding(.top, 28)
+                .padding(.bottom, 64)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
         .scrollIndicators(.visible)
     }
 
-    /// Editorial reading page: dateline → preamble → filtered sections.
+    /// Both views' page column: the loaded file, or what stands in for it.
+    private func documentState<Loaded: View>(
+        @ViewBuilder loaded: (ActionItemsDocument) -> Loaded
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch docService.state {
+            case .idle, .loading:
+                ProgressView()
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 60)
+            case .missing(_, let url):
+                missingState(url: url)
+            case .failed(let err):
+                Text("Couldn't load file: \(err.localizedDescription)")
+                    .foregroundStyle(DS.Status.err)
+                    .padding()
+            case .loaded(let doc):
+                loaded(doc)
+            }
+        }
+    }
+
+    private var noMatches: some View {
+        Text("No action items match “\(ask.search)”.")
+            .dsFont(.body, .serif)
+            .foregroundStyle(DS.Ink.p3)
+            .padding(.top, 20)
+    }
+
+    /// The Board holds less than the List, so nothing here isn't nothing there.
+    private var noBoardMatches: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("No action items on the Board match “\(ask.search)”.")
+                .dsFont(.body, .serif)
+                .foregroundStyle(DS.Ink.p3)
+            Button("Look in the List") { displayProfile.currentView = .list }
+                .buttonStyle(.ds(.link, size: .small))
+        }
+        .padding(.top, 20)
+    }
+
+    /// The List: dateline → the run's notes → the page's sections
+    /// (`ActionItemsPage`), top to bottom.
+    ///
+    /// The page opens short (`ListFolding`): Focus is drawn with Scout's picks
+    /// as rows, every other section is one header line that opens on a click
+    /// or Return, and a section with nothing under its header is left out.
     @ViewBuilder
     private func loadedContent(_ doc: ActionItemsDocument) -> some View {
         dateline
         if !doc.preamble.isEmpty {
             preamble(doc.preamble)
         }
-        let arranged = layout?.list ?? ActionItemsArrangement.Arranged(sections: listSections(doc), kinds: [:])
-        ForEach(arranged.sections) { section in
+        let drawn = ListFolding.drawn(page.sections)
+        let ask = self.ask
+        ForEach(drawn) { section in
             SectionView(
                 section: section,
                 displayedDate: displayedDate,
@@ -233,12 +495,29 @@ struct ActionItemsView: View {
                 selection: isSelecting ? $selectedTaskIDs : nil,
                 window: window(for: section),
                 onShowMore: { showMore(in: section) },
-                onShowAll: { showAll(in: filtered(section)) },
+                onShowAll: { showAll(in: section) },
                 onOp: handleOp,
                 density: display.density,
                 fields: display.fields,
-                kinds: arranged.kinds
+                kinds: page.kinds,
+                isOpen: folding.isOpen(section, ask: ask),
+                onToggle: folding.neverFolds(section) ? nil : { folding.toggle(section, ask: ask) },
+                ask: ask,
+                title: page.title(for: section),
+                focusLines: page.focusLines,
+                states: page.states,
+                onDismissEntry: dismissEntryAction
             )
+        }
+        if ask.isSearching, !ListFolding.holdsTasks(drawn) {
+            noMatches
+        } else if drawn.isEmpty, ListFolding.drawn(doc.sections).isEmpty {
+            // Only for a file that is loaded and really holds nothing: never
+            // while the day's file is still being read.
+            Text("Nothing is on the list for this day.")
+                .dsFont(.body, .serif)
+                .foregroundStyle(DS.Ink.p3)
+                .padding(.top, 20)
         }
     }
 
@@ -251,42 +530,92 @@ struct ActionItemsView: View {
         reconcileSelection()
     }
 
-    /// Pass the *filtered* section, the one the row counted. Under a search the
-    /// unfiltered section can hold hundreds more rows, which would all be built
+    /// Pass the section as drawn, the one the row counted. Under a search the
+    /// whole section can hold hundreds more rows, which would all be built
     /// once the search clears (`TaskWindow.showAll` caps that as well).
     private func showAll(in section: ActionSection) {
         windows[section.id, default: TaskWindow()].showAll(in: section.tasks)
         reconcileSelection()
     }
 
-    /// Reopening moves a task out of the Done drawer and back to its own row,
+    // MARK: - Inbox and Loose ends
+
+    /// Closing an entry runs `scoutctl action-items`, so it needs an engine
+    /// that has the command and the page's engine check to pass: the same
+    /// switch that turns Done and Snooze off.
+    static func entryWritesAllowed(engineSupports: Bool, writesEnabled: Bool) -> Bool {
+        engineSupports && writesEnabled
+    }
+
+    private var dismissEntryAction: ((SideEntry) -> Void)? {
+        Self.entryWritesAllowed(engineSupports: canDismissEntries, writesEnabled: Self.writesEnabled(envCheck.result))
+            ? { dismissEntry($0) } : nil
+    }
+
+    /// Closes an Inbox or Loose ends entry. It leaves the list at once; Edit ▸
+    /// Undo brings it back when the engine reports the change it made.
+    private func dismissEntry(_ entry: SideEntry) {
+        dismissed.insert(entry.key)
+        let op = BoardWriteOp.dismiss(key: entry.key)
+        let writer = writerBox.boardWriter
+        let directory = actionItemsDirectory
+        Task {
+            do {
+                let result = try await writer.submit(op)
+                dismissed = DismissedFileLoader.load(from: directory)
+                if let why = result.undoUnavailable { vaultUndo.noteNotUndoable(op.actionName, why) }
+                if let change = result.change {
+                    vaultUndo.register(
+                        .restoring(change) { change, direction in try await writer.restore(change, direction) },
+                        with: undoManager
+                    ) { dismissed = DismissedFileLoader.load(from: directory) }
+                }
+            } catch {
+                dismissed = DismissedFileLoader.load(from: directory)
+                setToast(op.failureMessage(for: error))
+            }
+        }
+    }
+
+    /// Reopening moves a task out of the Done list and back to its own row,
     /// which can sit past its section's window (row 400 of To Do, say). Grow
     /// that window so the task lands somewhere visible instead of vanishing
     /// into "N not shown".
     private func revealReopened(subject: String, shortPrefix: String?) {
-        // The reparse has landed but `onChange` has not relaid out yet, and
-        // the task's row depends on the sort.
-        relayout()
-        guard case .loaded(let doc) = docService.state,
+        // The reparse has landed but `onChange` has not rebuilt the page yet,
+        // and the task's row depends on it.
+        rebuild()
+        if let target = ActionBoardColumn.reopened(in: columns, subject: subject, shortPrefix: shortPrefix) {
+            boardWindows[target.kind, default: TaskWindow()].reveal(target.index)
+        }
+        guard isLoaded,
               let target = ActionItemsLayout.revealTarget(
-                  in: listSections(doc), subject: subject, shortPrefix: shortPrefix)
+                  in: page.sections, subject: subject, shortPrefix: shortPrefix)
         else { return }
+        // Its section may be a folded header line: open it, or the task
+        // would leave the Done list and show up nowhere.
+        folding.open(target.section)
         windows[target.section, default: TaskWindow()].reveal(target.index)
         reconcileSelection()
     }
 
-    /// A cross-ref chip (`#TAG`): page the tagged row in if its section's
-    /// window hasn't built it yet, scroll to it, and outline it for a moment
-    /// (Raven-Scout/Scout#295). A row the List doesn't show — done, archived,
-    /// hidden by the filter or search, or not in today's file — gets a toast.
+    /// A cross-ref chip (`#TAG`): open the tagged row's section if it is
+    /// folded, page the row in if the section's window hasn't built it yet,
+    /// scroll to it, and outline it for a moment (Raven-Scout/Scout#295); the
+    /// card opens too (`TaskCardView`). A row the page doesn't show — done,
+    /// archived, hidden by the search, or not in today's file — gets a toast.
     private func revealTagged(_ tag: String, proxy: ScrollViewProxy) {
-        guard case .loaded(let doc) = docService.state,
-              let found = CrossRefLocator.locate(tag: tag, in: listSections(doc)) else {
-            setToast("#\(tag) isn't in the list. It may be done, archived, or hidden by the filter.")
+        guard isLoaded, let found = CrossRefLocator.locate(tag: tag, in: page.sections) else {
+            setToast("#\(tag) isn't in the list. It may be done, archived, or hidden by the search.")
             return
         }
-        let section = listSections(doc).first { $0.id == found.sectionID }
-        let built = section.map { window(for: $0).visible($0.tasks).contains { $0.id == found.taskID } } ?? false
+        let section = page.sections.first { $0.id == found.sectionID }
+        // Built means on screen now: in an open section, inside its window.
+        let built = section.map { section in
+            folding.isOpen(section, ask: ask)
+                && window(for: section).visible(section.tasks).contains { $0.id == found.taskID }
+        } ?? false
+        folding.open(found.sectionID)
         highlightedTaskID = found.taskID
         if built {
             scroll(to: found.taskID, proxy: proxy)
@@ -304,40 +633,41 @@ struct ActionItemsView: View {
         }
     }
 
-    private func scroll(to id: UUID, proxy: ScrollViewProxy) {
+    /// `anchor: nil` scrolls only as far as it takes to show the row, as the
+    /// arrow keys want; a cross-ref jump centres it.
+    private func scroll(to id: UUID, proxy: ScrollViewProxy, anchor: UnitPoint? = .center) {
         // After this update's layout, so a row that just appeared has a frame.
         DispatchQueue.main.async {
             if reduceMotion {
-                proxy.scrollTo(id, anchor: .center)
+                proxy.scrollTo(id, anchor: anchor)
             } else {
-                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: anchor) }
             }
         }
     }
 
-    // MARK: - Dateline (big serif header + meta on the right)
+    // MARK: - Dateline (big serif header + the List / Board switch)
 
     private var dateline: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(longDate(displayedDate))
-                .font(DS.serif(28, weight: .medium))
+                .dsFont(.display, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
-            Text(weekLabel(displayedDate))
-                .font(DS.sans(14))
-                .foregroundStyle(DS.Ink.p3)
             Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("repo ~/Scout")
-                    .font(DS.mono(12))
-                    .foregroundStyle(DS.Ink.p4)
-                Text(displayedDate, style: .date)
-                    .font(DS.mono(12))
-                    .foregroundStyle(DS.Ink.p4)
-            }
+            EditorialSegmentedControl(
+                selection: viewSwitch,
+                options: ActionItemsViewMode.offeredCases.map { ($0.displayName, $0) },
+                accessibilityLabel: "View")
         }
         .padding(.bottom, 16)
         .overlay(alignment: .bottom) { EditorialRule() }
         .padding(.bottom, 22)
+    }
+
+    /// For this session only: Settings ▸ Action Items ▸ Default view is what
+    /// the page opens with next time.
+    private var viewSwitch: Binding<ActionItemsViewMode> {
+        Binding(get: { displayProfile.currentView.offered }, set: { displayProfile.currentView = $0 })
     }
 
     /// Preamble — Scout writes 2–3 dense paragraphs at the top of every
@@ -393,84 +723,81 @@ struct ActionItemsView: View {
             || trimmed.hasPrefix("**this run’s headline")  // curly-apostrophe variant
     }
 
-    /// Lift the leading `**…**` markdown bold span out of a preamble
-    /// paragraph and treat it as the headline; everything after becomes the
-    /// collapsible body. Falls back to "first sentence" + "rest" if no
-    /// leading bold exists.
+    /// Headline and body of one preamble paragraph (`PreambleSplit`).
     fileprivate func splitPreamble(_ raw: String) -> (headline: String, body: String) {
-        let s = raw.trimmingCharacters(in: .whitespaces)
-        if s.hasPrefix("**") {
-            // Find the closing `**` that isn't immediately back-to-back.
-            var idx = s.index(s.startIndex, offsetBy: 2)
-            while idx < s.endIndex {
-                if let closeRange = s.range(of: "**", range: idx..<s.endIndex) {
-                    let head = String(s[s.index(s.startIndex, offsetBy: 2)..<closeRange.lowerBound])
-                    let rest = String(s[closeRange.upperBound...])
-                        .trimmingCharacters(in: .whitespaces)
-                    // Strip a leading period or em-dash separator from the body
-                    // so the headline doesn't appear to dangle.
-                    let cleaned = rest.drop(while: { ".—– ".contains($0) })
-                    return (head.trimmingCharacters(in: .whitespaces), String(cleaned))
-                }
-                idx = s.index(after: idx)
-            }
-        }
-        // No leading bold — split on the first sentence boundary.
-        if let dot = s.firstIndex(where: { $0 == "." || $0 == ":" }) {
-            let head = String(s[..<dot])
-            let body = String(s[s.index(after: dot)...]).trimmingCharacters(in: .whitespaces)
-            return (head, body)
-        }
-        return (s, "")
+        PreambleSplit.split(raw)
     }
 
     private var environmentBanner: some View {
-        return HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-            Text("Action Items writes disabled — \(envCheck.result.message ?? "scoutctl unavailable")")
+        ProblemView(problem: Self.environmentProblem(envCheck.result), actions: environmentActions)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+    }
+
+    /// Try again reruns the check, so writes come back without a restart;
+    /// Open Settings lands on Settings ▸ Engine, where the fix line points.
+    private var environmentActions: [ProblemAction] {
+        var actions: [ProblemAction] = []
+        if let recheck = envCheck.recheck {
+            actions.append(.retry { Task { await recheck() } })
         }
-        .font(DS.sans(11))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.Status.err.opacity(0.85))
+        actions.append(ProblemAction("Open Settings") { HelpActions.showEngineSettings(openSettings) })
+        return actions
+    }
+
+    /// The engine check failed, so Done, Snooze and comments can't be saved:
+    /// `writesEnabled(_:)` turns them off, and the banner says so. The
+    /// check's own message goes to Details.
+    static func environmentProblem(_ result: ActionItemsEnvironmentResult) -> Problem {
+        let details = result.message ?? "scoutctl unavailable"
+        var problem = result.engineTooOld
+            ? Problem.engineTooOld("Action Items", details: details)
+            : Problem.engineUnavailable("Action Items", details: details)
+        problem.impact = "You can read your action items, but marking them done, snoozing and commenting are turned off until it works."
+        return problem
+    }
+
+    /// Whether the card controls that save (Done, Snooze, Reopen, comments)
+    /// are on. Off exactly when the banner above says they are.
+    static func writesEnabled(_ result: ActionItemsEnvironmentResult) -> Bool { result.ok }
+
+    /// What a day with no file says. Plainly that there is no list, and why
+    /// that is expected, never "nothing to do": no list is not an empty list.
+    static func missingDayText(day: String, isFuture: Bool, isToday: Bool) -> String {
+        if isFuture {
+            return "There is no list for \(day) yet. Scout writes each day's list that morning. Anything you snooze to this day will be on it."
+        }
+        if isToday {
+            return "Scout hasn't written today's list yet. It does that on its first run of the day."
+        }
+        return "There is no list for \(day). Scout didn't run that day, or its list has been archived."
     }
 
     private func missingState(url: URL) -> some View {
         let isFuture = displayedDate > Self.today()
+        let isToday = Calendar.current.isDate(displayedDate, inSameDayAs: Self.today())
         return VStack(spacing: 14) {
             Image(systemName: isFuture ? "calendar" : "calendar.badge.exclamationmark")
-                .font(.largeTitle)
+                .font(DS.symbol(26))
                 .foregroundStyle(DS.Ink.p3)
-            Text(isFuture
-                 ? "No action items yet for \(shortDate(displayedDate)) — snoozed tasks will land here, and the morning briefing will fill it in on the day."
-                 : "No action items for \(shortDate(displayedDate)) — morning briefing runs at 08:03.")
-                .font(DS.serif(14))
+            Text(Self.missingDayText(day: shortDate(displayedDate), isFuture: isFuture, isToday: isToday))
+                .dsFont(.headline, .serif)
                 .foregroundStyle(DS.Ink.p2)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
             HStack(spacing: 10) {
                 if let prev = Calendar(identifier: .iso8601).date(byAdding: .day, value: -1, to: displayedDate) {
                     Button("Previous day") { displayedDate = prev }
+                        .buttonStyle(.dsSecondary)
                 }
                 if !Calendar.current.isDate(displayedDate, inSameDayAs: Self.today()) {
                     Button("Today") { displayedDate = Self.today() }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.dsSecondary)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 80)
-    }
-
-    private func toastView(_ text: String) -> some View {
-        Text(text)
-            .font(DS.sans(12))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial))
-            .shadow(radius: 4)
     }
 
     // MARK: - Date formatting
@@ -482,14 +809,6 @@ struct ActionItemsView: View {
         return fmt.string(from: d)
     }
 
-    private func weekLabel(_ d: Date) -> String {
-        let cal = Calendar(identifier: .iso8601)
-        let week = cal.component(.weekOfYear, from: d)
-        let month = cal.component(.month, from: d)
-        let quarter = ((month - 1) / 3) + 1
-        return "Week \(week) · Q\(quarter)"
-    }
-
     private func shortDate(_ d: Date) -> String {
         let fmt = DateFormatter(); fmt.dateStyle = .medium
         fmt.timeZone = .current
@@ -499,21 +818,63 @@ struct ActionItemsView: View {
     // MARK: - Actions
 
     private func handleOp(_ op: WriteOp, lineNumber: Int?) async throws {
+        // The cards' controls are off already; this catches any path that
+        // still reaches a write while the check fails.
+        guard Self.writesEnabled(envCheck.result) else { throw ActionItemsWritesOffError() }
+        let writer = writerBox.writer
+        let date = displayedDate
         do {
-            _ = try await writerBox.writer.submit(op, displayedDate: displayedDate)
+            let result = try await writer.submit(op, displayedDate: date, shownDigest: docService.shownDigest)
             await docService.reparseCurrent()
             if case .reopen(let subject, let shortPrefix) = op {
                 revealReopened(subject: subject, shortPrefix: shortPrefix)
             }
+            if let step = Self.undoStep(for: op, result: result, writer: writer, date: date,
+                                        writesEnabled: { [envCheck] in Self.writesEnabled(envCheck.result) }) {
+                vaultUndo.register(step, with: undoManager) { [docService] in
+                    await docService.reparseCurrent()
+                }
+            } else if let why = result.undoUnavailable {
+                vaultUndo.noteNotUndoable(op.actionName, why)
+            }
         } catch let err as ActionItemsWriterError {
+            // Whatever happened, show what's in the file now (C10).
+            await docService.reparseCurrent()
             if case .cliNonZeroExit(_, _, let kind) = err, kind == .environment {
-                await MainActor.run { setToast("Environment problem — check python3 install.") }
+                await MainActor.run { setToast("Couldn't save: Scout's engine isn't working. See Settings ▸ Engine.") }
             }
             throw err
         }
     }
 
-    private func setToast(_ text: String) {
+    /// How a completed write is undone: the engine's inverse when the op has
+    /// one (mark done ↔ reopen, by `[#TAG]`), otherwise restoring the day
+    /// file's bytes. nil when the write changed nothing.
+    ///
+    /// The engine inverse is a `scoutctl action-items` write like any other,
+    /// so it asks `writesEnabled` at the moment of undo or redo and refuses
+    /// while the engine check fails (R2). A byte restore doesn't run the
+    /// engine and isn't gated.
+    static func undoStep(for op: WriteOp, result: WriteResult, writer: ActionItemsWriter, date: Date,
+                         writesEnabled: @escaping @MainActor () -> Bool = { true }) -> UndoStep? {
+        if let inverse = op.inverse {
+            return UndoStep(
+                actionName: op.actionName,
+                undo: {
+                    guard writesEnabled() else { throw ActionItemsWritesOffError() }
+                    _ = try await writer.submit(inverse, displayedDate: date)
+                },
+                redo: {
+                    guard writesEnabled() else { throw ActionItemsWritesOffError() }
+                    _ = try await writer.submit(op, displayedDate: date)
+                }
+            )
+        }
+        guard let change = result.change else { return nil }
+        return .restoring(change) { change, direction in try await writer.restore(change, direction) }
+    }
+
+    private func setToast(_ text: String, seconds: Double = 4) {
         if reduceMotion {
             toast = text
         } else {
@@ -523,7 +884,7 @@ struct ActionItemsView: View {
         // an earlier identical toast's sleeper dismiss this one early.
         toastTask?.cancel()
         toastTask = Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 if reduceMotion {
@@ -542,13 +903,13 @@ struct ActionItemsView: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(DS.Accent.ink)
             Text("\(selectedTaskIDs.count) selected")
-                .font(DS.sans(12, weight: .semibold))
+                .font(DS.font(.label, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
             Button(allVisibleTasksSelected ? "Clear" : "Select all") {
                 toggleSelectAll()
             }
             .buttonStyle(.borderless)
-            .font(DS.sans(11))
+            .font(DS.font(.caption))
             .help("Select or clear every action item currently visible")
             Spacer()
             Button {
@@ -556,12 +917,10 @@ struct ActionItemsView: View {
             } label: {
                 Label("Copy", systemImage: "doc.on.doc")
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(DS.Accent.fill)
-            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .buttonStyle(.ds(.primary, size: .small))
+            .keyboardShortcut(AppShortcut.copySelected)
             .disabled(selectedTaskIDs.isEmpty)
-            .help("Copy selected items with full context (⌘⇧C)")
+            .help(ShortcutLabel.help("Copy selected items with full context", AppShortcut.copySelected))
 
             Menu {
                 ForEach([ClaudeLauncher.CopyFormat.concise, .markdownChecklist]) { format in
@@ -572,7 +931,10 @@ struct ActionItemsView: View {
                     }
                 }
             } label: {
-                Image(systemName: "chevron.down")
+                // Named by an icon-only Label's title, not `.accessibilityLabel`: on
+                // macOS 27 that modifier left a menu button reading its symbol's own
+                // name as its label (#1024).
+                Label("Copy format", systemImage: "chevron.down").labelStyle(.iconOnly)
                     .frame(width: 22, height: 22)
             }
             .menuStyle(.borderlessButton)
@@ -603,17 +965,18 @@ struct ActionItemsView: View {
     /// individually selectable via their own checkboxes in the drawer. For the
     /// same reason, rows past a section's window — never built, so never seen —
     /// are left out.
+    /// So are the rows of a folded section.
     private var visibleSelectableTasks: [ActionTask] {
-        guard case .loaded(let doc) = docService.state else { return [] }
-        return ActionItemsLayout.selectableRows(in: listSections(doc), windows: windows)
+        guard isLoaded else { return [] }
+        return ActionItemsLayout.selectableRows(in: openSections, windows: windows)
     }
 
-    /// Every task the current filter/search leaves visible, including the
-    /// Done drawer (which shows all its rows) — the widest set a selection is
-    /// allowed to reference.
+    /// Every task the search leaves visible in an open section, including
+    /// the Done list once it is opened (it shows all its rows) — the widest
+    /// set a selection is allowed to reference.
     private var visibleTaskIDs: Set<UUID> {
-        guard case .loaded(let doc) = docService.state else { return [] }
-        return Set(ActionItemsLayout.shownRows(in: listSections(doc), windows: windows).map(\.id))
+        guard isLoaded else { return [] }
+        return Set(ActionItemsLayout.shownRows(in: openSections, windows: windows).map(\.id))
     }
 
     private var selectedTasks: [ActionTask] {
@@ -627,7 +990,7 @@ struct ActionItemsView: View {
 
     /// Re-derive the visible-ID cache and drop selected IDs that no longer
     /// resolve to a visible task (stale after a reparse, or hidden by a
-    /// filter change) — keeps the bar's count honest and the copy WYSIWYG.
+    /// search) — keeps the bar's count honest and the copy WYSIWYG.
     private func reconcileSelection() {
         guard isSelecting else { return }
         visibleSelectableIDs = Set(visibleSelectableTasks.map(\.id))
@@ -688,169 +1051,7 @@ struct ActionItemsView: View {
         docService.url(for: displayedDate)
     }
 
-    /// Sections for the board: the same consolidated + kind/status/search
-    /// filtered task set the List shows, so the two views stay in sync. The
-    /// board buckets these by kind into columns.
-    private func boardSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        filteredSections(doc).map { filtered($0) }
-    }
-
     private var display: ActionItemsDisplay { displayProfile.profile.actionItems }
-
-    /// The session's List/Board choice. The toolbar switch sets it; the tab
-    /// opens in the profile's default view.
-    private var viewMode: ActionItemsViewMode { displayProfile.currentView }
-
-    /// Rebuild the cached sort and grouping. The default profile keeps no
-    /// cache and renders the filtered sections directly, as before.
-    private func relayout() {
-        guard case .loaded(let doc) = docService.state, !ActionItemsLayout.isPassThrough(display) else {
-            layout = nil
-            return
-        }
-        layout = ActionItemsLayout.make(
-            document: doc.sections, filtered: filteredSections(doc).map(filtered), display: display)
-    }
-
-    /// The sections the List draws, sorted and grouped by the profile.
-    private func listSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        ActionItemsLayout.listSections(layout, filtered: filteredSections(doc).map(filtered))
-    }
-
-    private func filteredSections(_ doc: ActionItemsDocument) -> [ActionSection] {
-        // Consolidate every `[x]` task across the day into the Done section
-        // first, then apply the kind filter. The markdown file still owns
-        // canonical task placement (per scout-plugin); this is a pure
-        // display reorganization so urgent/todo/watching stay focused on
-        // open work and the user has a single bottom drawer for "finished
-        // today".
-        let consolidated = consolidateDoneTasks(doc.sections)
-        return consolidated.filter { s in
-            filter.kinds.isEmpty || filter.kinds.contains(s.kind)
-        }
-    }
-
-    /// Move every done task out of its source section and into the Done
-    /// section. Sections that lose all their tasks keep their headers and
-    /// non-task content (bullets, tables, subheads) so the page structure
-    /// stays intact. If the source markdown didn't define a Done section
-    /// (e.g. brand-new daily file), one is synthesized at the end.
-    ///
-    /// Stable: preserves source order for non-done tasks; appends collected
-    /// done tasks in the same source order they were discovered, so the
-    /// Done section reads top-down through the day's sections.
-    fileprivate func consolidateDoneTasks(_ sections: [ActionSection]) -> [ActionSection] {
-        var out: [ActionSection] = []
-        var collectedDone: [ActionTask] = []
-        var doneSectionIndex: Int? = nil
-
-        for section in sections {
-            switch section.kind {
-            case .done:
-                // Remember slot — we'll merge `collectedDone` into it
-                // after the pass.
-                doneSectionIndex = out.count
-                out.append(section)
-            case .focus, .meetings, .digest, .neutral:
-                // Non-task sections: leave alone.
-                out.append(section)
-            case .urgent, .todo, .watching, .personal:
-                let openTasks = section.tasks.filter { !$0.done }
-                let doneTasks = section.tasks.filter { $0.done }
-                collectedDone.append(contentsOf: doneTasks)
-                out.append(ActionSection(
-                    id: section.id,
-                    emoji: section.emoji,
-                    title: section.title,
-                    kind: section.kind,
-                    tasks: openTasks,
-                    bullets: section.bullets,
-                    tables: section.tables,
-                    subheads: section.subheads,
-                    collapsed: section.collapsed
-                ))
-            }
-        }
-
-        guard !collectedDone.isEmpty else { return out }
-
-        if let idx = doneSectionIndex {
-            let original = out[idx]
-            out[idx] = ActionSection(
-                id: original.id,
-                emoji: original.emoji,
-                title: original.title,
-                kind: .done,
-                tasks: original.tasks + collectedDone,
-                bullets: original.bullets,
-                tables: original.tables,
-                subheads: original.subheads,
-                collapsed: original.collapsed
-            )
-        } else {
-            // No Done section in the source — synthesize one so the
-            // collected items don't disappear. Stable id (not a fresh UUID
-            // per reparse) so it keeps its identity across writes and doesn't
-            // reset the scroll position.
-            out.append(ActionSection(
-                id: ActionItemsParser.stableID("section|synthesized-done"),
-                emoji: "",
-                title: "Recently Completed",
-                kind: .done,
-                tasks: collectedDone,
-                bullets: [],
-                tables: [],
-                subheads: [],
-                collapsed: []
-            ))
-        }
-        return out
-    }
-
-    private func filtered(_ section: ActionSection) -> ActionSection {
-        let needle = filter.searchText.lowercased()
-        func matches(_ t: ActionTask) -> Bool {
-            let statusOK: Bool = {
-                switch filter.status {
-                case .all:     return true
-                case .open:    return !t.done && t.snoozedUntil == nil
-                case .done:    return t.done && t.snoozedUntil == nil
-                case .snoozed: return t.snoozedUntil != nil
-                }
-            }()
-            guard statusOK else { return false }
-            return t.matchesSearch(needle)
-        }
-        let tasks = section.tasks.filter(matches)
-        // Archived rows are searchable too — a parked block can hold more rows
-        // than the live list, and a search that silently skipped it would look
-        // like the item was gone. When a search is running, a group with no
-        // surviving rows drops out rather than sitting there empty.
-        let collapsedGroups: [ActionSection.CollapsedGroup] = section.collapsed.compactMap { group in
-            let kept = group.tasks.filter(matches)
-            // A search that matched nothing in an archive drops it entirely
-            // rather than leaving a block that holds only its prose.
-            if !needle.isEmpty && kept.isEmpty { return nil }
-            return ActionSection.CollapsedGroup(
-                id: group.id,
-                summary: group.summary,
-                tasks: kept,
-                bullets: needle.isEmpty ? group.bullets : [],
-                tables: group.tables
-            )
-        }
-        return ActionSection(
-            id: section.id,
-            emoji: section.emoji,
-            title: section.title,
-            kind: section.kind,
-            tasks: tasks,
-            bullets: section.bullets,
-            tables: section.tables,
-            subheads: section.subheads,
-            collapsed: collapsedGroups
-        )
-    }
 
     /// Start of *today* in the user's local timezone — matching the engine's
     /// daily-file naming (#46). Formerly hardcoded to Eastern.
@@ -874,4 +1075,35 @@ final class ActionItemsWriterBox: ObservableObject {
 @MainActor
 final class ActionItemsEnvironmentState: ObservableObject {
     @Published var result: ActionItemsEnvironmentResult = .okResult
+    /// Runs the check again and publishes its result: the banner's Try
+    /// again. `AppState` sets it; nil in previews and view tests.
+    var recheck: (@MainActor () async -> Void)?
+}
+
+private struct ActionItemsWritesEnabledKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct ActionItemsSavingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether Done, Snooze, Reopen and comments can be saved. Every one of
+    /// them runs `scoutctl action-items`, the command the environment check
+    /// probes, so when that check fails they are turned off rather than left
+    /// to fail one at a time (R2; audit #44).
+    var actionItemsWritesEnabled: Bool {
+        get { self[ActionItemsWritesEnabledKey.self] }
+        set { self[ActionItemsWritesEnabledKey.self] = newValue }
+    }
+
+    /// Whether the Board's details panel around this card is saving. Send,
+    /// Done, Snooze and the like are off until it returns; unlike
+    /// `actionItemsWritesEnabled`, an open comment box still takes typing.
+    /// Always false in the List, whose writes queue.
+    var actionItemsSaving: Bool {
+        get { self[ActionItemsSavingKey.self] }
+        set { self[ActionItemsSavingKey.self] = newValue }
+    }
 }

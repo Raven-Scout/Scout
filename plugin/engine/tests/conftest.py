@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import subprocess
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from _pytest.runner import runtestprotocol
 
-# ---- quarantine: bounded reruns for known-flaky tests ------------------------
+from tests._suite_parts import PARTS, part_of
+
+# ---- reruns: quarantined flakes, and CI's one retry of any failed test ----------------
 #
-# pytest-rerunfailures isn't a dependency, so known flakes are retried here.
+# pytest-rerunfailures isn't a dependency, so failed tests are retried here.
 # ``@pytest.mark.flaky(reruns=2, issue="https://github.com/Raven-Scout/Scout/issues/N")``
 # reruns a test whose *call* phase failed — a setup or teardown error is never
 # retried — with fresh function-scoped fixtures, up to ``reruns`` more times.
@@ -22,45 +27,141 @@ from _pytest.runner import runtestprotocol
 # reruns" in the terminal summary with its issue, so a quarantined test that
 # starts failing more often stays visible. Remove the marker when the issue is
 # fixed; never add one without an issue.
+#
+# ``--retry-failed-once`` (CI passes it, #921) gives every other test one retry
+# the same way. A test that fails and then passes is a flake: it doesn't fail
+# the run, and it is named under "flaky: failed, then passed on a retry" in the
+# terminal summary, in the JUnit XML (a ``flaky`` property) and, with
+# ``--flaky-report=PATH``, in a Markdown list CI adds to the job's summary, so a
+# new flake is named the day it appears instead of turning a run red at random.
+# A test that fails twice fails the run. Each process retries at most
+# MAX_RETRIES failures, so under pytest-xdist each worker has its own
+# MAX_RETRIES (CI's 8 workers: up to 80 in all): past that the change is
+# broken, not flaky, and retrying would only double a long run. An attempt
+# whose setup or teardown failed too is never retried, so that error is
+# reported rather than dropped with the attempt.
+
+# ---- SCOUT_TEST_NO_KERNEL: the ubuntu legs' view of the macOS sandbox, on a Mac --------
+#
+# The kernel tests (the lab's, the run sandbox's and the gate probe's) are gated
+# on ``scout.sandbox.profile.available()``, which is False off macOS, and the
+# gate probe asks it before it wraps anything (``gate_probe.sandbox_prefix``).
+# With SCOUT_TEST_NO_KERNEL=1 it says no here too, before any test module is
+# imported, so a Mac runs the suite as the
+# ubuntu coverage leg does: every sandbox-exec test skips, and the code under
+# test sees no sandbox-exec. Read once at import; the per-test SCOUT_* scrub
+# below doesn't undo it. Not covered: tests gated on other macOS facts (a
+# case-insensitive disk, /dev/ttys*, launchd's branch, Homebrew git), which still
+# run on a Mac.
+if os.environ.get("SCOUT_TEST_NO_KERNEL") == "1":
+    from scout.sandbox import profile as _sandbox_profile
+
+    _sandbox_profile.available = lambda: False
 
 _FLAKY_RERUN_PROPERTY = "quarantined-flaky-rerun"
-# This session's rerun lines. pytest_runtest_logreport gets no config to stash
-# them on, so they're module state, reset per session so an in-process pytest
-# run (pytester) doesn't inherit an earlier session's lines.
+_FLAKY_PASS_PROPERTY = "flaky"  # the test's node id; the next property is why its first try failed
+_FIRST_FAILURE_PROPERTY = "flaky-first-failure"
+MAX_RETRIES = 10
+# This session's lines. pytest_runtest_logreport gets no config to stash them
+# on, so they're module state, reset per session so an in-process pytest run
+# (pytester) doesn't inherit an earlier session's lines.
 _FLAKY_RERUN_LINES: list[str] = []
+_FLAKY_PASSES: list[tuple[str, str]] = []  # (node id, why the first try failed)
+_RETRIES_LEFT = [MAX_RETRIES]  # this process's
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    group = parser.getgroup("scout-flaky", "Scout's retries of failed tests (tests/conftest.py)")
+    group.addoption(
+        "--retry-failed-once",
+        action="store_true",
+        help="run a test whose call failed once more, and name it as flaky if it passes then",
+    )
+    group.addoption("--flaky-report", metavar="PATH", help="write the tests that passed on a retry to PATH (Markdown)")
+    parser.getgroup("scout-parts", "Scout's suite parts (tests/_suite_parts.py)").addoption(
+        "--suite-part",
+        choices=PARTS,
+        help="collect only the test files in this part: the gate tests, or the rest (CI runs each as its own job)",
+    )
+
+
+# ---- --suite-part: the gate tests, or the rest (#933) ---------------------------------
+#
+# CI's Ubuntu legs run the suite as two jobs, one per part; tests/_suite_parts.py
+# says which files are which. A file outside the chosen part is never collected,
+# so neither job pays for collecting the other's tests. Folders are always
+# entered, and a file that isn't a test module is left to pytest.
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    part = config.getoption("suite_part", default=None)
+    if not part or collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
+        return None
+    return True if part_of(collection_path) != part else None
 
 
 def pytest_configure(config: pytest.Config) -> None:
     _FLAKY_RERUN_LINES.clear()
+    _FLAKY_PASSES.clear()
+    _RETRIES_LEFT[0] = MAX_RETRIES
+
+
+def _call_failure(reports: list[pytest.TestReport]) -> str | None:
+    """The first line of the call phase's failure, or None when there is nothing to retry: the call didn't fail
+    (or never ran), or the attempt's teardown failed too. A retry would drop that error with the attempt's reports,
+    so such an attempt is reported as it is."""
+    call = next((r for r in reports if r.when == "call"), None)
+    if call is None or not call.failed or any(r.failed for r in reports if r.when != "call"):
+        return None
+    crash = getattr(call.longrepr, "reprcrash", None)
+    return crash.message.splitlines()[0] if crash and crash.message else "failed"
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> bool | None:
     marker = item.get_closest_marker("flaky")
-    if marker is None:
+    if marker is not None:
+        issue = marker.kwargs.get("issue")
+        if not issue:
+            raise pytest.UsageError(f"{item.nodeid}: @pytest.mark.flaky needs issue=<tracking issue URL>")
+        reruns = max(0, int(marker.kwargs.get("reruns", 2)))
+    elif item.config.getoption("retry_failed_once", default=False):
+        issue, reruns = None, 1
+    else:
         return None
-    issue = marker.kwargs.get("issue")
-    if not issue:
-        raise pytest.UsageError(f"{item.nodeid}: @pytest.mark.flaky needs issue=<tracking issue URL>")
-    reruns = max(0, int(marker.kwargs.get("reruns", 2)))
 
     item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
-    reports = runtestprotocol(item, nextitem=nextitem, log=False)
-    rerun_lines = []
+    # record_property appends to the item, which every attempt shares: each attempt starts from what was there
+    # before the first, so the reports carry only the attempt that's reported.
+    recorded = list(item.user_properties)
+
+    def attempt_once() -> list[pytest.TestReport]:
+        item.user_properties[:] = recorded
+        return runtestprotocol(item, nextitem=nextitem, log=False)
+
+    reports = attempt_once()
+    properties: list[tuple[str, str]] = []
     for attempt in range(1, reruns + 1):
-        call = next((r for r in reports if r.when == "call"), None)
-        if call is None or not call.failed:
+        why = _call_failure(reports)
+        if why is None:
             break
-        crash = getattr(call.longrepr, "reprcrash", None)
-        why = crash.message.splitlines()[0] if crash and crash.message else "failed"
-        rerun_lines.append(f"{item.nodeid} attempt {attempt}/{reruns + 1}: {why} ({issue})")
-        reports = runtestprotocol(item, nextitem=nextitem, log=False)
+        if issue is None:  # the one retry everything gets: while this process has retries left
+            if _RETRIES_LEFT[0] <= 0:
+                break
+            _RETRIES_LEFT[0] -= 1
+            reports = attempt_once()
+            call = next((r for r in reports if r.when == "call"), None)
+            if call is not None and call.passed:
+                properties += [(_FLAKY_PASS_PROPERTY, item.nodeid), (_FIRST_FAILURE_PROPERTY, why[:300])]
+            break
+        properties.append((_FLAKY_RERUN_PROPERTY, f"{item.nodeid} attempt {attempt}/{reruns + 1}: {why} ({issue})"))
+        reports = attempt_once()
     # The lines ride on the reports, not straight into the stash: under
     # pytest-xdist this runs in a worker, whose stash the controller never
-    # prints, while user_properties are serialized back with the report.
+    # prints, while user_properties are serialized back with the report (and
+    # the JUnit XML writes them as the test's properties: it reads them off the
+    # teardown report, the one report every attempt makes).
     for report in reports:
-        if report.when == "call":
-            report.user_properties.extend((_FLAKY_RERUN_PROPERTY, line) for line in rerun_lines)
+        if report.when == "teardown":
+            report.user_properties.extend(properties)
         item.ihook.pytest_runtest_logreport(report=report)
     item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
     return True
@@ -73,14 +174,53 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     for name, value in report.user_properties:
         if name == _FLAKY_RERUN_PROPERTY:
             _FLAKY_RERUN_LINES.append(str(value))
+        elif name == _FLAKY_PASS_PROPERTY:
+            _FLAKY_PASSES.append((str(value), ""))
+        elif name == _FIRST_FAILURE_PROPERTY and _FLAKY_PASSES:
+            _FLAKY_PASSES[-1] = (_FLAKY_PASSES[-1][0], str(value))
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
-    reruns = _FLAKY_RERUN_LINES
-    if reruns:
+    if _FLAKY_RERUN_LINES:
         terminalreporter.section("quarantined flaky reruns", yellow=True)
-        for line in reruns:
+        for line in _FLAKY_RERUN_LINES:
             terminalreporter.line(f"RERUN {line}")
+    if _FLAKY_PASSES:
+        terminalreporter.section("flaky: failed, then passed on a retry", yellow=True)
+        for nodeid, why in _FLAKY_PASSES:
+            terminalreporter.line(f"FLAKY {nodeid}: {why}")
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    path = session.config.getoption("flaky_report", default=None)
+    if not path or hasattr(session.config, "workerinput"):  # an xdist worker: the controller writes it
+        return
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("".join(f"- `{nodeid}`: {why}\n" for nodeid, why in _FLAKY_PASSES), encoding="utf-8")
+
+
+# ---- nothing left in the shared /tmp -------------------------------------------
+#
+# The run sandbox's kernel tests once staged their attacks in /tmp/scout-sbx-*-$$
+# and never removed them. A leftover /tmp/<x>/.git makes the scheduled-run write
+# gate see /tmp as a parent of repositories, so every later run command that
+# extracts or deletes in /tmp is denied on that machine. Stage in tmp_path, or a
+# mkdtemp the test removes. Only names that appeared during this session count:
+# leftovers from before stay someone else's to clear.
+_SHARED_TMP = Path("/private/tmp") if Path("/private/tmp").is_dir() else Path("/tmp")
+_LEAK_PATTERNS = ("scout-sbx-*",)
+
+
+def _shared_tmp_entries() -> set[str]:
+    return {p.name for pattern in _LEAK_PATTERNS for p in _SHARED_TMP.glob(pattern)}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_leftovers_in_shared_tmp() -> Iterator[None]:
+    before = _shared_tmp_entries()
+    yield
+    new = sorted(_shared_tmp_entries() - before)
+    assert not new, f"tests left these in {_SHARED_TMP} (stage in tmp_path and remove them): {new}"
 
 
 @pytest.fixture(autouse=True)
@@ -108,6 +248,153 @@ def _hermetic_env(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
     # Claude Code's own config dir overrides HOME for ~/.claude.json and settings.
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("SCOUT_LOCALTIME", str(home / "no-localtime"))
+    # The runners' OS write sandbox (spec 2026-11-15) is off by default in tests: most runner tests stand in a
+    # no-op engine (/usr/bin/true) for scoutctl, which can't print a profile. The sandbox's own tests
+    # (test_run_sandbox_*) delete this to turn it on.
+    monkeypatch.setenv("SCOUT_RUN_SANDBOX", "off")
+
+
+@pytest.fixture(autouse=True)
+def _owner_store_follows_home(monkeypatch: pytest.MonkeyPatch, _hermetic_env: None) -> Callable[[], Path]:
+    """The owner stores (the changes map's, the Lab's comment record) live under the account's home from the
+    account database, never ``$HOME`` (a run sets its own environment), and the run sandbox protects every per-user
+    path under both (hook_paths.homes). Tests keep the account's home at the per-test HOME, read when it is used, so
+    a test that re-points HOME moves the stores with it and no protected list names the real home. The same folder
+    goes in the environment (hook_paths.ACCOUNT_HOME_OVERRIDE), so a process a test starts (a spawned worker, a
+    ``scoutctl`` child) inherits it and never reaches the real stores either. Returns the real lookup
+    (hook_paths.account_home_from_pwd) for the tests that exercise it.
+
+    Not a scheduled run's processes: they ignore the override and read the account database. A test that starts a
+    runner on the real engine adds ``tests._gate_probe.runner_state_env`` to its environment, so the runners'
+    gate-probe cache (the one owner store a runner writes) stays in the test's folder."""
+    from scout.kb import hook_paths
+
+    monkeypatch.setenv(hook_paths.ACCOUNT_HOME_OVERRIDE, os.environ["HOME"])
+    monkeypatch.setattr(hook_paths, "account_home", lambda: Path(os.environ["HOME"]))
+    return hook_paths.account_home_from_pwd
+
+
+@pytest.fixture(autouse=True)
+def _patient_gate_git_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate's own git queries (scout.kb.git_read) get a minute in tests, not the hook's 5 s.
+
+    A query that runs out fails, and the gate refuses what it couldn't check, as it should in a run. A loaded
+    macOS CI runner took longer than 5 s to start ``git config`` now and then, and tests of forms the gate allows
+    got a deny (#921). No test here is about that deadline; one that is sets it itself."""
+    from scout.kb import git_read
+
+    monkeypatch.setattr(git_read, "GIT_TIMEOUT_S", 60.0)
+
+
+# The developer's real owner stores that only the owner's own acts write (never a scheduled run, never Scout's
+# background jobs): no test may change them. The rest of run-brokers/ (runs/, telegram-sent.jsonl) is left out on
+# purpose: a live Scout on the same Mac writes it while the suite runs.
+_GUARDED_OWNER_FILES = ("lab-owner-acts.jsonl", "lab-vetoes.jsonl")
+
+
+def _owner_files_state(folder: Path) -> dict[str, tuple[int, int, int] | None]:
+    out: dict[str, tuple[int, int, int] | None] = {}
+    for name in _GUARDED_OWNER_FILES:
+        try:
+            st = os.lstat(folder / name)
+        except OSError:
+            out[name] = None
+            continue
+        out[name] = (st.st_size, st.st_mtime_ns, st.st_ino)
+    return out
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_owner_stores_untouched() -> Iterator[None]:
+    """Fail the session when a test (or a process one started) changed the real account's Lab owner stores, as
+    test_lab_ops's spawned writers once did (review of #831): those rows would vouch for test comments."""
+    from scout.kb import hook_paths
+
+    real = hook_paths.account_home_from_pwd()
+    folder = real / ".local" / "state" / "scout" / hook_paths.RUN_BROKERS_NAME
+    before = _owner_files_state(folder)
+    yield
+    after = _owner_files_state(folder)
+    changed = [name for name in _GUARDED_OWNER_FILES if before[name] != after[name]]
+    assert not changed, f"the test session changed the real owner store(s) {changed} in {folder}"
+
+
+# ---- protected roots: the machine's git config, asked once per process ---------
+#
+# Every gate decision builds the protected roots (scout.kb.hook_paths), and
+# git_config_files asks every git on PATH for its system and global config, from
+# no cwd and again from the vault: 8 git runs on a Mac with Homebrew's git and
+# Apple's /usr/bin/git (an xcrun shim). A hook is one process, so production
+# builds the list once per call; in tests every test has its own HOME and PATH,
+# so hook_paths' per-process cache never hits, and each in-process decision paid
+# ~0.4 s on macOS CI (test_hooks_write_gate: 295 tests, median 0.42 s vs 0.04 s
+# on Ubuntu). Only HOME and the vault differ between tests, and a test's HOME
+# and vault are empty temp dirs, so the answer is the machine's system configs.
+
+_SESSION_PATH = os.environ.get("PATH", "")
+_MACHINE_GIT_CONFIG: list[tuple[str, bool]] = []
+_MACHINE_GIT_CONFIG_READ = False
+
+
+def _machine_git_config(real: Callable[..., list[tuple[str, bool]]]) -> list[tuple[str, bool]]:
+    """What the real ``git_config_files`` names for an empty HOME and no vault: each git's system config."""
+    global _MACHINE_GIT_CONFIG_READ
+    if not _MACHINE_GIT_CONFIG_READ:
+        with tempfile.TemporaryDirectory() as home:
+            found = real({"PATH": _SESSION_PATH, "HOME": home})
+            roots = {home, os.path.realpath(home)}
+            _MACHINE_GIT_CONFIG[:] = [
+                (p, tree) for p, tree in found if not any(p == r or p.startswith(r + os.sep) for r in roots)
+            ]
+        _MACHINE_GIT_CONFIG_READ = True
+    return _MACHINE_GIT_CONFIG
+
+
+@pytest.fixture(autouse=True)
+def _machine_git_config_once(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-process gate decisions get the machine's git config list asked once per process, not 8 gits per test.
+
+    ``$GIT_CONFIG_SYSTEM`` is still honoured (the real function names that file in place of the system ones).
+    What this leaves out: ``include.path`` / ``includeIf`` entries a test writes into its own ``~/.gitconfig``,
+    a fake ``git`` a test puts on PATH, and the deadline. A test about any of those is marked
+    ``@pytest.mark.real_git_config`` and gets the real function. Hooks run as subprocesses always do.
+    """
+    if request.node.get_closest_marker("real_git_config"):
+        return
+    from scout.kb import hook_paths
+
+    real = hook_paths.git_config_files
+
+    def git_config_files(
+        env: Mapping[str, str], *, deadline: float | None = None, vault: Path | None = None
+    ) -> list[tuple[str, bool]]:
+        if env.get("GIT_CONFIG_SYSTEM"):
+            return [(env["GIT_CONFIG_SYSTEM"], False)]
+        return list(_machine_git_config(real))
+
+    monkeypatch.setattr(hook_paths, "git_config_files", git_config_files)
+
+
+@pytest.fixture
+def eval_runner_git_off_xcrun(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The eval harness's runner gets this machine's own git first on its system PATH, on macOS.
+
+    A sample runs the real runner with ``PATH`` ending in ``/usr/bin`` (tests/eval/harness/runner_env.py), and
+    on macOS ``/usr/bin/git`` is an xcrun shim that finds the Command Line Tools' git on every call; a sample
+    runs git ~90 times. When the test session's PATH has another git (Homebrew's, on CI), a folder holding
+    just that one goes ahead of ``/usr/bin``; nothing else on the runner's PATH changes. Elsewhere: no-op.
+    """
+    import shutil
+    import sys
+
+    git = shutil.which("git", path=_SESSION_PATH)
+    if sys.platform != "darwin" or not git or os.path.realpath(git) == os.path.realpath("/usr/bin/git"):
+        return
+    import tests.eval.harness.runner_env as runner_env
+
+    bin_dir = tmp_path_factory.mktemp("eval-git")
+    (bin_dir / "git").symlink_to(git)
+    monkeypatch.setattr(runner_env, "SYSTEM_PATH", [str(bin_dir), *runner_env.SYSTEM_PATH])
 
 
 _REFUSING_LAUNCHCTL = """#!/bin/sh
@@ -378,16 +665,47 @@ class KbRepo:
         self.git("commit", "-q", "--no-verify", "-m", msg)
 
 
+_KB_REPO_TEMPLATE: list[Path] = []
+
+
+def _kb_repo_template() -> Path:
+    """The kb_repo vault, built once per process: git init, four config lines and a commit are six git runs."""
+    if not _KB_REPO_TEMPLATE or not _KB_REPO_TEMPLATE[0].is_dir():
+        repo = KbRepo(Path(tempfile.mkdtemp(prefix="scout-kb-repo-")) / "vault")
+        (repo.root / "knowledge-base").mkdir(parents=True)
+        (repo.root / "action-items").mkdir()
+        repo.git("init", "-q", "-b", "main")
+        repo.git("config", "user.email", "t@example.com")
+        repo.git("config", "user.name", "T")
+        repo.git("config", "commit.gpgsign", "false")
+        repo.git("config", "core.quotepath", "false")
+        repo.write("README.md", "vault\n")
+        # No detached `git maintenance run --auto` (git 2.47+) left running in the template while tests copy it.
+        no_auto = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+        repo.git(*no_auto, "add", "--", "README.md")
+        repo.git(*no_auto, "commit", "-q", "--no-verify", "-m", "init")
+        atexit.register(shutil.rmtree, repo.root.parent, True)
+        _KB_REPO_TEMPLATE[:] = [repo.root]
+    return _KB_REPO_TEMPLATE[0]
+
+
 @pytest.fixture
 def kb_repo(tmp_path: Path) -> KbRepo:
+    """A git vault with an empty knowledge-base/ and action-items/ and one commit (a README), copied from a
+    per-process template. The index is refreshed for the copy's new inodes, as a fresh clone would be."""
     repo = KbRepo(tmp_path / "vault")
-    (repo.root / "knowledge-base").mkdir(parents=True)
-    (repo.root / "action-items").mkdir()
-    repo.git("init", "-q", "-b", "main")
-    repo.git("config", "user.email", "t@example.com")
-    repo.git("config", "user.name", "T")
-    repo.git("config", "commit.gpgsign", "false")
-    repo.git("config", "core.quotepath", "false")
-    repo.stage("README.md", "vault\n")
-    repo.commit("init")
+    shutil.copytree(_kb_repo_template(), repo.root, symlinks=True)
+    repo.git("update-index", "-q", "--refresh")
     return repo
+
+
+@pytest.fixture(autouse=True)
+def _plenty_of_free_disk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lab and broker tests don't depend on this machine's free disk: the owner's default floor is 15 GB, so a
+    nearly full test machine would fail runs that have nothing to do with the floor. The floor tests set their own
+    ``free_bytes`` over this one."""
+    name = request.module.__name__
+    if "lab" in name or "broker" in name:
+        from scout.lab import runner
+
+        monkeypatch.setattr(runner, "free_bytes", lambda _vault: 1 << 50)

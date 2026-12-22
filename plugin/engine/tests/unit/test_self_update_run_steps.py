@@ -163,7 +163,7 @@ def test_lock_busy_at_the_vault_step_defers(tmp_path):
     "result",
     [
         {"action": "refused", "error": "held by live PID 1", "mutated": True},
-        {"action": "refused", "error": "unresolved proposed-merge sidecar(s)", "mutated": False},
+        {"action": "refused", "error": "unresolved proposed-merge sidecar", "mutated": False},
         {"action": "refused", "error": None, "reason": "weird", "mutated": True},
     ],
 )
@@ -179,6 +179,14 @@ def test_vault_step_without_json_fails(tmp_path):
     world.overrides["bootstrap auto"] = Proc(70, "", "Traceback (most recent call last)")
     row = sur.run_update(deps, scheduled=True).row
     assert row.result == "failed" and row.step == "vault" and "exited 70" in row.detail
+
+
+def test_vault_step_stderr_stays_out_of_the_row(tmp_path):
+    """The row's detail reaches pushes; stderr goes to the update log, and it can quote a user's file."""
+    deps, world, _ = make_deps(tmp_path)
+    world.overrides["bootstrap auto"] = Proc(70, "", "warning: a_private_value: [unclosed")
+    row = sur.run_update(deps, scheduled=True).row
+    assert row.step == "vault" and "exited 70" in row.detail and "a_private_value" not in row.detail
 
 
 def test_vault_json_after_progress_lines_is_parsed(tmp_path):

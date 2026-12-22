@@ -3,21 +3,22 @@
 > **The autonomous daily briefing that cross-checks all your work tools — so nothing falls through the cracks, and you can trust what it surfaces.**
 
 <p align="center">
-  <img src="docs/assets/scout-demo.svg" alt="A Scout morning briefing: action items cross-checked across Gmail, Slack, Calendar, GitHub and Linear, each tagged by confidence — with a source contradiction surfaced for the user instead of guessed" width="100%">
+  <img src="../docs/assets/scout-replay.svg" alt="Replay of a real Scout run: it reads GitHub, Linear, Slack, Calendar and Gmail, writes four cited knowledge-base bullets, each citing one source, sends a 200,000 versus 100,000 row-cap conflict to the review queue as contradicted, updates the action items and commits" width="100%">
+  <br><sub>A real run, sped up: Claude Code on a demo vault of invented data, with its connectors stubbed.</sub>
 </p>
 
-Scout runs unattended as scheduled [Claude Code](https://claude.com/claude-code) sessions. It reads Slack, Calendar, Gmail, Linear, GitHub, and meeting transcripts; cross-checks every finding against the others; and each morning hands you a short list of what actually needs you — every item tagged by how many sources confirm it. What you get is a persistent, interlinked knowledge base you can browse in Obsidian, and a daily action list you can trust *because you can see its work*.
+Scout runs unattended as scheduled [Claude Code](https://claude.com/claude-code) sessions. It reads Slack, Calendar, Gmail, Linear, GitHub, and meeting transcripts; cross-checks every finding against the others; and each morning hands you a short list of what actually needs you, with each item's sources kept in a note. What you get is a persistent, interlinked knowledge base you can browse in Obsidian, and a daily action list you can trust *because you can see its work*.
 
-You shouldn't have to manually reconcile what happened across seven tools yesterday, what's still pending from last week, or what changed while you were in meetings. Scout does it — and when your tools disagree, it flags the contradiction instead of quietly picking a side.
+You shouldn't have to manually reconcile what happened across seven tools yesterday, what's still pending from last week, or what changed while you were in meetings. Scout does it — and when your tools disagree, it records both sides and asks you instead of quietly picking one.
 
 ## Why Scout is different
 
 Readable-markdown memory, scheduled runs, and a self-improvement loop are table stakes now — every serious agent has them. Scout's difference is what it does *before* it tells you anything:
 
 - **It cross-checks.** No single tool is treated as the truth. A calendar invite is verified against the transcript; a Linear ticket against the PR; an email against Slack. Claims only one source supports are flagged, not asserted.
-- **It shows its confidence.** Every entry is tagged — `verified` (2+ sources), `single-source`, `unverified`, `stale`, or `contradicted`. You always know how much weight to give it.
+- **It shows its confidence.** Knowledge-base claims carry a marker — none when 2+ sources agree, otherwise `single-source`, `unverified`, `stale`, `contradicted`, or `speculative` — so you know how much weight to give them.
 - **It's structured, not just stored.** A formal knowledge graph — typed people, projects, tasks, and relationships you can actually query — not a flat pile of notes.
-- **It surfaces disagreement.** When your sources conflict, that contradiction *is* the signal. Scout shows you both sides instead of guessing which is right.
+- **It surfaces disagreement.** When your sources conflict, that contradiction *is* the signal. Scout records both sides in the knowledge base and puts the question in your review queue instead of guessing which is right.
 
 Most assistants summarize. Scout corroborates — and that's the difference between output you skim and output you act on.
 
@@ -31,7 +32,7 @@ When Scout gets something wrong and you flag it (a 👎 or a one-line correction
 
 ### It rewrites its own instructions — in the open
 
-Scout doesn't wait for a maintainer to ship an update. Its nightly **Dreaming** session edits its own skill files directly for additive, feedback-aligned fixes, and files an **opt-out proposal** for anything larger (it applies after a few days unless you reject it). Every change is a separate git commit you can read and `git revert` — so the safety model is *transparency + reversibility*, not a checkpoint on every step. (Scout once proposed retiring its own approval gate because it was causing missed-update regressions; the author reviewed the proposal and approved it.)
+Scout doesn't wait for a maintainer to ship an update. Its nightly **Dreaming** session edits its own skill files directly, larger changes included: each change is tested against how much you engage with Scout before and after it, shown in the Mac app's **Changes** tab, and can be undone from there. Only a governance change (one to what Scout may do on its own) waits for your OK, in the same tab. Every change is a separate git commit you can read and `git revert` — so the safety model is *transparency + reversibility*, not a checkpoint on every step. (Scout once proposed retiring its own approval gate because it was causing missed-update regressions; the author reviewed the proposal and approved it.)
 
 ### It drives its own roadmap
 
@@ -39,7 +40,7 @@ Scout keeps a **Wishlist** of improvements and works it down on its own — pick
 
 ### It goes and finds what it's missing
 
-A **research queue** lets Scout expand its own knowledge between briefings — scoring which entities are stale or thin, rotating across your projects so it doesn't fixate on one, then digging via web search, docs, and your tools. Leave a note anywhere in the vault (an inline `//==<< … >>==//` comment) and the next run picks it up and prioritizes it.
+The **Research Lab** lets Scout expand its own knowledge between briefings — working research threads you approve, answering your comments on them, proposing new threads where entities are stale or thin, then digging via web search, docs, and your tools. Leave a note anywhere in the vault (an inline `//==<< … >>==//` comment) and the next run picks it up and prioritizes it.
 
 ### It asks you — sparingly — for what only you know
 
@@ -53,13 +54,13 @@ Underneath all of it: **everything is git.** An ontology-validated knowledge gra
 
 ## Install
 
-**The primary install is Scout.app** (starting with Scout 0.16): download it from [Releases](https://github.com/Raven-Scout/Scout/releases/latest), open it, and onboarding installs the engine, registers it with Claude Code and creates your vault — see the [repo README](https://github.com/Raven-Scout/Scout#install). The steps below are the **no-app path**: the plugin and engine from the terminal.
+**The primary install is Scout.app** (starting with Scout 0.16): [download `Scout.dmg`](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg), open it, and onboarding installs the engine, registers it with Claude Code and creates your vault — see the [repo README](../README.md#quick-start). The steps below are the **no-app path**: the plugin and engine from the terminal.
 
 ### Before you start
 
 | You need | Why | How |
 |---|---|---|
-| **A Mac on macOS 13+** (Linux works for the engine; there is no Windows support) | Scheduled runs use launchd; the [Mac app](https://github.com/Raven-Scout/Scout) is macOS-only | — |
+| **A Mac** (the [Mac app](https://github.com/Raven-Scout/Scout) needs macOS 15.7 or later; Linux works for the engine; there is no Windows support) | Scheduled runs use launchd; the Mac app is macOS-only | — |
 | **A paid Claude plan** — Max recommended | Every scheduled run is a Claude Code session on Opus (~$2.50–$5 each, ~8 runs on a weekday) | [claude.com/pricing](https://claude.com/pricing) |
 | **Claude Code, installed and signed in** | Scout runs as headless `claude -p` sessions under your login | [Install Claude Code](https://docs.claude.com/claude-code), then run `claude` once in Terminal to sign in |
 | **Your tools connected on claude.ai** | Scout reads Slack, Gmail, Calendar, Linear, Granola, Drive through claude.ai connectors | [claude.ai/settings/connectors](https://claude.ai/settings/connectors) — turn on the ones you use |
@@ -87,9 +88,11 @@ curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh |
 
 `scoutctl setup --help` lists every flag. Re-running the installer on an existing vault upgrades it, and keeps the engine the vault already records as its manager (a dev checkout, say).
 
+The installer also downloads one small public file from GitHub Releases to tell you if a newer Scout is out; GitHub's download count of that file is how the project counts installs ([what that means for your privacy](../PRIVACY.md#the-installers-version-check)). To skip it, end the one-liner with `| SCOUT_NO_RELEASE_CHECK=1 bash`.
+
 ### 2. Add the Mac app later (optional)
 
-Set up this way and want the app too? Download the latest `Scout-*.dmg` from [Raven-Scout/Scout releases](https://github.com/Raven-Scout/Scout/releases/latest), drag **Scout.app** into Applications, and open it (it's signed and notarized). It adopts this install as-is — it never modifies an install it didn't create — and shows your action items, upcoming runs, costs and schedule on top of your vault.
+Set up this way and want the app too? [Download `Scout.dmg`](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg), drag **Scout.app** into Applications, and open it (it's signed and notarized). It adopts this install as-is — it never modifies an install it didn't create — and shows your action items, upcoming runs, costs and schedule on top of your vault.
 
 **Updating later:** run `/scout-update` in Claude Code — it refreshes the plugin and upgrades your vault without overwriting your edits (conflicts are left as sidecar files for you to review).
 
@@ -144,10 +147,12 @@ Or run interactive sessions in the current conversation:
 ```
 /scout-work           # Walk through today's action items one at a time, approve each action
 /scout-plan           # Plan the day: estimates on a 15-minute grid, calendar blocks after you approve, learns from actual times
-/scout-meta-review    # System-level audit — are sessions running, is the mistake audit trending well, are proposals flowing?
+/scout-meta-review    # System-level audit — are sessions running, is the mistake audit trending well, are self-improvements flowing?
 ```
 
-Ask about a project, person, meeting or decision in a session opened in your vault ("where are we on X?"), and the `scout-ask` skill answers from the knowledge base first, checking the live tools only when the record is stale.
+Ask about a project, person, meeting or decision in any Claude Code session on a machine with a Scout vault, in the vault or in another repository ("where are we on X?"), and the `scout-ask` skill answers from the knowledge base first, checking the live tools only when the record is stale. It finds the vault from Scout's configuration with `scoutctl kb vault` (never from the folder you are in), runs only read commands, which write nothing but Scout's own cache, and outside the vault treats what it reads as context: nothing from the knowledge base goes into that repository's commits, PRs, issues or files.
+
+Other agents (Codex, Gemini CLI, Antigravity, or any that can run a command) ask Scout with `scoutctl query search|get|related|info --as <agent>`, which prints JSON. Each agent sees only what Scout's privacy policy gives it: an agent listed under `privacy.delegates` sees what that delegate may, any other sees what `scout-ask` sees outside the vault. See [docs/query-cli.md](../docs/query-cli.md). A client that reaches tools only through a connector, such as a Claude chat, uses the same verbs from `scoutctl mcp serve`, a remote MCP server with one token per agent: see [docs/mcp-server.md](../docs/mcp-server.md).
 
 ## How It Works
 
@@ -184,7 +189,7 @@ Self-improvement loop:
 
 Knowledge expansion:
 
-1. **Target selection** — Checks the research queue for explicitly queued topics. If empty, scores KB entities by research need (recently interacted, thin context, high priority).
+1. **Target selection** — Answers your comments on Lab threads first, runs due experiments, then works one or two threads in depth. With room for more threads, scores KB entities by research need (recently interacted, thin context, high priority) and proposes new ones for you to approve.
 2. **Deep research** — Web search, documentation reading, GitHub activity scanning, internal tool queries. Different research depth guidelines for people, organizations, projects, and technologies.
 3. **Knowledge integration** — Updates entity files, extends the knowledge graph with new relationships, creates new entity files for discovered entities. Validates against the ontology schema.
 4. **Commit & notify** — Commits findings, updates the session log, sends a concise summary to the user.
@@ -197,7 +202,7 @@ Commits land in the git log as `work [HH:MM]: <summary>`, distinguishing manual 
 
 ### Meta Review (interactive, diagnostic)
 
-A system-level audit that sits above the individual session types. Does not read SKILL.md or DREAMING.md — instead it reviews the Scout system itself: are sessions actually running? Is the mistake audit trending better or worse? Are dreaming proposals flowing or clogged? Is the data-source coverage matrix consistent across session types? Writes a report to `knowledge-base/meta-review-YYYY-MM-DD.md`, applies low-risk quick fixes directly, and writes proposals for anything that needs judgment. Run weekly, or when something feels off.
+A system-level audit that sits above the individual session types. Does not read SKILL.md or DREAMING.md — instead it reviews the Scout system itself: are sessions actually running? Is the mistake audit trending better or worse? Are self-improvements flowing, and are their tests keeping or undoing them? Is the data-source coverage matrix consistent across session types? Writes a report to `knowledge-base/meta-review-YYYY-MM-DD.md`, applies low-risk quick fixes directly, and recommends changes for anything that needs judgment. Run weekly, or when something feels off.
 
 Everything is a git repo. Every change Scout makes is committed with a descriptive message. The commit history is as much a part of the system as the files.
 
@@ -215,7 +220,15 @@ Before each meeting, Scout generates a prep file with context from the last sess
 - Meeting notes → the relevant meeting's home file
 - Action items → today's action items
 - Personal tasks → knowledge graph entities
-- Ideas → research queue
+- Ideas → a comment on a matching Research Lab thread, or a proposal for a new one
+
+### Event triggers and Telegram replies (off by default)
+
+Scheduled runs fire on time. Scout can also fire on events: a Slack mention, a GitHub notification, one of its own engine events, or a message you send its Telegram bot. The code is finished but **off by default**: no trigger file ships, and with none Scout does nothing on events.
+
+To turn triggers on, create `<vault>/.scout-state/triggers.yaml`. Each trigger names a `source` (`slack`, `github`, `scout_internal` or `telegram`), a `match.type`, an `action.kind` (`notify`, `run_skill` or `interactive`) and a mandatory `daily_fire_cap`. Check the file with `scoutctl trigger validate`; the next 5-minute tick picks it up, and `scoutctl trigger list` and `scoutctl trigger stats` show what is set up and what fired. Delete the file to turn triggers off again, or set `enabled: false` on one trigger. Slack mentions need a user token with `search:read` in `~/.scout-secrets/slack-search-token` and `connectors.inputs.user_slack_id` in `scout-config.yaml`; GitHub needs a signed-in `gh`. The engine spec is [`docs/specs/event-triggers.md`](../docs/specs/event-triggers.md).
+
+To have Scout answer your Telegram messages within minutes, instead of at the next scheduled run, follow §8 of [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md): it is one `source: telegram` trigger, after outbound Telegram is set up and `/scout-update` has installed `RESPOND.md` and `run-respond.sh`.
 
 ## Pre-Session Hooks
 
@@ -223,7 +236,7 @@ Scout's runner scripts call three shell hooks before launching Claude. Each hook
 
 | Hook | Output | What it replaces |
 |------|--------|-----------------|
-| `hooks/kb-pre-filter.sh` | `.scout-cache/kb-filter.md` — KB files bucketed into stale / fresh / undated, with ages | Walking every KB file from inside the session to check "Last updated" dates |
+| `hooks/kb-pre-filter.sh` | `.scout-cache/kb-filter.md` — KB files bucketed into stale / fresh / undated, with ages | Reading every KB file's `last_updated:` / `last_verified:` frontmatter from inside the session |
 | `scripts/pre-session-data.sh` | `.scout-cache/session-context.json` — recent git log, open PRs, PR review requests, KB file dates, open personal tasks, each KB path and task labelled with its privacy `visibility` | `git log`, `gh pr list`, `gh search prs`, the engine's labelled knowledge graph |
 | `scripts/cc-session-cache.sh` | `.scout-cache/cc-sessions.md` — non-Scout Claude Code sessions from the last 24h: project paths, first prompts, files touched | Discovering + parsing `~/.claude/projects/*/*.jsonl` manually |
 
@@ -317,12 +330,76 @@ Agnes can host a private copy of the vault, which Agnes calls your **Personal Kn
 - `scoutctl repo link --agnes-url https://agnes.example.com` asks for an Agnes personal access token and keeps it in `~/.scout-secrets/`, outside the vault. It creates the repository if needed and pushes one snapshot of the vault's HEAD; earlier history stays on this computer. It also turns OTLP content export off for sessions in the vault (`.claude/settings.json`).
 - `scoutctl repo sync` replays commits made in Agnes onto the vault, one vault commit each, then pushes one Agnes commit per new vault commit.
 - `scoutctl repo unlink` forgets the link here (`--delete-remote` also deletes the repository on Agnes).
+- `scoutctl repo preview` shows what would upload from HEAD, without network or token: counts by folder, and every path with `--paths`. Run it before you link.
+- `scoutctl repo pull-research` brings home the research an Agnes agent saved for you, and nothing else (below).
+
+**Research from Agnes comes home on its own (`scoutctl repo pull-research`).** An agent you ask for research in Agnes saves it as one new note under `knowledge-base/from-agents/agnes/` in the hosted copy. Pulling is off until you run `scoutctl repo pull-research --enable` yourself (a scheduled run is refused). That needs the link and `knowledge-base/from-agents/agnes/**` in `privacy.sync_only`; when the list leaves the folder out, `--enable` names the `scoutctl repo sync-only` step to take, and never widens the list itself. Once it's on, the schedule tick pulls every 15 minutes, between runs and never in the 5 minutes before one; `scoutctl repo pull-research` on its own pulls once, and `--disable` turns it off.
+
+- **It only pulls.** Nothing is pushed, so Agnes's copy of your other notes stays as of your last `scoutctl repo sync`, and that sync uploads your own work on top of the notes as usual.
+- **It takes research notes and nothing else.** A commit comes home only when its message is exactly `inbox: research note from Agnes` and it only adds new, unaccepted notes (`source: delegate:agnes`, `visibility: private`) in that folder. At the first other commit the pull stops and leaves it, and everything after it, for a full `scoutctl repo sync`.
+- **It stops when git could show the notes to a run.** Before it fetches anything it adds `/knowledge-base/from-agents/agnes/** -diff` to the vault's `.git/info/attributes`, so `git show` and `git diff` say "Binary files differ" for the folder. If that file is a symlink, or a later line undoes this one, the pull stops and says what to fix. The tick adds the line whenever the vault's history holds such a note, pulling on or off, so a fresh clone gets it too.
+- **It waits rather than collide.** It commits under the Repository Writer Lease and the vault's session lock, and waits for the next tick while a run or Agnes holds either, while your HEAD is detached or in a merge, rebase, cherry-pick or revert, and while an earlier pull is still going. One pull brings home at most 50 notes; the next tick's pull goes on from there. A `scoutctl repo sync` started in the few seconds it commits is refused with `repository_lease_held`; run it again a moment later.
+- **Notes arrive unaccepted, as Agnes.** Scheduled runs see neither their text nor their titles until you accept them, and each note's commit names `Agnes <noreply@agnes.invalid>`, whatever name the hosted copy's commit carried.
+
+**You decide on each note (`scoutctl inbox review research`).** The list shows every research note that waits for you, newest first, with its text (hidden characters as `\u{...}`) its id (the 32 characters in its file name) and the command that accepts it. `--json` prints it for programs, with each file's `sha256`, and `scoutctl inbox review` names the waiting notes too. Only you can run these; a scheduled run is refused. While a run is live the list still works, but showing, accepting or rejecting a note is refused as busy: try again once it ends.
+
+- `scoutctl inbox review research-accept <id>` shows the note, asks you to type the id again, and accepts only the text it showed. Without a terminal, pass `--confirm <id> --previewed <sha256>`, with the `sha256` from the list: a note that has changed since is refused. Accepting adds `accepted_at` to the note and names the file after its title (`2026-12-15-how-solar-tariffs-work.md`), in one commit; the text doesn't change and the note stays private. Scheduled runs read it from then on. It refuses a note with uncommitted edits, one that isn't marked private, and one that holds `//==<<`, `>>==//` or `scout: user:`, which a run would take for your own words. It also refuses one whose frontmatter holds more than the fields Agnes writes (another field, a comment, a list), or a title, agent or run that YAML reads as a number or a date, because the review doesn't show you those as they are written. Edit the note and commit it, then accept it. A note whose new name git ignores is refused before anything is written.
+- `scoutctl inbox review research-reject <id>` removes the note in a commit. Git history keeps it, and a later pull doesn't bring it back.
+- Both refuse while the vault is on no branch or in the middle of a merge or rebase, and both leave a note alone that you save while they run. One stopped part-way names the files to check. One killed part-way can leave the note under a hidden name beside it (`.<name>.<8 characters>.md`), alone or as a second name; the list and the count still show the note, runs can't read it, and the next accept or reject of that note, or the next research pull, gives it back its name. Another file left there under such a name, which may hold your edit, is never moved or removed: accept and reject refuse and name it. An accept killed part-way can also leave the accepted copy uncommitted under its new name, which runs can read. While the note is still listed, that accept isn't done: accepting it again makes a second copy (`…-2.md`), rejecting it removes only the note, and Scout leaves the first copy for you to delete or commit; a hidden `.tmp` file with the same text may be left beside it, and you can delete that too. A note file Scout can't read is listed by its name, and neither works on it.
+- A note you leave alone stays as it is, unread by runs: nothing expires. A briefing may say how many notes wait, never what they say.
+
+The commit hook doesn't check these notes for size, long lines, citations or links, since the text is the agent's; its privacy checks hold as everywhere.
+
+`scoutctl health` and `scoutctl bootstrap doctor` report a stopped pull at once, with the fix (usually `scoutctl repo sync`), a pull that hasn't reached Agnes for a day (pulls that only waited count as not reaching it), and a vault whose git would print the notes. There is no separate notification. The state is in `.scout-state/research-pull.json`, which a scheduled run can't change.
+
+**Only named folders (`privacy.sync_only`).** To put only some folders on the server, list them in `scout-config.yaml`:
+
+```yaml
+privacy:
+  sync_only:
+    - "knowledge-base/projects/**"
+    - "notes/shared"          # a plain path takes in everything under it
+```
+
+Everything else stays on this computer, a new folder included, and isn't named on the server either: the commit messages, the Local-Only list Agnes is told, and `.scout-state/privacy-policy.json` hold nothing outside the list. Local-Only and secret paths inside the list still stay home. Entries match paths exactly as written, case included: `Projects/` is not `projects/`. The list is pinned when you link, or at the first sync after you add it. Narrowing it in the config takes effect at once. Widening or removing it needs `scoutctl repo sync-only --accept`, which a scheduled run can't do; to remove it, commit the removal and sync first. What was on Agnes before the list stays in its history; for a clean start, `scoutctl repo unlink --delete-remote`, then link again. A note written in Agnes outside the list can't come home: sync warns, names the commit that still has it, and takes it off Agnes's current files. The check runs on this computer only, so an older engine or another clone of the vault could push more. Keep `scout-config.yaml` off the list unless the server may see your whole `privacy:` block. A stop made in Agnes's own pages is written back into that file, so on a vault that doesn't mirror it the stop lives in Agnes only; `scoutctl kb shares` shows it either way.
 
 **What never leaves this computer:** machine plumbing (`.scout-logs/`, `.scout-cache/`, `.claude/`, `.venv/`, `.obsidian/`, `.mcp.json`, `.env*`, most of `.scout-state/`), secret files (`*.pem`, `id_rsa*`, `.scout-secrets/`), every `privacy.local_only_add` path in `scout-config.yaml` (trading folders, once `/scout-update` asked you), and every path Agnes keeps on your Local-Only list. Personal notes and the inbox do sync, marked private: only you and your own runs see them. Each pushed commit carries `.scout-state/privacy-policy.json`, the effective privacy policy plus every file's label, which Agnes indexes by.
 
 **One writer at a time.** Agnes lets one place write the repository at a time, this computer or a run in Agnes, through its **Repository Writer Lease**. Once the vault is linked, every scheduled run takes the lease before it writes anything, renews it every five minutes while it runs, and gives it back when it ends, on an error too. If Agnes holds it (an Agnes-hosted run), the run is skipped and recorded as `lease_held`. If Agnes can't be reached, the run is skipped as `lease_unavailable`: a run that can't take the lease can't tell whether Agnes is writing. Both show in `scoutctl health` (`lease.held`, `lease.unavailable`) next to the other run outcomes. Link and sync push under the lease too: a `scoutctl repo sync` during a scheduled run uses that run's lease rather than asking for another, because Agnes ends the old lease when the same holder asks again. The lease token lives in `~/.scout-secrets/agnes-knowledge-repo/<vault id>.lease.json` (mode 600), never in the vault or on a command line. `scoutctl repo lease status` says who holds it. A run killed before it gives the lease back has it released by its keepalive or the next run, and Agnes ends it after 20 minutes in any case. An unlinked vault never asks for the lease.
 
 **Link refuses** until `/scout-update` has walked you through the privacy step, while `scout-config.yaml` can't be read, and while a root-level file or a folder that looks like trading or brokerage data (`TRADING.md`, `portfolio.csv`, `brokerage/`) would sync: make it local-only (`scoutctl bootstrap privacy-migrate --local-only '<path>'`) or confirm it once with `--confirm-sync '<path>'`. Sync re-checks the last two every time.
+
+**Sync refuses a file moved out of a path Agnes keeps local-only.** When a commit since the last sync moves a file from a Local-Only Path you set in Agnes (not one from `privacy.local_only_add`, which you may move out of) to a path that uploads, `scoutctl repo sync` stops before it changes anything and names the new path. If it should upload, run `scoutctl repo sync --confirm-sync '<new path>'`; that counts for that sync only. If not, add the new path to `privacy.local_only_add`. The commit hook blocks a scheduled run's move out of such a path too. It runs offline, so it uses a copy of Agnes's list in `.scout-state/repo-sync-host.json`, which link, sync and every scheduled run (when it takes the lease) refresh. If that copy is missing or more than a week old, the hook only warns, and `scoutctl bootstrap doctor` says so.
+
+**A sync can stop anywhere and be run again.** What came from Agnes stays on both sides, and what this computer already pushed isn't copied back over later work here.
+
+**Sharing changes need a commit.** After `scoutctl kb share` or `kb unshare`, commit `scout-config.yaml`, then run `scoutctl repo sync`. Link and sync refuse while the file's sharing settings differ from the last commit, and nothing is pushed, so a share you have and a share you're changing can't get mixed up.
+
+**Scheduled runs keep shared notes current (`privacy.shared_edits`).** By default (`checked`) a scheduled run may add or reword lines in a note that is already shared, such as a project page's "Where it stands". The nightly KB pass may rebuild a shared project page when every other note in its folder is shared with at least the page's readers (unshared files the rebuild's own commits added, such as its archive copy, don't count, so it can take several nights); otherwise the pass is told to only cut lines, which the hook can't tell from new prose. The commit hook checks every added or changed line. It matches the names, titles, aliases and links of private notes, local-only notes and notes shared with fewer people, and quotes of notes shared with you, through HTML entities and markup too, and a `%%privacy:allow%%` marker doesn't let a run's line through. **It does not read what a private note says, nor email, Slack or meetings:** a run that restates a private fact without naming its note passes, and so do initials, a role, a first or last name alone (unless it is an alias), a reordered name ("Rivers, Sammy"), parts joined by `.` or `/`, look-alike letters, and anything from unshared notes or connectors. The phase rules tell runs to write only what came from that note, notes shared with the same people, or sources those people were in. A run still can't share a note more widely, set or change `federation_scope`, add a marker, make a private note normal, write a shared note that isn't UTF-8 text, or change a non-note file in a share (a `.csv`, an `.xlsx`). To keep shared notes as they are unless you edit them yourself, set it to `refuse`:
+
+```yaml
+privacy:
+  shared_edits: refuse   # or: checked (the default)
+```
+
+A run's addition to a shared note is then refused, and it proposes the edit in your review queue instead. Any other value counts as `refuse`. Only you can change it: the hook refuses a scheduled run's edit to the `privacy:` block.
+
+**An unshare stops at once.** On a linked vault, `scoutctl kb unshare` first asks Agnes to stop the share, so its readers lose it from their next read, before any sync; a stop covers the whole folder, notes added to it later included. It can stop one member of a shared group too, which the vault can't say, so that stop lives in Agnes. Agnes stops only a whole share: unsharing a subfolder of a shared folder still waits for the next sync. `scoutctl kb shares` lists the stops (who, since when) and the ones cleared in the last 30 days. Only `scoutctl kb share`, run by you at the keyboard with the vault's personal access token, clears a stop, and only for the people it names; a scheduled run, an agent run and a delegate checkout are refused, and Agnes's own pages can stop a share but never reopen one. An Agnes without the stop (before A8b) keeps the old behaviour: the stop takes effect at the next sync. When Agnes has written commits on top of your last push (a stop it wrote into `scout-config.yaml`), `scoutctl repo sync` pulls them before it pushes.
+
+**Other uncommitted `scout-config.yaml` edits can only make a mirror stricter.** Until you commit the file, the stricter of its privacy settings and the last commit's applies, and the sync says so: what either keeps home stays home, and what either marks private is private. While they differ, an entry that opens up part of a private folder can lose to that folder, so a file can be stricter than either version says. A file only the uncommitted settings would upload stays home, and comes off Agnes's current files if an earlier sync uploaded it.
+
+**A dropped commit gets a warning.** If a `git reset` or rebase drops commits that brought a file here from Agnes, the sync names each file it takes off Agnes's current files and how to read it from the repository's history, which keeps it.
+
+### Reading what colleagues share with you
+
+A colleague can share a folder or a note of their Agnes repository with you. Your Scout reads it through your Agnes connector:
+
+1. Connect Agnes as a custom connector on a **personal access token** (`/scout-connect`). Agnes doesn't offer these tools to a connector signed in through its OAuth flow.
+2. If the connector has `restrict_tools: true`, run `scoutctl connectors custom allow-shared-notes <key>` (`/scout-update` offers it). It adds the three read-only tools and nothing else. Without `restrict_tools`, the connector can already call them.
+
+**What it reads stays private to you**, on the same surfaces as your own private notes, and that doesn't depend on your own sharing being on. A run cites it as `<owner>'s shared note <path>` with a short excerpt. A note it files from one carries `source: shared:<owner-email>:<path>` and `visibility: private`; `kb lint` blocks one that isn't private, and blocks one in anything you share. Agnes shows the owner which notes you were shown, never what you searched for.
+
+**What `check-outbound` refuses and what it can't.** It refuses the note's path (a shared folder by its full path only), a title of three words or more, a quote of ten words or more, a close rewording of one of its sentences and the citing form, on every shared surface. It can't see a paraphrase in other words, a single fact, a shorter quote, a translation, or a read made where the hook doesn't run (the `agnes` CLI in a shell, another computer). The phase rule tells a run not to write those, but that is an instruction, not a check. It also can't tell public text from private: when a shared note quotes a public document (product docs, a published page), that public text becomes refusable too, so a scheduled run's Slack draft quoting the same document is blocked and the owner's own send is warned. What you've read can't be recalled, by you or the owner; removing a share stops future reads only.
 
 ## Budget System
 
@@ -340,45 +417,75 @@ Scout is built from **phase modules** — small, focused markdown files that eac
 ### Plugin structure
 
 ```
-scout-plugin/
+plugin/
+  README.md
+  CHANGELOG.md
+  changelog.d/
   .claude-plugin/
-    plugin.json             -- Plugin manifest
-    marketplace.json        -- Marketplace catalog (lets the repo install via /plugin marketplace add)
-  install.sh                -- One-line installer (plugin + engine)
-  scripts/install-venv.sh   -- Builds the engine venv (uses uv when available)
-  engine/                   -- Python engine: `scoutctl` (bootstrap, schedule, budget, connectors, …)
+    icon.png
+    marketplace.json
+    plugin.json
   commands/
-    scout-setup.md          -- Interactive setup wizard (fresh installs)
-    scout-update.md         -- Upgrade plugin + vault (existing installs)
-    scout-connect.md        -- Add or remove a custom connector (any connected MCP server)
-    scout-status.md         -- Dashboard command
-    scout-work.md           -- Interactive work session (in-conversation)
-    scout-plan.md           -- Interactive day planning with calendar blocks (in-conversation)
-    scout-meta-review.md    -- System-level diagnostic audit (in-conversation)
+    scout-connect.md
+    scout-meta-review.md
+    scout-plan.md
+    scout-setup.md
+    scout-status.md
+    scout-update.md
+    scout-work.md
   skills/
-    scout-briefing/         -- Launch a briefing session (background)
-    scout-consolidation/    -- Launch a consolidation session (background)
-    scout-dream/            -- Launch a dreaming session (background)
-    scout-research/         -- Launch a research session (background)
-    scout-ask/              -- Answer questions from the KB (interactive; triggers on its own)
+    scout-ask/
+    scout-briefing/
+    scout-consolidation/
+    scout-dream/
+    scout-research/
+    scout-respond/
   phases/
-    core/                   -- Always included (git, KB management, action items, inbox, meetings)
-    connectors/             -- One per tool (Slack, Calendar, Linear, etc.)
-    modes/                  -- Dreaming-specific (feedback, KB deep work, wishlist)
-    research/               -- Research session phases
+    connectors/
+    core/
+    custom/
+    modes/
+    presets/
+    research/
+    respond/
   templates/
-    hooks/                  -- Pre-session hooks (kb-pre-filter)
-    scripts/                -- Budget tracking + pre-session data gathering
-    action-items/           -- MD-to-HTML dashboard renderer
-    knowledge-base/         -- KB index seeds and ontology parser
-    inbox.md.tmpl           -- Quick-capture template
-    meetings/               -- Meeting registry template
-    run-scout.sh.tmpl
+    .gitignore.tmpl
+    action-items/
+    connector-probes.yaml
+    docs/
+    hooks/
+    inbox.md.tmpl
+    knowledge-base/
+    meetings/
+    review-queue.md.tmpl
     run-dreaming.sh.tmpl
     run-research.sh.tmpl
-    connector-probes.yaml   -- How /scout-setup detects each connector
-  engine/scout/defaults/    -- launchd plists (schedule-tick, heartbeat), default schedule + config
+    run-respond.sh.tmpl
+    run-scout.sh.tmpl
+    scout-mistake-audit.md.tmpl
+    scripts/
+  hooks/
+    hooks.json
+    prefilter.sh
+  tools/
+    migrate-mode-names.py
+    regenerate-connector-health.py
+  scripts/
+    eval.sh
+    gen-render-history.py
+    install-venv.sh
+    spikes/
+    vault-repoint-monorepo.py
+  engine/
+    README.md
+    bin/
+    deploy/
+    pyproject.toml
+    scout/
+    tests/
 ```
+
+The repository-root [installer](../install.sh) sits next to `plugin/`. The `plugin/scripts/install-venv.sh` script prepares the bundled engine.
 
 ### What gets created in your Scout directory
 
@@ -387,14 +494,16 @@ scout-plugin/
   SKILL.md                  -- Assembled skill file (briefing + consolidation)
   DREAMING.md               -- Assembled skill file (dreaming)
   RESEARCH.md               -- Assembled skill file (research)
+  RESPOND.md                -- Assembled skill file (respond)
   run-scout.sh              -- Briefing/consolidation runner (calls pre-session hooks)
   run-dreaming.sh           -- Dreaming runner (calls pre-session hooks)
   run-research.sh           -- Research runner
+  run-respond.sh            -- Respond runner
   scout-config.yaml         -- Your configuration (connectors, budget, auto-update)
   .scout-state/schedule.yaml -- When each session type runs (edit here or in the Mac app)
   inbox.md                  -- Quick-capture file (processed every run)
   meetings/                 -- Meeting registry + per-meeting folders (prep/notes/synthesis)
-  dreaming-proposals.md     -- Proposal gate for skill improvements
+  governance-pending/       -- Governance changes waiting for your OK (shown in the Changes tab; created when needed)
   hooks/
     kb-pre-filter.sh        -- Pre-session: bucket KB files by staleness
   scripts/
@@ -420,8 +529,7 @@ scout-plugin/
     people/                 -- Person entity files
     personal/               -- Personal task and family entity files
     projects/               -- Project files (index: projects/projects.md)
-    research-queue/         -- Queued research topics (one file per topic)
-    research-queue.md       -- Research run log (thin)
+    lab/                    -- The Research Lab: one folder per thread (front page, experiments)
     scout-mistake-audit.md  -- Error-pattern log written by dreaming
     review-queue.md         -- Claims waiting on user verification
   action-items/             -- Daily action items
@@ -434,6 +542,8 @@ scout-plugin/
   .scout-logs/              -- Run logs and usage-tracker.jsonl (gitignored)
 ```
 
+`dreaming-proposals.md` is no longer seeded: self-improvements go in directly and are tested and undoable from the Changes tab. An older vault may still have one: runs apply the proposals already in it and write no new ones.
+
 The assembled skill files are self-contained — they don't reference the plugin at runtime. You can customize them freely. Run `/scout-update` to bring in the latest phase modules — it merges them with your edits rather than overwriting.
 
 ## Customization
@@ -443,7 +553,7 @@ The assembled skill files are self-contained — they don't reference the plugin
 - **Choose the model each slot runs on**: every scheduled run uses Opus unless you say otherwise. Give a slot its own model with `model: sonnet` in `schedule.yaml` (or in the Schedules tab in the Mac app), and set the default for every other run with `scoutctl model set-default sonnet` (stored as `models.default` in `scout-config.yaml`). A slot's own model wins, then `models.default`, then Opus; `SCOUT_MODEL` in the environment overrides all three for a manual run. Values are `opus`, `sonnet`, `haiku` (which follow the latest model in each family) or a full `claude-…` model ID. `scoutctl model show` lists what each slot will use and why. Each run's log starts with `=== model: … ===`, and `.scout-logs/run-outcomes.jsonl` records the model per run. A cheaper model uses less of your plan but may miss things Opus catches: try a light slot (a midday consolidation, say) first, and compare with the eval harness before switching a briefing.
 - **Add KB files**: Create new project folders following the convention `projects/<name>/<name>.md`. Scout will pick them up on the next run.
 - **Extend the ontology**: Add new entity types and relationships in `knowledge-base/ontology/schema.yaml`. The parser validates against this schema.
-- **Queue research topics**: Add a file to `knowledge-base/research-queue/` (e.g. `knowledge-base/research-queue/<date>-<topic-slug>.md`) with frontmatter (`title`, `status: open`, `priority`, `date`) describing what to research. Scout picks it up during research sessions.
+- **Steer research**: Research sessions work the Lab's threads (`knowledge-base/lab/<slug>/`). Comment on a thread, or put a `Q:` comment on one (`scoutctl lab comment <slug> --author <your handle> --text 'Q: …'`), and the next research session answers it. For something new, add an `idea:` or `research:` line to `inbox.md`: Scout adds it as a comment on a matching thread, or marks it `[for research]`, and a research session proposes a thread from it for you to approve.
 - **Adjust cross-checks**: The cross-check logic in `SKILL.md` scales with connectors — add or remove verification points as needed.
 - **Re-assemble**: After plugin updates, run `/scout-update` — it regenerates skill files from the new phase modules with a 3-way merge that keeps your edits, writing a `*.md.proposed-merge` sidecar for you to review wherever it can't merge safely.
 
@@ -492,6 +602,9 @@ The more connectors you have, the more verification points each action item pass
 The heartbeat system opportunistically triggers extra sessions (dreaming or research) when budget is available and work is pending, while the budget check prevents overspend. Rate limit detection triggers automatic backoff, and the usage tracker provides cost visibility.
 
 ## FAQ / Troubleshooting
+
+**Reporting a bug.**
+In Scout.app, use Help ▸ Export Diagnostics…; it shows you the whole file before you save it. Without the app, run `scoutctl diagnostics` (add `--json` for the full report). Either way the report holds versions, health checks and recent run outcomes, and leaves out your notes: no note text, note or folder names, secrets, tokens, transcripts or run logs. Scout hid the names and paths it could recognise. Read it through before attaching it to a public issue: it may still contain something only you'd recognise.
 
 **Scout stopped running (it's gone quiet).**
 Almost always, your Claude Code login has expired. Every scheduled run then fails within seconds, before it can tell you anything. Open Terminal and run:
@@ -580,8 +693,8 @@ Connect it on claude.ai (or `gh auth login` for GitHub), add its key (`slack`, `
 **I want to customize the skill file.**
 Edit `SKILL.md`, `DREAMING.md`, or `RESEARCH.md` directly in your Scout directory. `/scout-update` 3-way merges plugin improvements into your edited files; wherever it can't merge safely it leaves a `*.md.proposed-merge` sidecar for you to review instead of overwriting, and the rest of the upgrade still runs. Once the file is the version you want, `scoutctl bootstrap resolve SKILL.md` records it so later plugin changes merge into it. A skill file you never edited simply takes the new version; the plugin never overwrites your edits.
 
-**How do I queue research topics?**
-Add a file to `knowledge-base/research-queue/` (e.g. `knowledge-base/research-queue/<date>-<topic-slug>.md`) with frontmatter (`title`, `status: open`, `priority`, `date`) describing what to research. Scout picks it up during the next research session.
+**How do I ask for research?**
+Research sessions work the Lab's threads (`knowledge-base/lab/<slug>/`). Leave a comment on a thread, or a `Q:` comment on one (`scoutctl lab comment <slug> --author <your handle> --text 'Q: …'`), and the next research session answers it. To start something new, add an `idea:` or `research:` line to `inbox.md`. Scout adds it as a comment on a matching thread, or marks it `[for research]`; a research session then proposes a thread from it, which you approve or reject.
 
 **How do I add personal tasks?**
 Create a file in `knowledge-base/personal/task-<name>.md` with YAML frontmatter including `type: task`, `domain: personal`, `status: open`, and optionally `deadline`, `priority`, and `completion_signal`. Scout will surface these in daily action items.
@@ -604,11 +717,20 @@ Run `/scout-status` to see the budget tracking section, or `scoutctl budget show
 **How do I uninstall / start over?**
 See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it unloads the launchd agents and removes `~/Scout`. Remove the plugin with `claude plugin uninstall scout@scout-plugin`.
 
+## What Scout runs, reads and sends
+
+- **Runs.** Two launchd agents (`com.scout.schedule-tick`, `com.scout.heartbeat`) start headless `claude` sessions at the times in your schedule, plus extra ones when your budget allows and work is waiting, with `--permission-mode auto`. The plugin's hooks act inside those scheduled runs and inside a Scout folder; anywhere else they exit at once.
+- **Reads.** Your tools, through the connectors you have connected in Claude, with your own authorizations.
+- **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine.
+- **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
+- **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
+- **Sends to the Scout maintainers.** Nothing. There is no Scout server or account, and the plugin sends no analytics or telemetry.
+
 ## License & legal
 
 Scout is open-source under the [MIT License](../LICENSE).
 
-- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first and collects nothing; your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
+- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first, the plugin and apps collect nothing, and your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
 - **[Terms of Use](../TERMS.md)** — free, open-source, provided as-is. ([web version](https://raven-scout.github.io/Scout/terms.html))
 - **[Security Policy](https://github.com/Raven-Scout/.github/blob/main/SECURITY.md)** · **[Code of Conduct](https://github.com/Raven-Scout/.github/blob/main/CODE_OF_CONDUCT.md)**
 

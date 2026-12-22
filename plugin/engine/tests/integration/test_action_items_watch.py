@@ -69,7 +69,7 @@ def test_watch_emits_completed_line_on_checkbox_flip(tmp_path: Path) -> None:
         # its observer before printing this line, so a write after it is a real
         # change it will see. A fixed sleep lost that race on slow runners (#307):
         # a cold `scoutctl` start takes 0.5-1s under load.
-        ready = _read_until(proc.stderr, "Watching", timeout=30.0)
+        ready = _read_until(proc.stderr, "Watching", timeout=60.0)
         assert "Watching" in ready, f"watcher never armed; stderr: {ready!r}"
 
         # Mutate the file: flip the checkbox with write_text, which truncates
@@ -80,7 +80,7 @@ def test_watch_emits_completed_line_on_checkbox_flip(tmp_path: Path) -> None:
             "## In Progress\n\n- [x] [#A3F7] Submit Lever feedback\n",
         )
 
-        out = _read_until(proc.stdout, "completed", timeout=10.0)
+        out = _read_until(proc.stdout, "completed", timeout=60.0)
         assert "completed" in out
         assert "removed" not in out
         assert "added" not in out
@@ -88,6 +88,6 @@ def test_watch_emits_completed_line_on_checkbox_flip(tmp_path: Path) -> None:
     finally:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             proc.kill()

@@ -19,8 +19,8 @@ Gating order (preserved from bash):
        * uncommitted changes in the vault git repo, outside Scout's own
          machine-state dirs (``dirty_tree``; ``heartbeat.dirty_tree_triggers``)
   7. Pick runner:
-       * research, if >=24 h since last research AND research-queue has
-         an open item AND ``run-research.sh`` exists
+       * research, if >=24 h since last research AND the lab has work for it
+         (``research_wanted``) AND ``run-research.sh`` exists
        * otherwise dreaming
   8. Launch the chosen runner detached, log the PID
 
@@ -30,17 +30,16 @@ hours and dirty-tree toggle under ``heartbeat:``, the window under ``off_peak:``
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scout import paths
-from scout.kb.privacy import Policy, label_file, load_policy, normalize_rel
+from scout import events, paths, safe_write
 from scout.scripts._config_scan import scan_overrides
 
 # Defaults mirror heartbeat.sh constants so behavior is preserved when no
@@ -57,8 +56,6 @@ EXIT_SKIPPED = 0  # bash returns 0 on intentional skip too
 EXIT_ERROR = 1
 
 _TRACKER_FILENAME = "usage-tracker.jsonl"
-_RESEARCH_QUEUE_REL = "knowledge-base/research-queue.md"
-_RESEARCH_QUEUE_DIR_REL = "knowledge-base/research-queue"
 
 # Every knob, with its inclusive range. Hours of the day go to 24 so an
 # "always off-peak" window (start 0, end 24) stays expressible.
@@ -235,44 +232,30 @@ def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> Tr
 
     Replaces the three separate ``python3 -c`` calls in heartbeat.sh — each of
     which opened the same JSONL and iterated every line. Malformed rows are
-    silently skipped, same as bash.
+    silently skipped, same as bash. The pass covers ``usage-tracker.1.jsonl``
+    too, where the tracker moves at its size cap; every row of both is read,
+    which the cap keeps cheap, so backdated rows appended at the end can't cut
+    it short (#939).
     """
-    if not tracker_path.exists():
+    from scout import jsonl_log
+
+    if not tracker_path.exists() and not jsonl_log.rotated(tracker_path).exists():
         return TrackerStats.empty()
     n = now or datetime.now(UTC)
     last_any: datetime | None = None
     last_dreaming: datetime | None = None
     last_research: datetime | None = None
-    try:
-        with tracker_path.open("r", encoding="utf-8") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                ts_str = row.get("ts")
-                if not isinstance(ts_str, str):
-                    continue
-                try:
-                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                except ValueError:
-                    continue
-                if ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=UTC)
-                if last_any is None or ts > last_any:
-                    last_any = ts
-                row_type = row.get("type")
-                if row_type == "dreaming" and (last_dreaming is None or ts > last_dreaming):
-                    last_dreaming = ts
-                elif row_type == "research" and (last_research is None or ts > last_research):
-                    last_research = ts
-    except OSError:
-        return TrackerStats.empty()
+    for row in jsonl_log.newest_first(tracker_path):
+        ts = jsonl_log.parse_ts(row.get("ts"))
+        if ts is None:
+            continue
+        if last_any is None or ts > last_any:
+            last_any = ts
+        row_type = row.get("type")
+        if row_type == "dreaming" and (last_dreaming is None or ts > last_dreaming):
+            last_dreaming = ts
+        elif row_type == "research" and (last_research is None or ts > last_research):
+            last_research = ts
     return TrackerStats(
         minutes_since_last_session=(int((n - last_any).total_seconds() / 60) if last_any else 9999),
         hours_since_dreaming=(int((n - last_dreaming).total_seconds() / 3600) if last_dreaming else 99),
@@ -280,14 +263,45 @@ def read_tracker_stats(tracker_path: Path, *, now: datetime | None = None) -> Tr
     )
 
 
-def scout_session_running(pgrep_pattern: str = "claude.*scout-") -> bool:
-    """True iff a ``claude .*scout-`` process is currently alive.
+# What a Scout session's processes are called (``ps -o ucomm``): Claude Code itself, a JavaScript runtime running
+# its CLI, and a shell running the runner's retry wrapper around it.
+_SESSION_JS = frozenset({"node", "bun"})
+_SESSION_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
+_RETRY_WRAPPER = "claude-with-retry.sh"
 
-    Wrapped so tests can monkey-patch the subprocess away.
-    """
+
+def is_session_process(line: str, marker: str = "scout-") -> bool:
+    """Whether one ``ps -o ucomm=,args=`` line is a scheduled Scout session: a Claude Code process (named
+    ``claude``, or ``node``/``bun`` running a ``claude`` script) or the shell running the runner's retry wrapper,
+    with ``marker`` (the run name's ``scout-`` prefix) on its command line.
+
+    Judged by the process's own name, not a pattern over the whole command line: a detached experiment's supervisor
+    is a Python process whose interpreter path, on a plugin-cache install, reads ``…/.claude/plugins/cache/…/scout-…``,
+    which ``claude.*scout-`` matched, so a 12-hour detached run blocked every heartbeat launch (review of #831)."""
+    # A native-installer Claude may not be named `claude` (its file is its version), so detection relies on the retry
+    # wrapper, which runs claude as a child and never `exec`s it: it stays a `bash … claude-with-retry.sh` process.
+    name, _, args = line.strip().partition(" ")
+    args = args.strip()
+    if marker not in args:
+        return False
+    if name == "claude":
+        return True
+    words = args.split()
+    if name in _SESSION_JS:
+        return len(words) > 1 and "claude" in words[1]
+    if name in _SESSION_SHELLS:
+        return any(os.path.basename(w) == _RETRY_WRAPPER for w in words[1:3])
+    return False
+
+
+def scout_session_running(marker: str = "scout-") -> bool:
+    """True iff a Scout Claude session is alive (:func:`is_session_process` over ``ps``'s process list).
+
+    Wrapped so tests can monkey-patch the subprocess away. An unreadable list is "not running", so a broken probe
+    never blocks the heartbeat."""
     try:
         proc = subprocess.run(
-            ["pgrep", "-f", pgrep_pattern],
+            ["ps", "-axww", "-o", "ucomm=,args="],
             capture_output=True,
             text=True,
             check=False,
@@ -295,21 +309,26 @@ def scout_session_running(pgrep_pattern: str = "claude.*scout-") -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return proc.returncode == 0 and proc.stdout.strip() != ""
+    if proc.returncode != 0:
+        return False
+    return any(is_session_process(line, marker) for line in proc.stdout.splitlines())
 
 
 # Scout's own machine state: a runner or schedule tick rewriting these is not
 # the user's pending work (#231 — an untracked .scout-state/last-fire.json once
 # kept the tree dirty around the clock, so the 4-hour gate never gated).
 _MACHINE_STATE_DIRS = (".scout-state", ".scout-logs", ".scout-cache")
+# A detached experiment writes outputs (and its `.tmp/`) in its own folder for hours, and the run that finishes it
+# commits them: until then they aren't pending work, or every gate would fire another paid session (spec §6.4).
+_EXPERIMENT_FOLDERS = "knowledge-base/lab/*/experiments/*/**"
 
 
 def vault_has_uncommitted_changes(vault: Path) -> bool:
     """True iff ``git status --porcelain`` in *vault* shows modifications
-    outside Scout's machine-state dirs."""
+    outside Scout's machine-state dirs and the lab's experiment folders."""
     if not (vault / ".git").is_dir():
         return False
-    excludes = [f":(exclude){d}" for d in _MACHINE_STATE_DIRS]
+    excludes = [f":(exclude){d}" for d in _MACHINE_STATE_DIRS] + [f":(exclude,glob){_EXPERIMENT_FOLDERS}"]
     try:
         proc = subprocess.run(
             ["git", "-C", str(vault), "status", "--porcelain", "--", ".", *excludes],
@@ -323,76 +342,49 @@ def vault_has_uncommitted_changes(vault: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() != ""
 
 
-def research_queue_has_unchecked(queue_path: Path) -> bool:
-    """True iff *queue_path* exists and contains at least one ``- [ ]`` line."""
-    if not queue_path.exists():
-        return False
-    try:
-        with queue_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("- [ ]"):
-                    return True
-    except OSError:
-        return False
-    return False
+def research_wanted(vault: Path) -> bool:
+    """Whether the lab has work a research run could do.
 
+    True first while the lab migration's grouping is pending (``.scout-state/lab-migration.json`` says
+    ``grouping-pending``): a research run owes the move off the old queue, whatever the lab looks like. A
+    marker that cannot be read allows research and says so on stderr, as an unreadable lab does.
 
-def _item_status(path: Path) -> str | None:
-    """Read the frontmatter ``status:`` of a per-file queue item (lowercased), or None."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    if not text.startswith("---"):
-        return None
-    # scan the leading frontmatter block (between the first two '---' fences)
-    lines = text.splitlines()
-    for line in lines[1:]:
-        if line.strip() == "---":
-            break
-        m = re.match(r"\s*status\s*:\s*(\S+)", line)
-        if m:
-            return m.group(1).strip().lower()
-    else:
-        return None  # no closing fence → malformed frontmatter, treat as no status
-    return None  # closing fence found, no status key
+    Otherwise true when any of these holds (spec §7):
 
+    * a thread is ``active`` and not private: a normal thread is always worth a run (this also covers a
+      due experiment, which only runs in an active thread);
+    * an ``active`` or ``paused`` thread of any visibility has an owner comment still waiting for a reply (a
+      verified one, :mod:`scout.lab.vouch`: a line a run wrote by hand can't start another run);
+    * fewer than ``lab.max_open_proposals`` threads are ``proposed``, so Scout may propose another.
 
-def _private(vault: Path, path: Path, policy: Policy) -> bool:
-    """Whether ``path`` (inside ``vault``) is labelled private, by the engine's classifier.
-
-    Anything the classifier can't place (a path outside the vault) counts as
-    private: a research run may not take it as a target.
+    A vault with no lab folder has no threads, so Scout may propose its first. A lab that cannot be read
+    allows research and says so on stderr: a broken lab must not silence the run that could report it.
     """
+    # Imported here: the heartbeat fires every 30 minutes and its cold start is measured.
     try:
-        rel = normalize_rel(vault, path)
-    except ValueError:
+        from scout.lab import migration
+
+        pending = migration.read_state(vault)
+    except Exception as exc:  # noqa: BLE001 - a broken marker must not silence research
+        print(f"heartbeat: lab migration marker unreadable ({type(exc).__name__}); research allowed", file=sys.stderr)
         return True
-    return label_file(vault, rel, policy).visibility == "private"
+    if pending is not None and pending.state == "grouping-pending":
+        return True
+    try:
+        from scout.lab import ops, summary
 
-
-def research_queue_has_open(vault: Path) -> bool:
-    """True iff the research queue has at least one open item a research run may take.
-
-    Current per-file format: any ``knowledge-base/research-queue/*.md`` with
-    frontmatter ``status: open`` or ``in-progress``. Falls back to the legacy
-    single-file ``research-queue.md`` (``- [ ]`` lines) for pre-migration vaults.
-
-    Private items are ignored (#453, spec §4.2/§6.3): a research run may not
-    research a private entity, so a queue holding only private items gives it
-    nothing to do. The label is the engine classifier's, same as ``scoutctl kb``.
-    """
-    policy = load_policy(vault)
-    queue_dir = vault / _RESEARCH_QUEUE_DIR_REL
-    if queue_dir.is_dir():
-        try:
-            items = sorted(queue_dir.glob("*.md"))
-        except OSError:
-            return False
-        return any(_item_status(i) in ("open", "in-progress") and not _private(vault, i, policy) for i in items)
-    # Legacy single-file fallback (pre-migration vaults only):
-    legacy = vault / _RESEARCH_QUEUE_REL
-    return research_queue_has_unchecked(legacy) and not _private(vault, legacy, policy)
+        doc = summary.lab_list(vault, None, full=True)
+        limit = int(ops._lab_settings(vault).get("max_open_proposals", ops.DEFAULT_MAX_OPEN_PROPOSALS))
+    except Exception as exc:  # noqa: BLE001 - any failure reading the lab allows research
+        print(f"heartbeat: lab unreadable ({type(exc).__name__}); research allowed", file=sys.stderr)
+        return True
+    for row in doc["threads"]:
+        status = row["status"]
+        if status == "active" and row["visibility"] != "private":
+            return True
+        if status in ("active", "paused") and row["unanswered_comments"] > 0:
+            return True
+    return int(doc["needs_you"]["proposals"]) < limit
 
 
 def run_budget_check(scoutctl_bin: str | None = None) -> int:
@@ -439,7 +431,7 @@ def decide(
     budget_ok: bool,
     session_already_running: bool,
     uncommitted_vault_changes: bool,
-    research_queue_open: bool,
+    research_wanted: bool,
     research_runner: Path,
     dreaming_runner: Path,
 ) -> Decision:
@@ -483,7 +475,7 @@ def decide(
 
     pick_research = (
         stats.hours_since_research >= config.research_min_gap_hours
-        and research_queue_open
+        and research_wanted
         and research_runner.is_file()
         and os.access(research_runner, os.X_OK)
     )
@@ -512,6 +504,12 @@ def decide(
 # ----- launch -------------------------------------------------------------
 
 
+def _on_unsafe(log_path: Path) -> safe_write.OnUnsafe:
+    """A link a run put at the heartbeat log is removed and made again, never followed, and recorded beside it:
+    refusing would stop every heartbeat launch."""
+    return events.unsafe_file_recorder(log_path.parent, kind="heartbeat.unsafe_file_replaced", source="heartbeat")
+
+
 def launch_runner(runner: Path, *, vault: Path, log_path: Path) -> int:
     """Spawn *runner* fully detached, appending stdout/stderr to *log_path*.
 
@@ -522,12 +520,16 @@ def launch_runner(runner: Path, *, vault: Path, log_path: Path) -> int:
     makes the run read the vault as the owner's unattended reader (#453, spec
     §6.2), whatever runner it is. Returns the child's PID.
     """
+    from scout import run_id as run_ids
+
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("a", encoding="utf-8") as log_fh:
+    env = {**os.environ, "SCOUT_TRIGGER": "heartbeat", "SCOUT_READER": "autonomous"}
+    run_ids.for_spawn(env)  # the run's own id (#941)
+    with safe_write.open_append(log_path, on_unsafe=_on_unsafe(log_path)) as log_fh:
         proc = subprocess.Popen(
             [str(runner)],
             cwd=str(vault),
-            env={**os.environ, "SCOUT_TRIGGER": "heartbeat", "SCOUT_READER": "autonomous"},
+            env=env,
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
@@ -556,7 +558,7 @@ def _log_line(log_path: Path, reason: str, tz_name: str | None = None) -> None:
         stamp = datetime.now().isoformat(timespec="minutes")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with log_path.open("a", encoding="utf-8") as f:
+        with safe_write.open_append(log_path, on_unsafe=_on_unsafe(log_path)) as f:
             f.write(f"[{stamp}] {reason}\n")
     except OSError:
         pass
@@ -607,7 +609,7 @@ def run(
         session_already_running=scout_session_running(),
         # Skip the git probe entirely when its answer cannot trigger a launch.
         uncommitted_vault_changes=config.dirty_tree_triggers and vault_has_uncommitted_changes(target),
-        research_queue_open=research_queue_has_open(target),
+        research_wanted=research_wanted(target),
         research_runner=research_runner,
         dreaming_runner=dreaming_runner,
     )
@@ -657,8 +659,7 @@ __all__ = [
     "load_config_with_issues",
     "main",
     "read_tracker_stats",
-    "research_queue_has_open",
-    "research_queue_has_unchecked",
+    "research_wanted",
     "run",
     "run_budget_check",
     "scout_session_running",

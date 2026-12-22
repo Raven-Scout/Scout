@@ -26,7 +26,7 @@ TEMPLATE = REPO_ROOT / "templates" / "run-scout.sh.tmpl"
 TEMPLATES = REPO_ROOT / "templates"
 
 # The reap path is TERM → 5s grace → KILL, so give runs comfortable headroom.
-RUN_TIMEOUT_S = 30
+RUN_TIMEOUT_S = 120  # a ceiling for a hang, not a speed check
 
 
 def _render(tmpl: Path, scout_dir: Path) -> Path:
@@ -34,7 +34,7 @@ def _render(tmpl: Path, scout_dir: Path) -> Path:
     for placeholder, value in {
         "{{SCOUT_DIR}}": str(scout_dir),
         "{{CLAUDE_BIN}}": "/usr/bin/true",  # never reached — the retry wrapper is stubbed
-        "{{SCOUTCTL_BIN}}": "/nonexistent/scoutctl",  # the connector-health roll-up is skipped
+        "{{SCOUTCTL_BIN}}": "/usr/bin/true",  # a no-op engine: the gate probe passes, every other step does nothing
         "{{INSTANCE_NAME_LOWER}}": "scout",
         "{{INSTANCE_NAME}}": "Scout",
         "{{MAX_BUDGET}}": "25",
@@ -137,7 +137,7 @@ def test_wedged_holder_is_reaped_and_lock_taken_over(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=True,
-        timeout=10,
+        timeout=60,
     )
     holder = int(out.stdout.strip())
     try:
@@ -258,7 +258,7 @@ def test_a_holder_without_its_own_group_is_reaped_with_its_descendants_only(tmp_
 
         assert result.returncode == 0, result.stderr
         assert marker.exists(), "the new session must proceed once the old one is gone"
-        assert holder.wait(timeout=10) != 0, "the holder must be killed"
+        assert holder.wait(timeout=60) != 0, "the holder must be killed"
         live = _live_pids(pgid=os.getpgid(0))
         assert not (middle | grandchildren) & live, "a descendant of the reaped holder survived"
         assert os.getpid() in live

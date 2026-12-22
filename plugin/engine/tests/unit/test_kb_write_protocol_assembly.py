@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from scout.action_items.precommit import SECTION_ORDER
 from scout.scripts.bootstrap import BootstrapConfig, _assemble
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -25,7 +26,6 @@ def _cfg(tmp_path: Path) -> BootstrapConfig:
         enabled_connectors=set(),
         connector_inputs={},
         skip_jobs=True,
-        skip_claude=True,
     )
 
 
@@ -38,13 +38,14 @@ def test_write_protocol_in_every_brain(kind: str, tmp_path: Path) -> None:
 
 def test_dreaming_has_shrink_pass(tmp_path: Path) -> None:
     text = _assemble(_cfg(tmp_path), "DREAMING")
-    assert "Step 2a-shrink" in text and "scoutctl kb lint --report" in text
+    assert "Step 2a-shrink" in text and "scoutctl kb structure --next" in text
 
 
 def test_shrink_pass_never_targets_daily_files_or_legacy_session_log(tmp_path: Path) -> None:
     text = _assemble(_cfg(tmp_path), "DREAMING")
     shrink = text[text.index("Step 2a-shrink") : text.index("### Step 2b")]
-    assert "Never shrink a daily action-items file" in shrink
+    assert "Only a project page is a target" in shrink
+    assert "Never rebuild a daily action-items file" in shrink
     assert "`knowledge-base/session-log.md`" in shrink
 
 
@@ -68,9 +69,12 @@ def test_digest_stays_a_capped_section_in_the_daily_file(tmp_path: Path) -> None
         assert "## 📋 Scout Digest — " in text
         assert "bottom of today's action-items file" in text
         assert "6 KB" in text
+    # The fixed section order is the file-format template (#931), and the `layout` pre-commit check enforces it.
     skill = _assemble(_cfg(tmp_path), "SKILL")
-    fixed = skill[skill.index("**Fixed sections, in order:**") :].split("\n", 1)[0]
-    assert fixed.index("`## 📋 Scout Digest`") < fixed.index("`## 🪵 Run notes")
+    template = skill[skill.index("Its fixed sections, in this order") :].split("\n```\n", 1)[0]
+    assert template.index("\n## 📋 Scout Digest — ") < template.index("\n## 🪵 Run notes")
+    order = [name for _, name in SECTION_ORDER]
+    assert order.index("📋 Scout Digest") == len(order) - 2 and order[-1].startswith("🪵 Run notes")
 
 
 @pytest.mark.parametrize("kind", ["SKILL", "DREAMING", "RESEARCH"])

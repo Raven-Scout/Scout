@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -27,14 +28,20 @@ import pytest
 from scout import health
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
-RUN_TIMEOUT_S = 60
+# A hang guard, not a speed check: one slot takes 1-2 s here and 7-15 s on a GitHub macOS runner, and four runs hit
+# a 60 s limit there on loaded runners in two days, with nothing hung (#921).
+RUN_TIMEOUT_S = 300
 SLOT = "morning-briefing"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-# Runs this checkout's engine for `scoutctl budget …`; records every other call.
+# Runs this checkout's engine for `scoutctl budget …` and the integrity check's `sandbox snapshot|verify`;
+# answers `agent-runtime resolve` as an engine with no runtime set does (else the run records a resolve fallback,
+# which health reports: #652 S7); records every other call.
 SCOUTCTL_STUB = """#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:2] == ["budget"]:
+if sys.argv[1:3] == ["agent-runtime", "resolve"]:
+    print("claude-code")
+if sys.argv[1:2] == ["budget"] or sys.argv[1:3] in (["sandbox", "snapshot"], ["sandbox", "verify"]):
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -107,15 +114,22 @@ def _run_slot(vault: Path) -> None:
     runner = _render(TEMPLATES / "run-scout.sh.tmpl", vault / "run-scout.sh", vault)
     fake_bin = vault.parent / "fakebin"
     env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
-    result = subprocess.run(
+    env["SCOUT_RUN_SANDBOX"] = "off"  # the runners' write sandbox needs a real engine (tests/conftest.py)
+    proc = subprocess.Popen(
         [str(runner)],
         env={**env, "PATH": f"{fake_bin}{os.pathsep}{env['PATH']}", "SCOUT_FORCE_MODE": SLOT},
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=RUN_TIMEOUT_S,
-        check=False,
+        start_new_session=True,  # so a hung run's children go with it
     )
-    assert result.returncode == 0, result.stderr
+    try:
+        _, stderr = proc.communicate(timeout=RUN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise
+    assert proc.returncode == 0, stderr
 
 
 def _jsonl(path: Path) -> list[dict]:
@@ -130,8 +144,10 @@ def _sessions(vault: Path) -> int:
 def test_a_weekly_limit_holds_every_slot_until_its_date(vault: Path, lifts: datetime) -> None:
     _run_slot(vault)  # the session runs and fails on the weekly limit
 
-    (tracked,) = _jsonl(vault / ".scout-logs" / "usage-tracker.jsonl")
-    assert tracked["type"] == "rate_limit"
+    # The rate-limit row, beside the runner's cost row (scoutctl budget record-run).
+    tracker_rows = _jsonl(vault / ".scout-logs" / "usage-tracker.jsonl")
+    (tracked,) = [r for r in tracker_rows if r.get("type") == "rate_limit"]
+    assert [r["source"] for r in tracker_rows if r is not tracked] == ["runner"]
     assert tracked["resets_at"] == health.iso_z(lifts)
     (failed,) = _jsonl(vault / ".scout-logs" / "run-outcomes.jsonl")
     assert (failed["outcome"], failed["failure_class"]) == ("failed", "rate_limited")
@@ -143,6 +159,8 @@ def test_a_weekly_limit_holds_every_slot_until_its_date(vault: Path, lifts: date
     assert _sessions(vault) == 1  # no session started after the first
     rows = _jsonl(vault / ".scout-logs" / "run-outcomes.jsonl")
     assert [r["outcome"] for r in rows] == ["failed", "skipped_budget", "skipped_budget", "skipped_budget"]
+    # Each skip says a usage limit held it, so the scheduler offers its slot again at the reset (#919).
+    assert [r.get("skip_reason") for r in rows] == [None, "usage_limit", "usage_limit", "usage_limit"]
     run_logs = sorted((vault / ".scout-logs").glob("scout-*.log"))
     assert any(f"backing off until {health.iso_z(lifts)}" in p.read_text(encoding="utf-8") for p in run_logs)
 
@@ -153,19 +171,26 @@ def test_health_reads_the_held_slots_as_one_pause(vault: Path, lifts: datetime) 
 
     report = health.evaluate(vault, now=datetime.now(UTC))
 
-    assert report.severity == "yellow"
-    assert [(f.id, f.severity) for f in report.findings] == [(health.PAUSED_FINDING_ID, "yellow")]
-    assert f"runs paused until {health.iso_z(lifts)}" in report.findings[0].summary
+    # The pause is for your information; the only quick fix is that the suite's runners have
+    # SCOUT_RUN_SANDBOX=off (spec 2026-12-12).
+    groups = {f.id: f.group for f in report.findings}
+    assert groups[health.PAUSED_FINDING_ID] == "fyi"
+    assert [i for i, g in groups.items() if g not in ("fyi", "guarded")] == ["runs.sandbox_env_off"]
+    paused = next(f for f in report.findings if f.id == health.PAUSED_FINDING_ID)
+    assert f"runs paused until {health.iso_z(lifts)}" in paused.summary
 
 
 def test_the_slot_after_the_reset_runs_again(vault: Path, lifts: datetime) -> None:
     """The pause ends on its own: once the reset has passed, the gate lets a session start."""
     _run_slot(vault)
     tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
-    (row,) = _jsonl(tracker)
+    rows = _jsonl(tracker)
     past = datetime.now(UTC) - timedelta(days=4)
-    row.update(ts=health.iso_z(past - timedelta(hours=1)), resets_at=health.iso_z(past))
-    tracker.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    for row in rows:  # the rate-limit row and the runner's cost row, both moved 4 days back
+        row["ts"] = health.iso_z(past - timedelta(hours=1))
+        if row.get("type") == "rate_limit":
+            row["resets_at"] = health.iso_z(past)
+    tracker.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
     _run_slot(vault)
 

@@ -16,7 +16,9 @@ check can't be skipped:
     ``SCOUT_MODE`` set, or a reader other than exactly ``owner``): a hit
     denies the call with the field and line numbers only, records the block in
     ``.scout-logs/kb-reads.jsonl`` and a ``privacy.outbound_blocked`` event;
-    a payload or vault that can't be checked denies too.
+    a payload or vault that can't be checked denies too, and so does a check
+    that runs past :data:`DEADLINE_S` (Claude Code lets a timed-out hook's call
+    through, so the gate can't leave that to hooks.json's timeout).
   - **The owner's interactive sessions get a warning, not a block**: a hit
     shows a warning to the owner and to the session and lets the call go on
     (normal permission prompts still apply), with an audit row
@@ -34,14 +36,16 @@ import json
 import os
 import re
 import sys
+import threading
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths
+from scout import error_log, paths
 
 GATE = "outbound-gate"
 MARK = f"[scout:{GATE}]"
+DEADLINE_S = 10.0  # hooks.json gives the hook 15 s; a timed-out hook lets the call through
 
 # A service prefix (`slack_read_channel`), then a read verb. Only known prefixes are skipped, so
 # `create_list` and `add_list_record` stay writes.
@@ -82,11 +86,16 @@ def _strings(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
 
 def flagged_fields(vault: Path, tool_input: Mapping[str, Any], surface: str) -> dict[str, list[int]]:
     """Field → line numbers that name a private note. Never the matched text."""
-    from scout.kb.outbound import check_outbound
+    from scout.kb import outbound
 
+    # Once for the call, not once per field: building the terms walks the vault (about a second on
+    # a mature one), so a call with eleven strings used to run past DEADLINE_S.
+    terms = outbound.outbound_terms(vault, surface)
     out: dict[str, list[int]] = {}
+    if terms is None:
+        return out
     for field, text in _strings(tool_input):
-        lines = check_outbound(vault, text, surface)
+        lines = outbound.find_mentions(text, terms, allow_markers=False)
         if lines:
             out[field] = lines
     return out
@@ -136,8 +145,8 @@ def _record(
                 source=f"hook:{GATE}",
                 payload={"surface": surface, "tool": tool, "fields": dict(found)},
             )
-    except Exception:  # noqa: BLE001, S110 - the decision stands without its record
-        pass
+    except Exception:  # noqa: BLE001 - the decision stands without its record
+        error_log.record("hook:outbound-gate:record", vault=vault)
 
 
 def _deny(reason: str) -> dict[str, Any]:
@@ -184,6 +193,7 @@ def decide(payload: Mapping[str, Any], *, scheduled: bool, reader: str) -> dict[
             raise LookupError("no Scout vault to check against")
         found = flagged_fields(vault, tool_input, surface)
     except Exception as exc:  # noqa: BLE001 — a run fails closed, the owner is warned
+        error_log.record("hook:outbound-gate", exc)
         why = f"Scout's outbound privacy check could not run ({type(exc).__name__})"
         if scheduled:
             return _deny(
@@ -212,15 +222,46 @@ def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -
     try:
         payload = json.load(src)
     except Exception:  # noqa: BLE001
+        error_log.record("hook:outbound-gate:payload")
         payload = None
     if not isinstance(payload, dict):
         payload = {}
     return decide(payload, scheduled=scheduled, reader=resolve_reader(None, env))
 
 
-def main() -> int:
-    """CLI entry point: scoutctl hook outbound-gate."""
+def _out_of_time(scheduled: bool) -> dict[str, Any]:
+    why = f"Scout's outbound privacy check ran out of time ({DEADLINE_S:.0f} s)"
+    if scheduled:
+        return _deny(
+            f"{MARK} {why}, so this call is blocked in a scheduled run. Put the content in the daily "
+            "file or the owner's Telegram chat instead, and say so in the run notes."
+        )
+    return _warn(f"{MARK} Warning: {why}; this call was not checked for private content.")
+
+
+def main(*, deadline_s: float | None = None) -> int:
+    """CLI entry point: scoutctl hook outbound-gate.
+
+    Claude Code lets a call through when a PreToolUse hook times out, and drops
+    the hook's output (hooks reference, "Timeouts"). So the gate keeps its own
+    deadline, inside hooks.json's 15 s: past it, a run is denied and the owner
+    warned, exactly as when the check can't run.
+    """
+    from scout.kb.reader import is_scheduled
+
+    lock = threading.Lock()
+
+    def expire() -> None:
+        if lock.acquire(blocking=False):
+            print(json.dumps(_out_of_time(is_scheduled(os.environ))), flush=True)
+            os._exit(0)
+
+    timer = threading.Timer(DEADLINE_S if deadline_s is None else deadline_s, expire)
+    timer.daemon = True
+    timer.start()
     decision = run()
+    lock.acquire()  # held by expire() only on its way to exiting
+    timer.cancel()
     if decision is not None:
         print(json.dumps(decision))
     return 0

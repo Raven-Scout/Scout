@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,7 +56,7 @@ def _fake_claude(scout_dir: Path, *, first_attempt_output: str, first_attempt_ex
     times the wrapper invoked it.
     """
     counter = scout_dir / "attempts.count"
-    bin_path = scout_dir / "fake-claude.sh"
+    bin_path = scout_dir / "claude-fake.sh"
     bin_path.write_text(
         "#!/bin/bash\n"
         f'COUNTER="{counter}"\n'
@@ -175,6 +176,351 @@ def test_retries_on_enotfound_in_the_sibling_wording(tmp_path: Path) -> None:
     assert _attempts(scout_dir) == 2, "wrapper should have retried after the DNS failure"
 
 
+@pytest.mark.parametrize(
+    "output",
+    [
+        "API Error: Unable to connect to API (FailedToOpenSocket)",
+        (
+            "API Error: 500 Internal server error. This is a server-side issue, "
+            "usually temporary \u2014 try again in a moment."
+        ),
+    ],
+)
+def test_retries_on_socket_open_failure_and_server_500(tmp_path: Path, output: str) -> None:
+    """Both signatures killed a real scheduled run unretried; the 500's own text says try again."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2, f"wrapper should have retried after: {output}"
+
+
+# The sign-in race, as a synthetic line: the CLI's real one names the account's email.
+AUTH_RACE_LINE = (
+    "Claude Code couldn't verify your sign-in with Anthropic yet (its sign-in token was still being "
+    "refreshed, often by another Claude Code process), so it couldn't load your organization's settings "
+    "for alex@example.com."
+)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param(AUTH_RACE_LINE, id="observed-wording"),
+        pytest.param(AUTH_RACE_LINE.replace("'", "’"), id="curly-apostrophe"),
+        pytest.param(f"Error: {AUTH_RACE_LINE}", id="error-prefix"),
+        pytest.param(
+            "Claude Code couldn't confirm your account (its sign-in token was still being refreshed).",
+            id="cause-clause",
+        ),
+    ],
+)
+def test_retries_on_the_sign_in_race(tmp_path: Path, output: str) -> None:
+    """Another Claude Code process refreshing the shared login makes a run exit 1 in seconds.
+
+    Regression context (2026-11-17): one vault lost two scheduled runs to it in a day, each
+    3 s long, both "not classified as transient". The login was fine: a retry a minute later works.
+    """
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2
+    log = log_file.read_text()
+    assert "Transient API error detected" in log
+    assert "Authentication failure" not in log
+
+
+def test_a_sign_in_race_that_persists_is_bounded(tmp_path: Path) -> None:
+    """The race is retried, not waited out forever: SCOUT_RETRY_MAX still ends the run."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    counter = scout_dir / "attempts.count"
+    fake = scout_dir / "claude-fake.sh"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n + 1)) > "{counter}"\n'
+        f"echo {AUTH_RACE_LINE!r}\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 2
+    assert "Retry exhausted: 2 attempts" in log_file.read_text()
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Not logged in · Please run /login",
+        "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+        # Mentions the sign-in, but not the race: a login that can't be verified at all.
+        "Claude Code couldn't verify your sign-in with Anthropic.",
+        # The session's own output quoting the race (a briefing about last night's runs) is not one.
+        "- Two runs failed: Claude Code couldn't verify your sign-in with Anthropic yet, so they stopped.",
+        "Summary: the sign-in token was still being refreshed by another process.",
+        "  Claude Code couldn't verify your sign-in with Anthropic yet (quoted, indented)",
+    ],
+)
+def test_a_real_signed_out_state_or_a_quote_is_not_taken_for_the_race(tmp_path: Path, output: str) -> None:
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1, "a signed-out state, or a quote of the race, must not be retried"
+
+
+# Claude Code's managed-settings gate, as the CLI (2.1.x) words it. Synthetic: the real line names the
+# account's organization where this says Acme Co.
+ORG_SETTINGS_LINE = (
+    "Claude Code is still loading your organization's settings. Acme Co requires them before a session can "
+    "start; this usually takes a few seconds."
+)
+_ORG_TAIL = "Acme Co requires them before a session can start. Try again; check https://status.anthropic.com"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param(ORG_SETTINGS_LINE, id="observed-wording"),
+        pytest.param(ORG_SETTINGS_LINE.replace("'", "’"), id="curly-apostrophe"),
+        pytest.param(f"Error: {ORG_SETTINGS_LINE}", id="error-prefix"),
+        pytest.param(
+            f"Claude Code couldn't load your organization's settings (timed out). {_ORG_TAIL}", id="timed-out"
+        ),
+        pytest.param(
+            "Claude Code couldn't load your organization's settings: Anthropic returned an error (HTTP 503). "
+            f"{_ORG_TAIL}",
+            id="server-error",
+        ),
+        pytest.param(
+            "Claude Code couldn't load your organization's settings: Anthropic asked it to retry shortly "
+            f"(HTTP 429). {_ORG_TAIL}",
+            id="retry-shortly",
+        ),
+        pytest.param(
+            "Claude Code couldn't reach Anthropic to load your organization's settings (could not connect). "
+            "Acme Co requires them before a session can start. Check your network connection and retry.",
+            id="could-not-connect",
+        ),
+    ],
+)
+def test_retries_while_the_organizations_settings_are_not_loaded(tmp_path: Path, output: str) -> None:
+    """An account whose organization publishes managed settings can't start a session until they load.
+
+    Regression context (2026-11-26): a morning briefing printed that Claude Code was "still loading your
+    organization's settings", exited 1 with $0.00 spent and no session, and the wrapper logged "Failure
+    not classified as transient — no retry". Nothing was wrong: a later attempt starts normally.
+    """
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2
+    log = log_file.read_text()
+    assert "Transient API error detected" in log
+    assert "not classified as transient" not in log
+
+
+def test_settings_that_never_load_are_bounded_by_the_retry_budget(tmp_path: Path) -> None:
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    counter = scout_dir / "attempts.count"
+    fake = scout_dir / "claude-fake.sh"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n + 1)) > "{counter}"\n'
+        f"echo {ORG_SETTINGS_LINE!r}\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 2
+    assert "Retry exhausted: 2 attempts" in log_file.read_text()
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # The gate's endings that a retry can't fix.
+        "Claude Code couldn't load your organization's settings: the reply came from a network proxy, not Anthropic.",
+        "Claude Code couldn't apply your organization's managed settings: none of the settings the server "
+        "returned could be applied as written.",
+        "Claude Code couldn't load your organization's settings because of an internal error.",
+        "Acme Co doesn't allow Claude Code for this account. Ask an admin of your organization.",
+        # The session's own output quoting the message is not the message.
+        f"- Yesterday's briefing failed: {ORG_SETTINGS_LINE}",
+        f"  {ORG_SETTINGS_LINE}",
+    ],
+)
+def test_a_settings_failure_a_retry_cannot_fix_or_a_quote_is_not_retried(tmp_path: Path, output: str) -> None:
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1
+
+
+def _hanging_vault(tmp_path: Path, *, hang_attempts: int, hang_s: int) -> tuple[Path, Path, dict[str, str], list[str]]:
+    """A vault with a transcript folder (so exec watches it) and a `claude` whose first attempts hang.
+
+    Returns the vault, its run log, the environment and the wrapper's arguments: the real
+    `scoutctl agent-runtime exec` in front of the fake. The fake counts the attempt before it hangs, and the
+    wait is 3 s, so a loaded runner can't stop an attempt before it was counted.
+    """
+    home = tmp_path / "home"
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    # The vault's transcript folder, as Claude Code names it, holding one transcript from an earlier run.
+    projects = home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(scout_dir))
+    projects.mkdir(parents=True)
+    old = projects / "earlier.jsonl"
+    old.write_text("{}\n", encoding="utf-8")
+    os.utime(old, (1_700_000_000, 1_700_000_000))
+    os.utime(projects, (1_700_000_000, 1_700_000_000))
+    counter = scout_dir / "attempts.count"
+    fake = scout_dir / "claude-fake.sh"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'n=$(cat "{counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{counter}"\n'
+        f'if [ "$n" -le {hang_attempts} ]; then sleep {hang_s}; fi\n'
+        'echo "session complete"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_"))}
+    for name in ("CLAUDE_CONFIG_DIR", "SCOUT_SESSION_START_ACTION", "SCOUT_START_TIMEOUT_RETRIED"):
+        env.pop(name, None)
+    env.update(
+        HOME=str(home),
+        SCOUT_DATA_DIR=str(scout_dir),
+        SCOUT_AGENT_RUNTIME="claude-code",
+        SCOUT_RETRY_BACKOFF_S="0",
+        SCOUT_RETRY_MAX="2",
+        SCOUT_SESSION_START_TIMEOUT_S="3",
+        SCOUT_NO_CAFFEINATE="1",
+    )
+    exec_argv = [sys.executable, "-P", "-m", "scout.cli", "agent-runtime", "exec", "--runtime", "claude-code"]
+    flags = ["--bin", str(fake), "--model", "sonnet", "--name", "scout-morning-briefing-x", "-p", "go"]
+    return scout_dir, scout_dir / "run.log", env, [*exec_argv, *flags]
+
+
+def _run_hanging(script: Path, scout_dir: Path, log_file: Path, env: dict[str, str], args: list[str]):
+    return subprocess.run(
+        [str(script), str(log_file), *args], env=env, cwd=scout_dir, capture_output=True, text=True, timeout=180
+    )
+
+
+def test_an_attempt_that_starts_no_session_is_recorded_not_stopped_by_default(tmp_path: Path) -> None:
+    """Record-only (review of #875): exec says the attempt would have been stopped, and the attempt goes on."""
+    scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=1, hang_s=8)
+    script = _render(TEMPLATE, scout_dir)
+
+    result = _run_hanging(script, scout_dir, log_file, env, args)
+
+    log = log_file.read_text()
+    assert result.returncode == 0, log
+    assert _attempts(scout_dir) == 1, "the slow attempt was left to finish"
+    assert "=== Scout session start watch: Claude Code started no session in 3 s of awake time" in log
+    assert "would have stopped this attempt (record-only" in log and "session complete" in log
+    assert "=== Scout session start timeout: " not in log and "Transient API error detected" not in log
+
+
+def test_with_the_stop_on_an_attempt_that_hangs_before_its_session_is_stopped_and_retried(tmp_path: Path) -> None:
+    """SCOUT_SESSION_START_ACTION=stop: exec stops the attempt (exit 75), the wrapper retries, attempt 2 runs."""
+    scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=1, hang_s=120)
+    script = _render(TEMPLATE, scout_dir)
+
+    result = _run_hanging(script, scout_dir, log_file, {**env, "SCOUT_SESSION_START_ACTION": "stop"}, args)
+
+    log = log_file.read_text()
+    assert result.returncode == 0, log
+    assert _attempts(scout_dir) == 2
+    assert "=== Scout session start timeout: Claude Code started no session in 3 s of awake time" in log
+    assert "Transient API error detected" in log and "session complete" in log
+
+
+def test_with_the_stop_on_every_attempt_hanging_ends_the_run_inside_the_retry_budget(tmp_path: Path) -> None:
+    scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=9, hang_s=120)
+    script = _render(TEMPLATE, scout_dir)
+
+    result = _run_hanging(script, scout_dir, log_file, {**env, "SCOUT_SESSION_START_ACTION": "stop"}, args)
+
+    log = log_file.read_text()
+    assert result.returncode == 75, log
+    assert _attempts(scout_dir) == 2
+    assert log.count("=== Scout session start timeout: ") == 2
+    assert "=== Retry exhausted: 2 attempts, last exit 75 ===" in log
+    assert "not classified as transient" not in log
+
+
+def test_the_stop_banner_without_its_exit_code_is_not_retried(tmp_path: Path) -> None:
+    """A session that fails some other way and prints the banner's words is not rerun whole."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
+    fake = _fake_claude(scout_dir, first_attempt_output=banner, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1
+    assert "not classified as transient" in log_file.read_text()
+
+
+def test_the_stop_banner_with_its_exit_code_is_retried(tmp_path: Path) -> None:
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
+    fake = _fake_claude(scout_dir, first_attempt_output=banner, first_attempt_exit=75)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2
+
+
 def test_existing_transient_pattern_still_retries(tmp_path: Path) -> None:
     """Guard: editing the regex alternation must not break a pre-existing pattern."""
     scout_dir = tmp_path / "Scout"
@@ -191,6 +537,27 @@ def test_existing_transient_pattern_still_retries(tmp_path: Path) -> None:
 
     assert result.returncode == 0, log_file.read_text()
     assert _attempts(scout_dir) == 2
+
+
+def test_retries_on_cloudflare_challenge_page(tmp_path: Path) -> None:
+    """Cloudflare's 403 challenge page is the edge refusing the request, not a rejected
+    credential: retry it, and don't print the re-authenticate banner (2026-11-13: a run
+    that had worked for five minutes died here and health said the login expired)."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(
+        scout_dir,
+        first_attempt_output="Failed to authenticate. API Error: 403 Attention Required! | Cloudflare",
+        first_attempt_exit=1,
+    )
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2
+    assert "Authentication failure" not in log_file.read_text()
 
 
 def test_does_not_retry_non_transient_error(tmp_path: Path) -> None:
@@ -454,10 +821,12 @@ def test_retry_that_dies_on_auth_gets_banner_and_notification(tmp_path: Path) ->
     assert len(_notifications(record)) == 1
 
 
-def test_pre_session_403_then_api_500_is_not_an_auth_failure(tmp_path: Path) -> None:
+def test_pre_session_403_then_api_400_is_not_an_auth_failure(tmp_path: Path) -> None:
+    # The session's own error is a non-auth, non-transient status. This used a 500
+    # until 500 became transient; a 400 keeps the case a single, unretried attempt.
     scout_dir, logs, script = _vault(tmp_path)
     fake_bin, record = _notifier_bin(tmp_path)
-    claude = _scripted_claude(scout_dir, output="API Error: 500 Internal server error", exit_code=1)
+    claude = _scripted_claude(scout_dir, output="API Error: 400 Bad Request", exit_code=1)
     log_file = logs / "scout-1.log"
     # What the runner writes before the session: hook output that happens to
     # quote an HTTP status from some other service.

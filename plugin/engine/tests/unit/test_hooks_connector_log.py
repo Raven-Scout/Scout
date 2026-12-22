@@ -181,19 +181,19 @@ def test_run_truncates_err_snippet_at_160_chars(tmp_path, monkeypatch):
 def test_run_surfaces_write_failure_instead_of_swallowing(tmp_path, monkeypatch, capsys):
     """A JSONL append failure is logged to stderr (not silently dropped), but
     still never breaks the session — run() returns the Event regardless (#38)."""
-    import pathlib
+    from scout import safe_write
 
     monkeypatch.setenv("SCOUT_MODE", "manual")
     monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
 
-    real_open = pathlib.Path.open
+    real_open = safe_write.open_append
 
-    def fail_jsonl_open(self, *args, **kwargs):
-        if "connector-calls-" in self.name:
+    def fail_jsonl_open(path, *args, **kwargs):
+        if "connector-calls-" in str(path):
             raise OSError("disk full")
-        return real_open(self, *args, **kwargs)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(pathlib.Path, "open", fail_jsonl_open)
+    monkeypatch.setattr(safe_write, "open_append", fail_jsonl_open)
 
     payload = json.dumps({"session_id": "x", "tool_name": "Read", "tool_response": {"isError": False}})
     event = run(stdin=io.StringIO(payload))
@@ -207,3 +207,15 @@ def test_run_surfaces_write_failure_instead_of_swallowing(tmp_path, monkeypatch,
 def test_command_presence_check_is_not_a_github_call():
     assert classify("Bash", {"command": "command -v gh"}) == "bash:command"
     assert classify("Bash", {"command": "command gh pr list"}) == "github"
+
+
+def test_custom_connectors_that_cant_be_read_label_nothing_custom(fake_data_dir: Path, monkeypatch):
+    """A broken custom-connector file never breaks the hook (#941 keeps it in the engine error log)."""
+    from scout.hooks import connector_log
+
+    def boom(*_a):
+        raise ValueError("bad yaml")
+
+    monkeypatch.setattr(cc, "bash_binaries", boom)
+    assert connector_log._custom_bash_connectors() == {}
+    assert classify("Bash", {"command": "gh pr list"}) == "github"

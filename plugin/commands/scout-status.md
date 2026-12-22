@@ -1,6 +1,6 @@
 ---
 name: scout-status
-description: Show the current state of your Scout installation — config, last runs, KB health, pending proposals, and wishlist status.
+description: Show the current state of your Scout installation — config, last runs, KB health, changes waiting for your OK, and wishlist status.
 ---
 
 # Scout Status Dashboard
@@ -73,11 +73,18 @@ The "Last briefing / consolidation / dreaming / research" lines come from `slots
 find "SCOUT_DIR/knowledge-base" -type f -name "*.md" | sort
 ```
 
-For each file found, read it and look for a line matching either:
-- `**Last verified:**`
-- `**Last updated:**`
+Set two kinds of file aside before checking: they are not live notes, and counting them hides the notes that need work. Paths here are relative to `knowledge-base/`, and matching ignores case. The words of a name are its parts split at every character that isn't a letter or a digit (`2026-03-invoice` → `2026`, `03`, `invoice`).
+- **Archived:** any file under a folder named exactly `archive` or `archived`, at any depth.
+- **Paperwork:** otherwise, a file under a folder named exactly `receipt`, `receipts`, `invoice` or `invoices`, or whose file name (without `.md`) or frontmatter `type:` has one of those four as a word. Under a folder named `personal`, at any depth, the same three checks also take `certificate`, `certificates`, `estimate`, `estimates`, `warranty`, `warranties`, `payslip` and `payslips`. Outside `personal/` those words name live work notes (`tls-certificate-rotation`), so they don't count there. Reports are live notes everywhere.
 
-Extract the date from that line. Compare it to today's date to determine staleness.
+Count each kind, and don't check its files for staleness. Check every other file as below.
+
+For each file found, read it and take its date from the first of:
+- the frontmatter `last_verified:` or `last_updated:` key (the newer of the two)
+- a `**Last verified:**` line (older files)
+- a `**Last updated:**` line (older files)
+
+Extract the date. Compare it to today's date to determine staleness.
 
 Staleness thresholds (apply per-file based on its content — if no priority signal is obvious, default to medium):
 
@@ -89,22 +96,28 @@ Staleness thresholds (apply per-file based on its content — if no priority sig
 
 Files without any date marker count as "unknown" — flag them separately but do not count them as stale.
 
-### 3c. Pending Proposals
+### 3c. Changes Waiting for Your OK
 
-Read `SCOUT_DIR/dreaming-proposals.md`.
+Read the changes map:
 
-Look for proposal blocks with status `Pending` or `Approved` (i.e., not yet `Applied` or `Rejected`). A proposal block typically looks like:
-
+```bash
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/scout-plugin}"
+# Fallback only: a Raven-Scout/Scout monorepo clone at ~/scout-plugin keeps the plugin under plugin/.
+if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$PLUGIN_ROOT/plugin/.claude-plugin/plugin.json" ]; then PLUGIN_ROOT="$PLUGIN_ROOT/plugin"; fi
+SCOUTCTL="$PLUGIN_ROOT/.venv/bin/scoutctl"; [ -x "$SCOUTCTL" ] || SCOUTCTL="$HOME/.local/bin/scoutctl"
+"$SCOUTCTL" changes --json --since 30d || echo "CHANGES_UNAVAILABLE"
 ```
-### Proposal N: ...
-**Status:** Pending
-```
 
-Count how many Pending and Approved proposals exist.
+Scout changes its own instructions directly; only a governance change (one to what Scout may do on its own) waits for the user's OK. From the JSON:
+
+- **Waiting for your OK:** each item in `needs_ok` — its `summary` and its reason (`why_gloss`, else `why`).
+- **Suspect:** each change whose `test.suspect` is true and that isn't undone (`test.rolled_back_by` is null) — a test found it may have hurt.
+
+If the output contains `CHANGES_UNAVAILABLE`, report the changes map as unavailable. If an older vault still has `SCOUT_DIR/dreaming-proposals.md`, also count its proposals with status `Approved` that aren't `Applied`: runs still apply those.
 
 ### 3d. Wishlist
 
-Read every `*.md` file in `SCOUT_DIR/docs/wishlist/` (if the directory exists). Each file is one item with YAML frontmatter — the `status:` field is the state (`open` | `in-progress` | `done` | `dropped`).
+Read every `*.md` file in `SCOUT_DIR/docs/wishlist/` (if the directory exists), not its `progress/` folder, which holds each item's progress log. Each file is one item with YAML frontmatter — the `status:` field is the state (`open` | `in-progress` | `done` | `dropped`).
 
 Collect the active items: `status: open` (new) and `status: in-progress`. Exclude `done` and `dropped`.
 
@@ -141,7 +154,7 @@ Then verify three properties of `SCOUTCTL_BIN`:
 
 1. **Exists** — `[ -e "$SCOUTCTL_BIN" ]`. If not, flag as a broken plist.
 2. **Executable** — `[ -x "$SCOUTCTL_BIN" ]`. If not, flag.
-3. **Not under a TCC-protected dir** (after resolving symlinks). Resolve with `RESOLVED=$(readlink -f "$SCOUTCTL_BIN" 2>/dev/null || python3 -c "import os,sys;print(os.path.realpath(sys.argv[1]))" "$SCOUTCTL_BIN")`. Then check:
+3. **Not under a TCC-protected dir** (after resolving symlinks). Resolve with `RESOLVED=$(readlink -f "$SCOUTCTL_BIN" 2>/dev/null || python3 -I -c "import os,sys;print(os.path.realpath(sys.argv[1]))" "$SCOUTCTL_BIN")`. Then check:
    ```bash
    case "$RESOLVED" in
        "$HOME/Documents/"*|"$HOME/Desktop/"*|"$HOME/Downloads/"*) flag ;;
@@ -194,6 +207,14 @@ SCOUTCTL="$PLUGIN_ROOT/.venv/bin/scoutctl"; [ -x "$SCOUTCTL" ] || SCOUTCTL="$HOM
 
 Store both results for rendering in the dashboard below.
 
+Then, only when `<SCOUT_DIR>/.scout-state/triggers.yaml` exists and names a `source: telegram` trigger, check the inbound Telegram poller:
+
+```bash
+SCOUT_DATA_DIR="$SCOUT_DIR" "$SCOUTCTL" telegram inbound-status --json || echo "INBOUND_STATUS_UNAVAILABLE"
+```
+
+Render its `counts`, `last_poll_at` and `last_error` as one `Telegram inbound:` line in the dashboard (a non-null `last_error` gets a ⚠️). Skip the line when the trigger isn't configured.
+
 ### 3g. Run health
 
 The runners record how every scheduled run ended in `.scout-logs/run-outcomes.jsonl`, and the scheduler records every fire, both outside Claude, so a run that dies at startup (an expired login) still leaves a trace. `scoutctl health` reads both. The git log in 3a can't show this: a failed run commits nothing.
@@ -211,6 +232,23 @@ SCOUT_DATA_DIR="$SCOUT_DIR" "$SCOUTCTL" health --json; echo "exit=$?"
 Of the output, the first line is the JSON report and the last line is `exit=N`. Exit codes 0 (green), 1 (yellow) and 2 (red) are all normal. Any other exit code, a first line that is not a JSON report, or a report with `"severity": "unknown"` (a vault the command cannot find) means `RUN_HEALTH_UNAVAILABLE`: skip the run-health headline, and take the per-type last-run lines from the commit-message match instead (3a).
 
 The report is `{severity, evaluated_at, last_ok_at, findings[], slots[]}`. Each finding has `id`, `severity` (`yellow`, `red` or `note`), `since`, `summary` and `fix`. Ignore `note` findings everywhere: they are informational and never change the headline. Each slot has `key`, `type`, `last_fire` and `last_outcome` (`{outcome, finished_at, failure_class}` or null). Keep the whole report for Step 4.
+
+### 3h. Brain-file edits (applied rules)
+
+Dreaming runs may edit Scout's own instructions (`SKILL.md`, `DREAMING.md`, `RESEARCH.md`) without asking first, when the change is additive or closes a logged mistake. That is safe only if the user can see what changed. The daily action-items file and the wrap message say it once; this section is the place to look it up later.
+
+Read git:
+
+```bash
+git -C "SCOUT_DIR" log --since="7 days ago" --no-merges --date=format:'%Y-%m-%d %H:%M' \
+    --pretty=format:'@@%h|%ad|%s' --numstat -- SKILL.md DREAMING.md RESEARCH.md
+```
+
+Each commit starts with an `@@<hash>|<date>|<subject>` line, followed by `added<TAB>removed<TAB>file` lines.
+
+Split the commits by subject. A **self-edit** is a commit whose subject starts with a run prefix, optionally after a slot name and a hyphen: `dreaming [`, `research [`, `briefing [`, `consolidation [` or `work [` (so `dreaming [21:0x]: …` and `morning-briefing [08:0x]: …` both count). Every other commit that touched the three files is **other**: plugin upgrades, hand-made grafts, `bootstrap resolve` follow-ups and the owner's own edits. Keep both lists; only the self-edits get rows.
+
+No commits in the window means no brain-file edits in 7 days. A git error means the history is unavailable: say so rather than showing an empty table.
 
 ---
 
@@ -306,11 +344,14 @@ The first four come from `slots[]` (3a, 3g): the newest `last_fire` among the sl
 ### KB Health
 
 ```
-  Total files:    X
+  Live notes:     X
   Up to date:     Y
   Need attention: Z
   Unknown dates:  W
+  Not counted:    A archived, P paperwork
 ```
+
+Leave out the `Not counted` line when both are 0.
 
 If any files need attention, list them:
 
@@ -327,19 +368,21 @@ If all files are up to date:
 
 ---
 
-### Pending Proposals
+### Waiting for Your OK
 
-If there are Pending or Approved proposals, list their titles and statuses:
+List each governance change waiting in the Changes tab, and each suspect change:
 
 ```
-  • [Pending]  Proposal 1: Add LinkedIn connector
-  • [Approved] Proposal 2: Expand Slack channel coverage
+  • Waiting for your OK: Let dreaming retire stale wishlist items — You asked for this
+  • Suspect: Shorter morning briefing — A test found it may have hurt
 ```
+
+Tell the user they can approve, reject or undo these in the Mac app's Changes tab, or with `scoutctl changes approve|reject|undo <id>`.
 
 If none:
 
 ```
-  No pending proposals.
+  Nothing waiting for your OK.
 ```
 
 ---
@@ -431,6 +474,23 @@ A `conflict` means the user is running their own version of a plugin-owned file 
 
 ---
 
+### Brain-File Edits (last 7 days)
+
+From 3h. One row per self-edit, newest first, at most 10 (say how many were left out). Every row shows the subject, cut to its first clause:
+
+```
+  2026-10-25 18:44  a1b2c3d  DREAMING.md +4/-0  dreaming [18:4x]: Step 2a-shrink cuts tables with their header
+  2026-10-25 06:48  e4f5a6b  SKILL.md +24/-9 · DREAMING.md +17/-4 · RESEARCH.md +14/-1  dreaming [06:4x]: wrap goes to Telegram
+```
+
+Then, when the other list is not empty, one line: `  +N other brain-file commits (upgrades or by hand).`
+
+When at least one self-edit is listed, end with: `These edits may not be in the plugin yet: "$SCOUTCTL" phases backport lists what is owed (read-only).` Resolve `$SCOUTCTL` as in 3f.
+
+If there were no self-edits and no other commits: `  No brain-file edits in the last 7 days.` If there were only other commits, show just the `+N other` line.
+
+---
+
 ### Knowledge Graph Health
 
 Run the ontology parser to check the knowledge graph:
@@ -458,7 +518,9 @@ If the parser isn't set up (file doesn't exist or Python error), show:
 
 ### Budget Tracking
 
-Check if a usage tracker file exists at `SCOUT_DIR/.scout-logs/usage-tracker.jsonl`.
+Check if a usage tracker file exists at `SCOUT_DIR/.scout-logs/usage-tracker.jsonl`. Read
+`usage-tracker.1.jsonl` beside it first when there is one: the engine moves the tracker there when it
+reaches its size cap (`logs.max_mb`), so the newest rows may be split across the two.
 
 If it exists, parse the last 24 hours of entries and show:
 
@@ -480,7 +542,7 @@ If it doesn't exist:
 End the dashboard with a one-line summary:
 
 ```
-Scout is healthy. / Scout needs attention — Z KB files stale, X proposals pending.
+Scout is healthy. / Scout needs attention — Z KB files stale, X changes waiting for your OK.
 ```
 
-Choose the appropriate variant based on findings. "Needs attention" if any of: KB files stale, proposals pending with Approved status, scheduler entries missing or with non-zero exit codes.
+Choose the appropriate variant based on findings. "Needs attention" if any of: KB files stale, governance changes waiting for your OK, suspect changes not yet undone, scheduler entries missing or with non-zero exit codes. Brain-file edits alone never make it "needs attention": they are a record, not a fault.

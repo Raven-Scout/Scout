@@ -1,4 +1,4 @@
-"""Upgrade policy for the assembled brain files (SKILL/DREAMING/RESEARCH.md).
+"""Upgrade policy for the assembled brain files (SKILL/DREAMING/RESEARCH/RESPOND.md).
 
 `bootstrap upgrade` reassembles each brain file from ``phases/`` and reconciles
 it with the vault's live copy against the ``.scout-state/last-assembled/``
@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 
-BRAIN_KINDS: tuple[str, ...] = ("SKILL", "DREAMING", "RESEARCH")
+BRAIN_KINDS: tuple[str, ...] = ("SKILL", "DREAMING", "RESEARCH", "RESPOND")
 PROVENANCE_FILE = "provenance.json"
 PROPOSED_DIR = "proposed"
 _PROVENANCE_VERSION = 1
@@ -172,7 +172,7 @@ def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def load_provenance(snapshot_dir: Path) -> dict[str, Provenance]:
+def load_provenance(snapshot_dir: Path, *, set_aside: bool = True) -> dict[str, Provenance]:
     """Read ``provenance.json`` from ``snapshot_dir``, keyed by ``<KIND>.md``.
 
     A missing file means no records (a vault from before provenance existed).
@@ -183,6 +183,7 @@ def load_provenance(snapshot_dir: Path) -> dict[str, Provenance]:
     can't destroy what it held) with a warning.
     A ``snapshot`` value other than ``assembled``/``seeded`` becomes
     ``invalid`` and fails closed; a non-string ``sha256`` is dropped.
+    ``set_aside=False`` (a read-only caller: the doctor) reads the same way but neither renames nor warns.
     """
     path = snapshot_dir / PROVENANCE_FILE
     if not path.exists():
@@ -193,6 +194,8 @@ def load_provenance(snapshot_dir: Path) -> dict[str, Provenance]:
         if not isinstance(files, dict):
             raise ValueError("expected an object under 'files'")
     except (OSError, UnicodeDecodeError, ValueError, KeyError) as e:
+        if not set_aside:
+            return {f"{k}.md": Provenance(snapshot=INVALID) for k in BRAIN_KINDS}
         aside = path.with_name(f"{PROVENANCE_FILE}.corrupt")
         print(f"warning: ignoring unreadable {path} (kept as {aside.name}): {e}", file=sys.stderr)
         try:

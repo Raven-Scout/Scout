@@ -10,17 +10,17 @@ nothing is written when that check fails.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from scout import paths
+from scout import paths, safe_write
 from scout.errors import ConfigError
 from scout.models import validate_model
 from scout.scripts.auto_update_config import _edit_children, _entry_starts, _is_filler, _loads_as, _mtime_ns
+from scout.yaml_safe import load_yaml, yaml_problem
 
 _KEY = "models"
 _HEADER_RE = re.compile(r"models[ \t]*:(?P<rest>[ \t].*)?$")
@@ -52,9 +52,9 @@ def apply_models_default(text: str, model: str) -> str:
     """
     value = _validated(model)
     try:
-        original = yaml.safe_load(text)
+        original = load_yaml(text)
     except yaml.YAMLError as e:
-        raise ModelsWriteError(f"cannot parse scout-config.yaml, so it was not changed: {e}") from e
+        raise ModelsWriteError(f"cannot parse scout-config.yaml, so it was not changed: {yaml_problem(e, text)}") from e
     if original is None:
         original = {}
     if not isinstance(original, dict):
@@ -134,12 +134,9 @@ def write_models_default(model: str, *, data_dir: Path | None = None, max_attemp
         if _mtime_ns(config_path) != mtime_at_read:
             continue
 
-        tmp = config_path.with_name(f"{config_path.name}.{os.getpid()}.tmp")
         try:
-            tmp.write_text(updated, encoding="utf-8")
-            os.replace(tmp, config_path)
+            safe_write.atomic_write_text(config_path, updated)
         except OSError as e:
-            tmp.unlink(missing_ok=True)
             raise ModelsWriteError(f"cannot write {config_path}: {e}") from e
         return {"config_path": str(config_path), "default": value, "changed": True}
 

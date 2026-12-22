@@ -12,7 +12,9 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -303,7 +305,7 @@ def test_sync_mirrors_each_new_commit_and_never_a_local_only_path(vault: Path, h
     assert TRADING not in files and "TRADING/Notes.md" not in files
     for rev in _bare_git(host.bare, "rev-list", "main").split():
         doc = mirror_policy(host.bare, rev)
-        assert doc["labels"] and doc["policy"]["local_only"]["default"] == ["trading/**"]
+        assert doc["labels"] and doc["policy"]["local_only"]["default"] == [".scout-inbox/agents/**", "trading/**"]
     subjects = _bare_git(host.bare, "log", "--format=%s", "main").splitlines()
     assert subjects[:2] == ["personal", "people: priya"]
     assert rs.sync(vault, host).pushed == []
@@ -318,6 +320,256 @@ def test_a_host_local_only_path_never_reaches_the_mirror(vault: Path, host: Fake
     files = mirror_history_paths(host.bare)
     assert not any(fp.casefold().startswith("raw/") for fp in files)
     assert "Raw/" in host.local_only and "trading/" in host.local_only
+
+
+# ----- the cached host list (#596) ----------------------------------------------------------
+
+# The keys v0.18.10's ``LinkState`` takes. It builds the state with ``LinkState(**data)``,
+# so any other key makes that engine refuse the whole link (``state_unreadable``).
+V0_18_10_STATE_KEYS = frozenset(
+    {
+        "agnes_url",
+        "clone_url",
+        "linked_at",
+        "last_laptop",
+        "last_mirror",
+        "pairs",
+        "confirmed_sync",
+        "schema_version",
+        "sync_only",
+    }
+)
+
+
+AGNES = "https://agnes.example.com"
+_CACHE = {
+    "agnes_url": AGNES,
+    "schema_version": 1,
+    "fetched_at": "2026-11-01T00:00:00+00:00",
+    "local_only_paths": ["Raw/"],
+}
+
+
+def _cache(vault: Path) -> rs.HostCache | None:
+    return rs.load_host_cache(vault, agnes_url=AGNES)
+
+
+def test_link_and_sync_cache_the_host_local_only_list(vault: Path, host: FakeHost) -> None:
+    host.local_only = ("Raw/",)
+    _link(vault, host)
+    cache = _cache(vault)
+    assert cache is not None and {"Raw/", "trading/"} <= set(cache.local_only_paths)
+    assert rs.host_cache_problem(cache) is None
+    assert git(vault, "check-ignore", rs.HOST_CACHE_REL).strip() == rs.HOST_CACHE_REL
+
+    host.local_only = (*host.local_only, "Later/")  # the owner adds one in Agnes
+    rs.sync(vault, host)
+    cache = _cache(vault)
+    assert cache is not None and "Later/" in cache.local_only_paths
+
+
+def test_an_older_engine_still_reads_the_link_state(vault: Path, host: FakeHost) -> None:
+    """The cache lives beside the link state, so v0.18.10 reads repo-sync.json as before."""
+    host.local_only = ("Raw/",)
+    _link(vault, host)
+    rs.sync(vault, host)
+    data = json.loads(rs.state_path(vault).read_text(encoding="utf-8"))
+    assert set(data) <= V0_18_10_STATE_KEYS and data["schema_version"] == 1
+    assert "Raw/" not in rs.state_path(vault).read_text(encoding="utf-8")
+
+
+def test_sync_rewrites_a_cache_an_older_engine_never_wrote(vault: Path, host: FakeHost) -> None:
+    _link(vault, host)
+    rs.host_cache_path(vault).unlink()  # linked, or last synced, by an engine without the cache
+    assert _cache(vault) is None
+    rs.sync(vault, host)
+    assert _cache(vault) is not None
+
+
+def test_a_sync_on_an_old_gitignore_ignores_the_cache_too(vault: Path, host: FakeHost) -> None:
+    _link(vault, host)
+    gi = vault / ".gitignore"
+    gi.write_text(gi.read_text(encoding="utf-8").replace(f"{rs.HOST_CACHE_REL}\n", ""), encoding="utf-8")
+    assert rs.git(vault, "check-ignore", "-q", rs.HOST_CACHE_REL, check=False).returncode != 0
+    result = rs.sync(vault, host)
+    assert git(vault, "check-ignore", rs.HOST_CACHE_REL).strip() == rs.HOST_CACHE_REL
+    assert any(rs.HOST_CACHE_REL in n for n in result.notes)
+
+
+@pytest.mark.parametrize(
+    ("body", "readable"),
+    [
+        (None, False),
+        ("not json", False),
+        (json.dumps({**_CACHE, "schema_version": 99}), False),
+        (json.dumps({**_CACHE, "fetched_at": "yesterday"}), False),
+        (json.dumps({**_CACHE, "local_only_paths": "Raw/"}), False),
+        (json.dumps({k: v for k, v in _CACHE.items() if k != "agnes_url"}), False),
+        (json.dumps({**_CACHE, "agnes_url": "https://other.example.com"}), False),
+        (json.dumps(_CACHE), True),
+    ],
+    ids=["missing", "not-json", "schema", "bad-time", "not-a-list", "no-host", "other-host", "ok"],
+)
+def test_an_unreadable_or_foreign_host_cache_counts_as_missing(vault: Path, body: str | None, readable: bool) -> None:
+    """A cache from another Agnes (a link an older engine's unlink left behind) is not this link's list."""
+    if body is not None:
+        rs.host_cache_path(vault).parent.mkdir(parents=True, exist_ok=True)
+        rs.host_cache_path(vault).write_text(body, encoding="utf-8")
+    assert (_cache(vault) is not None) is readable
+
+
+def test_the_host_cache_goes_stale_after_a_week(vault: Path) -> None:
+    fetched = datetime(2026, 11, 1, 8, 0, tzinfo=UTC)
+    rs.save_host_cache(vault, ["Raw/"], agnes_url=AGNES, now=fetched)
+    cache = _cache(vault)
+    assert cache is not None and cache.local_only_paths == ("Raw/",) and cache.fetched_at == fetched
+    assert rs.host_cache_problem(cache, now=fetched + timedelta(days=7)) is None
+    stale = rs.host_cache_problem(cache, now=fetched + timedelta(days=8))
+    assert stale is not None and "8 days" in stale
+    assert rs.host_cache_problem(None, now=fetched) is not None
+    assert "Raw" not in (stale or "")  # it never names a host entry
+
+
+def test_a_host_cache_fetched_in_the_future_counts_as_stale(vault: Path) -> None:
+    """Clock skew or a hand edit must not hide the warning for good."""
+    now = datetime(2026, 11, 1, 8, 0, tzinfo=UTC)
+    rs.save_host_cache(vault, ["Raw/"], agnes_url=AGNES, now=now + timedelta(days=3650))
+    problem = rs.host_cache_problem(_cache(vault), now=now)
+    assert problem is not None and "future" in problem
+    rs.save_host_cache(vault, ["Raw/"], agnes_url=AGNES, now=now + timedelta(minutes=2))
+    assert rs.host_cache_problem(_cache(vault), now=now) is None  # a little skew is fine
+
+
+def test_unlink_forgets_the_host_cache(vault: Path, host: FakeHost) -> None:
+    _link(vault, host)
+    rs.unlink(vault, host, env={})
+    assert not rs.host_cache_path(vault).exists()
+
+
+# ----- sync refuses a move out of a host-only path (#596) --------------------------------------
+
+SCAN = "scans/scan.md"  # local-only on Agnes's list alone
+
+
+def _linked_with_scan(vault: Path, host: FakeHost) -> None:
+    _commit(vault, SCAN, "# Scan\n\nA stand-in for a file Agnes keeps local-only.\n", "scan")
+    host.local_only = ("Scans/",)
+    _link(vault, host)
+    assert SCAN not in mirror_history_paths(host.bare)
+
+
+def _move(vault: Path, src: str, dst: str, subject: str) -> None:
+    (vault / dst).parent.mkdir(parents=True, exist_ok=True)
+    git(vault, "mv", src, dst)
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject)
+
+
+def test_sync_refuses_to_push_a_move_out_of_a_host_only_path(vault: Path, host: FakeHost) -> None:
+    """The hook may have only warned (no cache, or a stale one); sync has the fresh list."""
+    _linked_with_scan(vault, host)
+    _move(vault, SCAN, "notes/scan.md", "file the scan")
+    _commit(vault, "knowledge-base/people/priya.md", "Priya owns PROJ-1234.\n", "people: priya")
+    before = _bare_git(host.bare, "rev-parse", "main")
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "local_only_move"
+    assert "notes/scan.md" in str(e.value) and "--confirm-sync" in str(e.value)
+    assert "scans" not in str(e.value).lower().replace("notes/scan.md", "")  # never names the host entry
+    assert _bare_git(host.bare, "rev-parse", "main") == before
+    assert "notes/scan.md" not in mirror_history_paths(host.bare)
+
+
+def test_the_owner_confirms_a_move_out_of_a_host_only_path(vault: Path, host: FakeHost) -> None:
+    _linked_with_scan(vault, host)
+    _move(vault, SCAN, "notes/scan.md", "file the scan")
+    rs.sync(vault, host, confirm_sync=["notes/scan.md"])
+    assert "notes/scan.md" in mirror_history_paths(host.bare)
+
+
+def test_a_refused_move_leaves_agnes_commits_unreplayed_and_confirming_keeps_them(
+    vault: Path, host: FakeHost, tmp_path: Path
+) -> None:
+    """The check runs before the replay: a refusal changes nothing, so the retry squashes over Agnes's tip."""
+    _linked_with_scan(vault, host)
+    _move(vault, SCAN, "notes/scan.md", "file the scan")
+    head = git(vault, "rev-parse", "HEAD").strip()
+    _commit_on_mirror(tmp_path, host, {"knowledge-base/topics/misc/cloud.md": "Written in Agnes.\n"}, "agnes edit")
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "local_only_move"
+    assert git(vault, "rev-parse", "HEAD").strip() == head  # nothing replayed yet
+    rs.sync(vault, host, confirm_sync=["notes/scan.md"])
+    tip = set(_bare_git(host.bare, "ls-tree", "-r", "--name-only", "main").splitlines())
+    assert {"knowledge-base/topics/misc/cloud.md", "notes/scan.md"} <= tip
+    assert (vault / "knowledge-base/topics/misc/cloud.md").exists()
+
+
+def test_a_confirmed_move_counts_for_that_sync_only(vault: Path, host: FakeHost) -> None:
+    """A later, different file moved to the same path is refused again."""
+    _linked_with_scan(vault, host)
+    _commit(vault, "scans/other.md", "# Other\n\nAnother stand-in Agnes keeps local-only.\n", "another scan")
+    _move(vault, SCAN, "notes/scan.md", "file the scan")
+    rs.sync(vault, host, confirm_sync=["notes/scan.md"])
+    git(vault, "rm", "-q", "notes/scan.md")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "drop it")
+    _move(vault, "scans/other.md", "notes/scan.md", "file the other one there")
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "local_only_move"
+
+
+def test_the_owner_may_move_a_file_out_of_the_vaults_own_local_only_path(vault: Path, host: FakeHost) -> None:
+    """``trading/`` reaches Agnes's list from the vault's own policy; #562 lets the owner move out of it."""
+    _link(vault, host)
+    assert "trading/" in host.local_only
+    _move(vault, TRADING, "notes/positions.md", "the owner files it")
+    rs.sync(vault, host)
+    assert "notes/positions.md" in mirror_history_paths(host.bare)
+
+
+def _forget_last_sync(vault: Path, *, pairs_too: bool) -> None:
+    """History rewritten and collected: the last synced laptop commit no longer resolves."""
+    state = rs.load_state(vault)
+    assert state is not None
+    state.last_laptop = "f" * 40
+    if pairs_too:
+        state.pairs = [{**p, "laptop": "e" * 40} for p in state.pairs]
+    rs.save_state(vault, state)
+
+
+def test_a_lost_last_sync_falls_back_to_the_newest_synced_commit_that_resolves(vault: Path, host: FakeHost) -> None:
+    _linked_with_scan(vault, host)
+    _move(vault, SCAN, "notes/scan.md", "file the scan")
+    _forget_last_sync(vault, pairs_too=False)
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "local_only_move"
+
+
+def test_sync_refuses_when_no_synced_commit_resolves_and_agnes_keeps_paths_home(vault: Path, host: FakeHost) -> None:
+    _linked_with_scan(vault, host)
+    _move(vault, SCAN, "notes/scan.md", "file the scan")
+    _forget_last_sync(vault, pairs_too=True)
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "local_only_move_unchecked" and "unlink" in str(e.value)
+    assert "notes/scan.md" not in mirror_history_paths(host.bare)
+
+
+def test_a_lost_last_sync_with_only_the_vaults_own_entries_still_syncs(vault: Path, host: FakeHost) -> None:
+    _link(vault, host)
+    _commit(vault, "knowledge-base/people/priya.md", "Priya owns PROJ-1234.\n", "people: priya")
+    _forget_last_sync(vault, pairs_too=True)
+    assert rs.sync(vault, host).pushed
+
+
+def test_sync_lets_a_move_between_paths_that_stay_home_through(vault: Path, host: FakeHost) -> None:
+    _linked_with_scan(vault, host)
+    _move(vault, SCAN, "trading/scan.md", "file the scan with trading")
+    _move(vault, PERSONAL, "knowledge-base/topics/misc/task-renew-permit.md", "an ordinary move")
+    rs.sync(vault, host)
+    files = mirror_history_paths(host.bare)
+    assert "trading/scan.md" not in files and "knowledge-base/topics/misc/task-renew-permit.md" in files
 
 
 def test_sync_refuses_while_the_overlay_is_unreadable(vault: Path, host: FakeHost) -> None:
@@ -384,6 +636,50 @@ def test_a_mirror_commit_replays_onto_the_vault_as_one_commit(vault: Path, host:
     assert rs.sync(vault, host).pushed == []
 
 
+def test_a_research_note_is_hidden_from_git_before_it_lands(
+    vault: Path, host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import agent_git
+
+    attributes = vault / ".git/info/attributes"
+    attributes.unlink(missing_ok=True)
+    note = "knowledge-base/from-agents/agnes/2026-12-10-0123456789abcdef0123456789abcdef.md"
+    seen: list[bool] = []
+    real = rs.replay_one
+
+    def replay_one(*args: Any, **kw: Any) -> str | None:
+        seen.append(agent_git.is_hidden(vault))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(rs, "replay_one", replay_one)
+    _link(vault, host)
+    _commit_on_mirror(tmp_path, host, {"knowledge-base/topics/misc/cloud.md": "cloud\n"}, "no note")
+    rs.sync(vault, host)
+    assert seen == [False] and not attributes.exists()  # nothing to hide: no file made
+
+    _commit_on_mirror(tmp_path / "two", host, {"knowledge-base/topics/misc/cloud.md": "again\n"}, "first")
+    _commit_on_mirror(tmp_path / "three", host, {note: "---\ntitle: Q\n---\nquokka\n"}, "a research note")
+    rs.sync(vault, host)
+    assert seen == [False, True, True] and (vault / note).exists()
+    assert attributes.read_text() == f"{agent_git.PATTERN}\n"
+    assert "quokka" not in git(vault, "log", "-p", "--all")
+
+
+def test_a_research_note_git_would_print_is_not_replayed(vault: Path, host: FakeHost, tmp_path: Path) -> None:
+    attributes = vault / ".git/info/attributes"
+    attributes.parent.mkdir(exist_ok=True)
+    attributes.unlink(missing_ok=True)
+    attributes.symlink_to(tmp_path / "elsewhere")
+    _link(vault, host)
+    note = "knowledge-base/from-agents/agnes/a.md"
+    _commit_on_mirror(tmp_path, host, {note: "quokka\n"}, "a research note")
+    head = git(vault, "rev-parse", "HEAD")
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.sync(vault, host)
+    assert e.value.code == "attributes_unsafe"
+    assert git(vault, "rev-parse", "HEAD") == head and not (vault / note).exists()
+
+
 def test_a_server_removal_of_a_new_local_only_path_leaves_the_laptop_copy(
     vault: Path, host: FakeHost, tmp_path: Path
 ) -> None:
@@ -418,6 +714,18 @@ def test_a_conflicting_replay_writes_nothing(vault: Path, host: FakeHost, tmp_pa
     assert e.value.code == "replay_conflict"
     assert git(vault, "rev-parse", "HEAD") == head
     assert (vault / f"{rel}.proposed-merge").exists()
+
+
+def test_a_long_local_only_glob_is_still_refused_by_sync(vault: Path) -> None:
+    """kb-lint caps its own globs; a sync rule must keep the path on the laptop."""
+    with (vault / "scout-config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write('  local_only_add:\n    - "**/x/**/y/**/z/**"\n')
+    rules = rs.LocalOnlyRules.build([load_policy(vault)], ())
+    assert rules.local_only("w/x/y/z/note.md")
+    _commit(vault, "w/x/y/z/note.md", "held back\n", "deep local-only note")
+    with pytest.raises(rs.RepoSyncError) as e:
+        rs.check_mirror_commits(vault, rules, [git(vault, "rev-parse", "HEAD").strip()])
+    assert e.value.code == "local_only_path_in_push"
 
 
 def test_the_push_guard_refuses_a_mirror_commit_with_a_local_only_path(vault: Path) -> None:
@@ -546,6 +854,26 @@ def test_agnes_host_speaks_the_rest_contract(monkeypatch: pytest.MonkeyPatch) ->
     assert env["GIT_CONFIG_KEY_0"] == "http.extraHeader" and "pat-stand-in" not in env["GIT_CONFIG_VALUE_0"]
 
 
+def _git_config(env: dict[str, str]) -> list[tuple[str, str]]:
+    n = int(env["GIT_CONFIG_COUNT"])
+    assert not any(k.startswith("GIT_CONFIG_KEY_") and int(k.rsplit("_", 1)[1]) >= n for k in env)
+    return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(n)]
+
+
+def test_agnes_git_env_sends_packs_up_to_the_repository_cap_in_one_post() -> None:
+    """Over http.postBuffer git sends a bare ``0000`` probe first, and Agnes 400s it."""
+    env = rs.AgnesHost("https://agnes.example.com", "t").git_env()
+    config = dict(_git_config(env))
+    assert int(config["http.postBuffer"]) == rs.POST_BUFFER_BYTES > 500 * 1024 * 1024
+    leased = _git_config(rs.lease_git_env(env, "lt", 3))
+    assert leased[: len(config)] == _git_config(env)
+    assert ("http.postBuffer", str(rs.POST_BUFFER_BYTES)) in leased
+    assert [v for k, v in leased if k == "http.extraHeader"][1:] == [
+        "X-Agnes-Lease-Token: lt",
+        "X-Agnes-Lease-Generation: 3",
+    ]
+
+
 @pytest.mark.parametrize(
     ("reply", "code"),
     [(_Resp(401), "host_auth"), (_Resp(404), "host_not_enabled"), (_Resp(500, text="boom"), "host_error")],
@@ -603,11 +931,13 @@ def test_otlp_settings_that_cannot_be_merged_are_refused(tmp_path: Path, body: s
 
 def test_gitignore_is_created_or_extended(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    assert rs.ensure_ignored(tmp_path) is True
-    assert rs.ensure_ignored(tmp_path) is False
+    assert rs.ensure_ignored(tmp_path) == [rs.STATE_REL, rs.HOST_CACHE_REL, rs.PENDING_REL]
+    assert rs.ensure_ignored(tmp_path) == []
     (tmp_path / ".gitignore").write_text("x")
-    assert rs.ensure_ignored(tmp_path) is True
+    assert rs.ensure_ignored(tmp_path) == [rs.STATE_REL, rs.HOST_CACHE_REL, rs.PENDING_REL]
     assert (tmp_path / ".gitignore").read_text().startswith("x\n")
+    (tmp_path / ".gitignore").write_text(f"{rs.STATE_REL}\n")  # a vault linked before #596
+    assert rs.ensure_ignored(tmp_path) == [rs.HOST_CACHE_REL, rs.PENDING_REL]
 
 
 def test_link_and_sync_preconditions(vault: Path, host: FakeHost, tmp_path: Path) -> None:
@@ -707,7 +1037,7 @@ def test_a_commit_with_an_unreadable_overlay_goes_up_squashed(vault: Path, host:
     _commit(vault, "knowledge-base/people/priya.md", "edit\n", "edit")
     result = rs.sync(vault, host)
     assert len(result.pushed) == 1
-    assert "Scout sync: 3 commit(s)" in _bare_git(host.bare, "log", "-1", "--format=%B", "main")
+    assert "Scout sync: 3 commits" in _bare_git(host.bare, "log", "-1", "--format=%B", "main")
     assert TRADING not in mirror_history_paths(host.bare)
 
 
@@ -753,12 +1083,12 @@ def test_cli_link_sync_and_unlink(vault: Path, host: FakeHost, monkeypatch: pyte
     runner = CliRunner()
     out = runner.invoke(app, ["repo", "link", "--agnes-url", "https://agnes.example.com"], input="pat-stand-in\n")
     assert out.exit_code == 0, out.output
-    assert "pushed 1 commit(s)" in out.output
+    assert "pushed 1 commit" in out.output
     assert rs.load_token(vault) == "pat-stand-in"
 
     _commit(vault, "knowledge-base/people/priya.md", "x\n", "edit")
     out = runner.invoke(app, ["repo", "sync"])
-    assert out.exit_code == 0 and "pushed 1 commit(s)" in out.output
+    assert out.exit_code == 0 and "pushed 1 commit" in out.output
     out = runner.invoke(app, ["repo", "sync", "--json"])
     assert json.loads(out.stdout)["ok"] is True
 

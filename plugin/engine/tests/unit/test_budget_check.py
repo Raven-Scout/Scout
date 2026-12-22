@@ -121,6 +121,195 @@ def test_decide_ignores_rows_outside_window(tmp_path: Path) -> None:
     assert decide(tracker, cfg, now=_now()).exit_code == EXIT_PROCEED
 
 
+ROOMY = BudgetConfig(daily_budget_usd=1000)  # threshold far above these rows
+
+
+def _measured_runner_row(started: datetime, ended: datetime, spent: float) -> str:
+    return _row(
+        ended,
+        budget_spent=spent,
+        exit_code=0,
+        source="runner",
+        cost_source="transcript",
+        run_started=started.isoformat().replace("+00:00", "Z"),
+    )
+
+
+def test_decide_counts_a_measured_run_once(tmp_path: Path) -> None:
+    """The runner's measured row replaces the session's own report of the same run (scout.scripts.run_cost)."""
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)
+    tracker.write_text(
+        _row(start + timedelta(minutes=14), budget_spent=19.5, exit_code=0, source="session")
+        + _row(start + timedelta(minutes=14, seconds=5), budget_spent=19.5, exit_code=0, source="session")
+        + _measured_runner_row(start, start + timedelta(minutes=15), 20.14)
+    )
+    assert "$20.14 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_decide_still_counts_session_rows_outside_a_measured_run(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)
+    tracker.write_text(
+        _row(start - timedelta(minutes=30), budget_spent=3.0, exit_code=0, source="session")
+        + _measured_runner_row(start, start + timedelta(minutes=15), 20.0)
+        + _row(start + timedelta(minutes=40), budget_spent=1.5, exit_code=0, source="session-tokens")
+    )
+    assert "$24.50 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_decide_keeps_session_rows_when_the_runner_row_was_not_measured(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)
+    tracker.write_text(
+        _row(start + timedelta(minutes=14), budget_spent=6.0, exit_code=0, source="session")
+        + _row(
+            start + timedelta(minutes=15),
+            budget_spent=0,
+            exit_code=0,
+            source="runner",
+            run_started=start.isoformat().replace("+00:00", "Z"),
+        )
+    )
+    assert "$6.00 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_two_measured_runs_in_the_window_can_reach_the_skip_threshold(tmp_path: Path) -> None:
+    """Two runs at about the per-session cap in a 3 h window: the gate sees $40, not $0."""
+    tracker = tmp_path / "tracker.jsonl"
+    cfg = BudgetConfig(daily_budget_usd=300, window_hours=3, skip_threshold_pct=90)  # skip at $33.75
+    first = _now() - timedelta(hours=2, minutes=30)
+    second = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _measured_runner_row(first, first + timedelta(minutes=16), 20.1)
+        + _measured_runner_row(second, second + timedelta(minutes=16), 19.9)
+    )
+    decision = decide(tracker, cfg, now=_now())
+    assert decision.exit_code == EXIT_SKIP_OVER_BUDGET
+    assert "window cost $40.00" in decision.reason
+
+
+SID_A = "0b5c6f9e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"
+SID_B = "5e4d3c2b-1a09-4f8e-b7d6-c5b4a3928170"
+
+
+def test_two_session_rows_from_one_session_count_once(tmp_path: Path) -> None:
+    """#560: a session that re-runs write-session-cost.sh reports its running total twice."""
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _row(start, budget_spent=26.33, exit_code=0, source="session", session_id=SID_A)
+        + _row(start + timedelta(seconds=20), budget_spent=26.58, exit_code=0, source="session", session_id=SID_A)
+    )
+    assert "$26.58 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_session_tokens_deltas_from_one_session_still_sum(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _row(start, budget_spent=1.25, exit_code=0, source="session-tokens", session_id=SID_A)
+        + _row(start + timedelta(minutes=5), budget_spent=0.75, exit_code=0, source="session-tokens", session_id=SID_A)
+    )
+    assert "$2.00 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_rows_without_a_session_id_each_count(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _row(start, budget_spent=4.0, exit_code=0, source="session")
+        + _row(start + timedelta(minutes=1), budget_spent=4.0, exit_code=0, source="session")
+        + _row(start + timedelta(minutes=2), budget_spent=26.0, exit_code=0, source="session", session_id=SID_A)
+    )
+    assert "$34.00 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_a_session_row_and_token_deltas_for_one_session_count_the_larger(tmp_path: Path) -> None:
+    """Both are that session's running total, measured two ways; a $0 session row must not erase the deltas."""
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _row(start, budget_spent=3.0, exit_code=0, source="session-tokens", session_id=SID_A)
+        + _row(start + timedelta(minutes=5), budget_spent=2.0, exit_code=0, source="session-tokens", session_id=SID_A)
+        + _row(start + timedelta(minutes=6), budget_spent=0, exit_code=0, source="session", session_id=SID_A)
+        + _row(start, budget_spent=1.0, exit_code=0, source="session-tokens", session_id=SID_B)
+        + _row(start + timedelta(minutes=9), budget_spent=7.5, exit_code=0, source="session", session_id=SID_B)
+    )
+    assert "$12.50 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def _attempt_row(ts: datetime, sid: str, spent: float, exit_code: int = 1) -> str:
+    return _row(ts, budget_spent=spent, exit_code=exit_code, source="attempt", session_id=sid)
+
+
+def test_a_failed_attempt_counts_before_the_runner_row_lands(tmp_path: Path) -> None:
+    """#561: claude-with-retry.sh records a dying attempt, so a retry is gated on its spend."""
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)  # past the failure backoff the attempt's exit code starts
+    tracker.write_text(_attempt_row(start + timedelta(minutes=9), SID_A, 8.4))
+    assert "$8.40 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_runner_row_listing_its_sessions_replaces_their_attempt_rows(tmp_path: Path) -> None:
+    """The runner's row already sums every attempt; the attempt rows it lists are not added again."""
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)
+    tracker.write_text(
+        _attempt_row(start + timedelta(minutes=9), SID_A, 8.4)
+        + _attempt_row(start + timedelta(minutes=9, seconds=3), SID_A, 8.4)
+        + _row(
+            start + timedelta(minutes=30),
+            budget_spent=19.9,
+            exit_code=0,
+            source="runner",
+            cost_source="transcript",
+            run_started=start.isoformat().replace("+00:00", "Z"),
+            sessions=[SID_A, SID_B],
+        )
+    )
+    assert "$19.90 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_an_attempt_the_runner_row_does_not_list_still_counts(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)
+    tracker.write_text(
+        _attempt_row(start + timedelta(minutes=9), SID_A, 8.4)
+        + _row(
+            start + timedelta(minutes=30),
+            budget_spent=11.5,
+            exit_code=0,
+            source="runner",
+            cost_source="transcript",
+            run_started=start.isoformat().replace("+00:00", "Z"),
+            sessions=[SID_B],
+        )
+    )
+    assert "$19.90 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
+def test_a_runner_row_listing_sessions_drops_only_its_own_session_rows(tmp_path: Path) -> None:
+    """With ids to go by, another session's row inside the run's span is not this run's."""
+    tracker = tmp_path / "tracker.jsonl"
+    start = _now() - timedelta(hours=2)
+    tracker.write_text(
+        _row(start + timedelta(minutes=10), budget_spent=0, exit_code=0, source="session", session_id=SID_A)
+        + _row(start + timedelta(minutes=11), budget_spent=0, exit_code=0, source="session")
+        + _row(start + timedelta(minutes=12), budget_spent=5.0, exit_code=0, source="session", session_id=SID_B)
+        + _row(
+            start + timedelta(minutes=30),
+            budget_spent=19.9,
+            exit_code=0,
+            source="runner",
+            cost_source="transcript",
+            run_started=start.isoformat().replace("+00:00", "Z"),
+            sessions=[SID_A],
+        )
+    )
+    assert "$24.90 spent" in decide(tracker, ROOMY, now=_now()).reason
+
+
 def test_decide_backoffs_on_recent_rate_limit(tmp_path: Path) -> None:
     tracker = tmp_path / "tracker.jsonl"
     cfg = BudgetConfig(failure_backoff_min=60)
@@ -374,3 +563,59 @@ def test_verbose_run_says_when_running_on_engine_defaults(
     (tmp_path / "scout-config.yaml").write_text("user:\n  email: alex@example.com\n")
     run(verbose=True)
     assert "engine defaults" in capsys.readouterr().out
+
+
+# ----- why it said no (#919): the runner records it in the skip's ledger row ----
+
+
+@pytest.mark.parametrize(
+    ("row", "code"),
+    [
+        ({"type": "rate_limit", "resets_at": "2026-05-28T13:00:00Z"}, "usage_limit"),
+        ({"type": "rate_limit"}, "rate_limit"),
+        ({"exit_code": 1}, "recent_failure"),
+        ({"budget_spent": 100.0}, "cost_cap"),
+        ({"budget_spent": 1.0}, ""),
+    ],
+)
+def test_decide_names_why_it_said_no(tmp_path: Path, row: dict[str, object], code: str) -> None:
+    """A limit that lifts by itself (usage_limit, rate_limit, recent_failure) or a cap the owner set
+    (cost_cap): the scheduler offers the slot again only after the first kind."""
+    tracker = tmp_path / "tracker.jsonl"
+    tracker.write_text(_row(_now() - timedelta(minutes=10), **row))
+    decision = decide(tracker, BudgetConfig(failure_backoff_min=60), now=_now())
+    assert decision.code == code
+    assert decision.should_proceed is (code == "")
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"type": "rate_limit", "resets_at": "2026-05-28T13:00:00Z", "budget_spent": 0.0},
+        {"type": "rate_limit", "budget_spent": 0.0},
+        {"exit_code": 1, "budget_spent": 0.0},
+    ],
+)
+def test_decide_names_the_cost_cap_over_a_limit_that_also_holds(tmp_path: Path, held: dict[str, object]) -> None:
+    """Over the owner's cap while a limit or a failure also holds: the skip is the cap's, so the scheduler
+    does not spend an offer on a run the cap would skip anyway."""
+    tracker = tmp_path / "tracker.jsonl"
+    tracker.write_text(
+        _row(_now() - timedelta(minutes=30), budget_spent=100.0) + _row(_now() - timedelta(minutes=10), **held)
+    )
+    decision = decide(tracker, BudgetConfig(failure_backoff_min=60), now=_now())
+    assert (decision.exit_code, decision.code) == (EXIT_SKIP_OVER_BUDGET, "cost_cap")
+
+
+def test_run_verbose_prints_the_skip_reason_only_when_it_says_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    (tmp_path / ".scout-logs").mkdir()
+    assert run(verbose=True) == EXIT_PROCEED
+    assert "skip_reason" not in capsys.readouterr().out
+    (tmp_path / ".scout-logs" / "usage-tracker.jsonl").write_text(
+        _row(datetime.now(UTC) - timedelta(minutes=5), exit_code=1)
+    )
+    assert run(verbose=True) == EXIT_BACKOFF
+    assert "[budget-check] skip_reason: recent_failure" in capsys.readouterr().out.splitlines()

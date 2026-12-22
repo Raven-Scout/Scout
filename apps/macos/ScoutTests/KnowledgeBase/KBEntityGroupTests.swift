@@ -61,6 +61,21 @@ struct KBEntityGroupClassificationTests {
         #expect(KBEntityGroup.of("review-queue.md") == .research)
     }
 
+    @Test("the lab folder groups under Research, beside the queues")
+    func of_labFolderIsResearch() {
+        #expect(KBEntityGroup.of("knowledge-base/lab/summary-drift/summary-drift.md") == .research)
+        #expect(KBEntityGroup.of("knowledge-base/lab/lab.md") == .research)
+        // Whole components only: a note merely containing "lab" is not research.
+        #expect(KBEntityGroup.of("knowledge-base/labels/x.md") == .other)
+    }
+
+    @Test("only knowledge-base/lab/ is the Lab: a lab folder elsewhere keeps its own group")
+    func of_labIsAnchoredToTheKnowledgeBase() {
+        #expect(KBEntityGroup.of("knowledge-base/personal/pet-vet/lab/result.md") == .personal)
+        #expect(KBEntityGroup.of("knowledge-base/topics/lab/x.md") == .topics)
+        #expect(KBEntityGroup.of("knowledge-base/personal/pet-vet/lab.md") == .personal)
+    }
+
     @Test("ontology is a directory-only rule — an ontology.md stem is Other")
     func of_ontologyHasNoStemRule() {
         #expect(KBEntityGroup.of("ontology.md") == .other)
@@ -83,13 +98,27 @@ struct KBEntityGroupClassificationTests {
         #expect(KBEntityGroup.of("a/b/c.md") == .other)
     }
 
+    @Test("the vault's own layers get their own groups instead of Other")
+    func vaultLayers_haveGroups() {
+        #expect(KBEntityGroup.of("knowledge-base/topics/evals/agent-monitoring.md") == .topics)
+        #expect(KBEntityGroup.of("knowledge-base/sources/2026-10/2026-10-01-demo.md") == .sources)
+        #expect(KBEntityGroup.of("knowledge-base/personal/task-demo.md") == .personal)
+        #expect(KBEntityGroup.of("knowledge-base/session-log/2026-10.md") == .logs)
+        #expect(KBEntityGroup.of("knowledge-base/session-log.md") == .logs)
+        #expect(KBEntityGroup.of("knowledge-base/scout-mistake-audit/pattern-12.md") == .audits)
+        #expect(KBEntityGroup.of("knowledge-base/kg-audits/2026-10-30.md") == .audits)
+        // Frontmatter still wins over the folder.
+        #expect(KBEntityGroup.of("knowledge-base/personal/alex.md", type: "person") == .people)
+    }
+
     // MARK: - presentation
 
     @Test("every group has a distinct non-empty label")
     func label_isUniquePerGroup() {
         let labels = KBEntityGroup.allCases.map(\.label)
         #expect(labels == ["People", "Projects", "Issues", "Channels",
-                           "Ontology", "Research", "Other"])
+                           "Ontology", "Research", "Topics", "Sources",
+                           "Personal", "Logs", "Audits", "Other"])
         #expect(Set(labels).count == KBEntityGroup.allCases.count)
         #expect(labels.allSatisfy { !$0.isEmpty })
     }
@@ -98,9 +127,12 @@ struct KBEntityGroupClassificationTests {
     func color_resolvesForEveryGroup() {
         #expect(KBEntityGroup.people.color == DS.Priority.personal)
         #expect(KBEntityGroup.projects.color == DS.SlotType.consolidation)
-        #expect(KBEntityGroup.issues.color == DS.Priority.urgent)
+        // Its own hue, not the urgent red, which means only Urgent (audit
+        // #107). Dynamic Colors never compare equal, so check the swatch.
+        #expect(KBEntityGroup.issues.swatch.name == "KBIssues")
+        #expect(KBEntityGroup.issues.swatch.light != DS.RGB(0.750, 0.310, 0.200))  // the old red
         #expect(KBEntityGroup.channels.color == DS.Accent.fill)
-        #expect(KBEntityGroup.ontology.color == DS.SlotType.dreaming)
+        #expect(KBEntityGroup.ontology.color != KBEntityGroup.people.color)
         #expect(KBEntityGroup.research.color == DS.SlotType.research)
         #expect(KBEntityGroup.other.color == DS.Ink.p3)
     }
@@ -109,9 +141,32 @@ struct KBEntityGroupClassificationTests {
     func rawValues_areStable() {
         #expect(KBEntityGroup.allCases.map(\.rawValue)
                 == ["people", "projects", "issues", "channels",
-                    "ontology", "research", "other"])
+                    "ontology", "research", "topics", "sources",
+                    "personal", "logs", "audits", "other"])
         #expect(KBEntityGroup(rawValue: "people") == .people)
         #expect(KBEntityGroup(rawValue: "nonsense") == nil)
+    }
+}
+
+/// The KB overview's hub quick links.
+@Suite("KBOverviewView — quick links")
+@MainActor
+struct KBOverviewQuickLinksTests {
+
+    @Test("the overview's chips: the index, channels, Lab and ontology ones are gone")
+    func overviewChips() {
+        #expect(KBOverviewView.quickLinks.map(\.label) == ["People", "Projects", "Issues", "Review"])
+        let stems = KBOverviewView.quickLinks.map(\.stem)
+        for gone in ["knowledge-base", "channels", "lab", "schema"] {
+            #expect(!stems.contains(gone), "\(gone)")
+        }
+    }
+
+    @Test("the research queue no longer has a tile; the review queue keeps one")
+    func queueTiles() {
+        let stems = KBOverviewView.quickLinks.map(\.stem)
+        #expect(!stems.contains("research-queue"))
+        #expect(stems.contains("review-queue"))
     }
 }
 

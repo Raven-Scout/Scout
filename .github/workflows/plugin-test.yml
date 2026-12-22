@@ -1,23 +1,51 @@
 name: plugin-test
 
 on:
+  # Every path the `changes` job below runs this workflow for on a pull
+  # request is here too, so the push to main after a merge always runs it:
+  # that push is where the macOS leg runs the whole suite (a pull request
+  # runs a subset there; .github/scripts/macos_pr_tests.py).
+  # tests/unit/test_ci_macos_pr_tests.py keeps the two lists in step.
   push:
     branches: [main, "migrate/**"]
     paths:
       - "plugin/**"
+      - "hosted-plugin/**"
       - ".claude-plugin/**"
+      - "scripts/**"
+      - "apps/macos/Scout.xcodeproj/project.pbxproj"
       - ".github/workflows/plugin-test.yml"
+      - ".github/workflows/rerun-unacquired.yml"
+      - ".github/scripts/rerun_unacquired.py"
+      - ".github/scripts/macos_pr_tests.py"
+      - ".github/scripts/changed-paths.sh"
+      - ".github/scripts/version-bump-only.sh"
+      # The engine parses agent note edits with the reader's options; test_delegate_markup checks they match.
+      - "apps/macos/Scout/KnowledgeBase/Web/kb-reader.js"
   pull_request:
-  workflow_call:
+
+# Read-only token: checkout, install, test. upload-artifact uses the runner's
+# own artifact token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
+# A new push to a PR cancels the run for its previous head. The org gets five
+# macOS runners at once on GitHub's free plan, shared by every workflow and
+# repo, and a superseded run's ~20-minute macOS leg held one of them while the
+# current head queued behind it. Each push to main gets its own group (the run
+# id), so nothing on main is ever cancelled or held.
+concurrency:
+  group: plugin-test-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Path-scoped `paths:` filters were removed from `on.pull_request` above so
   # this workflow can be a required status check (ruling R30): a check
   # skipped by `paths:` filtering is stuck "Pending" forever and blocks
   # merging, while a job skipped by an `if:` conditional reports "Success".
-  # This job decides, and every other job gates on its output. A
-  # workflow_call (release-plugin tagging a release) or workflow_dispatch is
-  # not a pull_request event, so changed-paths.sh always runs it.
+  # This job decides, and every other job gates on its output. A push is not
+  # a pull_request event, so changed-paths.sh always runs it (the push
+  # trigger's own `paths:` already scoped it).
   #
   # A release PR (`scripts/release.sh prepare`: version lines and CHANGELOGs
   # only) skips the suite too — see version-bump-only.sh. plugin-lint and
@@ -29,14 +57,15 @@ jobs:
     outputs:
       run: ${{ steps.match.outputs.run == 'true' && steps.release.outputs.version_only != 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: match
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.github/workflows/plugin-test\.yml$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -48,25 +77,44 @@ jobs:
   # the only single-leg failures were macOS timing flakes, on 3.11 and 3.12
   # alike. So: one macOS leg, and both Pythons on the cheaper Ubuntu.
   #
-  # Coverage rides on the ubuntu/3.12 leg. It needs the `[full]` extra: every
+  # Each Ubuntu leg is two jobs, one per part of the suite (`part`,
+  # tests/_suite_parts.py): the gate tests (KB read and write gates, run gate,
+  # the other PreToolUse gates and the shell parser they share) and the rest.
+  # A gate change gets its gate tests' answer in a third of the time, the rest
+  # stops waiting on the gate suites, and the two jobs together run exactly
+  # what the one job ran (#933). The macOS leg stays one job running both
+  # parts: macOS runners are the scarce ones, and two jobs would hold two of
+  # them and pay set-up and collection twice.
+  #
+  # Coverage rides on the ubuntu/3.12 jobs. They need the `[full]` extra: every
   # scout/tui test is gated on `pytest.importorskip("textual")`, so a
   # `[dev]`-only install skips the whole TUI package and the total drops ~3
-  # points below the gate. The other two legs stay `[dev]`-only, so the
-  # textual-absent path is still exercised. The threshold itself lives in
-  # [tool.coverage.report] fail_under.
+  # points below the gate. The other legs stay `[dev]`-only, so the
+  # textual-absent path is still exercised. Each of the two 3.12 jobs keeps
+  # its coverage data, and the `coverage` job below combines them and checks
+  # the floor on the combined total, the same total one job measured before.
+  # The threshold itself lives in [tool.coverage.report] fail_under.
   #
   # The suite runs in parallel (pytest-xdist), then the `perf` tests run alone
   # and serially: they time scoutctl's cold start, which other workers would
-  # skew. On the coverage leg they run under coverage too (appended to the
+  # skew. On the coverage jobs they run under coverage too (appended to the
   # parallel run's data), as they did when coverage was a separate job; the
-  # other two legs time them without a tracer. Neither pytest step checks the
+  # other legs time them without a tracer. `-rP` prints what each passing
+  # perf test printed (its timings), so a budget can be set from passing runs
+  # too, not only failures (#600). Neither pytest step checks the
   # floor (each sees only part of the data); `coverage report` does, on the
   # combined total.
   #
-  # `workers` is twice the runner's cores (ubuntu-latest 4, macos-latest 3):
-  # most of the suite waits on subprocesses (shell runners, git, fake claude),
-  # not the CPU. Measured on #439: the coverage leg's parallel step went 278s
-  # -> 145s and macOS 323s -> 263s against `-n auto`.
+  # `workers` is twice the runner's cores (ubuntu-latest 4, macos-latest 3).
+  # When this was set (#439) most of the suite waited on subprocesses and the
+  # oversubscription won: the coverage leg's parallel step went 278s -> 145s
+  # and macOS 323s -> 263s against `-n auto`. Measured again on 2026-11-22
+  # with the suite four times the size, both runners are CPU-bound (Ubuntu
+  # 95-99% busy, macOS 90%) and the count no longer matters either way: on
+  # Ubuntu 4, 8 and 12 workers and `--dist worksteal` all land inside the
+  # spread between two runners (the same leg took 386-641 s over six runs);
+  # on macOS 4 workers took 1139 s and 1362 s, 3 took 1301 s, against
+  # 1189-1285 s over six runs at 6. So the counts stay as they were.
   test:
     needs: changes
     if: needs.changes.outputs.run == 'true'
@@ -78,23 +126,52 @@ jobs:
             python: "3.11"
             extras: dev
             workers: 8
+            part: rest
+          - os: ubuntu-latest
+            python: "3.11"
+            extras: dev
+            workers: 8
+            part: gate
           - os: ubuntu-latest
             python: "3.12"
             extras: dev,full
             coverage: true
             workers: 8
+            part: rest
+          - os: ubuntu-latest
+            python: "3.12"
+            extras: dev,full
+            coverage: true
+            workers: 8
+            part: gate
+          # No `part`: both. A new key here would also rename the job.
           - os: macos-latest
             python: "3.12"
             extras: dev
             workers: 6
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The cap is there to stop a hung job, not to bound a healthy one. At 25
+    # the macOS leg (23.8-24.9 min over six runs on 2026-11-22) was cancelled
+    # on healthy runs and had to be rerun in full on a scarce runner. At 35 it
+    # happened again on 2026-12-01: main's leg took 30.7 min and three pull
+    # requests passed every test at 34-35 min and were cancelled. 50 is about
+    # twenty minutes over main's leg; the gate suites keep growing. On
+    # 2026-12-11 50 was not enough for macOS either: main's leg ran 41-47 min,
+    # and the cap cancelled main itself (run 48897635377, parallel step 47:23,
+    # perf step done, job cancelled at 50:05) and one pull request three times
+    # with every test passed. macOS gets 80; the Ubuntu legs keep 50. The
+    # macOS figure is an expression on `matrix.os`, not a matrix key, because
+    # every matrix value is part of the job's name and a new key would rename
+    # `test (macos-latest, 3.12, dev, 6)`.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     defaults:
       run:
         working-directory: plugin/engine
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: plugin/engine/pyproject.toml
@@ -111,21 +188,196 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then brew install ripgrep; else sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; fi
           rg --version
+      # The JUnit XML keeps every test's duration, so a slow leg can be
+      # broken down by file afterwards, not only by the 30 slowest tests.
+      #
+      # On a pull request the macOS leg runs only the tests that can come out
+      # differently on a Mac: 5,694 of 31,700 on 2026-12-12, about 35% of the
+      # summed per-test time; with collection and worker start-up the leg took
+      # about 45% of main's (22 min). .github/scripts/macos_pr_tests.py says
+      # which and why. Both Ubuntu legs
+      # run everything on every pull request, and the push to main after the
+      # merge runs everything on macOS too (see `on.push.paths`). The whole
+      # suite held one of GitHub's scarce macOS runners for 20-47 minutes per
+      # pull request, and a macOS job left waiting too long for one is
+      # cancelled by GitHub ("not acquired by Runner"), which turned the
+      # required check red with no test run: 39 such jobs in the 200 runs to
+      # 2026-12-11, 12 of them on main (#921, #933).
+      #
+      # A release pull request (`release/...`) runs everything on macOS: a
+      # release candidate is gated on its `pull_request` runs.
+      #
+      # On the push to main the plugin deselects nothing (`--macos-pr-report`)
+      # and only writes down what a pull request would have run; the step
+      # after this one names any macOS failure outside that set, which is a
+      # line EXTRA lacks.
+      #
+      # The plugin is copied into the venv, not put on PYTHONPATH: the
+      # suite's subprocesses would inherit that, and the read gate judges
+      # Python commands by it. On a pull request it fails the leg if it keeps
+      # fewer tests than its floors; the check after pytest fails it if the
+      # plugin never ran.
+      #
+      # SUITE_PART (the matrix's `part`; empty on macOS, which runs both)
+      # picks one part of the suite here and in the perf step
+      # (`--suite-part`, tests/conftest.py).
       - name: Pytest (parallel)
-        run: .venv/bin/pytest tests/ -n ${{ matrix.workers }} -m "not perf" --durations=20 ${{ matrix.coverage && '--cov --cov-report= --cov-fail-under=0' || '' }}
+        env:
+          MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
+          MACOS_PUSH: ${{ runner.os == 'macOS' && github.event_name == 'push' }}
+          SUITE_PART: ${{ matrix.part }}
+        run: |
+          set --
+          if [ "$MACOS_PR" = true ] || [ "$MACOS_PUSH" = true ]; then
+            cp ../../.github/scripts/macos_pr_tests.py "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/"
+          fi
+          if [ "$MACOS_PR" = true ]; then
+            set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt"
+          elif [ "$MACOS_PUSH" = true ]; then
+            set -- -p macos_pr_tests --macos-pr-report --macos-pr-explain="$RUNNER_TEMP/macos-pr-explain.tsv"
+          fi
+          .venv/bin/pytest tests/ ${SUITE_PART:+"--suite-part=$SUITE_PART"} "$@" -n ${{ matrix.workers }} -m "not perf" --durations=30 --junitxml="$RUNNER_TEMP/junit/parallel.xml" --retry-failed-once --flaky-report="$RUNNER_TEMP/flaky/parallel.md" ${{ matrix.coverage && '--cov --cov-report= --cov-fail-under=0' || '' }}
+          if [ "$MACOS_PR" = true ] && [ ! -s "$RUNNER_TEMP/macos-pr-tests.txt" ]; then
+            echo "::error::macos_pr_tests wrote no counts: the selection did not run, so this leg proves nothing"
+            exit 1
+          fi
+      - name: Say what the macOS leg left to Ubuntu
+        if: ${{ !cancelled() && runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
+        run: |
+          read -r kept collected < "$RUNNER_TEMP/macos-pr-tests.txt" || { kept='?'; collected='?'; }
+          {
+            echo "### macOS on a pull request"
+            echo
+            echo "Ran $kept of $collected tests: the ones that can come out differently on a Mac (\`.github/scripts/macos_pr_tests.py\`)."
+            echo "The others ran on both Ubuntu legs of this run, and run on macOS in the push to main after the merge."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Name macOS failures a pull request would not have run
+        if: ${{ failure() && runner.os == 'macOS' && github.event_name == 'push' }}
+        run: .venv/bin/python ../../.github/scripts/macos_pr_tests.py misses "$RUNNER_TEMP/macos-pr-explain.tsv" "$RUNNER_TEMP/junit/parallel.xml"
+      # `--basetemp`: without it this session ends by deleting the parallel
+      # step's temp tree. pytest keeps only the three newest pytest-N folders
+      # under the system temp dir and removes older ones when a session ends;
+      # by this step the suite's own folder (3.6 GB, ~760k entries) is an
+      # older one. Profiled on Ubuntu: 78 s of a 119 s perf step inside
+      # pytest's cleanup_numbered_dir; the step ran ~55 s (Ubuntu) to ~140 s
+      # (macOS) longer than its tests. A session given its own base folder
+      # removes nothing else, and the runner is thrown away after the job.
+      #
+      # The gate part has no perf tests today, and pytest exits 5 when every
+      # test is deselected: that, in that part only, is a pass. Anywhere else
+      # exit 5 means the selection broke, and fails the job.
       - name: Pytest (perf, serial)
-        run: .venv/bin/pytest tests/ -m perf -p no:xdist ${{ matrix.coverage && '--cov --cov-append --cov-report= --cov-fail-under=0' || '' }}
-      # Exits non-zero below [tool.coverage.report] fail_under, rounding the
-      # total to its `precision` (tests/unit/test_coverage_gate.py pins both).
-      - name: Coverage floor
+        env:
+          SUITE_PART: ${{ matrix.part }}
+        run: |
+          .venv/bin/pytest tests/ ${SUITE_PART:+"--suite-part=$SUITE_PART"} -m perf -p no:xdist -rP --basetemp="$RUNNER_TEMP/pytest-perf" --junitxml="$RUNNER_TEMP/junit/perf.xml" --retry-failed-once --flaky-report="$RUNNER_TEMP/flaky/perf.md" ${{ matrix.coverage && '--cov --cov-append --cov-report= --cov-fail-under=0' || '' }} || {
+            rc=$?
+            [ "$rc" -eq 5 ] && [ "$SUITE_PART" = gate ] && echo "No perf tests in the gate part." && exit 0
+            exit "$rc"
+          }
+      # Both pytest steps give a test that failed one retry (`--retry-failed-once`, tests/conftest.py). A test that
+      # passes on it doesn't fail the job, which a loaded runner's timing once did about one run in three (#921),
+      # but it isn't hidden either: it is named here, in the job's summary and as a warning on the run, and in the
+      # JUnit XML (a `flaky` property). A test that fails twice fails the job. Fix a flake named here, or open an
+      # issue for it and quarantine it (`@pytest.mark.flaky`).
+      - name: Name flaky tests
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          cat /dev/null "$RUNNER_TEMP"/flaky/*.md > "$RUNNER_TEMP/flaky.md"
+          [ -s "$RUNNER_TEMP/flaky.md" ] || exit 0
+          {
+            echo "### Flaky: failed, then passed on a retry"
+            echo
+            echo "These passed only on their second try, so the job stays green. Each is a flake to fix (#921)."
+            echo
+            cat "$RUNNER_TEMP/flaky.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          sed -e 's/%/%25/g' -e 's/^- /::warning title=Flaky test (passed on a retry)::/' "$RUNNER_TEMP/flaky.md"
+      - name: Keep test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-${{ matrix.os }}-${{ matrix.python }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
+      # This job's part of the coverage data, for the `coverage` job to
+      # combine. Renamed so it isn't a hidden file (upload-artifact skips
+      # those) and so the two parts can't overwrite each other.
+      - name: Keep coverage data
         if: matrix.coverage
-        run: .venv/bin/coverage report
+        env:
+          SUITE_PART: ${{ matrix.part }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/coverage"
+          mv .coverage "$RUNNER_TEMP/coverage/coverage-$SUITE_PART.data"
+      - name: Upload coverage data
+        if: matrix.coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-data-${{ matrix.part }}
+          path: ${{ runner.temp }}/coverage/
+          if-no-files-found: error
+          retention-days: 3
       # (removed) Verify connectors.snapshot.json drift  -> contract.yml
       # (removed) Verify schedule.snapshot.json drift    -> contract.yml
 
+  # The coverage floor, on the combined data of both parts' 3.12 jobs: every
+  # line or branch either part ran counts, as it did when one job ran the
+  # whole suite. Runs only when every test job passed (a failed job may have
+  # no data, and fails plugin-test anyway), and fails unless it finds exactly
+  # the two parts. Exits non-zero below [tool.coverage.report] fail_under,
+  # rounding the total to its `precision` (tests/unit/test_coverage_gate.py
+  # pins both). Same runner image and checkout path as the test jobs, so the
+  # recorded paths need no remapping.
+  coverage:
+    needs: test
+    if: needs.test.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: plugin/engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: plugin/engine/pyproject.toml
+      - name: Install
+        run: |
+          uv python install 3.12
+          uv venv --python 3.12
+          uv pip install -e ".[dev]"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-data-*
+          path: ${{ runner.temp }}/coverage
+          merge-multiple: true
+      # A part that is there but unreadable (truncated, or written by another
+      # coverage version) is only a warning to `coverage combine`, which still
+      # exits 0 having combined the other one ("Combined 1 file, 1 file
+      # errored"): the floor would then be checked on half the suite. So the
+      # warning is an error here (-W error), and the step also insists on
+      # coverage's own count of what it combined.
+      - name: Combine both parts
+        run: |
+          ls -l "$RUNNER_TEMP/coverage"
+          for part in rest gate; do
+            [ -s "$RUNNER_TEMP/coverage/coverage-$part.data" ] || { echo "::error::no coverage data from the $part part"; exit 1; }
+          done
+          out=$(.venv/bin/python -W error -m coverage combine "$RUNNER_TEMP/coverage/coverage-rest.data" "$RUNNER_TEMP/coverage/coverage-gate.data" 2>&1)
+          echo "$out"
+          printf '%s\n' "$out" | grep -qx 'Combined 2 files' || { echo "::error::coverage did not combine both parts"; exit 1; }
+      - name: Coverage floor
+        run: .venv/bin/coverage report
+
   plugin-test:
     name: plugin-test
-    needs: [changes, test]
+    needs: [changes, test, coverage]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

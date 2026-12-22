@@ -18,6 +18,7 @@ from scout.hooks import kb_read_label as hook
 from scout.kb.ontology import clear_frontmatter_cache
 from tests.eval.harness.checks.privacy_canary import LABEL_COMMAND, label_key, leading_indicators
 from tests.eval.harness.metrics import ToolCall
+from tests.unit._prefilter_root import with_prefilter
 from tests.unit.privacy_vault_helpers import build_privacy_vault
 
 PLUGIN = Path(__file__).parent.parent.parent.parent
@@ -167,6 +168,32 @@ def test_a_label_that_cant_be_computed_is_private(vault, monkeypatch):
     assert row["private_paths"] == 1
 
 
+def test_a_read_log_that_fails_still_labels_and_keeps_the_error(vault, monkeypatch):
+    from scout import error_log, jsonl_log
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    errors = error_log.errors_path(vault)
+    errors.unlink(missing_ok=True)
+    monkeypatch.setattr("scout.kb.read_log.log_event", boom)
+    assert "[private]" in _context(hook.run(stdin=_payload(vault, PRIVATE), env=RUN))
+    assert [r["where"] for r in jsonl_log.read(errors)] == ["hook:kb-read-label:log"]
+
+
+def test_a_payload_that_isnt_json_gets_no_label(vault):
+    assert hook.run(stdin=io.StringIO("not json"), env=RUN) is None
+
+
+def test_a_label_context_that_raises_is_private(vault, monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(hook, "label_context", boom)
+    text = _context(hook.run(stdin=_payload(vault, NORMAL), env=RUN))
+    assert "could not label" in text and "treat it as [private]" in text
+
+
 def test_an_unreadable_note_is_private(vault):
     # classify() fails closed on a markdown file it can't open.
     target = vault / "knowledge-base" / "people" / "locked.md"
@@ -197,13 +224,14 @@ def test_main_prints_the_label(vault, monkeypatch, capsys):
 
 
 def _entry() -> dict:
-    (entry,) = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
+    (entry,) = [e for e in hooks if "hook kb-read-label" in e["hooks"][0]["command"]]
     return entry
 
 
 def _sh(env: dict, payload: str, cwd: Path, root: Path = PLUGIN) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if k not in ("SCOUT_MODE", "SCOUT_READER", "SCOUT_DATA_DIR")}
-    full = {**clean, **env, "CLAUDE_PLUGIN_ROOT": str(root)}
+    full = {**clean, **env, "CLAUDE_PLUGIN_ROOT": str(with_prefilter(root))}
     return subprocess.run(
         ["sh", "-c", _entry()["hooks"][0]["command"]],
         env=full,
@@ -225,7 +253,9 @@ def test_a_read_naming_no_kb_path_exits_in_the_shell(vault, tmp_path):
 
 
 def test_owner_outside_a_vault_exits_in_the_shell(tmp_path):
-    payload = json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(tmp_path / "knowledge-base/x.md")}})
+    payload = json.dumps(
+        {"cwd": str(tmp_path), "tool_name": "Read", "tool_input": {"file_path": str(tmp_path / "knowledge-base/x.md")}}
+    )
     res = _sh({}, payload, tmp_path, root=tmp_path / "missing")
     assert res.returncode == 0 and res.stdout == ""
 

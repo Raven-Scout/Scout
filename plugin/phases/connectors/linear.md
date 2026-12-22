@@ -16,15 +16,15 @@ Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER
 
 - **Pre-fetched when the vault has a Linear API key** (`~/.scout-secrets/linear-api-key`): `.scout-cache/session-context.json` holds `linear_own_activity` (one row per issue, with {{USER_NAME}}'s `actions`) for the window from `linear_own_activity_since`. Report those rows; don't re-query Linear for them. When `linear_own_activity_truncated` is true a fetch limit cut the list: also check Linear for what's past it.
 - **Otherwise** (`linear_own_activity` is null; `linear_own_activity_status` says why), build it from Linear: issues updated since `linear_own_activity_since`, keeping only {{USER_NAME}}'s own actions. If it comes back empty for a normally-active window, re-fetch before writing `- None since <when>`. If Linear can't be read, write `- Linear unavailable: <error>`.
-- **Dated issues assigned to {{USER_NAME}}** are pre-fetched with the same key as `linear_assigned_due` (each open one with a due date, whoever touched it). Each needs a task line in a tier, with `due <date>` and `Refs: <identifier>`, not only a digest line; `check-tier-ceiling` (*Deadline-Distance Ceiling*) names any that has none.
+- **Dated issues assigned to {{USER_NAME}}** are pre-fetched with the same key as `linear_assigned_due` (each open one with a due date, whoever touched it). Each needs a task line in a tier, with `due <date>` and `Refs: <identifier>`, not only a digest line; the `tier-ceiling` check (*Pre-Commit Checks*, *Deadline-Distance Ceiling*) names any that has none.
 - **Re-fetch fast-moving issues at compose time:** any issue you're about to cite with a state framing ("In Review", "blocked") must be re-read at compose time, not carried from cache (mirrors the Gmail/Pattern #43 rule).
-- **Before committing**, run `scripts/scoutctl action-items check-linear-delta --data-dir {{SCOUT_DIR}}`. Exit 1 names what's missing: add it and run it again. Exit 2 (it couldn't check): note `linear-delta check could not run: <its message>` in this run's 🪵 Run notes entry.
+- **Before committing**, the action-items phase's `scoutctl action-items precommit` runs the `linear-delta` check. A FAIL names what's missing: add it and run it again.
 
 ### Project-Update Polling for {{USER_NAME}}-Led Projects (leadership pings)
 
 `list_issues` + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, call `get_status_updates` (and `list_comments` on the project) for updates since the last run.
 
-**Leadership-ping headline rule:** if a project-update comment on {{USER_NAME}}'s own project comes from someone with a managerial/leadership relationship to {{USER_NAME}} (per `people.md` / the ontology `manages` relation: `scripts/scoutctl kb related <person>`), auto-promote it to the run summary's 🔴 headline — a manager's ask on {{USER_NAME}}'s project is the highest-priority inbound signal and must not be buried.
+**Leadership-ping headline rule:** if a project-update comment on {{USER_NAME}}'s own project comes from someone with a managerial/leadership relationship to {{USER_NAME}} (`.scout-cache/session-context.json` → `people_context.owner_managers` lists them, from the ontology's `manages`/`managed_by`/`reports_to` relations, when its `generated_at` is today; for someone not listed, or with no file from today, check `people.md` or `scripts/scoutctl kb related <person>`), auto-promote it to the run summary's 🔴 headline — a manager's ask on {{USER_NAME}}'s project is the highest-priority inbound signal and must not be buried.
 
 ### Status Changes
 
@@ -122,33 +122,25 @@ After scanning Linear, update the knowledge base with current issue data. **Issu
 
 ### Issue Tracker Sync
 
-For every issue in the KB's issue tracker file:
-1. **Verify the status matches Linear.** If the KB says "To Do" but Linear says "In Progress," update the KB immediately.
-2. **Update priority** if it changed in Linear.
-3. **Add any new comments or context** that are relevant to understanding the issue.
-4. **Remove or archive issues** that are Done/Cancelled in Linear (move to a "Completed" section, don't delete — the history is useful).
+The issue tracker file is a thin index: one short row per tracked open issue. For every row:
+1. **Verify the state matches Linear** and fix a stale cell in place, immediately.
+2. **Move a Done/Cancelled issue** to the archive file (e.g. `issues-archive.md`) as one line.
+3. **Put new context in the project's `knowledge/` notes**, cited with the Linear URL, never in the index.
 
 ### Spot-Check Requirement
 
 Every run must spot-check at least 2-3 issue statuses against Linear as the source of truth. Pick issues that:
-- Are high priority (most impactful if stale)
-- Haven't been verified recently (check the "Last verified" note)
+- Belong to a high-priority project (most impactful if stale)
+- Haven't been verified recently (check the file's `last_verified:` frontmatter, or an older file's "Last verified" line)
 - Are referenced by current action items (most likely to cause errors if stale)
 
 ### New Issues
 
-Add any newly discovered issues to the issue tracker file with:
-- Issue identifier and title
-- Status, priority, assignee
-- Project/parent issue if applicable
-- Link to Linear
+Add each newly tracked issue as one row under its project: linked identifier, what it is, state, why it's tracked.
 
 ### Project File Updates
 
-If issue changes affect active projects, update the relevant project files:
-- Changed issue statuses in the project's issues section
-- New issues added to the project
-- Completed milestones or resolved blockers
+If issue changes affect an active project (a completed milestone, a resolved blocker), update its page's Where it stands or What's next, and its `knowledge/` notes.
 
 ---
 phase: connector

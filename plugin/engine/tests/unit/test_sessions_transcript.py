@@ -13,6 +13,7 @@ from scout.sessions.model import LastTurn, TranscriptInfo
 from scout.sessions.transcript import (
     TRANSCRIPT_CACHE_FILENAME,
     CachedTranscript,
+    TranscriptHead,
     extract_files_touched,
     extract_first_message,
     load_transcript_cache,
@@ -162,7 +163,7 @@ def test_transcript_cache_round_trip_and_unchanged_reuse(tmp_path: Path) -> None
     cache_path = tmp_path / TRANSCRIPT_CACHE_FILENAME
     assert write_transcript_cache(cache_path, cache) is True
     reloaded = load_transcript_cache(cache_path)
-    assert reloaded == cache
+    assert reloaded == cache and reloaded[str(p)].head is not None
 
     # Same file, size and mtime but different bytes: served from the cache without reading.
     st = p.stat()
@@ -226,9 +227,27 @@ def _checkpoint(**overrides: object) -> dict:
         "last_assistant": None,
         "pending_questions": [],
         "last_ts": None,
+        "head_lines": 1,
+        "cwd_match": None,
+        "cwd_first": "/Users/alex/code/example-repo/.claude/worktrees/w1",
+        "custom_title": None,
     }
     base.update(overrides)
     return base
+
+
+_GOOD_HEAD = {"recorded_cwd": "/Users/alex/code/example-repo/.claude/worktrees/w1", "custom_title": None}
+
+
+def test_a_version_2_transcript_cache_is_empty(tmp_path: Path) -> None:
+    """Version 2 entries carry no head facts (#368): the first build after the upgrade parses again."""
+    v2_checkpoint = {
+        k: v for k, v in _checkpoint().items() if k not in ("head_lines", "cwd_match", "cwd_first", "custom_title")
+    }
+    path = tmp_path / TRANSCRIPT_CACHE_FILENAME
+    entry = {"info": _GOOD_INFO, "checkpoint": v2_checkpoint}
+    path.write_text(json.dumps({"version": 2, "entries": {"good": entry}}), encoding="utf-8")
+    assert load_transcript_cache(path) == {}
 
 
 def test_load_transcript_cache_skips_wrongly_typed_entries(tmp_path: Path) -> None:
@@ -260,19 +279,38 @@ def test_load_transcript_cache_skips_wrongly_typed_entries(tmp_path: Path) -> No
         "cp_unknown_kind": _checkpoint(last_assistant="thinking"),
         "cp_ts_int": _checkpoint(last_ts=5),
         "cp_missing_last_ts": {k: v for k, v in _checkpoint().items() if k != "last_ts"},
+        "cp_head_lines_bool": _checkpoint(head_lines=True),
+        "cp_head_lines_negative": _checkpoint(head_lines=-1),
+        "cp_head_lines_past_the_head": _checkpoint(head_lines=201),
+        "cp_cwd_match_int": _checkpoint(cwd_match=5),
+        "cp_cwd_first_list": _checkpoint(cwd_first=["/a"]),
+        "cp_title_int": _checkpoint(custom_title=5),
+        "cp_missing_cwd_match": {k: v for k, v in _checkpoint().items() if k != "cwd_match"},
+    }
+    bad_heads = {
+        "head_missing": None,
+        "head_not_a_dict": "x",
+        "head_cwd_int": {**_GOOD_HEAD, "recorded_cwd": 5},
+        "head_title_int": {**_GOOD_HEAD, "custom_title": 5},
+        "head_missing_title": {"recorded_cwd": None},
     }
     entries: dict = {
-        "good": {"info": good, "checkpoint": _checkpoint()},
-        "good_unread": {"info": good, "checkpoint": None},
-        "no_checkpoint_key": {"info": good},
+        "good": {"info": good, "checkpoint": _checkpoint(), "head": _GOOD_HEAD},
+        "good_unread": {"info": good, "checkpoint": None, "head": None},
+        "no_checkpoint_key": {"info": good, "head": _GOOD_HEAD},
+        "no_head_key": {"info": good, "checkpoint": _checkpoint()},
+        "unread_with_a_head": {"info": good, "checkpoint": None, "head": _GOOD_HEAD},
     }
-    entries.update({k: {"info": v, "checkpoint": _checkpoint()} for k, v in bad_info.items()})
-    entries.update({k: {"info": good, "checkpoint": v} for k, v in bad_checkpoints.items()})
+    entries.update({k: {"info": v, "checkpoint": _checkpoint(), "head": _GOOD_HEAD} for k, v in bad_info.items()})
+    entries.update({k: {"info": good, "checkpoint": v, "head": _GOOD_HEAD} for k, v in bad_checkpoints.items()})
+    entries.update({k: {"info": good, "checkpoint": _checkpoint(), "head": v} for k, v in bad_heads.items()})
     path = tmp_path / TRANSCRIPT_CACHE_FILENAME
-    path.write_text(json.dumps({"version": 2, "entries": entries}), encoding="utf-8")
+    path.write_text(json.dumps({"version": 3, "entries": entries}), encoding="utf-8")
     loaded = load_transcript_cache(path)
     assert set(loaded) == {"good", "good_unread"}
     assert loaded["good"].info.tool_calls == 2 and loaded["good_unread"].checkpoint is None
+    assert loaded["good"].head == TranscriptHead(recorded_cwd=_GOOD_HEAD["recorded_cwd"], custom_title=None)
+    assert loaded["good_unread"].head is None
 
 
 def _entry(prompt: str) -> CachedTranscript:

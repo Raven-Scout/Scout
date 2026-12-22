@@ -38,7 +38,6 @@ def _config(vault: Path, *, version: str = "0.4.0") -> BootstrapConfig:
         enabled_connectors=set(),
         connector_inputs={},
         skip_jobs=True,
-        skip_claude=True,
     )
 
 
@@ -58,10 +57,11 @@ _RUNNER_FIX = [
     'export SCOUT_MODE="$MODE"',
     # Record how the run ended, from the wrapper, out-of-band.
     'OUTCOME="$SCOUT_DIR/scripts/run-outcome.sh"',
-    '"$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true',
+    # (as a timed step of run-events.jsonl since #941)
+    'scout_step outcome "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true',
     # Connector-health roll-up, so the surface refreshes even when a run dies early.
     # The runner calls the engine directly; no vault helper is involved.
-    '"$SCOUTCTL_BIN" connector-health-report >> "$LOG_FILE" 2>&1 || true',
+    'scout_step connector_health "$SCOUTCTL_BIN" connector-health-report >> "$LOG_FILE" 2>&1 || true',
 ]
 
 VAULT_FIXES = [
@@ -71,7 +71,7 @@ VAULT_FIXES = [
     pytest.param("run-research.sh", _RUNNER_FIX, id="run-research"),
     pytest.param(
         "hooks/kb-pre-filter.sh",
-        ['( cd "$SCOUT_DATA_DIR" && python3 scripts/vault-freshness.py --limit 15 \\'],
+        ['( cd "$SCOUT_DATA_DIR" && python3 -I scripts/vault-freshness.py --limit 15 \\'],
         id="kb-pre-filter",
     ),
     pytest.param(

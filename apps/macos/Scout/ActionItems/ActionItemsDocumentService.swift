@@ -67,6 +67,9 @@ final class ActionItemsDocumentService: ObservableObject {
     /// churn stops (#22).
     private let fileEvents: any FileSystemEventSource
     private let defaults: UserDefaults
+    /// Reconciled on every parse, so a comment draft whose task was completed
+    /// or archived goes with it.
+    private let drafts: CommentDraftStore
     private var currentDate: Date?
     private var watchTask: Task<Void, Never>?
 
@@ -85,6 +88,11 @@ final class ActionItemsDocumentService: ObservableObject {
     /// looking at, so ``publish(_:)`` drops it on every other state.
     private var publishedFingerprint: SourceFingerprint?
 
+    /// SHA-256 of the day file behind the list on screen, or nil when no
+    /// document is shown. A write addressed by task text checks it, so a file
+    /// that changed since the list was shown can't hand it the wrong line.
+    var shownDigest: Data? { publishedFingerprint?.digest }
+
     /// Bumped on every reparse request. A parse runs off the main actor, so
     /// two can overlap — a slow day switching to a fast one, or a write landing
     /// mid-load. The result of a parse whose generation is no longer current is
@@ -94,11 +102,13 @@ final class ActionItemsDocumentService: ObservableObject {
     init(
         directory: URL,
         fileEvents: any FileSystemEventSource,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        drafts: CommentDraftStore = .shared
     ) {
         self.directory = directory
         self.fileEvents = DebouncedFileEvents(base: fileEvents, interval: Self.watchDebounce)
         self.defaults = defaults
+        self.drafts = drafts
     }
 
     /// Byline for Obsidian `//==<< … >>==//` inline comments.
@@ -108,7 +118,7 @@ final class ActionItemsDocumentService: ObservableObject {
     /// faulted in this codebase before. Callers read it here and hand the
     /// result to the `nonisolated` parser.
     static func inlineCommentAuthor(from defaults: UserDefaults) -> String {
-        defaults.string(forKey: "authorName") ?? "user"
+        CommentAuthor.configuredName(defaults)
     }
 
     /// Load the action-items file for ``date`` (local timezone). Starts (or
@@ -214,6 +224,7 @@ final class ActionItemsDocumentService: ObservableObject {
             break
         case .success(.parsed(let document, let fingerprint)):
             publishedFingerprint = fingerprint
+            drafts.reconcile(day: ActionItemsDay.stem(for: date), sections: document.sections)
             publish(.loaded(document))
         case .failure(is CancellationError):
             // Superseded mid-parse. The generation guard above normally

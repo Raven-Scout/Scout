@@ -17,14 +17,14 @@ too, nothing is written.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from scout import paths
+from scout import paths, safe_write
+from scout.yaml_safe import load_yaml, yaml_problem
 
 # The channels a vault may subscribe to. Only `stable` ships today.
 CHANNELS = ("stable",)
@@ -57,7 +57,7 @@ def _scalar(value: object) -> str:
 
 def _loads_as(text: str, expected: dict[str, Any]) -> bool:
     try:
-        return bool(yaml.safe_load(text) == expected)
+        return bool(load_yaml(text) == expected)
     except yaml.YAMLError:
         return False
 
@@ -154,9 +154,11 @@ def apply_auto_update(text: str, *, enabled: bool | None = None, channel: str | 
     """
     _validate_channel(channel)
     try:
-        original = yaml.safe_load(text)
+        original = load_yaml(text)
     except yaml.YAMLError as e:
-        raise AutoUpdateWriteError(f"cannot parse scout-config.yaml, so it was not changed: {e}") from e
+        raise AutoUpdateWriteError(
+            f"cannot parse scout-config.yaml, so it was not changed: {yaml_problem(e, text)}"
+        ) from e
     if original is None:
         original = {}
     if not isinstance(original, dict):
@@ -270,12 +272,9 @@ def write_auto_update(
         if _mtime_ns(config_path) != mtime_at_read:
             continue
 
-        tmp = config_path.with_name(f"{config_path.name}.{os.getpid()}.tmp")
         try:
-            tmp.write_text(updated, encoding="utf-8")
-            os.replace(tmp, config_path)
+            safe_write.atomic_write_text(config_path, updated)
         except OSError as e:
-            tmp.unlink(missing_ok=True)
             raise AutoUpdateWriteError(f"cannot write {config_path}: {e}") from e
         return _payload(config_path, updated, changed=True)
 
