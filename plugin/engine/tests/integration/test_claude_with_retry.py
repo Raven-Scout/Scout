@@ -972,6 +972,22 @@ def test_a_usage_limit_is_not_retried_in_run(tmp_path: Path, message: str) -> No
 TRANSIENT = "API Error: Connection closed mid-response."
 
 
+# What an attempt, and only an attempt, is started through: git's own settings, so its git doesn't use the owner's
+# sign-in (test_run_git_sign_in.py). They count on from the wrapper's own two for commit hooks.
+RUN_GIT = (
+    "/usr/bin/env -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND GIT_TERMINAL_PROMPT=0"
+    " GIT_CONFIG_KEY_2=credential.helper GIT_CONFIG_VALUE_2="
+    " GIT_CONFIG_KEY_3=core.askPass GIT_CONFIG_VALUE_3=/usr/bin/false"
+    " GIT_CONFIG_KEY_4=core.sshCommand GIT_CONFIG_VALUE_4=/usr/bin/false"
+    " GIT_CONFIG_KEY_5=url.scout-run-no-push://.pushInsteadOf GIT_CONFIG_VALUE_5=https://"
+    " GIT_CONFIG_KEY_6=url.scout-run-no-push://.pushInsteadOf GIT_CONFIG_VALUE_6=http://"
+    " GIT_CONFIG_KEY_7=url.scout-run-no-push://.pushInsteadOf GIT_CONFIG_VALUE_7=ssh://"
+    " GIT_CONFIG_KEY_8=url.scout-run-no-push://.pushInsteadOf GIT_CONFIG_VALUE_8=git://"
+    " GIT_CONFIG_KEY_9=url.scout-run-no-push://.pushInsteadOf GIT_CONFIG_VALUE_9=git@"
+    " GIT_CONFIG_COUNT=10"
+)
+
+
 def _power_calls(record: Path) -> list[str]:
     return record.read_text(encoding="utf-8").splitlines() if record.exists() else []
 
@@ -990,9 +1006,9 @@ def test_every_attempt_and_every_backoff_hold_the_idle_sleep_assertion(tmp_path:
     assert result.returncode == 0, log_file.read_text()
     assert _power_calls(power_assertions) == [
         "caffeinate -i -m -s true",  # the probe: can this host take the assertion?
-        f"caffeinate -i -m -s {fake}",
+        f"caffeinate -i -m -s {RUN_GIT} {fake}",
         "caffeinate -i -m -s sleep 0",
-        f"caffeinate -i -m -s {fake}",
+        f"caffeinate -i -m -s {RUN_GIT} {fake}",
     ]
     # the wrapper measures the backoff in whole `date +%s` seconds, so a `sleep 0` that
     # straddles a second boundary reads as 1s
@@ -1008,7 +1024,7 @@ def test_the_assertion_passes_the_exit_code_through(tmp_path: Path, power_assert
     result = _run(script, fake, scout_dir / "run.log")
 
     assert result.returncode == 7
-    assert f"caffeinate -i -m -s {fake}" in _power_calls(power_assertions)
+    assert f"caffeinate -i -m -s {RUN_GIT} {fake}" in _power_calls(power_assertions)
 
 
 def test_scout_no_caffeinate_turns_the_assertion_off(tmp_path: Path, power_assertions: Path) -> None:
@@ -1079,9 +1095,9 @@ def test_linux_uses_systemd_inhibit_on_both_paths(tmp_path: Path) -> None:
     flags = "--what=idle:sleep --why=Scout run"
     assert calls.read_text().splitlines() == [
         f"{flags} true",
-        f"{flags} {fake}",
+        f"{flags} {RUN_GIT} {fake}",
         f"{flags} sleep 0",
-        f"{flags} {fake}",
+        f"{flags} {RUN_GIT} {fake}",
     ]
 
 

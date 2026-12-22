@@ -10,14 +10,18 @@ and the remote is a local bare repository that an ``insteadOf`` gives an https a
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from scout.kb import live_run
+from scout.run_progress import is_helper
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
+from tests.integration.test_claude_with_retry import RUN_GIT
 from tests.integration.test_run_sandbox_kernel import World as SandboxWorld
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
@@ -242,6 +246,30 @@ def test_what_the_wrapper_runs_outside_the_run_keeps_the_sign_in(owner: Owner) -
         ], name
         assert (seen / name / "pushed").exists() and name in owner.branches(), name
     assert HELPERS <= owner.uses()
+
+
+# -- finding a run by its command line -----------------------------------------------------------------------------
+
+STARTERS = ["caffeinate -i -m -s ", "systemd-inhibit --what=idle:sleep --why=Scout run ", ""]
+
+
+@pytest.mark.parametrize("starter", STARTERS, ids=["caffeinate", "systemd-inhibit", "env"])
+def test_a_run_is_found_the_same_with_the_git_settings_in_its_command_line(tmp_path: Path, starter: str) -> None:
+    """The program that holds the sleep assertion shows its whole command line, these settings included, for as long
+    as the session runs; ``env`` shows them until it becomes the session."""
+    session = f"/opt/claude --name scout-research-1 -p --max-budget-usd 5 --add-dir {tmp_path}"
+    git_writer = re.search(
+        r"^GIT_WRITER_RE='(.+)'$", (TEMPLATE.parent / "git-safe-commit.sh.tmpl").read_text(encoding="utf-8"), re.M
+    )
+    assert git_writer
+    assert re.search(git_writer[1], "/usr/bin/git commit -qm x")  # the control
+    for command in (f"{starter}{session}", f"{starter}{RUN_GIT} {session}"):
+        table = {7: live_run.Proc(7, 1, "S", command, 5)}
+        assert live_run.run_processes(tmp_path, table, holder=None) == {7}, command
+        assert not is_helper(command), command
+        assert not re.search(git_writer[1], command), command
+    other = {7: live_run.Proc(7, 1, "S", f"{starter}{RUN_GIT} /bin/sleep 5 {tmp_path}", 5)}
+    assert live_run.run_processes(tmp_path, other, holder=None) == set()  # the settings alone are no run
 
 
 # -- the sandbox ---------------------------------------------------------------------------------------------------
