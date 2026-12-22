@@ -142,6 +142,15 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 
 **CRITICAL RULE: Never merge, split, or reassign people entries based on a single source.** People disambiguation is the highest-risk KB operation. If you think person A and person B might be the same person (or different people), ALWAYS put it in the review queue. A single source — even a seemingly authoritative one — is not enough to change people entries.
 
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ### Verification Levels
 
 When writing KB content, use these markers:
@@ -169,6 +178,14 @@ Never fan a causal claim out to multiple KB surfaces (project file + people + DM
 ### Fact-Check Pass + Citations for Consequential Claims
 
 **Consequential claims carry an inline primary-source citation.** Any claim that — if wrong — would cause {{USER_NAME}} to act on bad information (who owns/built something, a strategy/decision, a status that gates action, an attribution) must cite the specific source inline: "per [Linear PROJ-123 status]", "per [DM from X 2026-05-01]", "per [PR #45 mergedAt]". A bare assertion with no traceable source is treated as `[unverified]`.
+
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+---
 
 **Dreaming fact-check pass (deep-work mode).** During deep-work runs, take the notes in `fact_check_targets` (`scripts/scoutctl kb delta --since 3d --diff` shows their changes) and re-verify the highest-stakes claims against a **freshly re-read primary source** — do not paraphrase what a prior run already wrote (prior runs can be wrong; the KB is claims-to-verify, not facts). Correct or mark `[unverified]`/`[contradicted]` anything that doesn't hold up, and route genuine conflicts to the review queue. This is the active counterpart to the passive verification markers — hallucinations compound across runs unless something re-checks them. A `[private]` note is fact-checked like any other, but its names and content never go into a connector or web query (see the privacy phase). Skip `knowledge-base/from-agents/`: agents' text, kept as accepted.
 
@@ -210,6 +227,15 @@ The KB's value depends on its graph being connected. Rules:
 
 ***
 
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ## Source Priority Principle
 
 **Lead signals for {{USER_NAME}}'s own work: Linear → Claude Code sessions → GitHub.** These are {{USER_NAME}}'s primary work surfaces, so they are the **lead/primary** sources for the consolidation delta-scan and for ordering the run summary: scan them first and most deeply, and lead the DM with what they show. Messaging (Slack), email, calendar, and meeting transcripts are **corroborating** signals layered on top.
@@ -217,5 +243,13 @@ The KB's value depends on its graph being connected. Rules:
 **No source is taken as fact without corroboration.** Lead-source priority governs *what to scan first and what to headline* — it does NOT mean a Linear/CC/GitHub datum is true by itself. Every consequential claim, from any source including the existing KB, must still be verified against a primary source before it is stated as fact (see the Fact-Check Pass and Verification Levels). Priority orders attention; it does not bypass verification.
 
 **The existing KB is NOT trusted as fact.** It contains information written by previous runs that may be incorrect, incomplete, or outdated. Every run should treat KB content as "claims to verify" rather than "facts to preserve." When you encounter a claim (e.g., "Person X built the Y feature"), ask: can I confirm this from at least one live source? If not, flag it as unverified or correct it if you find contradicting evidence.
+
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+---
 
 **{{USER_NAME}}'s own actions are the most important signal.** What {{USER_NAME}} has actually DONE (messages sent, meetings cancelled, DMs written, PRs submitted, code committed) always takes priority over what meeting notes SAY they should do.
