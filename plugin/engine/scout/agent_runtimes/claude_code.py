@@ -86,6 +86,22 @@ FULL_CAPABILITIES: frozenset[Capability] = frozenset(
 # What Claude Code does whatever its hooks do: everything above but what the gate probe has to prove.
 DECLARED_CAPABILITIES: frozenset[Capability] = FULL_CAPABILITIES - HOOK_CAPABILITIES
 
+# Claude Code's tools a scheduled run doesn't need, by their exact names. hooks.json refuses each in a run, its
+# subagents included, and says what to use instead; an owner's session keeps them all. A test holds the two together.
+WITHHELD_TOOLS: tuple[str, ...] = (
+    "Monitor",
+    "Skill",
+    "NotebookEdit",
+    "ReadMcpResourceTool",
+    "ReadMcpResourceDirTool",
+    "LSP",
+    "Workflow",
+    "ShareOnboardingGuide",
+    "PublishPlugin",
+    "DesignSync",
+    "RemoteTrigger",
+)
+
 # The argv words live_run.py and kb/hook.py look for in a run's claude process (#595).
 MARKER_WORDS: tuple[str, ...] = ("--name", "-p", "--max-budget-usd")
 # Claude Code otherwise retitles its process "claude", hiding the argv from ps.

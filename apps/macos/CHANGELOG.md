@@ -5,6 +5,62 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.18.39] - 2026-12-21
+
+## [0.18.38] - 2026-12-19
+
+### Documentation
+- **The macOS app README's repo-layout block now matches the tree.** It listed a `docs/` folder that doesn't exist under `apps/macos/`, missed seven source folders (`Engine`, `Health`, `Help`, `Onboarding`, `Profile`, `Resources`, `Sessions`), and quoted stale test counts; the block now lists every top-level folder under `Scout/` plus `changelog.d/`, `design/` and `scripts/`, with no test counts.
+
+## [0.18.37] - 2026-12-17
+
+### Added
+- **Action Items has a Board again.** A List / Board switch beside the date shows the day's items in columns: Urgent,
+  To Do, Watching, Personal when there are any, and Done, which starts folded. The columns share the window's width, so
+  nothing scrolls sideways. Click a card to open its details, where you can mark it done, snooze it or comment on it.
+  The page opens with the List unless you had already chosen Board; change that under Settings > Action Items > Default
+  view.
+
+### Fixed
+- **Editing or deleting a comment never lands on another comment.** When a run added or removed a
+  comment above the one you were editing on the Action Items page, Save or Delete could change the
+  comment that had moved into its place, on tagged and untagged items alike. An open editor now stays
+  with its own comment. If that comment was removed or reworded in the file, the editor keeps your text
+  and says it can't be saved, and a change the page hasn't picked up yet is refused instead of written.
+- **The question before deleting a comment stays until you answer it.** It used to close by itself when
+  a run removed that comment, which could crash the app. If the comment is gone, Delete does nothing.
+
+## [0.18.36] - 2026-12-14
+
+### Fixed
+- **VoiceOver names the app's icon-only menus on macOS 27.** The action items page's ⋯ menu ("More"), the copy-format
+  menus beside Copy in selection mode and on an action item ("Copy format"), an action item's "More ways to launch
+  in Claude" menu and a Lab thread's ⋯ menu had an `accessibilityLabel` on a symbol, which macOS 27 announces by
+  the symbol's own name ("go down"). Each is now named by an icon-only label and looks the same.
+- **A failed step in first-launch setup reads its log to VoiceOver on macOS 27.** A selectable log added
+  nothing to the step's combined label there, so the step read only its status and name. The label now spells out
+  the status, the name and the log.
+- **A run that was queued behind another run shows as a lock wait, not a failure** (`Scout/Health/RunLedger.swift`).
+  The engine now queues a run that loses its wait for the session lock and records it as `queued` until it runs
+  (#936). The Control Center reads that row like a lock skip: it isn't flagged for attention. Older app builds
+  show a `queued` row as a failed run; update the app with the engine.
+- **Run costs stay on the history list when the engine trims its usage log.** The engine now moves
+  `usage-tracker.jsonl` to `usage-tracker.1.jsonl` when it reaches its size cap (#939), and the app reads
+  that older copy before the live file, so the costs of earlier runs don't vanish right after a move.
+
+## [0.18.35] - 2026-12-13
+
+### Added
+- **The Health panel words the engine's new `brain.drift` finding** (#929): when much of what scheduled runs follow was changed in place rather than assembled from Scout's tested instructions, the card says so plainly and offers to fix it with Claude.
+
+### Changed
+- **Health sorts what it finds by what it asks of you.** The Health page groups problems under "Scout
+  isn't working", "Waiting for you", "Quick fixes", "Stopped by Scout's safety checks" and "For your
+  information", from the engine's new groups, and an item's button opens the screen that fixes it.
+  Settings ▸ Engine no longer lists the doctor's raw messages: it shows one line about Scout's health and
+  an "Open Health" button. A card's title is always in plain words; the engine's own text is under
+  Technical details.
+
 ## [0.18.34] - 2026-12-11
 
 ### Fixed

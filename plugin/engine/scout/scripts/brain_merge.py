@@ -172,7 +172,7 @@ def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def load_provenance(snapshot_dir: Path) -> dict[str, Provenance]:
+def load_provenance(snapshot_dir: Path, *, set_aside: bool = True) -> dict[str, Provenance]:
     """Read ``provenance.json`` from ``snapshot_dir``, keyed by ``<KIND>.md``.
 
     A missing file means no records (a vault from before provenance existed).
@@ -183,6 +183,7 @@ def load_provenance(snapshot_dir: Path) -> dict[str, Provenance]:
     can't destroy what it held) with a warning.
     A ``snapshot`` value other than ``assembled``/``seeded`` becomes
     ``invalid`` and fails closed; a non-string ``sha256`` is dropped.
+    ``set_aside=False`` (a read-only caller: the doctor) reads the same way but neither renames nor warns.
     """
     path = snapshot_dir / PROVENANCE_FILE
     if not path.exists():
@@ -193,6 +194,8 @@ def load_provenance(snapshot_dir: Path) -> dict[str, Provenance]:
         if not isinstance(files, dict):
             raise ValueError("expected an object under 'files'")
     except (OSError, UnicodeDecodeError, ValueError, KeyError) as e:
+        if not set_aside:
+            return {f"{k}.md": Provenance(snapshot=INVALID) for k in BRAIN_KINDS}
         aside = path.with_name(f"{PROVENANCE_FILE}.corrupt")
         print(f"warning: ignoring unreadable {path} (kept as {aside.name}): {e}", file=sys.stderr)
         try:

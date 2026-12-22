@@ -14,7 +14,8 @@ run are reused without reopening (closes #76).
 
 **Privacy labels (#453, spec §6.3).** The cache is read as the reader the
 environment names (``resolve_reader(None, os.environ)``: ``autonomous`` in a
-scheduled run). Every KB path and every task in it carries its
+scheduled run), and as ``autonomous`` when that is the ``owner``: the file is
+the next run's input whoever writes it. Every KB path and every task in it carries its
 ``visibility`` from the engine classifier, the same label ``scoutctl kb``
 gives. Tasks come from the engine's labelled ``KnowledgeGraph`` in process,
 not the vault ``parser.py`` shim, so nothing depends on PATH. A reader that
@@ -40,7 +41,7 @@ from typing import Any
 
 from scout import config as scout_config
 from scout import paths, safe_write
-from scout.kb.privacy import FULL_READERS, reads_any
+from scout.kb.privacy import FULL_READERS, reads_any, under_from_agents
 from scout.kb.read import visibility_map
 from scout.kb.reader import resolve_reader
 from scout.linear_activity import OwnActivity, fetch_own_activity
@@ -82,6 +83,17 @@ class SessionContext:
     # the timeout), ascending. Ids only: this file is run-writable, so a run reads the words with
     # `scoutctl telegram pending`, from the protected ledger (phases/connectors/telegram.md).
     telegram_pending: list[int] = field(default_factory=list)
+    # The digests the action-items phase reads instead of reading and counting itself (#931 part 2), each a few KB
+    # at most, computed for today in the vault's timezone. The mistake audit's Open patterns
+    # (scout.action_items.audit_digest: {"status", "total", "truncated", "patterns": [...]}; None when it couldn't
+    # be computed; empty for a reader other than the owner's runs).
+    open_audit_patterns: dict[str, Any] | None = field(default_factory=dict)
+    # Each open task entity's surface_rule applied to today (scout.action_items.surface_rules): {"date", "live",
+    # "judge", "muted", "counts", "truncated"}, from the personal_tasks below.
+    surface_triggers: dict[str, Any] = field(default_factory=dict)
+    # Open rows in the newest daily file on or before today and in the backlog, and the day-planning line's counts
+    # (scout.action_items.day_counts). None when they couldn't be computed.
+    day_counts: dict[str, Any] | None = field(default_factory=dict)
     # These three come next so a plain Read of the file reaches them before the long kb_file_dates.
     # Each active project's Go deeper map and its knowledge/ notes with their as_of: read the ones a
     # front page edit touches first (scout.scripts.session_context_kb.project_knowledge).
@@ -136,6 +148,9 @@ class SessionContext:
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
+    # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
+    # may not read the notes, nor be told what they are about.
+    unaccepted_research: int = 0
 
 
 # ----- KB date extraction with mtime cache --------------------------------
@@ -148,7 +163,7 @@ class _KbEntry:
 
 
 def _kb_path_excluded(rel_posix: str) -> bool:
-    return any(frag in rel_posix for frag in _SKIP_PATH_FRAGMENTS)
+    return under_from_agents(rel_posix) or any(frag in rel_posix for frag in _SKIP_PATH_FRAGMENTS)
 
 
 def extract_last_updated(path: Path) -> str:
@@ -471,6 +486,8 @@ def gather(
     generated_at = now_dt.astimezone(tz).strftime("%Y-%m-%dT%H:%M:%S")
 
     reader = resolve_reader(None, os.environ)
+    if reader == "owner":
+        reader = "autonomous"  # the file is the next run's input, so it holds what a run may see
     full = reader in FULL_READERS
     kb_dates: dict[str, dict[str, str]] = {}
     labels: dict[str, str] = {}
@@ -506,16 +523,22 @@ def gather(
     fact_check = fact_check_for(session_type, target, now_dt.date(), reader)
     delegate_changes = get_delegate_changes(target, now_dt.date()) if full else []
     telegram_pending = get_telegram_pending(target) if full else []
+    # The digests' today is the vault's, whatever zone `now` came in (a naive `now` is taken as already local).
+    today = (now_dt.astimezone(tz) if now_dt.tzinfo else now_dt).date()
+    personal_tasks = get_personal_tasks(target, reader, graph=graph)
 
     return SessionContext(
         generated_at=generated_at,
         session_type=session_type,
         telegram_pending=telegram_pending,
+        open_audit_patterns=get_open_audit_patterns(target, today) if full else {},
+        surface_triggers=get_surface_triggers(personal_tasks, today),
+        day_counts=get_day_counts(target, today) if full else {},
         git_recent=get_git_recent(target, reader=reader),
         kb_file_dates=kb_dates,
         pr_authored=get_pr_authored(),
         pr_review_requested=get_pr_review_requested(),
-        personal_tasks=get_personal_tasks(target, reader, graph=graph),
+        personal_tasks=personal_tasks,
         linear_own_activity=linear_rows,
         linear_own_activity_since=linear_since,
         linear_own_activity_status=linear_status,
@@ -532,6 +555,7 @@ def gather(
         graph_context=get_graph_context_section(target, reader, labels, graph, now_dt.date()),
         fact_check_targets=fact_check,
         delegate_changes=delegate_changes,
+        unaccepted_research=get_unaccepted_research(target) if full else 0,
     )
 
 
@@ -641,6 +665,16 @@ def get_telegram_pending(scout_dir: Path, *, now: datetime | None = None) -> lis
         return []
 
 
+def get_unaccepted_research(scout_dir: Path) -> int:
+    """How many research notes from agents wait for the owner's review; 0 when they can't be counted."""
+    try:
+        from scout.research_review import waiting_paths
+
+        return len(waiting_paths(scout_dir))
+    except Exception:  # noqa: BLE001 - never block a session
+        return 0
+
+
 def get_past_due_tasks(scout_dir: Path, day: date) -> tuple[str, list[dict[str, Any]] | None]:
     """(the daily file's date, each past-due task's branch); see :mod:`scout.action_items.past_due`.
     ("", None) when it fails, so `action-items check-demotion` says it couldn't check."""
@@ -651,6 +685,37 @@ def get_past_due_tasks(scout_dir: Path, day: date) -> tuple[str, list[dict[str, 
     except Exception:
         return "", None
     return source or "", [t.to_json() for t in tasks]
+
+
+def get_open_audit_patterns(scout_dir: Path, day: date) -> dict[str, Any] | None:
+    """The mistake audit's Open patterns; see :mod:`scout.action_items.audit_digest`. None when it fails."""
+    from scout.action_items.audit_digest import open_patterns
+
+    try:
+        return open_patterns(scout_dir, day)
+    except Exception:
+        return None
+
+
+def get_surface_triggers(tasks: list[dict[str, Any]], day: date) -> dict[str, Any]:
+    """The task entities' surface rules applied to ``day``; see :mod:`scout.action_items.surface_rules`.
+    ``{}`` when it fails: the phase then reads each block itself."""
+    from scout.action_items.surface_rules import surface_triggers
+
+    try:
+        return surface_triggers(tasks, day)
+    except Exception:
+        return {}
+
+
+def get_day_counts(scout_dir: Path, day: date) -> dict[str, Any] | None:
+    """Open rows and the day-planning counts; see :mod:`scout.action_items.day_counts`. None when it fails."""
+    from scout.action_items.day_counts import day_counts
+
+    try:
+        return day_counts(scout_dir, day)
+    except Exception:
+        return None
 
 
 def fact_check_for(session_type: str, scout_dir: Path, day: date, reader: str) -> list[dict[str, Any]] | None:
@@ -714,17 +779,21 @@ __all__ = [
     "gather",
     "gather_kb_file_dates",
     "get_daily_before",
+    "get_day_counts",
     "fact_check_for",
     "get_fact_check_targets",
     "get_git_recent",
     "get_kb_sections",
     "get_linear_own_activity",
+    "get_open_audit_patterns",
     "get_past_due_tasks",
     "get_personal_tasks",
     "get_pr_authored",
     "get_pr_review_requested",
     "get_red_project_channels",
+    "get_surface_triggers",
     "get_telegram_pending",
+    "get_unaccepted_research",
     "main",
     "run",
     "write_context",

@@ -79,122 +79,55 @@ first.** The two have different languages, test runners, and release flows.
   `~/scout-app` checkout outside this repo, and never into `apps/`.
   `contract.yml` fails the build if a copy drifts. See
   `docs/superpowers/specs/2026-09-03-monorepo-consolidation-design.md` §7.
-- **The parser corpus has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/parser-corpus.json`. Edit it, set
-  `EXPECTED_SHA256` (`plugin/engine/tests/unit/test_parser_corpus_checksum.py`)
-  and `canonicalSHA256`
-  (`apps/macos/ScoutTests/ActionItems/ParserContractTests.swift`) to its new
-  `shasum -a 256`, then `cp` it to
-  `apps/macos/ScoutTests/Fixtures/parser-corpus.json` — all in one commit.
-  (scout-iOS-app vendors a copy in its own repo; see `apps/macos/CLAUDE.md`.)
-- **The doctor run-health fixture has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/doctor-run-health.json`, generated —
-  never hand-edited — from the vault builder in
-  `plugin/engine/tests/unit/test_doctor_run_health_contract.py`: from
-  `plugin/engine` run
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_doctor_run_health_contract.py`,
-  then from the repo root `cp` it to
-  `apps/macos/ScoutTests/Fixtures/doctor-run-health.json` and update the pins in
-  `apps/macos/ScoutTests/Engine/DoctorReportTests.swift` — all in one commit.
-  `contract.yml` byte-compares the two copies.
-- **The connector alert state has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/connector-alerts.json`, the format of
-  `.scout-logs/connector-alerts.json` (documented on `render_alerts_state` in
-  `connector_health_report.py`), which the app's `ConnectorAlert.parseFile`
-  reads. Generate it the same way, from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_connector_alerts_contract.py`,
-  then `cp` it to `apps/macos/ScoutTests/Fixtures/connector-alerts.json` and
-  update the pins in `apps/macos/ScoutTests/Models/ConnectorAlertContractTests.swift`
-  — all in one commit. `connector-alerts.log` is for people; neither side parses it.
-- **The usage summary has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/usage-summary.json`, the output of
-  `scoutctl budget usage --json` (`scout/scripts/usage_summary.py`), which the
-  app's `ScoutUsageService` decodes for the usage card and status bar. Generate
-  it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_usage_summary.py`,
-  then `cp` it to `apps/macos/ScoutTests/Fixtures/usage-summary.json` and
-  update the pins in `apps/macos/ScoutTests/Services/ScoutUsageServiceTests.swift`
-  — all in one commit.
-- **The run protection summary has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/protection-status.json`, the output of
-  `scoutctl protection status --json`, which the app's Run protection card reads.
-  Generate it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_run_protection_contract.py`,
-  then `cp` it to `apps/macos/ScoutTests/Fixtures/protection-status.json` and update
-  the pins in `apps/macos/ScoutTests/Engine/RunProtectionTests.swift` — all in one commit.
-- **The run ledger has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/run-ledger.json`, the output of
-  `scoutctl runs --json` (`scout/run_ledger.py`; recent `run-outcomes.jsonl`
-  rows plus the run-health report, versioned by `schema_version`), which the
-  app's Health panel reads (`RunLedger.parse`). Generate it the same way, from
-  `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_run_ledger_contract.py`,
-  then from the repo root `cp` it to
-  `apps/macos/ScoutTests/Fixtures/run-ledger.json` and update the pins in
-  `apps/macos/ScoutTests/Health/RunLedgerContractTests.swift` — all in one
-  commit. A new ledger field or outcome goes into the test's vault builder, not
-  the JSON.
-- **The changes map has three canonical copies:**
-  `plugin/engine/tests/fixtures/contract/changes.json`, `engagement.json` and `changes-digest.json`, the
-  output of `scoutctl changes --json`, `scoutctl engagement --json` and `scoutctl changes digest --json`
-  (`scout/changes/report.py` and `digest.py`, versioned by `schema_version`). Generate them from
-  `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_changes_contract.py`.
-  The app's byte copies (`apps/macos/ScoutTests/Fixtures/`, read by `ChangesContractTests`) and the
-  `contract.yml` comparison have landed. The app reads all three through `scoutctl changes snapshot --json`,
-  which is those three documents under `changes`, `engagement` and `digest`: it has no fixture of its own.
-- **The lab has two canonical copies:**
-  `plugin/engine/tests/fixtures/contract/lab-list.json` and `lab-thread.json`, the output of
-  `scoutctl lab list --json` and `scoutctl lab show --json` (`scout/lab/summary.py`, versioned by
-  `schema_version`). Generate them from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_lab_contract.py`.
-- **The KB usage report has one canonical copy:**
-  `plugin/engine/tests/fixtures/contract/kb-usage.json`, the output of `scoutctl kb usage --json`
-  (`scout/kb/usage/report.py`, versioned by `schema_version`). Generate it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_kb_usage_contract.py`.
-  The app's byte copy and the `contract.yml` comparison land with the first client.
-- **The delegate status has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/delegate-status.json`, the output of
-  `scoutctl delegate status --json` (`scout/delegate_status.py`, #550), which
-  the app's Settings ▸ Agent copies card reads (`DelegateStatus.parse`).
-  Generate it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_delegate_status_contract.py`,
-  then from the repo root `cp` it to
-  `apps/macos/ScoutTests/Fixtures/delegate-status.json` and update the pins in
-  `apps/macos/ScoutTests/Engine/DelegateStatusTests.swift` — all in one commit.
-  It never carries a key, token, vault path or note name.
-- **The Claude sign-in documents have one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/claude-auth.json`, the output of
-  `scoutctl auth status | sign-in | verify | clear --json`
-  (`scout/claude_sign_in.py`, every document versioned by `schema_version`),
-  which the app's "Sign in with Claude" reads (`ClaudeSignIn`, #894). Generate
-  it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_claude_auth_contract.py`,
-  then from the repo root `cp` it to
-  `apps/macos/ScoutTests/Fixtures/claude-auth.json` and update the pins in
-  `apps/macos/ScoutTests/Engine/ClaudeSignInTests.swift` — all in one commit.
-  It never carries the sign-in's secret: tests use fake tokens and a fake
-  keychain.
-- **The resolve prompt has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/resolve-prompt.json`, one document per
-  kind from `scoutctl health resolve-prompt <kind> <key> --json`
-  (`scout/resolve_prompt.py`), which the app's "Resolve with Claude" button
-  reads (`ResolvePrompt.parse`). Generate it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_resolve_prompt_contract.py`,
-  then from the repo root `cp` it to
-  `apps/macos/ScoutTests/Fixtures/resolve-prompt.json` and update the pins in
-  `apps/macos/ScoutTests/Engine/ResolvePromptContractTests.swift` — all in one
-  commit. A prompt carries paths, ids and SHAs, never a file's body.
-- **The run progress line has one canonical copy too:**
-  `plugin/engine/tests/fixtures/contract/run-progress.alive`, the format of
-  `.scout-logs/.scout-session.lock.alive` that `scoutctl progress watch`
-  (`scout/run_progress.py`) writes beside every scheduled run and the lock
-  reaper, `scoutctl health` and the app's `RunProgress` read (the run log is
-  not progress: review of #701). Generate it from `plugin/engine`:
-  `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/test_run_progress.py`,
-  then from the repo root `cp` it to
-  `apps/macos/ScoutTests/Fixtures/run-progress.alive` and update the pins in
-  `apps/macos/ScoutTests/Services/RunProgressTests.swift` — all in one commit.
+- **Contract fixtures have ONE copy: `plugin/engine/tests/fixtures/contract/`.**
+  The engine's tests read them by path; the app's tests read the same files
+  from their bundle. `ScoutTests` has a synchronized group, `ContractFixtures`,
+  on that folder, so Xcode copies every file in it into `ScoutTests.xctest` and
+  `Bundle(for: FixtureAnchor.self).url(forResource:withExtension:)` finds it by
+  name (#944). There is no app copy, no checksum pin and no `cp` step, and a
+  new file in the folder reaches the app's tests with no project edit. Never
+  add a copy under `apps/`: `contract.yml` fails on one (and Xcode refuses two
+  resources with one name).
+  - **A generated fixture is never hand-edited.** Change the builder in its
+    test (a new field or state goes into the builder, never the JSON), then
+    from `plugin/engine` run
+    `env SCOUT_REGEN_CONTRACT=1 .venv/bin/python -m pytest tests/unit/<its test>.py`
+    and commit the fixture with whatever app test expectations ("pins") it
+    moves — one commit, like any cross-cutting change. Each generating test
+    fails on drift in a normal run, and `contract.yml` regenerates every
+    fixture whose test honours `SCOUT_REGEN_CONTRACT` and fails if the tree
+    changed. A change to a fixture also runs app-ci.
+
+    | Fixture | Output of | Generated by `tests/unit/…` | The app reads it in |
+    |---|---|---|---|
+    | `doctor-run-health.json` | the doctor's `run_health` | `test_doctor_run_health_contract.py` | `DoctorReportTests`, `HealthVerdictTests` |
+    | `connector-alerts.json` | `.scout-logs/connector-alerts.json` (`render_alerts_state` in `connector_health_report.py`) | `test_connector_alerts_contract.py` | `ConnectorAlert.parseFile` (`ConnectorAlertContractTests`) |
+    | `usage-summary.json` | `scoutctl budget usage --json` (`scout/scripts/usage_summary.py`) | `test_usage_summary.py` | `ScoutUsageService` (`ScoutUsageServiceTests`) |
+    | `protection-status.json` | `scoutctl protection status --json` | `test_run_protection_contract.py` | Run protection card (`RunProtectionTests`) |
+    | `run-ledger.json` | `scoutctl runs --json` (`scout/run_ledger.py`) | `test_run_ledger_contract.py` | Health panel, `RunLedger.parse` (`RunLedgerContractTests`) |
+    | `changes.json`, `engagement.json`, `changes-digest.json` | `scoutctl changes --json`, `engagement --json`, `changes digest --json` | `test_changes_contract.py` | `ChangesContractTests` |
+    | `lab-list.json`, `lab-list-detached.json`, `lab-thread.json` | `scoutctl lab list --json`, `lab show --json` (`scout/lab/summary.py`) | `test_lab_contract.py` | `LabContractTests` |
+    | `kb-usage.json` | `scoutctl kb usage --json` (`scout/kb/usage/report.py`) | `test_kb_usage_contract.py` | no app reader yet |
+    | `delegate-status.json` | `scoutctl delegate status --json` (#550) | `test_delegate_status_contract.py` | Agent copies card, `DelegateStatus.parse` (`DelegateStatusTests`) |
+    | `inbox-review.json` | `scoutctl inbox review … --json` (#550 V4b3) | `test_inbox_review_contract.py` | `InboxReviewTests` |
+    | `research-review.json` | `scoutctl inbox review research … --json` | `test_research_review_contract.py` | no app reader yet |
+    | `claude-auth.json` | `scoutctl auth status \| sign-in \| verify \| clear --json` (#894) | `test_claude_auth_contract.py` | `ClaudeSignIn` (`ClaudeSignInTests`) |
+    | `resolve-prompt.json` | `scoutctl health resolve-prompt <kind> <key> --json` | `test_resolve_prompt_contract.py` | `ResolvePrompt.parse` (`ResolvePromptContractTests`) |
+    | `run-progress.alive` | `.scout-logs/.scout-session.lock.alive` from `scoutctl progress watch` | `test_run_progress.py` | `RunProgress` (`RunProgressTests`) |
+
+    Every JSON document is versioned by `schema_version`. `connector-alerts.log`
+    is for people; neither side parses it. The app reads the three changes
+    documents through `scoutctl changes snapshot --json` (them under `changes`,
+    `engagement` and `digest`), which has no fixture of its own. The run log is
+    not progress: `.lock.alive` is (review of #701). No fixture carries a key,
+    token, sign-in secret, vault path, note name or file body: builders use fake
+    tokens, a fake keychain and made-up home folders.
+  - **Hand-written fixtures** have no generator; edit the one file.
+    `parser-corpus.json`: keep `EXPECTED_SHA256` in
+    `plugin/engine/tests/unit/test_parser_corpus_checksum.py` at its new
+    `shasum -a 256`, and copy it into scout-iOS-app, which vendors one in its
+    own repo (see `apps/macos/CLAUDE.md`). `topic-board-files.json`: both sides'
+    tests read it as is. `privacy-corpus.json`: see `plugin/CLAUDE.md`.
 - **Never edit a `*.snapshot.json` by hand.** That is what broke the shipped
   connector roster for four months.
 - **Plugin history was absorbed with `git subtree`, SHAs preserved.** `git blame
@@ -203,6 +136,52 @@ first.** The two have different languages, test runners, and release flows.
   history run `git log <subtree-merge>^2 -- <path without the plugin/ prefix>`
   (the first subtree merge is the commit titled "absorb scout-plugin into
   plugin/").
+
+## Running tests locally: the shared build lock
+
+Agent sessions in parallel worktrees on one machine take turns running tests,
+so they don't starve each other. Wrap every local test, build or lint run that
+takes real CPU in `scripts/build-lock.py`:
+
+```bash
+cd plugin/engine
+../../scripts/build-lock.py -- nice -n 10 .venv/bin/python -m pytest tests/unit/test_x.py -q
+```
+
+- It holds an `flock` on `~/.scout-worktrees/.build-lock.flock` for as long as
+  the command runs. The kernel drops it when the holder exits however it exits,
+  so a killed session never blocks the others.
+- A waiter prints `waiting on <pid · worktree [branch] · command> since <time>`.
+  `scripts/build-lock.py --status` shows the holder without waiting.
+  `--timeout SECONDS` gives up (exit 75) instead of waiting forever.
+- The command runs in its own process group. SIGINT, SIGTERM and SIGHUP go to
+  the whole group, and after one the lock is released only once nothing in the
+  group is left (what is still running 10 s later is killed; a process the
+  helper may not kill stops holding it 10 s after that). Otherwise the
+  lock is released when the command exits. The exit status is the command's,
+  or 128+N after signal N.
+- The command inherits the lock, so killing only the helper with SIGKILL keeps
+  it held until the command ends; waiters then see "its command, pid N, is
+  still running". Never delete `.build-lock.flock`.
+- It also holds the old `~/.scout-worktrees/.build-lock` directory while it
+  runs, so it and sessions still using the old
+  `until mkdir ~/.scout-worktrees/.build-lock …` line never overlap. Don't
+  write that line any more, and never `rmdir` the directory by hand. The
+  helper takes over its own leftovers at once, but waits for an old-style
+  directory: there is no reliable way to tell a live owner from a dead one.
+  It takes one over only once it is older than `--legacy-max-age` (3 h by
+  default), or now with `--force-legacy` once you have checked its owner is
+  gone.
+- Tests of the helper point it elsewhere with `SCOUT_BUILD_LOCK_DIR`; never
+  test against the real lock directory.
+
+Which tests to run: `scripts/affected-tests.py [BASE]` prints the engine test
+files a change can reach (relative to `plugin/engine`), or `tests/` when it
+can't be sure, which for most engine changes it can't. `--heuristic` follows
+only the engine's module-level imports and can miss tests: a quick loop, never
+the last check. CI's Ubuntu legs run the suite in two parts
+(`pytest --suite-part=gate|rest`, `plugin/engine/tests/_suite_parts.py`); a
+new gate test file belongs in `GATE_PATTERNS` there.
 
 ## Cross-cutting changes
 

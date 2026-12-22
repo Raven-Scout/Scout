@@ -397,7 +397,7 @@ def test_an_absolute_path_reader_reaches_python_and_is_denied(vault, command: st
         'rg -n "TODO|FIXME" scripts/',
         'grep -rE "foo|bar" docs/',
         "rg foo -g '*.py' .",
-        "git ls-files scripts | xargs rg TODO",
+        "git ls-files scripts | xargs rg TODO --",  # --: xargs' words are operands (#1036)
     ],
 )
 def test_a_scoped_search_is_allowed_through_the_real_cli(vault, command: str) -> None:  # noqa: F811

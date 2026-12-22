@@ -141,13 +141,13 @@ struct TodayNeedsYou: Equatable {
         return parts.joined(separator: "; ")
     }
 
-    /// The engine ids of the cards the Health page lists under "Needs you",
-    /// from the ledger and the engine check the app already holds. Left out:
+    /// The engine ids of the cards the Health page lists under "Scout isn't working" and
+    /// "Waiting for you", from the ledger and the engine check the app already holds. Left out:
     /// the usage-limit finding, and while runs are paused a schedule that is
     /// only behind because of it.
     static func healthNeeds(ledger: RunLedger?, doctor: DoctorReport?, paused: Bool) -> [String] {
         let model = HealthPanelModel(ledger: ledger, doctor: doctor)
-        let cards = model.cardGroups.first { $0.group == .needsYou }?.cards ?? []
+        let cards = model.cardGroups.filter { $0.group == .broken || $0.group == .waiting }.flatMap(\.cards)
         return cards.compactMap { need($0, paused: paused) }
     }
 

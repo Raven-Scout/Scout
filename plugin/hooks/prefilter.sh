@@ -67,7 +67,7 @@ is_run() {
 
 # Sets $d to the vault: SCOUT_DATA_DIR, else the nearest directory at or above this process's cwd
 # that holds scout-config.yaml, else `/`. `${d%/*}` in place of dirname. Only for a payload that could
-# not be read: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
+# not be read, or has no cwd: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
 find_vault() {
     d="$SCOUT_DATA_DIR"
     if [ -z "$d" ]; then
@@ -189,8 +189,8 @@ bash_pattern() {
     alt '[Aa][Gg][Ee][Nn][Tt][Ss]/'
     alt 'inbox([[:space:]]|\\[nt])+(pull|apply|revert|sync|review)'
 
-    # -- A shell that runs a quoted program or its stdin.
-    alt "$word"'((ba|z|da|k)?sh|eval|source)([^A-Za-z0-9_.-]|$)'
+    # -- A shell that runs a quoted program or its stdin, by a versioned name too (`bash5`, `zsh-5.9`).
+    alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)([^A-Za-z0-9_.-]|$)'
 
     # -- git forms that reach the hooks another way.
     alt 'cd [^;&|]*\.git'
@@ -261,22 +261,27 @@ bash_pattern() {
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
     #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`, macOS's own archivers
     #    (`xar -cf x.xar .`, `pkgbuild --root . …`, `productbuild --root . / x.pkg`, `pkgutil --flatten . x.pkg`,
-    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`. (cp, rsync, tar, find,
-    #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
+    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`; and every sqlite3,
+    #    whose dot commands and SQL read files and run commands no file name shows (#911 review, round 3).
+    #    (cp, rsync, tar, find, sed, perl and dd are matched above; any other reader needs a KB name, a glob,
+    #    a `$` or a cd.)
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
 
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
     #    `commands[…]` fill. After a change a bare word may run a file of the run's own, so Python judges
     #    each command word (`PATH=tmp evil.sh`, `path=tmp; x`, `hash ls=tmp/evil; ls`). And zsh's
-    #    `emulate … -c 'code'`, which runs its code as `eval` does. PATH may follow a JSON \n or \t
-    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`).
+    #    `emulate … -c 'code'`, which runs its code as `eval` does, and `enable -a`/`-f` (aliases turned
+    #    back on, builtins loaded from a file), which the gate refuses as `hash -d` is. PATH may follow a JSON \n or \t
+    #    (`ls\nPATH=tmp\nls`), and `commands` be set whole (`commands=(…)`, `set -A commands …`). bash's
+    #    tables are BASH_CMDS and BASH_ALIASES.
     #    A value read as arithmetic sets PATH too (`x=PA''TH=1; let x`): an `=` beside a builtin that
     #    reads a number, or a numeric test (`[[ 1 -eq x ]]`).
     alt '(^|[^A-Za-z0-9_]|\\[nt])PATH([^A-Za-z0-9_]|$)'
     alt "$word_or_path"'path([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(hash|rehash|emulate)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(hash|rehash|emulate|enable)([^A-Za-z0-9_.-]|$)'
     alt 'commands\['
+    alt 'BASH_(CMDS|ALIASES)'
     alt "$word"'commands([^A-Za-z0-9_.-]|$)'
     arith="$word"'(let|integer|float|repeat|break|continue|shift|return|exit|typeset|declare|local|readonly|export|printf)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_-]|\\[nt])-(eq|ne|lt|le|gt|ge)([^A-Za-z0-9_-]|$)'
     alt "=.*($arith)|($arith).*="
@@ -293,6 +298,13 @@ case_pattern() {
     word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
     alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
     alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- The note graph snapshots: the owner's holds the text of notes a run may not read.
+    alt 'scout-cache[^;&|]*(relate|[*?[])'
+    alt '(^|[^a-z])relate/'
+    alt '(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)'
+    # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
+    #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
+    alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
     alt "$word"'scoutctl kb .*(xargs|while |mapfile|readarray)'
     alt '(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb '
     alt "$word"'(rg|find|tree|du|ag|ack|ack-grep|fd|fdfind|ugrep|ug)([^A-Za-z0-9_./-]|$)'
@@ -300,7 +312,7 @@ case_pattern() {
     alt "$word"'ls[^;&|]* -[A-Za-z]*R'
     alt "$word_or_path"'(env|nohup|setsid|disown|launchctl|osascript|open|tmux|screen|script|at|batch|ssh|mosh|systemd-run)([^A-Za-z0-9_./-]|$)'
     alt "$word"'g?(tee|rm|rmdir|unlink|trash|mv|cp|ln|install|rsync|split|csplit|touch|truncate|chmod|chown|chflags|shred|dd|sed|perl|curl|wget|tar|python[0-9.]*[dmtw]*[0-9.]*(-(intel64|arm64|dbg|config))?|pypy[0-9.]*(-(intel64|arm64|dbg|config))?|ipython[0-9.]*|node|nodejs|ruby|php|deno|bun)([^A-Za-z0-9_.-]|$)'
-    alt "$word"'((ba|z|da|k)?sh)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'git[^;&|]* (grep|-c )'
     alt "$word"'git[^;&|]*(commit|am).*([^A-Za-z0-9_-]|\\[nt])-[A-Za-z]*n'
     alt "$word"'((z|bz|xz|lz|lz4|zstd)[ef]?grep|(z|gz|bz|xz|lz|lz4|zstd)cat|(z|bz|xz)(less|more|diff|cmp))([^A-Za-z0-9_./-]|$)'
@@ -309,7 +321,7 @@ case_pattern() {
     # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
     alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
     #    login`, `gh extension install`), or another writer that names no path (`gh skill add` writes the
@@ -318,9 +330,14 @@ case_pattern() {
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
     alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)'
-    # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
-    #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
-    alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
+    # -- A search or pager that hands the files it reads to another program (scout.kb.file_runners), which need
+    #    name no KB path (`man -Pbash ./docs/x`, `less --lesskey-src=./docs/k docs/a.md`): any man, less or
+    #    more call; a grep (the shell snapshot's ugrep) with --filter, --pager, --view, --config or `---`,
+    #    abbreviated too; and the variables that name a pager, a preprocessor or a config file, wherever they are
+    #    set (rg, ug, ag and ack go already).
+    alt "$word"'(man|less|more)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'[ef]?grep[^;&|]* (---|--(fil|pag|vie|con))'
+    alt '(^|[^A-Za-z0-9_])(LESS[A-Z_]*|[A-Z_]*PAGER|MANOPT|RIPGREP_CONFIG_PATH|ACKRC|ACK_OPTIONS)([^A-Za-z0-9_]|$)'
     # -- security (macOS's keychain tool), any call: the gate refuses one that changes a keychain or prints what
     #    it holds (`security add-generic-password`, `security dump-keychain`), which names no path.
     alt "$word"'security([^A-Za-z0-9_.-]|$)'
@@ -654,6 +671,41 @@ restricts() {
     return 0
 }
 
+# Whether vault $1 holds agents' notes, which a run may read only once the owner accepts them.
+has_agent_notes() { [ -d "$1/knowledge-base/from-agents" ]; }
+
+# has_agent_notes for the session of payload $p; with no cwd in it, for this process's own, as the gate goes by.
+# Where each_vault cannot tell which "cwd" is the top-level one, every cwd the payload names is checked: when
+# none of their vaults holds agents' notes, the session's does not either. Anything else unclear starts Python.
+agent_notes_here() {
+    case "$p" in
+    *'"cwd"'*) ;;
+    *)
+        find_vault && has_agent_notes "$d"
+        return
+        ;;
+    esac
+    if [ -n "$SCOUT_DATA_DIR" ] || claude_code_cwd; then
+        each_vault has_agent_notes
+        return
+    fi
+    tool grep
+    cws=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)') || return 0
+    while IFS= read -r cw; do
+        [ "${#cw}" -le 4096 ] || return 0
+        cw="${cw#\"cwd\"}"
+        cw="${cw#*:}"
+        cw="${cw#"${cw%%[![:space:]]*}"}"
+        case "$cw" in \"*\") ;; *) return 0 ;; esac
+        cw="${cw#\"}"
+        cw="${cw%\"}"
+        cwd_vault has_agent_notes && return 0
+    done <<EOF
+$cws
+EOF
+    return 1
+}
+
 # Runs the restrict_tools gate ($@) on payload $p and ends the filter. The gate always exits 0 (its
 # deny is JSON on stdout), so any other exit means it did not run: 126 for a shim naming a missing
 # interpreter, 127 for no scoutctl, 1 for a crash before the gate, 2 for a Python or typer usage
@@ -750,6 +802,8 @@ kb-read-gate)
     *[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/[Cc][Oo][Nn][Tt][Ee][Xx][Tt]*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]'"'*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/*) ;;
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]'"'*) ;; # the cache, which holds the note graph snapshots
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]/*) ;;
     *) bash_needs_python || verdict 0 ;;
     esac
     printf '%s' "$p" | "$@" && verdict 0
@@ -760,8 +814,10 @@ kb-read-gate)
 # PreToolUse, Read. $r: a reader that is neither the owner nor `autonomous` (an agent:* or
 # delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
 # ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker, ~/.git-credentials,
-# ~/.config/git/credentials), the owner's keychains or the delegate inbox. Python starts for a run when $s; for a
-# delegate reader always (#550); for another $r reader when the payload names a KB path.
+# ~/.config/git/credentials), the owner's keychains, another agent CLI's folder (~/.codex, ~/.gemini, ~/.agents,
+# ~/.grok, ~/.cursor) or the delegate inbox. Python starts for a run when $s; for a
+# delegate reader always (#550); for another $r reader when the payload names a KB path; for a run also in a vault
+# that holds agents' notes (has_agent_notes), since a link or the cwd may lead to one the payload doesn't name.
 kb-read-gate-read)
     r=
     [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ] && [ "$SCOUT_READER" != autonomous ] && r=1
@@ -774,10 +830,12 @@ kb-read-gate-read)
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
     case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]* | *.[Kk][Uu][Bb][Ee]* | *.[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd]* | *[Gg][Cc][Ll][Oo][Uu][Dd]* | *[Gg][Ii][Tt]/[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]*) s=1 ;; esac
     case "$p" in *[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]*) s=1 ;; esac
+    case "$p" in *.[Cc][Oo][Dd][Ee][Xx]* | *.[Gg][Ee][Mm][Ii][Nn][Ii]* | *.[Aa][Gg][Ee][Nn][Tt][Ss]* | *.[Gg][Rr][Oo][Kk]* | *.[Cc][Uu][Rr][Ss][Oo][Rr]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
-    if [ -z "$s" ]; then
-        [ -n "$r" ] || verdict 0
+    if [ -z "$s" ] && [ -z "$r" ]; then
+        agent_notes_here || verdict 0
+    elif [ -z "$s" ]; then
         case "$SCOUT_READER" in
         [Dd][Ee][Ll][Ee][Gg][Aa][Tt][Ee]:*) ;;
         *) case "$p" in *knowledge-base* | *knowledge_base* | *action-items/context*) ;; *) verdict 0 ;; esac ;;

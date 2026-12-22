@@ -296,8 +296,9 @@ def _head(vault: Path) -> str | None:
     return out.stdout.strip() or None if out.returncode == 0 else None
 
 
-def _plain(vault: Path, rel: str) -> bool:
-    """Whether ``rel`` is a regular, singly linked file in a real folder: no symlink at any step."""
+def _plain(vault: Path, rel: str, *, links: int = 1) -> bool:
+    """Whether ``rel`` is a regular file of ``links`` names, singly linked by default, in a real folder: no symlink
+    at any step."""
     here = vault
     for part in rel.split("/")[:-1]:
         here = here / part
@@ -310,7 +311,7 @@ def _plain(vault: Path, rel: str) -> bool:
         st = (vault / rel).lstat()
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == links
 
 
 def _clean(vault: Path, rel: str) -> bool:
@@ -333,9 +334,9 @@ def _write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def _read_plain(vault: Path, rel: str) -> bytes | None:
+def _read_plain(vault: Path, rel: str, *, links: int = 1) -> bytes | None:
     """``rel``'s bytes when it is a plain file (:func:`_plain`), else None: never read through a link."""
-    return (vault / rel).read_bytes() if _plain(vault, rel) else None
+    return (vault / rel).read_bytes() if _plain(vault, rel, links=links) else None
 
 
 def _snapshot(vault: Path, rels: list[str]) -> dict[Path, bytes | None]:
@@ -372,7 +373,7 @@ def _commit_change(vault: Path, message: str, saved: Mapping[Path, bytes | None]
                     f"refused: no commit landed ({e}), and {', '.join(rels)} changed again since the op; left as it "
                     "is for you to check (git diff)",
                 ) from e
-            for path in post:
+            for path in sorted(post, key=lambda path: saved[path] is None):  # what had content, then what was added
                 data = saved[path]
                 if data is None:
                     path.unlink(missing_ok=True)
@@ -520,8 +521,11 @@ def _decide(
         return "not_taken", {}
     try:
         proposal = dp.parse(f"inbox/{delegate}/{name}", data, delegate)
-    except dp.ProposalError:  # pragma: no cover - the pull parsed these exact bytes
-        return "refused", {}
+    except dp.ProposalError:
+        # The pull parsed these exact bytes, under the rules of its day. One that fails today's (a markup ban added
+        # since) is refused, never applied or left for review: whatever waited is held to the rules it would be
+        # accepted under.
+        return "refused", {"why": "rules"}
     if proposal.kind in dp.REVIEWED_KINDS:
         return None
     body = proposal.body

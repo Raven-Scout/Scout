@@ -21,7 +21,7 @@ import pytest
 from scout.errors import LabError
 from scout.kb import privacy
 from scout.lab import paths, runner, sandbox
-from scout.sandbox import profile
+from scout.sandbox import backend, profile
 from tests.unit import lab_runner_helpers as h
 
 kernel = pytest.mark.skipif(not profile.available(), reason="needs sandbox-exec")
@@ -110,7 +110,7 @@ def test_profile_text_orders_deny_before_allow(tmp_path: Path) -> None:
     execs = text[text.index("(deny process-exec") :]
     # Resolved like every other path: on ubuntu /bin is a link to /usr/bin.
     assert f'(literal "{real("/usr/bin/git")}")' in execs and f'(literal "{real("/bin/launchctl")}")' in execs
-    for form in ("(deny job-creation)", "(deny appleevent-send)", "(deny file-mount)"):
+    for form in ("(deny job-creation)", "(deny appleevent-send)", "(deny file-mount)", profile.NO_FOLDER_CLONES):
         assert form in text
     mach = text[text.index("(deny mach-lookup") :]
     names = ("com.apple.SecurityServer", "com.apple.securityd", "com.apple.pasteboard.1", "com.apple.nsurlsessiond")
@@ -733,7 +733,7 @@ def test_the_own_folder_allow_back_beats_a_covering_deny_but_not_the_seals(tmp_p
     sb.write_text(text, "utf-8")
 
     def cat(path: Path) -> subprocess.CompletedProcess[str]:
-        argv = [str(profile.SANDBOX_EXEC), "-f", str(sb), "/bin/cat", str(path)]
+        argv = [str(backend.SANDBOX_EXEC), "-f", str(sb), "/bin/cat", str(path)]
         return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
 
     own = cat(exp / "in.csv")
@@ -790,3 +790,28 @@ def test_the_vault_state_and_the_broker_queue_are_unreadable(tmp_path: Path, vis
         assert "not permitted" in out.stderr_tail, path
     listing = h.run(vault, tmp_path, f"ls '{state / 'broker-queue'}'")
     assert listing.exit != 0 and "telegram" not in listing.stdout_tail
+
+
+@kernel
+def test_a_script_cant_clone_a_folder(tmp_path: Path) -> None:
+    exp = tmp_path.resolve() / "exp"
+    (exp / ".tmp").mkdir(parents=True)
+    (exp / "data").mkdir()
+    (exp / "data" / "f").write_text("kept\n")
+    text = sandbox.experiment_profile(
+        exp, exp / ".tmp", Path("/tmp/scout-lab-x/m.sock"), [], [], env={"HOME": str(tmp_path / "home")},
+        allow_reads=[Path(sys.prefix), Path(sys.base_prefix)],
+    )  # fmt: skip
+    code = (
+        "import ctypes, sys; libc = ctypes.CDLL(None);"
+        "sys.exit(3 if libc.clonefile(sys.argv[1].encode(), sys.argv[2].encode(), 0) else 0)"
+    )
+
+    def run(*argv: str) -> int:
+        return subprocess.run(["/usr/bin/sandbox-exec", "-p", text, *argv], capture_output=True, cwd=exp).returncode
+
+    assert run(sys.executable, "-Ic", code, str(exp / "data"), str(exp / "copy")) == 3
+    assert not (exp / "copy").exists()
+    assert run(sys.executable, "-Ic", code, str(exp / "data" / "f"), str(exp / "one")) == 0
+    assert run("/bin/cp", "-R", str(exp / "data"), str(exp / "copy")) == 0
+    assert (exp / "copy" / "f").read_text() == "kept\n"

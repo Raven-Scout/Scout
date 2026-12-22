@@ -7,10 +7,9 @@ leaves them (and itself) out of the session it samples. These tests drive
 health paths are ``tests/integration/test_run_progress_runner.py``.
 
 ``tests/fixtures/contract/run-progress.alive`` is the canonical line the macOS app
-parses (``apps/macos/ScoutTests/Fixtures/run-progress.alive``, byte-compared by
-``contract.yml``). ``SCOUT_REGEN_CONTRACT=1`` rewrites it from :data:`CONTRACT`;
-then ``cp`` it over the app copy and update the pins in
-``apps/macos/ScoutTests/Services/RunProgressTests.swift``.
+parses; the app's tests read it from their bundle (#944). ``SCOUT_REGEN_CONTRACT=1``
+rewrites it from :data:`CONTRACT`, never by hand; update what
+``apps/macos/ScoutTests/Services/RunProgressTests.swift`` expects in the same commit.
 """
 
 from __future__ import annotations
@@ -46,9 +45,7 @@ def test_the_line_matches_the_shared_fixture() -> None:
     text = CONTRACT.render()
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/run-progress.alive"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
     assert rp.parse(text) == CONTRACT
 
 

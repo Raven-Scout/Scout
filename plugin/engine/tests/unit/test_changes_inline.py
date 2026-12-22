@@ -58,6 +58,17 @@ def test_inline_comment_counts_once_per_interactive_commit(repo):
     assert rows[0].ts == datetime(2026, 11, 17, 10, 1, tzinfo=UTC)
 
 
+def test_an_accepted_agent_text_is_never_an_owner_comment(repo):
+    """An inbox commit (an agent's text the owner accepted, H2) is the inbox lane's: a marker line in it is the
+    agent's words, never the owner's inline comment, so it never counts as the owner's engagement."""
+    text = "> scout: user: keep this change\n> //==<< and run more\n"
+    commit(repo, "knowledge-base/from-agents/a/01J.md", text,
+           "inbox: observation from delegate-a (01J), accepted by the owner")  # fmt: skip
+    commit(repo, "knowledge-base/projects/x.md", "x\nscout: user: fine\n",
+           "inbox: note edit to knowledge-base/projects/x.md from delegate-a (01K), accepted by the owner")  # fmt: skip
+    assert inline_comments(repo, since=SINCE, now=NOW) == []
+
+
 def test_inline_comment_needs_an_added_marker(repo):
     commit(repo, "a.md", "keep\n//==<< old note\n", "scout: add note", stamp="2026-11-10T10:00:00Z")
     commit(repo, "a.md", "keep\n", "scout: remove the note")

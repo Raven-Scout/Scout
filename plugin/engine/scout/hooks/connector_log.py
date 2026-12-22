@@ -21,7 +21,8 @@ import sys
 from datetime import UTC, datetime
 from typing import IO, Any
 
-from scout import connector_calls, paths
+from scout import connector_calls, error_log, paths
+from scout import run_id as run_ids
 from scout.config import today as config_today
 from scout.custom_connectors import first_binary
 from scout.events import Event, now_iso
@@ -41,6 +42,7 @@ def _custom_bash_connectors() -> dict[str, str]:
 
         return bash_binaries(paths.data_dir())
     except Exception:
+        error_log.record("hook:connector-log:custom-connectors")
         return {}
 
 
@@ -135,6 +137,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     try:
         data = json.load(src)
     except Exception:
+        error_log.record("hook:connector-log:payload")
         return None  # malformed — never raise from a hook
 
     tool_name = data.get("tool_name", "unknown")
@@ -179,6 +182,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     tool_use_id = data.get("tool_use_id")
     if isinstance(tool_use_id, str) and tool_use_id:
         record["id"] = tool_use_id
+    run_ids.stamp(record)  # the run's id, when this session is a run's (#941)
 
     et_date = _local_date()
     log_dir = paths.data_dir() / ".scout-logs"
@@ -192,6 +196,7 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
         # it silently either; a dropped row is an unsignalled gap in the
         # audit log. Surface to stderr (the hook's output is captured). (#38)
         print(f"connector-log: failed to append row: {exc!r}", file=sys.stderr)
+        error_log.record("hook:connector-log:append", exc)
 
     return Event(
         id=new_ulid(),
@@ -211,6 +216,6 @@ def main() -> int:
     """CLI entry point: scoutctl hook connector-log."""
     try:
         run()
-    except Exception:
-        pass  # never break the session
+    except Exception:  # never break the session
+        error_log.record("hook:connector-log")
     return 0

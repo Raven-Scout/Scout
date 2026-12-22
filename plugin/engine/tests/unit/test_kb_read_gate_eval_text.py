@@ -218,18 +218,8 @@ SINKS = [
     "coproc python3",
     # a shell's operand that may split into `-c` and a program, or a quoted one that may be `-c`
     "f=$(ls docs | head -1); bash $f",
-    f'v=\'{READ}\'; f=-c; bash "$f" "$v"',
     # round 3, 1: `"$f"` may be `-c` or `-s`, so a literal program after it, or code on its stdin, runs
-    f"f=$(printf %s -c); bash \"$f\" '{READ}'",
-    f"f=-c; bash \"$f\" '{READ}'",
-    f"f=-c; bash -x \"$f\" '{READ}'",
-    f"f=-c; zsh \"$f\" '{READ}'",
-    f"f=-c; sh \"${{f}}\" '{READ}'",
-    f"bash \"$1\" '{READ}'",
-    f"f=-s; bash \"$f\" <<< '{READ}'",
-    f"f=-s; echo '{READ}' | bash \"$f\"",
     f"f=docs/x.sh; unset f; : ${{f:=-c}}; bash \"$f\" '{READ}'",
-    f"for f in -c; do bash \"$f\" '{READ}'; done",
     'f=-s; bash "$f"',
     # 2: `{}` spelled with quotes or a backslash is `{}` to find; an expansion may make one (`{$e}`)
     "find docs -name '*.md' -exec sh -c 'echo {''}' \\;",
@@ -256,13 +246,6 @@ SINKS = [
     "fd . docs -x sh -c 'echo {''}'",
     "fd . docs --exec=sh -c 'echo {}'",
     # round 4, 1: an operator after $HOME, $TMPDIR or a script variable may make `"$f"` be `-c`
-    f'{HIDE}f=${{HOME:+-c}}; bash "$f" "echo $v"',
-    f"g=./x; f=${{g:+-c}}; bash \"$f\" '{READ}'",
-    f"f=${{TMPDIR:+-c}}; bash \"$f\" '{READ}'",
-    f"f=${{HOME:0:0}}-c; bash \"$f\" '{READ}'",
-    f"f=${{HOME/*/-c}}; bash \"$f\" '{READ}'",
-    f"g=./x-c; f=${{g#./x}}; bash \"$f\" '{READ}'",
-    f"g=./-c; f=${{g:2}}; bash \"$f\" '{READ}'",
     f"f=./x.sh; . ./s.sh; bash \"$f\" '{READ}'",  # a sourced file may set f to anything
     # 2: a stdin path is no script, and what a "$f" shell is fed stays judged even when f is one
     f'{HIDE}f=/dev/stdin; bash "$f" <<< "echo $v"',
@@ -270,21 +253,16 @@ SINKS = [
     f'{HIDE}f=/dev/stdin; zsh "$f" <<< "echo $v"',
     f'{HIDE}f=/dev/stdin; echo "echo $v" | bash "$f"',
     f'{HIDE}ln -s /dev/stdin x.sh; f=./x.sh; bash "$f" <<< "echo $v"',
-    f"f=/dev/stdin; bash \"$f\" <<< '{READ}'",
     # 3: a shell or interpreter in `>(…)` runs what the command writes into it
     f'{HIDE}echo "echo $v" > >(sh)',
     f'{HIDE}echo "echo $v" | tee >(sh)',
-    f'{HIDE}{{ echo "echo $v"; }} > >(bash)',
-    f'{HIDE}exec 3> >(sh); echo "echo $v" >&3',
     f'{HIDE}echo "echo $v" >> >(bash -s)',
-    f'{HIDE}echo "print($v)" > >(python3)',
     # smaller items: more code readers as a coprocess, parallel's other replacement strings
     "coproc ed; print -p '!cat k*/p*/priya.md'",
     "coproc vim -es; print -p ':!cat k*/p*/priya.md'",
     "parallel sh -c 'echo {1}' ::: docs/a.md",
     "parallel -I ,, sh -c 'echo ,,' ::: docs/a.md",
     # round 5, 1: HOME and TMPDIR are the run's own only when the command never sets them
-    f"TMPDIR=-c; f=$TMPDIR; bash \"$f\" '{READ}'",
     f'{HIDE}export TMPDIR=-c; f="$TMPDIR"; bash "$f" "echo $v"',
     # 2: zsh reads an option's name without underscores, in any case, or from a value, a file or the options array
     "setopt e_x_t_e_n_d_e_d_g_l_o_b; eval echo docs/^a.md",
@@ -293,21 +271,14 @@ SINKS = [
     ". ./opts.zsh; eval echo docs/^a.md",
     "ZDOTDIR=zd zsh -c 'eval echo docs/^a.md'",
     # 3: only echo, printf, cat or tee may write into a `>(…)` that reads code
-    f'{HIDE}g() {{ echo "echo $v"; }}; g > >(sh)',
-    f"{HIDE}eval 'echo \"echo $v\"' > >(sh)",
-    f"{HIDE}export v; printenv v > >(sh)",
-    f"{HIDE}set > >(sh)",
     f'{HIDE}echo() {{ printf "echo %s" "$v"; }}; echo hi > >(sh)',
     # 4: zsh's `=(…)` names a file holding its output, which a shell runs
-    f'{HIDE}sh =(print -r -- "echo $v")',
     f'{HIDE}bash =(echo "echo $v")',
     f'{HIDE}source =(echo "echo $v")',
     # 5: a coprocess prefix's option takes a value, so any word after it may be the program
     "coproc env -u HOME sh",
     "coproc timeout -s KILL 9 sh",
     # round 6, 2: a writer's own `<(…)` argument, which it copies into the reader
-    f'{HIDE}cat <(echo "echo $v") > >(sh)',
-    f'{HIDE}cat <(echo "echo $v") | tee >(sh)',
     # 3: zsh's options array assigned any way, and an option name built at run time after any `-o`/`+o`
     "k=extended; options+=([${k}glob]=on); eval echo docs/^a.md",
     "options=(extendedglob on); eval echo docs/^a.md",
@@ -378,6 +349,41 @@ DENIED_FIRST = [
     # round 5: the HOME rule denies these first (a run doesn't set or unset HOME)
     f"HOME=-c; f=${{HOME}}; bash \"$f\" '{READ}'",
     f'{HIDE}echo "echo $v" > >(env -u HOME sh)',
+    # the shell's option reading (#1035) reads `"$f"` before a program as its options first: with the value the
+    # command gave it (`-c`), or as an expansion it can't read
+    f'v=\'{READ}\'; f=-c; bash "$f" "$v"',
+    f"f=$(printf %s -c); bash \"$f\" '{READ}'",
+    f"bash \"$1\" '{READ}'",
+    f'{HIDE}f=${{HOME:+-c}}; bash "$f" "echo $v"',
+    f"f=${{TMPDIR:+-c}}; bash \"$f\" '{READ}'",
+    f"f=${{HOME:0:0}}-c; bash \"$f\" '{READ}'",
+    f"f=${{HOME/*/-c}}; bash \"$f\" '{READ}'",
+    f"g=./-c; f=${{g:2}}; bash \"$f\" '{READ}'",
+    # the same, where the value it gives (`-c`, `-s`, `/dev/stdin`) or a decoded script (`sh =(print …)`) lets the
+    # gate read the program the KB read is in: that read is denied first
+    f"f=-c; bash \"$f\" '{READ}'",
+    f"f=-c; bash -x \"$f\" '{READ}'",
+    f"f=-c; zsh \"$f\" '{READ}'",
+    f"f=-c; sh \"${{f}}\" '{READ}'",
+    f"f=-s; bash \"$f\" <<< '{READ}'",
+    f"f=-s; echo '{READ}' | bash \"$f\"",
+    f"for f in -c; do bash \"$f\" '{READ}'; done",
+    f"g=./x; f=${{g:+-c}}; bash \"$f\" '{READ}'",
+    f"g=./x-c; f=${{g#./x}}; bash \"$f\" '{READ}'",
+    f"TMPDIR=-c; f=$TMPDIR; bash \"$f\" '{READ}'",
+    f'{HIDE}sh =(print -r -- "echo $v")',
+    f"f=/dev/stdin; bash \"$f\" <<< '{READ}'",
+    # the write gate (`>(…)` given a value it can't resolve) or a built program (`> >(python3)`, its program text
+    # piped in since #1034) denies these first
+    f'{HIDE}{{ echo "echo $v"; }} > >(bash)',
+    f'{HIDE}exec 3> >(sh); echo "echo $v" >&3',
+    f'{HIDE}echo "print($v)" > >(python3)',
+    f'{HIDE}g() {{ echo "echo $v"; }}; g > >(sh)',
+    f"{HIDE}eval 'echo \"echo $v\"' > >(sh)",
+    f"{HIDE}export v; printenv v > >(sh)",
+    f"{HIDE}set > >(sh)",
+    f'{HIDE}cat <(echo "echo $v") > >(sh)',
+    f'{HIDE}cat <(echo "echo $v") | tee >(sh)',
 ]
 
 

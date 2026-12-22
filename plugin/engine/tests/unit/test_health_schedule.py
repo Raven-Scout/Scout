@@ -212,7 +212,7 @@ def test_fired_silent_after_the_window(vault):
     _fires(vault, morning_briefing=NOW - _h(5), weekly_research=NOW - timedelta(days=1))
     _ledger(vault, ("morning-briefing", NOW - _h(30)), ("weekly-research", NOW - timedelta(days=1)))
     f = {f.id: f for f in health.evaluate(vault, now=NOW).findings}
-    assert f["slot.fired_silent:morning-briefing"].severity == "yellow"
+    assert f["slot.fired_silent:morning-briefing"].severity == "note"
     assert f["slot.fired_silent:morning-briefing"].source == "ledger"
     assert f["slot.fired_silent:morning-briefing"].since == NOW - _h(5)
     assert "no run outcome was recorded" in f["slot.fired_silent:morning-briefing"].summary
@@ -513,7 +513,7 @@ def test_a_row_that_finished_long_before_the_fire_does_not_cover_it(vault):
     _row(vault, "morning-briefing", NOW - _h(30), NOW - _h(29))
     _row(vault, "weekly-research", NOW - timedelta(days=1), NOW - timedelta(days=1) + timedelta(minutes=5))
     _fires(vault, morning_briefing=NOW - _h(5), weekly_research=NOW - timedelta(days=1))
-    assert _ids(vault)["slot.fired_silent:morning-briefing"] == "yellow"
+    assert _ids(vault)["slot.fired_silent:morning-briefing"] == "note"
 
 
 def _silent_shape(v: Path) -> None:
@@ -543,7 +543,9 @@ def _live_lock(v: Path, monkeypatch, taken_at: datetime) -> None:
     lock = v / ".scout-logs" / ".scout-session.lock"
     lock.write_text("424242\n")
     os.utime(lock, (taken_at.timestamp(), taken_at.timestamp()))
-    monkeypatch.setattr(health, "is_lock_held_by_live_pid", lambda path: path == lock)
+    monkeypatch.setattr(
+        "scout.run_state.lock_held", lambda vault: vault / ".scout-logs" / ".scout-session.lock" == lock
+    )
 
 
 def test_a_live_session_defers_only_its_own_slot(vault, monkeypatch):
@@ -554,7 +556,7 @@ def test_a_live_session_defers_only_its_own_slot(vault, monkeypatch):
     _ledger(vault, ("morning-briefing", NOW - _h(30)), ("weekly-research", NOW - timedelta(days=2)))
     _live_lock(vault, monkeypatch, NOW - _h(5) + timedelta(seconds=3))
     ids = _ids(vault)
-    assert ids["slot.fired_silent:weekly-research"] == "yellow"
+    assert ids["slot.fired_silent:weekly-research"] == "note"
     assert "slot.fired_silent:morning-briefing" not in ids
 
 
@@ -564,7 +566,7 @@ def test_a_live_session_that_waited_for_the_lock_still_defers_its_own_slot(vault
     _ledger(vault, ("morning-briefing", NOW - _h(30)), ("weekly-research", NOW - timedelta(days=2)))
     _live_lock(vault, monkeypatch, NOW - _h(4.5))
     ids = _ids(vault)
-    assert ids["slot.fired_silent:weekly-research"] == "yellow"
+    assert ids["slot.fired_silent:weekly-research"] == "note"
     assert "slot.fired_silent:morning-briefing" not in ids
 
 

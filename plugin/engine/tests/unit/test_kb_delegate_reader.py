@@ -26,11 +26,12 @@ from scout import cli
 from scout.cli import app
 from scout.hooks import kb_read_gate as gate
 from scout.kb import privacy
+from scout.kb import read as kb_read
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.privacy import Label, policy_from_config_text, policy_from_overlay, visible_to
 from scout.kb.reader import FAIL_CLOSED_READER, is_scheduled, resolve_reader
 from scout.scripts import pre_session_data as psd
-from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, commit_files
 
 runner = CliRunner()
 NORMAL_ONLY = "delegate:grok-personal"
@@ -80,6 +81,7 @@ def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
     for rel, text in PROVENANCE.items():
         (vault / rel).write_text(text, encoding="utf-8")
+    commit_files(vault, "list the delegates", "scout-config.yaml", *PROVENANCE)
     return vault
 
 
@@ -444,12 +446,11 @@ def test_a_delegate_may_not_point_the_graph_elsewhere(vault: Path, flag: str, ta
     assert "aren't available to a delegate reader" in result.output
 
 
-def test_delta_drops_private_paths_and_withholds_mixed_subjects(vault: Path) -> None:
+def test_delta_drops_private_paths_and_shows_a_delegate_no_subject_or_author(vault: Path) -> None:
     commits = kb_json(vault, "delta", "--since", "52w", reader=NORMAL_ONLY)
-    subjects = [c["subject"] for c in commits]
-    assert "normal only" in subjects
-    assert "private only" not in subjects and "private and normal" not in subjects
-    assert "(subject withheld)" in subjects
+    assert commits
+    # A delegate reads through its view: every subject is the generic one and no author, as MCP `changes` shows it.
+    assert {c["subject"] for c in commits} == {"edited"} and {c["author"] for c in commits} == {None}
     seen = {p["path"] for c in commits for p in c["paths"]}
     assert not seen & set(CANARIES)
     owner = [c["subject"] for c in kb_json(vault, "delta", "--since", "52w", reader="owner")]
@@ -566,15 +567,28 @@ def test_no_delegate_sees_provenance_notes_or_the_inbox(vault: Path, reader: str
     assert PROVENANCE_CANARY not in kb(vault, "export", reader=reader).output
 
 
-def test_provenance_stays_hidden_when_labels_come_from_the_index(vault: Path) -> None:
+def test_provenance_stays_hidden_when_labels_come_from_the_index(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     old = time.time() - 86_400
     for path in vault.rglob("*"):
         if path.is_file() and not path.is_symlink():
             os.utime(path, (old, old))
-    for _ in range(2):  # the second run reuses the stored labels
+    kb_json(vault, "files", reader="owner")  # stores the labels; a delegate reads a copy with an index of its own
+    read_head = kb_read.read_head
+    reread: list[str] = []
+
+    def counted(path: Path) -> tuple[str | None, bool]:
+        reread.append(path.relative_to(vault).as_posix())
+        return read_head(path)
+
+    policy = privacy.load_policy(vault)
+    with monkeypatch.context() as patched:
+        patched.setattr(kb_read, "read_head", counted)
+        labels = kb_read.all_labels(vault, policy)
+    assert not {*PROVENANCE, BROKEN} & set(reread)  # from the index
+    assert not {p for p in (*PROVENANCE, INBOX, BROKEN) if visible_to(labels[p], WITH_PRIVATE, policy)}
+    for _ in range(2):  # the second run reuses the labels in the copy's index
         paths = {r["path"] for r in kb_json(vault, "files", reader=WITH_PRIVATE)}
         assert not paths & {*PROVENANCE, INBOX, BROKEN}
-    assert (vault / ".scout-cache" / "privacy-index.json").is_file()
 
 
 def test_shared_source_stays_out_of_published_labels() -> None:
@@ -642,6 +656,7 @@ def test_pre_session_data_for_a_delegate_has_no_private_path(tmp_path: Path, mon
         ["bootstrap", "doctor", "--json"],
         ["hook", "kb-read-gate"],
         ["version"],
+        ["--version"],
         ["--help"],
         ["action-items", "--help"],
         ["action-items", "mark-done", "--help"],
@@ -691,3 +706,16 @@ def test_main_refuses_a_delegate_write_with_exit_3(
         cli.main()
     assert exc.value.code == 3
     assert "delegate" in capsys.readouterr().err
+
+
+def test_main_lets_a_delegate_print_the_version(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scout import __version__
+
+    monkeypatch.setenv("SCOUT_READER", NORMAL_ONLY)
+    monkeypatch.setattr("sys.argv", ["scoutctl", "--version"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code in (0, None)
+    assert capsys.readouterr().out.strip() == __version__

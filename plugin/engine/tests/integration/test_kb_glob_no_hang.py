@@ -244,16 +244,26 @@ def test_the_outbound_gate_lets_a_run_name_the_note_the_glob_misses(vault: Path)
 
 
 def test_the_matcher_returns_on_far_worse_input_than_the_issues(tmp_path: Path) -> None:
-    """The bound is the glob's length times the path's, whatever the wildcards: no input gets to choose."""
+    """The bound is the glob's length times the path's, whatever the wildcards: no input gets to choose.
+
+    Timed by the CPU the matching itself takes, which a busy machine doesn't stretch. Under 1 s here; the
+    backtracking matcher this replaced takes hours on the first glob alone. The wall-clock deadline was 30 s,
+    and loaded macOS CI runners, where a 1 s child can wait that long for a core, hit it 9 times in two days (#921).
+    It is only a backstop for a hang now, beside the child's CPU limit."""
     script = textwrap.dedent(
         """
+        import time
         from scout.kb.lint_config import glob_match
+        started = time.process_time()
         path = "a" * 4096
         for glob in ("**a" * 200 + "**b", "*a" * 200 + "*b", "**/a" * 200 + "**/b", "*" * 1000 + "b", "?*" * 500 + "b"):
             assert not glob_match(glob, path), glob
             assert not glob_match(glob, "/".join(path[:2000]))
         assert glob_match("**a" * 200 + "**b", path + "b")
+        print(time.process_time() - started)
         """
     )
-    proc = _run_bounded([sys.executable, "-c", script], tmp_path)
+    proc = _run_bounded([sys.executable, "-c", script], tmp_path, deadline_s=300)
     assert proc.returncode == 0, proc.stdout
+    cpu_s = float(proc.stdout.split()[-1])
+    assert cpu_s < 15, f"{cpu_s:.1f} s of CPU to match"

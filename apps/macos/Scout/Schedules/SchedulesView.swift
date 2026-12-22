@@ -85,6 +85,12 @@ struct SchedulesView: View {
             }
         }
         .background(DS.Paper.base)
+        // A Health card's "Edit schedule" opens its schedule (`AppState.openSchedule(slot:)`).
+        .onChange(of: appState.pendingScheduleSlot, initial: true) { _, slot in
+            guard let slot else { return }
+            selectedSlotKey = slot
+            appState.pendingScheduleSlot = nil
+        }
         .task {
             // A new slot added before leaving the page comes back with it.
             // (ScheduleEditService reconciles stored drafts on every load.)

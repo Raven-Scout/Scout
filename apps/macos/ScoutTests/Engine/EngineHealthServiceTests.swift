@@ -54,8 +54,8 @@ struct EngineHealthServiceTests {
         #expect(svc.needsAttention)
         // …and the stderr reason reaches Settings ▸ Engine, not just the service.
         let model = EngineSettingsModel(state: svc.state, doctor: svc.doctor, lastError: svc.lastError, bundledVersion: nil)
-        #expect(model.healthLabel == "Needs attention")
-        #expect(model.messages.first == "vault directory missing: /x")
+        #expect(model.healthLabel.hasPrefix("Scout isn't working: "))
+        #expect(model.summary.issues.first?.title == "vault directory missing: /x")
     }
 
     /// Install health green but the runs themselves are failing: the sidebar dot lights.
@@ -161,7 +161,7 @@ struct EngineHealthServiceTests {
         // …and Settings ▸ Engine shows it instead of a silent "Unknown".
         let model = EngineSettingsModel(state: svc.state, doctor: svc.doctor, lastError: svc.lastError, bundledVersion: nil)
         #expect(model.healthLabel == "Could not run doctor")
-        #expect(model.messages == [svc.lastError ?? "<nil>"])
+        #expect(model.problemMessage == svc.lastError)
     }
 
     /// The doctor runs but prints a traceback instead of a report, on both

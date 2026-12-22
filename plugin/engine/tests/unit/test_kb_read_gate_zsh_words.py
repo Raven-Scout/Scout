@@ -110,7 +110,9 @@ def _zsh(home: Path, command: str, where: str = "") -> str | None:
         capture_output=True,
         text=True,
         errors="replace",  # an archive's bytes
-        timeout=10,
+        # A ceiling on the real interpreter, not the gate: a loaded macOS CI runner took over 10 s for
+        # `python3 -m gzip -d` (#921), as test_kb_read_gate_shell_script_sources saw for ruby.
+        timeout=60,
     )
     out = res.stdout + res.stderr
     return None if "command not found" in out else out

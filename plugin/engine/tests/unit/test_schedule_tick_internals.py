@@ -253,10 +253,14 @@ def test_the_index_is_empty_when_no_log_exists(logs: Path) -> None:
 def test_the_index_skips_an_unreadable_log(logs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tracker = _tracker(logs, json.dumps({"ts": "2026-05-28T08:30:00Z", "slot_key": "morning-briefing"}))
 
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
+    real = os.open
 
-    monkeypatch.setattr(Path, "open", boom)
+    def boom(path: object, *a: object, **k: object) -> int:
+        if Path(str(path)).name.startswith(tracker.stem):
+            raise PermissionError("permission denied")
+        return real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", boom)
     assert st._read_last_fire_index(tracker) == {}
 
 
@@ -858,12 +862,16 @@ def test_a_reoffer_fires_when_no_run_is_going_and_busy_is_asked_only_for_one() -
 
 
 def test_run_busy_is_a_live_lock_or_a_runner_starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(st, "_live_run_mode", lambda _v: None)
-    monkeypatch.setattr(st, "_starting_run", lambda _l, _n: None)
+    # _run_busy asks scout.run_state (#936), which reads the lock holder and the recent start events.
+    from scout import run_state
+
+    monkeypatch.setattr(run_state, "_holder", lambda _v: None)
+    monkeypatch.setattr(run_state, "starting_run", lambda _l, _n: None)
     assert st._run_busy(tmp_path, tmp_path, NOW) is False
-    monkeypatch.setattr(st, "_starting_run", lambda _l, _n: "b")
+    monkeypatch.setattr(run_state, "starting_run", lambda _l, _n: "b")
     assert st._run_busy(tmp_path, tmp_path, NOW) is True
-    monkeypatch.setattr(st, "_live_run_mode", lambda _v: "")
+    monkeypatch.setattr(run_state, "starting_run", lambda _l, _n: None)
+    monkeypatch.setattr(run_state, "_holder", lambda _v: 4242)
     assert st._run_busy(tmp_path, tmp_path, NOW) is True
 
 

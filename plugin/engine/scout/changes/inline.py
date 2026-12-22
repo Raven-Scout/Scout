@@ -4,7 +4,8 @@ The owner leaves a comment in a vault file by adding a line with ``//==<<`` or `
 an interactive session. Git already holds that fact, so a reader asks git instead of trusting a log a run could write.
 One row per interactive commit, however many marker lines it adds. A commit the run-commit ledger says a run made is
 never interactive, whatever its subject says (:func:`scout.changes.scan.lane_of`), so a run can't forge the owner's
-feedback by committing marker lines under an unprefixed subject.
+feedback by committing marker lines under an unprefixed subject. Nor is a delegate-inbox commit (``inbox: …``, the
+``inbox`` lane): an agent's text the owner accepted is the agent's words, not the owner's comment.
 
 Two git calls keep this cheap on a vault with thousands of run commits a year: a listing of the window's commits over
 Markdown files (no diffs), then the ``-U0`` diffs of just the interactive ones. With a commit cache

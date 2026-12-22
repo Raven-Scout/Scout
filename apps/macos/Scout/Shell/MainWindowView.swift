@@ -7,6 +7,20 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
+    /// The app's own screens a Health card's button opens (spec §4.6.1). Update and repair only
+    /// where the app manages the engine; elsewhere the card offers Claude instead.
+    private var healthHandlers: HealthCardHandlers {
+        let managed = appState.engineHealth.state.isManaged
+        let upgrade: (() -> Void)? = managed ? { [appState] in Task { await appState.runEngineUpgrade() } } : nil
+        return HealthCardHandlers(
+            reviewInbox: { [appState] key in appState.agentInboxReview = AgentInboxReview(id: key) },
+            runEngineUpgrade: upgrade,
+            repairEngine: upgrade,
+            editSchedule: { [appState] slot in appState.openSchedule(slot: slot) },
+            openSettingsAt: { anchor in HelpActions.showSettings(openSettings, at: anchor) },
+            syncDelegate: { [appState] key in await appState.delegateStatus.sync(key) })
+    }
+
     /// `initialSelection` lets the layout tests render the whole window on
     /// any page; the app always opens on Control Center.
     init(initialSelection: SidebarItem = .controlCenter) {
@@ -152,7 +166,8 @@ struct MainWindowView: View {
             ControlCenterView()
         case .health:
             HealthView(openSettings: { HelpActions.showEngineSettings(openSettings) },
-                       logsDirectory: appState.scoutDirectory.appendingPathComponent(".scout-logs"))
+                       logsDirectory: appState.scoutDirectory.appendingPathComponent(".scout-logs"),
+                       handlers: healthHandlers)
                 .environmentObject(appState.runLedgerService)
                 .environmentObject(appState.engineHealth)
         case .sessions:

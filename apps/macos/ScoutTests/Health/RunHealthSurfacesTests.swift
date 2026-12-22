@@ -109,7 +109,12 @@ struct SlotFindingTests {
                 == "Evening dreaming skipped a run: the Mac was asleep or off at its time, and it's set to Skip.")
         #expect(RunOutcomeDisplay.noteLine(S.note) == S.note.summary)
         let ledger = RunLedger(runs: [], health: S.health(.green, [S.asleep]))
-        #expect(HealthPanelModel(ledger: ledger).everythingElse == [RunOutcomeDisplay.noteLine(S.asleep)])
+        // The note is a card in "For your information", in the same words.
+        let model = HealthPanelModel(ledger: ledger)
+        #expect(model.cardGroups.map(\.group) == [.fyi])
+        let card = model.cardGroups[0].cards
+        #expect(card.map { HealthPlainWords.words(for: $0, context: .init(group: .fyi)).title }
+                == [RunOutcomeDisplay.noteLine(S.asleep)])
     }
 
     /// The Schedules views look warnings up by `Slot.key`: the key in a
@@ -227,9 +232,9 @@ struct RunHealthBannerModelTests {
         let ledger = try RunLedgerContractTests.fixture()
         let p = try #require(RunOutcomeDisplay.bannerProblem(ledger.health))
         #expect(p.details?.contains("Finding: gates.probe_unsafe") == true)
-        // The integrity restore (red), an Antigravity run's denied calls (yellow) and today's failed research
-        // run (yellow, R1).
-        #expect(p.impact == "3 more problems are on the Health page.")
+        // The integrity restore (yellow, waiting for the owner). The denied calls are guarded and today's
+        // failed research run is for information now: notes, so the banner no longer counts them.
+        #expect(p.impact == "1 more problem is on the Health page.")
     }
 }
 
