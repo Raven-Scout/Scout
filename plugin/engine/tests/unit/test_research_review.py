@@ -1005,7 +1005,7 @@ def test_a_note_that_is_not_in_git_is_never_said_to_be_discardable(
         git(research_vault, "add", "--", NAME("a"))
     with pytest.raises(RepoSyncError) as e:
         STEPS[name](research_vault)
-    assert e.value.code == "dirty" and "isn't in git yet" in e.value.message and "discard" not in e.value.message
+    assert e.value.code == "dirty" and "isn't in git any more" in e.value.message and "discard" not in e.value.message
     assert (research_vault / NAME("a")).exists()
 
 
@@ -1211,6 +1211,29 @@ def test_a_temporary_file_a_killed_accept_left_is_removed(
     assert sorted(os.listdir(research_vault / FOLDER)) == sorted(left)
 
 
+@pytest.mark.parametrize("step", ["preview", "repair"])
+def test_a_temporary_file_goes_only_when_a_note_holds_its_text(research_vault: Path, step: str) -> None:
+    folder = research_vault / FOLDER
+    add_note(research_vault, NAME("b"), research_note("Another", "b"))
+    data = (research_vault / NAME("b")).read_bytes()
+    stamped = rr._stamped(NAME("b"), data, T)[0]
+    at = stamped.index(b"accepted_at")
+    (research_vault / NAME("b")).unlink()  # only HEAD has it now
+    gone = [b"", data, stamped, data[:40], stamped[: at + 5], stamped[: at + 20], stamped[: at + 60], stamped[:-1]]
+    kept = [
+        b"Found nowhere else.\n",
+        stamped + b"More.\n",
+        data.replace(b"Tariffs pay", b"Tariffs cost"),
+        stamped.replace(b"accepted_at: ", b"accepted_at: about "),
+        stamped[:at] + b"accepted_at: soon",
+        stamped.replace(b"Z\n---\n", b"Z\naccepted_at: 2026-12-16T09:00:00Z\n---\n", 1),
+    ]
+    for n, text in enumerate([*gone, *kept]):
+        (folder / f".2026-12-15-x.{n:08x}.tmp").write_bytes(text)
+    (DECIDE | {"repair": lambda v, _: rr.repair(v)})[step](research_vault, b"")
+    assert [path.read_bytes() for path in sorted(folder.glob(".*.tmp"))] == kept
+
+
 def test_only_this_commands_own_temporary_files_are_removed(research_vault: Path, tmp_path: Path) -> None:
     folder = research_vault / FOLDER
     kept = [".notes.0123abcd.tmp", "2026-12-15-x.0123abcd.tmp", ".2026-12-15-x.0123.tmp", ".2026-12-15-x.md.tmp"]
@@ -1240,6 +1263,51 @@ def test_a_hidden_copy_of_an_accepted_note_never_brings_it_back(research_vault: 
     assert waiting(research_vault) == [] and rr.waiting_paths(research_vault) == []
     assert refusal(lambda: reject(research_vault, A)) == "not_waiting"
     assert not note.exists() and aside.read_bytes() == data
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_note_that_waits_again_after_it_was_accepted_can_be_rejected(
+    research_vault: Path, edited: bool, renamed: bool
+) -> None:
+    data = (research_vault / NAME("a")).read_bytes()
+    accepted = research_vault / ACCEPTED
+    assert STEPS["accept"](research_vault).commit
+    if renamed:
+        os.rename(accepted, accepted.with_name("solar.md"))
+        accepted = accepted.with_name("solar.md")
+        commit(research_vault, "the owner's name for it", [ACCEPTED, f"{FOLDER}solar.md"])
+    add_note(research_vault, NAME("a"), data.decode())
+    if edited:
+        _save(accepted, accepted.read_text(encoding="utf-8") + "Checked.\n")
+    text = accepted.read_bytes()
+    for step in ("preview", "accept"):
+        with pytest.raises(RepoSyncError) as e:
+            DECIDE[step](research_vault, data)
+        assert e.value.code == "dirty" and accepted.name in e.value.message
+    assert reject(research_vault, A).commit
+    assert os.listdir(research_vault / FOLDER) == [accepted.name] and accepted.read_bytes() == text
+    assert waiting(research_vault) == []
+
+
+@pytest.mark.parametrize("step", DECIDE)
+def test_a_note_accepted_and_moved_is_never_said_to_need_a_commit(research_vault: Path, step: str) -> None:
+    note = research_vault / NAME("a")
+    data = note.read_bytes()
+    assert STEPS["accept"](research_vault).commit
+    moved = "knowledge-base/solar.md"
+    os.rename(research_vault / ACCEPTED, research_vault / moved)
+    commit(research_vault, "the owner's move", [ACCEPTED, moved])
+    note.parent.mkdir(exist_ok=True)
+    note.with_name(f".{note.stem}.0123abcd.md").write_bytes(data)
+    with pytest.raises(RepoSyncError) as e:
+        DECIDE[step](research_vault, data)
+    assert e.value.code == "dirty" and "may have been accepted already" in e.value.message
+    assert "commit it" not in e.value.message and note.read_bytes() == data
+    _save(research_vault / NAME("b"), research_note("Never in git", "b"))
+    with pytest.raises(RepoSyncError) as e:
+        reject(research_vault, "b" * 32)
+    assert "commit it first" in e.value.message
 
 
 def test_a_note_stopped_before_its_accept_was_committed_is_brought_back(research_vault: Path) -> None:
