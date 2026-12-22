@@ -1,4 +1,5 @@
 import Combine
+import SwiftUI
 import Foundation
 import OSLog
 
@@ -27,7 +28,7 @@ final class DisplayProfileService: ObservableObject {
     /// Set when the last write failed (permissions, full disk); cleared by the
     /// next successful write.
     @Published private(set) var writeError: String?
-    /// The List/Board view for this session. The toolbar switch sets it and it
+    /// The List/Board view for this session. The page's switch sets it and it
     /// is never written. It starts from the profile's default view and follows
     /// the default whenever that changes.
     @Published var currentView: ActionItemsViewMode
@@ -181,5 +182,15 @@ final class DisplayProfileService: ObservableObject {
         case .unsupportedSchema(let found):
             Self.log.error("\(name, privacy: .public) has schema \(found, privacy: .public), newer than this app; it is ignored and won't be rewritten")
         }
+    }
+}
+
+extension DisplayProfileService {
+    /// A binding into the Action Items options that writes through `update`.
+    func binding<V>(_ keyPath: WritableKeyPath<ActionItemsDisplay, V>) -> Binding<V> {
+        Binding(
+            get: { self.profile.actionItems[keyPath: keyPath] },
+            set: { value in self.update { $0[keyPath: keyPath] = value } }
+        )
     }
 }

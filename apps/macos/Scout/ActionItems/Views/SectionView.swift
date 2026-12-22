@@ -15,88 +15,326 @@ struct SectionView: View {
     /// Display options from the profile (#52). Defaults draw today's cards.
     var density: ActionItemsDisplay.Density = .comfortable
     var fields = ActionItemsDisplay.Fields()
-    /// Source kind of tasks merged into a "One list" section, so each card
-    /// keeps its priority stripe and snooze's `--from-kind`.
+    /// The section each moved row was filed in (a pick shown under Focus, a
+    /// snoozed row), so the row keeps its priority stripe and snooze's
+    /// `--from-kind`.
     var kinds: [UUID: ActionSection.Kind] = [:]
+    /// Whether what is under the header is drawn. A folded section is its
+    /// header line alone. Owned by `ActionItemsView` (`ListFolding`), which
+    /// also needs it to keep the arrow keys and Select all to rows on screen.
+    var isOpen = true
+    /// Opens or folds the section: the whole header line is the button.
+    /// `nil` for a section that never folds (Focus; Urgent without picks).
+    var onToggle: (() -> Void)? = nil
+    /// The search in force, which opens an archive block holding a match.
+    var ask = ListFolding.Ask()
+    /// The words on the header line when they differ from the file's own
+    /// ("Also urgent", "Set aside").
+    var title: String? = nil
+    /// Focus's lines as the page built them: picks and text. `nil`, from a
+    /// caller that built no page, draws the section's own lines as text.
+    var focusLines: [ActionItemsPage.FocusLine]? = nil
+    /// Where each item stands (`ActionItemsPage.states`).
+    var states: [UUID: BoardState] = [:]
+    /// Closes an Inbox or Loose ends entry. `nil` while that can't be saved.
+    var onDismissEntry: ((SideEntry) -> Void)? = nil
 
     /// Per-archive windows. Local: archive rows are never selectable, so
     /// nothing outside this view needs to know how many are shown.
     @State private var archiveWindows: [UUID: TaskWindow] = [:]
+    /// How many Inbox or Loose ends entries are built; like `TaskWindow`.
+    @State private var entryLimit = TaskWindow.pageSize
+    /// The review pass in progress: the items it set out to walk
+    /// (`ReviewPass` keys), and the ones already decided.
+    @State private var review: [String]?
+    @State private var reviewed: Set<String> = []
+    @State private var reviewNote: String?
+    /// What "Keep" remembers (`ReviewKept`), on this Mac only.
+    @AppStorage("actionItems.reviewKept") private var keptRaw = ""
+    @Environment(\.actionItemsKeyboard) private var keyboard
+    @Environment(\.actionItemsWritesEnabled) private var writesEnabled
     /// Done rows opened into a full card, where comments can be read and added
     /// (#52). Task ids survive the reparse after a write, so a card stays open
     /// while its new comment saves.
     @State private var openDoneIDs: Set<UUID> = []
-    /// Recently Completed open or shut. Held here, not by the DisclosureGroup,
-    /// so the whole header line toggles it: on macOS a DisclosureGroup label
-    /// does not react to clicks, only its small arrow does.
-    @State private var completedExpanded = false
     /// Archive groups that are open, by group id (stable across reparses).
-    /// Held here for the same reason as `completedExpanded`.
-    @State private var openArchiveIDs: Set<UUID> = []
+    /// Held here, not by the DisclosureGroup, so the whole line toggles it: on
+    /// macOS a DisclosureGroup label does not react to clicks, only its small
+    /// arrow does.
+    @State private var archiveFolding = ListFolding()
     @Environment(\.highlightedTaskID) private var highlightedTaskID
     @Environment(\.taskRowAppeared) private var taskRowAppeared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            switch section.kind {
-            case .focus:
-                focus
-            case .meetings:
-                MeetingsTableView(tables: section.tables)
-                    .padding(.top, 4)
-            case .done:
-                completedList
-            case .digest:
-                DigestView(section: section)
-            default:
-                // Deliberately VStack, not LazyVStack (#83, second occurrence).
-                // #84's four-way matrix cleared this inner stack on a 21-task
-                // file, but heavier real content re-enters the same
-                // non-convergent height-estimation loop — measured on macOS 26:
-                // scrolling a 298-task day wedges the lazy build at 100% CPU,
-                // never the VStack build. Sections are bounded and fully
-                // materialized by the parser, so laziness buys nothing here.
-                // The frame alignment below must stay .topLeading: a plain
-                // VStack hugs its widest child, so horizontal alignment is
-                // load-bearing where the width-greedy LazyVStack made it moot.
-                // Eager means every row costs layout time, so only a window of
-                // them is built — see `TaskWindow`.
-                VStack(alignment: .leading, spacing: 0) {
-                    WindowSummaryRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
-                    ForEach(window.visible(section.tasks)) { task in
-                        TaskCardView(
-                            task: task,
-                            kind: kinds[task.id] ?? section.kind,
-                            displayedDate: displayedDate,
-                            scoutDirectory: scoutDirectory,
-                            selection: selection,
-                            density: density,
-                            fields: fields,
-                            onOp: onOp
-                        )
-                        // A cross-ref chip scrolls here by id and outlines the
-                        // row for a moment (Raven-Scout/Scout#295).
-                        .id(task.id)
-                        .onAppear { taskRowAppeared?(task.id) }
-                        .overlay {
-                            if highlightedTaskID == task.id {
-                                // The task card's own radius (it was 8 on a 10 card).
-                                RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(DS.Accent.fill, lineWidth: 1.5)
-                                    .padding(.bottom, 10)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                    }
-                    ShowMoreRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
+            if isOpen {
+                if let review {
+                    reviewPass(review)
+                } else {
+                    reviewOffer
+                    content
+                    archive
                 }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.top, 12)
             }
-            archive
         }
-        .padding(.bottom, 12)
+        .padding(.bottom, isOpen ? 12 : 0)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch section.kind {
+        case .focus:
+            focus
+        case .meetings:
+            MeetingsTableView(tables: section.tables)
+                .padding(.top, 4)
+        case .done:
+            completedList
+        case .digest:
+            DigestView(section: section)
+        case _ where isSideList:
+            sideList
+        default:
+            // Deliberately VStack, not LazyVStack (#83, second occurrence).
+            // #84's four-way matrix cleared this inner stack on a 21-task
+            // file, but heavier real content re-enters the same
+            // non-convergent height-estimation loop — measured on macOS 26:
+            // scrolling a 298-task day wedges the lazy build at 100% CPU,
+            // never the VStack build. Sections are bounded and fully
+            // materialized by the parser, so laziness buys nothing here.
+            // The frame alignment below must stay .topLeading: a plain
+            // VStack hugs its widest child, so horizontal alignment is
+            // load-bearing where the width-greedy LazyVStack made it moot.
+            // Eager means every row costs layout time, so only a window of
+            // them is built — see `TaskWindow`.
+            VStack(alignment: .leading, spacing: 0) {
+                WindowSummaryRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
+                ForEach(window.visible(section.tasks)) { task in
+                    row(task)
+                }
+                ShowMoreRow(window: window, tasks: section.tasks, action: onShowMore, showAll: onShowAll)
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.top, 12)
+        }
+    }
+
+    /// One item's row. `note` is Focus's reason for a pick.
+    private func row(_ task: ActionTask, note: String? = nil, selectable: Bool = true) -> some View {
+        TaskCardView(
+            task: task,
+            kind: kinds[task.id] ?? section.kind,
+            displayedDate: displayedDate,
+            scoutDirectory: scoutDirectory,
+            selection: selectable ? selection : nil,
+            density: density,
+            fields: fields,
+            state: states[task.id],
+            note: note,
+            onOp: onOp
+        )
+        // A cross-ref chip scrolls here by id and outlines the
+        // row for a moment (Raven-Scout/Scout#295).
+        .id(task.id)
+        .onAppear { taskRowAppeared?(task.id) }
+        .overlay {
+            if highlightedTaskID == task.id {
+                // The task card's own radius (it was 8 on a 10 card).
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(DS.Accent.fill, lineWidth: 1.5)
+                    .padding(.bottom, 10)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    // MARK: - Inbox and Loose ends
+
+    private var isSideList: Bool { ActionItemsPage.isSideList(section) }
+    private var isParked: Bool { BoardState.isParked(section) }
+
+    /// The entries nobody closed yet, one line each, with a × that closes
+    /// one. A page of them is built at a time, like the task lists.
+    private var sideList: some View {
+        let entries = ActionItemsPage.entries(in: section)
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(entries.prefix(entryLimit).enumerated()), id: \.offset) { _, entry in
+                SideEntryRow(entry: entry, onClose: onDismissEntry.map { close in { close(entry) } })
+            }
+            if entries.count > entryLimit {
+                HStack(spacing: 10) {
+                    Button("Show \(min(TaskWindow.pageSize, entries.count - entryLimit)) more") {
+                        entryLimit += TaskWindow.pageSize
+                    }
+                    .buttonStyle(.ds(.link, size: .small))
+                    Text("\(entries.count - entryLimit) not shown")
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p4)
+                }
+            }
+            // A task filed under the heading is still a task.
+            ForEach(window.visible(section.tasks)) { task in
+                row(task)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(.top, 10)
+    }
+
+    // MARK: - Review the oldest
+
+    /// Keeps that have not run out yet.
+    private var kept: Set<String> { ReviewKept(raw: keptRaw).active(on: Date()) }
+
+    /// The keys of the items a pass started now would walk.
+    private var reviewCandidates: [String] {
+        if isSideList {
+            return ReviewPass.oldest(ActionItemsPage.entries(in: section), kept: kept, fileDate: displayedDate)
+                .map(ReviewPass.key(for:))
+        }
+        if isParked {
+            return ReviewPass.oldest(ActionItemsPage.allTasks(in: section), kept: kept).map(ReviewPass.key(for:))
+        }
+        return []
+    }
+
+    static func reviewOfferTitle(count: Int) -> String {
+        count == 1 ? "Review this one" : "Review the oldest \(count)"
+    }
+
+    /// Scout never retires an item from these sections on its own, so they
+    /// only grow. The offer walks the oldest few, one decision each.
+    @ViewBuilder
+    private var reviewOffer: some View {
+        if isSideList || isParked, !ask.isSearching, selection == nil {
+            let candidates = reviewCandidates
+            if !candidates.isEmpty {
+                HStack(spacing: 10) {
+                    Button(Self.reviewOfferTitle(count: candidates.count)) {
+                        reviewed = []
+                        reviewNote = nil
+                        review = candidates
+                    }
+                    .buttonStyle(.ds(.link, size: .small))
+                    Text(isParked ? "Keep each one here, or bring it back." : "Keep each one, or let it go.")
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p4)
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 10)
+            }
+        }
+    }
+
+    private func reviewPass(_ keys: [String]) -> some View {
+        let left = keys.filter { !reviewed.contains($0) }
+        let tasks = Dictionary(
+            ActionItemsPage.allTasks(in: section).filter { !$0.done && $0.indentLevel == 0 }
+                .map { (ReviewPass.key(for: $0), $0) },
+            uniquingKeysWith: { first, _ in first })
+        let entries = Dictionary(
+            ActionItemsPage.entries(in: section).map { (ReviewPass.key(for: $0), $0) },
+            uniquingKeysWith: { first, _ in first })
+        // An item finished, snoozed or closed meanwhile is no longer here.
+        let remaining = left.filter { tasks[$0] != nil || entries[$0] != nil }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(remaining.isEmpty ? "All reviewed." : "Reviewing \(keys.count) · \(remaining.count) left")
+                    .font(DS.font(.caption, weight: .medium))
+                    .foregroundStyle(DS.Ink.p2)
+                Spacer(minLength: 0)
+                Button("Finish") {
+                    review = nil
+                    reviewNote = nil
+                }
+                .buttonStyle(.ds(.secondary, size: .small))
+            }
+            .padding(.vertical, 10)
+            if let reviewNote {
+                Text(reviewNote)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Ink.p3)
+                    .padding(.bottom, 8)
+            }
+            ForEach(remaining, id: \.self) { key in
+                if let task = tasks[key] {
+                    row(task, selectable: false)
+                    reviewButtons(for: task, key: key)
+                } else if let entry = entries[key] {
+                    SideEntryRow(entry: entry, onClose: nil)
+                    reviewButtons(for: entry, key: key)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    static let keepHelp = "Leave it here. It won't come up in a review for \(ReviewPass.keepDays) days."
+    /// Says when it happens: the app only leaves Scout a note.
+    static let bringBackHelp = "Ask Scout to put it back on your list. It moves on Scout's next run."
+
+    /// A set-aside item: keep it here, or ask for it back. Done and Snooze
+    /// are on its row above. There is no "Let go": the app can't yet move
+    /// one item out of the day's file.
+    private func reviewButtons(for task: ActionTask, key: String) -> some View {
+        HStack(spacing: 8) {
+            Button("Keep") { keep(key) }
+                .buttonStyle(.ds(.secondary, size: .small))
+                .help(Self.keepHelp)
+            Button("Bring back") { bringBack(task, key: key) }
+                .buttonStyle(.ds(.secondary, size: .small))
+                .disabled(!writesEnabled || !TaskCardView.canComment(task))
+                .help(Self.bringBackHelp)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 14)
+        .padding(.bottom, 14)
+    }
+
+    /// An Inbox or Loose ends entry: keep it, or close it.
+    private func reviewButtons(for entry: SideEntry, key: String) -> some View {
+        HStack(spacing: 8) {
+            Button("Keep") { keep(key) }
+                .buttonStyle(.ds(.secondary, size: .small))
+                .help(Self.keepHelp)
+            if let onDismissEntry {
+                Button("Let go") {
+                    onDismissEntry(entry)
+                    reviewed.insert(key)
+                }
+                .buttonStyle(.ds(.secondary, size: .small))
+                .help(SideEntryRow.closeHelp)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+    }
+
+    private func keep(_ key: String) {
+        var store = ReviewKept(raw: keptRaw)
+        store.prune(on: Date())
+        store.keep(key, on: Date())
+        keptRaw = store.raw
+        reviewed.insert(key)
+    }
+
+    /// A comment on the item is how the reader tells Scout anything about
+    /// it; Scout reads it on its next run and moves the item.
+    private func bringBack(_ task: ActionTask, key: String) {
+        Task {
+            do {
+                try await onOp(.addComment(
+                    subject: task.matchableSubject, shortPrefix: task.shortPrefix,
+                    text: ReviewPass.bringBackComment, author: CommentAuthor.configuredName()
+                ), task.lineNumber)
+                reviewed.insert(key)
+                reviewNote = "Asked Scout to bring “\(task.plainSubject)” back. It moves on Scout's next run."
+            } catch {
+                reviewNote = "Couldn't save that for “\(task.plainSubject)”. Try again."
+            }
+        }
     }
 
     // MARK: - Archive (`<details>` regions)
@@ -120,32 +358,25 @@ struct SectionView: View {
 
     private func archiveGroup(_ group: ActionSection.CollapsedGroup) -> some View {
         let groupWindow = archiveWindows[group.id] ?? TaskWindow()
+        // Shut until clicked; a search with a match inside opens it, so the
+        // match is not left behind a closed line.
         let isOpen = Binding(
-            get: { openArchiveIDs.contains(group.id) },
+            get: { archiveFolding.isOpen(group, ask: ask) },
             set: { open in
-                if open { openArchiveIDs.insert(group.id) } else { openArchiveIDs.remove(group.id) }
+                if open != archiveFolding.isOpen(group, ask: ask) { archiveFolding.toggle(group, ask: ask) }
             }
         )
         return DisclosureGroup(isExpanded: isOpen) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(groupWindow.visible(group.tasks)) { task in
-                    TaskCardView(
-                        task: task,
-                        kind: kinds[task.id] ?? section.kind,
-                        displayedDate: displayedDate,
-                        scoutDirectory: scoutDirectory,
-                        // Deliberately not selectable. `ActionItemsView`
-                        // derives the selectable set from `section.tasks`, so a
-                        // checked archive row would be reconciled away on the
-                        // next reparse and silently skipped by Copy — and
-                        // "Select all" sweeping a 124-row parked block into a
-                        // copy isn't what the button means. Every other action
-                        // on the card still works.
-                        selection: nil,
-                        density: density,
-                        fields: fields,
-                        onOp: onOp
-                    )
+                    // Deliberately not selectable. `ActionItemsView`
+                    // derives the selectable set from `section.tasks`, so a
+                    // checked archive row would be reconciled away on the
+                    // next reparse and silently skipped by Copy — and
+                    // "Select all" sweeping a 124-row parked block into a
+                    // copy isn't what the button means. Every other action
+                    // on the card still works.
+                    row(task, selectable: false)
                 }
                 ShowMoreRow(
                     window: groupWindow,
@@ -193,19 +424,38 @@ struct SectionView: View {
 
     /// Section header styled after the handoff bundle: kind marker, uppercase
     /// sans label, monospaced count, optional hint on the right, sitting on a
-    /// hairline rule.
+    /// hairline rule. For a section that folds, the whole line is the button
+    /// that opens and shuts it, with the cards' own arrow at the right.
+    @ViewBuilder
     private var header: some View {
+        if let onToggle {
+            Button {
+                withMotion(.easeInOut(duration: 0.15)) { onToggle() }
+            } label: {
+                headerLine(folds: true)
+            }
+            .buttonStyle(.plainHit)
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            // The arrow keys stop on a folding section's header line, where
+            // Return or Space opens it (`ActionItemsKeyboardContext.stops`).
+            .dsCursorRing(keyboard.ringID == section.id, cornerRadius: 4)
+        } else {
+            headerLine(folds: false)
+        }
+    }
+
+    private func headerLine(folds: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             KindMarker(kind: section.kind, size: 14)
                 .frame(width: 15, alignment: .leading)
                 .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4 }
-            Text(section.title.uppercased())
+            Text((title ?? section.title).uppercased())
                 .font(DS.font(.label, weight: .medium))
                 .tracking(0.05 * 12)   // letter-spacing: 0.04em → 0.48
                 .foregroundStyle(DS.Ink.p2)
                 .glossaryHelp(ifAny: Self.glossaryTerm(for: section))
-            if showCount {
-                Text("\(section.tasks.count)")
+            if let count = ListFolding.count(in: section) {
+                Text("\(count)")
                     .font(DS.font(.caption, .mono, weight: .medium))
                     .foregroundStyle(DS.Ink.p4)
             }
@@ -215,16 +465,22 @@ struct SectionView: View {
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p4)
             }
+            if folds {
+                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                    .font(DS.font(.caption, weight: .medium))
+                    .foregroundStyle(DS.Ink.p4)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.top, 28)
+        // Folded lines sit close together, like a list of contents; an open
+        // section keeps the air a section had.
+        .padding(.top, isOpen ? 28 : 12)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
             EditorialRule()
         }
-    }
-
-    private var showCount: Bool {
-        !section.tasks.isEmpty && section.kind != .focus && section.kind != .digest && section.kind != .meetings
     }
 
     /// The glossary word a section header explains on hover (audit #51).
@@ -234,32 +490,71 @@ struct SectionView: View {
     }
 
     private var hint: String? {
-        if BoardState.isParked(section) { return "set aside" }
+        if isParked { return "out of the way until you bring it back" }
+        if isSideList { return "not on your list yet" }
+        if section.id == ActionItemsPage.snoozedSectionID { return "back on the day you picked" }
         switch section.kind {
         case .urgent:   return "act today"
         case .todo:     return "this week"
         case .watching: return "no action required"
-        case .focus:    return "ordered by weight"
+        case .focus:    return "start here"
         case .meetings: return "today"
         case .digest:   return "end-of-day synthesis"
         default:        return nil
         }
     }
 
-    // MARK: - Focus (numbered editorial list)
+    // MARK: - Focus (Scout's picks, then the lines around them)
+
+    /// The section's own lines as text, for a caller that built no page.
+    static func textLines(_ bullets: [String]) -> [ActionItemsPage.FocusLine] {
+        bullets.enumerated().map { index, bullet in
+            let split = ActionItemsParser.focusOrdinal(bullet)
+            return .text(number: split.number, text: split.text, index: index)
+        }
+    }
 
     private var focus: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(section.bullets.enumerated()), id: \.offset) { _, bullet in
-                let split = ActionItemsParser.focusOrdinal(bullet)
-                if let n = split.number {
-                    focusItem(n: n, text: split.text)
-                } else {
-                    focusProse(split.text)
+        let lines = focusLines ?? Self.textLines(section.bullets)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(lines) { line in
+                switch line {
+                case .pick(let number, let why, let taskID):
+                    focusPick(number: number, why: why, taskID: taskID)
+                case .text(let number?, let text, _):
+                    focusItem(n: number, text: text)
+                        .padding(.bottom, 10)
+                case .text(nil, let text, _):
+                    focusProse(text)
+                        .padding(.bottom, 10)
                 }
             }
         }
         .padding(.top, 12)
+    }
+
+    /// One of Scout's picks: the item's own row, so it can be opened,
+    /// finished or snoozed right here, with the pick's number beside it and
+    /// its reason under the title. Its sub-rows follow it.
+    @ViewBuilder
+    private func focusPick(number: Int?, why: String, taskID: UUID) -> some View {
+        if let start = section.tasks.firstIndex(where: { $0.id == taskID }) {
+            let family = section.tasks[start...].prefix { $0.id == taskID || $0.indentLevel > 0 }
+            HStack(alignment: .top, spacing: 8) {
+                Text(number.map(String.init) ?? "")
+                    .font(DS.font(.caption, .mono, weight: .medium))
+                    .foregroundStyle(DS.Ink.p4)
+                    .frame(width: 18, alignment: .trailing)
+                    .padding(.top, 13)
+                    .accessibilityHidden(number == nil)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(family)) { task in
+                        row(task, note: task.id == taskID ? why : nil)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
     }
 
     /// A ranked line from the section's numbered list. The number is the
@@ -316,61 +611,44 @@ struct SectionView: View {
 
     // MARK: - Recently completed
 
+    /// The finished tasks, one line each, under the section's own header line
+    /// (which opens and shuts it like any other section).
     private var completedList: some View {
-        DisclosureGroup(isExpanded: $completedExpanded) {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(section.tasks) { t in
-                    if openDoneIDs.contains(t.id) {
-                        TaskCardView(
-                            task: t,
-                            kind: section.kind,
-                            displayedDate: displayedDate,
-                            scoutDirectory: scoutDirectory,
-                            selection: selection,
-                            startsExpanded: true,
-                            onCollapse: { openDoneIDs.remove(t.id) },
-                            density: density,
-                            fields: fields,
-                            onOp: onOp
-                        )
-                    } else if selection != nil {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(section.tasks) { t in
+                if openDoneIDs.contains(t.id) {
+                    TaskCardView(
+                        task: t,
+                        kind: section.kind,
+                        displayedDate: displayedDate,
+                        scoutDirectory: scoutDirectory,
+                        selection: selection,
+                        startsExpanded: true,
+                        onCollapse: { openDoneIDs.remove(t.id) },
+                        density: density,
+                        fields: fields,
+                        onOp: onOp
+                    )
+                } else if selection != nil {
+                    completedRow(t)
+                        .padding(.vertical, 4)
+                } else {
+                    // A Button, not a tap gesture, so the row also opens
+                    // from the keyboard and VoiceOver.
+                    Button {
+                        openDoneIDs.insert(t.id)
+                    } label: {
                         completedRow(t)
                             .padding(.vertical, 4)
-                    } else {
-                        // A Button, not a tap gesture, so the row also opens
-                        // from the keyboard and VoiceOver.
-                        Button {
-                            openDoneIDs.insert(t.id)
-                        } label: {
-                            completedRow(t)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plainHit)
-                        .help("Open to read and add comments")
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plainHit)
+                    .help("Open to read and add comments")
                 }
             }
-            .padding(.top, 6)
-        } label: {
-            Button {
-                withMotion(.easeInOut(duration: 0.15)) { completedExpanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    Text("RECENTLY COMPLETED")
-                        .font(DS.font(.label, weight: .medium))
-                        .tracking(0.05 * 12)
-                        .foregroundStyle(DS.Ink.p3)
-                    Text("\(section.tasks.count)")
-                        .font(DS.font(.caption, .mono, weight: .medium))
-                        .foregroundStyle(DS.Ink.p4)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plainHit)
-            .glossaryHelp(.done)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(.top, 10)
     }
 
     private func completedRow(_ t: ActionTask) -> some View {

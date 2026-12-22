@@ -1,5 +1,11 @@
 # Level 2 — Containers
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 The runnable and storable parts of Scout, and the calls between them.
 Scout is unusual in that its "worker" is a Claude Code process it launches, and
 its "application code" is mostly prompt markdown assembled into the vault. The
@@ -89,7 +95,7 @@ Edges left off the diagram to keep it legible, all real:
   bootstrap`, `crontab`); `schedule install-wake-schedule` sets a `pmset` wake.
 - `scoutctl self-update check` fetches the raw `marketplace.json` from the
   GitHub repo over HTTPS; it reports and never applies.
-- The desktop app calls `scoutctl schedule fire-now`, `schedule list --json`,
+- The desktop app calls `scoutctl schedule fire-now`, `schedule run-once`, `schedule list --json`,
   `action-items mark-done --by-id` and reads `engine/manifest.json`.
 
 ## Brain files: assembled, not referenced

@@ -21,13 +21,6 @@ struct ActionItemsArrangementTests {
 
     private static func subjects(_ tasks: [ActionTask]) -> [String] { tasks.map(\.subject) }
 
-    @Test func defaultsReturnTheInputUnchanged() {
-        let sections = [Self.section(.urgent, [Self.task("b"), Self.task("a")]), Self.section(.focus, [])]
-        let out = ActionItemsArrangement.arrange(sections, parents: [:], sort: .fileOrder, grouping: .section)
-        #expect(out.sections == sections)
-        #expect(out.kinds.isEmpty)
-    }
-
     static let sorts: [(ActionItemsDisplay.Sort, [String])] = [
         (.fileOrder,    ["Review PROJ-1234", "Ask Priya", "Call Sam", "Book travel"]),
         (.alphabetical, ["Ask Priya", "Book travel", "Call Sam", "Review PROJ-1234"]),
@@ -63,42 +56,5 @@ struct ActionItemsArrangementTests {
         let filtered = [zip, upload, draft]
         #expect(Self.subjects(ActionItemsArrangement.sorted(filtered, by: .alphabetical, parents: parents)) ==
                 ["draft question", "Zip the release", "upload notes"])
-    }
-
-    @Test func inOneListAnOrphanedSubTaskDoesNotCrossSections() {
-        let zebra = Self.task("Zebra crossing"), zNotes = Self.task("zebra notes", indent: 1)
-        let apple = Self.task("Apple order"), aNotes = Self.task("apple notes", indent: 1)
-        let source = [Self.section(.urgent, [zebra, zNotes]), Self.section(.todo, [apple, aNotes])]
-        let parents = ActionItemsArrangement.parents(in: source)
-        let filtered = [Self.section(.urgent, [zebra, zNotes]), Self.section(.todo, [aNotes])]
-        let out = ActionItemsArrangement.arrange(filtered, parents: parents, sort: .alphabetical, grouping: .none)
-        #expect(Self.subjects(out.sections[0].tasks) == ["apple notes", "Zebra crossing", "zebra notes"])
-    }
-
-    @Test func oneListMergesOpenSectionsAndKeepsEachKind() {
-        let urgent = Self.task("Fix the demo")
-        let watch = Self.task("Check PROJ-1234")
-        let sections = [
-            Self.section(.focus, []),
-            Self.section(.urgent, [urgent]),
-            Self.section(.watching, [watch]),
-            Self.section(.done, [Self.task("Shipped")]),
-        ]
-        let out = ActionItemsArrangement.arrange(sections, parents: [:], sort: .fileOrder, grouping: .none)
-        #expect(out.sections.map(\.kind) == [.focus, .neutral, .done])
-        #expect(Self.subjects(out.sections[1].tasks) == ["Fix the demo", "Check PROJ-1234"])
-        #expect(out.kinds == [urgent.id: .urgent, watch.id: .watching])
-    }
-
-    @Test func oneListWithNoOpenSectionsChangesNothing() {
-        let sections = [Self.section(.focus, []), Self.section(.done, [Self.task("Shipped")])]
-        #expect(ActionItemsArrangement.arrange(sections, parents: [:], sort: .fileOrder, grouping: .none).sections == sections)
-    }
-
-    @MainActor
-    @Test func boardColumnsAreSortedInside() {
-        let sections = [Self.section(.todo, [Self.task("b"), Self.task("a")])]
-        let todo = ActionBoardColumn.columns(from: sections, sort: .alphabetical).first { $0.kind == .todo }
-        #expect(Self.subjects(todo?.tasks ?? []) == ["a", "b"])
     }
 }

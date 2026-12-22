@@ -133,6 +133,13 @@ def _commit(vault: Path, subject: str) -> None:
     git(vault, *NO_AUTO_MAINTENANCE, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject)
 
 
+def commit_files(vault: Path, subject: str, *rels: str) -> None:
+    """Commit ``rels`` (default ``scout-config.yaml``) in ``vault``: a delegate reads only what is committed, under
+    a config that lists it there too (``scout.delegate_view``), as a real vault's is."""
+    git(vault, *NO_AUTO_MAINTENANCE, "add", "--", *(rels or ("scout-config.yaml",)))
+    git(vault, *NO_AUTO_MAINTENANCE, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", subject)
+
+
 # One built vault per process and day (see build_privacy_vault).
 _TEMPLATES: dict[date, Path] = {}
 

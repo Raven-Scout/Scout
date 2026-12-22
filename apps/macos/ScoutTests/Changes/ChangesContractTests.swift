@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// `ScoutTests/Fixtures/{changes,engagement,changes-digest}.json` are byte copies of the
-/// engine's generated `plugin/engine/tests/fixtures/contract/` files (`contract.yml`
-/// compares them). Regenerate them from the engine, never by hand, then update the pins.
+/// `{changes,engagement,changes-digest}.json` are the engine's generated
+/// `plugin/engine/tests/fixtures/contract/` files, which the test target bundles.
+/// Regenerate them from the engine, never by hand, then update the pins.
 @Suite("Changes contract")
 struct ChangesContractTests {
     private final class FixtureAnchor {}

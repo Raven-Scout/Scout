@@ -3,7 +3,8 @@
 > **The autonomous daily briefing that cross-checks all your work tools — so nothing falls through the cracks, and you can trust what it surfaces.**
 
 <p align="center">
-  <img src="../docs/assets/scout-demo.svg" alt="A Scout morning briefing: action items cross-checked across Gmail, Slack, Calendar, GitHub and Linear, with a source contradiction surfaced for the user instead of guessed" width="100%">
+  <img src="../docs/assets/scout-replay.svg" alt="Replay of a real Scout run: it reads GitHub, Linear, Slack, Calendar and Gmail, writes four cited knowledge-base bullets, each citing one source, sends a 200,000 versus 100,000 row-cap conflict to the review queue as contradicted, updates the action items and commits" width="100%">
+  <br><sub>A real run, sped up: Claude Code on a demo vault of invented data, with its connectors stubbed.</sub>
 </p>
 
 Scout runs unattended as scheduled [Claude Code](https://claude.com/claude-code) sessions. It reads Slack, Calendar, Gmail, Linear, GitHub, and meeting transcripts; cross-checks every finding against the others; and each morning hands you a short list of what actually needs you, with each item's sources kept in a note. What you get is a persistent, interlinked knowledge base you can browse in Obsidian, and a daily action list you can trust *because you can see its work*.
@@ -53,7 +54,7 @@ Underneath all of it: **everything is git.** An ontology-validated knowledge gra
 
 ## Install
 
-**The primary install is Scout.app** (starting with Scout 0.16): [download `Scout.dmg`](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg), open it, and onboarding installs the engine, registers it with Claude Code and creates your vault — see the [repo README](https://github.com/Raven-Scout/Scout#install). The steps below are the **no-app path**: the plugin and engine from the terminal.
+**The primary install is Scout.app** (starting with Scout 0.16): [download `Scout.dmg`](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg), open it, and onboarding installs the engine, registers it with Claude Code and creates your vault — see the [repo README](../README.md#quick-start). The steps below are the **no-app path**: the plugin and engine from the terminal.
 
 ### Before you start
 
@@ -221,6 +222,14 @@ Before each meeting, Scout generates a prep file with context from the last sess
 - Personal tasks → knowledge graph entities
 - Ideas → a comment on a matching Research Lab thread, or a proposal for a new one
 
+### Event triggers and Telegram replies (off by default)
+
+Scheduled runs fire on time. Scout can also fire on events: a Slack mention, a GitHub notification, one of its own engine events, or a message you send its Telegram bot. The code is finished but **off by default**: no trigger file ships, and with none Scout does nothing on events.
+
+To turn triggers on, create `<vault>/.scout-state/triggers.yaml`. Each trigger names a `source` (`slack`, `github`, `scout_internal` or `telegram`), a `match.type`, an `action.kind` (`notify`, `run_skill` or `interactive`) and a mandatory `daily_fire_cap`. Check the file with `scoutctl trigger validate`; the next 5-minute tick picks it up, and `scoutctl trigger list` and `scoutctl trigger stats` show what is set up and what fired. Delete the file to turn triggers off again, or set `enabled: false` on one trigger. Slack mentions need a user token with `search:read` in `~/.scout-secrets/slack-search-token` and `connectors.inputs.user_slack_id` in `scout-config.yaml`; GitHub needs a signed-in `gh`. The engine spec is [`docs/specs/event-triggers.md`](../docs/specs/event-triggers.md).
+
+To have Scout answer your Telegram messages within minutes, instead of at the next scheduled run, follow §8 of [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md): it is one `source: telegram` trigger, after outbound Telegram is set up and `/scout-update` has installed `RESPOND.md` and `run-respond.sh`.
+
 ## Pre-Session Hooks
 
 Scout's runner scripts call three shell hooks before launching Claude. Each hook writes a cache file into `.scout-cache/`, which the skill files read instead of running the same queries from inside the session. This trades a few seconds of shell work for a meaningful reduction in tool calls and tokens per session.
@@ -322,6 +331,17 @@ Agnes can host a private copy of the vault, which Agnes calls your **Personal Kn
 - `scoutctl repo sync` replays commits made in Agnes onto the vault, one vault commit each, then pushes one Agnes commit per new vault commit.
 - `scoutctl repo unlink` forgets the link here (`--delete-remote` also deletes the repository on Agnes).
 - `scoutctl repo preview` shows what would upload from HEAD, without network or token: counts by folder, and every path with `--paths`. Run it before you link.
+- `scoutctl repo pull-research` brings home the research an Agnes agent saved for you, and nothing else (below).
+
+**Research from Agnes comes home on its own (`scoutctl repo pull-research`).** An agent you ask for research in Agnes saves it as one new note under `knowledge-base/from-agents/agnes/` in the hosted copy. Pulling is off until you run `scoutctl repo pull-research --enable` yourself (a scheduled run is refused). That needs the link and `knowledge-base/from-agents/agnes/**` in `privacy.sync_only`; when the list leaves the folder out, `--enable` names the `scoutctl repo sync-only` step to take, and never widens the list itself. Once it's on, the schedule tick pulls every 15 minutes, between runs and never in the 5 minutes before one; `scoutctl repo pull-research` on its own pulls once, and `--disable` turns it off.
+
+- **It only pulls.** Nothing is pushed, so Agnes's copy of your other notes stays as of your last `scoutctl repo sync`, and that sync uploads your own work on top of the notes as usual.
+- **It takes research notes and nothing else.** A commit comes home only when its message is exactly `inbox: research note from Agnes` and it only adds new, unaccepted notes (`source: delegate:agnes`, `visibility: private`) in that folder. At the first other commit the pull stops and leaves it, and everything after it, for a full `scoutctl repo sync`.
+- **It stops when git could show the notes to a run.** Before it fetches anything it adds `/knowledge-base/from-agents/agnes/** -diff` to the vault's `.git/info/attributes`, so `git show` and `git diff` say "Binary files differ" for the folder. If that file is a symlink, or a later line undoes this one, the pull stops and says what to fix. The tick adds the line whenever the vault's history holds such a note, pulling on or off, so a fresh clone gets it too.
+- **It waits rather than collide.** It commits under the Repository Writer Lease and the vault's session lock, and waits for the next tick while a run or Agnes holds either, while your HEAD is detached or in a merge, rebase, cherry-pick or revert, and while an earlier pull is still going. One pull brings home at most 50 notes; the next tick's pull goes on from there. A `scoutctl repo sync` started in the few seconds it commits is refused with `repository_lease_held`; run it again a moment later.
+- **Notes arrive unaccepted, as Agnes.** Scheduled runs see neither their text nor their titles until you accept them, and each note's commit names `Agnes <noreply@agnes.invalid>`, whatever name the hosted copy's commit carried.
+
+`scoutctl health` and `scoutctl bootstrap doctor` report a stopped pull at once, with the fix (usually `scoutctl repo sync`), a pull that hasn't reached Agnes for a day (pulls that only waited count as not reaching it), and a vault whose git would print the notes. There is no separate notification. The state is in `.scout-state/research-pull.json`, which a scheduled run can't change.
 
 **Only named folders (`privacy.sync_only`).** To put only some folders on the server, list them in `scout-config.yaml`:
 
@@ -388,45 +408,75 @@ Scout is built from **phase modules** — small, focused markdown files that eac
 ### Plugin structure
 
 ```
-scout-plugin/
+plugin/
+  README.md
+  CHANGELOG.md
+  changelog.d/
   .claude-plugin/
-    plugin.json             -- Plugin manifest
-    marketplace.json        -- Marketplace catalog (lets the repo install via /plugin marketplace add)
-  install.sh                -- One-line installer (plugin + engine)
-  scripts/install-venv.sh   -- Builds the engine venv (uses uv when available)
-  engine/                   -- Python engine: `scoutctl` (bootstrap, schedule, budget, connectors, …)
+    icon.png
+    marketplace.json
+    plugin.json
   commands/
-    scout-setup.md          -- Interactive setup wizard (fresh installs)
-    scout-update.md         -- Upgrade plugin + vault (existing installs)
-    scout-connect.md        -- Add or remove a custom connector (any connected MCP server)
-    scout-status.md         -- Dashboard command
-    scout-work.md           -- Interactive work session (in-conversation)
-    scout-plan.md           -- Interactive day planning with calendar blocks (in-conversation)
-    scout-meta-review.md    -- System-level diagnostic audit (in-conversation)
+    scout-connect.md
+    scout-meta-review.md
+    scout-plan.md
+    scout-setup.md
+    scout-status.md
+    scout-update.md
+    scout-work.md
   skills/
-    scout-briefing/         -- Launch a briefing session (background)
-    scout-consolidation/    -- Launch a consolidation session (background)
-    scout-dream/            -- Launch a dreaming session (background)
-    scout-research/         -- Launch a research session (background)
-    scout-ask/              -- Answer questions from the KB (interactive; triggers on its own)
+    scout-ask/
+    scout-briefing/
+    scout-consolidation/
+    scout-dream/
+    scout-research/
+    scout-respond/
   phases/
-    core/                   -- Always included (git, KB management, action items, inbox, meetings)
-    connectors/             -- One per tool (Slack, Calendar, Linear, etc.)
-    modes/                  -- Dreaming-specific (feedback, KB deep work, wishlist)
-    research/               -- Research session phases
+    connectors/
+    core/
+    custom/
+    modes/
+    presets/
+    research/
+    respond/
   templates/
-    hooks/                  -- Pre-session hooks (kb-pre-filter)
-    scripts/                -- Budget tracking + pre-session data gathering
-    action-items/           -- MD-to-HTML dashboard renderer
-    knowledge-base/         -- KB index seeds and ontology parser
-    inbox.md.tmpl           -- Quick-capture template
-    meetings/               -- Meeting registry template
-    run-scout.sh.tmpl
+    .gitignore.tmpl
+    action-items/
+    connector-probes.yaml
+    docs/
+    hooks/
+    inbox.md.tmpl
+    knowledge-base/
+    meetings/
+    review-queue.md.tmpl
     run-dreaming.sh.tmpl
     run-research.sh.tmpl
-    connector-probes.yaml   -- How /scout-setup detects each connector
-  engine/scout/defaults/    -- launchd plists (schedule-tick, heartbeat), default schedule + config
+    run-respond.sh.tmpl
+    run-scout.sh.tmpl
+    scout-mistake-audit.md.tmpl
+    scripts/
+  hooks/
+    hooks.json
+    prefilter.sh
+  tools/
+    migrate-mode-names.py
+    regenerate-connector-health.py
+  scripts/
+    eval.sh
+    gen-render-history.py
+    install-venv.sh
+    spikes/
+    vault-repoint-monorepo.py
+  engine/
+    README.md
+    bin/
+    deploy/
+    pyproject.toml
+    scout/
+    tests/
 ```
+
+The repository-root [installer](../install.sh) sits next to `plugin/`. The `plugin/scripts/install-venv.sh` script prepares the bundled engine.
 
 ### What gets created in your Scout directory
 
@@ -435,9 +485,11 @@ scout-plugin/
   SKILL.md                  -- Assembled skill file (briefing + consolidation)
   DREAMING.md               -- Assembled skill file (dreaming)
   RESEARCH.md               -- Assembled skill file (research)
+  RESPOND.md                -- Assembled skill file (respond)
   run-scout.sh              -- Briefing/consolidation runner (calls pre-session hooks)
   run-dreaming.sh           -- Dreaming runner (calls pre-session hooks)
   run-research.sh           -- Research runner
+  run-respond.sh            -- Respond runner
   scout-config.yaml         -- Your configuration (connectors, budget, auto-update)
   .scout-state/schedule.yaml -- When each session type runs (edit here or in the Mac app)
   inbox.md                  -- Quick-capture file (processed every run)
@@ -663,13 +715,13 @@ See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-s
 - **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine.
 - **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
 - **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
-- **Sends to the Scout maintainers.** Nothing. There is no Scout server, account, analytics or telemetry.
+- **Sends to the Scout maintainers.** Nothing. There is no Scout server or account, and the plugin sends no analytics or telemetry.
 
 ## License & legal
 
 Scout is open-source under the [MIT License](../LICENSE).
 
-- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first and collects nothing; your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
+- **[Privacy Policy](../PRIVACY.md)** — Scout is local-first, the plugin and apps collect nothing, and your data stays on your machine. ([web version](https://raven-scout.github.io/Scout/privacy.html))
 - **[Terms of Use](../TERMS.md)** — free, open-source, provided as-is. ([web version](https://raven-scout.github.io/Scout/terms.html))
 - **[Security Policy](https://github.com/Raven-Scout/.github/blob/main/SECURITY.md)** · **[Code of Conduct](https://github.com/Raven-Scout/.github/blob/main/CODE_OF_CONDUCT.md)**
 

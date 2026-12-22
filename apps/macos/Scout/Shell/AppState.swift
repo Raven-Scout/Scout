@@ -17,12 +17,14 @@ final class AppState: ObservableObject {
     @Published var fireNowError: String? = nil
 
     /// A run a notification asked to open (`openRun(id:)`).
-    /// ControlCenterView opens its detail and clears this. (#43)
+    /// The Health page opens its detail and clears this (`PendingRunOpener`). (#43)
     @Published var pendingRunToOpen: Run.ID? = nil
 
     /// A sidebar tab another view asked to switch to. MainWindowView applies
     /// it to its selection and clears it. (#43)
     @Published var requestedSidebar: SidebarItem? = nil
+    /// A schedule something asked the Schedules page to open (`openSchedule(slot:)`); the page clears it.
+    @Published var pendingScheduleSlot: String? = nil
     /// The sign-in sheet over the main window (#894): the health banner, the Health page, a failed run and
     /// the login notification open it through `requestClaudeSignIn(_:)`.
     @Published var showsClaudeSignIn = false
@@ -50,8 +52,8 @@ final class AppState: ObservableObject {
     /// view that reads one wraps that part in `Observing`, so a usage refresh
     /// or a ledger re-read redraws the cards that show it, not every view
     /// holding `AppState` and every scene `ScoutApp.body` builds.
-    /// `ChangesView.needsYouCount(changesService.state)`: the Changes row's
-    /// badge, from a loaded snapshot only.
+    /// `ChangesView.needsYouCount(changesService.state, consent:)`: the
+    /// Changes row's badge: everything in the page's "Needs you", folded rows included.
     @Published private(set) var changesNeedsYouCount: Int = 0
     /// `engineHealth.state.gatesTabs`: the window shows onboarding, and
     /// Settings ▸ Engine leaves off the sections an engine must back.
@@ -64,6 +66,15 @@ final class AppState: ObservableObject {
     /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
     /// changes and when a thread is marked seen, never forwarded wholesale.
     @Published private(set) var labBadge: Int = 0
+    /// The agents' inbox as the frame shows it (Today's "Needs you", the Settings row), from
+    /// `delegateStatus`: read at launch and when the inbox folders change, not only while Settings
+    /// shows Agent copies. Keeps the last known count when a read fails (`AgentInbox`).
+    @Published private(set) var agentInbox: AgentInbox = .none
+    /// The agents' review sheet over the main window (Today's "Review"); nil when closed.
+    @Published var agentInboxReview: AgentInboxReview? = nil
+    /// The inbox count an earlier read left, so a launch whose reads all fail still shows it.
+    private var agentInboxRemembered: AgentInbox.Remembered?
+    private var agentInboxWatchTasks: [Task<Void, Never>] = []
 
     // Existing Control Center services
     /// The FSEvents source every document service watches through. Production
@@ -168,7 +179,9 @@ final class AppState: ObservableObject {
     /// Backing store for the user's settings. Held so main-actor reads (the
     /// inline-comment byline `refreshUrgentActionCount` hands the parser) use
     /// the same store the rest of the app does, and tests can substitute one.
-    private let defaults: UserDefaults
+    /// Readable by views that keep a small value of their own in it (the
+    /// Today page's last-looked time).
+    let defaults: UserDefaults
 
     // The Lab: Scout's research threads, read and written through `scoutctl lab`.
     let labService: LabService
@@ -500,9 +513,11 @@ final class AppState: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] mode in self?.claudeSignInMode = mode }
             .store(in: &cancellables)
-        // The Changes row's badge counts what a loaded snapshot says needs you.
+        // The Changes row's badge counts the rows of the page's "Needs you": what a loaded snapshot says needs
+        // you, and the one-time question once the engine has said it is unanswered.
         changesService.$state
-            .map { ChangesView.needsYouCount($0) }
+            .combineLatest(changesDecisions.$consent)
+            .map { ChangesView.needsYouCount($0, consent: $1) }
             .removeDuplicates()
             .sink { [weak self] count in self?.changesNeedsYouCount = count }
             .store(in: &cancellables)
@@ -515,8 +530,8 @@ final class AppState: ObservableObject {
                 logs?.applyLedger(ledger.entriesByLog)
             }
             .store(in: &cancellables)
-        // Which ledger keys are schedules: the full schedule (loaded with the
-        // Schedules page) and the upcoming list (polled from launch). A
+        // Which ledger keys are schedules: the full schedule (loaded at
+        // launch) and the upcoming list (polled from launch). A
         // schedule the owner named `weekly-manual` is still a schedule in the
         // run list's name, badge and Type filter.
         sched.$upcoming.combineLatest(scheduleEditService.$slots)
@@ -561,6 +576,14 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] list in self?.updateLabBadge(list) }
             .store(in: &cancellables)
+        // The agents' inbox, from the values the service just published (each publisher carries the new value).
+        agentInboxRemembered = AgentInbox.loadRemembered(defaults, vault: scoutDir)
+        delegateStatus.$status
+            .combineLatest(delegateStatus.$stale, delegateStatus.$lastError, delegateStatus.$knowsDelegates)
+            .sink { [weak self] status, stale, lastError, knows in
+                self?.updateAgentInbox(status: status, stale: stale, lastError: lastError, knowsDelegates: knows)
+            }
+            .store(in: &cancellables)
         // Keep the menu-bar urgent badge live off the document the app has
         // already parsed (and re-parses on every write / watched change),
         // instead of relying solely on the panel's onAppear disk re-read —
@@ -603,6 +626,8 @@ final class AppState: ObservableObject {
         // The Lab badge needs the list before the Lab page is ever opened, and
         // a research run's writes land while it is closed.
         labService.start()
+        // Today and the Settings row need the agents' inbox before Settings is ever opened.
+        startAgentInboxWatch(vault: scoutDir, events: events)
         displayProfile.startWatching()
         // A Done range the Topics board kept in UserDefaults moves into
         // scout-display.json once (UI audit #46).
@@ -610,6 +635,9 @@ final class AppState: ObservableObject {
         // schedule.yaml edited outside the app reloads the Schedules page
         // (UI audit #61), drafts kept.
         scheduleEditService.startWatching(events)
+        // The schedule itself, once at launch: the Schedules page opens on it
+        // at once, and the run list knows every schedule from the start.
+        Task { await scheduleEditService.reloadIfChangedOnDisk() }
 
         // A finished run adds a runner row to the usage tracker, and the
         // tracker service re-reads the file on every change to it, so re-read
@@ -787,7 +815,51 @@ final class AppState: ObservableObject {
         let becameUsable = lastGatesTabs && !gates
         lastGatesTabs = gates
         if becameUsable { Task { [weak self] in await self?.recheckActionItemsEnvironment() } }
+        // An inbox read at launch before the engine was ready found nothing: read it again now.
+        if becameUsable && !agentInboxWatchTasks.isEmpty {
+            Task { [delegateStatus] in await delegateStatus.refreshInBackground() }
+        }
         syncLabEngine()
+    }
+
+    // MARK: - Agents' inbox
+
+    /// Reads the agents' inbox now, and again whenever a pull changes its folders (the schedule tick
+    /// pulls every few minutes). Read-only: `delegate status --json`, as the Settings card runs it.
+    private func startAgentInboxWatch(vault: URL, events: any FileSystemEventSource) {
+        let delegateStatus = delegateStatus
+        Task { await delegateStatus.refreshInBackground() }
+        agentInboxWatchTasks = AgentInbox.watchedFolders(vault: vault).map { folder in
+            let changes = DebouncedFileEvents(base: events, interval: .seconds(2)).events(for: folder)
+            return Task { [weak delegateStatus] in
+                for await _ in changes { await delegateStatus?.refreshInBackground() }
+            }
+        }
+    }
+
+    private func updateAgentInbox(status: DelegateStatus?, stale: Bool, lastError: String?, knowsDelegates: Bool) {
+        let inbox = AgentInbox.read(status: status, stale: stale, lastError: lastError,
+                                    knowsDelegates: knowsDelegates, remembered: agentInboxRemembered)
+        if inbox != agentInbox { agentInbox = inbox }
+        guard let keep = inbox.remembered,
+              keep != (agentInboxRemembered ?? AgentInbox.Remembered(waiting: 0, hasInbox: false)) else { return }
+        agentInboxRemembered = keep
+        AgentInbox.saveRemembered(keep, defaults, vault: scoutDirectory)
+    }
+
+    /// Opens the agents' review sheet over the main window, for the agent with proposals waiting. False when
+    /// the app may review none (the caller opens Settings ▸ Engine instead).
+    @discardableResult
+    func openAgentInboxReview() -> Bool {
+        guard let id = agentInbox.reviewDelegate else { return false }
+        agentInboxReview = AgentInboxReview(id: id)
+        return true
+    }
+
+    /// The review sheet closed: read the inbox again, so the count drops by what was decided.
+    func agentInboxReviewClosed() {
+        agentInboxReview = nil
+        Task { [delegateStatus] in await delegateStatus.refresh() }
     }
 
     // MARK: - Lab
@@ -1512,11 +1584,24 @@ final class AppState: ObservableObject {
         running ?? showing ?? requested
     }
 
-    /// Open a run in the Control Center, from a notification click: front
-    /// the main window and let `ControlCenterView` open the run's detail.
+    /// Open a run on Health, from a notification click: front the main
+    /// window and let Health's run list (`HealthEveryRunView`) open the run's detail.
     func openRun(id: Run.ID) {
-        requestedSidebar = .controlCenter
+        requestedSidebar = .health
         pendingRunToOpen = id
+        showMainWindow()
+    }
+
+    /// Front the main window on Health: Settings ▸ Engine's "Open Health".
+    func openHealth() {
+        requestedSidebar = .health
+        showMainWindow()
+    }
+
+    /// The schedule editor, open on `slot`: a Health card's "Edit schedule".
+    func openSchedule(slot: String) {
+        pendingScheduleSlot = slot
+        requestedSidebar = .schedules
         showMainWindow()
     }
 

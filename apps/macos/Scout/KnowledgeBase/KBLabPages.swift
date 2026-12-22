@@ -12,8 +12,8 @@ import Foundation
 ///
 /// `KnowledgeBaseFileWriter` is the choke point (every KB write goes through
 /// it and refuses a Lab path, and won't delete or move the folder holding the
-/// Lab); `KBDraftStore` keeps no draft for one; the editor shows `notice`
-/// instead of its edit controls. All three ask `contains(_:scoutDirectory:)`.
+/// Lab); the reader shows `notice` instead of taking comments or fixes.
+/// Both ask `contains(_:scoutDirectory:)`.
 nonisolated enum KBLabPages {
     /// The Lab's folder, relative to the Scout folder.
     static let folder = "knowledge-base/lab"

@@ -77,6 +77,15 @@ vault_maintenance:
   enabled: true
   interval_days: 7
 
+# How much of Scout's own logs under .scout-logs the vault keeps, in MB (1 to
+# 7). usage-tracker.jsonl moves to usage-tracker.1.jsonl at this size,
+# replacing the copy there, so it keeps between one and two caps of rows;
+# session-tokens.jsonl drops the sessions that stopped longest ago past it,
+# keeping each mode's newest row. Unset means 4. `scoutctl bootstrap doctor`
+# warns when the kept rows reach back less than the budget check needs.
+# logs:
+#   max_mb: 4
+
 # The Claude model scheduled runs use. A slot's own `model:` in
 # .scout-state/schedule.yaml wins; models.default covers every other run;
 # with neither, runs use opus. Values: opus, sonnet, haiku, or a full
@@ -93,6 +102,19 @@ vault_maintenance:
 # own id. Deliberately unset here, like models.
 # agent_runtimes:
 #   default: claude-code
+
+# The pre-session hooks every scheduled run starts with, after its gates and
+# its sign-in check: seconds each may take before it is stopped and the run
+# goes ahead with what it left from earlier runs (#922). Whole seconds, 1 to
+# 3600; anything else keeps the default, and the run log says so. MUST equal
+# the defaults in scout/run_start.py's HOOKS; tests/unit/test_run_start.py
+# fails the build if they drift.
+run_start:
+  hook_timeouts_s:
+    kb_pre_filter: 120
+    pre_session_data: 180
+    cc_session_cache: 180
+    materialize_daily_file: 60
 
 # Day planning for /scout-plan. MUST equal PlanningSettings()'s defaults in
 # scout/planning/settings.py; tests/unit/test_planning_settings.py fails the
@@ -161,7 +183,7 @@ action_items:
 lab:
   target_threads: 5
   max_proposals_per_run: 2
-  max_open_proposals: 5
+  max_open_proposals: 10
   stale_runs: 6
   experiment_notice_hours: 6
   experiment_cost_cap_usd: 1.00

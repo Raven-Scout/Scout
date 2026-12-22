@@ -472,13 +472,17 @@ def test_estimate_matches_claudes_total_cost(tmp_path, monkeypatch, name, messag
 
 
 def test_run_falls_back_to_manual_when_scout_mode_unset(tmp_path, monkeypatch):
-    """Bash line 34 falls back to 'manual' (does NOT short-circuit like connector-log)."""
+    """Bash line 34 falls back to 'manual' for a session in a vault (one outside every vault: #924 tests)."""
     monkeypatch.delenv("SCOUT_MODE", raising=False)
+    monkeypatch.delenv("SCOUT_DATA_DIR", raising=False)
     tracker = tmp_path / "session-tokens.jsonl"
     monkeypatch.setenv("SESSION_TOKENS_TRACKER", str(tracker))
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "scout-config.yaml").write_text("{}\n", encoding="utf-8")
 
     transcript = FIXTURES / "transcript-mixed-models.jsonl"
-    payload = _make_payload(tmp_path, transcript=str(transcript))
+    payload = _make_payload(tmp_path, transcript=str(transcript), cwd=str(vault))
     event = run(stdin=io.StringIO(payload))
     assert event is not None
     row = _read_one_row(tracker)

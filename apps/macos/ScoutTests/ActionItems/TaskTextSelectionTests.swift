@@ -84,7 +84,7 @@ struct TaskTextSelectionTests {
             let task = SmokeFixtures.task(comments: SmokeFixtures.comments, details: SmokeFixtures.details)
             let window = try await mount(TaskCardView(
                 task: task, kind: .urgent, displayedDate: SmokeFixtures.day,
-                scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), onOp: { _, _ in }))
+                scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), startsExpanded: true, onOp: { _, _ in }))
             defer { window.close() }
 
             let texts = try await selectableTexts(in: window, waitingFor: [
@@ -98,33 +98,6 @@ struct TaskTextSelectionTests {
 
             let comment = try #require(selectableViews(in: window).first { text(of: $0) == "Saw three alerts in ten minutes." })
             #expect(try await copyAll(comment, in: window) == "Saw three alerts in ten minutes.")
-        }
-    }
-
-    @Test func aBoardCardsSubjectCanBeCopied() async throws {
-        try await KeyWindowGate.run {
-            let window = try await mount(
-                BoardCardView(task: SmokeFixtures.task(), kind: .todo, scoutDirectory: URL(fileURLWithPath: "/tmp/scout")),
-                size: CGSize(width: 320, height: 200))
-            defer { window.close() }
-
-            _ = try await selectableTexts(in: window, waitingFor: ["Reply to Priya"])
-            let subject = try #require(selectableViews(in: window).first { text(of: $0).contains("Reply to Priya") })
-            #expect(try await copyAll(subject, in: window)?.contains("Reply to Priya") == true)
-        }
-    }
-
-    @Test func aTopicStepsDetailCanBeCopied() async throws {
-        try await KeyWindowGate.run {
-            let body = "Walk Sam through the rollout checklist before Thursday, then hand the dashboard to Priya."
-            let task = SmokeFixtures.task(body: body, details: SmokeFixtures.details)
-            let window = try await mount(StepDetailView(
-                task: task, rootSession: nil, prompt: { "" }, scoutDirectory: URL(fileURLWithPath: "/tmp/scout")))
-            defer { window.close() }
-
-            let texts = try await selectableTexts(in: window, waitingFor: [body, "Priya opens this tracker on Tuesday."])
-            #expect(texts.contains(body))
-            #expect(texts.contains("Priya opens this tracker on Tuesday."))
         }
     }
 }

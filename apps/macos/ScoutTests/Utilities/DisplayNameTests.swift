@@ -171,9 +171,13 @@ struct DisplayNameTests {
         #expect(OnMissPolicy.fire.displayName == "Run late")
         #expect(OnMissPolicy.skip.displayName == "Skip")
         #expect(OnMissPolicy.collapse.displayName == "Latest only")
-        // Engine semantics (#193): skip still runs late inside the window,
-        // like fire; collapse runs only the latest missed schedule of a kind.
-        #expect(OnMissPolicy.skip.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
+        // Engine semantics: skip drops a run the Mac was asleep or off for
+        // (never one Scout was only busy for); fire runs late inside the
+        // window; collapse runs only the latest missed schedule of a kind.
+        #expect(OnMissPolicy.skip.explanation.contains("If the Mac was asleep or off at its time, that run is skipped"))
+        #expect(OnMissPolicy.skip.explanation.contains("still runs when that one ends"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Run late"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Runs late"))
         #expect(OnMissPolicy.fire.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
         #expect(OnMissPolicy.collapse.explanation.contains("only the latest one runs"))
         #expect(OnMissPolicy.collapse.explanation.contains("that also use Latest only"))
@@ -350,8 +354,8 @@ struct PlainLanguageSurfaceTests {
                        "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
                        "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet", "config:kb_lint"]
         let shown = reasons.map(GovernanceBypass.words(for:)) + [
-            BypassedStrip.settingsNote, BypassedStrip.unknownNote, BypassedStrip.title(2),
-            DigestCard.bypassedLine(2), ChangeCard.bypassPill,
+            BypassedStrip.unknownNote, FlaggedEdits.title, ChangeCard.bypassPill,
+            FlaggedEdits.olderLine(count: 2, last: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 0)),
         ]
         for text in shown {
             for banned in ["_", ".yaml", ".md", "scout-config", "scoutctl", "config:", "section:", "term:", "SKILL"] {

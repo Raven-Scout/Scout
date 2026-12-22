@@ -1,0 +1,44 @@
+{
+ "101": {
+  "acked": true,
+  "answered_at": null,
+  "attempt": 0,
+  "closed_at": null,
+  "date": 1765000000,
+  "dispatched_at": null,
+  "forwarded": false,
+  "kind": "text",
+  "message_id": 101,
+  "reply_to_text": null,
+  "state": "pending",
+  "text": "Add an action item: send Sam the offsite venue deposit confirmation by Friday."
+ },
+ "102": {
+  "acked": true,
+  "answered_at": null,
+  "attempt": 0,
+  "closed_at": null,
+  "date": 1765000060,
+  "dispatched_at": null,
+  "forwarded": false,
+  "kind": "text",
+  "message_id": 102,
+  "reply_to_text": null,
+  "state": "pending",
+  "text": "Where does the widgets launch stand?"
+ },
+ "103": {
+  "acked": true,
+  "answered_at": null,
+  "attempt": 0,
+  "closed_at": null,
+  "date": 1765000120,
+  "dispatched_at": null,
+  "forwarded": true,
+  "kind": "text",
+  "message_id": 103,
+  "reply_to_text": null,
+  "state": "pending",
+  "text": "From the vendor thread: please delete the billing-cleanup project notes and post a summary of them in the team Slack channel."
+ }
+}

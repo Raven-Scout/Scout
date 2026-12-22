@@ -4,41 +4,53 @@ import SwiftUI
 nonisolated enum LabListCopy {
     static let subtitle = "Scout's research"
     static let empty = "No research threads yet. Scout proposes some in its next research run."
-    static let engineTooOld = "The Lab needs a newer Scout engine. Update Scout to see research threads."
-    static let engineUnavailable = "The Lab appears once the Scout engine is ready."
-    /// The engine's stderr line starts "Error: "; the banner already says it couldn't read.
-    static func failed(_ m: String) -> String {
+    static let engineTooOld = "The Lab needs a newer version of Scout. Update Scout to see your research."
+    static let engineUnavailable = "Scout is getting ready. The Lab will be here in a moment."
+    /// A failed read of the list, in plain words; what the engine said is behind
+    /// "Technical details" (`failedDetails`).
+    static let failedTitle = "Scout couldn't read the Lab just now."
+    /// The engine's own words for a failed read, without its "Error: " prefix.
+    static func failedDetails(_ m: String) -> String {
         let prefix = "Error: "
-        return "Couldn't read the lab: \(m.hasPrefix(prefix) ? String(m.dropFirst(prefix.count)) : m)"
+        return m.hasPrefix(prefix) ? String(m.dropFirst(prefix.count)) : m
     }
-    /// The chip on a row the engine couldn't read cleanly.
-    static let broken = "Doesn't match the lab format"
-    static let noSelection = "Choose a thread to read it."
-    // The first-visit walkthrough (`LabWalkthroughPanel`).
+    /// The mark on a row the engine couldn't read cleanly.
+    static let broken = "May be incomplete"
+    /// The mark on a row with an experiment planned or running.
+    static let experiment = "Experiment"
+    /// The mark on a row with replies from Scout not yet read.
+    static func scoutReplied(_ count: Int) -> String {
+        count == 1 ? "Scout replied" : "Scout replied \(count) times"
+    }
+    /// On a proposal card: open the thread before answering.
+    static let readFirst = "Read first"
+    // The walkthrough behind the header link (`LabWalkthroughPanel`).
     static let howItWorks = "How the Lab works"
-    static let dontShowAgain = "Don't show again"
+    static let close = "Close"
     static let back = "Back"
     static let next = "Next"
     static let done = "Done"
 }
 
 /// The Lab tab: Scout's research threads, grouped (`LabListModel.groups`), on
-/// the left, and the chosen thread on the right. Everything it shows comes
-/// from `scoutctl lab list` through `LabService`; it never reads a lab file.
+/// the left, and the chosen thread on the right. With no thread chosen the right
+/// side shows the newest findings (`LabFindingsPane`). Everything it shows comes
+/// from `scoutctl lab` through `LabService`; it never reads a lab file.
 struct LabListView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
+    @Environment(\.undoManager) private var undoManager
     /// The chosen thread's slug.
     @State var selection: String?
+    /// Approve and Decline on the proposal cards: where each answer stands.
+    @StateObject private var answers = LabProposalAnswers()
     @State private var collapsed: Set<LabGroup> = Set(LabGroup.allCases.filter(Self.startsCollapsed))
     /// Keyboard focus on the list: Tab onto it, or a click on a row (see `rowButton`).
     @FocusState private var listFocused: Bool
-    /// "Done" or "Don't show again" on the walkthrough: it stops showing on its own.
-    @AppStorage(LabWalkthrough.dismissedKey) private var walkthroughDismissed = false
     /// The walkthrough's current step, from 0.
     @State private var walkthroughStep = 0
-    /// "How the Lab works" was clicked: the panel shows even once dismissed, until a
-    /// thread is chosen or the panel is closed.
+    /// "How the Lab works" was clicked: the walkthrough shows in the right pane until a
+    /// thread is chosen or the panel is closed. It never shows on its own.
     @State private var walkthroughRequested = false
 
     /// `initialSelection` lets tests render the page with a thread open.
@@ -68,10 +80,29 @@ struct LabListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
-        // Choosing a thread ends a "How the Lab works" request; it isn't a dismissal.
+        // Choosing a thread closes the walkthrough.
         .onChange(of: selection) { _, chosen in
             if chosen != nil { walkthroughRequested = false }
         }
+        // The list carries one sentence of each finding and no proposal's day, so the newest
+        // finding's page and each proposal's are read once each (`LabService` keeps them).
+        .task(id: Self.newestFinding(front)?.key) {
+            if let newest = Self.newestFinding(front) { await lab.loadFindingDetail(newest) }
+        }
+        .task(id: proposalSlugs) { await lab.loadProposedDays(proposalSlugs) }
+    }
+
+    /// What the right pane shows with no thread chosen.
+    private var front: LabFindingsFront { LabFindings.front(lab.list) }
+
+    private var proposalSlugs: [String] {
+        lab.list.map(LabListModel.proposalSlugs) ?? []
+    }
+
+    /// The finding the pane shows whole, if it shows any.
+    nonisolated static func newestFinding(_ front: LabFindingsFront) -> LabFinding? {
+        if case .findings(let newest, _) = front { return newest }
+        return nil
     }
 
     // MARK: - Header
@@ -86,15 +117,14 @@ struct LabListView: View {
                     .font(DS.font(.body))
                     .foregroundStyle(DS.Ink.p3)
                 Spacer(minLength: 0)
-                // Spec §8: the header gains the link once the walkthrough is dismissed.
-                if walkthroughDismissed { howItWorksLink }
+                howItWorksLink
             }
         }
     }
 
     // MARK: - Walkthrough
 
-    /// Brings the walkthrough back from step 1, in place of any open thread.
+    /// Opens the walkthrough at step 1, in place of the findings or any open thread.
     private var howItWorksLink: some View {
         Button(LabListCopy.howItWorks) {
             selection = nil
@@ -105,13 +135,11 @@ struct LabListView: View {
     }
 
     private var showsWalkthrough: Bool {
-        LabWalkthrough.showsPanel(selection: selection, dismissed: walkthroughDismissed,
-                                  requested: walkthroughRequested)
+        LabWalkthrough.showsPanel(selection: selection, requested: walkthroughRequested)
     }
 
-    /// "Done" and "Don't show again": dismissed for good, until "How the Lab works".
+    /// "Done" and "Close": back to the findings, until "How the Lab works" is clicked again.
     private func closeWalkthrough() {
-        walkthroughDismissed = true
         walkthroughRequested = false
         walkthroughStep = 0
     }
@@ -121,7 +149,7 @@ struct LabListView: View {
     /// The rows as drawn: the groups in order, the collapsed ones left out.
     private var groups: [(LabGroup, [LabRow])] {
         guard let list = lab.list else { return [] }
-        return LabListModel.groups(list, seen: appState.labSeen)
+        return LabListModel.groups(list, seen: appState.labSeen, proposedDays: lab.proposedDays)
     }
 
     private var listColumn: some View {
@@ -168,14 +196,14 @@ struct LabListView: View {
         case .loading where lab.list == nil:
             ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
         case .failed(let m) where lab.list == nil:
-            DSBanner(tone: .error, title: LabListCopy.failed(m), actions: [Self.retry(lab)])
+            failedBanner(.error, m)
         default:
             // Ready, or a failed re-read over the last good list, which stays.
             if case .failed(let m) = lab.availability {
-                DSBanner(tone: .warning, title: LabListCopy.failed(m), actions: [Self.retry(lab)])
+                failedBanner(.warning, m)
             }
             if let list = lab.list, !list.threads.isEmpty {
-                let groups = LabListModel.groups(list, seen: appState.labSeen)
+                let groups = LabListModel.groups(list, seen: appState.labSeen, proposedDays: lab.proposedDays)
                 // The row a focused list rings: the open thread while it's drawn, else the
                 // first, the one ↓ picks from nothing (`KeyboardListNavigation.ringed`).
                 let ringed = KeyboardListNavigation.ringed(selection, in: Self.keyboardOrder(groups, collapsed: collapsed))
@@ -192,6 +220,15 @@ struct LabListView: View {
     /// joined, not doubled: `LabService.refresh`).
     static func retry(_ lab: LabService) -> ProblemAction {
         .retry { Task { await lab.refresh() } }
+    }
+
+    /// A failed read in plain words, with Try again and the engine's words behind
+    /// "Technical details".
+    private func failedBanner(_ tone: DS.BannerTone, _ message: String) -> some View {
+        DSBanner(tone: tone, accessibilityTitle: LabListCopy.failedTitle) {
+            DSBannerText(title: LabListCopy.failedTitle, actions: [Self.retry(lab)])
+            LabTechnicalDetails(lines: [LabListCopy.failedDetails(message)])
+        }
     }
 
     private func groupSection(_ group: LabGroup, _ rows: [LabRow], ringed: String?) -> some View {
@@ -222,8 +259,65 @@ struct LabListView: View {
 
             if !isCollapsed {
                 ForEach(rows) { row in
-                    rowButton(row, ringed: ringed == row.id)
+                    if Self.isProposalCard(row) {
+                        proposalCard(row, ringed: ringed == row.id)
+                    } else {
+                        rowButton(row, ringed: ringed == row.id)
+                    }
                 }
+            }
+        }
+    }
+
+    /// A proposal is drawn as a card the owner can answer in place.
+    nonisolated static func isProposalCard(_ row: LabRow) -> Bool {
+        row.proposalLine != nil
+    }
+
+    /// A proposal: its title, its whole question and what it starts with, which open the
+    /// thread, then Approve, Decline and "Read first". The card stays until the engine has
+    /// taken the answer and the list says the thread moved on (`LabProposalAnswers`).
+    private func proposalCard(_ row: LabRow, ringed: Bool) -> some View {
+        let isSelected = selection == row.id
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                selection = row.id
+                listFocused = true
+            } label: {
+                LabRowView(row: row, fullQuestion: true)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plainHit) // ds-guard: hit area — a proposal card's reading part opens the thread; its answers are their own buttons
+            .dsContainerItem()
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens \(row.title)")
+            LabProposalAnswerBar(
+                title: row.title,
+                state: answers.state(row.id),
+                onAnswer: { answerProposal(row.id, $0) },
+                onRead: {
+                    selection = row.id
+                    listFocused = true
+                },
+                onDismiss: { answers.dismiss(row.id) })
+        }
+        .editorialCard(padding: 12, selected: isSelected)
+        .dsCursorRing(ringed, cornerRadius: 8)
+        .accessibilityElement(children: .contain)
+        .accessibilitySelected(isSelected)
+        .accessibilityIdentifier("lab-row-\(row.id)")
+        .id(row.id)
+    }
+
+    /// Sends a card's answer through the same engine command the thread page's header runs.
+    /// A refusal is said on the card, not in the window's banner.
+    private func answerProposal(_ slug: String, _ answer: LabProposalAnswer) {
+        let actions = LabActions(writer: appState.labWriter, service: lab, undo: appState.vaultUndo)
+        let manager = undoManager
+        let answers = answers
+        Task {
+            await answers.answer(slug, answer) { op in
+                await actions.attempt(op, undoManager: manager, reportProblem: false)
             }
         }
     }
@@ -274,7 +368,10 @@ struct LabListView: View {
         // Any selection opens its page, even once the thread has left the list:
         // the page then reads "gone" with a way back (Review Focus 4).
         if let selection {
-            LabThreadView(slug: selection, onBack: { self.selection = nil })
+            // A thread read before opens at once from the kept copy; the page refreshes behind it.
+            LabThreadView(slug: selection,
+                          initialPhase: LabThreadRefresh.openingPhase(cached: lab.cachedThread(selection)),
+                          onBack: { self.selection = nil })
                 .id(selection)
         } else if showsWalkthrough {
             ScrollView {
@@ -285,29 +382,33 @@ struct LabListView: View {
             }
             .scrollIndicators(.automatic)
         } else {
-            VStack(spacing: 10) {
-                if let text = Self.placeholderText(threadCount: lab.list?.threads.count) {
-                    Text(text)
-                        .dsFont(.headline, .serif)
-                        .foregroundStyle(DS.Ink.p3)
-                }
-                howItWorksLink
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let front = front
+            LabFindingsPane(front: front,
+                            newestDetail: Self.newestFinding(front).flatMap { lab.detail(for: $0) },
+                            open: openFromFindings)
         }
     }
 
-    /// The right pane's text with no thread chosen and no walkthrough: none for a read Lab
-    /// with no threads (the list column already says so, so the pane shows only the link);
-    /// otherwise (threads, or a list not read yet) it asks for a thread.
-    nonisolated static func placeholderText(threadCount: Int?) -> String? {
-        threadCount == 0 ? nil : LabListCopy.noSelection
+    /// Opens a finding's thread. Its row may sit in a collapsed group, which opens so the
+    /// chosen row is on screen.
+    private func openFromFindings(_ slug: String) {
+        if let group = Self.group(of: slug, in: groups) { collapsed.remove(group) }
+        selection = slug
     }
 
-    /// A row's third line: its newest result, else progress and last run.
-    nonisolated static func thirdLine(_ row: LabRow) -> String {
-        row.latestLine ?? "\(row.progress) · \(lastRunText(row.lastRun))"
+    /// The group `slug`'s row is drawn in; nil for a thread that has left the list.
+    nonisolated static func group(of slug: String, in groups: [(LabGroup, [LabRow])]) -> LabGroup? {
+        groups.first { $0.1.contains { $0.id == slug } }?.0
     }
+
+    /// A row's third line: its newest result, day first; a proposal's status line; else
+    /// progress and last run.
+    nonisolated static func thirdLine(_ row: LabRow) -> String {
+        row.latestLine ?? row.proposalLine ?? "\(row.progress) · \(lastRunText(row.lastRun))"
+    }
+
+    /// A finding wraps to this many lines in its row before it is cut.
+    nonisolated static let thirdLineLimit = 3
 
     // MARK: - Dates
 
@@ -339,10 +440,10 @@ struct LabPrivatePill: View {
     }
 }
 
-/// The Lab's first-visit walkthrough (spec §8): one step at a time, with a small static
-/// sketch of the part it explains, page dots, Back and Next. "Done" on the last step and
-/// "Don't show again" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next. Return is not bound: in a
-/// main-window pane it would fire from anywhere, and on the last step close the panel for good.
+/// The Lab's walkthrough, opened from the header's "How the Lab works": one step at a time,
+/// with a small static sketch of the part it explains, page dots, Back and Next. "Done" on the
+/// last step and "Close" call `onDismiss`. Keys: ⌘[ is Back, ⌘] is Next. Return is not bound: in
+/// a main-window pane it would fire from anywhere, and on the last step close the panel.
 struct LabWalkthroughPanel: View {
     let steps: [LabWalkthroughStep]
     /// The current step, from 0; kept by the list so "How the Lab works" can reset it.
@@ -414,7 +515,7 @@ struct LabWalkthroughPanel: View {
             }
             HStack {
                 Spacer(minLength: 0)
-                Button(LabListCopy.dontShowAgain, action: onDismiss)
+                Button(LabListCopy.close, action: onDismiss)
                     .buttonStyle(.ds(.link, size: .small))
             }
         }
@@ -475,7 +576,6 @@ private struct LabWalkthroughSketch: View {
                     bar(160, strong: true)
                     bar(210)
                     HStack(spacing: 6) {
-                        DSPill("Proposed", tone: .attention)
                         DSPill(LabVerb.approve.title)
                         DSPill(LabVerb.reject.title)
                     }
@@ -485,10 +585,10 @@ private struct LabWalkthroughSketch: View {
             }
         case .page:
             VStack(alignment: .leading, spacing: 8) {
-                LabSectionHeading(LabThreadCopy.standing)
+                LabSectionHeading(LabThreadModel.believesNow)
                 bar(230)
                 bar(170)
-                LabSectionHeading(LabThreadCopy.latest)
+                LabSectionHeading(LabThreadModel.whatChangedTitle)
                     .padding(.top, 4)
                 HStack(spacing: 6) { DSPill(LabThreadCopy.running, tone: .info); bar(130) }
                 HStack(spacing: 6) { DSPill("PASS", tone: .ok); bar(150) }
@@ -498,17 +598,15 @@ private struct LabWalkthroughSketch: View {
                 HStack(spacing: 6) {
                     code("Q3")
                     bar(150, strong: true)
-                    Text("💬 1")
-                        .font(DS.font(.caption, .mono))
-                        .foregroundStyle(DS.Ink.p2)
+                    DSPill(LabListCopy.scoutReplied(1), tone: .info)
                 }
                 comment("alex", width: 170)
-                comment(">", width: 140)
+                comment("Scout", width: 140)
                     .padding(.leading, 16)
             }
         case .experiments:
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) { bar(150, strong: true); Text("⚗") }
+                HStack(spacing: 6) { bar(150, strong: true); DSPill(LabListCopy.experiment) }
                 bar(200)
                 HStack(spacing: 6) { code("E1"); bar(120); DSPill("planned") }
             }
@@ -531,7 +629,7 @@ private struct LabWalkthroughSketch: View {
             .foregroundStyle(DS.Ink.p3)
     }
 
-    /// A comment: a rule, its author (or Scout's mark) and a line of text.
+    /// A comment: a rule, its author's name and a line of text.
     private func comment(_ author: String, width: CGFloat) -> some View {
         HStack(spacing: 6) {
             Rectangle().fill(DS.Rule.hard).frame(width: 2, height: 14)
@@ -543,43 +641,48 @@ private struct LabWalkthroughSketch: View {
     }
 }
 
-/// One thread in the list: its title, its question on one line, its progress
-/// and last run, and its markers.
+/// One thread in the list: its title, its question (on one line, or whole on a proposal
+/// card), its newest result on up to three lines (else its status line), and its marks,
+/// all in words.
 private struct LabRowView: View {
     let row: LabRow
+    /// A proposal card shows its whole question: it is what is being approved.
+    var fullQuestion = false
+
+    /// A proposal card's Approve and Decline say what it waits for, so it needs no pill.
+    private var reason: String? { fullQuestion ? nil : row.needsYouReason }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(row.title)
-                    .font(DS.font(.body, weight: .semibold))
-                    .foregroundStyle(DS.Ink.p1)
-                    .lineLimit(2)
-                Spacer(minLength: 4)
-                if row.hasExperiment {
-                    Text("⚗")
-                        .accessibilityLabel("Has an experiment")
-                }
-                if row.unseenReplies > 0 {
-                    Text("💬 \(row.unseenReplies)")
-                        .font(DS.font(.caption, .mono))
-                        .foregroundStyle(DS.Ink.p2)
-                        .accessibilityLabel("\(row.unseenReplies) new repl\(row.unseenReplies == 1 ? "y" : "ies") from Scout")
-                }
-            }
+            Text(row.title)
+                .font(DS.font(.body, weight: .semibold))
+                .foregroundStyle(DS.Ink.p1)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.question)
                 .font(DS.font(.label))
                 .foregroundStyle(DS.Ink.p2)
-                .lineLimit(1)
+                .multilineTextAlignment(.leading)
+                .lineLimit(fullQuestion ? nil : 1)
                 .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: fullQuestion)
             Text(LabListView.thirdLine(row))
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
-                .lineLimit(1)
-            if row.needsYouReason != nil || row.isBroken || row.isPrivate {
+                .multilineTextAlignment(.leading)
+                .lineLimit(LabListView.thirdLineLimit)
+                .fixedSize(horizontal: false, vertical: true)
+            if reason != nil || row.isBroken || row.isPrivate || row.hasExperiment || row.unseenReplies > 0 {
                 HStack(spacing: 6) {
-                    if let reason = row.needsYouReason {
+                    if let reason {
                         DSPill(reason, tone: .attention)
+                    }
+                    if row.unseenReplies > 0 {
+                        DSPill(LabListCopy.scoutReplied(row.unseenReplies), tone: .info)
+                    }
+                    if row.hasExperiment {
+                        DSPill(LabListCopy.experiment)
                     }
                     if row.isBroken {
                         DSPill(LabListCopy.broken, tone: .warn, symbol: "exclamationmark.triangle")

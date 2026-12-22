@@ -462,3 +462,62 @@ def test_run_uses_the_callers_plan_instead_of_redetecting(tmp_path, monkeypatch)
     monkeypatch.setattr(bootstrap_auto, "detect", no_detect)
     d, code = run(_cfg(tmp_path / "Scout"), plan=Plan(AutoAction.REFUSED, "decided by the caller"))
     assert code == 2 and d["error"] == "decided by the caller" and d["mutated"] is False
+
+
+TRY_MARKER_JSON = '{"schema_version": 1, "files": {}}'
+TRY_REASON = "finishing the folder scoutctl try started"
+
+
+def test_detect_try_folder_is_install(tmp_path):
+    vault = tmp_path / "Scout"
+    (vault / "action-items").mkdir(parents=True)
+    (vault / "action-items" / "action-items-2026-12-19.md").write_text("# Action Items\n")
+    (vault / ".scout-try.json").write_text(TRY_MARKER_JSON)
+    plan = detect(vault)
+    assert plan.action is AutoAction.INSTALL
+    assert plan.reason == TRY_REASON
+
+
+def test_detect_try_marker_with_config_is_upgrade(tmp_path):
+    vault = tmp_path / "Scout"
+    vault.mkdir()
+    (vault / ".scout-try.json").write_text(TRY_MARKER_JSON)
+    (vault / "scout-config.yaml").write_text("instance_name: x\n")
+    assert detect(vault).action is AutoAction.UPGRADE
+
+
+def test_detect_stray_file_without_marker_is_still_refused(tmp_path):
+    vault = tmp_path / "Scout"
+    vault.mkdir()
+    (vault / "notes.txt").write_text("hi\n")
+    assert detect(vault).action is AutoAction.REFUSED
+
+
+def test_detect_corrupt_try_marker_with_foreign_files_is_refused(tmp_path):
+    vault = tmp_path / "Scout"
+    vault.mkdir()
+    (vault / "notes.txt").write_text("hi\n")
+    (vault / ".scout-try.json").write_text("not json")
+    assert detect(vault).action is AutoAction.REFUSED
+
+
+def test_detect_try_marker_as_directory_is_refused(tmp_path):
+    vault = tmp_path / "Scout"
+    (vault / ".scout-try.json").mkdir(parents=True)
+    assert detect(vault).action is AutoAction.REFUSED
+
+
+def test_detect_try_marker_as_symlink_is_refused(tmp_path):
+    vault = tmp_path / "Scout"
+    vault.mkdir()
+    real = tmp_path / "real.json"
+    real.write_text(TRY_MARKER_JSON)
+    (vault / ".scout-try.json").symlink_to(real)
+    assert detect(vault).action is AutoAction.REFUSED
+
+
+def test_detect_try_marker_with_scout_state_is_not_install(tmp_path):
+    vault = tmp_path / "Scout"
+    (vault / ".scout-state").mkdir(parents=True)
+    (vault / ".scout-try.json").write_text(TRY_MARKER_JSON)
+    assert detect(vault).action is AutoAction.MIGRATE_LEGACY  # same as without the marker

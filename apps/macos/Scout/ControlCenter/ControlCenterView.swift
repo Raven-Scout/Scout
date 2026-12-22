@@ -1,266 +1,135 @@
+import Combine
 import SwiftUI
 
-/// Editorial status console. Two-column page on wide windows: a primary
-/// column with the hero / schedule / heatmap / sessions, and a rail with
-/// budget, repo state, signals, and keyboard hints.
+/// The Today page: in one screen, whether Scout is all right, what it needs
+/// from the owner, what it did since they last looked, and what happens next.
+/// Top to bottom: the date, the status line (`ControlCenterStatus`), "Needs
+/// you" (`TodayNeedsYou`), the Runs card (`TodayRuns`: the next run with a
+/// countdown and Run now, the runs after it, the latest runs), then "Since you
+/// last looked" (`TodaySince`) beside "Today's focus" (`TodayBriefing`).
 ///
-/// CC-8: run detail now opens as a right-side panel (preserving the
-/// sessions list) and can be expanded to fill the main area on demand.
-/// ⌘⇧F toggles expand/collapse, ⌘. closes.
+/// The rest of the machinery the page used to lead with (the heatmap, the full
+/// run history and its detail panel, usage and connectors) lives on Health
+/// (`HealthEveryRunView`, `HealthMachinerySections`); the Runs card links there.
 struct ControlCenterView: View {
     @EnvironmentObject var state: AppState
-    @State private var dayFilter: Date? = nil
-    @State private var detail: DetailPresentation? = nil
-    /// The page's width, for `railBelow(pageWidth:)`.
+    /// The page's width, for `sectionsSideBySide(pageWidth:)`.
     @State private var pageWidth: CGFloat?
 
-    /// Below this page width the rail moves under the main column. Beside it,
-    /// a 320 pt rail left the Now / Today / Next strip about 450 pt at the
-    /// minimum window, which cut each value to a few letters (UI audit C6).
-    static let railBesideFrom: CGFloat = 1000
+    /// From this page width "Since you last looked" and "Today's focus" sit
+    /// side by side, so the page fits one screen; below it they stack. Every
+    /// real window is wider (the page gets 849 pt at the minimum window).
+    static let sectionsBesideFrom: CGFloat = 760
 
-    nonisolated static func railBelow(pageWidth: CGFloat?) -> Bool {
-        guard let pageWidth else { return false }
-        return pageWidth < railBesideFrom
+    nonisolated static func sectionsSideBySide(pageWidth: CGFloat?) -> Bool {
+        guard let pageWidth else { return true }
+        return pageWidth >= sectionsBesideFrom
     }
 
-    /// How the right-side detail panel is being shown — collapsed (alongside
-    /// the rail), side (alongside the primary column), or full (overlays the
-    /// whole main area).
-    enum DetailPresentation: Equatable {
-        case side(Run)
-        case full(Run)
-
-        var run: Run {
-            switch self {
-            case .side(let r): return r
-            case .full(let r): return r
-            }
-        }
-        var isFull: Bool { if case .full = self { return true } else { return false } }
-    }
-
-    /// True while a `.side` run-detail panel is open. The side panel is rendered
-    /// inside `primaryColumn` next to the Sessions list (issue #54), so the rail
-    /// hides in this mode — it's mutually exclusive with the side detail.
-    private var isShowingSideDetail: Bool {
-        if case .side = detail { return true } else { return false }
-    }
+    /// The Runs card's link to the full history on Health.
+    static let healthLinkTitle = "See runs on Health"
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            mainSurface
-            if let detail, detail.isFull {
-                fullScreenDetail(detail.run)
-                    .transition(.opacity)
-            }
+        mainSurface
+            // The headline and the focus lines link to notes, as on Action Items.
+            .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) })
+            .task { await loadTodayIfNeeded() }
+            .onReceive(DayTick.shared.objectWillChange) { _ in Task { await loadTodayIfNeeded() } }
+    }
+
+    /// Today's action items, through the service the Action Items page reads
+    /// (it parses off the main thread and follows the file). Asked for only
+    /// when the service doesn't already hold today's.
+    private func loadTodayIfNeeded() async {
+        let today = ActionItemsDay.today()
+        let service = state.actionItemsDocumentService
+        guard Self.needsTodayLoad(service.state, today: today) else { return }
+        await service.load(date: today)
+    }
+
+    /// True unless the service already holds an answer for today's file.
+    static func needsTodayLoad(_ documentState: ActionItemsDocumentService.State, today: Date) -> Bool {
+        switch documentState {
+        case .idle, .failed: return true
+        case .loading(let date), .missing(let date, _):
+            return ActionItemsDay.stem(for: date) != ActionItemsDay.stem(for: today)
+        case .loaded(let document):
+            return ActionItemsDay.stem(for: document.date) != ActionItemsDay.stem(for: today)
         }
-        .background(
-            Group {
-                Button("") { closeDetail() }
-                    .keyboardShortcut(AppShortcut.closeDetail)
-                Button("") { toggleExpansion() }
-                    .keyboardShortcut(AppShortcut.expandDetail)
-            }
-            .opacity(0)
-            .frame(width: 0, height: 0)
-        )
-        .motionAnimation(.easeInOut(duration: 0.18), value: detail)
-        .task { openPendingRunIfNeeded() }
-        .onChange(of: state.pendingRunToOpen) { _, _ in openPendingRunIfNeeded() }
     }
 
     @ViewBuilder
     private var mainSurface: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                PowerStateBanner(service: state.powerStateService)
-                ConnectorAlertBanner()
-                // Only the banner follows the ledger, not the whole page.
-                Observing(state.runLedgerService) {
-                    RunHealthBanner(health: state.runLedgerService.health,
-                                    firstSeen: state.runLedgerService.firstSeen,
-                                    runs: state.runLedgerService.ledger?.runs ?? [],
-                                    mode: state.claudeSignInMode) {
-                        state.requestedSidebar = .health
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    // One sentence for what the power, connector and run-health
+                    // banners, the Now / Today / Next tiles and the Signals card
+                    // each said. Only the line follows those services, not the page.
+                    ControlCenterStatusLine()
+                    // The fallback sign-in scheduled runs keep is in its last 30 days (#894).
+                    // It stays a banner: its button is offered nowhere else.
+                    if !state.engineGatesTabs {
+                        ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn(.token) }
                     }
                 }
-                // The fallback sign-in scheduled runs keep is in its last 30 days (#894).
-                if !state.engineGatesTabs {
-                    ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn(.token) }
-                }
-                header
-                if Self.railBelow(pageWidth: pageWidth) {
-                    VStack(alignment: .leading, spacing: 28) {
-                        primaryColumn
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if !isShowingSideDetail {
-                            rail
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                TodayNeedsYouSection()
+                // The next run, near the top, where the old Control Center had it.
+                TodayRunsSection(sideBySide: Self.sectionsSideBySide(pageWidth: pageWidth))
+                if Self.sectionsSideBySide(pageWidth: pageWidth) {
+                    HStack(alignment: .top, spacing: 16) {
+                        TodaySinceSection()
+                        TodayFocusSection()
                     }
                 } else {
-                    HStack(alignment: .top, spacing: 28) {
-                        primaryColumn
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        // The side run-detail is rendered inside primaryColumn next
-                        // to the Sessions list (issue #54) so it tracks that section
-                        // rather than anchoring to the top of the whole column. The
-                        // rail therefore shows whenever a side detail isn't open.
-                        if !isShowingSideDetail {
-                            rail
-                                .frame(width: 320)
-                        }
-                    }
+                    TodaySinceSection()
+                    TodayFocusSection()
                 }
             }
             .frame(maxWidth: 1180, alignment: .leading)
             .padding(.horizontal, 42)
             .padding(.top, 28)
-            .padding(.bottom, 64)
+            .padding(.bottom, 40)
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .background(DS.Paper.base)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
     }
 
-    // MARK: - Detail panels
-
-    private func sideDetail(_ run: Run) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            detailHeader(run: run, isExpanded: false)
-            EditorialRule()
-            RunDetailView(run: run)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 12)  // ds-guard: not a card — the side detail panel, which floats with a shadow
-                .fill(DS.Paper.raised)
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.Rule.soft, lineWidth: 0.5))
-                .shadow(color: DS.Neumorphic.shadow.opacity(0.4), radius: 8, x: -2, y: 4)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func fullScreenDetail(_ run: Run) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            detailHeader(run: run, isExpanded: true)
-            EditorialRule()
-            RunDetailView(run: run)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.Paper.base)
-    }
-
-    private func detailHeader(run: Run, isExpanded: Bool) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Button { closeDetail() } label: {
-                Image(systemName: "chevron.left")
-                    .font(DS.font(.label, weight: .medium))
-            }
-            .buttonStyle(.plainHit)
-            .foregroundStyle(DS.Ink.p3)
-            .help(ShortcutLabel.help("Close", AppShortcut.closeDetail))
-            .accessibilityLabel("Close run details")
-
-            Text(run.displayName)
-                .dsFont(.headline, .serif, weight: .medium)
-                .foregroundStyle(DS.Ink.p1)
-            Spacer()
-            Button { toggleExpansion() } label: {
-                Image(systemName: isExpanded
-                      ? "arrow.down.right.and.arrow.up.left"
-                      : "arrow.up.left.and.arrow.down.right")
-                    .font(DS.font(.label))
-                    .foregroundStyle(DS.Ink.p3)
-            }
-            .buttonStyle(.plainHit)
-            .help(ShortcutLabel.help(isExpanded ? "Collapse" : "Expand to full screen", AppShortcut.expandDetail))
-            .accessibilityLabel(isExpanded ? "Collapse run details" : "Expand run details")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private func closeDetail() {
-        detail = nil
-    }
-
-    private func toggleExpansion() {
-        guard let d = detail else { return }
-        detail = d.isFull ? .side(d.run) : .full(d.run)
-    }
-
-    /// Called by `SessionsListView` (via callback) when a row is tapped.
-    fileprivate func openDetail(_ run: Run) {
-        detail = .side(run)
-    }
-
-    /// Open a run requested from another tab and clear the intent, even when
-    /// the id no longer resolves, so it can't fire later by surprise. (#43)
-    private func openPendingRunIfNeeded() {
-        guard let id = state.pendingRunToOpen else { return }
-        state.pendingRunToOpen = nil
-        if let run = state.sessionLogService.runs.first(where: { $0.id == id }) {
-            detail = .side(run)
-        }
-    }
-
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text("Control Center")
-                .dsFont(.display, .serif, weight: .medium)
-                .foregroundStyle(DS.Ink.p1)
-            Text("Status · Activity · Runs")
-                .font(DS.font(.headline))
-                .foregroundStyle(DS.Ink.p3)
-            Spacer()
-        }
-        .padding(.bottom, 16)
-        .overlay(alignment: .bottom) { EditorialRule() }
-        .padding(.bottom, 24)
-    }
-
-    // MARK: - Columns
-
-    private var primaryColumn: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            NowStripView()
-            UpcomingStripView()
-            ActivityHeatmapView(dayFilter: $dayFilter)
-            // Run list + side detail share their own row so the detail
-            // panel sits beside the Runs section instead of spanning the
-            // full content height from the top (issue #54).
-            HStack(alignment: .top, spacing: 28) {
-                SessionsListView(
-                    dayFilter: dayFilter,
-                    onSelect: { run in openDetail(run) },
-                    selectedRunID: detail?.run.id
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if case .side(let run) = detail {
-                    sideDetail(run)
-                        .frame(width: 460)
-                }
+        // `DayTick`: the date moves at midnight.
+        Observing(DayTick.shared) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Today")
+                    .dsFont(.display, .serif, weight: .medium)
+                    .foregroundStyle(DS.Ink.p1)
+                Text(Self.dateLine(Date()))
+                    .dsFont(.title, .serif)
+                    .foregroundStyle(DS.Ink.p3)
+                Spacer()
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) { EditorialRule() }
+        .padding(.bottom, 18)
     }
 
-    private var rail: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            UsageRailCard()
-            RepoStateRailCard()
-            ConnectorHealthRailCard()
-            SignalsRailCard()
-            KeyboardRailCard()
-        }
+    /// "Tuesday, March 3", in the reader's own calendar and language.
+    static func dateLine(_ date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+            .weekday(.wide).month(.wide).day())
     }
+
 }
 
 // MARK: - Rail cards
 
-/// Small card header used throughout the rail.
+/// Small card header of the usage and connector cards (on Health now).
 struct RailCardHeader: View {
     let title: String
     var body: some View {
@@ -272,69 +141,12 @@ struct RailCardHeader: View {
     }
 }
 
-struct RepoStateRailCard: View {
-    @EnvironmentObject var state: AppState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            RailCardHeader(title: "Repo state")
-            row("path",     Self.displayPath(state.scoutDirectory, home: FileManager.default.homeDirectoryForCurrentUser), DS.Ink.p1)
-            // Read from the vault's own .git/HEAD; no row when there is no
-            // repository. (The hard-coded "branch main" and "obsidian
-            // mirrored" rows were placeholders: card C3.)
-            if let branch = Self.currentBranch(vault: state.scoutDirectory) {
-                row("branch", branch, DS.Ink.p1)
-            }
-        }
-        .editorialCard(padding: 16)
-    }
-
-    /// The vault repository's checked-out branch, from `.git/HEAD`: the
-    /// branch name, or a short commit id when HEAD is detached; nil without
-    /// a readable repository. No `git` process, so it's cheap on every render.
-    nonisolated static func currentBranch(vault: URL) -> String? {
-        let head = vault.appendingPathComponent(".git/HEAD")
-        guard let raw = try? String(contentsOf: head, encoding: .utf8) else { return nil }
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("ref: ") {
-            let ref = String(text.dropFirst("ref: ".count))
-            let name = ref.hasPrefix("refs/heads/") ? String(ref.dropFirst("refs/heads/".count)) : ref
-            return name.isEmpty ? nil : name
-        }
-        let hex = CharacterSet(charactersIn: "0123456789abcdef")
-        guard text.count >= 7, text.unicodeScalars.allSatisfy(hex.contains) else { return nil }
-        return "detached at \(text.prefix(7))"
-    }
-
-    /// The vault path as the card shows it: `~`-abbreviated when it lives
-    /// under `home`, absolute otherwise.
-    nonisolated static func displayPath(_ url: URL, home: URL) -> String {
-        let path = url.standardizedFileURL.path
-        let homePath = home.standardizedFileURL.path
-        if path == homePath { return "~" }
-        let homePrefix = homePath.hasSuffix("/") ? homePath : homePath + "/"
-        return path.hasPrefix(homePrefix) ? "~/" + String(path.dropFirst(homePrefix.count)) : path
-    }
-
-    private func row(_ key: String, _ value: String, _ color: Color) -> some View {
-        HStack {
-            Text(key)
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-            Spacer()
-            Text(value)
-                .font(DS.font(.label, .mono))
-                .foregroundStyle(color)
-                // A real vault path can be long; keep the rail one line per row.
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-    }
-}
-
 /// One signal row backed by computed state. The whole card was previously
 /// hard-coded — every signal here is now derived from the live services so
 /// rows appear/disappear as conditions actually change.
+///
+/// The page no longer draws the Signals card: `ControlCenterStatus` says the
+/// worst of these once, at the top. The rules stay here.
 struct ControlCenterSignal: Identifiable, Equatable {
     enum Severity: Equatable { case ok, warn, err }
     /// Where the row's button goes.
@@ -525,41 +337,5 @@ struct SignalsRailCard: View {
         let soft = failed.allSatisfy { RunOutcomeDisplay.failureClass($0).map(Problem.isSoftFailureClass) ?? false }
         return ControlCenterSignal(id: "failures", severity: soft ? .warn : .err, tag: "FAILED RUNS",
                                    body: body, action: .openHealth)
-    }
-}
-
-/// Only shortcuts that exist on this page (bound in `ControlCenterView`'s
-/// background buttons), plus the system Settings one. The card used to list
-/// ⌘1, ⌘2, ⌘R, ⌘K and ⌘↵, none of which were bound (card C3). Each row's
-/// keys come from the `AppShortcut` its button binds.
-struct KeyboardRailCard: View {
-    static let rows: [(shortcut: KeyboardShortcut, label: String)] = [
-        (AppShortcut.closeDetail, "Close run details"),
-        (AppShortcut.expandDetail, "Expand run details"),
-        (AppShortcut.settings, "Settings"),
-    ]
-    static var shortcuts: [(keys: String, label: String)] {
-        rows.map { (ShortcutLabel.text($0.shortcut), $0.label) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            RailCardHeader(title: "Keyboard")
-            ForEach(Self.shortcuts, id: \.keys) { kb($0.keys, $0.label) }
-        }
-        .editorialCard(padding: 16)
-    }
-
-    private func kb(_ keys: String, _ label: String) -> some View {
-        HStack(spacing: 10) {
-            Text(keys)
-                .font(DS.font(.label, .mono, weight: .medium))
-                .foregroundStyle(DS.Ink.p2)
-                .frame(width: 32, alignment: .leading)
-            Text(label)
-                .font(DS.font(.label))
-                .foregroundStyle(DS.Ink.p3)
-            Spacer()
-        }
     }
 }

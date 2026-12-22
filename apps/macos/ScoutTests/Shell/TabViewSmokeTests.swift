@@ -132,24 +132,6 @@ struct TabViewSmokeTests {
         ViewHost.render(ControlCenterView().environmentObject(vault.state))
     }
 
-    @Test("the repo-state rail card renders the vault the app is looking at")
-    func repoStateRailCardRenders() throws {
-        let vault = try SmokeVault(); defer { vault.tearDown() }
-        ViewHost.render(
-            RepoStateRailCard().environmentObject(vault.state).frame(width: 280),
-            size: CGSize(width: 280, height: 160))
-    }
-
-    @Test("the repo-state path is ~-abbreviated only under the home directory")
-    func repoStatePathAbbreviation() {
-        let home = URL(fileURLWithPath: "/Users/alex")
-        #expect(RepoStateRailCard.displayPath(URL(fileURLWithPath: "/Users/alex/Scout"), home: home) == "~/Scout")
-        #expect(RepoStateRailCard.displayPath(URL(fileURLWithPath: "/Users/alex/Vaults/Work"), home: home) == "~/Vaults/Work")
-        #expect(RepoStateRailCard.displayPath(home, home: home) == "~")
-        #expect(RepoStateRailCard.displayPath(URL(fileURLWithPath: "/Users/alexander/Scout"), home: home) == "/Users/alexander/Scout")
-        #expect(RepoStateRailCard.displayPath(URL(fileURLWithPath: "/Volumes/Data/Scout"), home: home) == "/Volumes/Data/Scout")
-    }
-
     // MARK: - helpers
 
     /// The day the fixture action-items file is written for.

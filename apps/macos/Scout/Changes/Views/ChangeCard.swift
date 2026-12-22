@@ -1,96 +1,80 @@
 import SwiftUI
 
-/// One change in the list: what it did, why (in plain words), how its test reads, and a small
-/// before/after sparkline of the engagement around it. Pressing it opens the change's detail.
+/// One change as a line: what it did, why when the engine recorded a reason, the day, where its trial stands while
+/// it is on one, and a mark only when there is something to say (helped, looks harmful, undone, changed a rule
+/// without asking). Pressing it opens the change's detail; a change whose detail would say no more than the line
+/// (`onOpen` nil) is plain text, not a button.
 struct ChangeCard: View {
     let row: ChangeRow
-    let days: [EngagementDay]
+    let onOpen: (() -> Void)?
+    /// For the trial line's day.
+    var now: Date = Date()
     var calendar: Calendar = .current
-    let onOpen: () -> Void
 
     /// Newest first; ties keep the engine's order.
-    static func newestFirst(_ rows: [ChangeRow]) -> [ChangeRow] {
-        rows.enumerated().sorted { a, b in
-            a.element.ts != b.element.ts ? a.element.ts > b.element.ts : a.offset < b.offset
-        }.map(\.element)
-    }
+    static func newestFirst(_ rows: [ChangeRow]) -> [ChangeRow] { ChangeWeeks.newestFirst(rows) }
 
-    /// The icon for a kind of change; anything unknown gets a plain pencil.
-    static func symbol(forKind kind: String) -> String {
-        switch kind {
-        case "brain-edit": return "brain"
-        case "driver": return "gearshape"
-        case "kb-structure": return "folder"
-        case "phase": return "list.bullet.rectangle"
-        case "rollback": return "arrow.uturn.backward"
-        case "upgrade": return "arrow.up.circle"
-        case "wishlist-done": return "checkmark.seal"
-        default: return "square.and.pencil"
+    var body: some View {
+        if let onOpen {
+            Button(action: onOpen) { content.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Self.spokenLabel(row))
+                .accessibilityHint("Opens the details")
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Self.spokenLabel(row))
         }
     }
 
-    var body: some View {
-        let spark = DetailModel.sparkline(days: days, around: row.ts, calendar: calendar)
-        Button(action: onOpen) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: Self.symbol(forKind: row.kind))
-                    .foregroundStyle(DS.Ink.p3)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: row.summary)
-                        .font(DS.font(.label, weight: .semibold))
-                        .foregroundStyle(DS.Ink.p1)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: DetailModel.gloss(row.why))
+    private var content: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: row.summary)
+                    .font(DS.font(.label))
+                    .foregroundStyle(DS.Ink.p1)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let reason = DetailModel.gloss(row.why) {
+                    Text(verbatim: reason)
                         .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p3)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(row.ts.formatted(.dateTime.month(.abbreviated).day()))
-                        .font(DS.font(.caption2))
-                        .foregroundStyle(DS.Ink.p4)
                 }
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 6) {
-                    VerdictPill(test: row.test, inferred: row.why.inferred)
-                    if !row.governanceBypass.isEmpty {
-                        DSPill(Self.bypassPill, tone: .warn, symbol: "exclamationmark.shield")
-                    }
-                    sparkline(spark)
+                Text(verbatim: Self.dayLine(row, now: now, calendar: calendar))
+                    .font(DS.font(.caption2))
+                    .foregroundStyle(DS.Ink.p4)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 6) {
+                VerdictPill(test: row.test)
+                if !row.governanceBypass.isEmpty {
+                    DSPill(Self.bypassPill, tone: .warn, symbol: "exclamationmark.shield")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .editorialCard()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.spokenLabel(row))
-        .accessibilityHint("Opens the details")
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The pill on a change the engine's governance backstop flagged.
-    static let bypassPill = "Without your OK"
+    /// The pill on a change the engine flagged as changing a rule without asking.
+    static let bypassPill = "Without asking"
 
-    /// What a screen reader says: the summary, the reason and the verdict. Never an id.
+    /// "Nov 14", then "On trial until Nov 28." while the change is on trial.
+    static func dayLine(_ row: ChangeRow, now: Date, calendar: Calendar = .current) -> String {
+        let day = FlaggedEdits.day(row.ts, now: now, calendar: calendar)
+        guard row.test.state == "testing", row.test.rolledBackBy == nil,
+              let trial = ChangeDescription.trialLine(row, now: now, calendar: calendar) else { return day }
+        return "\(day) · \(trial)"
+    }
+
+    /// What a screen reader says: the summary, then the reason, the verdict and the flag, each only when there
+    /// is one. Never an id.
     static func spokenLabel(_ row: ChangeRow) -> String {
-        let base = "\(row.summary). \(DetailModel.gloss(row.why)). \(VerdictPill.spokenLabel(row.test, inferred: row.why.inferred))"
-        return row.governanceBypass.isEmpty ? base : "\(base). Changed its own rules without your OK"
-    }
-
-    @ViewBuilder
-    private func sparkline(_ spark: (before: [Int], after: [Int])) -> some View {
-        if spark.before.isEmpty && spark.after.isEmpty {
-            EmptyView()
-        } else {
-            HStack(spacing: 4) {
-                Text(DigestCard.sparkline(spark.before)).foregroundStyle(DS.Ink.p4)
-                Rectangle().fill(DS.Rule.soft).frame(width: 1, height: 10)
-                Text(DigestCard.sparkline(spark.after)).foregroundStyle(DS.Ink.p2)
-            }
-            .dsFont(.caption2, .mono)
-            .accessibilityHidden(true)
-            .help("Engagement over the 14 days before and after this change")
-        }
+        var parts = [row.summary]
+        if let reason = DetailModel.gloss(row.why) { parts.append(reason) }
+        if let verdict = VerdictPill.spokenLabel(row.test) { parts.append(verdict) }
+        if !row.governanceBypass.isEmpty { parts.append(FlaggedEdits.title) }
+        return parts.joined(separator: ". ")
     }
 }

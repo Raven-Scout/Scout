@@ -12,8 +12,12 @@ from __future__ import annotations
 import io
 import json
 import os
-from collections.abc import Iterator
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -264,17 +268,17 @@ def _fill(form: str, **paths: Path) -> str:
     return form.format(**{k: str(v) for k, v in paths.items()})
 
 
-def test_links_that_point_inside_themselves_are_refused_at_once(vault: Path, home: Path, scratch: Path) -> None:
+def test_links_that_point_inside_themselves_are_refused_at_once(
+    vault: Path, home: Path, scratch: Path, judge: _Judge
+) -> None:
     """B1: each re-point of a link into itself multiplied the places a write was followed to, so eight of them held
-    the hook past its 15 s timeout, which allows the call. The places one path is followed to are capped."""
-    import time
-
+    the hook past its 15 s timeout, which allows the call. The places one path is followed to are capped: the
+    command costs ~4,300 link steps, where the multiplied places ran to the budget's cap."""
     repoints = "; ".join(f"ln -sfn {scratch}/l/a{i} {scratch}/l" for i in range(8))
     for tail in (f"cp /tmp/x {scratch}/l/y; cp /tmp/x {home}/.zshrc", f"cp /tmp/x {scratch}/l/y"):
-        start = time.monotonic()
-        out = _bash(vault, f"{repoints}; {tail}")
-        assert time.monotonic() - start < 3.0
+        out, work = judge(f"{repoints}; {tail}")
         _denied(out)
+        assert work.steps < 15_000
 
 
 _CHAIN = "; ".join(["ln -s {H} {S}/l0", *(f"ln -s l{i} {{S}}/l{i + 1}" for i in range(10)), "cp /tmp/x {S}/l10/.zshrc"])
@@ -437,43 +441,158 @@ def test_without_a_gate_a_link_is_placed_from_the_home_and_the_session_folder() 
 # Security review of #856, round 2.
 
 
-def _timed(vault: Path, command: str, budget: float = 5.0):
-    import time
-
-    start = time.monotonic()
-    out = _bash(vault, command)
-    assert time.monotonic() - start < budget, command[:120]
-    return out
+# A command's cost is asserted as the work the shell check does, not as seconds: these tests run beside the rest of the
+# suite, and on a loaded CI runner a command that takes 0.4 s here took 5.8 s. Each regression they guard against was
+# a blow-up of work (a folder listed once a copy, values crossed with each other), so it shows in the counts on any
+# machine. The wall-clock ceiling stays only as a backstop for a hang the counts can't see.
+GROSS_SLOWDOWN_S = 60.0
 
 
-def test_a_loop_that_makes_many_links_is_judged_at_once(vault: Path, home: Path) -> None:
+@dataclass
+class _Work:
+    """What the shell check spent judging one command: :data:`live_run.MAX_LINK_STEPS` steps (a value of a path a
+    write follows through links, a record re-followed, a copy's source and destination pair), and the entries the
+    link scan read off disk, with how often it listed each folder. The scan is counted from ``os.scandir`` itself, not
+    from the gate's own budget."""
+
+    seconds: float = 0.0
+    steps: int = 0
+    entries: int = 0
+    listings: Counter[tuple[int, int]] = field(default_factory=Counter)
+
+    def listed(self, folder: Path) -> int:
+        info = folder.stat()
+        return self.listings[(info.st_dev, info.st_ino)]
+
+
+_Judge = Callable[[str], tuple[Any, _Work]]
+
+
+class _CountedListing:
+    """An ``os.scandir`` iterator that counts the entries it yields."""
+
+    def __init__(self, entries: Any, work: _Work) -> None:
+        self._entries, self._work = entries, work
+
+    def __enter__(self) -> _CountedListing:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._entries.close()
+
+    def __iter__(self) -> _CountedListing:
+        return self
+
+    def __next__(self) -> os.DirEntry[str]:
+        entry = next(self._entries)
+        self._work.entries += 1
+        return entry
+
+    def close(self) -> None:
+        self._entries.close()
+
+
+@pytest.fixture
+def judge(vault: Path, monkeypatch: pytest.MonkeyPatch) -> _Judge:
+    """``judge(command)``: the gate's answer for a run's Bash ``command``, and the :class:`_Work` it took."""
+    from scout.kb import live_run
+
+    current: list[_Work] = []
+    scanning = [0]
+    real_scandir, real_disk_scan, real_run_escape = os.scandir, live_run._disk_scan, live_run.run_escape
+
+    def counting_scandir(path: Any = ".") -> Any:
+        entries = real_scandir(path)
+        if not (scanning[0] and current):
+            return entries
+        info = os.stat(path)
+        current[-1].listings[(info.st_dev, info.st_ino)] += 1
+        return _CountedListing(entries, current[-1])
+
+    def counting_disk_scan(source: str) -> Any:
+        scanning[0] += 1
+        try:
+            return real_disk_scan(source)
+        finally:
+            scanning[0] -= 1
+
+    def counting_run_escape(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return real_run_escape(*args, **kwargs)
+        finally:
+            if current:
+                current[-1].steps += live_run.MAX_LINK_STEPS - live_run._STATE["link_steps"]
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+    monkeypatch.setattr(live_run, "_disk_scan", counting_disk_scan)
+    monkeypatch.setattr(live_run, "run_escape", counting_run_escape)
+
+    def run(command: str) -> tuple[Any, _Work]:
+        work = _Work()
+        current.append(work)
+        start = time.monotonic()
+        try:
+            out = _bash(vault, command)
+        finally:
+            current.pop()
+        work.seconds = time.monotonic() - start
+        print(f"\n{work.seconds:.2f}s, {work.steps} link steps, {work.entries} entries scanned: {command[:80]}")
+        assert work.seconds < GROSS_SLOWDOWN_S, command[:120]
+        return out, work
+
+    return run
+
+
+def test_a_loop_that_makes_many_links_is_judged_at_once(vault: Path, home: Path, judge: _Judge) -> None:
     """N1: a loop variable in both of ln's operands was crossed with itself, and every record re-followed every
     other, so 80 values took 468 s. Values go in step, the count is checked first, and past 64 links the command is
-    refused at once; up to 64 pass."""
+    refused at once; up to 64 pass. Each command costs at most ~16,000 link steps; crossed values ran 80 x 80
+    records, each re-following the others."""
     values = " ".join(f"a{i}" for i in range(80))
-    _denied(_timed(vault, f"for f in {values}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; cp /tmp/x {home}/.zshrc"))
-    _denied(_timed(vault, f"for f in {values}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; echo x > /tmp/ok"))
     forty = " ".join(f"a{i}" for i in range(40))
-    assert _timed(vault, f"for f in {forty}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; echo x > /tmp/ok") is None
     sources = " ".join(f"/tmp/src/a{i}" for i in range(40))
-    assert _timed(vault, f"cd /tmp/dst && ln -s {sources} . && echo x > /tmp/ok") is None
     plain = "; ".join(f"ln -s /tmp/t{i} /tmp/l{i}" for i in range(31))
-    assert _timed(vault, f"{plain}; echo x > /tmp/ok") is None
+    for command, refused in (
+        (f"for f in {values}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; cp /tmp/x {home}/.zshrc", True),
+        (f"for f in {values}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; echo x > /tmp/ok", True),
+        (f"for f in {forty}; do ln -sf /tmp/src/$f /tmp/dst/$f; done; echo x > /tmp/ok", False),
+        (f"cd /tmp/dst && ln -s {sources} . && echo x > /tmp/ok", False),
+        (f"{plain}; echo x > /tmp/ok", False),
+    ):
+        out, work = judge(command)
+        if refused:
+            _denied(out)
+        else:
+            assert out is None, command
+        assert work.steps < 50_000, command[:120]
 
 
-def test_copies_of_wide_folders_share_one_scan(vault: Path, home: Path, scratch: Path, b96: Path) -> None:
+def test_copies_of_wide_folders_share_one_scan(
+    vault: Path, home: Path, scratch: Path, b96: Path, judge: _Judge
+) -> None:
     """N2: each copy's source was looked through on its own, so 64 copies of a node_modules-wide folder took 29 s.
-    One budget covers the command; a source is looked through once."""
+    One budget covers the command; a source is looked through once: the scan lists the folder once and reads at
+    most :data:`live_run.MAX_SCANNED_ENTRIES` entries in all, where it read 64 x 4,096."""
+    from scout.kb import live_run
+
     names = " ".join(["b96"] * 64)
     tail = f"cp /tmp/x {home}/.zshrc"
-    _denied(_timed(vault, f"cd {b96.parent}; for s in {names}; do cp -R $s /tmp/o; done; {tail}"))
-    _denied(_timed(vault, f"cd {b96.parent}; cp -R {names} /tmp/o; {tail}"))
     outs = " ".join(f"/tmp/o{i}" for i in range(16))
     sixteen = " ".join(["b96"] * 16)
     nested = f"for s in {sixteen}; do for d in {outs}; do cp -R $s $d; done; done"
-    _denied(_timed(vault, f"cd {b96.parent}; {nested}; {tail}"))
+    for command in (
+        f"cd {b96.parent}; for s in {names}; do cp -R $s /tmp/o; done; {tail}",
+        f"cd {b96.parent}; cp -R {names} /tmp/o; {tail}",
+        f"cd {b96.parent}; {nested}; {tail}",
+    ):
+        out, work = judge(command)
+        _denied(out)
+        assert work.listed(b96) == 1, command[:120]
+        assert work.entries <= live_run.MAX_SCANNED_ENTRIES, command[:120]
     # One such folder is read whole: a write inside its copy is judged as usual.
-    assert _timed(vault, f"cp -R {b96} {scratch}/b2; cp /tmp/x {scratch}/b2/f1/y") is None
+    out, work = judge(f"cp -R {b96} {scratch}/b2; cp /tmp/x {scratch}/b2/f1/y")
+    assert out is None
+    assert work.listed(b96) == 1 and work.entries == live_run.MAX_SCANNED_ENTRIES
 
 
 @pytest.mark.parametrize(
@@ -587,26 +706,40 @@ def huge(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root.resolve()
 
 
-def test_a_loop_of_plain_copies_is_judged_at_once(vault: Path, home: Path) -> None:
+def test_a_loop_of_plain_copies_is_judged_at_once(vault: Path, home: Path, judge: _Judge) -> None:
     """R3-1: each copy crossed its destination's values with its source's (65,536 pairs a copy), so eight copies in
-    a 256-value loop took 23 s. The operands go in step, and each pair counts against the link budget."""
+    a 256-value loop took 23 s. The operands go in step, and each pair counts against the link budget: one step a
+    value a copy, where crossing spent 256 a value."""
     values = " ".join(f"a{i}" for i in range(256))
     copies = "; ".join(f"cp -R /tmp/s{n}/$f /tmp/d{n}/$f" for n in range(8))
-    _denied(_timed(vault, f"for f in {values}; do {copies}; done; cp /tmp/x {home}/.zshrc"))
+    out, work = judge(f"for f in {values}; do {copies}; done; cp /tmp/x {home}/.zshrc")
+    _denied(out)
+    assert work.steps <= 2 * 256 * 8
     # More values check more paths than one call may (each copy's file and folder: 2 x 8 a value), as on main.
     eight = " ".join(f"a{i}" for i in range(8))
-    assert _timed(vault, f"for f in {eight}; do {copies}; done; echo x > /tmp/ok") is None
+    out, work = judge(f"for f in {eight}; do {copies}; done; echo x > /tmp/ok")
+    assert out is None
+    assert work.steps <= 2 * 8 * 8
 
 
-def test_one_huge_folder_spelled_many_ways_is_read_once(vault: Path, home: Path, huge: Path) -> None:
+def test_one_huge_folder_spelled_many_ways_is_read_once(vault: Path, home: Path, huge: Path, judge: _Judge) -> None:
     """R3-2: the budget was counted only after a whole folder was listed, and the cache was keyed by spelling, so 256
-    case spellings of a 60,000-file folder took 28 s. Entries count as they are read, and the cache is by inode."""
+    case spellings of a 60,000-file folder took 28 s. Entries count as they are read, and the cache is by inode: the
+    scan lists the folder once and stops one entry past :data:`live_run.MAX_SCANNED_ENTRIES`."""
+    from scout.kb import live_run
+
     spellings = " ".join(
         "".join(c.upper() if (i >> k) & 1 else c for k, c in enumerate("bigfolderx")) for i in range(256)
     )
     tail = f"cp /tmp/x {home}/.zshrc"
-    _denied(_timed(vault, f"cd {huge.parent}; for s in {spellings}; do cp -R $s /tmp/o; done; {tail}"))
-    _denied(_timed(vault, f"cd {huge.parent}; cp -R {spellings} /tmp/o; {tail}"))
+    for command in (
+        f"cd {huge.parent}; for s in {spellings}; do cp -R $s /tmp/o; done; {tail}",
+        f"cd {huge.parent}; cp -R {spellings} /tmp/o; {tail}",
+    ):
+        out, work = judge(command)
+        _denied(out)
+        assert work.listed(huge) == 1, command[:120]
+        assert work.entries <= live_run.MAX_SCANNED_ENTRIES + 1, command[:120]
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from scout import doctor_items, health_groups
 from scout.plural import noun
 from scout.scripts.bootstrap import (
     BootstrapConfig,
@@ -31,6 +32,9 @@ from scout.scripts.bootstrap_lock import LockBusyError
 from scout.scripts.install_cron import CrontabApplyError
 
 RESULT_SCHEMA_VERSION = 1
+
+# The plan reason for a folder `scoutctl try` seeded; `scoutctl setup` keys its "finishing it" line on it.
+TRY_FOLDER_REASON = "finishing the folder scoutctl try started"
 
 # Finder leaves these behind just from opening/viewing a folder — they don't
 # count as user content when deciding whether a vault directory is "empty".
@@ -58,7 +62,17 @@ def _is_effectively_empty(vault: Path) -> bool:
     `detect()` treat the directory as occupied and refuse to install. Any
     other entry — dotfiles included, e.g. `.git` — is real content.
     """
-    return all(p.name in _FINDER_METADATA for p in vault.iterdir())
+    from scout.first_run.write import is_leftover
+
+    # is_leftover: also the temp file of a `scoutctl try` killed as it claimed the folder.
+    return all(p.name in _FINDER_METADATA or is_leftover(p) for p in vault.iterdir())
+
+
+def _is_try_folder(vault: Path) -> bool:
+    """True only for a folder `scoutctl try` seeded: a real, valid marker file (not a copy, link or directory)."""
+    from scout.first_run.write import TargetState, target_state
+
+    return target_state(vault) is TargetState.OURS  # OURS needs a valid marker (write.is_try_marker)
 
 
 def detect(vault: Path) -> Plan:
@@ -77,6 +91,8 @@ def detect(vault: Path) -> Plan:
         )
     if install_incomplete(vault):
         return Plan(AutoAction.INSTALL, "resuming an interrupted install")
+    if _is_try_folder(vault) and not _vault_exists(vault):
+        return Plan(AutoAction.INSTALL, TRY_FOLDER_REASON)
     if _is_legacy_vault(vault):
         return Plan(AutoAction.MIGRATE_LEGACY, ".scout-state/ present without scout-config.yaml (pre-Plan-8 vault)")
     if _vault_exists(vault):
@@ -105,6 +121,13 @@ def doctor_dict(report: DoctorReport | None) -> dict[str, Any] | None:
         # Every warning ranked by risk (high, medium, low), open or reviewed by the owner (UI audit R13):
         # a reviewed one has `reviewed_at` and is in neither "warnings" nor "warning_groups".
         "warning_triage": [e.to_dict() for e in getattr(report, "warning_triage", None) or []],
+        # Every line above as an item with its check, group and action (health messages redesign, step 1).
+        "items": doctor_items.build_items(
+            getattr(report, "errors", None) or [],
+            getattr(report, "notes", None) or [],
+            getattr(report, "warning_triage", None) or [],
+            run_health=[(health_groups.check_of(f.id), f.summary) for f in rh.findings] if rh else (),
+        ),
     }
 
 

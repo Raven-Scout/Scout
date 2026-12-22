@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// Inline expanded edit form for a single slot. Holds a SlotDraft in @State,
-/// validates per-field live, and exposes Save / Delete / Fire-now / Revert
-/// buttons wired to caller-provided async callbacks.
+/// The form for one schedule: when it runs, on which days and on which
+/// model, then a closed "More" group for what is rarely changed. Holds a
+/// SlotDraft in @State, validates per-field live, and exposes Save, Revert
+/// and Delete wired to caller-provided async callbacks. A new schedule also
+/// asks for its name and its kind of work, first.
 @MainActor
 struct SlotEditForm: View {
     let liveSlot: Slot
@@ -12,7 +14,6 @@ struct SlotEditForm: View {
     /// rebase onto a slot a reload changed meanwhile).
     let onSave: (Slot, Slot) async -> Void
     let onDelete: () async -> Void
-    let onFireNow: (String) async -> Void
     let onRevertNewDraft: (() -> Void)?
     /// nil hides the model picker: the engine can't run per-slot models.
     let defaultModel: String?
@@ -22,13 +23,15 @@ struct SlotEditForm: View {
     /// Keys of the schedules already saved, so a new schedule can't take one
     /// of their names (UI audit #58). Ignored for an existing schedule.
     let existingKeys: Set<String>
-    /// A Run now for this schedule is being started (`AppState.firingSlotKeys`).
-    let isFiring: Bool
     /// Where unsaved edits outlive this view: the page tears the form down on
     /// every slot switch (`.id(slot.key)`), so `@State` alone would drop them.
     private let drafts: SlotDraftStore
 
     @State private var draft: SlotDraft
+    /// A new schedule's name as typed. The file's own name for it
+    /// (`draft.key`) is worked out from this, never typed.
+    @State private var name: String
+    @State private var showsMore = false
     /// Fields changed both here and in schedule.yaml since the draft was
     /// typed; the form keeps the user's value and says so.
     @State private var conflictingFields: [String]
@@ -45,35 +48,67 @@ struct SlotEditForm: View {
         isNewDraft: Bool = false,
         onSave: @escaping (Slot, Slot) async -> Void,
         onDelete: @escaping () async -> Void,
-        onFireNow: @escaping (String) async -> Void,
         onRevertNewDraft: (() -> Void)? = nil,
         defaultModel: String? = nil,
         onDirtyChange: @escaping (Bool) -> Void = { _ in },
         existingKeys: Set<String> = [],
-        isFiring: Bool = false,
         drafts: SlotDraftStore? = nil
     ) {
         self.liveSlot = liveSlot
         self.isNewDraft = isNewDraft
         self.onSave = onSave
         self.onDelete = onDelete
-        self.onFireNow = onFireNow
         self.onRevertNewDraft = onRevertNewDraft
         self.defaultModel = defaultModel
         self.onDirtyChange = onDirtyChange
         self.existingKeys = existingKeys
-        self.isFiring = isFiring
         let drafts = drafts ?? .shared
         self.drafts = drafts
         let initial = Self.initialDraft(live: liveSlot, stashed: drafts.entry(for: liveSlot.key))
-        _draft = State(initialValue: initial.draft)
+        let first = Self.openingDraft(initial.draft, live: liveSlot, isNewDraft: isNewDraft)
+        _draft = State(initialValue: first)
+        _name = State(initialValue: Self.openingName(first, isNewDraft: isNewDraft))
         _conflictingFields = State(initialValue: initial.conflicts)
     }
 
     // MARK: - Static helpers
 
-    nonisolated static func requiresTypeChangeConfirmation(draft: SlotDraft, live: Slot) -> Bool {
-        draft.type != live.type
+    /// A saved schedule asks before its kind of work changes. A new one has
+    /// no kind to change from: picking one is part of adding it.
+    nonisolated static func requiresTypeChangeConfirmation(draft: SlotDraft, live: Slot, isNewDraft: Bool = false) -> Bool {
+        !isNewDraft && draft.type != live.type
+    }
+
+    /// The draft a form opens with. A new schedule starts with no name: the
+    /// stand-in it is kept under until its first save is never offered as one.
+    nonisolated static func openingDraft(_ draft: SlotDraft, live: Slot, isNewDraft: Bool) -> SlotDraft {
+        guard isNewDraft, draft.key == live.key else { return draft }
+        var blank = draft
+        blank.key = ""
+        return blank
+    }
+
+    /// What the Name field opens with: nothing, or the name typed before the
+    /// form was last closed, as the list will show it.
+    nonisolated static func openingName(_ draft: SlotDraft, isNewDraft: Bool) -> String {
+        isNewDraft && !draft.key.isEmpty ? DisplayName.humanize(draft.key) : ""
+    }
+
+    /// What to say under a new schedule's Name field: nothing wrong while it
+    /// is empty (Save says "Enter a name"), else why the name can't be used.
+    nonisolated static func nameError(name: String, key: String, takenKeys: Set<String>) -> String? {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard !key.isEmpty else { return SlotValidationMessage.unusableName }
+        return SlotDraft.validateSlotKey(key) ?? SlotDraft.validateNewSlotKey(key, existingKeys: takenKeys)
+    }
+
+    /// The line under a usable name: how the list will show it when that
+    /// differs from what was typed, and that it can't be changed later.
+    nonisolated static func nameHint(name: String, key: String) -> String {
+        let fixed = "You can't rename a schedule after you save it."
+        let listed = key.isEmpty ? "" : DisplayName.slotKey(key)
+        guard !listed.isEmpty, listed != name.trimmingCharacters(in: .whitespacesAndNewlines) else { return fixed }
+        return "It will be listed as \(listed). \(fixed)"
     }
 
     /// The names a schedule's name must not clash with: the saved ones for a
@@ -84,7 +119,7 @@ struct SlotEditForm: View {
 
     /// Why Save is off, when a field can't be saved; nil when it can (or
     /// when there's simply nothing to save). Shown under the buttons, since
-    /// some fields sit in the collapsed Advanced group.
+    /// some fields sit in the closed More group.
     nonisolated static func saveBlockedReason(draft: SlotDraft, live: Slot, isNewDraft: Bool, existingKeys: Set<String>) -> String? {
         draft.firstError(existingKeys: takenKeys(isNewDraft: isNewDraft, existingKeys: existingKeys, liveKey: live.key))
     }
@@ -113,15 +148,16 @@ struct SlotEditForm: View {
             if !conflictingFields.isEmpty {
                 conflictNote
             }
-            slotKeyField
-            timeAndWeekdaysSection
-            onMissSection
-            cooldownSection
+            if isNewDraft {
+                nameSection
+                kindSection
+            }
+            timeSection
+            daysSection
             if let defaultModel {
                 modelSection(defaultModel: defaultModel)
             }
-            agentSection
-            DisclosureGroup("Advanced") { advancedSection }.padding(.top, 8)
+            DisclosureGroup("More", isExpanded: $showsMore) { moreSection }.padding(.top, 8)
             actionBar
         }
         .padding(20)
@@ -166,7 +202,9 @@ struct SlotEditForm: View {
     }
 
     private var saveBlockedReason: String? {
-        Self.saveBlockedReason(draft: draft, live: liveSlot, isNewDraft: isNewDraft, existingKeys: existingKeys)
+        // A typed name the file can't hold says so, not "Enter a name".
+        if isNewDraft, draft.key.isEmpty, let error = Self.nameError(name: name, key: "", takenKeys: []) { return error }
+        return Self.saveBlockedReason(draft: draft, live: liveSlot, isNewDraft: isNewDraft, existingKeys: existingKeys)
     }
 
     /// The time picker's view of `draft.firesAtLocal`. A value the file
@@ -190,36 +228,62 @@ struct SlotEditForm: View {
 
     // MARK: - Subviews
 
-    @ViewBuilder
-    private var slotKeyField: some View {
-        if isNewDraft {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(SlotFieldLabel.name)
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
-                TextField("new-slot-1", text: $draft.key)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel(SlotFieldLabel.name)
-                // Not while saving: the save's own reload puts the new name in
-                // `existingKeys` a moment before the form closes.
-                if !isSaving, let err = SlotDraft.validateSlotKey(draft.key)
-                    ?? SlotDraft.validateNewSlotKey(draft.key, existingKeys: takenKeys) {
-                    Text(err).font(DS.font(.caption2)).foregroundStyle(DS.Status.err)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("Lowercase letters, digits and dashes, like evening-research. You can't rename a schedule after you save it.")
-                        .font(DS.font(.caption2)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+    /// A field's heading.
+    private func heading(_ text: String) -> some View {
+        Text(text)
+            .font(DS.font(.caption, weight: .medium))
+            .tracking(1)
+            .textCase(.uppercase)
+            .foregroundStyle(DS.Ink.p3)
+    }
+
+    /// The line of help under a field.
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(DS.font(.caption2))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func fieldError(_ text: String) -> some View {
+        Text(text)
+            .font(DS.font(.caption2))
+            .foregroundStyle(DS.Status.err)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A new schedule's name, typed as anyone would write it.
+    private var nameSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            heading(SlotFieldLabel.name)
+            TextField("Evening research", text: Binding(
+                get: { name },
+                set: { name = $0; draft.key = SlotDraft.key(fromName: $0) }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .accessibilityLabel(SlotFieldLabel.name)
+            // Not while saving: the save's own reload puts the new name in
+            // `existingKeys` a moment before the form closes.
+            if !isSaving, let error = Self.nameError(name: name, key: draft.key, takenKeys: takenKeys) {
+                fieldError(error)
+            } else {
+                hint(Self.nameHint(name: name, key: draft.key))
             }
-        } else {
-            HStack {
-                Text(DisplayName.slotKey(draft.key)).font(DS.font(.body, weight: .medium))
-                Text(draft.key).font(DS.font(.caption2, .mono)).foregroundStyle(.secondary)
-                    .help("This schedule's key. It can't be changed after the first save.")
-                Spacer()
+        }
+    }
+
+    /// The kind of work. The script follows it (`SlotDraft.setKind`).
+    private var kindSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            heading(SlotFieldLabel.kind)
+            AdaptiveSegmentedControl(
+                selection: Binding(get: { draft.type }, set: { draft.setKind($0) }),
+                options: SlotType.allCases.map { ($0.displayName, $0) },
+                accessibilityTitle: SlotFieldLabel.kind
+            )
+            let what = SchedulesAgenda.what(draft.type)
+            if !what.isEmpty {
+                hint("\(draft.type.displayName): \(what).")
             }
         }
     }
@@ -227,31 +291,25 @@ struct SlotEditForm: View {
     private static let weekdayNames = ["Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
                                        "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"]
 
-    @ViewBuilder
-    private var timeAndWeekdaysSection: some View {
+    private var timeSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(SlotFieldLabel.time)
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
-            // A time picker, not "HH:MM" text (UI audit #58): it shows the
-            // user's own clock format and always writes zero-padded 24-hour.
+            heading(SlotFieldLabel.time)
+            // A time picker, not "HH:MM" text: it shows the Mac's own clock
+            // format and always writes zero-padded 24-hour.
             DatePicker(SlotFieldLabel.time, selection: timeBinding, displayedComponents: .hourAndMinute)
                 .labelsHidden()
                 .datePickerStyle(.stepperField)
                 .accessibilityLabel(SlotFieldLabel.time)
                 .fixedSize()
             if let err = SlotDraft.validateFiresAtLocal(draft.firesAtLocal) {
-                Text(err).font(DS.font(.caption2)).foregroundStyle(DS.Status.err)
+                fieldError(err)
             }
         }
+    }
+
+    private var daysSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(SlotFieldLabel.weekdays)
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
+            heading(SlotFieldLabel.weekdays)
             HStack(spacing: 4) {
                 ForEach(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], id: \.self) { day in
                     let isOn = draft.weekdays.contains(day)
@@ -279,199 +337,123 @@ struct SlotEditForm: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Weekdays")
+            .accessibilityLabel(SlotFieldLabel.weekdays)
             if let err = SlotDraft.validateWeekdays(Array(draft.weekdays)) {
-                Text(err).font(DS.font(.caption2)).foregroundStyle(DS.Status.err)
+                fieldError(err)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var onMissSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(SlotFieldLabel.ifAsleep)
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
-            EditorialSegmentedControl(
-                selection: $draft.onMiss,
-                options: [
-                    (OnMissPolicy.fire.displayName, OnMissPolicy.fire),
-                    (OnMissPolicy.skip.displayName, OnMissPolicy.skip),
-                    (OnMissPolicy.collapse.displayName, OnMissPolicy.collapse),
-                ],
-                minSegmentWidth: 70
-            )
-            Text(draft.onMiss.explanation)
-                .font(DS.font(.caption2)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    @ViewBuilder
-    private var cooldownSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("\(SlotFieldLabel.waitBetweenRuns) (minutes)")
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
-            Stepper(value: $draft.cooldownMinutes, in: 0...720, step: 15) {
-                Text("\(draft.cooldownMinutes)")
-            }
-            .frame(width: 200)
-            Text("After this schedule runs, it won't run again for at least this long.")
-                .font(DS.font(.caption2)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func modelSection(defaultModel: String) -> some View {
         let current = ModelChoice(model: draft.model)
         return VStack(alignment: .leading, spacing: 4) {
-            Text(SlotFieldLabel.model)
-                .font(DS.font(.caption, weight: .medium))
-                .tracking(1)
-                .textCase(.uppercase)
-                .foregroundStyle(DS.Ink.p3)
+            heading(SlotFieldLabel.model)
             AdaptiveSegmentedControl(
                 selection: Binding(get: { current }, set: { draft.model = $0.model }),
                 options: ModelChoice.slotOptions(defaultModel: defaultModel, current: current),
                 minSegmentWidth: 64,
                 accessibilityTitle: SlotFieldLabel.model
             )
-            Text("Cheaper models use less of your plan but can miss things Opus catches. Try one on a light schedule first.")
-                .font(DS.font(.caption2)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            hint("Cheaper models use less of your plan but can miss things Opus catches. Try one on a light schedule first.")
         }
     }
 
-    /// Read-only until Phase 2 adds an agent picker. The value round-trips
-    /// through `draft` untouched, so saving never changes it.
-    private var agentSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(SlotFieldLabel.agent)
-                .font(DS.font(.caption, weight: .medium))
-                .tracking(1)
-                .textCase(.uppercase)
-                .foregroundStyle(DS.Ink.p3)
-            Text(liveSlot.agentRuntimeDisplayName.map { "Runs on \($0)" }
-                 ?? "Runs on Scout's default agent")
-                .font(DS.font(.body))
-                .foregroundStyle(DS.Ink.p2)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
+    /// What is rarely changed, closed until asked for: what happens after
+    /// the Mac slept through a run, how late and how soon it may run, the
+    /// kind of work and its script, and deleting the schedule.
     @ViewBuilder
-    private var advancedSection: some View {
+    private var moreSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(SlotFieldLabel.script)
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
-                TextField(SlotFieldLabel.script, text: $draft.runner)
-                    .accessibilityLabel(SlotFieldLabel.script)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 240)
-                Text("The engine script this schedule starts. Leave it as it is unless you know you need another.")
-                    .font(DS.font(.caption2)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                heading(SlotFieldLabel.ifAsleep)
+                EditorialSegmentedControl(
+                    selection: $draft.onMiss,
+                    options: [
+                        (OnMissPolicy.fire.displayName, OnMissPolicy.fire),
+                        (OnMissPolicy.skip.displayName, OnMissPolicy.skip),
+                        (OnMissPolicy.collapse.displayName, OnMissPolicy.collapse),
+                    ],
+                    minSegmentWidth: 70
+                )
+                hint(draft.onMiss.explanation)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(SlotFieldLabel.catchUpWindow) (hours)")
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
+                heading("\(SlotFieldLabel.catchUpWindow) (hours)")
                 Stepper(value: $draft.missedWindowHours, in: 1...12) {
                     Text("\(draft.missedWindowHours)")
                 }
                 .frame(width: 200)
-                Text("How late a missed run may still start after the Mac wakes.")
-                    .font(DS.font(.caption2)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                hint("How late a missed run may still start after the Mac wakes.")
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(SlotFieldLabel.kind)
-                    .font(DS.font(.caption, weight: .medium))
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Ink.p3)
-                AdaptiveSegmentedControl(
-                    selection: $draft.type,
-                    options: SlotType.allCases.map { ($0.displayName, $0) },
-                    accessibilityTitle: SlotFieldLabel.kind
-                )
+                heading("\(SlotFieldLabel.waitBetweenRuns) (minutes)")
+                Stepper(value: $draft.cooldownMinutes, in: 0...720, step: 15) {
+                    Text("\(draft.cooldownMinutes)")
+                }
+                .frame(width: 200)
+                hint("After this schedule runs, it won't run again for at least this long.")
             }
-            // No Runtime row: every slot runs locally, so there is nothing to
-            // choose. The disabled "Remote (Plan 7)" placeholder is gone (card C3).
+            if !isNewDraft {
+                kindSection
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                heading(SlotFieldLabel.script)
+                TextField(SlotFieldLabel.script, text: $draft.runner)
+                    .accessibilityLabel(SlotFieldLabel.script)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+                hint("What this schedule starts. It follows the kind of work: leave it as it is unless you know you need another.")
+            }
+            // No Runtime row: every schedule runs on this Mac, so there is
+            // nothing to choose.
+            if !isNewDraft {
+                Button("Delete schedule") { isConfirmingDelete = true }
+                    .buttonStyle(.dsDestructive)
+                    .padding(.top, 4)
+            }
         }
-        .padding(.top, 4)
+        .padding(.top, 8)
     }
 
     @ViewBuilder
     private var actionBar: some View {
         VStack(alignment: .leading, spacing: 6) {
-        HStack {
-            if !isNewDraft {
-                Button("Delete") { isConfirmingDelete = true }
-                    .buttonStyle(.dsDestructive)
-                Button {
-                    Task { await onFireNow(draft.key) }
-                } label: {
-                    if isFiring {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("Starting…")
-                        }
+            HStack {
+                Spacer()
+                Button("Revert") {
+                    if isNewDraft {
+                        onRevertNewDraft?()
                     } else {
-                        Text("Run now")
+                        draft = SlotDraft(from: liveSlot)
+                        conflictingFields = []
                     }
                 }
                 .buttonStyle(.dsSecondary)
-                .disabled(isFiring || draft.isDirty(against: liveSlot))
-                .help(draft.isDirty(against: liveSlot) ? "Save or revert your changes first." : "Start this schedule's run now.")
-                .accessibilityLabel(isFiring ? "Starting the run" : "Run now")
-            }
-            Spacer()
-            Button("Revert") {
-                if isNewDraft {
-                    onRevertNewDraft?()
-                } else {
-                    draft = SlotDraft(from: liveSlot)
-                    conflictingFields = []
-                }
-            }
-            .buttonStyle(.dsSecondary)
-            .disabled(!isNewDraft && !draft.isDirty(against: liveSlot))
-            Button {
-                if Self.requiresTypeChangeConfirmation(draft: draft, live: liveSlot) {
-                    isConfirmingTypeChange = true
-                } else {
-                    Task { await performSave() }
-                }
-            } label: {
-                if isSaving {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("Saving…")
+                .disabled(!isNewDraft && !draft.isDirty(against: liveSlot))
+                Button {
+                    if Self.requiresTypeChangeConfirmation(draft: draft, live: liveSlot, isNewDraft: isNewDraft) {
+                        isConfirmingTypeChange = true
+                    } else {
+                        Task { await performSave() }
                     }
-                } else {
-                    Text("Save")
+                } label: {
+                    if isSaving {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Saving…")
+                        }
+                    } else {
+                        Text("Save")
+                    }
                 }
+                .buttonStyle(.dsPrimary)
+                .keyboardShortcut(AppShortcut.commit)
+                .disabled(isSaving || saveBlockedReason != nil || (!isNewDraft && !draft.isDirty(against: liveSlot)))
+                .accessibilityLabel(isSaving ? "Saving" : "Save")
             }
-            .buttonStyle(.dsPrimary)
-            .keyboardShortcut(AppShortcut.commit)
-            .disabled(isSaving || saveBlockedReason != nil || (!isNewDraft && !draft.isDirty(against: liveSlot)))
-            .accessibilityLabel(isSaving ? "Saving" : "Save")
-        }
             if !isSaving, let reason = saveBlockedReason {
-                // Some fields sit in the collapsed Advanced group, so say
-                // why Save is off rather than leave a dead button.
+                // Some fields sit in the closed More group, so say why Save
+                // is off rather than leave a dead button.
                 Label(reason, systemImage: "exclamationmark.circle")
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p3)

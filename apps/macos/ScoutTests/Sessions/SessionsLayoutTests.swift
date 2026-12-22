@@ -2,135 +2,46 @@ import Foundation
 import Testing
 @testable import Scout
 
+/// The lookups the page and the sidebar badge share: which sessions count,
+/// what a project is called, who started whom.
 @Suite("SessionsLayout")
 struct SessionsLayoutTests {
-    private let now = SessionsFixture.now
+    private let home = "/Users/alex"
 
     private func ids(_ sessions: [AgentSession]) -> [String] { sessions.map(\.id) }
 
-    @Test func theDefaultFilterHidesScoutRunsAndDoneSessions() throws {
+    // MARK: What counts
+
+    @Test func scoutsOwnRunsAndArchivedSessionsAreNeverListed() throws {
         let index = try SessionsFixture.index()
-        let visible = SessionsLayout.visibleSessions(index: index, filter: SessionsFilter(), now: now)
-        #expect(Set(ids(visible)) == ["local_A", "local_R", "local_W", "local_C", "local_U", "local_Q",
-                                      "cli:aaaaaaaa-0000-0000-0000-000000000007", "local_S"])
+        let unlisted = index.sessions.filter { !SessionsLayout.isListed($0) }
+        #expect(Set(ids(unlisted)) == ["local_SR", "local_D"])
     }
 
-    @Test func rowsAreProjectsByRecencyWithCardsBySeverity() throws {
-        let index = try SessionsFixture.index()
-        let rows = SessionsLayout.rows(index: index, filter: SessionsFilter(), now: now)
-        #expect(rows.map(\.name) == ["Example Repo", "other-repo"])
-        // Parked open first, then closed; stale collapses. The needs-you and
-        // running cards are in the Now strip, not here (UI audit R4).
-        #expect(ids(rows[0].active) == ["local_C", "local_U"])
-        #expect(ids(rows[0].stale) == ["local_S"])
-        #expect(rows[0].done.isEmpty)
-        #expect(ids(rows[1].active) == ["local_W", "local_Q", "cli:aaaaaaaa-0000-0000-0000-000000000007"])
-        #expect(rows[0].counts[.parked] == 2 && rows[0].counts[.stale] == 1)
+    @Test func theBadgeCountsOnlyListedSessionsThatNeedYou() throws {
+        #expect(SessionsLayout.needsYouCount(in: try SessionsFixture.index()) == 1)
+        let needs: [String: Any] = ["state": "needs_you"]
+        // One of Scout's own runs and an archived session never raise the badge.
+        let more = try SessionsFixture.index(patching: ["local_SR": needs, "local_D": needs, "local_U": needs])
+        #expect(SessionsLayout.needsYouCount(in: more) == 2)
     }
 
-    @Test func theNowStripIsNeedsYouThenRunningAcrossProjects() throws {
-        let index = try SessionsFixture.index()
-        #expect(ids(SessionsLayout.nowStrip(index: index, filter: SessionsFilter(), now: now)) == ["local_A", "local_R"])
-        var other = SessionsFilter()
-        other.projectKey = "/Users/alex/code/other-repo"
-        #expect(SessionsLayout.nowStrip(index: index, filter: other, now: now).isEmpty)
-    }
-
-    @Test func recentlyDoneShowsOnlyDoneSessionsInsideTheWindow() throws {
-        let index = try SessionsFixture.index()
-        var filter = SessionsFilter()
-        filter.showRecentlyDone = true
-        let rows = SessionsLayout.rows(index: index, filter: filter, now: now)
-        // local_D was archived 2.5 h ago; local_M's PR merged 3 days ago (window: 24 h).
-        #expect(ids(rows.first { $0.name == "Example Repo" }?.done ?? []) == ["local_D"])
-        #expect(rows.first { $0.name == "other-repo" }?.done.isEmpty == true)
-        #expect(SessionsLayout.stateCounts(index: index, filter: filter, now: now)[.done] == 1)
-        #expect(SessionsLayout.stateCounts(index: index, filter: SessionsFilter(), now: now)[.done] == nil)
-    }
-
-    /// T4 hand check: with "Show recently done" on, the Done chip left every lane
-    /// empty, its cards folded behind "Done (1)". A chip that picks the state opens them.
-    @Test func theDoneChipOpensDoneCards() throws {
-        let index = try SessionsFixture.index()
-        var filter = SessionsFilter()
-        filter.showRecentlyDone = true
-        #expect(!SessionsLayout.opens(.done, filter: filter) && !SessionsLayout.opens(.stale, filter: filter))
-        filter.states = [.done]
-        #expect(SessionsLayout.opens(.done, filter: filter) && !SessionsLayout.opens(.stale, filter: filter))
-        let rows = SessionsLayout.rows(index: index, filter: filter, now: now)
-        // Every card the chip leaves is a done one, so all of them would have been folded.
-        #expect(rows.allSatisfy { $0.active.isEmpty && $0.stale.isEmpty })
-        #expect(ids(rows.flatMap(\.done)) == ["local_D"])
-        filter.states = [.stale, .running]
-        #expect(SessionsLayout.opens(.stale, filter: filter))
-        #expect(!SessionsLayout.opens(.running, filter: filter))   // never folded
-    }
-
-    @Test func scoutRunsAppearOnlyWhenAskedFor() throws {
-        let index = try SessionsFixture.index()
-        var filter = SessionsFilter()
-        filter.showScoutRuns = true
-        let rows = SessionsLayout.rows(index: index, filter: filter, now: now)
-        #expect(rows.map(\.name).contains("Scout"))
-        #expect(SessionsLayout.needsYouCount(in: index) == 1)
-    }
-
-    @Test func stateChipsFilterCardsButNotTheirOwnCounts() throws {
-        let index = try SessionsFixture.index()
-        var filter = SessionsFilter()
-        filter.states = [.parked]
-        let rows = SessionsLayout.rows(index: index, filter: filter, now: now)
-        #expect(rows.flatMap(\.active).allSatisfy { $0.state == .parked })
-        #expect(rows.allSatisfy { $0.stale.isEmpty })
-        #expect(SessionsLayout.nowStrip(index: index, filter: filter, now: now).isEmpty)
-        let counts = SessionsLayout.stateCounts(index: index, filter: filter, now: now)
-        #expect(counts == [.needsYou: 1, .running: 1, .waiting: 1, .parked: 4, .stale: 1])
-    }
-
-    @Test(arguments: [
-        ("export", ["local_R"]),
-        ("#77", ["local_W"]),
-        ("w-trace", ["local_S"]),
-        ("release checklist", ["cli:aaaaaaaa-0000-0000-0000-000000000007"]),
-        ("OTHER-REPO", ["local_W", "local_Q", "cli:aaaaaaaa-0000-0000-0000-000000000007"]),
-        ("   ", ["local_A", "local_R", "local_W", "local_C", "local_U", "local_Q",
-                 "cli:aaaaaaaa-0000-0000-0000-000000000007", "local_S"]),
-    ])
-    func searchMatchesTitlePromptBranchPRAndProject(query: String, expected: [String]) throws {
-        let index = try SessionsFixture.index()
-        var filter = SessionsFilter()
-        filter.search = query
-        let found = SessionsLayout.tableRows(index: index, filter: filter, now: now).map(\.id)
-        #expect(Set(found) == Set(expected))
-    }
-
-    @Test func tableRowsDefaultToSeverityThenRecency() throws {
-        let index = try SessionsFixture.index()
-        let rows = SessionsLayout.tableRows(index: index, filter: SessionsFilter(), now: now)
-        #expect(rows.map(\.id) == ["local_A", "local_R", "local_W", "local_C", "local_U", "local_Q",
-                                   "cli:aaaaaaaa-0000-0000-0000-000000000007", "local_S"])
-        #expect(rows.map(\.severity) == rows.map(\.severity).sorted())
-        #expect(rows.first?.projectName == "Example Repo")
-    }
+    // MARK: Ordering
 
     @Test func sessionsThatTieOnEverythingButIdKeepAStableOrder() throws {
-        var object = try SessionsFixture.object()
-        var sessions = try #require(object["sessions"] as? [[String: Any]])
-        let q = try #require(sessions.first { $0["id"] as? String == "local_Q" })
-        var twin = q
+        var twin = try SessionsFixture.rawSession("local_Q")
         twin["id"] = "local_P"  // sorts before "local_Q"
-        sessions.append(twin)
-        object["sessions"] = sessions
-        let index = try SessionIndex.decode(SessionsFixture.encode(object))
+        let index = try SessionsFixture.index(patching: [:], addingSessions: [twin])
         let a = try #require(SessionsFixture.session("local_P", in: index))
         let b = try #require(SessionsFixture.session("local_Q", in: index))
-        #expect(SessionsLayout.severityOrder(a, b))
-        #expect(!SessionsLayout.severityOrder(b, a))
-        #expect(!SessionsLayout.severityOrder(a, a))
-        let row = SessionsLayout.rows(index: index, filter: SessionsFilter(), now: now)
-            .first { $0.name == "other-repo" }
-        #expect(ids(row?.active ?? []).prefix(3) == ["local_W", "local_P", "local_Q"])
+        #expect(SessionsLayout.recencyOrder(a, b))
+        #expect(!SessionsLayout.recencyOrder(b, a))
+        #expect(!SessionsLayout.recencyOrder(a, a))
+        let newer = try #require(SessionsFixture.session("local_R", in: index))
+        #expect(SessionsLayout.recencyOrder(newer, a) && !SessionsLayout.recencyOrder(a, newer))
     }
+
+    // MARK: Who started whom
 
     @Test func parentAndChildrenResolveThroughTheIndex() throws {
         let index = try SessionsFixture.index()
@@ -141,9 +52,79 @@ struct SessionsLayoutTests {
         #expect(SessionsLayout.parent(of: parent, in: index) == nil)
     }
 
+    // MARK: Project names
+
     @Test func anUnknownProjectKeyFallsBackToItsBasename() throws {
         let index = try SessionsFixture.index()
         #expect(SessionsLayout.projectName(for: "/Users/alex/code/zed", in: index) == "zed")
         #expect(SessionsLayout.projectName(for: "/Users/alex/code/example-repo", in: index) == "Example Repo")
+    }
+
+    @Test func aProjectNamedOnlyBySessionsStillGetsItsFolderName() throws {
+        let index = try SessionsFixture.index()
+        #expect(SessionsLayout.projectNames(in: index, home: home)["/Users/alex/code/other-repo"] == "other-repo")
+    }
+
+    @Test func uniqueNamesReadAsWritten() {
+        let names = DisplayName.projectNames(
+            [("/Users/alex/code/example-repo", "Example Repo"), ("/Users/alex/Scout", "Scout")], home: home)
+        #expect(names == ["/Users/alex/code/example-repo": "Example Repo", "/Users/alex/Scout": "Scout"])
+    }
+
+    @Test func sameNamedFoldersGetTheShortestPathThatDiffers() {
+        let names = DisplayName.projectNames(
+            [("/Users/alex/Scout", "Scout"), ("/Users/alex/code/Scout", "Scout")], home: home)
+        #expect(names["/Users/alex/Scout"] == "Scout (~/Scout)")
+        #expect(names["/Users/alex/code/Scout"] == "Scout (code/Scout)")
+    }
+
+    @Test func aDifferentFolderNameIsEnough() {
+        let names = DisplayName.projectNames(
+            [("/Users/alex/code/scout-plugin", "Scout"), ("/Users/alex/Scout", "scout")], home: home)
+        // Names compare without case, so these two clash too.
+        #expect(names["/Users/alex/code/scout-plugin"] == "Scout (scout-plugin)")
+        #expect(names["/Users/alex/Scout"] == "scout (Scout)")
+    }
+
+    @Test func pathsOutsideHomeAndRepeatedKeysAreHandled() {
+        let names = DisplayName.projectNames(
+            [("/srv/a/app", "App"), ("/srv/b/app", "App"), ("/srv/a/app", "Ignored"), ("cloud-group", "App")],
+            home: home)
+        #expect(names["/srv/a/app"] == "App (a/app)")
+        #expect(names["/srv/b/app"] == "App (b/app)")
+        #expect(names["cloud-group"] == "App (cloud-group)")
+        #expect(Set(names.values).count == 3)
+    }
+
+    @Test func trailingSlashesDontCountAndTheFallbackNeverShowsTheHomePath() {
+        let names = DisplayName.projectNames(
+            [("/Users/alex/Scout/", "Scout"), ("/Users/alex/code/Scout", "Scout")], home: home + "/")
+        #expect(names["/Users/alex/Scout/"] == "Scout (~/Scout)")
+        #expect(names["/Users/alex/code/Scout"] == "Scout (code/Scout)")
+        // Two spellings of one folder can't be told apart: both show its
+        // whole path, from `~`, never `/Users/…`.
+        let same = DisplayName.projectNames(
+            [("/Users/alex/a/Scout", "Scout"), ("/Users/alex/a/Scout/", "Scout")], home: home)
+        #expect(same["/Users/alex/a/Scout"] == "Scout (~/a/Scout)")
+        #expect(same["/Users/alex/a/Scout/"] == "Scout (~/a/Scout)")
+        #expect(!same.values.contains { $0.contains(home) })
+    }
+
+    @Test func rowsAndThePaneTellTwoSameNamedProjectsApart() throws {
+        var second = try SessionsFixture.rawSession("local_W")
+        second["id"] = "local_W2"
+        second["project_key"] = "/Users/alex/code/Scout"
+        second["cwd"] = "/Users/alex/code/Scout"
+        second["origin_cwd"] = "/Users/alex/code/Scout"
+        second["cli_session_id"] = "aaaaaaaa-0000-0000-0000-000000000099"
+        let index = try SessionsFixture.index(
+            patching: [:],
+            addingProjects: [["key": "/Users/alex/code/Scout", "name": "Scout", "group_id": NSNull(),
+                              "counts": ["waiting": 1]]],
+            addingSessions: [second])
+        #expect(SessionsLayout.projectName(for: "/Users/alex/code/Scout", in: index, home: home) == "Scout (code/Scout)")
+        #expect(SessionsLayout.projectName(for: "/Users/alex/Scout", in: index, home: home) == "Scout (~/Scout)")
+        let row = try #require(SessionsPage(index: index, home: home).waiting.first { $0.id == "local_W2" })
+        #expect(row.projectName == "Scout (code/Scout)")
     }
 }

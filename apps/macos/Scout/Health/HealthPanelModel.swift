@@ -1,14 +1,8 @@
 import Foundation
 
 /// Everything the Health page shows, worked out from the run ledger and the
-/// doctor's notes. Pure, so it is tested without a view.
+/// doctor's report. Pure, so it is tested without a view.
 nonisolated struct HealthPanelModel: Equatable, Sendable {
-    nonisolated struct FindingGroup: Equatable, Sendable, Identifiable {
-        let group: RunOutcomeDisplay.Group
-        let findings: [RunHealth.Finding]
-        var id: Int { group.rawValue }
-    }
-
     /// One line per run, already in the owner's words.
     nonisolated struct RunLine: Equatable, Sendable, Identifiable {
         let id: String
@@ -35,60 +29,139 @@ nonisolated struct HealthPanelModel: Equatable, Sendable {
 
     enum Tone: Equatable, Sendable { case ok, skipped, warning, problem }
 
-    enum Filter: String, CaseIterable, Identifiable, Sendable {
-        case all, problems
-        var id: String { rawValue }
-        var title: String { self == .all ? "All runs" : "Needs attention" }
+    /// One card on the page: a run-health finding, one of the engine's own problems and warnings
+    /// (with the kind it is worded and grouped by, `HealthPlainWords.issueKind`), or several of
+    /// those that are about one event.
+    nonisolated enum Card: Equatable, Sendable, Identifiable {
+        case finding(RunHealth.Finding)
+        case issue(HealthSummary.Issue, kind: String? = nil)
+        case merged(Merge, [Card])
+
+        var id: String {
+            switch self {
+            case .finding(let finding): "finding:\(finding.id)"
+            case .issue(let issue, _): "issue:\(issue.id)"
+            case .merged(let merge, _): "merged:\(merge.rawValue)"
+            }
+        }
+
+        /// The engine's kind for the card: a finding's id before any ":", an engine warning's kind.
+        /// nil for a merged card, and for a warning the engine gave no id.
+        var kind: String? {
+            switch self {
+            case .finding(let finding): HealthPlainWords.kind(finding.id)
+            case .issue(_, let kind): kind
+            case .merged: nil
+            }
+        }
+
+        /// The findings and warnings the card stands for: itself, or a merged card's parts.
+        var parts: [Card] {
+            if case .merged(_, let parts) = self { return parts }
+            return [self]
+        }
     }
 
-    let severity: DoctorReport.Severity?
-    let headline: String
+    /// Cards that are about one event and are shown as one. Each names the engine kinds it joins;
+    /// only cards the page has already put in the same group are joined.
+    nonisolated enum Merge: String, CaseIterable, Sendable {
+        /// A usage-limit pause and the runs the same limit stopped before it.
+        case pause
+        /// Scout's own code: a change waiting for review and attempts to send one that were stopped.
+        case ownCode
+        /// Runs that ended without recording how.
+        case unrecorded
+        /// Helper scripts that read notes without privacy labels, whatever their risk.
+        case scripts
+
+        var kinds: [String] {
+            switch self {
+            case .pause: [HealthVerdict.pausedFindingID, "runs.recurring"]
+            case .ownCode: ["engine.review_pending", "engine.push_refused"]
+            case .unrecorded: ["slot.fired_silent"]
+            case .scripts: ["privacy.script-raw-kb-read", "privacy.script-raw-kb-read.internal"]
+            }
+        }
+
+        /// Whether a card of each kind has to be there (two different findings about one event),
+        /// or any two cards of these kinds will do (the same finding, raised more than once).
+        var needsEveryKind: Bool {
+            switch self {
+            case .pause, .ownCode: true
+            case .unrecorded, .scripts: false
+            }
+        }
+    }
+
+    /// The cards of one group, in the order the page lists them.
+    nonisolated struct CardGroup: Equatable, Sendable, Identifiable {
+        let group: HealthGroup
+        let cards: [Card]
+        var id: Int { group.rawValue }
+    }
+
+    /// The sentence at the top of the page.
+    let verdict: HealthVerdict
+    /// Every card, sorted by who has to act (`HealthGroup`): run findings first, then the
+    /// engine's own lines. A group with no cards is left out.
+    let cardGroups: [CardGroup]
     let summary: String
-    /// Red and yellow findings, worst first (notes go in `everythingElse`).
-    let groups: [FindingGroup]
-    /// The engine's own problems and warnings (doctor install checks), grouped by kind,
-    /// so the page lists what Settings counts (UI audit R1).
-    let engineIssues: [HealthSummary.Issue]
     /// Engine warnings the owner marked reviewed (UI audit R13): listed apart, counted nowhere.
     let reviewedIssues: [HealthSummary.Issue]
-    /// Run-health notes, then the doctor's informational notes.
-    let everythingElse: [String]
-    let runs: [RunLine]
+    /// The same, as cards the page words like any other.
+    let reviewedCards: [Card]
 
-    /// `doctor` adds the engine's own warnings and its notes; the run findings come from the ledger.
-    init(ledger: RunLedger?, doctor: DoctorReport? = nil, filter: Filter = .all) {
-        let health = ledger?.health
-        let shared = HealthSummary(doctor: doctor, runHealth: .some(health))
-        severity = health.map { _ in shared.severity }
-        headline = Self.headline(runs: health?.severity, shared: shared)
-        let findings = health?.findings ?? []
-        var grouped: [RunOutcomeDisplay.Group: [RunHealth.Finding]] = [:]
-        for finding in findings { grouped[.init(severity: finding.severity), default: []].append(finding) }
-        groups = [RunOutcomeDisplay.Group.red, .yellow].compactMap { g in
-            grouped[g].map { FindingGroup(group: g, findings: $0) }
-        }
-        engineIssues = shared.issues.filter { $0.source == .install && $0.severity != .note }
-        reviewedIssues = shared.reviewed
-        everythingElse = (grouped[.note] ?? []).map(\.summary) + (doctor?.notes ?? [])
+    /// `doctor` adds the engine's own errors, warnings and notes; the run findings come from the ledger.
+    /// `doctorError` is why the engine's own check has no report (nil while it simply hasn't answered).
+    /// The runs themselves are the page's run history (`RunHistory`); a run's line (`line(_:)`) is
+    /// built only when its day is opened.
+    init(ledger: RunLedger?, doctor: DoctorReport? = nil, doctorError: String? = nil, now: Date = Date()) {
         let entries = ledger?.runs ?? []
+        // The same items, groups and counts Settings, the Doctor window and the menu bar show (§4.6.5).
+        let shared = HealthSummary(doctor: doctor, runHealth: .some(ledger?.health), runs: entries, now: now)
+        reviewedIssues = shared.reviewed
         summary = Self.summary(entries)
-        runs = entries
-            .filter { filter == .all || $0.needsAttention }
-            .map(Self.line)
+
+        var sorted: [HealthGroup: [Card]] = [:]
+        for issue in shared.issues { sorted[issue.group, default: []].append(HealthSummary.card(issue)) }
+        sorted = sorted.mapValues(Self.merged)
+        cardGroups = HealthGroup.allCases.compactMap { g in sorted[g].map { CardGroup(group: g, cards: $0) } }
+        reviewedCards = reviewedIssues.map(HealthSummary.card)
+        verdict = HealthVerdict.compose(
+            ledger: ledger,
+            engineCheck: doctor != nil ? .done : doctorError != nil ? .failed : .pending,
+            broken: shared.issues.first { $0.group == .broken }.map(HealthSummary.plainTitle),
+            waiting: shared.count(.waiting),
+            fixes: shared.count(.fix),
+            now: now)
     }
 
-    /// The runs' verdict, then the count every health surface shows: "Scheduled runs need a look · 2 warnings".
-    /// Healthy runs beside engine warnings say both, never a bare "healthy" (R1). When the engine's
-    /// own problem makes the overall verdict worse than the runs' (`HealthSummary.overall`), the
-    /// headline names the engine, as Settings and the Doctor window do: never "Scheduled runs are
-    /// healthy · 1 problem" beside Settings' "Needs attention" (T4 review).
-    static func headline(runs: DoctorReport.Severity?, shared: HealthSummary) -> String {
-        guard let runs else { return RunOutcomeDisplay.overall(nil) }
-        let count = shared.attentionLabel.map { " · \($0)" } ?? ""
-        if shared.overall(doctor: runs) == .red, runs != .red {
-            return "Scout's engine needs attention" + count
+    /// Where a card goes (`HealthGroup`): the engine's group, else the app's fallback table. A merged
+    /// card goes where its first part does; its parts were joined inside one group.
+    static func group(for card: Card, runs: [RunLedgerEntry] = [], now: Date = Date()) -> HealthGroup {
+        switch card {
+        case .finding(let finding):
+            return HealthGroup.of(finding, runs: runs, now: now)
+        case .issue(let issue, _):
+            return issue.group
+        case .merged(_, let parts):
+            return parts.first.map { group(for: $0, runs: runs, now: now) } ?? .waiting
         }
-        return RunOutcomeDisplay.overall(runs) + count
+    }
+
+    /// `cards` with those about one event joined into one (`Merge`), at the place of the first.
+    /// Called on the cards of one group, so a card that needs the owner is never joined to one
+    /// that doesn't.
+    static func merged(_ cards: [Card]) -> [Card] {
+        var out = cards
+        for merge in Merge.allCases {
+            let at = out.indices.filter { i in out[i].kind.map(merge.kinds.contains) ?? false }
+            guard at.count >= 2, let first = at.first else { continue }
+            if merge.needsEveryKind, Set(at.compactMap { out[$0].kind }).count < merge.kinds.count { continue }
+            out[first] = .merged(merge, at.map { out[$0] })
+            for i in at.dropFirst().reversed() { out.remove(at: i) }
+        }
+        return out
     }
 
     static func summary(_ entries: [RunLedgerEntry]) -> String {

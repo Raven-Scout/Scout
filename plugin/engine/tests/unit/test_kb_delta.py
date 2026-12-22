@@ -289,6 +289,19 @@ def test_a_subject_naming_a_hidden_note_is_withheld_from_a_non_owner(tmp_path: P
     assert all("sam" not in s for s in subjects)
 
 
+def test_an_inbox_commit_reads_edited_to_any_reader_but_a_full_one(tmp_path: Path) -> None:
+    """A delegate-inbox subject names the proposal and the owner's decision; no agent learns either (#1039 H7)."""
+    v = build_privacy_vault(tmp_path)
+    with (v / PRIYA).open("a", encoding="utf-8") as fh:
+        fh.write("\nAn agent's line the owner accepted.\n")
+    _commit(v, "inbox: note edit to a note from delegate-a (01J0000000000000000000000A), accepted by the owner")
+    parent = git(v, "rev-parse", "HEAD~1").strip()
+    [mine] = delta(v, "owner", parent, with_diff=False)
+    assert mine.subject.startswith("inbox: note edit")
+    [theirs] = delta(v, "elsewhere", parent, with_diff=False)
+    assert theirs.subject == delta_mod.INBOX_SUBJECT and [p for p, _ in theirs.paths] == [PRIYA]
+
+
 def test_a_broken_hidden_name_scanner_withholds_every_subject(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*_: object) -> None:
         raise RuntimeError("no scanner")

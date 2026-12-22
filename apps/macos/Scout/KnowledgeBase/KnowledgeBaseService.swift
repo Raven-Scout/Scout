@@ -5,10 +5,12 @@ import SwiftUI
 /// Builds and maintains the knowledge-base file tree under
 /// `~/Scout/knowledge-base/`, keeping it in sync via FSEvents.
 ///
-/// Loads on appear and reparses (debounced) on file events, producing a
-/// recursive `KBNode` tree rather than a flat item list, since the KB is an
-/// arbitrarily-nested folder of `.md`/`.yaml` notes the user browses and
-/// edits in place.
+/// Loads on the page's first appearance and reparses (debounced) on file
+/// events, producing a recursive `KBNode` tree rather than a flat item list,
+/// since the KB is an arbitrarily-nested folder of `.md`/`.yaml` notes the
+/// user browses and edits in place. It also holds what the page was showing
+/// (the open note, the open folders), so leaving the page and coming back
+/// lands where the reader left it.
 @MainActor
 final class KnowledgeBaseService: ObservableObject {
     enum State: Equatable {
@@ -35,9 +37,60 @@ final class KnowledgeBaseService: ObservableObject {
     /// Root scanned for the tree: `scoutDirectory/knowledge-base`.
     let kbDirectory: URL
 
+    /// The note open on the page (its path relative to the Scout folder),
+    /// or nil for the overview. Kept here, not in the view: the view is
+    /// rebuilt every time the page is picked.
+    @Published var selectedPath: String? = nil
+    /// The rows open in the tree: folders, and the records group
+    /// (`KBTreeGrouping`). Kept here for the same reason.
+    @Published var expanded: Set<String> = []
+
+    /// What the page shows when no note is open.
+    enum OverviewPane: String, Sendable {
+        /// What Scout wrote lately: where the page opens.
+        case changes
+        /// The map of every note. Its web page is made when this is picked.
+        case map
+        /// The report on unlinked and broken notes.
+        case health
+    }
+    /// Kept here so going from the map to a note and back returns to the
+    /// map. The page sets it back to `.changes` each time it is picked
+    /// (`pageOpened()`), so the map is never the first thing drawn.
+    @Published var overviewPane: OverviewPane = .changes
+
+    /// The page was picked: with no note open it starts on what changed.
+    func pageOpened() {
+        if overviewPane != .changes { overviewPane = .changes }
+    }
+
+    /// The tree as the page draws it: the knowledge folders first, the rest
+    /// in one closed group.
+    var browseTree: [KBNode] { KBTreeGrouping.grouped(tree) }
+
+    /// Open a note: select it and open every row that holds it, so a note
+    /// reached by a link or a search inside the closed group is on screen.
+    func open(_ path: String) {
+        let rows = KBTreeGrouping.rowsToOpen(for: path, in: tree)
+        if !expanded.isSuperset(of: rows) { expanded.formUnion(rows) }
+        selectedPath = path
+    }
+
     private let fileEvents: any FileSystemEventSource
     private var watchTask: Task<Void, Never>?
-    private var reparseTask: Task<Void, Never>?
+    /// Whether file events are arriving: set when a watch starts, cleared
+    /// when its stream ends (the source couldn't watch the folder).
+    private(set) var isWatching = false
+    /// Tells a watch that ended from one that was replaced.
+    private var watchID = 0
+    /// The scan in flight. It is never cancelled for a newer one: a scan
+    /// asked for meanwhile runs when this one has delivered (`rescanWanted`).
+    private var scanTask: Task<Void, Never>?
+    private var rescanWanted = false
+    /// The short wait between a file event and the scan it asks for.
+    private var scanTimer: Task<Void, Never>?
+    /// Scans started since launch (tests check a return to the page starts none).
+    private(set) var scansStarted = 0
 
     /// Directory entries never surfaced in the tree. `nonisolated`: read by the
     /// detached tree build in `buildChildren`.
@@ -49,11 +102,7 @@ final class KnowledgeBaseService: ObservableObject {
     /// read by the detached tree build in `buildChildren`.
     private nonisolated static let visibleExtensions: Set<String> = ["md", "yaml", "yml"]
 
-    /// Unsaved editor drafts, kept across navigation (see `KBDraftStore`).
-    let drafts: KBDraftStore
-
-    init(scoutDirectory: URL, fileEvents: any FileSystemEventSource, drafts: KBDraftStore? = nil) {
-        self.drafts = drafts ?? .shared
+    init(scoutDirectory: URL, fileEvents: any FileSystemEventSource) {
         // `contentsOfDirectory(at:)` returns symlink-resolved file URLs, so
         // resolve the root too. Otherwise, when ~/Scout is a symlink, the tree's
         // node URLs (real path) and this root (symlink path) mismatch — breaking
@@ -63,7 +112,6 @@ final class KnowledgeBaseService: ObservableObject {
         self.scoutDirectory = resolved
         self.kbDirectory = resolved.appendingPathComponent("knowledge-base")
         self.fileEvents = fileEvents
-        self.drafts.protectLab(of: resolved)
     }
 
     /// Answers of `isLabPage`, by path; emptied on every reparse.
@@ -85,15 +133,32 @@ final class KnowledgeBaseService: ObservableObject {
         isLabPage(scoutDirectory.appendingPathComponent(relativePath))
     }
 
-    /// Build the tree and start watching. Call once when the view appears.
+    /// Whether showing the page has to read the knowledge base. Not when
+    /// the tree is in memory and the watcher is keeping it current, and not
+    /// while the first scan is still on its way. A watcher that isn't
+    /// running may have missed changes, and a folder that was missing or
+    /// unreadable is worth another look.
+    nonisolated static func needsScanOnLoad(state: State, isWatching: Bool, scanInFlight: Bool) -> Bool {
+        guard isWatching else { return true }
+        switch state {
+        case .loaded: return false
+        case .idle, .loading: return !scanInFlight
+        case .missing, .failed: return true
+        }
+    }
+
+    /// Build the tree and start watching. Called every time the page
+    /// appears; a return to a tree that is loaded and watched does nothing.
     func load() {
+        guard Self.needsScanOnLoad(state: state, isWatching: isWatching,
+                                   scanInFlight: scanTask != nil) else { return }
         state = .loading
         reparse()
         startWatching()
     }
 
-    /// Re-scan immediately — called by the view after a write (create/delete/
-    /// rename) so the tree reflects the change without waiting on FSEvents.
+    /// Re-scan immediately — called after the app writes a note (an undo of
+    /// a save) so the tree reflects it without waiting on FSEvents.
     func reload() { reparse() }
 
     /// Read a file's full text contents, or nil if unreadable.
@@ -101,11 +166,17 @@ final class KnowledgeBaseService: ObservableObject {
         try? String(contentsOf: url, encoding: .utf8)
     }
 
-    /// Await the currently scheduled reparse — used by tests (and anyone who
-    /// needs the tree/index to reflect disk right now).
+    /// Scan again and wait for it — used by tests (and anyone who needs the
+    /// tree/index to reflect disk right now). With a scan already running,
+    /// this waits for that one and the one queued behind it.
     func reparseAndWait() async {
         reparse()
-        await reparseTask?.value
+        await scanTask?.value
+    }
+
+    /// Wait for the scan in flight, if any, without asking for another.
+    func scanSettled() async {
+        await scanTask?.value
     }
 
     // MARK: - Tree building
@@ -120,45 +191,69 @@ final class KnowledgeBaseService: ObservableObject {
     /// the main actor (a few hundred notes means hundreds of disk reads — doing
     /// that on the main actor on every FSEvent froze the UI, same class of
     /// problem as the activity-heatmap fix); only publishing hops back to main.
+    ///
+    /// A scan in flight is left to finish: cancelling it for each new request
+    /// threw its work away, and with notes being written faster than a scan
+    /// takes, none ever delivered. A request made meanwhile runs one more
+    /// scan when this one lands, however many requests there were.
     private func reparse() {
-        reparseTask?.cancel()
+        guard scanTask == nil else { rescanWanted = true; return }
         let kbDir = kbDirectory
         let scoutDir = scoutDirectory
-        reparseTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { () -> ReparseOutcome in
-                var isDir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: kbDir.path, isDirectory: &isDir),
-                      isDir.boolValue else { return .missing }
-                // Distinguish "directory exists but can't be read" (permissions,
-                // sandbox) from a genuinely empty knowledge base.
-                do { _ = try FileManager.default.contentsOfDirectory(atPath: kbDir.path) }
-                catch { return .failed(error.localizedDescription) }
-                let tree = KnowledgeBaseService.buildChildren(of: kbDir, scoutDirectory: scoutDir)
-                let index = KnowledgeBaseService.buildIndex(tree: tree, scoutDirectory: scoutDir)
-                let stats = KnowledgeBaseService.computeNetworkStats(
-                    tree: tree, index: index, hubCap: KnowledgeBaseService.defaultHubCap)
-                return .loaded(tree, index, stats)
-            }.value
-            guard let self, !Task.isCancelled else { return }
-            // A symlink may point somewhere else now.
-            self.labPageCache = [:]
-            switch result {
-            case .loaded(let tree, let index, let stats):
-                self.tree = tree
-                self.index = index
-                // Seed the cache after both bumps, so the overview's first
-                // read after a reparse is a lookup, not a main-actor pass.
-                self.networkStatsCache = (self.generation, Self.defaultHubCap, stats)
-                self.state = .loaded
-            case .missing:
-                self.tree = []
-                self.index = .empty
-                self.state = .missing(kbDir)
-            case .failed(let message):
-                self.tree = []
-                self.index = .empty
-                self.state = .failed(message)
+        scansStarted += 1
+        scanTask = Task { [weak self] in
+            while true {
+                let result = await Task.detached(priority: .userInitiated) {
+                    KnowledgeBaseService.scan(kbDirectory: kbDir, scoutDirectory: scoutDir)
+                }.value
+                guard let self else { return }
+                self.apply(result, kbDirectory: kbDir)
+                // No suspension between here and clearing `scanTask`, so a
+                // request can't slip in unseen.
+                if self.rescanWanted {
+                    self.rescanWanted = false
+                    self.scansStarted += 1
+                    continue
+                }
+                self.scanTask = nil
+                return
             }
+        }
+    }
+
+    private nonisolated static func scan(kbDirectory kbDir: URL, scoutDirectory scoutDir: URL) -> ReparseOutcome {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: kbDir.path, isDirectory: &isDir),
+              isDir.boolValue else { return .missing }
+        // Distinguish "directory exists but can't be read" (permissions,
+        // sandbox) from a genuinely empty knowledge base.
+        do { _ = try FileManager.default.contentsOfDirectory(atPath: kbDir.path) }
+        catch { return .failed(error.localizedDescription) }
+        let tree = buildChildren(of: kbDir, scoutDirectory: scoutDir)
+        let index = buildIndex(tree: tree, scoutDirectory: scoutDir)
+        let stats = computeNetworkStats(tree: tree, index: index, hubCap: defaultHubCap)
+        return .loaded(tree, index, stats)
+    }
+
+    private func apply(_ result: ReparseOutcome, kbDirectory kbDir: URL) {
+        // A symlink may point somewhere else now.
+        labPageCache = [:]
+        switch result {
+        case .loaded(let tree, let index, let stats):
+            self.tree = tree
+            self.index = index
+            // Seed the cache after both bumps, so the overview's first
+            // read after a reparse is a lookup, not a main-actor pass.
+            networkStatsCache = (generation, Self.defaultHubCap, stats)
+            state = .loaded
+        case .missing:
+            tree = []
+            index = .empty
+            state = .missing(kbDir)
+        case .failed(let message):
+            tree = []
+            index = .empty
+            state = .failed(message)
         }
     }
 
@@ -547,51 +642,27 @@ final class KnowledgeBaseService: ObservableObject {
             paperwork: paperwork.sorted())
     }
 
-    /// Full-text search across note names and contents (from the index's cached
-    /// text — no disk reads), returning a snippet for the first matching line.
-    /// Capped at 30 hits.
-    func searchContent(_ query: String) -> [KBSearchHit] {
-        Self.searchContent(query, tree: tree, index: index)
+    /// The search box's results (`KBSearch`), from the index's cached text:
+    /// no disk reads.
+    func search(_ query: String) -> KBSearchResults {
+        KBSearch.search(query, tree: tree, index: index)
     }
 
-    /// `searchContent` over a snapshot of the tree and index, so the sidebar
-    /// search can run it off the main actor.
+    /// Every hit of `search`, in the order shown.
+    func searchContent(_ query: String) -> [KBSearchHit] {
+        search(query).all
+    }
+
+    /// `search` over a snapshot of the tree and index, so the search box
+    /// can run it off the main actor.
     nonisolated static func searchContent(_ query: String, tree: [KBNode], index: KBIndex) -> [KBSearchHit] {
-        let q = query.lowercased()
-        guard q.count >= 2 else { return [] }
+        KBSearch.search(query, tree: tree, index: index).all
+    }
 
-        // A query that is exactly a tag (typed, or arrived from a chip click)
-        // matches tag occurrences, not substrings — otherwise `#RELONE` also
-        // reports every `#RELONEX` note, and tags are short enough that the
-        // collisions are common.
-        let tag = KBTag.normalized(query.trimmingCharacters(in: .whitespaces))
-        let matches: (String) -> Bool = if let tag {
-            { KBTag.tags(in: $0).contains(tag) }
-        } else {
-            { $0.lowercased().contains(q) }
-        }
-
-        var hits: [KBSearchHit] = []
-        for file in tree.flatMap(\.allFiles) where file.ext == "md" {
-            // A tag query is about content, so don't let a filename that merely
-            // contains the letters masquerade as a hit.
-            let nameMatch = tag == nil && (file.displayName.lowercased().contains(q)
-                || file.relativePath.lowercased().contains(q))
-            guard let text = index.textByFile[file.relativePath] else {
-                if nameMatch {
-                    hits.append(KBSearchHit(path: file.relativePath, name: file.displayName, snippet: ""))
-                }
-                continue
-            }
-            if let line = text.components(separatedBy: "\n").first(where: matches) {
-                hits.append(KBSearchHit(path: file.relativePath, name: file.displayName,
-                                        snippet: line.trimmingCharacters(in: .whitespaces).prefix(120).description))
-            } else if nameMatch {
-                hits.append(KBSearchHit(path: file.relativePath, name: file.displayName, snippet: ""))
-            }
-            if hits.count >= 30 { break }
-        }
-        return hits
+    /// How many other notes link to `relPath`: the "Linked from" count,
+    /// without the excerpts `backlinks(for:)` reads.
+    func backlinkCount(for relPath: String) -> Int {
+        index.resolvedOut.reduce(0) { $0 + ($1.key != relPath && $1.value.contains(relPath) ? 1 : 0) }
     }
 
     // MARK: - Watching
@@ -599,21 +670,36 @@ final class KnowledgeBaseService: ObservableObject {
     private func startWatching() {
         watchTask?.cancel()
         let stream = fileEvents.events(for: kbDirectory)
+        watchID &+= 1
+        let id = watchID
+        isWatching = true
         watchTask = Task { [weak self] in
-            var debounce: Task<Void, Never>?
             for await _ in stream {
-                guard self != nil else { return }
-                debounce?.cancel()
-                debounce = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    self?.reparse()
-                }
+                guard let self else { return }
+                self.scanSoon()
             }
+            // The stream ended by itself: nothing is watching any more, so
+            // the next visit to the page scans again.
+            if let self, self.watchID == id { self.isWatching = false }
+        }
+    }
+
+    /// Scan a quarter of a second after the first of a burst of file events,
+    /// so the burst costs one scan. The wait is never restarted by a later
+    /// event: notes written without a pause still reach the tree.
+    private func scanSoon() {
+        guard scanTimer == nil else { return }
+        scanTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self else { return }
+            self.scanTimer = nil
+            self.reparse()
         }
     }
 
     deinit {
         watchTask?.cancel()
-        reparseTask?.cancel()
+        scanTimer?.cancel()
+        scanTask?.cancel()
     }
 }

@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from pathlib import Path
 
 from scout.agent_runtimes.base import SandboxPaths
 from scout.kb.hook_paths import SANDBOX_SWITCH_NAME
+from scout.sandbox import backend
 from scout.sandbox import profile as sbx
 
 STATUS_EXIT = {"enforced": 0, "failed": 3, "unavailable": 6, "off": 7, "conflict": 8}
@@ -102,19 +104,34 @@ def precheck(
     Reads the switch and the Claude settings files only: no subprocess, no temp files. None means the profile has to
     be built and self-tested to tell ``enforced`` from ``failed`` (:func:`prepare`).
     """
-    import sys
-
     env = os.environ if env is None else env
     on, source = switch(env)
     if not on:
         return Prepared("off", f"turned off ({source})")
     if not available():
-        where = platform or sys.platform
-        why = "no sandbox-exec" if where == "darwin" else f"no OS write sandbox for {where} yet"
-        return Prepared("unavailable", why)
+        # No backend for this platform, or its tool is missing: the documented no-sandbox mode, never a refusal.
+        return Prepared("unavailable", backend.for_platform(platform or sys.platform).unavailable_reason())
     if sbx.claude_sandbox_enabled(vault, env):
         return Prepared("conflict", "Claude Code's own Bash sandbox is on (sandbox.enabled), and the two can't nest")
     return None
+
+
+def remember_plugin_folders(vault: Path | None, env: Mapping[str, str]) -> None:
+    """Keep the plugin folders this run protects in the owner's state, for its hooks and for a later run that can't
+    read Claude Code's own list (:mod:`scout.kb.plugin_folders`). Never stops a run: a failure is said on stderr, which
+    the runners log."""
+    try:
+        from scout.kb import hook_paths, plugin_folders
+
+        store = hook_paths.plugin_folders_store_path(env)
+        scan = hook_paths.plugin_scan(vault, env)
+        scan.places()  # past the profile's limit, it keeps only what fits
+        now = scan.known
+        if now != plugin_folders.load(store, vault):
+            plugin_folders.save(store, vault, now, home=hook_paths.account_home())
+    except Exception as e:  # noqa: BLE001 - the profile reads the folders again, and that failing does stop the run
+        if env.get("SCOUT_SANDBOX_STATUS") != "enforced":  # inside a run the sandbox refuses the write, as it should
+            print(f"[scout:plugin-folders] couldn't keep the list: {e!r}", file=sys.stderr)
 
 
 def prepare(
@@ -135,6 +152,7 @@ def prepare(
     is the run's own ``HOME`` (:mod:`scout.agent_runtimes.run_home`): the switch and Claude's settings are still read
     from ``env``, and the profile is built for ``env`` with ``HOME`` set to it, as the run will see it."""
     env = os.environ if env is None else env
+    remember_plugin_folders(vault, env)
     decided = precheck(vault, env, available=available, platform=platform)
     if decided is not None:
         return decided
@@ -143,7 +161,8 @@ def prepare(
         text = sbx.build_profile(vault, build_env, runtime_paths=runtime_paths, runtime_id=runtime_id)
     except sbx.ProfileError as e:
         return Prepared("failed", str(e))
+    box = backend.current()  # the backend the self-test runs the profile in (sbx.self_test asks the same)
     problem = self_test(text)
     if problem is not None:
         return Prepared("failed", f"self-test: {problem}")
-    return Prepared("enforced", "sandbox-exec, self-test ok", text)
+    return Prepared("enforced", f"{box.name}, self-test ok", text)

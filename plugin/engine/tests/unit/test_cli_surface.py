@@ -184,6 +184,8 @@ def test_connectors_show_unknown_key_is_a_config_error() -> None:
     assert result.exit_code != 0
     assert isinstance(result.exception, ConfigError)
     assert "unknown connector: not-a-connector" in str(result.exception)
+    assert "(known: " in str(result.exception)
+    assert "github" in str(result.exception)
 
 
 def test_connectors_reload_reports_success() -> None:
@@ -696,6 +698,28 @@ def test_notify_telegram_transport_error_exits_two(monkeypatch: pytest.MonkeyPat
 # ---------------------------------------------------------------------------
 # bootstrap
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["bootstrap", "install"],
+        ["bootstrap", "upgrade"],
+        ["bootstrap", "migrate-legacy"],
+        ["bootstrap", "auto"],
+        ["self-update", "run"],
+        ["self-update", "check"],
+    ],
+)
+def test_bootstrap_and_self_update_options_all_have_help(argv: list[str]) -> None:
+    """Every option on these commands describes itself in --help (#1129)."""
+    import typer.main
+
+    command = typer.main.get_command(cli.app)
+    for name in argv:
+        command = command.commands[name]  # type: ignore[attr-defined]
+    blank = [param.name for param in command.params if not (param.help or "").strip()]
+    assert blank == [], f"{' '.join(argv)} options without help: {blank}"
 
 
 def _install_argv(*extra: str) -> list[str]:
@@ -1544,3 +1568,37 @@ def test_tui_without_textual_raises_actionable_error(monkeypatch: pytest.MonkeyP
     assert result.exit_code != 0
     assert isinstance(result.exception, ActionItemError)
     assert ".[full]" in str(result.exception)
+
+
+def test_action_items_commands_all_have_help_text() -> None:
+    import typer.main
+
+    group = typer.main.get_command(cli.app).commands["action-items"]
+    blank = [name for name, cmd in group.commands.items() if not cmd.hidden and not (cmd.help or "").strip()]
+    assert blank == []
+
+
+def test_session_planning_action_items_and_schedule_install_options_have_help() -> None:
+    import typer.main
+
+    root = typer.main.get_command(cli.app)
+    # bootstrap and self-update are out of scope for #1097.
+    allowlist = {"bootstrap", "self-update"}
+    blank: list[str] = []
+    for group_name in ("session", "planning", "action-items", "schedule"):
+        group = root.commands[group_name]
+        for cmd_name, cmd in group.commands.items():
+            if cmd.hidden or cmd_name in allowlist:
+                continue
+            if group_name == "schedule" and not cmd_name.startswith("install-"):
+                continue
+            if group_name == "session" and cmd_name != "list":
+                continue
+            if group_name == "action-items" and cmd_name != "list":
+                continue
+            for param in cmd.params:
+                if getattr(param, "hidden", False):
+                    continue
+                if param.opts and not (getattr(param, "help", None) or "").strip():
+                    blank.append(f"{group_name} {cmd_name} {param.opts[0]}")
+    assert blank == []

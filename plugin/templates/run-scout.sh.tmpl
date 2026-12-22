@@ -80,15 +80,16 @@ if [ ! -r "$LOCK_LIB" ]; then
 fi
 # shellcheck source=scripts/scout-lock.sh
 . "$LOCK_LIB"
-if ! scout_lock_acquire; then
-    scout_record_skip skipped_lock
+scout_run_begin
+if ! scout_step lock scout_lock_acquire; then
+    scout_lock_lost
     exit 0
 fi
-if ! scout_redundant_wait_guard; then
+if ! scout_step redundant_wait scout_redundant_wait_guard; then
     scout_record_skip skipped_redundant
     exit 0
 fi
-if ! scout_lease_acquire; then
+if ! scout_step lease scout_lease_acquire; then
     scout_record_skip "$SCOUT_LEASE_SKIP"
     exit 0
 fi
@@ -162,35 +163,20 @@ Important:
 
 echo "=== {{INSTANCE_NAME}} run starting at $(date) ===" >> "$LOG_FILE"
 
-# Pre-session hooks — gather data before Claude starts (saves tool calls inside the session).
-# These write to .scout-cache/ for the skill files to consume.
-PRE_FILTER="$SCOUT_DIR/hooks/kb-pre-filter.sh"
-if [ -x "$PRE_FILTER" ]; then
-    "$PRE_FILTER" "$MODE" >> "$LOG_FILE" 2>&1 || true
-fi
-PRE_SESSION="$SCOUT_DIR/scripts/pre-session-data.sh"
-if [ -x "$PRE_SESSION" ]; then
-    "$PRE_SESSION" "$MODE" >> "$LOG_FILE" 2>&1 || true
-fi
-CC_CACHE="$SCOUT_DIR/scripts/cc-session-cache.sh"
-if [ -x "$CC_CACHE" ]; then
-    "$CC_CACHE" 24 >> "$LOG_FILE" 2>&1 || true
-fi
-# Daily-file completeness invariant — if today's action-items file doesn't
-# exist yet, materialize it verbatim from the most recent daily file so no
-# session (or app surface) ever sees a missing/stub list. No-op when present.
-MATERIALIZE="$SCOUT_DIR/scripts/materialize-daily-file.sh"
-if [ -x "$MATERIALIZE" ]; then
-    "$MATERIALIZE" >> "$LOG_FILE" 2>&1 || true
-fi
-
 # Budget check — skip if we're over the spending threshold
 BUDGET_CHECK="$SCOUT_DIR/scripts/budget-check.sh"
 if [ -x "$BUDGET_CHECK" ]; then
     # SCOUT_BUDGET_SLOT: the back-offs read this slot's runtime's rows only (plan 2F.2), so a quota one
     # provider hit doesn't pause another's slots. An env var, not a flag, so an older engine just ignores it.
-    if ! SCOUT_BUDGET_SLOT="$MODE" "$BUDGET_CHECK" --verbose >> "$LOG_FILE" 2>&1; then
+    BUDGET_RC=0
+    BUDGET_OUT="$(SCOUT_BUDGET_SLOT="$MODE" scout_step budget_check "$BUDGET_CHECK" --verbose 2>&1)" || BUDGET_RC=$?
+    [ -n "$BUDGET_OUT" ] && printf '%s\n' "$BUDGET_OUT" >> "$LOG_FILE"
+    if [ "$BUDGET_RC" -ne 0 ]; then
         echo "=== Budget check: skipping this run ===" >> "$LOG_FILE"
+        # Why, from the check's `skip_reason:` line, for the skip's ledger row: the scheduler offers the slot
+        # again after a limit that lifts by itself, never after a cost cap. An older engine prints none.
+        SCOUT_SKIP_REASON="$(sed -n 's/^\[budget-check\] skip_reason: \([a-z_]*\)$/\1/p' <<<"$BUDGET_OUT" | tail -n 1)"
+        export SCOUT_SKIP_REASON
         scout_record_skip skipped_budget
         exit 0
     fi
@@ -204,7 +190,7 @@ fi
 # skipped_budget when the runtime is past its daily token ceiling. For claude-code the check is
 # the gate probe below and nothing more. An engine without the command (exit 2) launches claude
 # directly, as before.
-SCOUT_AGENT_RUNTIME="$("$SCOUTCTL_BIN" agent-runtime resolve --slot "$MODE" 2>>"$LOG_FILE" || true)"
+SCOUT_AGENT_RUNTIME="$(scout_step runtime_resolve "$SCOUTCTL_BIN" agent-runtime resolve --slot "$MODE" 2>>"$LOG_FILE" || true)"
 # Anything but one runtime id (lower-case letters, digits, dashes) is a failed resolve.
 case "$SCOUT_AGENT_RUNTIME" in
     *[!a-z0-9-]*) echo "=== agent runtime resolve gave no runtime id: $SCOUT_AGENT_RUNTIME ===" >> "$LOG_FILE"; SCOUT_AGENT_RUNTIME="" ;;
@@ -243,7 +229,7 @@ fi
 GATE_RC=127
 if [ -x "$SCOUTCTL_BIN" ]; then
     GATE_RC=0
-    "$SCOUTCTL_BIN" gates probe --cached --vault "$SCOUT_DIR" --claude-bin "$CLAUDE_BIN" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} >> "$LOG_FILE" 2>&1 || GATE_RC=$?
+    scout_step gate_probe "$SCOUTCTL_BIN" gates probe --cached --vault "$SCOUT_DIR" --claude-bin "$CLAUDE_BIN" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} >> "$LOG_FILE" 2>&1 || GATE_RC=$?
 fi
 if [ "$GATE_RC" -eq 4 ] || [ "$GATE_RC" -eq 5 ]; then
     GATE_CAUSE=endpoint
@@ -265,7 +251,7 @@ fi
 SANDBOX_HOME_ARGS=()
 if [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
     HOME_RC=0
-    SCOUT_AGENT_HOME="$("$SCOUTCTL_BIN" agent-runtime home prepare --runtime "$SCOUT_AGENT_RUNTIME" --owner-pid "$$" 2>>"$LOG_FILE")" || HOME_RC=$?
+    SCOUT_AGENT_HOME="$(scout_step agent_home "$SCOUTCTL_BIN" agent-runtime home prepare --runtime "$SCOUT_AGENT_RUNTIME" --owner-pid "$$" 2>>"$LOG_FILE")" || HOME_RC=$?
     if [ "$HOME_RC" -ne 0 ]; then
         SCOUT_AGENT_HOME=""
         echo "=== agent runtime $SCOUT_AGENT_RUNTIME: its per-run HOME couldn't be made (exit $HOME_RC; see above) — skipping this run ===" >> "$LOG_FILE"
@@ -300,7 +286,7 @@ if [ "$SANDBOX_RC" -ne 7 ] && [ -x "$SCOUTCTL_BIN" ]; then
     SANDBOX_RC=0
     # SCOUT_CLAUDE_BIN: the claude this runner starts, whose install the profile protects even when it isn't on
     # the scheduler's PATH (nvm, npm-global, connectors.inputs.claude_bin).
-    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} ${SANDBOX_HOME_ARGS[@]+"${SANDBOX_HOME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
+    SCOUT_SANDBOX_PROFILE="$(SCOUT_CLAUDE_BIN="$CLAUDE_BIN" scout_step sandbox_profile "$SCOUTCTL_BIN" sandbox profile --vault "$SCOUT_DIR" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} ${SANDBOX_HOME_ARGS[@]+"${SANDBOX_HOME_ARGS[@]}"} 2>>"$LOG_FILE")" || SANDBOX_RC=$?
 fi
 case "$SANDBOX_RC" in
     0) SCOUT_SANDBOX_STATUS=enforced ;;
@@ -337,12 +323,13 @@ echo "=== write sandbox: $SCOUT_SANDBOX_STATUS ===" >> "$LOG_FILE"
 
 AGENT_EXEC=1
 AGENT_RC=0
-"$SCOUTCTL_BIN" agent-runtime check --slot "$MODE" --runtime "$SCOUT_AGENT_RUNTIME" ${AGENT_BIN_ARGS[@]+"${AGENT_BIN_ARGS[@]}"} >> "$LOG_FILE" 2>&1 || AGENT_RC=$?
+scout_step runtime_check "$SCOUTCTL_BIN" agent-runtime check --slot "$MODE" --runtime "$SCOUT_AGENT_RUNTIME" ${AGENT_BIN_ARGS[@]+"${AGENT_BIN_ARGS[@]}"} >> "$LOG_FILE" 2>&1 || AGENT_RC=$?
 if [ "$AGENT_RC" -eq 2 ] && [ "$SCOUT_AGENT_RUNTIME" = claude-code ]; then
     echo "=== agent runtime: this engine has no agent-runtime command — launching claude directly ===" >> "$LOG_FILE"
     AGENT_EXEC=0
 elif [ "$AGENT_RC" -eq 4 ]; then
     echo "=== agent runtime $SCOUT_AGENT_RUNTIME: past its daily token ceiling — skipping this run ===" >> "$LOG_FILE"
+    export SCOUT_SKIP_REASON=token_cap  # a cap the owner set: the slot is not offered again
     scout_record_skip skipped_budget
     exit 0
 elif [ "$AGENT_RC" -ne 0 ]; then
@@ -361,7 +348,7 @@ MODEL_RUNTIME_ARGS=()
 if [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
     MODEL_RUNTIME_ARGS=(--runtime "$SCOUT_AGENT_RUNTIME")
 fi
-SCOUT_MODEL="$("$SCOUTCTL_BIN" model resolve --slot "$MODE" ${MODEL_RUNTIME_ARGS[@]+"${MODEL_RUNTIME_ARGS[@]}"} 2>>"$LOG_FILE" || true)"
+SCOUT_MODEL="$(scout_step model_resolve "$SCOUTCTL_BIN" model resolve --slot "$MODE" ${MODEL_RUNTIME_ARGS[@]+"${MODEL_RUNTIME_ARGS[@]}"} 2>>"$LOG_FILE" || true)"
 if [ -z "$SCOUT_MODEL" ] && [ "$SCOUT_AGENT_RUNTIME" != claude-code ]; then
     echo "=== model resolve failed for $SCOUT_AGENT_RUNTIME — skipping this run (opus is Claude Code's) ===" >> "$LOG_FILE"
     scout_record_skip skipped_runtime
@@ -375,6 +362,12 @@ fi
 export SCOUT_MODEL
 echo "=== model: $SCOUT_MODEL ===" >> "$LOG_FILE"
 
+# The sign-in check, then the pre-session hooks (#922; scripts/scout-lock.sh). Last before the
+# session, after every gate above, so a run that is skipped or can't sign in never pays for them;
+# each hook has a time budget, and one that runs past it is stopped and the run goes on with what
+# it left from earlier runs. The hooks write .scout-cache/ for the skill files to consume.
+scout_prepare_session
+
 # The session's --name. Every retry attempt gets the same one, so the cost step
 # below can find each attempt's transcript by it.
 RUN_NAME="{{INSTANCE_NAME_LOWER}}-${MODE}-$(date +%Y%m%d-%H%M)"
@@ -384,7 +377,7 @@ RUN_NAME="{{INSTANCE_NAME_LOWER}}-${MODE}-$(date +%Y%m%d-%H%M)"
 # shell's memory, never in a file, so nothing the session does can change it.
 SCOUT_INTEGRITY_START=""
 if [ -x "$SCOUTCTL_BIN" ]; then
-    SCOUT_INTEGRITY_START="$("$SCOUTCTL_BIN" sandbox snapshot --vault "$SCOUT_DIR" 2>>"$LOG_FILE" || true)"
+    SCOUT_INTEGRITY_START="$(scout_step integrity_snapshot "$SCOUTCTL_BIN" sandbox snapshot --vault "$SCOUT_DIR" 2>>"$LOG_FILE" || true)"
 fi
 START_TIME=$(date +%s)
 # The run's start on a clock that stops while the host sleeps (scout-lock.sh's
@@ -406,7 +399,7 @@ if [ "$AGENT_EXEC" -eq 1 ]; then
     # stays the CLI's parent, waits on it and passes its exit code back (plan 2F.1). For claude-code that CLI is claude with the else branch's argv, word for word
     # (tests/unit/test_agent_runtime_cli.py). SCOUT_AGENT_BIN is only for the wrapper's messages.
     cd "$SCOUT_DIR" && SCOUTCTL_BIN="$SCOUTCTL_BIN" SCOUT_SANDBOX_PROFILE="$SCOUT_SANDBOX_PROFILE" SCOUT_RUN_TYPE="$MODE" SCOUT_RUN_STARTED="$START_TIME" SCOUT_AGENT_BIN="$CLAUDE_BIN" \
-        "$SCOUT_DIR/scripts/claude-with-retry.sh" \
+        scout_step session "$SCOUT_DIR/scripts/claude-with-retry.sh" \
         "$LOG_FILE" \
         "$SCOUTCTL_BIN" agent-runtime exec --runtime "$SCOUT_AGENT_RUNTIME" ${AGENT_BIN_ARGS[@]+"${AGENT_BIN_ARGS[@]}"} \
         --model "$SCOUT_MODEL" \
@@ -416,7 +409,7 @@ if [ "$AGENT_EXEC" -eq 1 ]; then
         || EXIT_CODE=$?
 else
     cd "$SCOUT_DIR" && SCOUTCTL_BIN="$SCOUTCTL_BIN" SCOUT_SANDBOX_PROFILE="$SCOUT_SANDBOX_PROFILE" SCOUT_RUN_TYPE="$MODE" SCOUT_RUN_STARTED="$START_TIME" \
-        "$SCOUT_DIR/scripts/claude-with-retry.sh" \
+        scout_step session "$SCOUT_DIR/scripts/claude-with-retry.sh" \
         "$LOG_FILE" \
         "$CLAUDE_BIN" \
         --permission-mode auto \
@@ -451,7 +444,7 @@ SCOUT_INTEGRITY=unchecked
 if [ -n "$SCOUT_INTEGRITY_START" ]; then
     INTEGRITY_RC=0
     SCOUT_INTEGRITY=error
-    printf '%s' "$SCOUT_INTEGRITY_START" | "$SCOUTCTL_BIN" sandbox verify --vault "$SCOUT_DIR" --label "$MODE" >> "$LOG_FILE" 2>&1 || INTEGRITY_RC=$?
+    printf '%s' "$SCOUT_INTEGRITY_START" | scout_step integrity_verify "$SCOUTCTL_BIN" sandbox verify --vault "$SCOUT_DIR" --label "$MODE" >> "$LOG_FILE" 2>&1 || INTEGRITY_RC=$?
     case "$INTEGRITY_RC" in
         0) SCOUT_INTEGRITY=clean ;;
         10) SCOUT_INTEGRITY=restored ;;
@@ -484,13 +477,13 @@ fi
 # contract). Deterministic — does not depend on the session prompt complying.
 POST_BACKFILL="$SCOUT_DIR/scripts/post-session-backfill.sh"
 if [ -x "$POST_BACKFILL" ]; then
-    "$POST_BACKFILL" >> "$LOG_FILE" 2>&1 || true
+    scout_step post_session_backfill "$POST_BACKFILL" >> "$LOG_FILE" 2>&1 || true
 fi
 
 # Record what changed in Scout's own brain (the changes map). Reads the vault's git log from
 # where the last scan stopped, so commits made while runs were skipped are still read;
 # idempotent, never fatal, and it writes no session content.
-"$SCOUTCTL_BIN" changes scan >> "$LOG_FILE" 2>&1 || true
+scout_step changes_scan "$SCOUTCTL_BIN" changes scan >> "$LOG_FILE" 2>&1 || true
 
 # Record how this run ended, out-of-band. This has to be a runner step, not a
 # session step: the failure being watched for is a run that never reaches its
@@ -502,7 +495,7 @@ OUTCOME="$SCOUT_DIR/scripts/run-outcome.sh"
 if [ -x "$OUTCOME" ]; then
     # SCOUT_RUN_NAME: the run's events file, for a runtime that keeps one (its denied calls, plan 2F.1).
     export SCOUT_RUN_NAME="$RUN_NAME"
-    "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true
+    scout_step outcome "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true
 fi
 
 # Regenerate the connector-health surface from the runner, for the same reason:
@@ -511,7 +504,7 @@ fi
 # current (showing alerts that later runs already resolved). The engine does the
 # roll-up and says in this log when it had nothing to rewrite. Never fatal.
 if [ -x "$SCOUTCTL_BIN" ]; then
-    "$SCOUTCTL_BIN" connector-health-report >> "$LOG_FILE" 2>&1 || true
+    scout_step connector_health "$SCOUTCTL_BIN" connector-health-report >> "$LOG_FILE" 2>&1 || true
 else
     echo "connector-health roll-up skipped: scoutctl not found at $SCOUTCTL_BIN" >> "$LOG_FILE"
 fi
@@ -522,7 +515,7 @@ fi
 # the budget check counts in place of the session's row. Without that command (an
 # older engine), the old fallback row with $0, so a failed run still leaves a row.
 COST_TRACKER="$SCOUT_DIR/scripts/write-session-cost.sh"
-if [ -x "$SCOUTCTL_BIN" ] && "$SCOUTCTL_BIN" budget record-run "$MODE" --name "$RUN_NAME" \
+if [ -x "$SCOUTCTL_BIN" ] && scout_step record_cost "$SCOUTCTL_BIN" budget record-run "$MODE" --name "$RUN_NAME" \
     --started "$START_TIME" --cap {{MAX_BUDGET}} --exit-code "$EXIT_CODE" >> "$LOG_FILE" 2>&1; then
     :
 elif [ -x "$COST_TRACKER" ]; then
@@ -535,5 +528,5 @@ fi
 # A failure is recorded for run health and `scoutctl bootstrap doctor`; it never changes this
 # run's exit code.
 if [ -x "$SCOUTCTL_BIN" ] && [ -f "$SCOUT_DIR/.scout-state/delegate-mirrors.json" ]; then
-    "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true
+    scout_step delegate_sync "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true
 fi

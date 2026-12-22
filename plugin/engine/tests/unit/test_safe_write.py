@@ -411,7 +411,6 @@ def _append_cases(tmp_path: Path) -> list[tuple[str, Path, Any]]:
     from scout.hooks import session_tokens
     from scout.kb import lint
     from scout.planning import calibration
-    from scout.scripts import run_cost
 
     v = tmp_path / "vault"
     logs = v / ".scout-logs"
@@ -419,7 +418,6 @@ def _append_cases(tmp_path: Path) -> list[tuple[str, Path, Any]]:
     return [
         ("changes store", logs / "changes.jsonl", lambda: store._append(logs / "changes.jsonl", {"a": 1})),
         ("kb lint", logs / "kb-lint.jsonl", lambda: lint._append_jsonl(logs / "kb-lint.jsonl", [{"a": 1}])),
-        ("run cost", logs / "tokens.jsonl", lambda: run_cost._append(logs / "tokens.jsonl", [{"a": 1}])),
         ("calibration", calibration.log_path(v), lambda: calibration.append_entry({"a": 1}, data_dir=v)),
         ("session tokens", session_tokens._tracker_path(v), lambda: session_tokens._append_row({"a": 1}, v)),
     ]  # fmt: skip
@@ -435,6 +433,37 @@ def test_every_append_writer_refuses_a_planted_log_link(
             append()
         _untouched(victim)
         assert log.is_symlink(), name
+
+
+def test_the_usage_tracker_writers_replace_a_planted_link(
+    tmp_path: Path, victim: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``usage-tracker.jsonl`` is written through ``scout.jsonl_log`` (#939), as ``run-events.jsonl`` is: a link a
+    run put at the name is removed and a plain file made, so the link's target is never written and the budget
+    gate still sees the row."""
+    from datetime import UTC, datetime
+
+    from scout.hooks import session_tokens
+    from scout.scripts import rate_limit_reset, run_cost
+
+    v = tmp_path / "vault"
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    log = v / ".scout-logs" / "usage-tracker.jsonl"
+    log.parent.mkdir(parents=True)
+    writers = [
+        lambda: run_cost._append(log, [{"a": 1}]),
+        lambda: rate_limit_reset.write_runtime_limit_row(
+            v, runtime="codex", log=tmp_path / "run.log", detail="x", resets_at=None, now=datetime.now(UTC)
+        ),
+        lambda: session_tokens.record_run_cost(v, mode="research", session_id="s", cost_usd=1.0, model=""),
+    ]
+    for append in writers:
+        log.unlink(missing_ok=True)
+        _plant(log, victim)
+        append()
+        _untouched(victim)
+        _regular(log)
+        assert len(log.read_text().splitlines()) == 1
 
 
 def test_the_heartbeat_runner_log_replaces_a_planted_link(
@@ -560,6 +589,7 @@ REVIEWED: dict[str, str] = {
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
     "scout/repo_sync.py::_merge3::write_bytes": _TMP,
     "scout/scripts/three_way_merge.py::three_way_merge::write_text": _TMP,
+    "scout/replay/cli.py::_show::os.open": "os.devnull, write-only: quiets stdout after a broken pipe",
     "scout/sandbox/broker.py::_open_dir::os.open": "_DIR_FLAGS is O_RDONLY | O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_step::os.open": "_DIR_FLAGS: a read-only folder fd, O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_open_file::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",
@@ -572,14 +602,25 @@ REVIEWED: dict[str, str] = {
     # runs folder, a protected tree no run can write; copytree refuses an existing dest and copies links as links.
     "scout/agent_runtimes/run_home.py::_clone::shutil.copytree": "a new, unguessable run home in the 0700 runs folder",
     "scout/setup_wizard.py::TtyPrompter.open::os.open": "/dev/tty, the controlling terminal",
+    # The note index (#940): a derived SQLite file in the owner's protected folder, never the vault. The folder is
+    # walked to without following a link (owner_folder), and SQLite's own writes can't go through safe_write.
+    "scout/kb/owner_folder.py::open_owner_folder::os.open": "_DIR: the account's home, a read-only folder fd",
+    "scout/kb/note_index.py::_check_sides::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a check, never a write",
+    "scout/kb/read.py::read_no_follow::os.open": "_NO_FOLLOW: O_RDONLY | O_NOFOLLOW, a read, never a write",
+    "scout/kb/note_index.py::_connect::os.open": "the index, O_NOFOLLOW under a no-follow 0700 folder fd, then fstat",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
+    # The capped append-only logs (run-events.jsonl, engine-errors.jsonl, #941): O_APPEND | O_NOFOLLOW |
+    # O_NONBLOCK, and a fd that isn't a regular file with one link is closed, the name unlinked and made O_EXCL.
+    "scout/jsonl_log.py::_open::os.open": "O_NOFOLLOW | O_NONBLOCK, link or non-file replaced, O_EXCL recreate",
+    "scout/safe_write.py::open_read::os.open": "O_RDONLY | O_NONBLOCK (O_NOFOLLOW unless asked): a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
+    "scout/scripts/env_reference.py::main::write_text": _RELEASE,  # docs/reference/environment.md (#943)
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,
+    "scout/scripts/release_ci.py::check::write_text": _RELEASE,  # ci-summary.md beside release.sh's release notes
     "scout/scripts/release_notes.py::main::write_text": _RELEASE,
     "scout/scripts/schedule_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/versioning.py::set_version::write_text": _RELEASE,
-    "scout/scripts/versioning.py::_promote::write_text": _RELEASE,
 }
 
 

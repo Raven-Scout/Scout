@@ -28,8 +28,6 @@ nonisolated struct ChangeMarker: Equatable, Sendable, Identifiable {
     let id: String
     let date: Date
     let tone: VerdictTone
-    /// True when the reason for the change was inferred rather than recorded: the marker is drawn hollow.
-    let hollow: Bool
 }
 
 /// The numbers behind the engagement trend. Pure: today and the calendar come in as values.
@@ -62,7 +60,7 @@ nonisolated enum TrendModel {
         return changes
             .filter { window.contains($0.ts) }
             .sorted { $0.ts < $1.ts }
-            .map { ChangeMarker(id: $0.id, date: $0.ts, tone: tone($0.test), hollow: $0.why.inferred) }
+            .map { ChangeMarker(id: $0.id, date: $0.ts, tone: tone($0.test)) }
     }
 
     static func tone(_ test: ChangeTest) -> VerdictTone {
@@ -103,6 +101,16 @@ nonisolated enum TrendModel {
         let start = calendar.date(byAdding: .weekOfYear, value: -(weekCount(range) - 1), to: thisWeek) ?? thisWeek
         let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: today)) ?? today
         return start..<max(start, end)
+    }
+
+    /// The time axis of the chart: whole weeks, from the first day of the oldest week shown to the end of the
+    /// current week. A week's bar is as wide as its week, so an axis that stopped at today would leave the newest
+    /// bar hanging past the right edge.
+    static func chartDomain(range: HeatmapRange, today: Date, calendar: Calendar) -> ClosedRange<Date> {
+        let window = window(range: range, today: today, calendar: calendar)
+        let thisWeek = weekStart(of: today, calendar: calendar)
+        let end = calendar.date(byAdding: .weekOfYear, value: 1, to: thisWeek) ?? window.upperBound
+        return window.lowerBound...max(window.upperBound, end)
     }
 
     static func weekStart(of date: Date, calendar: Calendar) -> Date {

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Scout
 
@@ -63,6 +64,20 @@ struct DisplayProfileServiceTests {
         #expect(service.currentView == .board)
         service.update { $0.defaultView = .list }
         #expect(service.currentView == .list)
+    }
+
+    @Test func topicsOpensTheListWithoutAWarningAndStaysInTheFile() throws {
+        try Data(#"{"schema":1,"actionItems":{"defaultView":"topics"}}"#.utf8)
+            .write(to: vault.appendingPathComponent("scout-display.json"))
+        let service = makeService()
+        #expect(service.status == .ok(warnings: []))
+        #expect(service.currentView.offered == .list)
+        // Another change leaves the value alone; picking the Board replaces it.
+        service.update { $0.density = .compact }
+        #expect(try onDisk(service) == ["schema": 1, "actionItems": ["defaultView": "topics", "density": "compact"]] as NSDictionary)
+        service.binding(\.defaultView).wrappedValue = .board
+        #expect(service.currentView == .board)
+        #expect(try onDisk(service) == ["schema": 1, "actionItems": ["defaultView": "board", "density": "compact"]] as NSDictionary)
     }
 
     @Test func aHandEditIsPickedUpThroughTheWatcher() async throws {

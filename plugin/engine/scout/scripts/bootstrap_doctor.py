@@ -15,6 +15,7 @@ import shlex
 import stat
 import subprocess
 import xml.parsers.expat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -26,6 +27,7 @@ from scout.config import config_load_problem
 from scout.doctor_triage import TriageEntry, WarningMeta
 from scout.health import CLI_AUTH_FAILURE_ERE, RunHealth  # noqa: F401  (re-export; test_claude_with_retry pins it)
 from scout.plural import count, noun, were
+from scout.run_progress import ENGINE_WORD
 from scout.scripts.brain_merge import BRAIN_KINDS, PROPOSED_DIR, has_conflict_markers, pending_brain_sidecars
 from scout.scripts.brain_merge import sidecar_name as sidecar_name_for
 from scout.yaml_safe import load_yaml, yaml_problem
@@ -288,7 +290,9 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     if errors:
         return errors, []
     data_dirs = [line.split("=", 1)[1] for line in block if line.startswith("SCOUT_DATA_DIR=")]
-    scheduled = Path(data_dirs[-1]) if data_dirs else home / "Scout"
+    from scout.paths import default_vault  # the one ~/Scout fallback (#946)
+
+    scheduled = Path(data_dirs[-1]) if data_dirs else default_vault(home)
     if scheduled.resolve() != vault.resolve():
         errors.append(f"cron: the scout jobs run the vault at {scheduled}, not {vault}. {fix}")
     return errors, []
@@ -627,12 +631,19 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
     auth = auth_cache.status(adapter, binary)
 
+    if auth.signed_in is False and (how := run_home.SIGN_IN.get(runtime)):
+        # Each run gets its own HOME, cloned from a template the owner signs in once (#889).
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, cloned from Scout's template, and that template "
+            f"isn't signed in ({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
+            f"refused until it is. Signing in to your own {name} doesn't reach it. Fix: {how}."
+        ], []
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
-            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
-            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
-            f"your own {name} doesn't change that."
+            f"{name} runs each scheduled run in a HOME of its own, cloned from a template that isn't signed in "
+            f"({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it "
+            f"is. Signing in to your own {name} doesn't reach it. Fix: scoutctl agent-runtime signin {runtime}"
         ], []
     if auth.signed_in is False:
         return [
@@ -640,9 +651,21 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
             f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it fail until it is. Sign in to {name}, then "
             "start one of them to check."
         ], []
+    notes = [f"{name} signs in by {auth.mode} ({auth.detail})"]
     if auth.signed_in is None:
-        return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
-    return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+        notes = [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
+    if run_home.uses_run_home(runtime):
+        notes.append(_RUN_HOME_TOKEN_RISK.format(name=name))
+    return [], notes
+
+
+# Plan 2C.5 (the owner's decision): the residual risk of a sign-in each run's HOME carries, said where the owner
+# looks. Never the account or the token.
+_RUN_HOME_TOKEN_RISK = (
+    "Each {name} run gets its own copy of your {name} sign-in, because {name} needs it to work. Scout blocks the "
+    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy, for "
+    "example with a program that builds the file's name from pieces. That is the risk you accepted for {name} runs"
+)
 
 
 def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
@@ -659,6 +682,19 @@ def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list
         if kind not in limits.CONNECTOR_FREE_KINDS:
             warnings.append(f"{check.needs_connectors(adapter, slot, kind)}; until then its runs are skipped.")
     return warnings
+
+
+def _in_run() -> bool:
+    """Whether this doctor runs inside a scheduled run's sandbox (the runner exports its status)."""
+    import os
+
+    return os.environ.get("SCOUT_SANDBOX_STATUS") == "enforced"
+
+
+def _uses_run_home(runtime: str) -> bool:
+    from scout.agent_runtimes import run_home
+
+    return run_home.uses_run_home(runtime)
 
 
 def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
@@ -678,6 +714,9 @@ def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
         f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused. Fix: scoutctl agent-runtime install "
         f"{runtime}"
     ]
+
+
+MAX_PLUGIN_FOLDER_LINES = 5
 
 
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
@@ -743,6 +782,30 @@ def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[s
         notes.append("the last scheduled run ran with the write sandbox turned off (`scoutctl sandbox off`)")
     notes.extend(_run_broker_notes(vault))
     return warnings, notes
+
+
+def _check_plugin_folders(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
+    """The folders Claude Code loads plugins from: (what couldn't be read, what each link of the owner's means for
+    where runs write). The owner may mark the second kind reviewed: its text names the link and where it leads, so it
+    is back when either changes."""
+    import os
+
+    def shown(found: list[str], *, name_all: bool = False) -> list[str]:
+        out = [f"plugin folders: {note}" for note in found[:MAX_PLUGIN_FOLDER_LINES]]
+        if rest := found[len(out) :]:  # named when they can be reviewed: a review holds for the text it was given
+            out.append(
+                f"plugin folders: and {len(rest)} more like these" + (f": {'; '.join(rest)}" if name_all else "")
+            )
+        return out
+
+    try:
+        from scout.kb import hook_paths
+
+        scan = hook_paths.plugin_scan(vault, {**os.environ, "HOME": str(home)} if home is not None else os.environ)
+        scan.places()  # its own limit is said too
+        return shown(scan.notes), shown(scan.on_links, name_all=True)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        return [f"plugin folders: couldn't check ({e})"], []
 
 
 def _run_broker_notes(vault: Path) -> list[str]:
@@ -1164,6 +1227,74 @@ def _check_plugin_drift(*, vault: Path) -> tuple[list[str], list[str]]:
     return warnings, notes
 
 
+def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
+    """How far each live brain file has drifted from its assembly plus ``phases.local/`` (#929), as (warnings, notes).
+
+    One note with every known figure, when any file has drifted at all; a warning per file at or above
+    ``brain_overlay.DRIFT_WARN_SHARE``; a warning when ``phases.local/`` holds rules its brain file doesn't carry
+    yet, or a local rule file was left out.
+    """
+    from scout.scripts import brain_overlay
+
+    warnings: list[str] = []
+    notes: list[str] = []
+    report = brain_overlay.brain_drift(vault)
+    known = [d for d in report if d.share is not None]
+    if any(d.drift_bytes for d in known):
+        figures = ", ".join(f"{d.name} {d.percent()}" for d in known)
+        notes.append(
+            f"brain drift (share of each brain file not from its assembly plus phases.local/): {figures} — "
+            "`scoutctl phases drift` for the figures"
+        )
+    for d in report:
+        if d.warns:
+            warnings.append(
+                f"{d.name}: {d.percent()} of it ({d.drift_bytes} of {d.live_bytes} bytes) was edited in place, not "
+                f"assembled from the plugin's phases or phases.local/, so runs follow rules no eval tests — move the "
+                f"rules to keep into phases.local/{d.name.removesuffix('.md')}/ (then `scoutctl phases apply-local`) "
+                "and offer the rest upstream with `scoutctl phases backport`"
+            )
+        if d.overlay_pending:
+            warnings.append(
+                f"phases.local/{d.name.removesuffix('.md')}/ has rules {d.name} doesn't carry yet — "
+                "run `scoutctl phases apply-local`"
+            )
+        warnings += [f"{p} — it is left out of {d.name}" for p in d.problems]
+    uncommitted = _uncommitted_overlay(vault)
+    if uncommitted:
+        shown = ", ".join(uncommitted[:3]) + (f" and {len(uncommitted) - 3} more" if len(uncommitted) > 3 else "")
+        it = "it" if len(uncommitted) == 1 else "them"
+        warnings.append(
+            f"{count(len(uncommitted), 'phases.local/ path')} not committed ({shown}) — assembly folds a rule into "
+            "the brain files all the same, but the Changes tab shows one only once it's committed: commit "
+            f"{it}, or delete {it} and run `scoutctl phases apply-local`"
+        )
+    return warnings, notes
+
+
+def _uncommitted_overlay(vault: Path) -> list[str]:
+    """``phases.local/`` paths git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
+    uncommitted, in any case of the folder's name, a nested repository included (listed as its folder). Assembly
+    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. Empty when the
+    vault isn't a git repository or git can't say."""
+    from scout.changes.backstop import OVERLAY_PATHSPEC
+    from scout.changes.scan import _git, is_overlay_path
+
+    args = ("--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional")
+    raw = _git(vault, "status", *args, "--", OVERLAY_PATHSPEC)
+    if not raw:
+        return []
+    out: set[str] = set()
+    fields = iter(raw.split("\0"))
+    for entry in fields:
+        code, path = entry[:2], entry[3:]
+        if code[:1] in "RC":
+            next(fields, None)  # a rename or copy names its source next
+        if is_overlay_path(path):
+            out.add(path.rstrip("/"))
+    return sorted(out)
+
+
 def _check_lab_unverified_comments(*, vault: Path) -> list[str]:
     """A warning when a lab thread holds comments attributed to the owner that the owner's record doesn't vouch for
     (:mod:`scout.lab.vouch`, review of #831): a line a run wrote by hand, or one the owner typed in an editor. Runs
@@ -1342,6 +1473,53 @@ def _check_kb_interactive(*, vault: Path) -> list[str]:
         f"kb: {count(len(waiting), 'project page')} {'waits' if len(waiting) == 1 else 'wait'} for an interactive "
         f"rebuild, too big for the nightly pass: {listed}{more}. Rebuild them in a session "
         "(`scoutctl kb structure` marks them [interactive])."
+    ]
+
+
+def _scheduled_path(home: Path) -> str | None:
+    """The PATH the schedule-tick plist gives scheduled runs, or None without a readable one."""
+    plist_path = home / "Library" / "LaunchAgents" / "com.scout.schedule-tick.plist"
+    try:
+        with plist_path.open("rb") as f:
+            data = plistlib.load(f)
+    except (plistlib.InvalidFileException, xml.parsers.expat.ExpatError, ValueError, OSError):
+        return None
+    env = data.get("EnvironmentVariables") if isinstance(data, dict) else None
+    path = env.get("PATH") if isinstance(env, dict) else None
+    return path if isinstance(path, str) else None
+
+
+def _check_kb_search_rg(*, home: Path) -> list[str]:
+    """``kb search`` runs ``rg`` when an ``rg`` binary is on PATH, else a slower Python scan (#926).
+
+    Looks on the PATH scheduled runs get, the schedule-tick plist's; nothing without one (a
+    shell's PATH says nothing about the runs'). Claude Code's shell function named ``rg``
+    doesn't count. A note, not a warning: the matches are the same either way.
+    """
+    import shutil
+
+    path = _scheduled_path(home)
+    if path is None or shutil.which("rg", path=path) is not None:
+        return []
+    return [
+        "kb search: no rg (ripgrep) binary on the PATH scheduled runs get, so every search reads the vault "
+        "in Python, which is slower on a large vault (Claude Code's shell function named rg doesn't count). "
+        "Install it: `brew install ripgrep`."
+    ]
+
+
+def _check_engine_errors(*, vault: Path, now: datetime | None) -> list[str]:
+    """Exceptions the engine caught and went on from in the last days (``scout.error_log``, #941): a note with how
+    many, and when, where and what the newest was. Never the exception's text: the log keeps none."""
+    from scout import error_log
+
+    found = error_log.summary(vault, now=now)
+    if not found.recent or found.newest is None:
+        return []
+    newest = found.newest
+    return [
+        f"engine: {count(found.recent, 'caught error')} in the last {error_log.RECENT_DAYS} days "
+        f"(.scout-logs/{error_log.FILENAME}); the newest at {newest['ts']}, a {newest['type']} in {newest['where']}"
     ]
 
 
@@ -1554,6 +1732,25 @@ def _check_delegate_mirrors(*, vault: Path, now: datetime | None) -> tuple[list[
     return warnings, notes
 
 
+def _check_delegate_markup_parser(*, vault: Path) -> list[str]:
+    """A vault with a delegate inbox needs markdown-it-py with linkify-it-py in the engine's venv: without them
+    every agent note edit is refused at accept ("can't be read here", #1043). An editable venv never picks up a
+    dependency a `git pull` adds, so name the fix."""
+    if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
+        return []
+    from scout.delegate_markup import parser_missing
+
+    missing = parser_missing()
+    if not missing:
+        return []
+    root = Path(__file__).resolve().parents[3]  # <plugin-root>/engine/scout/scripts/bootstrap_doctor.py
+    return [
+        f"delegate inboxes: the engine's venv lacks {' and '.join(missing)} (markdown-it-py[linkify]), which "
+        "checks an agent's note edit, so every note edit is refused at accept. Install the engine's "
+        f"dependencies: bash {root / 'scripts' / 'install-venv.sh'} --if-stale (Scout.app: update the app)"
+    ]
+
+
 def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[str], list[str]]:
     """Each delegate inbox at a glance, as (warnings, notes) (#550 V4b1). Nothing for a vault with no inbox."""
     if not (vault / ".scout-state" / "delegate-inbox" / "state.json").exists():
@@ -1602,6 +1799,176 @@ def _check_delegate_inboxes(*, vault: Path, now: datetime | None) -> tuple[list[
             "git rm -r -q --cached .scout-inbox/agents && git add .scout-inbox/agents && "
             "git commit -m 'inbox: untrack the copies'"
         )
+    return warnings, notes
+
+
+# --- long-running scoutctl processes (#928) -------------------------------------------
+
+# A scoutctl process older than this is listed. The sign-ins (`auth setup-token | sign-in | login`) stop on
+# their own long before it, so one this old was left by an engine without that limit, or its limit was
+# raised; it holds the sign-in lock, so a new sign-in reports busy. Others (`mcp serve`) may run for days.
+LONG_RUNNING_SCOUTCTL = timedelta(hours=2)
+_SIGN_IN_VERBS = frozenset({"setup-token", "sign-in", "login"})
+# The engine itself: its argv STARTS with scoutctl (or `-m scout[.cli]`), alone or after an interpreter or a
+# shell and its flags (group 1; `-W ignore` and `-X utf8` take a value), as `run_progress` anchors its
+# helpers. Python matches in any case: macOS's framework build runs as `…/Python.app/Contents/MacOS/Python`.
+# A program that only mentions it (claude's prompt naming the fix, `bash -c 'until scoutctl …'`,
+# `less …/scoutctl`) is not the engine. Groups 2 and 3 are the next two words, which may be anything.
+_SCOUTCTL_RE = re.compile(
+    r"^(?:(?:\S*/)?((?i:python)[0-9.]*|(?:ba|z|da|k)?sh)\s+(?:-[WX]\s+\S+\s+|-\S+\s+){0,4})?"
+    + ENGINE_WORD
+    + r"(?=\s|$)(?:\s+(\S+))?(?:\s+(\S+))?"
+)
+# `claude setup-token`, which takes no arguments: the CLI by name, a native build named by its version, or
+# node/bun running its script. `claude "setup-token is stuck …"` is an interactive session given a prompt,
+# not a sign-in, so it is left out.
+_CLAUDE_SETUP_RE = re.compile(
+    r"^(?:(?:\S*/)?(?:node|bun)\s+(?:-\S+\s+)*\S*claude\S*\s+|(?:\S*/)?(?:claude|[0-9]+\.[0-9]+\.[0-9]+)\s+)"
+    r"setup-token\s*$"
+)
+
+
+@dataclass(frozen=True)
+class ProcessRow:
+    pid: int
+    age: timedelta
+    command: str
+    ppid: int = 0
+
+
+def _parse_etime(text: str) -> timedelta:
+    """``ps``'s elapsed time, ``[[dd-]hh:]mm:ss``, as a timedelta. ValueError on anything else."""
+    days = 0
+    if "-" in text:
+        head, text = text.split("-", 1)
+        days = int(head)
+    fields = text.split(":")
+    if not 1 <= len(fields) <= 3 or not all(f.isdigit() for f in fields):
+        raise ValueError(f"not a ps elapsed time: {text!r}")
+    seconds = 0
+    for f in fields:
+        seconds = seconds * 60 + int(f)
+    return timedelta(days=days, seconds=seconds)
+
+
+def _list_processes() -> list[ProcessRow] | None:
+    """Every process's pid, parent, age and command line, from ``ps`` (macOS and Linux); None when ps can't
+    say. Pure read: nothing is signalled."""
+    try:
+        done = subprocess.run(
+            ["ps", "-A", "-ww", "-o", "pid=,ppid=,etime=,command="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    rows: list[ProcessRow] = []
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            rows.append(ProcessRow(int(parts[0]), _parse_etime(parts[2]), parts[3], ppid=int(parts[1])))
+        except ValueError:
+            continue
+    return rows
+
+
+def _engine_commands() -> dict[str, frozenset[str]]:
+    """This engine's commands: each top-level name with the names under it (empty for a plain command).
+    Built from the live Typer app, as ``manifest`` lists them; empty when it can't be built."""
+    try:
+        import typer.main
+
+        from scout.cli import app as cli_app
+
+        root = typer.main.get_command(cli_app)
+        ctx = typer.Context(root)
+        list_names, get_one = getattr(root, "list_commands", None), getattr(root, "get_command", None)
+        if list_names is None or get_one is None:
+            return {}
+        tree: dict[str, frozenset[str]] = {}
+        for name in list_names(ctx):
+            command = get_one(ctx, name)
+            under = getattr(command, "list_commands", None)
+            tree[name] = frozenset(under(typer.Context(command)) if command is not None and under else ())
+        return tree
+    except Exception:  # noqa: BLE001 - only the words shown shrink to "scoutctl"
+        return {}
+
+
+def _shown_engine_command(m: re.Match[str], commands: dict[str, frozenset[str]]) -> str:
+    """`scoutctl <command> [<subcommand>]`, naming only words that are this engine's commands: the rest of
+    the line (paths, a note's name, a question for `ask`, a token) never reaches the doctor's output."""
+    sub, verb = m.group(2), m.group(3)
+    if sub not in commands:
+        return "scoutctl"
+    if verb in commands[sub]:
+        return f"scoutctl {sub} {verb}"
+    return f"scoutctl {sub}"
+
+
+def _check_long_running_scoutctl(
+    *,
+    list_processes: Callable[[], list[ProcessRow] | None] | None = None,
+    own_pid: int | None = None,
+    threshold: timedelta = LONG_RUNNING_SCOUTCTL,
+    commands: dict[str, frozenset[str]] | None = None,
+) -> tuple[list[str], list[str]]:
+    """scoutctl processes running longer than ``threshold``, oldest first, as (warnings, notes).
+
+    A sign-in that old is a warning; any other scoutctl is a note with its pid, age and command name, never
+    the rest of its command line. A shell or python that runs the same scoutctl command as its child (a
+    wrapper that didn't exec) is left out for that child; any other scoutctl parent is listed on its own. A
+    `claude setup-token` that old with no scoutctl as its parent (a setup whose scoutctl is gone, or one run
+    by hand) is a note too. Read-only: it names the pid for the owner and never stops anything.
+    """
+    rows = (list_processes or _list_processes)()
+    if rows is None:
+        return [], ["couldn't list running processes to look for long-running scoutctl commands"]
+    own = os.getpid() if own_pid is None else own_pid
+    engine: dict[int, re.Match[str]] = {}
+    for row in rows:
+        if row.pid != own and (m := _SCOUTCTL_RE.match(row.command)):
+            engine[row.pid] = m
+    wrappers = {
+        row.ppid
+        for row in rows
+        if row.pid in engine
+        and (parent := engine.get(row.ppid)) is not None
+        and parent.group(1) is not None
+        and parent.group(2, 3) == engine[row.pid].group(2, 3)
+    }
+    names = _engine_commands() if commands is None else commands
+    warnings: list[str] = []
+    notes: list[str] = []
+    for row in sorted(rows, key=lambda r: r.age, reverse=True):
+        if row.pid == own or row.age < threshold:
+            continue
+        m = engine.get(row.pid)
+        if m is None:
+            if row.ppid not in engine and _CLAUDE_SETUP_RE.match(row.command):
+                notes.append(
+                    f"a claude setup-token has been waiting {_age(row.age)} with no scoutctl around it (pid "
+                    f"{row.pid}: claude setup-token): a sign-in left open. Close its terminal tab, or stop pid "
+                    f"{row.pid} yourself"
+                )
+            continue
+        if row.pid in wrappers:
+            continue
+        shown = _shown_engine_command(m, names)
+        if m.group(2) == "auth" and m.group(3) in _SIGN_IN_VERBS:
+            warnings.append(
+                f"a scoutctl sign-in has been waiting {_age(row.age)} (pid {row.pid}: {shown}). It holds the "
+                "sign-in lock, so a new sign-in reports busy: finish it or close its terminal tab, or stop "
+                f"pid {row.pid} yourself"
+            )
+        else:
+            notes.append(f"long-running scoutctl process: pid {row.pid}, running {_age(row.age)}: {shown}")
     return warnings, notes
 
 
@@ -1726,6 +2093,13 @@ def run_doctor(
     for bak in vault.glob("run-*.sh.bak.*"):
         warnings.append(f"runner backup present: {bak.name} (hand-edit detected on prior update)")
 
+    try:  # brain drift and the phases.local/ overlay (#929)
+        brain_warnings, brain_notes = _check_brain_drift(vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        brain_warnings, brain_notes = [], [f"could not measure brain drift: {e}"]
+    warnings.extend(brain_warnings)
+    notes.extend(brain_notes)
+
     warnings.extend(_check_custom_connectors(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
@@ -1741,6 +2115,14 @@ def run_doctor(
         warnings.extend(vault_maintenance.doctor_warnings(vault, now=now))
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the size of the vault's git store and Scout's state folders: {e}")
+    try:  # each JSONL log under .scout-logs and .scout-state against a threshold (#939)
+        from scout import log_retention
+
+        log_warnings, log_notes = log_retention.doctor_report(vault, now=now)
+        warnings.extend(log_warnings)
+        notes.extend(log_notes)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not check the size of Scout's logs: {e}")
     meta: dict[str, WarningMeta] = {}
 
     def protection(found: list[str]) -> list[str]:
@@ -1760,13 +2142,27 @@ def run_doctor(
     except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
         notes.append(f"could not check the Lab's owner comments: {e}")
     notes.extend(_check_kb_interactive(vault=vault))
+    notes.extend(_check_kb_search_rg(home=home))
+    try:  # the MCP server's engine against the vault's (#946)
+        from scout import mcp_handshake
+
+        mcp_warnings, mcp_notes = mcp_handshake.doctor_check(home=home, vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        mcp_warnings, mcp_notes = [], [f"MCP server: could not compare its engine with the vault's: {e}"]
+    warnings.extend(mcp_warnings)
+    notes.extend(mcp_notes)
     notes.extend(_check_fact_check_skips(vault=vault, now=now))
+    try:
+        notes.extend(_check_engine_errors(vault=vault, now=now))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        notes.append(f"could not read the engine error log: {type(e).__name__}")
     delegate_warnings, delegate_notes = _check_delegate_mirrors(vault=vault, now=now)
     warnings.extend(delegate_warnings)
     notes.extend(delegate_notes)
     inbox_warnings, inbox_notes = _check_delegate_inboxes(vault=vault, now=now)
     warnings.extend(inbox_warnings)
     notes.extend(inbox_notes)
+    warnings.extend(_check_delegate_markup_parser(vault=vault))
     timeout_warnings, timeout_notes = _check_run_timeouts(vault=vault, now=now)
     warnings.extend(timeout_warnings)
     notes.extend(timeout_notes)
@@ -1809,6 +2205,13 @@ def run_doctor(
         # Engine pointer vs. what's actually installed (plist, on-disk scoutctl).
         _, pointer_warnings = _check_engine_pointer(home=home, vault=vault)
         warnings.extend(pointer_warnings)
+        # scoutctl commands left running for hours (#928): pid, age and command, read from ps; nothing is stopped.
+        try:
+            long_warnings, long_notes = _check_long_running_scoutctl()
+        except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+            long_warnings, long_notes = [], [f"couldn't look for long-running scoutctl commands: {e}"]
+        warnings.extend(long_warnings)
+        notes.extend(long_notes)
         # The agent CLIs the runners launch, one per runtime the schedule uses (spec 2026-11-13 §8.9).
         # Gated with the other host-runtime checks: they inspect this machine's binaries, not the vault's content.
         runtimes, runtime_warnings, runtime_notes = _scheduled_runtimes(vault=vault)
@@ -1836,6 +2239,10 @@ def run_doctor(
         sandbox_warnings, sandbox_notes = _check_run_sandbox(vault=vault, home=home)
         warnings.extend(protection(sandbox_warnings))
         notes.extend(sandbox_notes)
+        if "claude-code" in runtimes:
+            folder_warnings, link_warnings = _check_plugin_folders(vault=vault, home=home)
+            warnings.extend(protection(folder_warnings))
+            warnings.extend(link_warnings)
         # How those runs sign in, per runtime. Claude Code: the interactive login or a stored long-lived token.
         for runtime_id, slots in runtimes.items():
             if runtime_id == "claude-code":
@@ -1843,6 +2250,14 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_claude_auth(home=home, vault=vault, now=now)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to Claude: {e}"]
+            elif _in_run() and _uses_run_home(runtime_id):
+                # A run can't read any run template (#889 review, B1): the doctor checks it outside runs.
+                auth_notes = [f"{runtime_id}'s run template isn't checked inside a run, which can't read it"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots)
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_warnings = []
+                    auth_notes.append(f"could not check which kinds of run {runtime_id} has: {e}")
             else:
                 try:
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)

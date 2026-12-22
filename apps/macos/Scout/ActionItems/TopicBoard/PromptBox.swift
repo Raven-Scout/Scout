@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The inline "What should Claude do?" box under a board row. Enter sends,
+/// The inline "What should Claude do?" box under an item's row. Enter sends,
 /// Escape cancels; after sending it shows where the note went, then closes.
 struct PromptBox: View {
     let context: () -> String
@@ -52,10 +52,13 @@ struct PromptBox: View {
             }
         }
         .font(DS.font(.body))
-        .padding(.leading, 20)
+        .padding(.leading, 14)
         .padding(.trailing, 14)
-        .padding(.top, 6)
+        .padding(.top, 2)
         .padding(.bottom, 10)
+        // While the field has the keys they are its own: the page must not
+        // read ⌘↵ as Done on the current card, or Return as "open the card".
+        .preference(key: CommentEditorFocusedKey.self, value: focused)
     }
 
     private func send() {

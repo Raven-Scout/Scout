@@ -626,10 +626,10 @@ def info_pushes(row: UpdateOutcome, prior: list[UpdateOutcome]) -> list[Any]:
 
 def default_deps(vault: Path, *, home: Path | None = None, log_name: str | None = None, quiet: bool = False) -> Deps:
     from scout.config import load_config
+    from scout.run_state import lock_held
     from scout.scripts import self_update
     from scout.scripts.bootstrap import blocking_sidecars
     from scout.scripts.bootstrap_doctor import run_doctor
-    from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
     from scout.scripts.engine_pointer import read_pointer
 
     home = home or Path.home()
@@ -646,7 +646,7 @@ def default_deps(vault: Path, *, home: Path | None = None, log_name: str | None 
         check=self_update.check,
         fetch_release=self_update.fetch_release,
         run=_subprocess_runner,
-        lock_busy=lambda: is_lock_held_by_live_pid(vault / ".scout-logs" / ".scout-session.lock"),
+        lock_busy=lambda: lock_held(vault),
         slot_due_within=lambda window: _slot_due_within(vault, window),
         in_off_peak=lambda: _in_off_peak(vault),
         doctor_severity=lambda: run_doctor(vault=vault, home=home).severity.value,

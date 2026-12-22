@@ -36,6 +36,13 @@ final class LabService: ObservableObject {
     /// re-read for it. An edit to the Understanding, the Evidence or a comment leaves the
     /// list as it was, so `revision` alone would leave an open page stale.
     @Published private(set) var threadEdits: [String: Int] = [:]
+    /// The day each proposal was made (`2026-11-20 13:05`), by slug, for its row's status line.
+    /// The list doesn't carry it, so each proposal's page is read once (`loadProposedDays`);
+    /// "" for a page that doesn't say.
+    @Published private(set) var proposedDays: [String: String] = [:]
+    /// The newest finding read in full for the findings pane, under its `LabFinding.key`. The
+    /// detail is nil when the thread's page says no more than the list does.
+    @Published private(set) var findingDetail: (key: String, detail: LabFindingDetail?)?
 
     static let listArguments = ["lab", "list", "--json"]
 
@@ -52,6 +59,12 @@ final class LabService: ObservableObject {
     private var readAgain = false
     /// Threads whose folders changed since the last debounced re-read.
     private var editedThreads: Set<String> = []
+    /// The finding whose page is being read for `findingDetail`.
+    private var findingReading: String?
+    /// Proposals whose page is being read for `proposedDays`.
+    private var proposalReads: Set<String> = []
+    /// Every thread page read so far, by slug (`cachedThread`).
+    private var threadCache: [String: LabThreadDocument] = [:]
 
     /// - Parameter scoutctl: the engine binary, or nil while it is gated (`AppState`'s `gatedEngine`,
     ///   as the Changes tab).
@@ -107,13 +120,59 @@ final class LabService: ObservableObject {
     /// How many times `slug`'s folder has changed: part of an open page's reload key.
     func threadEdit(_ slug: String) -> Int { threadEdits[slug, default: 0] }
 
-    /// One thread's page, straight from the engine.
+    /// One thread's page, straight from the engine. Each page read is kept
+    /// (`cachedThread`), so reopening a thread shows it at once; a thread the engine no
+    /// longer has is forgotten.
     func thread(_ slug: String) async throws -> LabThreadDocument {
-        let data = try await run(Self.showArguments(slug))
+        let doc: LabThreadDocument
         do {
-            return try LabDecode.thread(data)
-        } catch {
-            throw LabServiceError.failed(Self.message(for: error))
+            let data = try await run(Self.showArguments(slug))
+            do {
+                doc = try LabDecode.thread(data)
+            } catch {
+                throw LabServiceError.failed(Self.message(for: error))
+            }
+        } catch LabServiceError.noSuchThread(let name) {
+            threadCache[slug] = nil
+            throw LabServiceError.noSuchThread(name)
+        }
+        threadCache[slug] = doc
+        return doc
+    }
+
+    /// The last page read for `slug`, if any. Not published: a page reads it once, when it opens.
+    func cachedThread(_ slug: String) -> LabThreadDocument? { threadCache[slug] }
+
+    // MARK: - The findings pane
+
+    /// The whole of `finding`, once its page has been read (`loadFindingDetail`). nil before
+    /// that, and when the page says no more than the list does.
+    func detail(for finding: LabFinding) -> LabFindingDetail? {
+        findingDetail?.key == finding.key ? findingDetail?.detail : nil
+    }
+
+    /// Reads `finding`'s thread page for the whole finding. One finding is read once: a call
+    /// for a finding already read, or being read, does nothing, and a new result in the thread
+    /// is a new finding. A page that couldn't be read is left for the next call.
+    func loadFindingDetail(_ finding: LabFinding) async {
+        guard findingDetail?.key != finding.key, findingReading != finding.key else { return }
+        findingReading = finding.key
+        let doc = try? await thread(finding.slug)
+        if findingReading == finding.key { findingReading = nil }
+        guard let doc else { return }
+        findingDetail = (finding.key, LabFindings.detail(for: finding.latest, in: doc))
+    }
+
+    /// Reads the page of each proposal in `slugs` whose day isn't known yet, one at a time,
+    /// and records the day it was proposed. A page that couldn't be read is left for the
+    /// next call.
+    func loadProposedDays(_ slugs: [String]) async {
+        for slug in slugs where proposedDays[slug] == nil && !proposalReads.contains(slug) {
+            proposalReads.insert(slug)
+            let doc = try? await thread(slug)
+            proposalReads.remove(slug)
+            guard let doc else { continue }
+            proposedDays[slug] = LabListModel.proposedDay(doc) ?? ""
         }
     }
 
@@ -189,9 +248,9 @@ final class LabService: ObservableObject {
 
     private nonisolated static func message(for error: Error) -> String {
         if case LabDecodeError.unsupportedSchema(let version) = error {
-            return "Scout's engine reports the lab in a newer format (\(version)); update the app."
+            return "Scout wrote the Lab in a newer format (\(version)) than this app reads; update the app."
         }
-        return "Scout's engine sent a lab the app can't read (\(error.localizedDescription))."
+        return "Scout sent a Lab this app can't read (\(error.localizedDescription))."
     }
 
     // MARK: - Watching

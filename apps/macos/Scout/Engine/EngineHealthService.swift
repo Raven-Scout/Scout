@@ -21,6 +21,17 @@ final class EngineHealthService: ObservableObject {
     /// results instead of overwriting a fresher one (spec §4.4 re-entrancy).
     private var generation = 0
 
+    /// Reads still running (#938): the timer's `tick()` skips while one runs, unless it has hung (`ReadGate`).
+    /// Other callers (file events, a user action) still read at once.
+    var readGate = ReadGate.forInterval(600)
+    var isReading: Bool { readGate.isReading }
+
+    /// The timer's read: skipped while an earlier read is still running and not hung.
+    func tick() async {
+        guard readGate.tickMayRead() else { return }
+        await refresh()
+    }
+
     /// `initialState` lets the caller pass the synchronously located state so
     /// the window gate is correct from the very first frame, before the async
     /// `refresh()` has had a chance to run.
@@ -64,6 +75,8 @@ final class EngineHealthService: ObservableObject {
     /// tries to publish wins, and an older, slower call's results are
     /// discarded rather than overwriting the newer ones.
     func refresh() async {
+        let readToken = readGate.begin()
+        defer { readGate.end(readToken) }
         generation += 1
         let myGeneration = generation
         let locator = self.locator
@@ -149,9 +162,10 @@ final class EngineHealthService: ObservableObject {
 
     /// Re-check every 10 minutes (spec §4.4).
     func startPeriodicRefresh(interval: TimeInterval = 600) {
+        readGate.staleAfter = 3 * interval
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 

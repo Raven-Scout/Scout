@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// `ScoutTests/Fixtures/run-ledger.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/run-ledger.json` (`scoutctl runs --json`;
-/// `contract.yml` compares them). Regenerate it from the engine, never by hand
+/// `run-ledger.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/run-ledger.json` (`scoutctl runs --json`),
+/// which the test target bundles. Regenerate it from the engine, never by hand
 /// (see the root CLAUDE.md), then update the pins below.
 @Suite("Run ledger contract")
 struct RunLedgerContractTests {
@@ -26,7 +26,7 @@ struct RunLedgerContractTests {
         let ledger = try Self.fixture()
         #expect(ledger.schemaVersion == 1)
         #expect(ledger.truncated == false)
-        #expect(ledger.runs.count == 16)
+        #expect(ledger.runs.count == 17)
         #expect(ledger.generatedAt == RunLedgerTime.parse("2026-11-16T12:00:00Z"))
         #expect(ledger.since == RunLedgerTime.parse("2026-11-09T12:00:00Z"))
         // Newest first.
@@ -77,6 +77,7 @@ struct RunLedgerContractTests {
             "failed/network=failure",
             "failed/auth_race=failure",
             "skipped_lock/ok=skippedConcurrency",
+            "queued/ok=skippedConcurrency",
             "skipped_budget/ok=skippedBudget",
             "skipped_redundant/ok=skippedRedundant",
             "skipped_lease/lease_held=skippedLease",
@@ -109,8 +110,11 @@ struct RunLedgerContractTests {
         let health = try #require(try Self.fixture().health)
         #expect(health.severity == .red)
         #expect(health.findings.map(\.id) == ["gates.probe_unsafe", "run.integrity_restored", "agent_runtime.denied_calls",
-                                               "runs.failed_today", "lease.held"])
-        #expect(health.findings.map(\.severity) == ["red", "red", "yellow", "yellow", "note"])
+                                               "lease.held", "runs.failed_today"])
+        // Severity follows the engine's group: broken is red, waiting yellow, guarded and fyi notes.
+        #expect(health.findings.map(\.group) == ["broken", "waiting", "guarded", "fyi", "fyi"])
+        #expect(health.findings.map(\.severity) == ["red", "yellow", "note", "note", "note"])
+        #expect(health.findings.allSatisfy { $0.check == $0.id })
         #expect(health.findings.allSatisfy { !$0.fix.isEmpty })
         // Vault-relative, never an absolute path (C8 review).
         #expect(health.findings.compactMap(\.log) == [".scout-logs/scout-2026-11-16_08-30.log",
@@ -130,21 +134,21 @@ struct RunLedgerContractTests {
         let file = logs.appendingPathComponent("scout-1.log")
         try "x\n".write(to: file, atomically: true, encoding: .utf8)
 
-        #expect(FindingRow.logURL(".scout-logs/scout-1.log", vault: vault)?.standardizedFileURL == file.standardizedFileURL)
-        #expect(FindingRow.logURL(file.path, vault: nil) != nil)               // an older engine's absolute path
-        #expect(FindingRow.logURL(".scout-logs/missing.log", vault: vault) == nil)
-        #expect(FindingRow.logURL("../outside.log", vault: vault) == nil)
-        #expect(FindingRow.logURL(".scout-logs/../../outside.log", vault: vault) == nil)
+        #expect(HealthCardDetails.logURL(".scout-logs/scout-1.log", vault: vault)?.standardizedFileURL == file.standardizedFileURL)
+        #expect(HealthCardDetails.logURL(file.path, vault: nil) != nil)               // an older engine's absolute path
+        #expect(HealthCardDetails.logURL(".scout-logs/missing.log", vault: vault) == nil)
+        #expect(HealthCardDetails.logURL("../outside.log", vault: vault) == nil)
+        #expect(HealthCardDetails.logURL(".scout-logs/../../outside.log", vault: vault) == nil)
         let dotted = logs.appendingPathComponent("scout..1.log")
         try "x\n".write(to: dotted, atomically: true, encoding: .utf8)
-        #expect(FindingRow.logURL(".scout-logs/scout..1.log", vault: vault) != nil)   // ".." inside a name is fine
-        #expect(FindingRow.logURL(".scout-logs/scout-1.log", vault: nil) == nil)
-        #expect(FindingRow.logURL(nil, vault: vault) == nil)
+        #expect(HealthCardDetails.logURL(".scout-logs/scout..1.log", vault: vault) != nil)   // ".." inside a name is fine
+        #expect(HealthCardDetails.logURL(".scout-logs/scout-1.log", vault: nil) == nil)
+        #expect(HealthCardDetails.logURL(nil, vault: vault) == nil)
     }
 
     @Test func indexesRowsByLogName() throws {
         let ledger = try Self.fixture()
-        #expect(ledger.entriesByLog.count == 16)
+        #expect(ledger.entriesByLog.count == 17)
         #expect(ledger.entriesByLog["scout-2026-11-16_08-30.log"]?.outcome == "skipped_gates")
         // A lock skip started in the same minute as the run it was skipped for has its own log and row.
         #expect(ledger.entriesByLog["scout-2026-11-13_17-57.log"]?.outcome == "ok")
@@ -201,6 +205,14 @@ struct RunLedgerParseTests {
     @Test func routineSkipsDontNeedAttention() throws {
         let ledger = try parse(#"{"schema_version":1,"runs":[\#(row("skipped_lock")),\#(row("skipped_sandbox", log: "b.log"))]}"#).get()
         #expect(ledger.runs.map(\.needsAttention) == [false, true])
+    }
+
+    @Test func aQueuedRunReadsAsALockWaitNotAFailure() throws {
+        let ledger = try parse(#"{"schema_version":1,"runs":[\#(row("queued"))]}"#).get()
+        let run = try #require(ledger.runs.first)
+        #expect(run.runStatus == .skippedConcurrency)
+        #expect(run.isSkip)
+        #expect(!run.needsAttention)
     }
 
     @Test func theNewestRowWinsADuplicateLog() throws {

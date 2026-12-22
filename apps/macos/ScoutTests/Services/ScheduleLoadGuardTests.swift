@@ -215,7 +215,7 @@ struct ScheduleLoadGuardTests {
     @Test("a failed load shows the error state, never the empty state")
     func failedLoad_isNotEmptyState() {
         let state = SchedulesView.contentState(
-            isInitialLoading: false, loadState: .failed("bad json"),
+            loadState: .failed("bad json"), isRefreshing: false,
             hasVisibleSlots: false, hasNewDraft: false)
         #expect(state == .loadFailed("bad json"))
     }
@@ -223,20 +223,21 @@ struct ScheduleLoadGuardTests {
     @Test("a failed reload replaces the list with the error state")
     func failedReload_hidesStaleList() {
         #expect(SchedulesView.contentState(
-            isInitialLoading: false, loadState: .failed("x"),
+            loadState: .failed("x"), isRefreshing: false,
             hasVisibleSlots: true, hasNewDraft: false) == .loadFailed("x"))
     }
 
     @Test("only a successful load with no slots shows the empty state")
     func emptyStateNeedsASuccessfulLoad() {
         #expect(SchedulesView.contentState(
-            isInitialLoading: false, loadState: .loaded,
+            loadState: .loaded, isRefreshing: false,
             hasVisibleSlots: false, hasNewDraft: false) == .empty)
         #expect(SchedulesView.contentState(
-            isInitialLoading: false, loadState: .notLoaded,
+            loadState: .notLoaded, isRefreshing: false,
             hasVisibleSlots: false, hasNewDraft: false) == .loading)
+        // A failed load being retried is the spinner, never the empty state.
         #expect(SchedulesView.contentState(
-            isInitialLoading: true, loadState: .loaded,
-            hasVisibleSlots: true, hasNewDraft: false) == .loading)
+            loadState: .failed("x"), isRefreshing: true,
+            hasVisibleSlots: false, hasNewDraft: false) == .loading)
     }
 }

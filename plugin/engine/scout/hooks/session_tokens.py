@@ -24,10 +24,18 @@ longer describes the file (truncated, rewritten, replaced, another file) the
 whole transcript is read again. The saved file is a cache: losing it costs one
 full read.
 
-Which sessions are counted: every Claude Code session on the machine that has
-the plugin's hooks, wherever it runs. One outside any vault, with no
-SCOUT_DATA_DIR, is written to the default vault (~/Scout) with mode "manual".
-That is how the hook has always behaved and #924 did not change it.
+Which sessions are counted (#924): a scheduled run (SCOUT_MODE set), and any
+session whose vault is named, by SCOUT_DATA_DIR or by a vault around the
+payload's ``cwd``. That includes interactive sessions in a vault, as "manual".
+A session that is neither, with ``paths.resolve_vault`` falling back to the
+default vault, is not counted: the hook exits before it reads the transcript or
+writes a row (``_counted``). The plugin's hooks run in every Claude Code
+session on the machine, and until #924 such a session was written to ~/Scout as
+"manual", so work unrelated to Scout filled that file. That was never meant:
+these hooks were registered to "activate only inside scheduled scout runs"
+(hooks.json, 2026-04), and no reader of the file wants those rows. The
+reliance pass (``scout.changes.reliance``) still runs: it has its own rule and
+consent for sessions outside the vault.
 
 Phase 1 of the usage-and-connector-health design. Pricing is a static table
 (see MODEL_PRICING_USD_PER_M_TOKENS); Phase 2 will replace dollar display with
@@ -44,7 +52,8 @@ Environment:
   SESSION_TOKENS_TRACKER — override tracker path (used by tests / parity bats).
 
 The vault is $SCOUT_DATA_DIR, else the one containing the payload's ``cwd``,
-else ~/Scout. A run whose mode came from its prompt has no runner to record its
+else ~/Scout (reached only by a run with SCOUT_MODE set: anything else is not
+counted there). A run whose mode came from its prompt has no runner to record its
 cost, so this hook also writes its spend to .scout-logs/usage-tracker.jsonl,
 where the budget gate reads it (``record_run_cost``).
 
@@ -53,6 +62,7 @@ Hooks must NEVER raise — main() catches all exceptions and returns 0.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -69,7 +79,8 @@ from operator import itemgetter
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths, safe_write
+from scout import error_log, log_retention, paths, safe_write
+from scout import run_id as run_ids
 from scout.config import resolve_timezone
 from scout.events import Event, now_iso
 from scout.hooks import run_context
@@ -297,6 +308,9 @@ _STATE_VERSION = 1
 _STATE_DIR_SUFFIX = ".offsets"  # session-tokens.jsonl -> session-tokens.offsets/
 _STATE_SUFFIX = ".offset.json"  # never a name that means something elsewhere (safe_write's rule for .scout-logs)
 _SESSION_ID_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+# The most a saved offset may take: ~100 bytes a turn, so a session of some 300,000 API messages. A larger one is
+# not saved, and a file this size found there is not read: the next Stop reads in full.
+_STATE_MAX_BYTES = 32 * 1024 * 1024
 _HEAD_CHECK_BYTES = 4096  # as scout.kb.usage.extract and scout.sessions.transcript check a resumed file
 _TAIL_CHECK_BYTES = 256
 # A session quiet this long loses its saved offset (its next Stop reads the transcript in full), so the
@@ -334,10 +348,28 @@ def _load_state(state_path: Path) -> dict[str, Any] | None:
 
     Which file it describes is in ``dev`` and ``ino``, not a path: a session that
     moves to another transcript has another file, and ``_read_usage`` reads it in full.
+
+    Any run can write `.scout-logs`, so what is at the name may be a FIFO (a read
+    of it would block the Stop until the hook's timeout), a link (to any file, or
+    a device that never ends) or a folder. It is opened through the offsets
+    folder's descriptor (``_state_folder``) with no link followed and without
+    blocking, and only a regular file of at most ``_STATE_MAX_BYTES`` is read;
+    anything else is no offset, which costs one full read.
     """
     try:
-        doc = json.loads(state_path.read_bytes())
-    except (OSError, ValueError):
+        with (
+            _state_folder(state_path.parent) as dir_fd,
+            safe_write.open_read(state_path.name, dir_fd=dir_fd) as f,
+        ):
+            size = os.fstat(f.fileno()).st_size
+            if size > _STATE_MAX_BYTES:
+                return None
+            # Not the cap: read(n) allocates n bytes up front. A file that grew since is cut short, so doesn't parse.
+            data = f.read(size + 1)
+        if len(data) > _STATE_MAX_BYTES:
+            return None
+        doc = json.loads(data)
+    except (OSError, ValueError, RecursionError):  # RecursionError: JSON nested deeper than the decoder goes
         return None
     if not isinstance(doc, dict) or doc.get("v") != _STATE_VERSION:
         return None
@@ -368,15 +400,53 @@ def _save_state(state_path: Path, st: os.stat_result, f: IO[bytes], offset: int,
         "tail": tail,
         "turns": usage.entries,
     }
+    data = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    if len(data) > _STATE_MAX_BYTES:
+        return  # _load_state would not read it back
     with suppress(OSError):
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        # No fsync: after a power cut a missing or torn file reads as "no offset", which is a full read.
-        safe_write.atomic_write_text(state_path, json.dumps(doc, separators=(",", ":")), fsync=False)
+        state_path.parent.parent.mkdir(parents=True, exist_ok=True)
+        # Through a descriptor on the folder, opened with no link followed (_state_folder): a link put there at any
+        # time after the Stop looked is refused, not written through.
+        with _state_folder(state_path.parent, create=True) as dir_fd:
+            # No fsync: after a power cut a missing or torn file reads as "no offset", which is a full read.
+            safe_write.atomic_write_bytes_at(dir_fd, state_path.name, data, fsync=False)
 
 
-def _remove_older(folder: Path, now: float, keep_for: Callable[[str], float | None]) -> None:
-    """Unlink the regular files in ``folder`` older than ``keep_for(name)`` seconds; None leaves a name alone."""
-    with suppress(OSError), os.scandir(folder) as entries:
+@contextmanager
+def _state_folder(state_dir: Path, *, create: bool = False) -> Iterator[int]:
+    """A descriptor on the offsets folder, which no link is followed into; raises OSError when there is none.
+
+    Any run can write `.scout-logs`, so it can plant a link where the offsets
+    folder goes, at any moment. Everything written or removed in the folder goes
+    through this descriptor, so a link is refused (UnsafeFileError) instead of
+    followed, however late it arrives. The folder is made when missing and
+    ``create``.
+    """
+    with safe_write.nofollow_dir(state_dir.parent, [state_dir.name], create=create, mode=0o777) as dir_fd:
+        if dir_fd is None:
+            raise FileNotFoundError(errno.ENOENT, "no offsets folder", str(state_dir))
+        yield dir_fd
+
+
+def _is_own_folder(path: Path) -> bool:
+    """Whether ``path`` is a real folder, or not there yet.
+
+    A Stop that finds a link (or anything else that is not a folder) where the
+    offsets folder goes reads the transcript in full, and saves and sweeps
+    nothing. This look is only the Stop's first: a link put there after it is
+    refused by ``_state_folder``.
+    """
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _remove_older(dir_fd: int, now: float, keep_for: Callable[[str], float | None]) -> None:
+    """Unlink the regular files in the folder ``dir_fd`` older than ``keep_for(name)`` seconds; None leaves a name."""
+    with suppress(OSError), os.scandir(dir_fd) as entries:
         for entry in entries:
             keep_s = keep_for(entry.name)
             if keep_s is None:
@@ -384,7 +454,24 @@ def _remove_older(folder: Path, now: float, keep_for: Callable[[str], float | No
             with suppress(OSError):
                 found = entry.stat(follow_symlinks=False)
                 if stat.S_ISREG(found.st_mode) and now - found.st_mtime > keep_s:
-                    os.unlink(entry.path)
+                    os.unlink(entry.name, dir_fd=dir_fd)
+
+
+def _sweep_due(dir_fd: int, now: float) -> bool:
+    """Whether a day has passed since the last sweep; if so the stamp is renewed, first, so Stops landing together
+    sweep once."""
+    try:
+        if now - os.stat(_SWEEP_STAMP, dir_fd=dir_fd, follow_symlinks=False).st_mtime < _SWEEP_EVERY_S:
+            return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        safe_write.atomic_write_bytes_at(dir_fd, _SWEEP_STAMP, b"", fsync=False)
+    except OSError:
+        return False
+    return True
 
 
 def _sweep(tracker: Path) -> None:
@@ -392,22 +479,10 @@ def _sweep(tracker: Path) -> None:
 
     The saved offsets of sessions quiet for ``_STATE_KEEP_S``, and the temp
     files of writes that died before their rename: in the offsets folder, and
-    beside the tracker only those named for the tracker itself.
+    beside the tracker only those named for the tracker itself. Nothing is
+    followed into a link at the offsets folder (``_state_folder``); the
+    tracker's own folder is opened as every write of the tracker opens it.
     """
-    state_dir = _state_dir(tracker)
-    now = time.time()
-    stamp = state_dir / _SWEEP_STAMP
-    try:
-        if now - os.stat(stamp, follow_symlinks=False).st_mtime < _SWEEP_EVERY_S:
-            return
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return
-    try:
-        safe_write.atomic_write_bytes(stamp, b"", fsync=False)  # first, so Stops landing together sweep once
-    except OSError:
-        return
 
     def in_state_dir(name: str) -> float | None:
         if name.endswith(_STATE_SUFFIX):
@@ -418,8 +493,15 @@ def _sweep(tracker: Path) -> None:
         temp = _TEMP_NAME.fullmatch(name)
         return _TMP_KEEP_S if temp and temp.group(1) == tracker.name else None
 
-    _remove_older(state_dir, now, in_state_dir)
-    _remove_older(tracker.parent, now, beside_tracker)
+    now = time.time()
+    with suppress(OSError):
+        with _state_folder(_state_dir(tracker)) as dir_fd:
+            if not _sweep_due(dir_fd, now):
+                return
+            _remove_older(dir_fd, now, in_state_dir)
+        with safe_write.nofollow_dir(tracker.parent, []) as here:
+            if here is not None:
+                _remove_older(here, now, beside_tracker)
 
 
 def _read_usage(transcript_path: Path, state_path: Path | None) -> _Usage:
@@ -428,10 +510,14 @@ def _read_usage(transcript_path: Path, state_path: Path | None) -> _Usage:
     Only whole lines move the offset. Bytes after the last newline (a row Claude
     Code is still writing, or a file that doesn't end in one) are counted for
     this Stop and read again by the next.
+
+    The transcript is a path Claude Code gave, so a link to it is followed; a
+    FIFO or a device found there after ``run`` looked is refused, not read
+    (``safe_write.open_read``).
     """
     saved = _load_state(state_path) if state_path is not None else None
     try:
-        with transcript_path.open("rb") as f:
+        with safe_write.open_read(transcript_path, follow_symlinks=True) as f:
             st = os.fstat(f.fileno())
             usage, start = _Usage(), 0
             if (
@@ -552,13 +638,15 @@ def _append_row(record: dict[str, Any], vault: Path | None = None) -> None:
 
     What every engine before #924 did on each Stop, and still the fallback when
     the row can't be replaced (``_write_row``): a session's extra rows are
-    dropped by the next Stop that can.
+    dropped by the next Stop that can. Like every append here it starts its own
+    line (``_append_bytes``): a writer with no lock may be halfway through a row.
     """
     tracker = _tracker_path(vault)
     try:
         tracker.parent.mkdir(parents=True, exist_ok=True)
-        with safe_write.open_append(tracker) as f:
-            f.write(_dumped(record) + "\n")
+        with safe_write.nofollow_dir(tracker.parent, []) as dir_fd:
+            if dir_fd is not None:
+                _append_bytes(dir_fd, tracker.name, (_dumped(record) + "\n").encode("utf-8"))
     except OSError:
         pass
 
@@ -569,6 +657,9 @@ _LOCK_WAIT_S = 2.0
 _LOCK_POLL_S = 0.01
 # Rebuilds before giving up on a file that a writer with no lock (an older engine) keeps appending to.
 _REWRITE_TRIES = 3
+# How long a rewrite waits for a writer with no lock to finish a row it is halfway through when the file is read.
+# Between two writes of one row there are microseconds; this is only reached when the row is never finished.
+_LATE_WAIT_S = 0.25
 
 
 def _lock_path(tracker: Path) -> Path:
@@ -633,7 +724,25 @@ def _settled(row: dict[str, Any], earlier: dict[str, Any] | None) -> dict[str, A
     return {**earlier, **{key: row[key] for key in ("ts", "ts_et") if key in row}}
 
 
-def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+def _within(lines: dict[object, bytes], cap: int) -> dict[object, bytes]:
+    """``lines`` cut to about ``cap`` bytes (#939): the rows written longest ago go first, a line that isn't a row
+    with them. The last line (the row this Stop writes) and the last row of each mode (the schedule's last-fire
+    index reads it, see :func:`_row_key`) always stay, so the file can end a few rows over ``cap``."""
+    total = sum(len(line) + 1 for line in lines.values())
+    if total <= cap:
+        return lines
+    keep = {key[1]: key for key in lines if isinstance(key, tuple)}
+    kept = set(keep.values()) | {next(reversed(lines))}
+    out = dict(lines)
+    for key in lines:
+        if total <= cap:
+            break
+        if key not in kept:
+            total -= len(out.pop(key)) + 1
+    return out
+
+
+def _merged_rows(data: bytes, record: dict[str, Any], cap: int | None = None) -> tuple[bytes, dict[str, Any]]:
     """The tracker's new content, and ``record`` as it goes in: last at the end, one row per session and mode.
 
     Of several rows for one session and mode the last in the file wins, where it
@@ -641,7 +750,7 @@ def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, 
     wins over one that has some (``_settled``), whether it is ``record`` or was
     appended to the file by an older engine or a Stop that could not get the
     lock. A line that isn't a row, and a row with no session id, are kept as
-    they are.
+    they are, until the content passes ``cap`` (:func:`_within`).
     """
     lines: dict[object, bytes] = {}
     rows: dict[object, dict[str, Any]] = {}
@@ -666,6 +775,8 @@ def _merged_rows(data: bytes, record: dict[str, Any]) -> tuple[bytes, dict[str, 
         lines.pop(own, None)
         written = _settled(record, rows.get(own))
     lines[own if own is not None else -1] = _dumped(written).encode("utf-8")
+    if cap is not None:
+        lines = _within(lines, cap)
     return b"\n".join(lines.values()) + b"\n", written
 
 
@@ -682,19 +793,43 @@ def _pread(fd: int, end: int, start: int = 0) -> bytes:
     return b"".join(chunks)
 
 
-def _carry_over(dir_fd: int, name: str, late: bytes) -> None:
-    """Append ``late``, rows a writer added to the file just replaced, to the file that replaced it.
+def _line_start(fd: int) -> bytes:
+    """A newline when the file ``fd`` ends partway through a line, so what is appended next starts its own line.
 
-    Best-effort: the session's own row is already in place, and these rows were
-    lost before this existed. They may repeat a session; the next Stop tidies.
+    A writer with no lock can be halfway through a row: then that row is split,
+    which loses it, but what is appended is kept, where gluing it on would lose
+    both.
     """
-    if not late.strip():
-        return
-    if not late.endswith(b"\n"):
-        late += b"\n"  # or the next append would be glued to it
-    with suppress(OSError), safe_write.open_append_at(dir_fd, name) as f:
-        while late:  # the bytes as they are: they need not be UTF-8
-            late = late[os.write(f.fileno(), late) :]
+    size = os.fstat(fd).st_size
+    return b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+
+
+def _append_bytes(dir_fd: int, name: str, data: bytes) -> None:
+    with safe_write.open_append_at(dir_fd, name) as f:
+        data = _line_start(f.fileno()) + data
+        while data:  # the bytes as they are: they need not be UTF-8
+            data = data[os.write(f.fileno(), data) :]
+
+
+def _carry_over(old_fd: int, start: int, dir_fd: int, name: str) -> None:
+    """Append what a writer added to the file just replaced, from byte ``start`` on, to the file that replaced it.
+
+    At once, and once: a writer that opens the file by name writes to the new
+    file from now on, and waiting here would let its next row start there before
+    these land. A last line with no newline goes over as it is, ended with one;
+    its writer will finish it in the old file, so that row is lost.
+
+    Never raises. The session's own row is in place by now, so a failure here
+    must not send the Stop to the append fallback and write that row twice;
+    these rows were lost before this existed. They may repeat a session; the
+    next Stop tidies.
+    """
+    try:
+        late = _pread(old_fd, os.fstat(old_fd).st_size, start)
+        if late.strip():
+            _append_bytes(dir_fd, name, late if late.endswith(b"\n") else late + b"\n")
+    except Exception:  # noqa: BLE001 - best-effort, see above
+        error_log.record("hook:session-tokens:carry-over")
 
 
 def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -706,27 +841,46 @@ def _replace_row(tracker: Path, record: dict[str, Any]) -> dict[str, Any]:
     and a crash before the rename leaves the old one.
 
     A writer that takes no lock (an older engine, or this one when the lock was
-    busy) can append while this runs. Rows it adds before the size is checked
-    again cause a rebuild; if the file keeps growing the row is appended
-    instead. Rows it adds to the old file after that check are read from the
-    old file once it is replaced, and appended to the new one. What is left is
-    a writer that opened the old file before the rename and writes after that
-    last read: its row is lost.
-    Raises OSError when the file can't be opened or replaced.
+    busy) can append while this runs. A file that ends partway through a row is
+    a writer between the two writes of one row: it is read again until the row
+    is finished, up to ``_LATE_WAIT_S``, so the row is finished here and not in
+    a file about to be replaced. The size is checked again just before the
+    rename (``before_rename``); rows added by then cause a rebuild, and if the
+    file keeps growing the row is appended instead. Rows added to the old file
+    after that check are read from it once it is replaced, and appended to the
+    new one (``_carry_over``). What is left is a writer that opened the old file
+    before the rename and writes its row, or the rest of one, in the
+    microseconds between that check and the last read: that row is lost.
+    Raises OSError when the file can't be opened or replaced; nothing after the
+    rename raises.
     """
     dir_fd = os.open(tracker.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
     try:
         with safe_write.open_append_at(dir_fd, tracker.name) as f:
             fd = f.fileno()
-            for _ in range(_REWRITE_TRIES):
+            wait_until = time.monotonic() + _LATE_WAIT_S
+            tries = 0
+            cap: int | None = None
+            while tries < _REWRITE_TRIES:
                 size = os.fstat(fd).st_size
-                content, written = _merged_rows(_pread(fd, size), record)
-                if os.fstat(fd).st_size != size:
+                data = _pread(fd, size)
+                if data[-1:] not in (b"", b"\n") and time.monotonic() < wait_until:
+                    time.sleep(_LOCK_POLL_S)  # a row half written: let its writer finish it in this file
                     continue
-                safe_write.atomic_write_bytes(tracker, content)
-                _carry_over(dir_fd, tracker.name, _pread(fd, os.fstat(fd).st_size, size))
+                if cap is None and size > log_retention.MIN_BYTES:  # under the least cap there is, no config read
+                    cap = log_retention.max_bytes(tracker.parent.parent)
+                content, written = _merged_rows(data, record, cap)
+
+                def unchanged(size: int = size) -> bool:
+                    return os.fstat(fd).st_size == size
+
+                # Checked last thing before the rename, after the new file is written and synced.
+                if not unchanged() or safe_write.atomic_write_bytes(tracker, content, before_rename=unchanged) is False:
+                    tries += 1
+                    continue
+                _carry_over(fd, size, dir_fd, tracker.name)
                 return written
-            f.write(_dumped(record) + "\n")
+            f.write(_line_start(fd).decode() + _dumped(record) + "\n")
             return record
     finally:
         os.close(dir_fd)
@@ -739,14 +893,15 @@ def _write_row(record: dict[str, Any], vault: Path | None = None) -> dict[str, A
     held too long, the rewrite fails for any reason at all) it is appended, as
     before #924: whatever is in the file, a Stop must leave its row.
     """
+    run_ids.stamp(record)  # the run's id, when this session is a run's (#941)
     tracker = _tracker_path(vault)
     try:
         tracker.parent.mkdir(parents=True, exist_ok=True)
         with _rows_lock(tracker) as held:
             if held:
                 return _replace_row(tracker, record)
-    except Exception:  # noqa: BLE001, S110 - anything the file's content can raise: fall back to the append
-        pass
+    except Exception:  # noqa: BLE001 - anything the file's content can raise: fall back to the append
+        error_log.record("hook:session-tokens:rewrite", vault=vault)
     _append_row(record, vault)
     return record
 
@@ -764,22 +919,21 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     ``budget_spent`` over this file. The Stop hook fires at the end of every turn with the
     session's running total, so each row carries only what is new since this session's
     earlier rows. Best-effort — never raises.
+
+    The tracker is read and appended through ``scout.jsonl_log``: no link followed,
+    no FIFO waited on, ``usage-tracker.1.jsonl`` read too, so a rotation between
+    two Stops never makes the session's earlier rows look unwritten, and the file
+    moved aside at the vault's log cap (``scout.log_retention``, #939). One that
+    can't be read counts as no earlier rows.
     """
-    tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
+    from scout import jsonl_log
+
+    tracker = vault / ".scout-logs" / log_retention.TRACKER
     already = 0.0
     try:
-        with tracker.open("r", encoding="utf-8") as f:
-            for raw in f:
-                try:
-                    prior = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if (
-                    isinstance(prior, dict)
-                    and prior.get("source") == USAGE_SOURCE
-                    and prior.get("session_id") == session_id
-                ):
-                    already += float(prior.get("budget_spent") or 0)
+        for prior in jsonl_log.newest_first(tracker):
+            if prior.get("source") == USAGE_SOURCE and prior.get("session_id") == session_id:
+                already += float(prior.get("budget_spent") or 0)
     except (OSError, TypeError, ValueError):
         pass
     delta = round(cost_usd - already, 6)
@@ -798,10 +952,8 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     if model:
         row["model"] = model
     try:
-        tracker.parent.mkdir(parents=True, exist_ok=True)
-        with safe_write.open_append(tracker) as f:
-            f.write(json.dumps(row, separators=(",", ":")) + "\n")
-    except OSError:
+        log_retention.append_tracker(vault, row)
+    except (OSError, ValueError):
         return 0.0
     return delta
 
@@ -822,8 +974,29 @@ def _record_reliance(payload: dict[str, Any], transcript_path: Path | None, ctx:
         from scout.changes import reliance
 
         reliance.record_reliance(payload, transcript_path, ctx, os.environ, now=datetime.now(UTC))
-    except Exception:
-        pass
+    except Exception:  # a side effect: nothing it raises escapes the hook
+        error_log.record("hook:session-tokens:reliance", vault=ctx.vault)
+
+
+def _counted(payload: dict[str, Any]) -> bool:
+    """Whether this session's tokens are counted: a scheduled run, or a session whose vault is named.
+
+    SCOUT_MODE set (a runner) counts wherever it runs. Otherwise the vault must come from
+    SCOUT_DATA_DIR or from a vault around the payload's ``cwd`` (as ``run_context.resolve`` finds it);
+    a session for which ``paths.resolve_vault`` falls back to the default vault is outside every vault
+    and is not counted (#924, module docstring). Only stats: no transcript read, no write.
+    """
+    if os.environ.get("SCOUT_MODE"):
+        return True
+    cwd = payload.get("cwd")
+    # A payload with no cwd falls back to the hook process's own cwd here, as run_context.resolve does for
+    # the vault it writes to, so a counted row lands in the vault this check found. run_context.may_be_a_run
+    # does not fall back: with no cwd it infers no mode, and the row is "manual". Claude Code always sends cwd.
+    try:
+        choice = paths.resolve_vault(cwd=cwd if isinstance(cwd, str) else None)
+    except RuntimeError:  # no home directory: nowhere to count it anyway
+        return False
+    return choice.source != "default"
 
 
 def run(*, stdin: IO[str] | None = None) -> Event | None:
@@ -832,7 +1005,8 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
     Returns:
         - Event in all success and recoverable-error paths (transcript_not_found,
           no_usage_turns, unknown_model, success).
-        - None only when the stdin payload itself is unparseable (malformed JSON).
+        - None when the stdin payload itself is unparseable (malformed JSON), and
+          for a session outside every vault that is not a run (``_counted``): no row.
     """
     src = stdin if stdin is not None else sys.stdin
     try:
@@ -849,6 +1023,8 @@ def run(*, stdin: IO[str] | None = None) -> Event | None:
         transcript_path = None
     ctx = run_context.resolve(payload, transcript_path)
     try:
+        if not _counted(payload):
+            return None  # outside every vault and not a run: no row (#924)
         return _record_tokens(payload, transcript_path, ctx)
     finally:
         # After the token row is on disk, so a slow reliance pass can't cost the session its row.
@@ -875,6 +1051,8 @@ def _record_tokens(payload: dict[str, Any], transcript_path: Path | None, ctx: r
     # File exists but may still be flushing; poll up to ~3s for usage turns.
     tracker = _tracker_path(ctx.vault)
     state_path = _state_path(tracker, session_id)
+    if state_path is not None and not _is_own_folder(state_path.parent):
+        state_path = None  # a link where the offsets folder goes: read in full, save nothing, sweep nothing
     turns = _poll_for_usage_turns(transcript_path, state_path)
     if state_path is not None:
         _sweep(tracker)
@@ -930,7 +1108,6 @@ def main() -> int:
     """CLI entry point: scoutctl hook session-tokens. Always returns 0."""
     try:
         run()
-    except Exception:
-        # Hooks must never break a session.
-        pass
+    except Exception:  # hooks must never break a session
+        error_log.record("hook:session-tokens")
     return 0

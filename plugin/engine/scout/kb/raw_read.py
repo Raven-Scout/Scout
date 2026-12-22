@@ -18,6 +18,7 @@ import posixpath
 import re
 import shlex
 import unicodedata
+import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -123,7 +124,7 @@ _READ_VALUE_FLAGS = {
 # (`kb read` prints a note's labelled text: reading that through a pipe or a variable is fine.)
 _KB_SOURCE = re.compile(
     r"(?:knowledge-base|knowledge_base|action-items/context)"
-    r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|backlinks|link-gaps|stat)\b"
+    r"|\b(?i:scoutctl)\s+kb\s+(?:files|search|resolve|name-lookup|delta|structure|query|related|traverse|path|paths|neighbors|via|backlinks|link-gaps|stat)\b"
     r"|\b(?i:scoutctl)\s+query\s+(?:search|related)\b"
 )
 # knowledge-base/ontology/schema.yaml and parser.py are tooling, not notes: reading them is fine.
@@ -180,13 +181,25 @@ def _strip(words: list[str]) -> _Stripped:
         if prefix == "runner" and not word.startswith("-") and re.search(r"\.py[w]?$", _unquoted(word)):
             words.insert(0, "python3")  # `uv run x.py`: python runs it
             break
-        if base in _PREFIX_WORDS and (fold(_unquoted(word)) == base or "/" in word):
+        if base in shell_prefixes.MULTICALL and len(words) > 1:
+            words.pop(0)  # `busybox xargs rg x`: the applet named next is what runs
+            continue
+        spelled = fold(_unquoted(word))
+        if base in shell_prefixes.GNU and (spelled == base or "/" in word):
+            base, spelled = shell_prefixes.GNU[base], shell_prefixes.GNU[base]  # `gnice` is nice
+        if base in _PREFIX_WORDS and (spelled == base or "/" in word):
             if base == "command" and len(words) > 1 and words[1] in ("-v", "-V") and not _names_kb(" ".join(words[2:])):
                 return _Stripped([], fed, chdir)  # a lookup: nothing runs (main denied one naming a KB path)
             word = base
             prefix = word
             fed = fed or word in ("xargs", "parallel")
             pending = _PREFIX_POSITIONAL.get(word, 0)
+            words.pop(0)
+        elif prefix == "env" and not word.startswith("-") and "=" in _unquoted(word)[1:]:
+            # env sets any word with an `=` before its program (`env a.b=1 rg …`, `env é=1 rg …`), not only a
+            # shell name's (review of #1036, round 20); one that starts with it is zsh's `=rg`, the program
+            env_name, _eq, env_value = _unquoted(word).partition("=")
+            assignments.append((env_name, env_value))
             words.pop(0)
         elif word.startswith("-") and prefix is not None:
             words.pop(0)
@@ -256,37 +269,34 @@ def _names_kb(text: str) -> bool:
 _KB_PATHS = "knowledge-base/__scoutctl_kb_paths__"
 
 
-def _substitutions(command: str) -> list[tuple[int, int]]:
-    """The ``(start, end)`` spans of each outermost ``$(…)`` and backtick substitution."""
-    spans: list[tuple[int, int]] = []
+def _substitutions(command: str, *, bash: bool = False) -> list[tuple[int, int, bool]]:
+    """The ``(start, end, odd)`` of each outermost ``$(…)`` and backtick substitution, ended where zsh ends it, or
+    bash 3.2 (``bash``), as live_run finds it.
+    ``odd``: its end can't be placed, so ``end`` is only past its opening and what follows is read on."""
+    from scout.kb.live_run import _bash_close, _zsh_close  # live_run imports this module
+
+    spans: list[tuple[int, int, bool]] = []
     i, n = 0, len(command)
     while i < n:
-        if command.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if command.startswith("$(", j):
-                    depth, j = depth + 1, j + 2
-                    continue
-                depth += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
-            spans.append((i, j))
-            i = j
-        elif command[i] == "`":
-            j = command.find("`", i + 1)
-            j = n if j < 0 else j + 1
-            spans.append((i, j))
-            i = j
-        else:
+        opening = 2 if command.startswith("$(", i) else int(command[i] == "`")
+        if not opening:
             i += 1
+            continue
+        close, odd = (_bash_close if bash else _zsh_close)(command, i + opening, ")" if opening == 2 else "`")
+        end = i + opening if odd else min(close + 1, n)
+        spans.append((i, end, odd))
+        i = end
     return spans
 
 
-def _with_kb_paths(command: str) -> str:
+def _with_kb_paths(command: str, *, bash: bool = False) -> str:
     """``command`` with each substitution that runs a path-printing ``scoutctl kb`` replaced by
-    :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``."""
+    :data:`_KB_PATHS`, so ``cat $(scoutctl kb files)`` reads as ``cat <KB paths>``. One whose end can't be placed
+    may run any ``scoutctl kb`` after it: the paths are put in and its own text stays."""
     out, last = [], 0
-    for start, end in _substitutions(command):
-        if _KB_SOURCE.search(command[start:end]) and _SCOUTCTL_KB.search(command[start:end]):
+    for start, end, odd in _substitutions(command, bash=bash):
+        body = command[start:] if odd else command[start:end]
+        if _KB_SOURCE.search(body) and _SCOUTCTL_KB.search(body):
             out += [command[last:start], " ", _KB_PATHS, " "]
             last = end
     return "".join(out) + command[last:] if out else command
@@ -560,6 +570,11 @@ _FILES0 = "-files0-from"  # bfs: the paths to search, NUL-separated, in a file (
 
 
 def _find_roots(args: list[str], bfs: bool) -> list[str]:
+    """:func:`_roots_read` with each end an ``-exec`` command may have: at a ``;``, and at a quoted ``'\\;'`` too."""
+    return list(dict.fromkeys([*_roots_read(args, bfs, quoted=False), *_roots_read(args, bfs, quoted=True)]))
+
+
+def _roots_read(args: list[str], bfs: bool, *, quoted: bool) -> list[str]:
     """The paths ``find args`` searches, as written (none: bfs searches ``.``, BSD find stops). BSD find takes them
     after its flags (``-L``, ``-s``, ``-f PATH``) and before the expression. bfs takes them anywhere: ``find docs
     -name '*.md' .`` searches ``.`` too (words its expression takes are not paths: ``-name x``, ``-exec … ;``)."""
@@ -587,7 +602,8 @@ def _find_roots(args: list[str], bfs: bool) -> list[str]:
         if a in _FIND_EXEC:  # the command runs up to `;`, or a `+` right after `{}`
             while (
                 i < len(args)
-                and args[i].strip("\"'\\") != ";"
+                and args[i] != ";"  # a quoted `'\\;'` is the command's own argument, or ends it (``quoted``)
+                and not (quoted and args[i].strip("\"'\\") == ";")
                 and not (args[i].strip("\"'") == "+" and args[i - 1].strip("\"'") == "{}")
             ):
                 i += 1
@@ -976,17 +992,20 @@ def _recursive_read(name: str, args: list[str], word: str | None = None) -> _Rec
 
 def _fd_without_exec(args: list[str]) -> tuple[list[str], bool]:
     """fd's own words, and whether it runs a command: ``-x``/``-X`` take the words after them up to a
-    ``;``, and fd reads options and paths again after it (``fd x scripts -X cat ';' .``)."""
-    out: list[str] = []
-    runs = skipping = False
-    for a in args:
-        if skipping:
-            skipping = a not in (";", "\\;")
-        elif _fd_exec_starts(a):
-            runs = skipping = True
-        else:
-            out.append(a)
-    return out, runs
+    ``;``, and fd reads options and paths again after it (``fd x scripts -X cat ';' .``). A word is fd's own where
+    it is one whether a quoted ``'\\;'`` ends a command or is its argument."""
+    own: set[int] = set()
+    runs = False
+    for ends in ((";",), (";", "\\;")):
+        skipping = False
+        for k, a in enumerate(args):
+            if skipping:
+                skipping = a not in ends
+            elif _fd_exec_starts(a):
+                runs = skipping = True
+            else:
+                own.add(k)
+    return [a for k, a in enumerate(args) if k in own], runs
 
 
 def _fd_exec_starts(word: str) -> bool:
@@ -1137,7 +1156,15 @@ def _may_match_compressed(glob: str) -> bool:
 # or one whose path the gate can't place, may read notes no file name shows; one that writes an archive reads its
 # inputs, which are judged as a recursive read's roots (`tar -cf - .` prints every note).
 _ARCHIVERS = {"unzip", "funzip", "zipinfo", "zipgrep", "zip", "tar", "bsdtar", "gtar", "7z", "7za", "7zz", "7zr",
-              "ditto", "cpio", "bsdcpio", "pax"}  # fmt: skip
+              "ditto", "cpio", "bsdcpio", "pax", "xar", "pkgbuild", "productbuild", "aa", "hdiutil", "pkgutil",
+              "jar", "zipsplit", "zipcloak"}  # fmt: skip
+# Python's own archive tools, run as ``python -m MODULE`` (``python3 -m zipfile -c ../x.zip .`` archives a folder as
+# ``zip -r`` does, ``python3 -m tarfile -e kb.tgz out`` extracts as ``tar -x`` does): :func:`archive_tool` names
+# each by its module, and the models below judge it as the tool it stands for.
+_PYTHON_ARCHIVERS = {"zipfile", "tarfile", "zipapp", "gzip"}
+# Python modules that run another module (``python3 -m runpy zipfile -c …``, ``-m cProfile -m zipfile …``):
+# :func:`_runs_module` finds the one each runs, so an archiver behind one (or behind several) is judged the same.
+_PYTHON_RUNNERS = {"runpy", "cProfile", "profile", "pdb", "trace"}
 _COMPRESSORS = {"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "lzma", "unlzma", "zstd", "unzstd", "lz4",
                 "unlz4", "brotli", "lzip", "lunzip", "compress", "uncompress", "pigz", "unpigz", "pbzip2",
                 "lbzip2"}  # fmt: skip
@@ -1243,6 +1270,524 @@ def _other_models(name: str) -> bool:
     return name in NAMES
 
 
+def archive_tool(name: str, args: list[str]) -> tuple[str, list[str]] | None:
+    """The archive or compression tool a command runs, and its arguments: ``(name, args)`` for one of
+    :data:`_ARCHIVERS` or :data:`_COMPRESSORS`; for ``python [options] -m MODULE ARGS`` with a module of
+    :data:`_PYTHON_ARCHIVERS`, the module's name and ARGS (unquoted; ``gzip``'s are gzip's own, so the compressor's
+    model judges them), ``ipython -m MODULE -- ARGS`` too. None for anything else."""
+    if name in _ARCHIVERS or name in _COMPRESSORS:
+        return name, args
+    if re.fullmatch(r"ipython[0-9.]*", name):
+        module = _ipython_module(_plain_args(args))
+    elif name.startswith(("python", "pypy")):
+        from scout.kb.live_run import _python_module  # live_run imports this module
+
+        module = _python_module(_plain_args(args))
+    else:
+        return None
+    # runpy running cProfile running zipfile, nested any depth: each runner takes at least one word, so this ends.
+    while module is not None:
+        # `-m zipfile.__main__` runs zipfile's CLI as `-m zipfile` does (zipfile is a package on 3.12+)
+        module = (module[0].removesuffix(".__main__"), module[1])
+        if module[0] not in _PYTHON_RUNNERS:
+            break
+        module = _runs_module(*module)
+    if module is None or module[0] not in _PYTHON_ARCHIVERS:
+        return None
+    tool, rest = module
+    if tool == "gzip":  # `python -m gzip [-d|--decompress] [--fast|--best] [file…]`; argparse takes `--dec`
+        rest = ["-d" if len(w) > 2 and "--decompress".startswith(w) else w for w in rest]
+    return tool, rest
+
+
+# The options of each runner that take a value, and how each names the module it runs: cProfile, profile and pdb
+# by `-m` (their first operand after it is the module), trace by `--module` (and any unique prefix of it); runpy
+# takes none, its first word is the module.
+_PY_RUNNER_VALUES = {
+    "cProfile": {"-o", "-s", "--outfile", "--sort"},
+    "profile": {"-o", "-s", "--outfile", "--sort"},
+    "pdb": {"-c", "-p", "--command", "--pid"},
+    "trace": {"-f", "-C", "--file", "--coverdir", "--ignore-module", "--ignore-dir"},
+}
+_TRACE_LONG = ["--count", "--trace", "--listfuncs", "--trackcalls", "--file", "--coverdir", "--missing", "--summary",
+               "--no-report", "--report", "--timing", "--ignore-module", "--ignore-dir", "--module", "--help",
+               "--version"]  # fmt: skip
+
+
+def _ipython_module(words: list[str]) -> tuple[str, list[str]] | None:
+    """The module ``ipython [options] -m MODULE [-- ARGS]`` runs, and the arguments it gets: the words after ``--``
+    (ipython takes the others as its own), or, with no ``--``, every word after the module."""
+    for i, w in enumerate(words):
+        if w == "--":
+            return None
+        flag, eq, value = w.partition("=")
+        if flag in ("-m", "--m"):
+            module = value if eq else (words[i + 1] if i + 1 < len(words) else "")
+            after = words[i + (1 if eq else 2) :]
+            rest = after[after.index("--") + 1 :] if "--" in after else after
+            return (module, rest) if module else None
+    return None
+
+
+def _runs_module(runner: str, words: list[str]) -> tuple[str, list[str]] | None:
+    """The module a runner module runs and its arguments (``runpy zipfile -c …``, ``cProfile -s time -m zipfile
+    …``, ``trace --trace --module zipfile …``); None when it runs a script instead, or nothing."""
+    if runner == "runpy":
+        return (words[0], words[1:]) if words else None
+    values = _PY_RUNNER_VALUES[runner]
+    module = False
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            break
+        if w.startswith("--"):
+            flag, eq, _value = w.partition("=")
+            longs = _TRACE_LONG if runner == "trace" else [v for v in values if v.startswith("--")]
+            full = flag if flag in values else _long_option(flag, longs)
+            if full in values and not eq:
+                i += 1
+            module = module or (runner == "trace" and full == "--module")
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if f"-{ch}" in values:  # its value is the rest of the cluster, or the next word
+                    i += 0 if w[j + 1 :] else 1
+                    break
+                module = module or (ch == "m" and runner != "trace")  # trace's -m is --missing
+        else:
+            i -= 1
+            break
+    if not module or i >= len(words):
+        return None
+    return words[i], words[i + 1 :]
+
+
+# Values of xar's options (`xar -cf x.xar --exclude re .`); -C and -s are extract-side, --dump-toc lists.
+_XAR_SHORT_VALUES = "fCs"
+_XAR_LONG_VALUES = {"--compression", "--compression-args", "--dump-toc", "--extract-subdoc", "--toc-cksum",
+                    "--file-cksum", "--exclude", "--rsize", "--no-compress", "--prop-include",
+                    "--prop-exclude"}  # fmt: skip
+# The options whose value pkgbuild or productbuild packs: a folder or file read whole into the package it writes.
+_PKG_INPUTS = {
+    "pkgbuild": {"--root", "--component", "--scripts"},
+    "productbuild": {"--root", "--component", "--content", "--package", "--package-path", "--resources", "--scripts",
+                     "--plugins"},
+}  # fmt: skip
+
+
+def _xar(words: list[str]) -> tuple[str, str | None, list[str]]:
+    """A ``xar`` call read: its mode letters (``c``, ``x``, ``t``; ``--dump-toc`` counts as ``t``), its ``-f``
+    archive, and its operands (what ``-c`` archives, from the folder it runs in)."""
+    modes = ""
+    archive: str | None = None
+    operands: list[str] = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            operands += words[i:]
+            break
+        if w.startswith("--"):
+            flag, eq, _value = w.partition("=")
+            if flag in _XAR_LONG_VALUES and not eq:
+                i += 1
+            modes += "t" if flag == "--dump-toc" else ""
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if ch in _XAR_SHORT_VALUES:
+                    value = w[j + 1 :]
+                    if not value and i < len(words):
+                        value, i = words[i], i + 1
+                    archive = value if ch == "f" else archive
+                    break
+                modes += ch
+        else:
+            operands.append(w)
+    return modes, archive, operands
+
+
+def _option_values(words: list[str], options: set[str]) -> list[str]:
+    """The values ``words`` gives any of ``options``, as ``--opt value`` or ``--opt=value``."""
+    out: list[str] = []
+    for i, w in enumerate(words):
+        flag, eq, value = w.partition("=")
+        if flag in options:
+            if eq:
+                out.append(value)
+            elif i + 1 < len(words):
+                out.append(words[i + 1])
+    return out
+
+
+# Apple Archive's `aa VERB [options]`: archive, append and manifest pack the `-d` (or `-D`) folder, the folder it
+# runs in without one, and patch its `-src` folder; extract, list, convert, verify, check-and-fix and patch read the
+# `-i` archive (stdin without one). Its options, all of them, as `aa -h` lists them: one the gate doesn't know may
+# take a value (`aa archive -src -d -D . -o x.aar` archives `-D .`), so any other option denies (aa_unknown_option).
+_AA_WRITES = {"archive", "append", "manifest", "patch"}
+_AA_READS = {"extract", "list", "convert", "verify", "check-and-fix", "patch"}
+_AA_VALUES = {"-d", "-D", "-i", "-o", "-subdir", "-a", "-b", "-t", "-wt", "-imanifest", "-omanifest", "-list-format",
+              "-afsc", "-src", "-dst", "-password", "-password-value", "-key", "-key-value", "-recipient-pub",
+              "-recipient-pub-value", "-recipient-priv", "-recipient-priv-value", "-sign-pub", "-sign-pub-value",
+              "-sign-pub-auth-key", "-sign-priv", "-sign-priv-value", "-padding", "-checksum", "-include-path",
+              "-exclude-path", "-include-path-list", "-exclude-path-list", "-include-regex", "-exclude-regex",
+              "-exclude-name", "-include-field", "-exclude-field", "-include-type", "-exclude-type",
+              "--include-type", "--password-value"}  # fmt: skip
+_AA_TWO_VALUES = {"-rename"}  # `-rename from to`
+_AA_FLAGS = {"-v", "-h", "-p", "-x", "-enable-dedup", "-no-enable-dedup", "-enable-holes", "-no-enable-holes",
+             "-ignore-eperm", "-no-ignore-eperm", "-ignore-cpio-hlc", "-no-ignore-cpio-hlc", "-manifest", "-afsc-none",
+             "-afsc-all", "-keychain", "-password-gen", "-key-gen"}  # fmt: skip
+
+
+def _aa(words: list[str]) -> tuple[str, list[str], str | None, bool]:
+    """An ``aa`` call read: its verb (its first word that is neither an option nor an option's value: `aa -v
+    archive …`), its ``-d``/``-D``/``-src`` folders, its ``-i`` archive (None without one), and whether it gives
+    an option ``aa -h`` doesn't list."""
+    verb = ""
+    folders: list[str] = []
+    sources: list[str] = []  # -src: what patch reads its input variant from
+    archive = None
+    unknown = False
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w in _AA_VALUES:
+            if i < len(words):
+                folders += [words[i]] if w in ("-d", "-D") else []
+                sources += [words[i]] if w == "-src" else []
+                archive = words[i] if w == "-i" else archive
+            i += 1
+        elif w in _AA_TWO_VALUES:
+            i += 2
+        elif w.startswith("-") and w != "-":
+            unknown = unknown or w not in _AA_FLAGS
+        elif not verb:
+            verb = w
+    return verb, folders + (sources if verb == "patch" else []), archive, unknown
+
+
+def aa_unknown_option(words: list[str]) -> bool:
+    """``aa`` given an option it may take a value with that the gate doesn't know: what it packs can't be told."""
+    return _aa(words)[3]
+
+
+def _hdiutil_inputs(words: list[str]) -> list[str]:
+    """What ``hdiutil create`` (its ``-srcfolder``/``-srcdir``/``-srcdevice`` values) or ``hdiutil makehybrid``
+    (every operand but the ``-o`` image: its options' values can't be told from its source, so each counts) copies
+    into the image it writes."""
+    verb, rest = (words[0].lower(), words[1:]) if words else ("", [])
+    if verb == "create":
+        return [rest[i + 1] for i, w in enumerate(rest[:-1]) if w.lower() in ("-srcfolder", "-srcdir", "-srcdevice")]
+    if verb == "makehybrid":
+        out, skip = [], False
+        for w in rest:
+            if skip:
+                skip = False
+            elif w == "-o":
+                skip = True
+            elif not w.startswith("-"):
+                out.append(w)
+        return out
+    return []
+
+
+def _pkgutil(words: list[str]) -> tuple[list[str], list[str]]:
+    """``pkgutil --flatten[-full] DIR PKG`` packs DIR; ``--expand[-full] PKG DIR`` opens PKG: (packed, opened)."""
+    packed: list[str] = []
+    opened: list[str] = []
+    for i, w in enumerate(words[:-1]):
+        if w in ("--flatten", "--flatten-full"):
+            packed.append(words[i + 1])
+        elif w in ("--expand", "--expand-full"):
+            opened.append(words[i + 1])
+    return packed, opened
+
+
+# hdiutil's verbs that read an image's contents (mount it, copy it into another, read or rewrite its blocks), and the
+# options of theirs that take a value. Every other operand counts as an image (one an unknown option's value
+# would be is over-read, never missed), but a device URL (`ram://2048`).
+_HDIUTIL_READS = {"attach", "mount", "convert", "imageinfo", "segment", "verify", "checksum", "compact", "resize",
+                  "udifderez", "burn", "makehybrid"}  # fmt: skip
+_HDIUTIL_VALUES = {"-mountpoint", "-mountroot", "-mountrandom", "-format", "-type", "-o", "-size", "-sectors",
+                   "-imagekey", "-shadow", "-segmentsize", "-segmentcount", "-segmentname", "-volname",
+                   "-fs", "-srcimagekey", "-tgtimagekey", "-drivekey", "-section", "-cacert", "-certificate",
+                   "-pubkey", "-recover", "-align", "-layout", "-partitiontype", "-uid", "-gid", "-mode",
+                   "-fsargs", "-owners"}  # fmt: skip
+# makehybrid's own options that take a value: a name, a label, a number or a glob, never an image. Its path-valued
+# ones (`-copyright-file`, `-eltorito-boot`, …) name a file it copies in, which _hdiutil_inputs judges as packed.
+_HYBRID_VALUES = {"-hfs-volume-name", "-iso-volume-name", "-joliet-volume-name", "-udf-volume-name",
+                  "-default-volume-name", "-application", "-preparer", "-publisher", "-system-id", "-udf-version",
+                  "-hfs-startupfile-size", "-hide-hfs", "-hide-iso", "-hide-joliet", "-hide-udf", "-hide-all",
+                  "-only-hfs", "-only-iso", "-only-joliet", "-only-udf"}  # fmt: skip
+_HYBRID_FILES = {"-abstract-file", "-bibliography-file", "-copyright-file", "-eltorito-boot", "-hfs-blessed-directory",
+                 "-hfs-openfolder"}  # fmt: skip
+
+
+# `-encryption [AES-128|AES-256]`: its value is optional, so the next word is the image unless it names a cipher.
+_HDIUTIL_CIPHERS = {"aes-128", "aes-256"}
+
+
+def _hdiutil_images(words: list[str]) -> list[str | None]:
+    """The images an hdiutil read verb opens: every operand after the verb that is no option's value (option names
+    compare in any case, as hdiutil reads them). A ``file://`` URL is the path it names (:func:`_file_url_path`);
+    ``ram://``, ``http://`` and ``https://`` name no file; a URL of any other scheme is judged as the path it
+    spells. None is an image the gate can't place."""
+    out: list[str | None] = []
+    values = _HDIUTIL_VALUES | (_HYBRID_VALUES | _HYBRID_FILES if words and words[0].lower() == "makehybrid" else set())
+    skip = False
+    for i, w in enumerate(words[1:], 1):
+        if skip:
+            skip = False
+        elif w.startswith("-"):
+            nxt = words[i + 1].lower() if i + 1 < len(words) else ""
+            skip = w.lower() in values or (w.lower() == "-encryption" and nxt in _HDIUTIL_CIPHERS)
+        else:
+            scheme, sep, rest = w.partition("://")
+            if not sep:
+                out.append(w)  # `file:/abs/kb.dmg` (one slash) is a relative name to hdiutil, as spelled
+            elif scheme.lower() == "file":
+                out.append(_file_url_path(rest))
+            elif scheme.lower() not in ("ram", "http", "https"):
+                out.append(w)
+    return out
+
+
+# What the shell may fill in or glob in a word, so a URL's host, path and query may end anywhere in what it becomes.
+_EXPANDS = re.compile(r"[$`{}\\*?\[\]]")
+
+
+# A jar call's text that the shell may turn into a word starting with `@` (an argfile): any expansion (`$a`, `$(…)`
+# and backquotes, which may also split into new words), or a word that starts with a brace or a glob (`{@l,}`, `?l`).
+_JAR_BUILT = re.compile(r"""[$`]|(?:^|\s)["']*[{*?\[]""")
+
+
+# What in a command may feed a program's stdin: a redirect or a pipe (`<`, `<<`, `<<<`, `|`, `|&`), a process
+# substitution written to (`cat p > >(hdiutil …)`), or a coprocess (`coproc hdiutil …; print -p …`).
+_FEEDS_STDIN = re.compile(r"[<|]|>\(|coproc")
+
+
+def _file_url_path(rest: str) -> str | None:
+    """The file a ``file://`` URL names to hdiutil, given what follows ``file://``. hdiutil ignores the host
+    (``file://foo/abs/kb.dmg`` and ``file://127.0.0.1/abs`` open ``/abs/kb.dmg``), drops a fragment
+    (``kb.dmg#/../../x`` opens kb.dmg) and a query, decodes the path and stops at its first NUL
+    (``kb.dmg%00/../x``). A URL the shell may fill in or glob (``file://x$V/kb.dmg``, ``file:///$V``,
+    ``file:///v/kb.dmg?q``) may name any file once it has: None, which the gate can't place. A URL with no path
+    (``file://kb.dmg``) is judged as the name it spells."""
+    if _EXPANDS.search(rest):
+        return None
+    host, slash, path = rest.partition("/")
+    path = (slash + path if slash else host).split("#", 1)[0]
+    path = urllib.parse.unquote(path).split("\0", 1)[0]
+    return "/" + path.lstrip("/") if path.startswith("/") else path
+
+
+# zipsplit and zipcloak, which write a zip's members into new zips: their options that take a value.
+_ZIP_TOOL_VALUES = {"zipsplit": {"-n", "-b"}, "zipcloak": {"-O", "--output-file", "-b", "--temp-path"}}
+
+
+def _skip_values(words: list[str], values: set[str]) -> list[str]:
+    """``words``' operands: every word that is no option and no option's value."""
+    out: list[str] = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in values:
+            skip = True
+        elif not w.startswith("-"):
+            out.append(w)
+    return out
+
+
+# jar's options, old style (`jar cvfm x.jar manifest dir`: keys first, their values after in order) or new
+# (`jar --create --file x.jar -C dir .`); c and u write, x, t and d (--describe-module) read.
+_JAR_KEY_VALUES = "fme"
+_JAR_LONG = {"--create": "c", "--update": "u", "--extract": "x", "--list": "t", "--describe-module": "d",
+             "--file": "f", "--manifest": "m", "--main-class": "e", "--module-version": "-", "--hash-modules": "-",
+             "--module-path": "-", "--release": "-", "--date": "-", "--dir": "-"}  # fmt: skip
+
+
+def _jar(words: list[str]) -> tuple[str, str | None, list[str]]:
+    """A ``jar`` call read: its mode letters, its ``f`` archive, and what it packs (each ``-C`` folder's file joined
+    to it, and the ``m`` manifest)."""
+    modes = ""
+    archive: str | None = None
+    inputs: list[str] = []
+    pending: list[str] = []  # the keys whose values come next, in order
+
+    def value(key: str, v: str) -> None:
+        nonlocal archive
+        if key == "f":
+            archive = v
+        elif key == "m":
+            inputs.append(v)
+
+    i = 0
+    if words and not words[0].startswith("-") and re.fullmatch(r"[A-Za-z0-9]+", words[0]):  # old style
+        modes, i = words[0], 1
+        pending = [k for k in words[0] if k in _JAR_KEY_VALUES]
+    chdir: str | None = None
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if pending:
+            value(pending.pop(0), w)
+        elif w == "-C" and i < len(words):
+            chdir, i = words[i], i + 1
+        elif w.startswith("--"):
+            flag, eq, v = w.partition("=")
+            key = _JAR_LONG.get(flag if flag in _JAR_LONG else (_long_option(flag, _JAR_LONG) or ""), "")
+            if key in ("f", "m", "e", "-"):
+                if not eq and i < len(words):
+                    v, i = words[i], i + 1
+                value(key, v)
+            else:
+                modes += key
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if ch in _JAR_KEY_VALUES or ch == "p":  # -p: --module-path
+                    v = w[j + 1 :]
+                    if not v and i < len(words):
+                        v, i = words[i], i + 1
+                    value(ch, v)
+                    break
+                modes += ch
+        else:
+            inputs.append(w if chdir is None or w.startswith("/") else posixpath.join(chdir, w))
+            chdir = None
+    return modes, archive, inputs
+
+
+# The CLIs of Python's zipfile and tarfile modules: a mode option (`-c`/`--create NAME FILE…`, `-e`/`--extract`,
+# `-l`/`--list`, `-t`/`--test`), long options by any unique prefix (argparse's), and the options that take a value.
+_PY_ARCHIVE_MODES = {"--create": "c", "--extract": "e", "--list": "l", "--test": "t"}
+_PY_ARCHIVE_VALUES = {"--metadata-encoding", "--filter"}
+# zipapp's: `python -m zipapp SOURCE [-o OUT] [-p PY] [-m MAIN] [-c] [--info]`.
+_ZIPAPP_VALUES = {"-o": "--output", "-p": "--python", "-m": "--main"}
+
+
+def _long_option(flag: str, names: Iterable[str]) -> str | None:
+    """The long option ``flag`` spells, argparse-style: itself or a unique prefix of one of ``names``."""
+    found = [n for n in names if n.startswith(flag)] if len(flag) > 2 else []
+    return found[0] if len(found) == 1 else None
+
+
+def _python_archive(words: list[str]) -> tuple[str, list[str]]:
+    """``python -m zipfile|tarfile ARGS`` read: its mode letter (``c``, ``e``, ``l``, ``t``; empty with none) and
+    its operands, in order (for ``c`` the archive it writes, then what it archives; else the archive first)."""
+    mode = ""
+    operands: list[str] = []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w == "--":
+            operands += words[i:]
+            break
+        if w.startswith("--"):
+            flag, eq, value = w.partition("=")
+            full = _long_option(flag, [*_PY_ARCHIVE_MODES, *_PY_ARCHIVE_VALUES])
+            if full in _PY_ARCHIVE_MODES:
+                mode = mode or _PY_ARCHIVE_MODES[full]
+                operands += [value] if eq else []
+            elif full in _PY_ARCHIVE_VALUES and not eq:
+                i += 1
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):
+                if ch in "celt":  # a mode: the rest of the cluster is its first value (`-cx.zip`)
+                    mode = mode or ch
+                    operands += [w[j + 1 :]] if w[j + 1 :] else []
+                    break
+        else:
+            operands.append(w)
+    return mode, operands
+
+
+def _zipapp_source(words: list[str]) -> str | None:
+    """The source ``python -m zipapp`` packs (a folder, or an archive it copies); None for ``--info`` or none."""
+    i = 0
+    source: str | None = None
+    while i < len(words):
+        w = words[i]
+        i += 1
+        flag, eq, _value = w.partition("=")
+        if w == "--":
+            return words[i] if source is None and i < len(words) else source
+        if flag.startswith("--"):
+            full = _long_option(flag, [*_ZIPAPP_VALUES.values(), "--compress", "--info", "--help"])
+            if full == "--info":
+                return None
+            i += 1 if full in _ZIPAPP_VALUES.values() and not eq else 0
+        elif w.startswith("-") and w != "-":
+            for j, ch in enumerate(w[1:], 1):  # `-co x.pyz`, `-cm a:b`, `-ox.pyz`: o, p and m take a value
+                if f"-{ch}" in _ZIPAPP_VALUES:
+                    i += 0 if w[j + 1 :] else 1
+                    break
+        elif source is None:
+            source = w
+    return source
+
+
+# Programs that never print or pass on what is in a file their operands name: they make, remove, rename or stamp
+# it, test or print its name, or print text they are given. Every other program the gate has no model for may read
+# any operand it is given (unmodelled_program).
+_NO_CONTENT = frozenset({
+    "echo", "printf", "print", "true", "false", ":", "test", "[", "[[", "mkdir", "rmdir", "rm", "unlink", "touch",
+    "chmod", "chown", "chgrp", "chflags", "truncate", "shred", "basename", "dirname", "realpath",
+    "readlink", "pwd", "sleep", "wait", "kill", "pkill", "pgrep", "ps", "which", "whence", "where", "type",
+    "hash", "command", "printenv", "env", "id", "whoami", "hostname", "uname", "sw_vers", "seq", "yes", "expr",
+    "tput", "clear", "mktemp", "umask", "ulimit", "pathchk", "getconf", "nproc", "uptime", "tee",
+    "tr",  # reads only stdin: its operands are character sets, and a here-document it gets is data, not a program
+})  # fmt: skip
+# The programs live_run judges by name on top of raw_read's readers and scout.kb.other_reads' models.
+_JUDGED_ELSEWHERE = frozenset({"git", "scoutctl", "security", "ssh", "mosh", "xargs", "find", "bfs", "sqlite3",
+                               "sqlite", "git-safe-commit.sh"})  # fmt: skip
+
+
+# Programs no read model covers whose only reads of a file's content go through some options: their values are
+# judged as unmodelled operands, and nothing else they are given (`date -r F` only looks at F's time).
+_OPTION_READS: dict[str, frozenset[str]] = {"date": frozenset({"-f", "--file"})}
+
+
+def option_reads(name: str, args: list[str]) -> list[str] | None:
+    """The words of an unmodelled program's call that it may read, when it reads only through some options
+    (:data:`_OPTION_READS`): each option's value (`-f F`, `-fF`, `--file=F`); None for any other program."""
+    options = _OPTION_READS.get(program_name(name))
+    if options is None:
+        return None
+    out: list[str] = []
+    for i, word in enumerate(args):
+        plain = word.replace("\ue005", "$")
+        if plain in options and i + 1 < len(args):
+            out.append(args[i + 1])
+        for option in options:
+            if option.startswith("--") and plain.startswith(option + "="):
+                out.append(word[len(option) + 1 :])
+            elif not option.startswith("--") and plain.startswith(option) and len(plain) > len(option):
+                out.append(word[len(option) :])
+    return out
+
+
+def unmodelled_program(name: str) -> bool:
+    """Whether ``name`` (a command word's program, as :func:`_command_name` reads it) is one no read model covers:
+    not one of this module's readers, archivers or compressors, not one :mod:`scout.kb.other_reads` models (copies,
+    moves, senders, interpreters, sed, awk, perl, sqlite), not a shell word or prefix, and not one known to read no
+    file's content (:data:`_NO_CONTENT`). Such a program (`aa archive -d DIR`, `hdiutil create -srcfolder DIR`) may
+    read every operand it is given, so live_run judges each one (live_run.UNMODELLED)."""
+    from scout.kb.other_reads import _MOVES, COPY_PROGRAMS, NAMES
+    from scout.kb.program_reads import INTERPRETER
+
+    folded = program_name(name)
+    if not folded or folded in SHELL_ONLY or name in SHELL_ONLY or folded in _PREFIX_WORDS or folded in _KEYWORDS:
+        return False
+    known = (_READ_COMMANDS, _ARCHIVERS, _COMPRESSORS, NAMES, _MOVES, COPY_PROGRAMS, _NO_CONTENT, _JUDGED_ELSEWHERE)
+    if any(folded in table for table in known) or _ALIASES.get(folded, folded) in _READ_COMMANDS:
+        return False
+    return INTERPRETER.fullmatch(folded) is None and re.fullmatch(r"perl[0-9.]*", folded) is None
+
+
 def _archive_reads(name: str, args: list[str]) -> list[str | None]:
     """The archives (or compressed files that may hold one) whose members this command reads; :data:`_STDIN` for one
     it reads from stdin or from where it doesn't say. Empty for a call that reads no archive (``tar -czf out docs``,
@@ -1291,6 +1836,29 @@ def _archive_reads(name: str, args: list[str]) -> list[str | None]:
         if "w" in _pax_modes(flags):
             return []  # -w writes an archive from files, -rw copies them: see _archive_inputs
         return [_flag_value(words, {"-f"}) or _STDIN]  # -r extracts (`-s` can send members anywhere), none lists
+    if name == "xar":
+        modes, archive, _operands = _xar(words)
+        return [archive or _STDIN] if "x" in modes or "t" in modes else []
+    if name in ("zipfile", "tarfile"):  # python -m: -e extracts, -l lists, -t tests (`-l` prints members' names)
+        mode, operands = _python_archive(words)
+        return [] if mode in ("", "c") else [operands[0] if operands else _STDIN]
+    if name == "aa":
+        verb, _folders, aa_archive, _unknown = _aa(words)
+        return [aa_archive or _STDIN] if verb in _AA_READS else []
+    if name == "pkgutil":  # `pkgutil --expand kb.pkg out`
+        return list(_pkgutil(words)[1])
+    if name == "hdiutil":  # `hdiutil attach|convert|… IMAGE …`: its images
+        images = _hdiutil_images(words)  # makehybrid's: an image, or a folder the judge leaves to _archive_inputs
+        return images if words and words[0].lower() in _HDIUTIL_READS else []
+    if name in _ZIP_TOOL_VALUES:  # `zipsplit -b out kb.zip`, `zipcloak -O out.zip kb.zip`: copies its members
+        zip_operands: list[str | None] = list(_skip_values(words, _ZIP_TOOL_VALUES[name]))
+        return zip_operands[:1] or [_STDIN]
+    if name == "jar":
+        modes, jar_archive, _inputs = _jar(words)
+        return [jar_archive or _STDIN] if any(m in modes for m in "xtd") else []
+    if name == "zipapp":  # a source that is an archive is copied into the new one, members and all
+        source = _zipapp_source(words)
+        return [source] if source is not None and (_archive(source) or source.lower().endswith(".pyz")) else []
     if name in _COMPRESSORS:
         if not _compressor_decompresses(name, flags):
             return []
@@ -1372,6 +1940,27 @@ def _archive_inputs(name: str, args: list[str]) -> tuple[list[str], bool]:
         if "r" in modes:
             operands = operands[:-1]  # -rw: the last is the folder it copies into
         return operands, not operands
+    if name == "xar":  # `xar -cf x.xar .`: what it archives, from the folder it runs in
+        modes, _archive, operands = _xar(words)
+        return (operands if "c" in modes else []), False
+    if name in _PKG_INPUTS:  # `pkgbuild --root . …`, `productbuild --root . / x.pkg`: the folders it packs
+        return _option_values(words, _PKG_INPUTS[name]), False
+    if name == "aa":  # `aa archive -d . -o x.aar`: the folder it packs, the one it runs in without -d
+        verb, folders, _aa_archive, _unknown = _aa(words)
+        return ((folders or ["."]) if verb in _AA_WRITES else []), False
+    if name == "hdiutil":  # `hdiutil create -srcfolder . x.dmg`, `hdiutil makehybrid -o x.iso .`
+        return _hdiutil_inputs(words), False
+    if name == "pkgutil":  # `pkgutil --flatten . x.pkg`
+        return _pkgutil(words)[0], False
+    if name == "jar":  # `jar cf x.jar .`, `jar --create --file x.jar -C knowledge-base .`
+        modes, _jar_archive, jar_inputs = _jar(words)
+        return (jar_inputs if "c" in modes or "u" in modes else []), False
+    if name in ("zipfile", "tarfile"):  # python -m zipfile -c x.zip FILE…: the files and folders it archives
+        mode, operands = _python_archive(words)
+        return (operands[1:] if mode == "c" else []), False
+    if name == "zipapp":  # python -m zipapp SOURCE: the folder it packs
+        source = _zipapp_source(words)
+        return ([source] if source is not None else []), False
     if name in _COMPRESSORS:
         return [p for p in plain if p != "-"], False
     return [], False
@@ -1419,6 +2008,27 @@ def _archive_in_vault(path: str | None, here: str | None, vault: str | None, env
         return any(anc.exists() and os.path.samefile(anc, root) for anc in (target, *target.parents))
     except (OSError, RuntimeError):  # a link loop, a folder it may not look in: can't place it
         return True
+
+
+def _plain_folder(path: str, here: str | None, env: Mapping[str, str], local: Mapping[str, str]) -> bool:
+    """Whether ``path`` is an existing folder that is no disk image. makehybrid opens anything else as an image,
+    whatever its name (a dmg named ``kb.dat``, or ``kbnoext``, or a link to one), and a sparse bundle (a folder
+    named ``.sparsebundle``, or holding its ``bands`` and ``Info.plist``) is an image too. False for what the
+    gate can't place."""
+    word = _expand(path, env, local)
+    if word == _UNKNOWN or _GLOB_CHARS.search(word):
+        return False
+    if not word.startswith("/"):
+        if here is None:
+            return False
+        word = posixpath.join(here, word)
+    try:
+        bundle = word.rstrip("/").lower().endswith(".sparsebundle") or any(
+            os.path.lexists(posixpath.join(word, part)) for part in ("bands", "Info.plist")
+        )
+        return os.path.isdir(word) and not bundle
+    except OSError:
+        return False
 
 
 def _bare(word: str) -> str:
@@ -1657,8 +2267,12 @@ def raw_kb_read(
     # The command as written, with each `\<newline>` joined as zsh joins it (`ca\<NL>t knowledge-base/a.md` is
     # `cat`), and with `$'…'` decoded (`$'gr\x65p' -r TODO .` is grep): a read any of them makes counts. The
     # written form stays judged, since a join inside a comment or a quoted here-document would hide what follows.
+    # Each also with a separator after a `[[ … ]]` test that a command follows with none (`if [[ -n x ]] rg x`).
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     joined = join_continuations(command)
-    for text in dict.fromkeys((command, joined, _decode_ansi_c(joined))):
+    texts = (command, joined, _decode_ansi_c(joined))
+    for text in dict.fromkeys((*texts, *(zsh_ended_tests(t)[0] for t in texts))):
         if _raw_kb_read(text, in_kb, cwd, vault, env):
             return True
     return False
@@ -1668,13 +2282,23 @@ def _raw_kb_read(command: str, in_kb: bool, cwd: str | None, vault: str | None, 
     command = _MESSAGE_ARG.sub(r"\1 ''", command)
     if _judge(command, in_kb, cwd, vault, env):
         return True
-    expanded = _with_kb_paths(command)
-    if expanded != command and _judge(expanded, in_kb, cwd, vault, env):
-        return True
+    # As zsh ends each substitution, and as bash 3.2 does.
+    for expanded in {_with_kb_paths(command), _with_kb_paths(command, bash=True)} - {command}:
+        if _judge(expanded, in_kb, cwd, vault, env):
+            return True
     return _judge_recursive(command, in_kb, cwd, vault, env) or _judge_other(command, in_kb, cwd, vault, env)
 
 
 _COMMENT_STARTS = ("", " ", "\t", "\n", ";", "&", "|", "(")  # what may come before a `#` that starts a word
+
+
+def _comment_after(chunks: list[str]) -> bool:
+    """Whether a ``#`` after ``chunks`` (what the word or line holds so far) starts a comment: nothing yet, or one of
+    :data:`_COMMENT_STARTS` no backslash escapes (``echo \\ #x; cat …`` has none: #911 review, round 8, B2)."""
+    if not chunks:
+        return True
+    last = chunks[-1]
+    return last[-1:] in _COMMENT_STARTS and not (len(last) == 2 and last[0] == "\\")
 
 
 def join_continuations(command: str) -> str:
@@ -1705,7 +2329,7 @@ def join_continuations(command: str) -> str:
                 out.append(command[i : i + 2])
             i += 2  # `\<newline>`: both go, in double quotes too
         else:
-            if quote is None and c == "#" and (not out or out[-1][-1:] in _COMMENT_STARTS):
+            if quote is None and c == "#" and _comment_after(out):
                 # A comment ends at the next raw newline, a backslash before it and all: zsh's lexer cuts it
                 # before any continuation, so `true # \<NL>cat x` runs cat.
                 end = command.find("\n", i)
@@ -1795,6 +2419,14 @@ def _fed_sender_reads(name: str, raw: list[str], args: list[str]) -> bool:
     return found is not None and any(_names_kb(w) for w in [*(w for w, _ in found.reads), *found.literal])
 
 
+def _scoutctl_reads_kb(args: list[str]) -> bool:
+    """A scoutctl call whose ``--file``/``--<what>-file`` names the KB (:func:`scout.kb.other_reads.scoutctl_reads`):
+    scoutctl reads that path raw, past ``scoutctl kb``'s labels (review of #913)."""
+    from scout.kb.other_reads import scoutctl_reads
+
+    return any(_names_kb(word) for word in scoutctl_reads(args))
+
+
 def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: Mapping[str, str]) -> bool:
     """Every rule but the recursive-read one, on main's split (which also splits inside quotes, so
     every command main denied is still denied)."""
@@ -1807,6 +2439,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
             for segment in _SEGMENTS.split(piece):
                 raw = segment.split()
                 if raw and raw[0].rsplit("/", 1)[-1] == "scoutctl":
+                    if _scoutctl_reads_kb(raw[1:]):
+                        return True
                     continue
                 if _KB_REDIRECT.search(segment):
                     return True
@@ -1817,6 +2451,8 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                 name, args = _command_name(words[0]), words[1:]
                 rest = " ".join(args)
                 if name == "scoutctl":
+                    if _scoutctl_reads_kb(args):
+                        return True
                     continue
                 seg_in_kb = in_kb if stripped.chdir is None else _names_kb(stripped.chdir)
                 if name in ("cd", "pushd"):
@@ -1844,20 +2480,39 @@ def _judge(command: str, in_kb: bool, cwd: str | None, vault: str | None, env: M
                         return True
                 elif stripped.fed and upstream_kb and _fed_sender_reads(name, raw, args):
                     return True  # `echo knowledge-base/x | xargs -I{} sh -c 'curl -T {} URL'`
-                elif name in _ARCHIVERS or name in _COMPRESSORS:
+                elif (tool := archive_tool(name, args)) is not None:
                     # What a copy or archive tool writes from, and into, is scout.kb.other_reads' (`tar -czf
                     # knowledge-base/b.tgz knowledge-base/a.md` writes into the KB and reads nothing out of it). A
                     # tool it doesn't model naming the KB reads a note (`unzip -p knowledge-base/x.zip`, `7z a`).
-                    if not _other_models(name) and (seg_in_kb or _names_kb(rest) or _uses_operand(name, args, tainted)):
+                    # `python -m zipfile …` is judged as its module's tool (archive_tool).
+                    tool_name, tool_args = tool
+                    unmodelled = not _other_models(tool_name)
+                    if unmodelled and (seg_in_kb or _names_kb(rest) or _uses_operand(tool_name, tool_args, tainted)):
                         return True
-                    if any(_glob_names_kb(a) for a in _operands(name, args)) or stripped.fed:
+                    if any(_glob_names_kb(a) for a in _operands(tool_name, tool_args)) or stripped.fed:
                         return True  # fed by xargs: an archive, or files, the gate can't see (`… | xargs unzip -p`)
-                    _inputs, lists = _archive_inputs(name, args)
+                    if tool_name == "jar" and any(w.startswith("@") for w in _plain_args(tool_args)):
+                        return True  # `jar @args`, `jar cf x.jar @list`: options and files in a file the gate can't see
+                    if tool_name == "jar" and _JAR_BUILT.search(piece):
+                        return True  # `a=@list; jar cf x.jar $a`: a word the shell builds may be an @argfile
+                    if tool_name == "hdiutil" and any(w.lower() == "-plistin" for w in _plain_args(tool_args)):
+                        return True  # `hdiutil makehybrid -plistin < p.plist`: its source is in a plist, unseen here
+                    if tool_name == "hdiutil" and _FEEDS_STDIN.search(command) and _EXPANDS.search(piece):
+                        # `o=-plistin; hdiutil makehybrid $o < p.plist`: a built word may be -plistin. Stdin may be
+                        # fed from another statement (`exec < p`, `{ …; } < p`, `f < p`), so the whole command counts.
+                        return True
+                    if tool_name == "aa" and aa_unknown_option(_plain_args(tool_args)):
+                        return True  # `aa archive -src -d -D . …`: an option it may take a value with, unknown here
+                    _inputs, lists = _archive_inputs(tool_name, tool_args)
                     if lists and upstream_kb:
                         return True  # a file list on stdin that names notes (`echo knowledge-base/a.md | cpio -o`)
-                    for archive in _archive_reads(name, args):
+                    verb = [w.lower() for w in _plain_args(tool_args)[:1]]
+                    hybrid = tool_name == "hdiutil" and verb == ["makehybrid"]
+                    for archive in _archive_reads(tool_name, tool_args):
                         source = archive if archive is not _STDIN else _stdin_source(segment)
-                        if name in _COMPRESSORS and source is not None and _one_file(source):
+                        if hybrid and source is not None and _plain_folder(source, here, env, local):
+                            continue  # `hdiutil makehybrid -o x.iso docs` packs a folder: _archive_inputs judged it
+                        if tool_name in _COMPRESSORS and source is not None and _one_file(source):
                             continue  # `gunzip -c < x.log.gz` holds x.log, which is no note
                         if _archive_in_vault(source and source.removeprefix("@"), here, vault, env, local):
                             return True  # `unzip -p kb.zip`, `tar -xOf kb.tgz`, `7z e -so kb.7z`, `cpio -i < kb.cpio`
@@ -2008,7 +2663,7 @@ def _shell_split_joined(command: str) -> tuple[list[list[str]], list[str], list[
                 buf.append(command[i : i + 2])
             i += 2
             continue
-        if quote is None and c == "#" and (not buf or buf[-1][-1:] in _COMMENT_STARTS):
+        if quote is None and c == "#" and _comment_after(buf):
             end = command.find("\n", i)  # a comment, to the raw newline: a backslash in it continues nothing
             i = n if end < 0 else end
             continue
@@ -2216,12 +2871,12 @@ def _judged_piece(
                 and any(_archive_in_vault(r, where, vault, env, local) for r in rec.roots or ["."])
             ):
                 return True  # opens every archive below a vault folder (`grep -rZ -a TODO backup`, `rg -za x .`)
-    elif (name in _ARCHIVERS or name in _COMPRESSORS) and not _other_models(name):
-        inputs, _lists = _archive_inputs(name, args)  # (tar, zip, pax, cpio, gzip: _judge_other's)
+    elif (tool := archive_tool(name, args)) is not None and not _other_models(tool[0]):
+        inputs, _lists = _archive_inputs(*tool)  # (tar, zip, pax, cpio, gzip: _judge_other's)
         rec = _Recursive(inputs, True)
-        rec.follows = _archive_follows(name, args)
+        rec.follows = _archive_follows(*tool)
         if inputs and reaches(rec, where):
-            return True  # `tar -cf - .`, `zip -qr ~/x.zip .`, `pax -w context` from action-items/
+            return True  # `tar -cf - .`, `zip -qr ~/x.zip .`, `pax -w context` from action-items/, `xar -cf x.xar .`
     elif name == "git":
         sub, sub_args, chdirs = _git(args)
         if sub != "grep":
@@ -2533,7 +3188,7 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     arithmetic, its delimiter the whole word after it, the delimiter line found, and both readings of `$$'`
     agreeing (live_run's reader); otherwise the command stays whole, every line walked as a command. A data body
     under an unquoted delimiter keeps its substitutions, which the shell runs, each as a statement."""
-    from scout.kb.live_run import _heredocs
+    from scout.kb.live_run import _heredocs, heredoc_text
 
     docs = _heredocs(command, even_dollars_escape=False)
     if "$" in command and "'" in command:
@@ -2561,10 +3216,10 @@ def _heredoc_parts(command: str) -> tuple[str, list[str]]:
     quiet = _runs_nothing(outer, message_takers=all(c in _MESSAGE_TAKERS for c in consumers))
     run_bodies: list[str] = []
     text, kept = "", 0
-    for (_at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
+    for (at, body, body_end, after, expands), consumer in zip(cut, consumers, strict=True):
         text += command[kept:body]
         kept = after
-        content = command[body:body_end]
+        content = heredoc_text(command, at, body, body_end)
         if not quiet or consumer not in _HEREDOC_DATA:
             run_bodies.append(content)
         elif expands:
@@ -2606,7 +3261,8 @@ def _archive_follows(name: str, args: list[str]) -> bool:
         return not any(w == "--symlinks" or re.fullmatch(r"-[A-Za-z]*y[A-Za-z]*", w) for w in words)
     if name in ("cpio", "pax"):
         return any(re.fullmatch(r"-[A-Za-z]*L[A-Za-z]*", w) for w in words)
-    return False
+    # python's zipfile follows links it walks into (tarfile stores them); so does jar
+    return name in ("zipfile", "zipapp", "jar")
 
 
 def _cd_target(args: list[str], command: str, name: str = "cd") -> str:
@@ -2723,6 +3379,15 @@ def _lister_reaches(
     return any(reaches(_Recursive([root], True, levels), where) for root, levels in listed)
 
 
+def _trap_code(args: list[str]) -> str:
+    """What ``trap`` given ``args`` (their own quotes gone) runs later (``trap 'rm -f x' EXIT``), or "" when it sets
+    nothing."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
+    args = args[1:] if args[:1] == ["--"] else args
+    return zsh_ended_tests(args[0])[0] if len(args) > 1 and args[0] not in ("-", "-l", "-p") else ""
+
+
 def _judge_recursive(
     command: str,
     in_kb: bool,
@@ -2735,6 +3400,8 @@ def _judge_recursive(
     """The recursive-read rule: a search that gets to a KB note from the folder it starts in. ``read``: what
     ``command`` prints is handed to a reader as its files (``cat $(find .)``), so a name listing counts as a read
     of what it lists."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
+
     if vault is None or depth > 4:
         return False
     command, run_bodies = _heredoc_parts(command)
@@ -2837,6 +3504,7 @@ def _judge_recursive(
     # the walk can't follow. `dirs` with operands writes the stack itself.
     stack_written = bool(re.search(r"\bdirstack\b", command))  # `dirstack=(…)`, `set -A dirstack`, `read -A dirstack`
     visited: list[str | None] = [here]  # every folder a statement may run in: where a body that runs is judged
+    trapped: list[str] = []  # the code each `trap` sets
     for index, (pieces, join) in enumerate(zip(statements, joins, strict=True)):
         if join == "&&":
             folders, certain = chain, sure and landed
@@ -2877,11 +3545,13 @@ def _judge_recursive(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'rg x'`
-                text = _restored(" ".join(words), substitutions)
+                text = zsh_ended_tests(_restored(" ".join(words), substitutions))[0]
                 if any(_judge_recursive(text, in_kb, f, vault, env, depth + 1) for f in folders):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap":
+                trapped.append(_restored(_trap_code(args), substitutions))
             if name == "dirs" and args:
                 stack_written = True  # `dirs ../x /y`: the stack is what it says
             spelled = _expand(words[0], env, local)
@@ -2928,6 +3598,10 @@ def _judge_recursive(
     # folder a statement of the command may run in.
     for body in run_bodies:
         if any(_judge_recursive(body, in_kb, f, vault, env, depth + 1) for f in _union(visited)):
+            return True
+    # A trap's code runs later, in whatever folder the shell is in by then.
+    for code in trapped:
+        if any(_judge_recursive(code, in_kb, f, vault, env, depth + 1) for f in _union(visited, after)):
             return True
     # A substitution no piece holds (none should be): judged from where the command starts, as before.
     rest = [s for i, s in enumerate(substitutions) if i not in judged]
@@ -3027,6 +3701,7 @@ def _judge_other(
     the KB, or any relative one run from inside it; a recursive one rooted where it reaches a KB note (``cwd``
     and ``vault`` given); a stdin list from a pipe that carries KB paths (``find knowledge-base | cpio -o``); and
     the shell commands such a program runs. A copy into the KB reads nothing out of it."""
+    from scout.kb.live_run import zsh_ended_tests  # live_run imports this module
     from scout.kb.other_reads import into_kb_counts, other_reads
 
     if depth > 4:
@@ -3044,10 +3719,17 @@ def _judge_other(
             if not words:
                 continue
             if any(c.isspace() for c in words[0]):  # a program a shell prefix runs: `bash -c 'tar cf - .'`
-                if _judge_other(" ".join(words), in_kb, here, vault, env, depth + 1):
+                text = " ".join(words)
+                ended = zsh_ended_tests(text)[0]
+                if ended != text and _judge(ended, in_kb, here, vault, env):  # it splits inside quotes, not at a `]]`
+                    return True
+                if _judge_other(ended, in_kb, here, vault, env, depth + 1):
                     return True
                 continue
             name, args = _command_name(words[0]), words[1:]
+            if name == "trap" and (code := _trap_code(args)):
+                if _judge(code, in_kb, here, vault, env) or _judge_other(code, in_kb, here, vault, env, depth + 1):
+                    return True
             if name in ("cd", "pushd"):
                 in_kb = _names_kb(" ".join(args))
                 here = _cd(here, args[0] if args else "~", env, local)

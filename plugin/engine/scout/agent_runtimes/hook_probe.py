@@ -45,7 +45,7 @@ from types import ModuleType
 from typing import Any
 
 from scout.agent_runtimes import antigravity_gate, codex_gate, gemini_gate
-from scout.agent_runtimes.antigravity import Antigravity
+from scout.agent_runtimes.antigravity import RUN_HOME_ENV, Antigravity
 from scout.agent_runtimes.base import GateContext, RunRequest
 from scout.agent_runtimes.codex import Codex
 from scout.agent_runtimes.fake_anthropic import ScriptedTurn
@@ -145,7 +145,7 @@ def write_home(spec: Spec, home: Path, scoutctl: Path) -> None:
 def probe_argv(spec: Spec, binary: Path, vault: Path, base_url: str, home: Path | None = None) -> list[str]:
     """The adapter's run argv for the probe, with codex pointed at the fake through a provider entry.
 
-    agy's comes from ``run_argv``, its run argv without the per-run ``HOME`` rule: the probe's ``home`` is the
+    It comes from ``run_argv``, each adapter's run argv without the per-run ``HOME`` rule: the probe's ``home`` is the
     throwaway one it made, which ``run_home.check`` would rightly refuse (a temp folder) for a run."""
     req = RunRequest(
         vault=vault,
@@ -159,10 +159,7 @@ def probe_argv(spec: Spec, binary: Path, vault: Path, base_url: str, home: Path 
         timeout_s=int(DEFAULT_TIMEOUT_S),
         home=home,
     )
-    if isinstance(spec.adapter, Antigravity):
-        argv = list(spec.adapter.run_argv(req))
-    else:
-        argv = list(spec.adapter.headless_argv(req).argv)
+    argv = list(spec.adapter.run_argv(req))
     if spec.runtime == "codex":
         provider = (
             f'model_providers.{PROVIDER}={{name="scout-probe",base_url="{base_url}/v1",'
@@ -191,7 +188,8 @@ def probe_env(spec: Spec, home: Path, vault: Path, base_url: str, base: Mapping[
     if spec.runtime == "codex":
         env.update(CODEX_HOME=str(home / ".codex"), SCOUT_PROBE_KEY=DUMMY_KEY)
     elif spec.runtime == "antigravity":
-        env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY)
+        # A run's updater switch and file token store (plan 2C.5): no Keychain prompt in a throwaway HOME.
+        env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY, **RUN_HOME_ENV)
     else:
         env.update(GOOGLE_GEMINI_BASE_URL=base_url, GEMINI_API_KEY=DUMMY_KEY, GEMINI_CLI_NO_RELAUNCH="true")
     return env

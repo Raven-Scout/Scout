@@ -18,7 +18,8 @@ final class SessionIndexService: ObservableObject {
         case unsupportedSchema(Int)
     }
 
-    /// The outcome of the last PR build, for the header's PR line.
+    /// The outcome of the last PR build, for the page's line about pull
+    /// requests it couldn't check.
     struct PRStatus: Equatable {
         let finishedAt: Date
         let refreshed: Int
@@ -60,6 +61,10 @@ final class SessionIndexService: ObservableObject {
     /// The sidebar badge. Separate from `index` so AppState can forward it
     /// without re-rendering the whole window on every refresh.
     @Published private(set) var needsYouCount = 0
+    /// Whether a fast build has succeeded since the app started. Until one
+    /// has, `index` is the copy an earlier launch saved, which the page shows
+    /// but does not take as proof that nothing is going on now.
+    @Published private(set) var hasRefreshed = false
     /// When the last fast build finished. Not `@Published`: it changes every
     /// build; the header reads it from a `TimelineView`.
     private(set) var lastRefreshAt: Date?
@@ -213,6 +218,7 @@ final class SessionIndexService: ObservableObject {
             lastError = nil
             lastRefreshAt = config.clock.now()
             publish(decoded)
+            if !hasRefreshed { hasRefreshed = true }
         case .failure(.unsupportedSchema(let version)):
             availability = .unsupportedSchema(version)  // keep the last good index
         case .failure(let error):

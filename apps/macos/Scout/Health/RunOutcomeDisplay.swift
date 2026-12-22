@@ -186,6 +186,8 @@ nonisolated enum RunOutcomeDisplay {
             // `since` is the last fire: usually the session's end, not its start.
             guard let since else { return "Ran, but Scout has no record of how the run ended" }
             return "Ran \(age(now.timeIntervalSince(since))) ago, but Scout has no record of how the run ended"
+        case asleepSkipKind:
+            return "Skipped its last run: the Mac was asleep or off then"
         default:
             // A kind this build doesn't know: the engine's own sentence, with
             // the schedule's name in place of its key.
@@ -193,20 +195,55 @@ nonisolated enum RunOutcomeDisplay {
         }
     }
 
+    /// The engine's note for a run of a Skip schedule it dropped because the
+    /// Mac was asleep or off at the run's time (`slot.asleep_skipped:<key>`,
+    /// `health._asleep_skip_finding`). Not a warning: it is what Skip is for.
+    static let asleepSkipKind = "asleep_skipped"
+
     /// Every schedule's warning lines, keyed by slot key, worst first.
-    /// Notes stay on the Health page.
+    /// Notes stay on the Health page, except a Skip schedule's dropped run,
+    /// which its row names as information so the run doesn't seem to vanish.
     static func slotWarnings(_ health: RunHealth?, now: Date = Date()) -> [String: [SlotWarning]] {
         var out: [String: [SlotWarning]] = [:]
         for finding in health?.findings ?? [] {
-            guard let (_, key) = slotFinding(finding.id) else { continue }
+            guard let (kind, key) = slotFinding(finding.id) else { continue }
             let group = Group(severity: finding.severity)
-            guard group != .note else { continue }
+            let severity: Problem.Severity
+            switch group {
+            case .red: severity = .error
+            case .yellow: severity = .warning
+            case .note:
+                guard kind == asleepSkipKind else { continue }
+                severity = .info
+            }
             out[key, default: []].append(SlotWarning(text: slotLine(finding, now: now),
-                                                     severity: group == .red ? .error : .warning,
-                                                     id: finding.id))
+                                                     severity: severity, id: finding.id))
         }
         return out.mapValues { $0.sorted { $0.severity > $1.severity } }
     }
+
+    /// A note on the Health page's "Everything else" list: plain words for a
+    /// Skip schedule's dropped run, the engine's own sentence for any other.
+    static func noteLine(_ finding: RunHealth.Finding) -> String {
+        guard let (kind, key) = slotFinding(finding.id), kind == asleepSkipKind else { return finding.summary }
+        return "\(DisplayName.slotKey(key)) skipped a run: the Mac was asleep or off at its time, and it's set to Skip."
+    }
+
+    /// The engine's cause for a Skip schedule's runs dropped because the Mac
+    /// was asleep or off (`health.ASLEEP_SKIP_CAUSE`), on its
+    /// `slot.asleep_skipped` note and on a `slot.stale` it caused. The shared
+    /// doctor fixture carries both.
+    static let asleepSkipCause = "asleep_skip"
+
+    /// Whether a finding is about a Skip schedule whose runs were dropped
+    /// because the Mac was asleep or off.
+    static func becauseAsleep(_ finding: RunHealth.Finding) -> Bool {
+        finding.cause == asleepSkipCause
+    }
+
+    /// A Skip schedule that hasn't run because the Mac keeps sleeping through
+    /// its time: what to do about it.
+    static let skipAsleepFix = "It's set to Skip, so a run the Mac is asleep or off for is skipped. Keep this Mac awake at its scheduled time, or set the schedule to Run late."
 
     /// "40 min", "5 hours", "3 days".
     static func age(_ seconds: TimeInterval) -> String {
@@ -364,6 +401,8 @@ nonisolated enum RunOutcomeDisplay {
             let name = DisplayName.slotKey(key)
             let line = slotLine(finding, now: now)
             switch kind {
+            case "stale" where becauseAsleep(finding):
+                plain = ("\(name): \(line)", skipAsleepFix)
             case "stale", "never_fired":
                 plain = ("\(name): \(line)", awakeFix)
             case "fired_silent":

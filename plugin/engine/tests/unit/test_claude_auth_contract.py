@@ -2,10 +2,9 @@
 
 The app's "Claude sign-in for scheduled runs" card, its setup step and the recovery buttons read
 them. ``tests/fixtures/contract/claude-auth.json`` is the canonical copy: one example of each
-document, keyed by name. The app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/claude-auth.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the builder below, then ``cp`` it
-over the app copy and update the pins in ``apps/macos/ScoutTests/Engine/ClaudeSignInTests.swift``.
+document, keyed by name. The app's tests read this file from their bundle (#944). Set
+``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the builder below, never by hand, and update what
+``apps/macos/ScoutTests/Engine/ClaudeSignInTests.swift`` expects in the same commit.
 
 The store is the Keychain backend behind the conftest's fake ``security`` (its location text is
 the same on every machine), for the account ``alex``. No document carries a token: the builder
@@ -188,7 +187,7 @@ def test_contract_fixture_matches(tmp_path: Path) -> None:
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
     assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "claude-auth.json drifted: SCOUT_REGEN_CONTRACT=1 to regenerate, then cp it to the app"
+        "claude-auth.json drifted: regenerate it with SCOUT_REGEN_CONTRACT=1"
     )
 
 

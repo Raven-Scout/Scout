@@ -555,10 +555,22 @@ def test_log_write_failure_never_blocks_a_send(guarded: Path, monkeypatch: pytes
 
 
 def test_secrets_dir_follows_home_per_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SCOUT_SECRETS_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "a"))
     assert notify_telegram.secrets_dir() == tmp_path / "a" / ".scout-secrets"
     monkeypatch.setenv("HOME", str(tmp_path / "b"))
     assert notify_telegram.secrets_dir() == tmp_path / "b" / ".scout-secrets"
+
+
+def test_scout_secrets_dir_moves_the_secrets_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#945: an eval sample's SCOUT_SECRETS_DIR is honoured, so a run never reads the owner's real token."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SCOUT_SECRETS_DIR", str(tmp_path / "sample-secrets"))
+    assert notify_telegram.secrets_dir() == tmp_path / "sample-secrets"
+    with pytest.raises(ConfigError, match="sample-secrets"):
+        notify_telegram._read_secret("telegram-bot-token")
+    monkeypatch.setenv("SCOUT_SECRETS_DIR", "")
+    assert notify_telegram.secrets_dir() == tmp_path / "home" / ".scout-secrets"
 
 
 def test_cli_prints_receipt_id_first_on_stderr(runner: CliRunner, guarded: Path) -> None:

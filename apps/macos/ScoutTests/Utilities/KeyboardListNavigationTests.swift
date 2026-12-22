@@ -102,7 +102,9 @@ struct KeyboardListNavigationTests {
     func schedulesOrder() {
         let slots = ["morning", "evening"].map { SchedulesView.makeNewDraftSlot(key: $0) }
         let draft = SchedulesView.makeNewDraftSlot(key: "new-slot")
-        #expect(SchedulesMasterTable.keyboardOrder(slots: slots, newDraftSlot: nil) == ["morning", "evening"])
-        #expect(SchedulesMasterTable.keyboardOrder(slots: slots, newDraftSlot: draft) == ["new-slot", "morning", "evening"])
+        // No start promised: the list draws them by time of day, then name.
+        let agenda = SchedulesAgenda.compose(slots: slots, now: Date(timeIntervalSince1970: 0), hold: .unknown)
+        #expect(SchedulesList.keyboardOrder(agenda: agenda, newDraftSlot: nil) == ["evening", "morning"])
+        #expect(SchedulesList.keyboardOrder(agenda: agenda, newDraftSlot: draft) == ["new-slot", "evening", "morning"])
     }
 }
