@@ -42,6 +42,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -57,6 +58,7 @@ MAX_ARG_CHARS = 4096
 MAX_STDIN_BYTES = 1 << 20
 TIMEOUT_S = 120.0
 CHECK_TIMEOUT_S = 300.0  # the KB's own checks (lint, fact check): lint calls git several times for each changed note
+GONE_POLL_S = 0.25  # how often a running command's broker looks whether anyone still waits for the answer
 CLIENT_SLACK_S = 30.0  # the client waits this much longer than the broker lets the command run, so it hears why
 SLOTS = 4  # kb calls a broker answers at once; one more is answered busy
 REFUSED_OPTIONS = ("--repo", "--kb-root", "--schema")
@@ -93,13 +95,15 @@ class Verb:
     ``file``: the verb's one positional argument is a file the caller names; the client reads it and sends its
     content as stdin, with :data:`STDIN` in its place (the broker reads no file a request names). ``refused``: the
     parameters, as the command's parser names them, no request may set. ``pinned``: those that take one value only.
-    ``timeout``: the seconds the broker lets the command run."""
+    ``timeout``: the seconds the broker lets the command run. ``writes``: it changes notes, so it is left to finish
+    when its caller is gone; every other verb is stopped, as nobody can use its answer."""
 
     stdin: Callable[[Sequence[str]], bool] = _never
     file: bool = False
     refused: tuple[str, ...] = ()
     pinned: tuple[tuple[str, str], ...] = ()
     timeout: float = TIMEOUT_S
+    writes: bool = False
 
 
 # The kb verbs a sandboxed run's broker runs for it, by their command path below ``kb``: the reads, the graph
@@ -140,7 +144,7 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
     ("label",): Verb(),
     ("lint",): Verb(pinned=(("lossless_rev", "HEAD"),), timeout=CHECK_TIMEOUT_S),
     ("check-outbound",): Verb(stdin=_file_on_stdin, file=True),
-    ("edit",): Verb(stdin=_ops_on_stdin),
+    ("edit",): Verb(stdin=_ops_on_stdin, writes=True),
     ("git", "head"): Verb(),
     ("git", "status"): Verb(),
     ("git", "diff"): Verb(),
@@ -318,17 +322,20 @@ def run_verb(
     *,
     profile: Path | None,
     timeout: float | None = None,
+    gone: Callable[[], bool] | None = None,
 ) -> Result:
     """Run the request's kb verb as ``scoutctl kb`` would, inside the sandbox ``profile`` (the run's own tightened
     profile, :data:`scout.sandbox.broker.KB_PROFILE`), so it reads nothing the run couldn't but what the note-read
     rules added after that profile deny. A missing profile, or no sandbox to run it in, refuses the call. ``None``
-    runs it bare: only for tests on a vault of fixtures, never what the broker passes."""
+    runs it bare: only for tests on a vault of fixtures, never what the broker passes. ``gone``: whether nobody waits
+    for the answer any more (the caller was killed, or the run is over): the command is stopped, unless it writes."""
     path, argv, stdin = req.get("path"), req.get("argv"), req.get("stdin")
     why = _refusal(path, argv, stdin)
     if why is not None:
         return Result(2, stderr=f"{verb_name(path)} refused by the run broker: {why}\n".encode())
     assert isinstance(path, list) and isinstance(argv, list)
-    timeout = ALLOWED[tuple(path)].timeout if timeout is None else timeout
+    verb = ALLOWED[tuple(path)]
+    timeout = verb.timeout if timeout is None else timeout
     from scout._spawn import python_module_argv
 
     cmd = python_module_argv("scout", "kb", *path, *argv)  # -P: the vault, its cwd, is never on sys.path
@@ -354,7 +361,10 @@ def run_verb(
         except OSError as e:
             return Result(1, stderr=f"kb {' '.join(path)}: the broker couldn't run it ({e.strerror or e})\n".encode())
         try:
-            proc.communicate(stdin.encode() if isinstance(stdin, str) else None, timeout=timeout)
+            data = stdin.encode() if isinstance(stdin, str) else None
+            if not _finished(proc, data, timeout, None if verb.writes else gone):
+                _kill_group(proc)
+                return Result(1, stderr=f"kb {' '.join(path)}: stopped, nobody waits for its answer\n".encode())
         except subprocess.TimeoutExpired:
             _kill_group(proc)
             why = f"kb {' '.join(path)}: NOT FINISHED, stopped after {timeout:.0f} s. It has no result, good or bad.\n"
@@ -369,6 +379,25 @@ def run_verb(
         out.seek(0)
         err.seek(0)
         return Result(proc.returncode if proc.returncode >= 0 else 1, out.read(), err.read())  # a signal: 1
+
+
+def _finished(
+    proc: subprocess.Popen[bytes], data: bytes | None, timeout: float, gone: Callable[[], bool] | None
+) -> bool:
+    """Wait for ``proc``: True once it has ended, False when ``gone`` says to stop it. Raises
+    :class:`subprocess.TimeoutExpired` after ``timeout`` seconds."""
+    end = time.monotonic() + timeout
+    while True:
+        left = max(end - time.monotonic(), 0.0)
+        try:
+            proc.communicate(data, timeout=left if gone is None else min(left, GONE_POLL_S))
+            return True
+        except subprocess.TimeoutExpired:
+            if gone is None or time.monotonic() >= end:
+                raise
+            if gone():
+                return False
+            data = None  # communicate() keeps what it hasn't sent yet, and takes it only once
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
