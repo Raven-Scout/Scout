@@ -718,20 +718,21 @@ def test_a_first_sentence_the_page_would_cut_is_a_warning(vault: Path) -> None:
     assert writing_findings(vault) == []
 
 
-def test_only_the_newest_run_or_experiment_entry_is_judged(vault: Path) -> None:
+def test_only_the_newest_research_run_entry_is_judged(vault: Path) -> None:
     timeline = vault / TIMELINE
     old = timeline.read_text(encoding="utf-8").replace(FIXTURE_FOUND, "- **Found:** None do.")
     head, entries = old.split("\n\n", 1)
     newer = (
         "### 2026-11-22 09:00 · owner\n- Paused the thread.\n\n"
-        f"### 2026-11-21 14:00 · experiment\n- **Did:** ran the section-hash check.\n- **Found:** {PLAIN_FOUND}\n"
+        "### 2026-11-21 15:00 · experiment\n- **Did:** ran the length rule.\n- **Found:** None do.\n\n"
+        f"### 2026-11-21 14:00 · research run\n- **Did:** ran the section-hash check.\n- **Found:** {PLAIN_FOUND}\n"
         "- **Questions:** Q3 still open\n\n"
     )
     timeline.write_text(f"{head}\n\n{newer}{entries}", encoding="utf-8")
-    assert writing_findings(vault) == []  # the older "None do." is history; the owner entry is skipped
-    timeline.write_text(f"{head}\n\n{newer.replace(PLAIN_FOUND, 'None do.')}{entries}", encoding="utf-8")
+    assert writing_findings(vault) == []  # the older one is history; owner and experiment entries are skipped
+    timeline.write_text(f"{head}\n\n{newer.replace(PLAIN_FOUND, 'Untested.')}{entries}", encoding="utf-8")
     [f] = writing_findings(vault)
-    assert f.line == 8
+    assert f.line == 12 and "is 1 word long" in f.message
 
 
 def test_writing_warnings_are_for_active_threads_only(vault: Path) -> None:

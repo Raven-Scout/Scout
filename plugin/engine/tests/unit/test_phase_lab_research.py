@@ -387,7 +387,8 @@ def test_step_3d_says_how_a_found_line_is_written() -> None:
         "no semicolon chains, arrows, question or experiment IDs (those go in `--questions`) or abbreviations",
         'Not: "None do.',
         'But: "No cheap check tried so far',
-        "an answer's `--note` and an experiment's `--one-line` the same way",
+        "an answer's `--note` and an experiment's `--one-line` in the same plain words, each at its own length",
+        "(three sentences is `--found`'s limit)",
     ):
         assert phrase in rule, phrase
     # The example obeys the rule it illustrates: three sentences, no semicolon, no arrow, no ID.
@@ -402,7 +403,7 @@ def test_step_3d_says_how_a_found_line_is_written() -> None:
     # What `scoutctl lab lint` says about a thin one, and that no command rewrites an entry.
     warning = "A `lab-writing` warning names a newest `--found` too thin to read alone, or whose first sentence"
     assert f"{warning} the page cuts" in step
-    assert "no command rewrites an entry, so write the next one properly" in step
+    assert "no command rewrites an entry, so write your next run's properly" in step
     # The experiment's timeline entry and one-line point at the same rule.
     finish = _flat(EXPERIMENTS).split("- **Timeline:**", 1)[1].split("- **Commit**", 1)[0]
     assert "Write `--found`, and `--one-line` above, by **Plain findings** (PHASE 3, Step 3d)." in finish

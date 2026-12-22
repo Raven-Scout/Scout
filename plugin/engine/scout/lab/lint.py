@@ -491,7 +491,7 @@ def study_findings(vault: Path, now: _dt.datetime) -> list[Finding]:
 
 WRITING_CHECK = "lab-writing"
 FOUND_MIN_WORDS = 6
-_FOUND_TAGS = ("research run", "experiment")
+_FOUND_TAG = "research run"  # the feed shows no result from an `experiment` entry (scout.lab.feed)
 _FOUND_BULLET = "- **Found:**"
 _OPENS_WITH_NONE = re.compile(r"\W*none\b", re.IGNORECASE)
 
@@ -520,8 +520,8 @@ def _found_problem(found: str) -> str | None:
 
 
 def writing_findings(vault: Path) -> list[Finding]:
-    """A warning for each active thread whose newest run or experiment entry has a Found line that reads badly as
-    the Lab page's headline: under :data:`FOUND_MIN_WORDS` words, opening with "None", or a first sentence the page
+    """A warning for each active thread whose newest research-run entry has a Found line that reads badly as the
+    Lab page's headline: under :data:`FOUND_MIN_WORDS` words, opening with "None", or a first sentence the page
     cuts (over ``studies.HEADLINE_MAX`` characters). Only the newest entry is judged, since the Lab page shows it
     first and older entries are history. Never blocking."""
     from scout.lab import ops
@@ -543,7 +543,7 @@ def writing_findings(vault: Path) -> list[Finding]:
             if heading:
                 if newest:
                     break
-                newest = heading.group("tag").rstrip() in _FOUND_TAGS
+                newest = heading.group("tag").rstrip() == _FOUND_TAG
             elif newest and raw.startswith(_FOUND_BULLET):
                 problem = _found_problem(raw[len(_FOUND_BULLET) :])
                 if problem:
