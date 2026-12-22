@@ -21,17 +21,23 @@ from pathlib import Path
 
 import pytest
 
+from tests._run_failure import PY_STATE_DIR, SH_RUN_FAILURE
+
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
 NAME = "scout-research-20261102-1300"
 CAP = "25"
 
-SCOUTCTL_STUB = """#!/usr/bin/env python3
+SCOUTCTL_STUB = (
+    """#!/usr/bin/env python3
 import os, sys
-if sys.argv[1:2] in (["budget"], ["run-failure"]):
+"""
+    + PY_STATE_DIR
+    + """if sys.argv[1:2] in (["budget"], ["run-failure"]):
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 sys.exit(0)
 """
+)
 
 # Attempt n: write transcript a<n> priced at the n-th cost, snapshot the tracker as
 # it was when the attempt started, then print the n-th output and exit with the n-th code.
@@ -216,7 +222,7 @@ def test_engine_output_cannot_push_the_attempts_error_out_of_its_tail(tmp_path: 
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
     noisy = _exe(
         tmp_path / "bin" / "noisy-scoutctl",
-        '#!/bin/bash\nfor i in $(seq 1 60); do echo "engine line $i" >&2; done\nexit 1\n',
+        f'#!/bin/bash\n{SH_RUN_FAILURE}for i in $(seq 1 60); do echo "engine line $i" >&2; done\nexit 1\n',
     )
 
     result = rig.run(scoutctl=noisy)
@@ -225,19 +231,19 @@ def test_engine_output_cannot_push_the_attempts_error_out_of_its_tail(tmp_path: 
     assert rig.attempts() == 2 and rig.cap_of(2) == CAP
 
 
-def test_without_scoutctl_the_retry_runs_as_before(tmp_path: Path) -> None:
+def test_without_scoutctl_a_failed_attempt_is_not_retried(tmp_path: Path) -> None:
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
 
     result = rig.run(scoutctl=None)
 
-    assert result.returncode == 0, rig.log.read_text()
-    assert rig.attempts() == 2 and rig.cap_of(2) == CAP
+    assert result.returncode == 1, rig.log.read_text()
+    assert rig.attempts() == 1
     assert rig.rows() == []
 
 
 def test_an_engine_without_record_attempt_still_retries_with_the_full_cap(tmp_path: Path) -> None:
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
-    old = _exe(tmp_path / "bin" / "old-scoutctl", '#!/bin/bash\necho "No such command" >&2\nexit 2\n')
+    old = _exe(tmp_path / "bin" / "old-scoutctl", f'#!/bin/bash\n{SH_RUN_FAILURE}echo "No such command" >&2\nexit 2\n')
 
     result = rig.run(scoutctl=old)
 

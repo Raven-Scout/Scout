@@ -26,6 +26,7 @@ import pytest
 from scout import run_failure
 from scout.kb import hook_paths
 from scout.scripts.phase_assembly import render_template
+from tests._run_failure import PY_STATE_DIR
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "run-outcome.sh.tmpl"
 
@@ -48,12 +49,12 @@ ORG_SETTINGS_LINE = (
 # A working one (exit_code 0) names a run's failure class with this checkout's engine (#937); that call isn't recorded.
 SCOUTCTL_STUB = """#!/usr/bin/env python3
 import json, os, sys
-if {exit_code} == 0 and sys.argv[1:2] == ["run-failure"]:
+@STATE@if {exit_code} == 0 and sys.argv[1:2] == ["run-failure"]:
     os.execv(@PYTHON@, [@PYTHON@, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit({exit_code})
-""".replace("@PYTHON@", repr(sys.executable))
+""".replace("@PYTHON@", repr(sys.executable)).replace("@STATE@", PY_STATE_DIR)
 
 
 def _script(path: Path, body: str) -> Path:
@@ -623,13 +624,17 @@ def test_a_missing_log_is_an_unknown_failure(vault: Path, outcome: Path) -> None
 # ---------- a usage limit's reset (#407) ----------
 
 # Runs this checkout's engine for `budget resets-at` and `run-failure`; records every other call.
-SCOUTCTL_ENGINE_STUB = """#!/usr/bin/env python3
+SCOUTCTL_ENGINE_STUB = (
+    """#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:3] == ["budget", "resets-at"] or sys.argv[1:2] == ["run-failure"]:
+"""
+    + PY_STATE_DIR
+    + """if sys.argv[1:3] == ["budget", "resets-at"] or sys.argv[1:2] == ["run-failure"]:
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 """
+)
 
 
 @pytest.fixture
@@ -680,7 +685,7 @@ def test_a_failing_engine_leaves_resets_at_out(vault: Path, calls: Path, notifie
     )
 
     row = _ledger(vault)[-1]
-    assert row["failure_class"] == "rate_limited" and "resets_at" not in row
+    assert row["failure_class"] == "unknown" and "resets_at" not in row  # only the engine names a limit (#937)
     assert len(_notifications(notifier[1])) == 1
 
 

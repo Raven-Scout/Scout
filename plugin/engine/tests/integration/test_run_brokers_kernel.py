@@ -26,6 +26,7 @@ from scout.kb import hook_paths
 from scout.sandbox import broker, launch
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
+from tests._gate_probe import runner_state_env
 
 pytestmark = pytest.mark.skipif(not sbx.available(), reason="macOS sandbox-exec only")
 
@@ -257,6 +258,7 @@ def _wrapper_env(w: World, tmpdir: Path = Path("/tmp")) -> dict[str, str]:
         "SCOUT_RETRY_DISABLE": "1",
         "SCOUT_NO_CAFFEINATE": "1",
         "TMPDIR": str(tmpdir),
+        **runner_state_env(w.root),  # the verdict and the login refresh's lock stay out of the real owner store
     }
 
 

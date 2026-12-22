@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from scout.scripts.phase_assembly import render_template
+from tests._run_failure import engine_scoutctl
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "templates" / "scripts"
 
@@ -82,10 +83,8 @@ def test_an_ordinary_failure_is_not_a_rate_limit(vault: Path) -> None:
 @pytest.mark.parametrize("log_text", RATE_LIMITED)
 def test_run_outcome_labels_what_the_detector_retries(vault: Path, tmp_path: Path, log_text: str) -> None:
     """The two pattern lists stay in sync: every log the retry detector treats as a
-    rate limit, run-outcome labels `rate_limited` (and not `unknown`)."""
-    stub = tmp_path / "scoutctl"
-    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    stub.chmod(0o755)
+    rate limit, the engine (which names the class for run-outcome) calls `rate_limited`."""
+    stub = engine_scoutctl(tmp_path / "scoutctl")
     outcome = _install(vault, "run-outcome.sh", SCOUTCTL_BIN=str(stub), INSTANCE_NAME="Scout")
     detect = _install(vault, "rate-limit-detect.sh")
     log = _log(vault, log_text)
