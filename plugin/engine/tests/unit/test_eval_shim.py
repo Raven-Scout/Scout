@@ -127,6 +127,21 @@ def test_bash_is_sandboxed_to_the_result_dir_with_no_network(tmp_path: Path) -> 
     assert seen["tmpdir"] == str(result.resolve() / "tmp") and (result / "tmp").is_dir()
 
 
+def test_the_read_limits_reach_claude_and_its_folders_exist(tmp_path: Path) -> None:
+    result = tmp_path / "result"
+    limits = {"deny": ["/x/home"], "allow": ["/x/copy"], "own": [str(result / "tmp"), str(result / "claude-config")]}
+    env = {"SCOUT_EVAL_READ_LIMITS": json.dumps(limits)}
+    proc, _ = _run(tmp_path, [_init(["claude_ai_Slack"]), RESULT], extra_env=env)
+    assert proc.returncode == 0, proc.stderr
+    argv = json.loads((tmp_path / "argv.json").read_text())["argv"]
+    passed = json.loads(argv[argv.index("--settings") + 1])
+    assert passed["permissions"] == {"blockReadsOutsideWorkingDirectories": True}
+    assert passed["sandbox"]["filesystem"]["denyRead"] == ["/x/home"]
+    assert passed["sandbox"]["filesystem"]["allowRead"] == ["/x/copy"]
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"] == limits["own"]
+    assert all(Path(p).is_dir() for p in limits["own"])
+
+
 def test_a_non_stub_mcp_server_kills_the_session(tmp_path: Path) -> None:
     proc, result = _run(tmp_path, [_init(["claude_ai_Slack", "claude.ai Slack"]), RESULT])
     assert proc.returncode == 3
