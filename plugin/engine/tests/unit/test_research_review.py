@@ -860,7 +860,7 @@ def test_a_note_a_kill_left_under_a_hidden_name_is_listed_and_counted(research_v
 
 DECIDE = {
     "preview": lambda v, data: rr.preview(v, A),
-    "accept": lambda v, data: accept(v, A, confirm=A, now=T, previewed=hashlib.sha256(data).hexdigest()),
+    "accept": lambda v, data, now=T: accept(v, A, confirm=A, now=now, previewed=hashlib.sha256(data).hexdigest()),
     "reject": lambda v, data: reject(v, A),
 }
 
@@ -998,19 +998,161 @@ def test_a_note_that_is_not_in_git_is_never_said_to_be_discardable(
     assert (research_vault / NAME("a")).exists()
 
 
+def left_copy(vault: Path, rel: str = ACCEPTED) -> Path:
+    """Write the accepted copy as an accept killed right after that leaves it: the note is still there."""
+    copy = vault / rel
+    rr._create(vault, copy, rr._stamped(NAME("a"), (vault / NAME("a")).read_bytes(), T)[0])
+    return copy
+
+
+@pytest.mark.parametrize("copies", [1, 2])
 @pytest.mark.parametrize("then", STEPS)
-def test_a_note_whose_accepted_copy_a_kill_left_still_waits(research_vault: Path, then: str) -> None:
-    note, copy = research_vault / NAME("a"), research_vault / ACCEPTED
+def test_the_copy_a_killed_accept_left_is_reused_or_removed(research_vault: Path, then: str, copies: int) -> None:
     before = waiting(research_vault)
-    stamped = rr._stamped(NAME("a"), note.read_bytes(), T)[0]
-    copy.write_bytes(stamped)
+    copy = left_copy(research_vault)
+    if copies == 2:
+        left_copy(research_vault, ACCEPTED.replace(".md", "-2.md"))
+    stamped = copy.read_bytes()
     assert waiting(research_vault) == before and rr.waiting_paths(research_vault) == [NAME("a")]
-    done = STEPS[then](research_vault)
-    second = ACCEPTED.replace(".md", "-2.md")
-    assert done.commit and done.path == (second if then == "accept" else NAME("a"))
-    left = [copy.name, Path(second).name] if then == "accept" else [copy.name]
-    assert sorted(os.listdir(research_vault / FOLDER)) == sorted(left) and copy.read_bytes() == stamped
-    assert git(research_vault, "status", "--porcelain", "-uall") == f"?? {ACCEPTED}\n"
+    later = {"now": T + dt.timedelta(days=1)} if then == "accept" else {}
+    done = DECIDE[then](research_vault, (research_vault / NAME("a")).read_bytes(), **later)
+    assert done.commit and done.path == (ACCEPTED if then == "accept" else NAME("a"))
+    assert os.listdir(research_vault / FOLDER) == ([copy.name] if then == "accept" else [])
+    assert then == "reject" or copy.read_bytes() == stamped
+    assert git(research_vault, "status", "--porcelain", "-uall") == ""
+
+
+@pytest.mark.parametrize("how", ["edited", "retitled", "unaccepted", "second name elsewhere", "staged", "committed"])
+@pytest.mark.parametrize("step", DECIDE)
+def test_a_copy_that_may_not_be_only_ours_is_named_and_kept(
+    research_vault: Path, tmp_path: Path, step: str, how: str
+) -> None:
+    copy, note = left_copy(research_vault), research_vault / NAME("a")
+    text = copy.read_text(encoding="utf-8")
+    if how == "edited":
+        _save(copy, text + "The owner's own words.\n")
+    elif how == "retitled":
+        _save(copy, text.replace("title: How", "title: Why"))
+    elif how == "unaccepted":
+        _save(copy, re.sub("(?m)^accepted_at: .*\n", "", text))
+    elif how == "second name elsewhere":
+        os.link(copy, tmp_path / "second-name.md")
+    elif how == "staged":
+        git(research_vault, "add", "--", ACCEPTED)
+    else:
+        commit(research_vault, "a run's commit", [ACCEPTED])
+    head, kept, data = git(research_vault, "rev-parse", "HEAD"), copy.read_bytes(), note.read_bytes()
+    with pytest.raises(RepoSyncError) as e:
+        DECIDE[step](research_vault, data)
+    assert e.value.code == "dirty" and ACCEPTED in e.value.message and "nothing was changed" in e.value.message
+    assert copy.read_bytes() == kept and note.read_bytes() == data
+    assert git(research_vault, "rev-parse", "HEAD") == head and len(waiting(research_vault)) == 1
+
+
+def test_other_files_in_the_folder_never_stop_a_decision(research_vault: Path, tmp_path: Path) -> None:
+    add_note(research_vault, NAME("b"), research_note("Another", "a"))  # it waits itself, whatever id it claims
+    add_note(research_vault, f"{FOLDER}2026-12-15-mine.md", f"---\naccepted_at: 2026-12-15\n---\n\nSee {A}.\n")
+    _save(research_vault / FOLDER / "2026-12-15-draft.md", f"See {A}.\n")
+    (research_vault / FOLDER / "2026-12-15-link.md").symlink_to(tmp_path / "gone.md")
+    before = set(os.listdir(research_vault / FOLDER))
+    assert reject(research_vault, A).commit
+    assert before - set(os.listdir(research_vault / FOLDER)) == {Path(NAME("a")).name}
+
+
+def test_a_failed_commit_leaves_no_reused_copy(research_vault: Path) -> None:
+    def fails(*_: object) -> str:
+        raise RuntimeError("no commit")
+
+    copy = left_copy(research_vault)
+    head = git(research_vault, "rev-parse", "HEAD")
+    assert refusal(lambda: STEPS["accept"](research_vault, commit=fails)) == "commit_failed"
+    assert not copy.exists() and untouched(research_vault, head)
+
+
+TMP = ACCEPTED.replace(f"{FOLDER}", f"{FOLDER}.").replace(".md", ".0123abcd.tmp")
+HALF = TMP.replace(f"{FOLDER}", f"{FOLDER}.") + ".ab_1cdef.tmp"  # the file TMP itself is written through
+
+
+@pytest.mark.parametrize("step", [*DECIDE, "repair"])
+@pytest.mark.parametrize("rel", [TMP, HALF])
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_temporary_file_a_killed_accept_left_is_removed(
+    research_vault: Path, step: str, rel: str, linked: bool
+) -> None:
+    data = (research_vault / NAME("a")).read_bytes()
+    if linked:
+        os.link(left_copy(research_vault), research_vault / rel)
+    else:
+        (research_vault / rel).write_bytes(data[:40])
+    (DECIDE | {"repair": lambda v, _: rr.repair(v)})[step](research_vault, data)
+    assert not (research_vault / rel).exists()
+    note, copy = Path(NAME("a")).name, Path(ACCEPTED).name
+    left = {"accept": [copy], "reject": []}.get(step, sorted([note, copy]) if linked else [note])
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted(left)
+
+
+def test_only_this_commands_own_temporary_files_are_removed(research_vault: Path, tmp_path: Path) -> None:
+    folder = research_vault / FOLDER
+    kept = [".notes.0123abcd.tmp", "2026-12-15-x.0123abcd.tmp", ".2026-12-15-x.0123.tmp", ".2026-12-15-x.md.tmp"]
+    for name in kept:
+        _save(folder / name, "The owner's.\n")
+    (folder / ".2026-12-15-folder.0123abcd.tmp").mkdir()
+    (folder / ".2026-12-15-link.0123abcd.tmp").symlink_to(tmp_path / "gone.md")
+    add_note(research_vault, f"{FOLDER}.2026-12-15-tracked.0123abcd.tmp", "In git.\n")
+    before = sorted(os.listdir(folder))
+    rr.repair(research_vault)
+    assert sorted(os.listdir(folder)) == before
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_hidden_copy_of_an_accepted_note_never_brings_it_back(research_vault: Path, edited: bool) -> None:
+    note = research_vault / NAME("a")
+    data = note.read_bytes()
+    assert STEPS["accept"](research_vault).commit
+    if edited:
+        _save(research_vault / ACCEPTED, (research_vault / ACCEPTED).read_text(encoding="utf-8") + "Checked.\n")
+        commit(research_vault, "the owner's edit", [ACCEPTED])
+    aside = note.with_name(f".{note.stem}.0123abcd.md")
+    aside.write_bytes(data)
+    rr.repair(research_vault)
+    assert waiting(research_vault) == [] and rr.waiting_paths(research_vault) == []
+    assert refusal(lambda: reject(research_vault, A)) == "not_waiting"
+    assert not note.exists() and aside.read_bytes() == data
+
+
+def test_a_note_stopped_before_its_accept_was_committed_is_brought_back(research_vault: Path) -> None:
+    note, copy = research_vault / NAME("a"), left_copy(research_vault)
+    data = note.read_bytes()
+    killed(research_vault, "aside")
+    assert [i.note_id for i in waiting(research_vault)] == [A]
+    rr.repair(research_vault)
+    assert note.read_bytes() == data and copy.exists()
+
+
+@pytest.mark.parametrize("how", ["two", "hard link", "symlink"])
+def test_a_note_left_under_hidden_names_scout_can_not_choose_from_is_listed(
+    research_vault: Path, tmp_path: Path, how: str
+) -> None:
+    aside = killed(research_vault, "aside")
+    names = [aside.name]
+    if how == "two":
+        second = aside.with_name(aside.name.replace("0123abcd", "4567cdef"))
+        second.write_bytes(aside.read_bytes())
+        names.append(second.name)
+    elif how == "hard link":
+        os.link(aside, tmp_path / "second-name.md")
+    else:
+        os.rename(aside, tmp_path / "elsewhere.md")
+        aside.symlink_to(tmp_path / "elsewhere.md")
+    (item,) = waiting(research_vault)
+    assert (item.note_id, item.path, item.title, item.sha256) == (A, NAME("a"), Path(NAME("a")).name, "")
+    assert all(name in item.text for name in names) and "Tariffs" not in item.text
+    assert rr.waiting_paths(research_vault) == [NAME("a")]
+    for step in STEPS.values():
+        with pytest.raises(RepoSyncError) as e:
+            step(research_vault)
+        assert e.value.code == "dirty" and all(name in e.value.message for name in names)
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted(names)
 
 
 def test_an_accepted_copy_that_can_not_be_written_leaves_the_note_alone(
@@ -1232,17 +1374,19 @@ def test_with_no_research_the_review_reads_as_before(make_research_vault: Callab
 
 
 def test_a_vault_that_is_a_folder_of_a_larger_repository(make_research_vault: Callable[..., Path]) -> None:
-    vault = make_research_vault(["How solar tariffs work", "How wind tariffs work"])
-    outer = vault.parent
-    shutil.rmtree(vault / ".git")
+    made = make_research_vault(["How solar tariffs work", "How wind tariffs work"])
+    outer, vault = made.parent, made.with_name("Alex's vault")
+    shutil.rmtree(made / ".git")
+    made.rename(vault)
     git(outer, "init", "-q", "-b", "main")
-    commit(outer, "outer: start", ["vault"])
+    commit(outer, "outer: start", [vault.name])
     assert rr.preview(vault, A).title == "How solar tariffs work"
     assert (vault / accept(vault, A, confirm=A).path).is_file()
     done = reject(vault, "b" * 32)
-    assert waiting(vault) == [] and git(outer, "status", "--porcelain", "--", "vault") == ""
-    shown = done.notes[0].split("git ", 1)[1].split()  # the command it prints, run in the vault
-    assert "wind" in git(vault, *shown)
+    assert waiting(vault) == [] and git(outer, "status", "--porcelain", "--", vault.name) == ""
+    command = done.notes[0].split(": ", 1)[1]  # as printed, run from another folder
+    ran = subprocess.run(command, shell=True, cwd="/", env=git_env(), capture_output=True, text=True)
+    assert "wind" in ran.stdout, ran.stderr
 
 
 def test_accept_and_reject_from_the_command_line(make_research_vault: Callable[..., Path]) -> None:
@@ -1259,7 +1403,7 @@ def test_accept_and_reject_from_the_command_line(make_research_vault: Callable[.
     code, out = run("research-accept", A, "--confirm", A, "--previewed", read, "--json")
     assert code == 0 and json.loads(out)["path"].endswith("/2026-12-15-how-solar-tariffs-work.md")
     code, out = run("research-reject", "b" * 32)
-    assert code == 0 and "git show" in out
+    assert code == 0 and f"git -C {v.resolve()} show " in out
     assert waiting(v) == []
 
 
