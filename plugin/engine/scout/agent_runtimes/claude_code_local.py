@@ -84,6 +84,8 @@ _NO_TARGET = (
 class TargetChanged(ConfigError):
     """A setting names another server or model than the one the owner consented to."""
 
+    refusal_code = "local_target_changed"
+
 
 @dataclass(frozen=True)
 class LocalSettings:

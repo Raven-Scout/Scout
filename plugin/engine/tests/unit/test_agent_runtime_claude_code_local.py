@@ -17,7 +17,7 @@ from scout.agent_runtimes import consent, gate_probe, local_endpoint, local_sett
 from scout.agent_runtimes import exec as rt_exec
 from scout.agent_runtimes.base import AgentRuntime, Capability, FailureKind, Launch, RunRequest, caps_own_spend
 from scout.agent_runtimes.claude_code import FULL_CAPABILITIES, ClaudeCode
-from scout.agent_runtimes.claude_code_local import ClaudeCodeLocal
+from scout.agent_runtimes.claude_code_local import ClaudeCodeLocal, TargetChanged
 from scout.agent_runtimes.local_settings import SettingsConflict
 from scout.errors import ConfigError
 from tests._agent_runtimes import DummyRuntime, registered
@@ -512,7 +512,7 @@ _RUNNER_ENV = {
 }
 
 
-def test_the_session_keeps_the_runners_environment_but_no_claude_credential(vault: Path) -> None:
+def test_the_session_gets_the_names_it_needs_and_no_credential(vault: Path) -> None:
     _consent(vault, HERE)
     _configure(vault, context_tokens=65536)
     adapter = ClaudeCodeLocal()
@@ -894,6 +894,7 @@ def test_its_servers_401_or_limit_isnt_claudes(line: str) -> None:
     ("raised", "code"),
     [
         (SettingsConflict("a settings file names another server"), "local_settings_conflict"),
+        (TargetChanged("the model changed"), "local_target_changed"),
         (ConfigError("the server stopped"), "endpoint_unavailable"),
     ],
 )
