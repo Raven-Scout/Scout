@@ -324,6 +324,18 @@ def test_without_a_verdict_the_logs_last_attempt_is_judged_and_a_rejected_login_
     assert (dropped.failure_class, rejected.failure_class) == ("unknown", "oauth_expired")
 
 
+def test_without_a_verdict_the_wrappers_banner_names_a_login_rejected_after_a_race(vault: Path) -> None:
+    banner = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ==="
+    log = _log(vault, f"{RACE}\n{banner}\n")
+
+    assert run_failure.judge_attempt(vault, log, exit_code=1).failure_class == "oauth_expired"
+    # A session that quotes the banner isn't the wrapper.
+    _transcript(vault, _model_row(f"The log says:\n{banner}"))
+    log = _log(vault, f"The log says:\n{banner}\n{DROPPED}\n")
+    got = run_failure.judge_attempt(vault, log, exit_code=1, name=NAME, started=int(time.time()))
+    assert got.failure_class == "network"
+
+
 # --- the verdict the recorder reads -----------------------------------------------------------------------------------
 
 

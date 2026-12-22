@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from scout import run_failure
+from scout.scripts import schedule_tick
 from tests._run_failure import SH_RUN_FAILURE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -52,9 +53,8 @@ class Rig:
         self.order = tmp_path / "order"
         self.wrapper = self.scout / "scripts" / "claude-with-retry.sh"
         self.wrapper.parent.mkdir(parents=True)
-        self.wrapper.write_text(
-            TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout"), encoding="utf-8"
-        )
+        text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
+        self.wrapper.write_text(text.replace("{{SCOUT_DIR}}", str(self.scout)), encoding="utf-8")
         self.wrapper.chmod(0o755)
         fake_bin = tmp_path / "fakebin"
         # The wrapper picks the token store by `uname -s`: the file store keeps the Keychain out of it.
@@ -352,6 +352,27 @@ def test_a_race_whose_refresh_finds_the_login_rejected_ends_the_run_and_alerts(t
     assert "=== Authentication failure (HTTP 401/403) — no retry (exit 1) ===" in rig.text()
     assert "Desktop notification sent." in rig.text()
     assert run_failure.recorded(rig.scout, rig.log, 1, started=int(time.time()) - 60) == "oauth_expired"
+
+
+def test_a_verdict_that_could_not_be_kept_still_names_the_ended_login(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no verdict the log shows only the race, which the scheduler offers again: a second full session that
+    can't sign in either. The wrapper's banner says what happened."""
+    in_the_way = tmp_path / "in-the-way"
+    in_the_way.write_text("a file, so no store can be made below it", encoding="utf-8")
+    monkeypatch.setenv("SCOUT_STATE_DIR", str(in_the_way / "state"))
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl(rc=5)), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="ok")
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude", "refresh"]
+    started = int(time.time()) - 60
+    assert run_failure.recorded(rig.scout, rig.log, 1, started=started) is None
+    klass = run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=1, started=started)
+    assert klass == "oauth_expired" and klass not in schedule_tick.REOFFER_FAILURES
 
 
 def test_a_race_after_the_runners_check_already_rejected_the_login_ends_the_run(tmp_path: Path, home: Path) -> None:

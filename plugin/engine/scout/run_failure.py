@@ -219,6 +219,7 @@ MAX_ATTEMPT_BYTES = 2_000_000
 # As much of the attempt's end as the error is looked for in: the CLI prints it last.
 TAIL_CHARS = 20_000
 RETRY_BANNER = "=== Claude retry attempt "
+REJECTED_LOGIN_BANNER = "=== Authentication failure (HTTP 401/403)"
 
 
 def read_attempt(log: Path, start: int = 0, end: int | None = None) -> str:
@@ -340,8 +341,13 @@ def judge_attempt(
     messages = last_messages(vault, name, started=started) if runtime == "claude-code" else []
     lines = own_lines(read_attempt(log, start or 0, end), messages)
     if start is None:
-        # The wrapper ends a run on a rejected login, so an earlier attempt's still names it.
-        if (ended := claude_rules()[0]).find(lines, exit_code) and exit_code != 0:
+        # No verdict was kept (the store couldn't be written). The wrapper ends a run on a rejected login, so one on
+        # any attempt names the run, and so does the wrapper's own banner: it is all the log says of a login that was
+        # rejected outside the sandbox after a sign-in race. Called a race, the slot would be offered again
+        # (schedule_tick.REOFFER_FAILURES): a second full session that can't sign in either.
+        ended = claude_rules()[0]
+        stopped = any(line.startswith(REJECTED_LOGIN_BANNER) for line in lines)
+        if exit_code != 0 and (stopped or ended.find(lines, exit_code)):
             return Verdict(ended.failure_class, ended.retry, ended.why)
         banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)
         lines = lines if banner is None else lines[banner + 1 :]

@@ -88,6 +88,7 @@ class Rig:
         self.tracker = self.vault / ".scout-logs" / "usage-tracker.jsonl"
         self.log = self.vault / ".scout-logs" / "run.log"
         text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
+        text = text.replace("{{SCOUT_DIR}}", str(self.vault))
         self.wrapper = _exe(self.vault / "scripts" / "claude-with-retry.sh", text)
         self.scoutctl = _exe(tmp_path / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable))
         transcripts = self.config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.vault))

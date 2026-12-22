@@ -49,7 +49,8 @@ def _store_token(home: Path, text: str = FAKE + "\n") -> Path:
 def _render(scout_dir: Path) -> Path:
     out = scout_dir / "scripts" / "claude-with-retry.sh"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout"), encoding="utf-8")
+    text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
+    out.write_text(text.replace("{{SCOUT_DIR}}", str(scout_dir)), encoding="utf-8")
     out.chmod(0o755)
     return out
 

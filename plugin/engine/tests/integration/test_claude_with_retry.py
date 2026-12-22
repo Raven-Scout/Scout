@@ -51,7 +51,9 @@ def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
 
 
 def _render(tmpl: Path, scout_dir: Path) -> Path:
-    text = tmpl.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
+    text = (
+        tmpl.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout").replace("{{SCOUT_DIR}}", str(scout_dir))
+    )
     out = scout_dir / "scripts" / "claude-with-retry.sh"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
