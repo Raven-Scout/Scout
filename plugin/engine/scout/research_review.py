@@ -159,7 +159,7 @@ def _claims(data: bytes, note_id: str) -> bool:
         return False
     try:
         fields = yaml.load("\n".join(block), Loader=yaml.BaseLoader)
-    except (yaml.YAMLError, ValueError, OverflowError):  # the last two: an escape for no character
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):  # an escape for no character, or deep nesting
         return False
     return isinstance(fields, dict) and fields.get("note_id") == note_id
 

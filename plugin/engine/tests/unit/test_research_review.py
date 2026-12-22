@@ -1166,6 +1166,19 @@ def test_other_files_in_the_folder_never_stop_a_decision(research_vault: Path, t
     assert before - set(os.listdir(research_vault / FOLDER)) == {Path(NAME("a")).name}
 
 
+@pytest.mark.parametrize("step", STEPS)
+def test_a_deeply_nested_file_in_the_folder_never_stops_a_decision(research_vault: Path, step: str) -> None:
+    nested = f"---\nnote_id: {A}\nmore: {'[' * 5000}{']' * 5000}\n---\n\nText.\n"
+    other = research_vault / FOLDER / "2026-12-15-nested.md"
+    _save(other, nested)
+    killed(research_vault, "aside")
+    assert [i.note_id for i in waiting(research_vault)] == [A] and rr.waiting_paths(research_vault) == [NAME("a")]
+    rr.repair(research_vault)
+    assert (research_vault / NAME("a")).exists() and rr.preview(research_vault, A, env={}).note_id == A
+    assert STEPS[step](research_vault).commit
+    assert waiting(research_vault) == [] and other.read_text(encoding="utf-8") == nested
+
+
 def test_a_failed_commit_leaves_no_reused_copy(research_vault: Path) -> None:
     def fails(*_: object) -> str:
         raise RuntimeError("no commit")
