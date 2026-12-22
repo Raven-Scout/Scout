@@ -77,7 +77,7 @@ jobs:
       # whole suite (the push to main, a release pull request).
       - id: macos
         env:
-          WHOLE: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') }}
+          WHOLE: 'true'
         run: |
           if [ "$WHOLE" = true ]; then parts='["rest","gate"]'; else parts='["all"]'; fi
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
@@ -242,8 +242,8 @@ jobs:
       # perf step (`--suite-part`, tests/conftest.py).
       - name: Pytest (parallel)
         env:
-          MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
-          MACOS_PUSH: ${{ runner.os == 'macOS' && github.event_name == 'push' }}
+          MACOS_PR: false
+          MACOS_PUSH: ${{ runner.os == 'macOS' }}
           SUITE_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: |
           set --
