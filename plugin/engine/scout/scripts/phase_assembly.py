@@ -9,6 +9,7 @@ based on which connectors the user has enabled.
 
 from __future__ import annotations
 
+import difflib
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -25,6 +26,10 @@ WRAP_CHANNELS = ("slack", "telegram")
 
 # Where a section can run, named by its ``runs_in`` list. No mark means the laptop only.
 RUN_TARGETS = ("laptop", "agnes")
+
+# The keys a section's frontmatter is read for. A near miss of one is refused: a misspelled
+# ``runs_in`` must not read as "no mark". Unrelated keys are ignored.
+_SECTION_KEYS = ("phase", "name", "slot", "mode", "requires", "runs_in")
 
 
 def parse_wrap_channels(value: object) -> frozenset[str] | None:
@@ -103,7 +108,8 @@ def parse_phase_file(path: Path) -> list[PhaseSection]:
 
     Raises ``ValueError`` if the file does not start with a frontmatter fence,
     if a frontmatter block is malformed, if ``mode`` / ``requires`` have
-    unexpected types, or if ``runs_in`` isn't a non-empty list of ``RUN_TARGETS``.
+    unexpected types, if ``runs_in`` isn't a non-empty list of ``RUN_TARGETS``,
+    or if a section has a key that looks like a misspelling of one it is read for.
     """
     text = path.read_text(encoding="utf-8")
     if not text.startswith(_FRONTMATTER_FENCE):
@@ -129,6 +135,13 @@ def parse_phase_file(path: Path) -> list[PhaseSection]:
         fm = yaml.safe_load(fm_text) or {}
 
         section_id = fm.get("name") or f"section at index {(i // 2)}"
+
+        for key in fm:
+            if key in _SECTION_KEYS:
+                continue
+            spelled = str(key).lower().replace("-", "_")
+            if near := difflib.get_close_matches(spelled, _SECTION_KEYS, n=1, cutoff=0.8):
+                raise ValueError(f"{path} [{section_id}]: unknown frontmatter key {key!r}; did you mean {near[0]!r}?")
 
         # Validate and normalise ``mode``: must be a list of strings (or absent).
         raw_mode = fm.get("mode")
@@ -212,6 +225,8 @@ def select_sections(
     "applies to every assembly target" (back-compat: phases authored
     before mode filtering was enforced).
     """
+    if target not in RUN_TARGETS:
+        raise ValueError(f"unknown target {target!r}; expected any of {', '.join(RUN_TARGETS)}")
     out: list[PhaseSection] = []
     for s in sections:
         if target not in s.runs_in:

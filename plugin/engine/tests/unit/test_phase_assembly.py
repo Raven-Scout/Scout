@@ -511,8 +511,8 @@ def test_custom_template_only_agnes_runs_is_not_rendered_for_the_laptop(tmp_path
             "display_name": "Mail suite",
             "server": "example_suite",
             "probe": "mcp__example_suite__list_folders",
-            "inbound": {"tools": ["mcp__example_suite__search_messages"]},
-            "outbound": {"tools": ["mcp__example_suite__search_messages"]},
+            "inbound": {"tools": ["mcp__example_suite__search_messages"], "focus": "Replies owed."},
+            "outbound": {"tools": ["mcp__example_suite__search_messages"], "focus": "Replies owed."},
         },
         reserved=set(),
         presets={},
@@ -520,3 +520,16 @@ def test_custom_template_only_agnes_runs_is_not_rendered_for_the_laptop(tmp_path
     assert connector is not None, issues
     out = render_custom_sections(tmp_path, "SKILL", {"suite_mail": connector}, {"suite_mail"}, {}, {})
     assert [s.activity for s in out] == ["outbound"]
+
+
+@pytest.mark.parametrize("key", ["run_in", "runs-in", "Runs_in"])
+def test_a_misspelled_frontmatter_key_is_an_error(tmp_path, key):
+    p = tmp_path / "typo.md"
+    p.write_text(f"---\nphase: core\nname: odd\nslot: setup\n{key}: [agnes]\n---\n\nBody.\n")
+    with pytest.raises(ValueError, match=rf"typo\.md \[odd\]: unknown frontmatter key '{key}'"):
+        parse_phase_file(p)
+
+
+def test_select_rejects_a_target_it_does_not_know():
+    with pytest.raises(ValueError, match="unknown target 'agens'"):
+        select_sections([], enabled_connectors=set(), target="agens")

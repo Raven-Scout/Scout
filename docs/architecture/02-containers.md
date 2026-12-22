@@ -103,7 +103,8 @@ Edges left off the diagram to keep it legible, all real:
 The plugin's `phases/` are never read at run time. `scoutctl bootstrap` selects
 the sections whose `requires:` connector is enabled and whose `mode:` matches
 the target, renders the `{{VARS}}`, and writes three self-contained files into
-the vault:
+the vault. A section's `runs_in:` list (`laptop`, `agnes`) says which targets may
+use it; with no `runs_in:` it runs on the laptop only:
 
 | Brain file | Sources | Used by |
 |---|---|---|
