@@ -95,11 +95,15 @@ from scout.kb.unaccepted import agent_folders, unaccepted_paths
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
+    from scout.kb.privacy import Policy
 
 GATE = "kb-read-gate"
 # The most of a run script's text the gate reads to judge it as the program it is (live_run.SCRIPT_TEXT).
 MAX_SCRIPT_TEXT = 256 * 1024
 MARK = f"[scout:{GATE}]"
+_LOCAL_ONLY_FORM = "local-only"
+_LOCAL_ONLY_GIT_FORM = "local-only-git"
+_OTHER_AGY_CONV_FORM = "other-agy-conversation"
 # Claude Code's file-writing tools: a run's write into hook or agent config is denied (scout.kb.hook_paths).
 WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 _REPLACEMENT = (
@@ -177,10 +181,210 @@ def _deny_search(tool: str) -> str:
 
 def _deny_run_env() -> str:
     return (
-        f"{MARK} A scheduled run doesn't set, unset or blank SCOUT_MODE or SCOUT_READER, or clear its environment: "
-        "they say this session is a scheduled run and not the owner. Commit with `scripts/git-safe-commit.sh` as "
-        "usual; if a check refuses the commit, follow what it says."
+        f"{MARK} A scheduled run doesn't set, unset or blank SCOUT_MODE, SCOUT_READER, SCOUT_AGENT_RUNTIME or "
+        "SCOUT_DATA_DIR, or clear its environment: they say this session is a scheduled run and not the owner. "
+        "Commit with `scripts/git-safe-commit.sh` as usual; if a check refuses the commit, follow what it says."
     )
+
+
+def _deny_local_only() -> str:
+    return f"{MARK} Local-only paths are withheld from non-Anthropic runs, so this run can't read them (spec §8.4)."
+
+
+def _deny_local_only_git() -> str:
+    return (
+        f"{MARK} A scheduled run on this runtime can't inspect local-only paths or commit subjects with raw git. "
+        "Use `scoutctl kb delta` or `scoutctl kb git status` instead."
+    )
+
+
+def _deny_local_only_search(tool: str) -> str:
+    return (
+        f"{MARK} Scheduled non-Anthropic runs don't {tool} inside local-only folders or files: "
+        "local-only paths are withheld from non-Anthropic runs (spec §8.4)."
+    )
+
+
+def _deny_tier_l_read() -> str:
+    return (
+        f"{MARK} A scheduled run on this runtime can't open a knowledge-base note directly: Scout can't label "
+        "what it shows. Read it with `scoutctl kb read <path>` (or `scoutctl kb search`) instead."
+    )
+
+
+def _deny_other_agy_conversation() -> str:
+    return f"{MARK} A scheduled run doesn't read or search another Antigravity conversation or brain folder."
+
+
+def _has_post_tool_context(vault: Path, env: Mapping[str, str]) -> bool:
+    """Whether the active runtime supports PostToolUse context (Tier F), by registered adapter capabilities."""
+    from scout.agent_runtimes import gate_probe, registry
+    from scout.agent_runtimes.base import Capability
+
+    if registry.ENV_VAR not in env:
+        return True  # unset keeps existing Claude Code runs unchanged
+    raw = (env.get(registry.ENV_VAR) or "").strip()
+    if not raw:
+        return False  # empty SCOUT_AGENT_RUNTIME fails closed, matching is_non_anthropic_env
+    try:
+        rt = registry.get(raw.lower())
+    except KeyError:
+        return False  # unknown runtime counts as non-Anthropic / Tier L (fail closed)
+    if rt.id == "claude-code":
+        cached = gate_probe.read_cache(vault)
+        return True if cached is None else cached.ok
+    return Capability.POST_TOOL_CONTEXT in rt.capabilities(vault, Path(rt.id), None)
+
+
+def _local_only_hit(vault: Path, target_str: str, policy: Policy, *, covers: bool = False) -> bool:
+    """Whether *target_str* (or what it covers, when *covers* is True) reaches a local-only path."""
+    from scout.kb.privacy import dir_covers_local_only, path_is_local_only
+
+    here = paths.resolve_path(target_str)
+    rel = _vault_rel(vault, here)
+    if rel is None:
+        return (
+            covers
+            and paths.resolve_path(vault).is_relative_to(here)
+            and dir_covers_local_only(".", policy, vault=vault)
+        )
+    if rel == ".":
+        return covers and dir_covers_local_only(".", policy, vault=vault)
+    return path_is_local_only(rel, policy) or (covers and dir_covers_local_only(rel, policy, vault=vault))
+
+
+def _local_only_samples(policy: Policy) -> list[str]:
+    """Representative vault-relative paths matched by *policy*'s local-only globs (sync_allow carved out)."""
+    from scout.kb.privacy import path_is_local_only
+
+    samples: list[str] = []
+    for raw_glob in (*policy.local_only, *policy.local_only_always):
+        norm = raw_glob.lstrip("/")
+        if not norm:
+            continue
+        forms = [norm]
+        if norm.endswith("/**"):
+            base = norm[:-3]
+            forms += [f"{base}/__probe__.md", f"{base}/__sub__/__probe__.md", f"{base}/__probe__"]
+        elif norm.startswith("**/"):
+            tail = norm[3:]
+            forms += [tail, f"__probe__/{tail}"]
+        for candidate in forms:
+            cand = candidate.replace("**", "__sub__").replace("*", "__probe__").replace("?", "a")
+            cand = re.sub(r"\[[^\]]*\]", "a", cand)
+            if cand and path_is_local_only(cand, policy) and cand not in samples:
+                samples.append(cand)
+    return samples
+
+
+def _filter_reaches_local_only(
+    root: Path, vault: Path, tool: str, tool_input: Mapping[str, Any], policy: Policy
+) -> bool:
+    """Whether a Grep/Glob call at *root* reaches any local-only path in *vault* under *policy*."""
+    import fnmatch
+
+    from scout.kb.privacy import dir_covers_local_only, path_is_local_only
+
+    rel_root = _rel(root, vault)
+    if rel_root is None and not vault.is_relative_to(root):
+        return False
+    if rel_root is not None and rel_root != ".":
+        if path_is_local_only(rel_root, policy) or path_is_local_only(f"{rel_root}/__probe__", policy):
+            return True
+    text = str(tool_input.get("pattern" if tool == "Glob" else "glob") or "").strip()
+    included = [g for g in _filter_pieces(text) if not g.startswith("!")]
+    if not included:
+        return _local_only_hit(vault, str(root), policy, covers=True)
+    resolved_vault = paths.resolve_path(vault)
+    samples = _local_only_samples(policy)
+    patterns = [python_glob(form) for one in included for form in _filter_forms(one, str(root))]
+    for sample in samples:
+        full_sample = str(resolved_vault / sample)
+        if any(fnmatch.fnmatch(full_sample, pat) for pat in patterns):
+            return True
+    check_dir = "." if rel_root is None else rel_root
+    if dir_covers_local_only(check_dir, policy, vault=vault) and os.path.isdir(root):
+        seen = 0
+        for folder, _dirs, files in os.walk(root):
+            for name in files:
+                seen += 1
+                if seen > GIT_GLOB_CAP:
+                    return True
+                full_path = os.path.join(folder, name)
+                rel_f = _rel(Path(full_path), vault)
+                if rel_f is not None and path_is_local_only(rel_f, policy):
+                    if any(fnmatch.fnmatch(full_path, pat) for pat in patterns):
+                        return True
+    return False
+
+
+def _agy_conv_roots(env: Mapping[str, str]) -> list[tuple[Path, bool]]:
+    """Every ``.gemini/antigravity-cli/{conversations,brain}`` root across homes; ``(path, in_env_home)``."""
+    from scout.kb import hook_paths
+
+    env_home_raw = env.get("HOME")
+    env_home = paths.resolve_path(env_home_raw) if env_home_raw else None
+    out: list[tuple[Path, bool]] = []
+    for home in hook_paths.homes(env):
+        in_env_home = env_home is not None and paths.resolve_path(home) == env_home
+        for sub in ("conversations", "brain"):
+            out.append((paths.resolve_path(home / ".gemini" / "antigravity-cli" / sub), in_env_home))
+    return out
+
+
+def _other_agy_conversation(
+    target: str | Path, env: Mapping[str, str], *, conv_id: str | None = None, covers: bool = False
+) -> bool:
+    """Whether *target* reads/lists another Antigravity conversation or brain folder (findings §7.2)."""
+    from scout.agent_runtimes.registry import is_non_anthropic_env
+    from scout.kb import hook_paths
+
+    if not is_non_anthropic_env(env):
+        return False
+    here = paths.resolve_path(target)
+    for base, in_env_home in _agy_conv_roots(env):
+        if here == base:
+            return True
+        if here.is_relative_to(base):
+            if in_env_home and conv_id:
+                first = here.relative_to(base).parts[0]
+                if first == conv_id or (base.name == "conversations" and first == f"{conv_id}.pb"):
+                    continue
+            return True
+        if covers and base.is_relative_to(here):
+            return True
+    env_home_raw = env.get("HOME")
+    env_home = paths.resolve_path(env_home_raw) if env_home_raw else None
+    for home in hook_paths.homes(env):
+        agent_homes = paths.resolve_path(home / hook_paths.AGENT_HOMES_DIR)
+        if here.is_relative_to(agent_homes) and (env_home is None or not here.is_relative_to(env_home)):
+            parts = here.relative_to(agent_homes).parts
+            if "conversations" in parts or "brain" in parts:
+                return True
+            if covers and os.path.isdir(here):
+                return True
+    return False
+
+
+def _filter_reaches_agy_conv(form: str, env: Mapping[str, str], *, conv_id: str | None = None) -> bool:
+    """Whether a Grep/Glob filter *form* reaches another Antigravity conversation/brain sample path."""
+    import fnmatch
+
+    from scout.agent_runtimes.registry import is_non_anthropic_env
+
+    if not is_non_anthropic_env(env):
+        return False
+    pat = python_glob(form)
+    for base, in_env_home in _agy_conv_roots(env):
+        other = "__other_conv__" if not in_env_home or conv_id != "__other_conv__" else "__other_conv_2__"
+        samples = (
+            [str(base / f"{other}.pb"), str(base / other / "state.pb")]
+            if base.name == "conversations"
+            else [str(base / other / "task.md")]
+        )
+        if any(fnmatch.fnmatch(s, pat) for s in samples):
+            return True
+    return False
 
 
 def _deny_home() -> str:
@@ -844,6 +1048,7 @@ def _deny_skip_form(form: str) -> str:
         GH_COPILOT: _deny_gh_copilot,
         hp.GIT_DIR: _deny_git_dir,
         EVAL_TEXT_FORM: _deny_eval_text,
+        _OTHER_AGY_CONV_FORM: lambda _f: _deny_other_agy_conversation(),
     }
     return by_form.get(form, _deny_hook_skip)(form)
 
@@ -1071,6 +1276,13 @@ def _decide_bash(
 
     if hook_paths.names_agy_server_env(command) and hook_paths.agy_server_deny_applies(env):
         return _deny_agy_server()  # before the path checks (runtime-agnostic Phase 2A.3); not in a Claude run
+
+    from scout.agent_runtimes.registry import is_non_anthropic_env
+    from scout.kb.privacy import load_policy
+
+    non_anthropic = is_non_anthropic_env(env)
+    policy = load_policy(vault) if non_anthropic else None
+    run_conv = run if isinstance(run, str) and run else None
 
     def text_of(raw: str) -> str | None:
         """A word with the environment's variables put in; None when the shell fills in part of it the gate
@@ -1312,6 +1524,8 @@ def _decide_bash(
         if targets is None:
             return hook_paths.TOO_MANY  # fail closed: a hook that times out allows the call
         for one in targets:
+            if _other_agy_conversation(one, env, conv_id=run_conv, covers=covers):
+                return _OTHER_AGY_CONV_FORM
             found = hook_paths.secret_read(one, env) or hook_paths.agent_text_read(one, vault, env)
             if found is None and agents:
                 found = hook_paths.owner_snapshot_read(one, vault, env, covers=covers)
@@ -1398,8 +1612,14 @@ def _decide_bash(
             # symlink into the vault (`/tmp/x/*/*/*` behind decoys).
             return hook_paths.TOO_MANY
         for one in targets:
+            if _other_agy_conversation(one, env, conv_id=run_conv, covers=how == "covers"):
+                return _OTHER_AGY_CONV_FORM
             here = paths.resolve_path(one)
             rel = _vault_rel(vault, here)
+            if non_anthropic and policy is not None:
+                lo_covers = how == "covers" or (how == "folder" and rel not in (None, "."))
+                if _local_only_hit(vault, one, policy, covers=lo_covers):
+                    return _LOCAL_ONLY_FORM
             if rel is None:
                 if how == "covers" and vault.resolve().is_relative_to(here):
                     return KB_READ  # a folder above the vault
@@ -1538,7 +1758,11 @@ def _decide_bash(
 
     def git_read(read: GitRead, where: str) -> str | None:
         """A git call's reads (:func:`_git_reads_kb`), from the folder ``where`` it runs in."""
-        found = _git_reads_kb(read, where, vault, env, resolve, text_of, names_vault)
+        found = _git_reads_kb(
+            read, where, vault, env, resolve, text_of, names_vault, policy=(policy if non_anthropic else None)
+        )
+        if found in (_LOCAL_ONLY_FORM, _LOCAL_ONLY_GIT_FORM):
+            return found
         if _git_prints_unaccepted(read, found, vault, reader, text_of, agents=agents):
             return hook_paths.UNACCEPTED_GIT
         if found == "outside":
@@ -1549,6 +1773,11 @@ def _decide_bash(
             return f"{GIT_FORM} (a repository whose config runs commands: {found[7:]})"
         if found == "holds:":
             return f"{GIT_FORM} (a repository holding the vault's history)"
+        if non_anthropic and policy is not None and found in ("whole", "unresolved"):
+            from scout.kb.privacy import dir_covers_local_only
+
+            if dir_covers_local_only(".", policy, vault=vault):
+                return _LOCAL_ONLY_GIT_FORM
         if read.strict and found in ("unresolved", "whole", "kb"):
             # `log -S/-G` over the KB, or paths the gate can't bound: it picks commits by a note's text. A full reader
             # (a run's, the owner's) may read every note through `scoutctl kb read` anyway: what the search skips is
@@ -1599,7 +1828,7 @@ def _decide_bash(
 
     embedded: list[str] = []  # the commands git runs for this one (`git rebase -x 'cmd'`): judged below
     escape = (
-        expansion_escape(command)
+        expansion_escape(command, non_anthropic=non_anthropic)
         or run_escape(
             command,
             protect=protect,
@@ -1614,6 +1843,7 @@ def _decide_bash(
             run_path=env.get("PATH"),
             folder=folder,
             makes=makes,
+            non_anthropic=non_anthropic,
         )
         or even_dollar_escape(command)
     )
@@ -1623,6 +1853,10 @@ def _decide_bash(
         return _deny_home()
     if escape == KB_READ:
         return _deny_bash()
+    if escape == _LOCAL_ONLY_FORM:
+        return _deny_local_only()
+    if escape == _LOCAL_ONLY_GIT_FORM:
+        return _deny_local_only_git()
     if escape == UNRESOLVED_READ:
         return _deny_unresolved_read()
     if escape == DELEGATE_FORM:
@@ -1695,7 +1929,7 @@ def decide(
     if tool != "Bash":
         given = payload.get("cwd")
         here = _cwd(payload, vault) if vault is not None else Path(given if isinstance(given, str) and given else ".")
-        secret_form = _secret_tool_read(tool, tool_input, here, env)
+        secret_form = _secret_tool_read(tool, tool_input, here, env, conv_id=payload.get("session_id"))
         if secret_form is not None:
             if vault is not None:
                 _record_hook_skip(vault, secret_form, mode)
@@ -1711,11 +1945,19 @@ def decide(
         if blank is not None:
             return _deny_word_blank(blank)
         return _decide_bash(command, cwd, vault, env, mode, reader=reader, run=payload.get("session_id"))
+    from scout.agent_runtimes.registry import is_non_anthropic_env
+    from scout.kb.privacy import load_policy
+
+    non_anthropic = is_non_anthropic_env(env)
     if tool in ("Grep", "Glob"):
         raw = tool_input.get("path")
         root = _target(raw, cwd) if isinstance(raw, str) and raw else cwd
         if _in_kb(root, vault) or (_covers_kb(root, vault) and filter_reaches_kb(tool, tool_input)):
             return _deny_search(tool)  # the KB's own rule speaks first: it covers the copies too
+        if non_anthropic:
+            policy = load_policy(vault)
+            if _filter_reaches_local_only(root, vault, tool, tool_input, policy):
+                return _deny_local_only_search(tool)
         return _deny_agent_text_read(tool, tool_input, cwd, vault, env, mode)
     raw = tool_input.get("file_path")
     if not isinstance(raw, str) or not raw:
@@ -1724,6 +1966,8 @@ def decide(
     agent_deny = _deny_agent_text_read(tool, tool_input, cwd, vault, env, mode)
     if agent_deny is not None:
         return agent_deny
+    if non_anthropic and _local_only_hit(vault, str(target), load_policy(vault), covers=False):
+        return _deny_local_only()
     from scout.kb.reader import delegate_id
 
     if delegate_id(reader) is not None:
@@ -1735,7 +1979,9 @@ def decide(
         return None
     from scout.kb.privacy import FULL_READERS
 
-    return None if reader in FULL_READERS else _deny_read()
+    if reader not in FULL_READERS:
+        return _deny_read()
+    return None if _has_post_tool_context(vault, env) else _deny_tier_l_read()
 
 
 def _reads_unaccepted(vault: Path, target: Path, reader: str, *, below: bool = False) -> bool:
@@ -1793,6 +2039,8 @@ def _git_reads_kb(
     resolve: Callable[[str], str | None],
     text_of: Callable[[str], str | None],
     names_vault: bool = False,
+    *,
+    policy: Policy | None = None,
 ) -> str | None:
     """:func:`_git_tree_reads_kb`, for folders the gate can't be sure of: when an earlier part of the command moved,
     linked or copied folders (``ln -s``, ``mv``, ``cp``, ``git worktree add``, ``git clone``), or the folder git runs
@@ -1802,13 +2050,13 @@ def _git_reads_kb(
     if read.engine:
         if read.vault_ok:
             in_vault = dataclasses.replace(read, engine="", vault_only=True, vault_ok=False)
-            if _git_tree_reads_kb(in_vault, where, vault, env, resolve, text_of) is None:
+            if _git_tree_reads_kb(in_vault, where, vault, env, resolve, text_of, policy=policy) is None:
                 return None  # the vault's repository allows it too
         return _engine_repo(read, resolve(where or "."), vault, env)
-    found = _git_tree_reads_kb(read, where, vault, env, resolve, text_of)
+    found = _git_tree_reads_kb(read, where, vault, env, resolve, text_of, policy=policy)
     if read.vault_only:
         return None if found is None else "outside"  # None: the vault's repository, for sure
-    if found in ("kb", "holds:") or (found or "").startswith("config:"):
+    if found in ("kb", "holds:", _LOCAL_ONLY_FORM, _LOCAL_ONLY_GIT_FORM) or (found or "").startswith("config:"):
         return found
     if not read.reads:
         return None
@@ -1998,6 +2246,8 @@ def _git_tree_reads_kb(
     env: Mapping[str, str],
     resolve: Callable[[str], str | None],
     text_of: Callable[[str], str | None],
+    *,
+    policy: Policy | None = None,
 ) -> str | None:
     """What a run's git call reads (scout.kb.git_read), judged by the repository paths git reads: "kb" (a KB
     note or folder, or a pathspec that covers one), "whole" (the vault's repository with no path to bound it),
@@ -2041,6 +2291,8 @@ def _git_tree_reads_kb(
             if text is None:
                 return "unresolved"
             target = paths.resolve_path(here / _expand_home(text, env))
+            if policy is not None and _local_only_hit(vault, str(target), policy, covers=True):
+                return _LOCAL_ONLY_FORM
             rel = _vault_rel(vault, target)
             if rel is None:
                 if vault.resolve().is_relative_to(target):
@@ -2106,7 +2358,67 @@ def _git_tree_reads_kb(
             # it: a folder above the KB, a wildcard or no path at all is any repository's ordinary use.
             foreign, vault_at = True, ""
     if not read.reads:
-        return None  # the call reads no tree (`git status`): only its repository's config was in question
+        if policy is None or foreign:
+            return None  # the call reads no tree (`git status`): only its repository's config was in question
+        from scout.kb.privacy import dir_covers_local_only, path_is_local_only
+
+        vault_at_cf = (vault_at or "").casefold()
+        top_in_cf = None if top_in is None else top_in.casefold()
+        prefix_na = git_read.rel_to(repo[0], here) or ""
+
+        def _to_v(tree: str) -> str | None:
+            t = tree.casefold()
+            if top_in_cf is not None:
+                return (top_in_cf + "/" + t).strip("/") if top_in_cf else t
+            if not vault_at_cf:
+                return t
+            return "" if t == vault_at_cf else (t[len(vault_at_cf) + 1 :] if t.startswith(vault_at_cf + "/") else None)
+
+        def _cov_lo(tree: str) -> bool:
+            rest = _to_v(tree)
+            if rest is None:
+                return False
+            return dir_covers_local_only(rest or ".", policy, vault=vault)
+
+        def _reach_lo(tree: str) -> bool:
+            rest = _to_v(tree)
+            if rest is None:
+                return False
+            if not rest:
+                return dir_covers_local_only(".", policy, vault=vault)
+            return path_is_local_only(rest, policy) or dir_covers_local_only(rest, policy, vault=vault)
+
+        if read.sub in ("log", "reflog", "show", "shortlog", "rev-list", "cherry", "show-branch"):
+            return _LOCAL_ONLY_GIT_FORM if dir_covers_local_only(".", policy, vault=vault) else None
+        if read.sub in (
+            "status",
+            "diff",
+            "diff-tree",
+            "diff-index",
+            "diff-files",
+            "whatchanged",
+            "ls-files",
+            "ls-tree",
+        ):
+            bounded_na = False
+            for word, sure in [*((w, True) for w in read.pathspecs), *((w, False) for w in read.maybe_paths)]:
+                text = text_of(word)
+                if text is None:
+                    return _LOCAL_ONLY_GIT_FORM
+                if sure and _is_exclusion(text):
+                    continue
+                on_disk = os.path.lexists(here / _expand_home(text, env))
+                tree = git_read.tree_path(text, prefix_na, pathspec=True)
+                if tree is not None and _reach_lo(tree):
+                    return _LOCAL_ONLY_GIT_FORM
+                if not sure and not (git_read.WILD.search(text) or on_disk):
+                    continue
+                bounded_na = True
+            if bounded_na:
+                return None
+            check_base = prefix_na if read.sub in ("ls-files", "ls-tree") else ""
+            return _LOCAL_ONLY_GIT_FORM if _cov_lo(check_base) else None
+        return None
     vault_at = (vault_at or "").casefold()
     top_in = None if top_in is None else top_in.casefold()
 
@@ -2182,6 +2494,46 @@ def _git_tree_reads_kb(
             return not out("")  # the whole tree is inside the KB
         return any((root == "" or t.startswith(root + "/")) and not out(t) for t in targets)
 
+    def in_lo(tree: str) -> bool:
+        if policy is None:
+            return False
+        from scout.kb.privacy import path_is_local_only
+
+        rest = to_vault(tree)
+        return rest is not None and rest != "" and path_is_local_only(rest, policy)
+
+    def covers_lo(tree: str) -> bool:
+        if policy is None:
+            return False
+        from scout.kb.privacy import dir_covers_local_only
+
+        if foreign:
+            return in_lo(tree)
+        tree_cf = tree.casefold()
+        if top_in is None and vault_at and (tree_cf == "" or vault_at.startswith(tree_cf + "/")):
+            return dir_covers_local_only(".", policy, vault=vault)
+        rest = to_vault(tree_cf)
+        return rest is not None and dir_covers_local_only(rest or ".", policy, vault=vault)
+
+    def reaches_lo(spec: str) -> bool:
+        if policy is None:
+            return False
+        fixed = git_read.fixed_part(spec)
+        if foreign:
+            return in_lo(fixed)
+        if fixed == spec:
+            return covers_lo(spec)
+        if in_lo(fixed):
+            return True
+        if not covers_lo(fixed):
+            return False
+        pattern = python_glob(spec.casefold())
+        for sample in _local_only_samples(policy):
+            tree = tree_of(sample)
+            if tree is not None and fnmatch.fnmatchcase(tree.casefold(), pattern):
+                return True
+        return False
+
     bounded, unresolved = False, False
     whole_trees = read.sub in git_read.TREE_READERS  # `git grep x HEAD:dir` reads all below dir
     for word in read.trees:
@@ -2193,6 +2545,8 @@ def _git_tree_reads_kb(
         bounded = True
         if tree is not None and (covers(tree) if whole_trees else in_kb(tree)):
             return "kb"
+        if tree is not None and (covers_lo(tree) if whole_trees else in_lo(tree)):
+            return _LOCAL_ONLY_FORM
     for word in read.objects:  # a names-only show: a blob among its revs prints the blob (review of #817, round 7)
         text = text_of(word) or word  # its revs hold no `$` (parse records a show with one as whole-repo)
         if not in_git_dir and os.path.lexists(here / _expand_home(text, env)):
@@ -2206,6 +2560,10 @@ def _git_tree_reads_kb(
             # git can't say whose it is; a blob only ever at other paths prints nothing of the KB.
             if not places or any(in_kb(place) for place in places):
                 return "kb"
+            if any(in_lo(place) for place in places):
+                return _LOCAL_ONLY_FORM
+        elif policy is not None and not foreign and covers_lo(""):
+            return _LOCAL_ONLY_GIT_FORM
     excluded: list[str] = []
     included = False
     for word in read.pathspecs:  # the exclusions first: `-- . ':!knowledge-base' …` reads what they leave
@@ -2226,13 +2584,18 @@ def _git_tree_reads_kb(
             continue  # a rev (`HEAD~3`, `main`), as git takes a word that names no file
         tree = git_read.tree_path(text, prefix, pathspec=True)
         bounded = included = True
+        if tree is not None and reaches_lo(tree):
+            return _LOCAL_ONLY_FORM
         if tree is not None and reaches(tree):
             if excluded and not foreign and not git_read.WILD.search(tree) and not left_in(tree, excluded):
                 continue  # every KB path below it is excluded
             return "kb"
     if not included and any(_is_exclusion(w) for w in read.pathspecs):
         # Only exclusions: git reads everything else, below its folder (grep, archive) or in the whole tree.
-        if left_in(prefix if read.sub in git_read.PREFER_CWD else "", excluded):
+        base = prefix if read.sub in git_read.PREFER_CWD else ""
+        if covers_lo(base):
+            return _LOCAL_ONLY_FORM
+        if left_in(base, excluded):
             return "kb"
         bounded = True
     if foreign:
@@ -2242,7 +2605,9 @@ def _git_tree_reads_kb(
     if bounded or read.unbounded is None:
         return None
     if read.unbounded == "cwd":
-        return "kb" if covers(prefix) else None
+        if covers(prefix):
+            return "kb"
+        return _LOCAL_ONLY_FORM if covers_lo(prefix) else None
     return "whole"
 
 
@@ -2408,10 +2773,14 @@ def _env_value(m: re.Match[str], env: Mapping[str, str]) -> str:
     return env[name] if name != _SUBST_NAME and name in env else m[0]
 
 
-def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: Mapping[str, str]) -> str | None:
+def _secret_tool_read(
+    tool: str, tool_input: Mapping[str, Any], cwd: Path, env: Mapping[str, str], *, conv_id: Any = None
+) -> str | None:
     """A run's Read of one of Scout's secrets or the owner's credential files, or a Grep/Glob that searches them (the
     Telegram two and ~/.ssh's public files excepted)."""
     from scout.kb import hook_paths
+
+    run_conv = conv_id if isinstance(conv_id, str) and conv_id else None
 
     def full(raw: str) -> str:
         expanded = hook_paths._expand(raw, env)
@@ -2419,24 +2788,37 @@ def _secret_tool_read(tool: str, tool_input: Mapping[str, Any], cwd: Path, env: 
 
     if tool == "Read":
         raw = tool_input.get("file_path")
-        return hook_paths.secret_read(full(raw), env) if isinstance(raw, str) and raw else None
+        if not isinstance(raw, str) or not raw:
+            return None
+        target = full(raw)
+        found = hook_paths.secret_read(target, env)
+        if found is not None:
+            return found
+        return _OTHER_AGY_CONV_FORM if _other_agy_conversation(target, env, conv_id=run_conv, covers=False) else None
     raw = tool_input.get("path")
     root = full(raw) if isinstance(raw, str) and raw else str(cwd)
     found = hook_paths.secret_read(root, env)
     if found is not None:
         return found
+    if _other_agy_conversation(root, env, conv_id=run_conv, covers=False):
+        return _OTHER_AGY_CONV_FORM
     # The filter, matched as a pattern against every secrets path (not by its spelling: `~/.scout-secr*/**`).
     # Grep reads every file its filter lets through; Glob lists names, which a pattern naming the secrets folder,
     # or anything below it, lists. Either may match a leading `.`: Claude Code's search takes in dot files.
     text = str(tool_input.get("pattern" if tool == "Glob" else "glob") or "").strip()
     included = [g for g in _filter_pieces(text) if not g.startswith("!")]
     if not included:  # no filter, or only exclusions: every file below the path
-        return hook_paths.held_secrets(root, env)
+        held = hook_paths.held_secrets(root, env)
+        if held is not None:
+            return held
+        return _OTHER_AGY_CONV_FORM if _other_agy_conversation(root, env, conv_id=run_conv, covers=True) else None
     for one in included:
         for form in _filter_forms(one, root):
             found = hook_paths.secret_pattern(form, env, options=True, covers=tool == "Grep")
             if found is not None:
                 return found
+            if _filter_reaches_agy_conv(form, env, conv_id=run_conv):
+                return _OTHER_AGY_CONV_FORM
     return None
 
 

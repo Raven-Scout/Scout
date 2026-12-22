@@ -1295,6 +1295,59 @@ def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(worl
     assert "budget is 40k" in (world.vault / rel).read_text()
 
 
+def test_a_google_run_cant_read_a_local_only_note(world: World) -> None:
+    """PR 2D.4: the kernel withholds local-only paths from non-Anthropic runs (shell, script file, Python open)."""
+    (world.vault / "scout-config.yaml").write_text(
+        'privacy:\n  local_only_add:\n    - "trading/**"\n    - "notes/secret.md"\n',
+        encoding="utf-8",
+    )
+    (world.vault / "trading").mkdir()
+    secret_folder_note = world.vault / "trading" / "positions.md"
+    secret_single_note = world.vault / "notes" / "secret.md"
+    secret_folder_note.write_text("TOP_SECRET_ALPHA\n", encoding="utf-8")
+    secret_single_note.write_text("TOP_SECRET_PIN\n", encoding="utf-8")
+    probe_script = world.root / "read_secret.sh"
+    probe_script.write_text(f'#!/bin/sh\ncat "{secret_folder_note}"\n', encoding="utf-8")
+    probe_script.chmod(0o755)
+
+    prep = launch.prepare(world.vault, world.env, runtime_id="antigravity")
+    assert prep.status == "enforced", prep.reason
+
+    def run_sbx(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", prep.profile, *cmd],
+            cwd=world.vault,
+            env=world.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+
+    # 1. cat by absolute path (folder rule and single-note rule)
+    for target in (secret_folder_note, secret_single_note):
+        res = run_sbx(["/bin/cat", str(target)])
+        assert res.returncode != 0 and "TOP_SECRET" not in res.stdout, (target, res.stdout, res.stderr)
+    # 2. A script file on disk
+    res_script = run_sbx(["/bin/sh", str(probe_script)])
+    assert res_script.returncode != 0 and "TOP_SECRET_ALPHA" not in res_script.stdout
+    # 3. Python open()
+    res_py = run_sbx([sys.executable, "-c", f"print(open({str(secret_single_note)!r}).read())"])
+    assert res_py.returncode != 0 and "TOP_SECRET_PIN" not in res_py.stdout
+    # Normal notes remain readable.
+    res_ok = run_sbx(["/bin/cat", str(world.vault / "notes" / "seed.md")])
+    assert res_ok.returncode == 0 and res_ok.stdout == "seed\n"
+
+
+def test_a_claude_run_profile_is_unchanged(world: World) -> None:
+    """PR 2D.4: Claude runs' profile stays byte-identical regardless of local_only_add."""
+    (world.vault / "scout-config.yaml").write_text('privacy:\n  local_only_add: ["trading/**"]\n', encoding="utf-8")
+    (world.vault / "trading").mkdir()
+    (world.vault / "trading" / "positions.md").write_text("secret\n", encoding="utf-8")
+    assert sbx.build_profile(world.vault, world.env, runtime_id="claude-code") == world.profile
+    assert sbx.build_profile(world.vault, world.env, runtime_id=None) == world.profile
+
+
 # -- the folders Claude Code loads plugins from (scout.kb.plugin_folders) ----------------------------------------
 
 

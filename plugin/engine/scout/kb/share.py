@@ -464,7 +464,7 @@ def write_overlay(vault: Path, overlay: Overlay, data: dict[str, Any]) -> None:
 # ----- notes under a target ----------------------------------------------------------
 
 
-def _labels(vault: Path, policy: Policy, *, persist: bool) -> dict[str, Label]:
+def _labels(vault: Path, policy: Policy, *, persist: bool | None = None) -> dict[str, Label]:
     from scout.kb.read import all_labels
 
     return all_labels(vault.resolve(), policy, persist=persist)
@@ -641,7 +641,7 @@ def plan_share(
     principals = parse_with(with_values)
     overlay = load_overlay(vault)
     before = load_policy(vault)
-    labels_before = _labels(vault, before, persist=True)
+    labels_before = _labels(vault, before, persist=None)
     notes = _notes(labels_before, target)
     if not target.folder and not notes:
         notes = [target.rel]
@@ -854,7 +854,7 @@ def plan_unshare(
     data = overlay.with_federation(enabled=None)
     after = policy_from_overlay(data.get("privacy"))
 
-    labels_before = _labels(vault, before, persist=True)
+    labels_before = _labels(vault, before, persist=None)
     labels_after = _labels(vault, after, persist=False)
     plan = UnsharePlan(target=target, principals=remove, overlay=overlay, data=data, changed=data != overlay.data)
     for rel in _notes(labels_before, target):
@@ -914,7 +914,7 @@ def list_shares(vault: Path, policy: Policy | None = None, *, reader: str = "own
 
     vault = vault.resolve()
     policy = policy or load_policy(vault)
-    labels = _labels(vault, policy, persist=True)
+    labels = _labels(vault, policy, persist=None)
     reach = sync_scope(vault, policy)
     rows: list[ShareRow] = []
     by_glob: dict[str, ShareRow] = {}

@@ -45,6 +45,7 @@ from scout.kb.delta import _Labeller, merge_labels
 from scout.kb.git_io import BlobHeads
 from scout.kb.privacy import Label, load_policy, normalize_rel, reads_any, visible_to
 from scout.kb.read import Output, UsageError, _mark
+from scout.kb.reader import is_non_anthropic
 
 MAX_DIFF_BYTES = 2 << 20  # a diff over this is refused, never cut: a cut diff applies wrongly
 MAX_SHOW_BYTES = 4 << 20  # a file over this at HEAD is refused, never cut: `> path` would truncate it
@@ -146,7 +147,8 @@ class _Labels:
     of the work tree's, the index's and HEAD's. ``head`` is the commit HEAD named when the call began."""
 
     def __init__(self, root: Path, heads: BlobHeads, reader: str) -> None:
-        self.labeller = _Labeller(root, load_policy(root), heads)
+        self.exclude_local_only = is_non_anthropic()
+        self.labeller = _Labeller(root, load_policy(root), heads, persist=not self.exclude_local_only)
         self.reader = reader
         sha = _git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.decode("ascii", "replace").strip()
         self.head = sha or None
@@ -160,7 +162,7 @@ class _Labels:
         return merge_labels([self.labeller.label(rel, self.head), index])
 
     def visible(self, rel: str) -> bool:
-        return visible_to(self.label(rel), self.reader, self.policy)
+        return visible_to(self.label(rel), self.reader, self.policy, exclude_local_only=self.exclude_local_only)
 
 
 def _denial(reader: str, denied: Sequence[str]) -> Output:

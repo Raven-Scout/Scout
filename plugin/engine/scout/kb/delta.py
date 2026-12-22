@@ -41,7 +41,7 @@ Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -74,6 +74,7 @@ from scout.kb.privacy import (
     visible_to,
 )
 from scout.kb.read import FROM_AGENT_NOTICE, UNACCEPTED_NOTICE, Output, UsageError, _mark, all_labels
+from scout.kb.reader import is_non_anthropic
 
 _DURATION = re.compile(r"^(\d{1,6})([hdw])$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\Z")
@@ -162,11 +163,11 @@ def _ancestor_sha(root: Path, since: str) -> str | None:
 class _Labeller:
     """Labels for one ``delta`` call: the current index is read once."""
 
-    def __init__(self, root: Path, policy: Policy, heads: BlobHeads) -> None:
+    def __init__(self, root: Path, policy: Policy, heads: BlobHeads, *, persist: bool | None = None) -> None:
         self.root = root
         self.policy = policy
         self.heads = heads
-        self.now = all_labels(root, policy)
+        self.now = all_labels(root, policy, persist=persist)
 
     def _current(self, rel: str) -> Label | None:
         label = self.now.get(rel)
@@ -234,7 +235,13 @@ DELEGATE_SUBJECT = "edited"
 
 
 def delta(
-    vault: Path, reader: str, since: str, with_diff: bool, *, shown: frozenset[str] | None = None
+    vault: Path,
+    reader: str,
+    since: str,
+    with_diff: bool,
+    *,
+    shown: frozenset[str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[Commit]:
     """The vault's commits since ``since`` that touch a path ``reader`` may see, labelled (module docstring).
 
@@ -243,7 +250,7 @@ def delta(
 
     ``UsageError`` when ``since`` is neither a commit nor a duration, or the vault isn't a git repository.
     """
-    return list(iter_delta(vault, reader, since, with_diff, shown=shown))
+    return list(iter_delta(vault, reader, since, with_diff, shown=shown, env=env))
 
 
 class DeltaWalk:
@@ -274,6 +281,7 @@ def iter_delta(
     *,
     max_commits: int | None = None,
     shown: frozenset[str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> DeltaWalk:
     """:func:`delta`, one commit at a time, newest first: a caller that wants only the first few
     stops there, and the older commits are never labelled. ``max_commits`` caps how many commits are
@@ -285,29 +293,36 @@ def iter_delta(
     if not reads_any(reader):
         return DeltaWalk(iter(()), False)
     root = vault.resolve()
-    full = reader in FULL_READERS
+    exclude_lo = is_non_anthropic(env)
+    full = (reader in FULL_READERS) and not exclude_lo
     commits = _log(root, since, strict=not full, max_count=None if max_commits is None else max_commits + 1)
     capped = max_commits is not None and len(commits) > max_commits
     if capped:
         commits = commits[:max_commits]
     if not commits:
         return DeltaWalk(iter(()), capped)
-    return DeltaWalk(_labelled(root, reader, commits, with_diff, shown), capped)
+    return DeltaWalk(_labelled(root, reader, commits, with_diff, shown, exclude_local_only=exclude_lo), capped)
 
 
 def _labelled(
-    root: Path, reader: str, commits: list[LogCommit], with_diff: bool, shown: frozenset[str] | None = None
+    root: Path,
+    reader: str,
+    commits: list[LogCommit],
+    with_diff: bool,
+    shown: frozenset[str] | None = None,
+    *,
+    exclude_local_only: bool = False,
 ) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
     with BlobHeads(root) as heads:
-        labeller = _Labeller(root, load_policy(root), heads)
-        subjects = _SubjectCheck(root, reader, labeller)
+        labeller = _Labeller(root, load_policy(root), heads, persist=not exclude_local_only)
+        subjects = _SubjectCheck(root, reader, labeller, exclude_local_only=exclude_local_only)
         for commit in commits:
             if commit.parent is None and commit.sha in shallow:
                 parent = recorded_parent(root, commit.sha)
                 if parent is None:  # not a root that added every file: its own changes are unknown
-                    if full:
+                    if full and not exclude_local_only:
                         yield Commit(
                             commit.sha, commit.subject, commit.author, [], None, shallow_boundary=True, date=commit.date
                         )
@@ -317,7 +332,8 @@ def _labelled(
             paths = [
                 (p, label)
                 for p, label in touched
-                if visible_to(label, reader, labeller.policy) and (shown is None or p in shown)
+                if visible_to(label, reader, labeller.policy, exclude_local_only=exclude_local_only)
+                and (shown is None or p in shown)
             ]
             if not paths:
                 continue
@@ -337,11 +353,12 @@ class _SubjectCheck:
     when it names no note the reader can't see (the mirror's hidden-name scanner). A commit that touched
     only visible notes can still be about a hidden one ("met Sam about the offer"). Built on first use."""
 
-    def __init__(self, root: Path, reader: str, labeller: _Labeller) -> None:
+    def __init__(self, root: Path, reader: str, labeller: _Labeller, *, exclude_local_only: bool = False) -> None:
         self.root = root
         self.reader = reader
         self.labeller = labeller
-        self.full = reader in FULL_READERS
+        self.exclude_local_only = exclude_local_only
+        self.full = (reader in FULL_READERS) and not exclude_local_only
         self._scanner: Any = None
         self._broken = False
 
@@ -350,7 +367,9 @@ class _SubjectCheck:
             return True
         if self._scanner is None and not self._broken:
             try:
-                self._scanner = _hidden_scanner(self.root, self.reader, self.labeller)
+                self._scanner = _hidden_scanner(
+                    self.root, self.reader, self.labeller, exclude_local_only=self.exclude_local_only
+                )
             except Exception:  # noqa: BLE001 - fail closed: no scanner, no subjects
                 self._broken = True
         if self._broken:
@@ -358,12 +377,16 @@ class _SubjectCheck:
         return not self._scanner.lines(subject)
 
 
-def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
+def _hidden_scanner(root: Path, reader: str, labeller: _Labeller, *, exclude_local_only: bool = False) -> Any:
     """The delegate mirror's scanner over every file ``reader`` can't see now, read from the working tree."""
     from scout import delegate_mirror as dm
     from scout.kb.outbound import note_from_text, terms_of, with_shared
 
-    hidden = sorted(rel for rel, label in labeller.now.items() if not visible_to(label, reader, labeller.policy))
+    hidden = sorted(
+        rel
+        for rel, label in labeller.now.items()
+        if not visible_to(label, reader, labeller.policy, exclude_local_only=exclude_local_only)
+    )
     notes = []
     links = set()
     for rel in hidden:
@@ -376,7 +399,11 @@ def _hidden_scanner(root: Path, reader: str, labeller: _Labeller) -> Any:
         try:
             with path.open("rb") as fh:
                 head = fh.read(HEAD_BYTES)
+        except FileNotFoundError:
+            continue
         except OSError:
+            if exclude_local_only:
+                raise  # fail closed: _SubjectCheck hides subjects when a hidden note can't be read
             continue
         notes.append(note_from_text(rel, decode_head(head)))
     return dm.Scanner(with_shared(terms_of(notes), root), hidden, links=links)

@@ -1382,12 +1382,57 @@ def _federation(
     return scope, ("ceiling" if scope != wanted else source)
 
 
+def path_is_local_only(rel_path: str, policy: Policy) -> bool:
+    """Whether *rel_path* (normalized, vault-relative) is local-only under *policy*."""
+    return (_any(policy.local_only_always, rel_path) and not _any(policy.sync_allow, rel_path)) or _any(
+        policy.local_only, rel_path
+    )
+
+
+def dir_covers_local_only(rel_dir: str, policy: Policy, vault: Path | None = None) -> bool:
+    """Whether listing or recursively reading *rel_dir* (``"."`` for vault root) can reach a local-only path."""
+    if path_is_local_only(rel_dir, policy) or path_is_local_only(
+        "__probe__" if rel_dir == "." else f"{rel_dir}/__probe__", policy
+    ):
+        return True
+    prefix = "" if rel_dir == "." else rel_dir.rstrip("/") + "/"
+    globs = (*policy.local_only, *policy.local_only_always)
+    for g in globs:
+        norm = g.lstrip("/")
+        if rel_dir == "." and not _any(policy.sync_allow, norm.rstrip("/*") or norm):
+            return True
+        if not prefix:
+            continue
+        if (
+            norm.startswith(prefix)
+            or glob_match(g, prefix + "__probe__")
+            or glob_match(g, prefix + "__probe__/__sub__")
+        ):
+            return True
+        # Cross-directory wildcards that can match below rel_dir (e.g. `**/secret.md`, `*/local/**`):
+        has_head_wild = any(ch in norm.split("/")[0] for ch in "*?[")
+        if "/" in norm and (has_head_wild or glob_match(norm.rsplit("/", 1)[0], rel_dir)):
+            return True
+    if vault is not None:
+        base = vault if rel_dir == "." else vault / rel_dir
+        if base.is_dir():
+            for root, dirs, filenames in os.walk(base, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if d != ".git")
+                root_path = Path(root)
+                for name in filenames:
+                    try:
+                        rel = (root_path / name).relative_to(vault).as_posix()
+                    except ValueError:
+                        continue
+                    if path_is_local_only(rel, policy):
+                        return True
+    return False
+
+
 def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
     """The policy half of :func:`classify`. Pure."""
     rel = rel_path
-    local_only = (_any(policy.local_only_always, rel) and not _any(policy.sync_allow, rel)) or _any(
-        policy.local_only, rel
-    )
+    local_only = path_is_local_only(rel, policy)
     shared_by_path = _any(policy.shared_files, rel)
 
     if facts.state != "ok":
@@ -1589,7 +1634,7 @@ def agent_text(rel_path: str) -> bool:
     return (rel_path.casefold().rstrip("/") + "/").startswith(AGENT_TEXT_PREFIX)
 
 
-def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
+def visible_to(label: Label, reader: str, policy: Policy | None = None, *, exclude_local_only: bool = False) -> bool:
     """Whether ``reader`` may see the labelled file at all (spec §4.1; #550 §4.1).
 
     ``owner`` sees every file (labelled), and ``autonomous`` every file but an
@@ -1620,6 +1665,8 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     (``local_only.always``), the phone inbox, a shared-in note or an agent's
     unpromoted text: everything the owner sees, less those.
     """
+    if exclude_local_only and label.local_only:
+        return False
     if label.unaccepted and reader == "autonomous":
         return False
     if reader != "owner" and agent_text(label.path):

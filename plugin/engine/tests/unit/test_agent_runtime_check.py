@@ -48,7 +48,7 @@ TIERS = {
 
 @pytest.mark.parametrize("tier", ["F", "L", "S", "D"])
 @pytest.mark.parametrize("restrict", [False, True])
-@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "google"])
 @pytest.mark.parametrize("consented", [False, True])
 @pytest.mark.parametrize("version", ["1.0.0", None])
 @pytest.mark.parametrize("interactive", [False, True])
@@ -78,10 +78,8 @@ def test_check_refusal_matrix(
         want = "tier_too_low"
     elif provider != "anthropic" and not consented:
         want = "provider_not_consented"
-    elif provider != "anthropic":
-        want = "local_only_unenforced"
     else:
-        want = None  # F and L hold pre_tool_block, so restrict_tools is enforceable
+        want = None  # F and L hold pre_tool_block, so restrict_tools is enforceable; 2D enforces local_only
     assert (r.code if r else None) == want
 
 

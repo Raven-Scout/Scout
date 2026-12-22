@@ -99,19 +99,24 @@ def _shared(label: Any) -> bool:
     return bool(label.shared_file) or label.federation_scope != "none"
 
 
-def fact_check_targets(vault: Path, day: dt.date, reader: str) -> list[Target]:
+def fact_check_targets(vault: Path, day: dt.date, reader: str, *, env: Mapping[str, str] | None = None) -> list[Target]:
     """The KB notes changed in the last :data:`WINDOW_DAYS` days and not re-verified since, as the
     reader sees them and not shared: most consequential first, then newest change first, at most
     :data:`MAX_TARGETS`. Only the candidates are labelled."""
-    from scout.kb.privacy import label_file, load_policy, reads_any, visible_to
+    from scout.kb.privacy import label_file, load_policy, path_is_local_only, reads_any, visible_to
+    from scout.kb.reader import is_non_anthropic
     from scout.kb.structure import newest_changes
 
     if not reads_any(reader):
         return []  # nothing is opened for a reader that sees nothing
+    exclude_lo = is_non_anthropic(env)
+    policy = load_policy(vault)
     changed = newest_changes(vault, KB, day, since=day - dt.timedelta(days=WINDOW_DAYS))
     candidates: list[tuple[str, dt.date]] = []
     for rel, when in changed.items():
         if not rel.endswith(".md") or _NOT_CLAIMS.search(rel):
+            continue
+        if exclude_lo and path_is_local_only(rel, policy):
             continue
         text = _read(vault, rel)
         if text is None:
@@ -122,11 +127,10 @@ def fact_check_targets(vault: Path, day: dt.date, reader: str) -> list[Target]:
         candidates.append((rel, when))
     if not candidates:
         return []
-    policy = load_policy(vault)
     rows = []
     for rel, when in candidates:
         label = label_file(vault, rel, policy)
-        if visible_to(label, reader, policy) and not _shared(label):
+        if visible_to(label, reader, policy, exclude_local_only=exclude_lo) and not _shared(label):
             rows.append(Target(rel, when.isoformat(), label.visibility))
     rows.sort(key=lambda t: (_rank(t.path), -dt.date.fromisoformat(t.changed).toordinal(), t.path))
     return rows[:MAX_TARGETS]

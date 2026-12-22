@@ -315,6 +315,7 @@ class KnowledgeGraph:
         vault: Path | str | None = None,
         store: FrontmatterStore | None = None,
         listing: Sequence[str] | None = None,
+        exclude_local_only: bool = False,
     ) -> None:
         self.schema_path = schema_path
         # The KB's notes (vault-relative, sorted) from a walk the caller just made, as
@@ -322,6 +323,7 @@ class KnowledgeGraph:
         self.listing = listing
         self.kb_root = kb_root
         self.reader = reader
+        self.exclude_local_only = exclude_local_only
         # The cross-process parse cache (FrontmatterStore); None uses the per-process one.
         self.store = store
         # The vault labels are relative to; None finds it from kb_root on load (find_vault).
@@ -412,7 +414,9 @@ class KnowledgeGraph:
                     text, unreadable = read_head(md_file)
                     facts = note_facts(text, unreadable=unreadable)
                 error_label = labeller.label_obj(rel_path, facts)
-                if not visible_to(error_label, self.reader, labeller.policy):
+                if not visible_to(
+                    error_label, self.reader, labeller.policy, exclude_local_only=self.exclude_local_only
+                ):
                     continue
                 self.parse_errors.append(
                     {
@@ -437,7 +441,7 @@ class KnowledgeGraph:
                 # stand in for a real one (#550 V4b2). It stays readable as a note. (Unreadable frontmatter
                 # elsewhere counts as one only for delegates, who never see it: it stays an entity.)
                 continue
-            if not visible_to(label, self.reader, labeller.policy):
+            if not visible_to(label, self.reader, labeller.policy, exclude_local_only=self.exclude_local_only):
                 continue
             frontmatter["_source_path"] = str(md_file)
             frontmatter["_label"] = label.to_json()
@@ -446,7 +450,9 @@ class KnowledgeGraph:
             pending.append((name, raw_relationships))
 
         self._build_indexes()
-        hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
+        hidden: set[str] = set(unaccepted_keys(labeller.vault, self.reader, labeller.policy))
+        if self.exclude_local_only:
+            hidden |= _local_only_keys(labeller.vault, labeller.policy)
         for name, raw_relationships in pending:
             for rel in raw_relationships or []:
                 target = self._resolve_target(rel.get("target", ""))
@@ -1005,3 +1011,25 @@ class KnowledgeGraph:
                 seen.add(nxt)
                 queue.append((nxt, new_path))
         return None
+
+
+def _local_only_keys(vault: Path, policy: Policy) -> frozenset[str]:
+    """Every link spelling that names a ``local_only`` markdown note under *vault* (safe on unreadable files)."""
+    from scout.kb.file_walk import Scope, walk
+    from scout.kb.privacy import path_is_local_only
+    from scout.kb.wikilinks import frontmatter_head_info, path_keys_for_md
+
+    root = vault.resolve()
+    keys: set[str] = set()
+    for rel, _st in walk(root, Scope(policy)):
+        if not rel.lower().endswith(".md") or not path_is_local_only(rel, policy):
+            continue
+        try:
+            text = (root / rel).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            keys |= path_keys_for_md(rel, [])
+            continue
+        props, names = frontmatter_head_info(text)
+        heading = [props["title"]] if "title" in props else []
+        keys |= path_keys_for_md(rel, [*names, *heading])
+    return frozenset(keys)

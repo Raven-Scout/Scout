@@ -29,6 +29,7 @@ can widen. The ``indexer`` reader isn't a CLI reader in v1.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 
@@ -140,3 +141,13 @@ def is_scheduled(env: Mapping[str, str]) -> bool:
     (``scout.kb.live_run``).
     """
     return bool(env.get("SCOUT_MODE")) or resolve_reader(None, env) != "owner"
+
+
+def is_non_anthropic(env: Mapping[str, str] | None = None) -> bool:
+    """Whether *env* selects a non-Anthropic agent runtime (empty or unknown ``SCOUT_AGENT_RUNTIME`` fails closed)."""
+    source = os.environ if env is None else env
+    if "SCOUT_AGENT_RUNTIME" not in source:
+        return False
+    from scout.agent_runtimes.registry import is_non_anthropic_env
+
+    return is_non_anthropic_env(source)

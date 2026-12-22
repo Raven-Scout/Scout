@@ -424,6 +424,22 @@ def run_hooks(
     return results
 
 
+def _drop_stale_session_context(vault: Path) -> None:
+    """Remove any prior ``session-context.json`` so a non-Anthropic run never reuses a Claude run's cache."""
+    path = vault / ".scout-cache" / "session-context.json"
+    if path.is_file() or path.is_symlink():
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def _is_non_anthropic_start(runtime: str, environ: Mapping[str, str] | None) -> bool:
+    from scout.agent_runtimes.registry import is_anthropic_id, is_non_anthropic_env
+
+    if runtime:
+        return not is_anthropic_id(runtime)
+    return is_non_anthropic_env(os.environ if environ is None else environ)
+
+
 def prepare(
     vault: Path,
     *,
@@ -436,6 +452,9 @@ def prepare(
     hooks: Callable[..., list[HookResult]] = run_hooks,
 ) -> Prepared:
     """The sign-in check, then the hooks; after a rejected login, only :data:`ALWAYS`."""
+    non_anthropic = _is_non_anthropic_start(runtime, environ)
+    if non_anthropic:
+        _drop_stale_session_context(vault)
     with _stop_on_signals():
         t0 = run_steps.now_ms()
         _event(vault, run_steps.EVENT_START, "sign_in_check", t0, runner=runner or None, mode=mode or None)
@@ -458,8 +477,16 @@ def prepare(
                 "action-items file: the session below will fail on it too and say how to sign in again ===",
                 file=sys.stderr,
             )
-            return Prepared(login, "skipped_sign_in", hooks(vault, runner=runner, mode=mode, only=ALWAYS))
-        return Prepared(login, "ran", hooks(vault, runner=runner, mode=mode))
+            results = hooks(vault, runner=runner, mode=mode, only=ALWAYS)
+            if non_anthropic:
+                _drop_stale_session_context(vault)
+            return Prepared(login, "skipped_sign_in", results)
+        results = hooks(vault, runner=runner, mode=mode)
+        if non_anthropic:
+            pre = next((r for r in results if r.name == "pre_session_data"), None)
+            if pre is None or pre.status != "ok":
+                _drop_stale_session_context(vault)
+        return Prepared(login, "ran", results)
 
 
 def materialize_today(

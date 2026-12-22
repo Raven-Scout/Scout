@@ -22,8 +22,8 @@
   to (rule 3, §8.4).
 - ``sandbox_not_enforced``: a scheduled run of a non-Anthropic runtime outside Scout's run sandbox
   (``SCOUT_SANDBOX_STATUS`` isn't ``enforced``). The runners skip it first, and ``exec`` refuses it too.
-- ``local_only_unenforced``: a non-Anthropic run on the vault, before the read gate
-  can keep local-only paths from it (§8.4; lifted in Phase 2).
+- ``local_only_unenforced``: legacy code reserved for a non-Anthropic run when local-only exclusion is
+  unavailable (§8.4; lifted in Phase 2D — withholding is enforced in the read gate, CLI, and sandbox).
 - ``token_ceiling``: the runtime used its daily token ceiling (§8.6). The runner
   records it as ``skipped_budget``, not as a refused runtime.
 - ``check_failed``: anything above couldn't be evaluated (rule 5). Fail closed.
@@ -230,15 +230,6 @@ def evaluate(
                     f"{runtime.display_name} runs only inside Scout's run sandbox, and this run isn't in one "
                     "(SCOUT_SANDBOX_STATUS isn't enforced; scoutctl sandbox status)",
                 )
-            # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
-            return _report(
-                runtime,
-                found,
-                version,
-                tier,
-                "local_only_unenforced",
-                f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
-            )
 
         if not interactive:
             lim = limits.limits_for(vault, runtime, mode)

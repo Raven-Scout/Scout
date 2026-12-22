@@ -532,7 +532,13 @@ class FilesBackend:
             rel = normalize_rel(self._vault, path)
         except ValueError:
             return []
-        if self._prop_graph is None:  # a graph already built answers at no cost
+        from scout.kb.privacy import load_policy, path_is_local_only
+        from scout.kb.reader import is_non_anthropic
+
+        exclude_lo = is_non_anthropic()
+        if exclude_lo and path_is_local_only(rel, load_policy(self._vault.resolve())):
+            return []
+        if self._prop_graph is None and not exclude_lo:  # a graph already built answers at no cost
             indexed = note_index.backlinks(self._vault.resolve(), self._reader, rel)
             if indexed is not None:
                 return indexed

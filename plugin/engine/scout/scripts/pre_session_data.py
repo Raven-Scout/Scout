@@ -33,7 +33,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -278,7 +278,11 @@ def _run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 10) -> str:
 
 
 def get_git_recent(
-    scout_dir: Path, since: str = DEFAULT_GIT_LOG_LOOKBACK, reader: str | None = None
+    scout_dir: Path,
+    since: str = DEFAULT_GIT_LOG_LOOKBACK,
+    reader: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The vault's commits since ``since``, each labelled, from ``scout.kb.delta``.
 
@@ -291,11 +295,15 @@ def get_git_recent(
     """
     from scout.kb.delta import delta
 
-    who = reader if reader is not None else resolve_reader(None, os.environ)
+    who = reader if reader is not None else resolve_reader(None, os.environ if env is None else env)
     if not reads_any(who) or not (scout_dir / ".git").exists():
         return []
     try:
-        commits = delta(scout_dir, who, since, with_diff=False)
+        commits = (
+            delta(scout_dir, who, since, with_diff=False)
+            if env is None
+            else delta(scout_dir, who, since, with_diff=False, env=env)
+        )
     except Exception:
         return []
     rows: list[dict[str, Any]] = []

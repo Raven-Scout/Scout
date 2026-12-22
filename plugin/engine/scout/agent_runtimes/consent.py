@@ -34,6 +34,21 @@ from scout.kb.hook_paths import PROVIDER_CONSENT_NAME
 ALWAYS = "anthropic"
 SCHEMA = 1
 
+# Short vendor-terms summaries shown to the owner before recording consent (findings §1.7).
+PROVIDER_TERMS: Mapping[str, str] = {
+    "google": (
+        "Vendor terms summary — Google (antigravity.google/terms): Google collects your prompts and tool "
+        "interactions ('Interactions') to evaluate and improve its products and ML technologies; human "
+        "reviewers and contractors may review them, no retention period is stated, and turning telemetry off "
+        "does not clearly stop review."
+    ),
+}
+
+
+def terms_summary(provider: str) -> str | None:
+    """Short vendor-terms summary shown before recording consent for *provider*, if known."""
+    return PROVIDER_TERMS.get(_normalise(provider))
+
 
 def record_path(env: Mapping[str, str] | None = None) -> Path:
     env = os.environ if env is None else env
@@ -164,6 +179,7 @@ def revoke(vault: Path, provider: str, *, env: Mapping[str, str] | None = None) 
 
 __all__ = [
     "ALWAYS",
+    "PROVIDER_TERMS",
     "ProviderConsent",
     "consent",
     "consented",
@@ -172,4 +188,5 @@ __all__ = [
     "record_path",
     "recorded",
     "revoke",
+    "terms_summary",
 ]

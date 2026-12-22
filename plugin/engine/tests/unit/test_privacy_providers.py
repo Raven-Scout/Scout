@@ -93,13 +93,13 @@ def test_check_refuses_unconsented_provider(home: Path, vault: Path, monkeypatch
     assert r is not None and r.code == "provider_not_consented"
     assert "scoutctl privacy consent-provider openai" in r.reason
     assert r.exit_code == rt_check.EXIT_REFUSE
-    # Consent doesn't lift the local-only exclusion, which the read gate learns in Phase 2.
+    # Consenting lifts provider_not_consented (and Phase 2D lifted local_only_unenforced).
     consent.consent(vault, "openai")
     r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "sandbox_not_enforced"  # a scheduled run's check runs in the run sandbox
     monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
-    assert r is not None and r.code == "local_only_unenforced"
+    assert r is None
 
 
 # -- the CLI ------------------------------------------------------------------------------------------------

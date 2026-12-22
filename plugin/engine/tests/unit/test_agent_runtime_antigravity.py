@@ -857,4 +857,4 @@ def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]
-    assert refusal is not None and refusal.code == "local_only_unenforced"  # lifted by 2D
+    assert refusal is None  # local_only_unenforced lifted in PR 2D
