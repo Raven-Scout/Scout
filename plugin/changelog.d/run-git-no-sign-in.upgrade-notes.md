@@ -1,3 +1,5 @@
-- Run `/scout-update` to get the new run wrapper, which stops a scheduled run's git from using your sign-in. If one of
-  your MCP servers fetches its own code from a private Git repository each time it starts, install that server first and
-  point its command at the installed copy: in a scheduled run that fetch no longer signs in.
+- Run `/scout-update` to get the new run wrapper, which turns off git's configured credential helpers, password prompts
+  and ssh in a scheduled run. Anything fetched from a private Git repository inside a run with your git sign-in stops
+  working there: private submodules, private plugin marketplaces, git-lfs files, and an MCP server that fetches its own
+  code each time it starts. Fetch or install these before the run; for an MCP server, point its command at the installed
+  copy.

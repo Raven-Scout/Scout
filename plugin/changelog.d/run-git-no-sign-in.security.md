@@ -1,4 +1,4 @@
-- **A scheduled run's git no longer uses the owner's sign-in.** No phase needs git over the network, so each run starts
-  with git's credential helpers cleared, no password prompt, no ssh and no usable push address, and on macOS the run's
-  sandbox doesn't start git's credential helpers. `scoutctl engine clone` and `scoutctl engine push` work as before: the
-  run brokers do them from outside the run, with your sign-in.
+- **In a scheduled run, git's configured credential helpers, password prompts and ssh are off, and its ordinary push
+  addresses don't work.** No phase needs git over the network. On macOS the run's sandbox also refuses separate helper
+  programs named `git-credential-*`, such as the keychain one. `scoutctl engine clone` and `scoutctl engine push` work as
+  before: the run brokers do them from outside the run, with your sign-in.

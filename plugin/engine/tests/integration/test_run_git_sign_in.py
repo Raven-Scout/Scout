@@ -1,7 +1,8 @@
-"""A scheduled run's git doesn't use the owner's sign-in, and what runs outside the run still does.
+"""In a scheduled run git's configured credential helpers, password prompts and ssh are off and its ordinary push
+addresses don't work; outside the run they all still do.
 
-Two layers: the retry wrapper starts each attempt with git's credential helpers cleared, nothing to ask for a password,
-no ssh and no usable push address; and the run's sandbox starts no ``git-credential-*`` program (macOS).
+Two layers: the retry wrapper starts each attempt with those git settings; and the run's sandbox refuses separate
+helper programs named ``git-credential-*`` (macOS).
 
 No network, no real sign-in: every helper, askpass program and ssh here is a stand-in that writes its name to a file,
 and the remote is a local bare repository that an ``insteadOf`` gives an https address.
@@ -171,6 +172,18 @@ def test_outside_a_run_git_uses_every_one_of_them(owner: Owner) -> None:
 
 def test_in_a_run_every_credential_helper_is_cleared(owner: Owner) -> None:
     code, log = owner.attempt(f"{FILL} && exit 1; exit 0")
+    assert code == 0, log
+    assert owner.uses() == set()
+
+
+def test_in_a_run_inherited_command_line_settings_are_dropped(owner: Owner) -> None:
+    """git reads GIT_CONFIG_PARAMETERS after the wrapper's settings, so a helper named there would come back."""
+    inherited = f"'credential.helper={owner._recorder('helper-inherited')}'"
+    owner.outside(f'export GIT_CONFIG_PARAMETERS="{inherited}"; {FILL}')
+    assert owner.uses() == HELPERS | {"helper-inherited", "git-askpass"}
+    code, log = owner.attempt(
+        f'[ -z "${{GIT_CONFIG_PARAMETERS+set}}" ] || exit 2\n{FILL} && exit 1; exit 0', GIT_CONFIG_PARAMETERS=inherited
+    )
     assert code == 0, log
     assert owner.uses() == set()
 

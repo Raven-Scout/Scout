@@ -180,9 +180,8 @@ SECRETS_READABLE: tuple[str, ...] = hook_paths.TELEGRAM_SECRETS
 
 # The ways out of a sandbox (spec §3): a daemon or service that runs a command for its client, outside it.
 SPAWN_EXECS: tuple[str, ...] = ("/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript")
-# git's credential helpers, by name, wherever they are installed (Xcode, the command line tools, Homebrew): a scheduled
-# run's git doesn't use the owner's sign-in, and the brokers, which do, run outside the sandbox. The kernel matches the
-# program a link leads to, in any case.
+# Separate credential helper programs named ``git-credential-*``, such as the keychain one. The kernel matches the name
+# of the program a link leads to, in any case. The retry wrapper clears the helpers git is configured with.
 CREDENTIAL_HELPERS_RX = "/git-credential-[^/]*$"
 SPAWN_MACH: tuple[str, ...] = ("com.apple.coreservices.launchservicesd",)
 SPAWN_SOCKETS: tuple[str, ...] = (r"docker\.sock$", r"^/private/tmp/tmux-[0-9]+/", r"/\.?screens?/")

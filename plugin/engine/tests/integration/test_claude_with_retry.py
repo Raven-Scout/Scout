@@ -972,10 +972,10 @@ def test_a_usage_limit_is_not_retried_in_run(tmp_path: Path, message: str) -> No
 TRANSIENT = "API Error: Connection closed mid-response."
 
 
-# What an attempt, and only an attempt, is started through: git's own settings, so its git doesn't use the owner's
-# sign-in (test_run_git_sign_in.py). They count on from the wrapper's own two for commit hooks.
+# What an attempt, and only an attempt, is started through: git's own settings, with its credential helpers, password
+# prompts and ssh off (test_run_git_sign_in.py). They count on from the wrapper's own two for upstream records.
 RUN_GIT = (
-    "/usr/bin/env -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND GIT_TERMINAL_PROMPT=0"
+    "/usr/bin/env -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_CONFIG_PARAMETERS GIT_TERMINAL_PROMPT=0"
     " GIT_CONFIG_KEY_2=credential.helper GIT_CONFIG_VALUE_2="
     " GIT_CONFIG_KEY_3=core.askPass GIT_CONFIG_VALUE_3=/usr/bin/false"
     " GIT_CONFIG_KEY_4=core.sshCommand GIT_CONFIG_VALUE_4=/usr/bin/false"
