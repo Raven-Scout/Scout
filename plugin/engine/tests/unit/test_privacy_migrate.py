@@ -234,6 +234,81 @@ def test_already_local_only_paths_are_not_proposed(vault: Path) -> None:
     assert pm.local_only_proposals(vault) == []
 
 
+def test_proposes_trading_files_at_the_root_only(vault: Path) -> None:
+    _no_overlay(vault)
+    for rel in ("TRADING.md", "brokerage-notes.md", ".trading-cache", "trade-show.md", "knowledge-base/portfolio.md"):
+        (vault / rel).write_text("Stand-in.\n")
+    assert pm.local_only_proposals(vault) == ["TRADING.md", "brokerage-notes.md", "trading/**"]
+    assert cli("--local-only", "TRADING.md").exit_code == 0
+    assert label_file(vault, "TRADING.md", load_policy(vault)).local_only is True
+    assert pm.local_only_proposals(vault) == ["brokerage-notes.md", "trading/**"]
+
+
+def test_a_declined_path_is_not_proposed_again(vault: Path) -> None:
+    config = _no_overlay(vault)
+    (vault / "TRADING.md").write_text("Stand-in.\n")
+    result = cli("--decline-local-only", "trading/**", "--decline-local-only", "TRADING.md")
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == ["declined: trading/**", "declined: TRADING.md"]
+    once = config.read_text(encoding="utf-8")
+    assert once.startswith(CONFIG_NO_PRIVACY)
+    assert yaml.safe_load(once)["privacy"] == {"local_only_declined": ["trading/**", "TRADING.md"]}
+    rep = pm.report(vault)
+    assert rep.local_only_proposals == [] and rep.local_only_declined == ["TRADING.md", "trading/**"]
+    # It only silences the question: the path isn't local-only, and saying it again adds nothing.
+    assert label_file(vault, "trading/positions.md", load_policy(vault)).local_only is False
+    assert "already declined: trading/**" in cli("--decline-local-only", "trading/**").output
+    assert config.read_text(encoding="utf-8") == once
+    # The owner can still keep it home later.
+    assert cli("--local-only", "trading/**").exit_code == 0
+    assert label_file(vault, "trading/positions.md", load_policy(vault)).local_only is True
+    assert pm.report(vault).local_only_declined == ["TRADING.md"]
+
+
+def test_only_a_current_proposal_can_be_declined(vault: Path) -> None:
+    _no_overlay(vault)
+    before = _snapshot(vault)
+    for glob in ("**", "tradng/**", "/trading/**"):
+        result = cli("--decline-local-only", glob, "--set-private", DRAFT)
+        assert result.exit_code == 2, result.output
+    assert _snapshot(vault) == before
+
+
+@pytest.mark.parametrize("env", [{"SCOUT_MODE": "dreaming"}, {"SCOUT_READER": "autonomous"}])
+def test_a_scheduled_run_cannot_decline(vault: Path, env: dict[str, str]) -> None:
+    _no_overlay(vault)
+    before = _snapshot(vault)
+    assert cli("--decline-local-only", "trading/**", env=env).exit_code == 2
+    assert _snapshot(vault) == before
+
+
+@pytest.mark.parametrize("value", ["trading/**", "{a: 1}", "[1]", "~"])
+def test_a_malformed_declined_list_silences_nothing(vault: Path, value: str) -> None:
+    config = _no_overlay(vault)
+    config.write_text(CONFIG_NO_PRIVACY + f"privacy:\n  local_only_declined: {value}\n", encoding="utf-8")
+    assert pm.local_only_proposals(vault) == ["trading/**"]
+
+
+def test_recording_a_decline_leaves_the_consent_as_it_was(vault: Path) -> None:
+    """Hosts read the marker: a declined path stays listed there, before and after it is recorded."""
+    _no_overlay(vault)
+    assert cli("--accept").exit_code == 0
+    assert cli("--decline-local-only", "trading/**").exit_code == 0
+    acc = _accepted()
+    assert acc is not None and acc["current"] is True and acc["outstanding_local_only"] == ["trading/**"]
+    assert cli("--accept").exit_code == 0
+    acc = _accepted()
+    assert acc is not None and acc["current"] is True and acc["declined_local_only"] == ["trading/**"]
+    # A root file is sync's own check: finding one doesn't make the consent stale.
+    (vault / "TRADING.md").write_text("Stand-in.\n")
+    acc = _accepted()
+    assert acc is not None and acc["current"] is True
+    assert acc["outstanding_local_only"] == ["TRADING.md", "trading/**"]
+    (vault / "brokerage").mkdir()
+    acc = _accepted()
+    assert acc is not None and acc["current"] is False
+
+
 def test_link_step_writes_local_only_add_and_keeps_comments(vault: Path) -> None:
     config = _no_overlay(vault)
     assert label_file(vault, "trading/positions.md", load_policy(vault)).local_only is False
@@ -595,6 +670,7 @@ def test_cli_write_json_and_a_refused_note(vault: Path) -> None:
     assert data == {
         "set_private": [{"path": DRAFT, "outcome": "rewritten", "reason": ""}],
         "local_only_added": ["trading/**"],
+        "local_only_declined": [],
     }
     again = cli("--set-private", "knowledge-base/topics/misc/plain.md", "--local-only", "trading/**")
     assert again.exit_code == 1
@@ -702,7 +778,9 @@ def test_accept_gives_an_agent_reader_nothing(vault: Path) -> None:
     assert not (vault / MARKER).exists()
 
 
-@pytest.mark.parametrize("other", [("--set-private", DRAFT), ("--local-only", "trading/**")])
+@pytest.mark.parametrize(
+    "other", [("--set-private", DRAFT), ("--local-only", "trading/**"), ("--decline-local-only", "trading/**")]
+)
 def test_accept_is_its_own_action(vault: Path, other: tuple[str, str]) -> None:
     _no_overlay(vault)
     before = _snapshot(vault)

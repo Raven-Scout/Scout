@@ -1165,6 +1165,20 @@ def test_a_trading_folder_on_the_host_list_is_not_asked_about(vault: Path) -> No
     assert "Brokerage/**" not in rs.trading_candidates(vault, rules)
 
 
+def test_a_declined_trading_path_is_still_asked_about_at_sync(vault: Path) -> None:
+    """``privacy.local_only_declined`` silences /scout-update's question; it doesn't confirm an upload (#508)."""
+    from scout.scripts.privacy_migrate import local_only_proposals
+
+    _commit(vault, "Brokerage/2026.md", "x\n", "statements")
+    _commit(vault, "TRADING.md", "x\n", "root file")
+    declined = "privacy:\n  local_only_declined: ['Brokerage/**', 'TRADING.md']\n"
+    _commit(vault, "scout-config.yaml", declined, "decline")
+    rules = rs.LocalOnlyRules.build([load_policy(vault)], ())
+    asked = rs.trading_candidates(vault, rules)
+    assert "Brokerage/**" in asked and "TRADING.md" in asked
+    assert not {"Brokerage/**", "TRADING.md"} & set(local_only_proposals(vault))
+
+
 def test_link_refuses_a_host_list_covering_the_policy_file(vault: Path, host: FakeHost) -> None:
     host.local_only = (".scout-state/privacy-policy.json",)
     with pytest.raises(rs.RepoSyncError) as e:
