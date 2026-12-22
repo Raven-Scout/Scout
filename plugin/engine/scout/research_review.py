@@ -27,7 +27,6 @@ import os
 import re
 import secrets
 import shlex
-import stat
 import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -134,12 +133,17 @@ def _unaccepted(vault: Path) -> dict[str, list[str]]:
     return {note: found[note] for note in sorted(found) if note not in gone or not _accepted_in_git(vault, note)}
 
 
-def _notes_beside(vault: Path, note: str) -> Iterator[tuple[str, bytes]]:
-    """The other notes in ``note``'s folder, by path, with their bytes; no hidden file, link or unreadable one."""
+def _notes_beside(vault: Path, note: str, *, hidden: bool = False) -> Iterator[tuple[str, bytes]]:
+    """The other notes in ``note``'s folder, by path, with their bytes; no link or unreadable one, and only with
+    ``hidden`` those under a name :func:`_take_away` moves a file to."""
     folder = note.rpartition("/")[0]
     for name in sorted(os.listdir(vault / folder)):
         rel = f"{folder}/{name}"
-        if name.startswith(".") or not name.endswith(".md") or rel == note:
+        if (
+            not name.endswith(".md")
+            or rel == note
+            or (name.startswith(".") and not (hidden and _ASIDE.fullmatch(name)))
+        ):
             continue
         with contextlib.suppress(OSError):
             data = da._read_plain(vault, rel, links=os.lstat(vault / rel).st_nlink)
@@ -148,9 +152,16 @@ def _notes_beside(vault: Path, note: str) -> Iterator[tuple[str, bytes]]:
 
 
 def _claims(data: bytes, note_id: str) -> bool:
-    """Whether a file says it is the note ``note_id``."""
-    line = rf"^note_id\s*:\s*[\"']?{note_id}[\"']?\s*$"
-    return note_id.encode() in data and re.search(line, decode_head(data), re.MULTILINE) is not None
+    """Whether a file's frontmatter gives ``note_id`` as its own. Each value is read as text, so an id of digits
+    stays one."""
+    block = classifier_block(decode_head(data)) if note_id.encode() in data else None
+    if block is None:
+        return False
+    try:
+        fields = yaml.load("\n".join(block), Loader=yaml.BaseLoader)
+    except (yaml.YAMLError, ValueError, OverflowError):  # the last two: an escape for no character
+        return False
+    return isinstance(fields, dict) and fields.get("note_id") == note_id
 
 
 def _in_head(vault: Path, rel: str) -> bool:
@@ -190,7 +201,7 @@ def waiting_paths(vault: Path) -> list[str]:
     return [
         note
         for note, asides in _unaccepted(vault).items()
-        if _source(vault, note, asides) or not os.path.lexists(vault / note)
+        if _source(vault, note, asides) or (asides and not os.path.lexists(vault / note))
     ]
 
 
@@ -240,7 +251,7 @@ def waiting(vault: Path, *, env: Mapping[str, str] | None = None) -> list[Resear
     for rel, asides in _unaccepted(vault).items():
         source = _source(vault, rel, asides)
         if source is None:
-            if not os.path.lexists(vault / rel):
+            if asides and not os.path.lexists(vault / rel):  # with none, it was decided just now
                 items.append(ResearchItem(_note_id(rel), rel, Path(rel).name, text=HIDDEN + ", ".join(asides)))
             continue
         try:
@@ -305,21 +316,23 @@ def _only_stamped(copy: bytes, before: bytes, after: bytes) -> bool:
 
 def _copies(vault: Path, rel: str, data: bytes) -> dict[str, bytes]:
     """The accepted copies of the note ``rel`` that an accept stopped part-way left: files git doesn't have, each
-    ``data`` with a time of acceptance and no other change. Refused when there is one that may be more than that: with
-    this note's id but another text or a second name, or in git already. The caller holds the session lock."""
+    ``data`` with a time of acceptance and no other change. One may be under a hidden name, when :func:`_remove_copies`
+    was stopped. Refused when there is one that may be more than that: with this note's id but another text or a
+    second name, or in git already. The caller holds the session lock."""
     around: tuple[bytes, bytes] | None = None  # none: it was never accepted as it is
     with contextlib.suppress(UnicodeDecodeError, RepoSyncError):
         text = data.decode("utf-8")
         before, after, _ending = _around_stamp(text, _split(text)[1])
         around = before.encode(), after.encode()
     found: dict[str, bytes] = {}
-    for other, copy in _notes_beside(vault, rel):
+    for other, copy in _notes_beside(vault, rel, hidden=True):
         ours = around is not None and _only_stamped(copy, *around)
         if not ours and not _claims(copy, _note_id(rel)):
             continue
         committed = _in_head(vault, other)
-        if not ours and (committed or (research._NAME.fullmatch(other) and _unmarked(other, copy))):
-            continue  # a note of its own, whatever id it gives
+        own = f"{FOLDER}{aside.group(1)}.md" if (aside := _ASIDE.fullmatch(Path(other).name)) else other
+        if not ours and _unmarked(other, copy) and (committed or research._NAME.fullmatch(own)):
+            continue  # a note of its own that runs can't read, whatever id it gives
         if committed or da.git(vault, "ls-files", "--", other).stdout:
             why = "is an accepted copy of this note and is in git already; keep one of the two, commit that"
         elif not ours or not da._plain(vault, other):
@@ -332,12 +345,12 @@ def _copies(vault: Path, rel: str, data: bytes) -> dict[str, bytes]:
 
 
 def _remove_copies(vault: Path, copies: Mapping[str, bytes]) -> None:
-    """Remove the files of :func:`_copies`; one saved since stays, and that is refused."""
+    """Remove the files of :func:`_copies` (:func:`_take_away`); one saved since stays, and that is refused."""
     for rel, data in copies.items():
         try:
-            if not _holds(vault, vault / rel, data):
-                raise RepoSyncError("dirty", f"refused: {rel} was edited just now; look at it, then try again")
-            (vault / rel).unlink()
+            _take_away(vault, vault / rel, data)
+            if os.path.lexists(vault / rel):
+                raise RepoSyncError("dirty", f"refused: {rel} was saved just now; look at it, then try again")
         except OSError as e:
             raise RepoSyncError("write_failed", f"refused: {rel} can't be removed ({e}); the note still waits") from e
 
@@ -606,21 +619,31 @@ def _tidy(vault: Path, rel: str) -> None:
         )
 
 
+def _real_folder(vault: Path) -> bool:
+    """Whether the notes' folder is in the vault itself: no symlink on the way to it."""
+    steps = [vault / FOLDER, *(vault / FOLDER).parents]
+    return all(step.is_dir() and not step.is_symlink() for step in steps[: steps.index(vault)])
+
+
 def _remove_temporary(vault: Path) -> None:
     """Remove the temporary files an accept stopped part-way left (:func:`_create`): by its own names only, regular
     files, none that git has. What one holds is in the note too. The caller holds the session lock, so no accept is
     writing one."""
+    if not _real_folder(vault):
+        return
     with contextlib.suppress(OSError):
         for name in filter(_TMP.fullmatch, os.listdir(vault / FOLDER)):
             rel = f"{FOLDER}{name}"
-            if not stat.S_ISREG(os.lstat(vault / rel).st_mode) or da.git(vault, "ls-files", "--", rel).stdout:
-                continue
-            os.unlink(vault / rel)
+            plain = da._plain(vault, rel, links=os.lstat(vault / rel).st_nlink)
+            if plain and not _in_head(vault, rel) and not da.git(vault, "ls-files", "--", rel).stdout:
+                os.unlink(vault / rel)
 
 
 def repair(vault: Path) -> None:
     """What :func:`_remove_temporary` does, and :func:`_tidy` for every waiting note; one it would refuse stays as it
-    is, for the owner. The caller holds the session lock."""
+    is, for the owner. Nothing when the folder is a link to another place. The caller holds the session lock."""
+    if not _real_folder(vault):
+        return
     _remove_temporary(vault)
     for rel in _unaccepted(vault):
         with contextlib.suppress(RepoSyncError):
@@ -804,8 +827,9 @@ def accept(
             )
         stamped, title = _stamped(old, data, now or dt.datetime.now(dt.UTC))
         copies = _copies(vault, old, data)
-        if copies:
-            new = min(copies, key=lambda rel: (len(rel), rel))  # the name without a number
+        named = [rel for rel in copies if not Path(rel).name.startswith(".")]
+        if named:
+            new = min(named, key=lambda rel: (len(rel), rel))  # the name without a number
             stamped = copies[new]
         else:
             new = _free_name(vault, old, _slug(title, note_id))
@@ -817,7 +841,7 @@ def accept(
             f"{new} can't be written",
             f"inbox: research note {note_id} accepted by the owner",
             commit,
-            written=bool(copies),
+            written=bool(named),
         )
     return ResearchDecision("accepted", note_id, new, sha, ["Scheduled runs can read it from now on."])
 

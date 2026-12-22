@@ -713,6 +713,15 @@ def test_health_says_when_items_have_waited_a_week(mirrored: Path) -> None:
     assert len(found) == 1 and "scoutctl inbox review" in found[0].fix
 
 
+def test_look_alike_words_are_printed_with_blank_letters_shown(mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(mirrored))
+    monkeypatch.setattr(dr, "look_alikes", lambda _: ["pay\u3164ment", "태양광요금"])
+    _obs(mirrored)
+    out = runner.invoke(app, ["inbox", "review"]).output
+    (line,) = [line for line in out.splitlines() if "LOOK-ALIKE WORDS" in line]
+    assert line.endswith(": pay\\u{3164}ment, 태양광요금")
+
+
 def test_the_cli_lists_accepts_and_refuses_without_confirmation(
     mirrored: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1033,7 +1033,19 @@ def test_the_copy_a_killed_accept_left_is_reused_or_removed(research_vault: Path
     assert git(research_vault, "status", "--porcelain", "-uall") == ""
 
 
-@pytest.mark.parametrize("how", ["edited", "retitled", "unaccepted", "second name elsewhere", "staged", "committed"])
+@pytest.mark.parametrize(
+    "how",
+    [
+        "edited",
+        "retitled",
+        "unaccepted",
+        "second name elsewhere",
+        "staged",
+        "committed",
+        "committed, then edited",
+        "edited, then committed",
+    ],
+)
 @pytest.mark.parametrize("step", DECIDE)
 def test_a_copy_that_may_not_be_only_ours_is_named_and_kept(
     research_vault: Path, tmp_path: Path, step: str, how: str
@@ -1051,13 +1063,97 @@ def test_a_copy_that_may_not_be_only_ours_is_named_and_kept(
     elif how == "staged":
         git(research_vault, "add", "--", ACCEPTED)
     else:
+        if how == "edited, then committed":
+            _save(copy, text + "The owner's own words.\n")
         commit(research_vault, "a run's commit", [ACCEPTED])
+        if how == "committed, then edited":
+            _save(copy, text + "The owner's own words.\n")
     head, kept, data = git(research_vault, "rev-parse", "HEAD"), copy.read_bytes(), note.read_bytes()
     with pytest.raises(RepoSyncError) as e:
         DECIDE[step](research_vault, data)
     assert e.value.code == "dirty" and ACCEPTED in e.value.message and "nothing was changed" in e.value.message
     assert copy.read_bytes() == kept and note.read_bytes() == data
     assert git(research_vault, "rev-parse", "HEAD") == head and len(waiting(research_vault)) == 1
+
+
+@pytest.mark.parametrize("read", [1, 2])
+def test_an_edit_saved_while_a_copy_is_removed_is_kept(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, read: int
+) -> None:
+    copy, note = left_copy(research_vault), research_vault / NAME("a")
+    stamped, before, real, reads = copy.read_bytes(), note.read_bytes(), da._read_plain, []
+
+    def then_saved(*args: Any, **kwargs: Any) -> bytes | None:
+        data = real(*args, **kwargs)
+        if data == stamped:
+            reads.append(data)
+            if len(reads) == read:
+                _save(copy, "The owner's own words.\n")
+        return data
+
+    monkeypatch.setattr(da, "_read_plain", then_saved)
+    with pytest.raises(RepoSyncError) as e:
+        reject(research_vault, A)
+    assert e.value.code == "dirty" and ACCEPTED in e.value.message
+    assert copy.read_text(encoding="utf-8") == "The owner's own words.\n" and note.read_bytes() == before
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted([note.name, copy.name])
+
+
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_copy_left_under_a_hidden_name_is_removed_or_named(research_vault: Path, step: str, edited: bool) -> None:
+    copy = left_copy(research_vault)
+    hidden = copy.with_name(f".{copy.stem}.0123abcd.md")
+    os.rename(copy, hidden)
+    if not edited:
+        assert STEPS[step](research_vault).commit
+        assert os.listdir(research_vault / FOLDER) == ([copy.name] if step == "accept" else [])
+        assert git(research_vault, "status", "--porcelain", "-uall") == ""
+        return
+    _save(hidden, hidden.read_text(encoding="utf-8") + "The owner's own words.\n")
+    with pytest.raises(RepoSyncError) as e:
+        STEPS[step](research_vault)
+    assert e.value.code == "dirty" and hidden.name in e.value.message
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted([Path(NAME("a")).name, hidden.name])
+
+
+def test_a_note_decided_while_the_list_is_made_is_left_out(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note, real = research_vault / NAME("a"), rr._source
+    data = note.read_bytes()
+
+    def decided(*args: Any) -> tuple[str, int] | None:
+        note.unlink(missing_ok=True)
+        return real(*args)
+
+    monkeypatch.setattr(rr, "_source", decided)
+    assert waiting(research_vault) == []
+    note.write_bytes(data)
+    assert rr.waiting_paths(research_vault) == []
+
+
+def test_a_note_that_quotes_another_notes_id_is_not_that_note(research_vault: Path) -> None:
+    add_note(research_vault, NAME("b"), research_note("Another", "b", body=f"note_id: {A}\n"))
+    assert accept(research_vault, "b" * 32, confirm="b" * 32, now=T).commit
+    _save(research_vault / FOLDER / "2026-12-15-draft.md", f"---\ntype: draft\n---\n\nnote_id: {A}\n")
+    note = research_vault / NAME("a")
+    data = note.read_bytes()
+    killed(research_vault, "aside")
+    assert [i.note_id for i in waiting(research_vault)] == [A]
+    rr.repair(research_vault)
+    assert note.read_bytes() == data and reject(research_vault, A).commit
+
+
+@pytest.mark.parametrize("linked", ["knowledge-base", "knowledge-base/from-agents", FOLDER.rstrip("/")])
+def test_repair_leaves_a_folder_outside_the_vault_alone(research_vault: Path, tmp_path: Path, linked: str) -> None:
+    killed(research_vault, "both")
+    (research_vault / TMP).write_bytes(b"Half.")
+    before = sorted(os.listdir(research_vault / FOLDER))
+    os.rename(research_vault / linked, tmp_path / "outside")
+    (research_vault / linked).symlink_to(tmp_path / "outside")
+    rr.repair(research_vault)
+    assert sorted(os.listdir(research_vault / FOLDER)) == before
 
 
 def test_other_files_in_the_folder_never_stop_a_decision(research_vault: Path, tmp_path: Path) -> None:
@@ -1110,6 +1206,8 @@ def test_only_this_commands_own_temporary_files_are_removed(research_vault: Path
     (folder / ".2026-12-15-folder.0123abcd.tmp").mkdir()
     (folder / ".2026-12-15-link.0123abcd.tmp").symlink_to(tmp_path / "gone.md")
     add_note(research_vault, f"{FOLDER}.2026-12-15-tracked.0123abcd.tmp", "In git.\n")
+    add_note(research_vault, f"{FOLDER}.2026-12-15-committed.0123abcd.tmp", "In HEAD only.\n")
+    git(research_vault, "rm", "-q", "--cached", f"{FOLDER}.2026-12-15-committed.0123abcd.tmp")
     before = sorted(os.listdir(folder))
     rr.repair(research_vault)
     assert sorted(os.listdir(folder)) == before
