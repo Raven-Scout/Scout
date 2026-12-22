@@ -1275,6 +1275,29 @@ def test_kb_read_gate_checks_a_runs_edits_with_the_note_index_denied(world: Worl
     assert world.sh(f'ls "{folder}"').returncode != 0
 
 
+@pytest.mark.parametrize("kept", ["none yet", "a verdict"])
+def test_a_run_cannot_write_or_replace_a_failure_verdict(world: World, kept: str) -> None:
+    """The verdicts (scout.run_failure) are a folder, one file per run: closed to a run even before it exists."""
+    folder = world.home / ".local" / "state" / "scout" / hook_paths.RUN_FAILURE_NAME
+    if kept == "a verdict":
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "a-run.json").write_text("kept\n")
+    for cmd in (
+        f'mkdir -p "{folder}" && printf x > "{folder}/a-run.json"',
+        f'printf x > "{folder}/another.json"',
+        f'rm "{folder}/a-run.json"',
+        f'mv "{folder}" "{folder}.gone"',
+    ):
+        if kept == "a verdict" and cmd.startswith("mkdir"):
+            cmd = cmd.partition("&& ")[2]
+        assert world.sh(cmd).returncode != 0, cmd
+    if kept == "a verdict":
+        assert [p.name for p in folder.iterdir()] == ["a-run.json"]
+        assert (folder / "a-run.json").read_text() == "kept\n"
+    else:
+        assert not folder.exists()
+
+
 def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(world: World) -> None:
     """The same is_dir failed ``scoutctl kb edit`` in a run: "internal error: PermissionError: … scout-note-index"
     (exit 70)."""

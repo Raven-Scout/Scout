@@ -5449,7 +5449,7 @@ def cli_run_failure_judge(
         vault, log, exit_code=exit_code, start=start, end=end, name=name, started=started, runtime=runtime,
         login_refresh=login_refresh, budget_spent=budget_spent,
     )  # fmt: skip
-    run_failure.remember(vault, log, exit_code, verdict)
+    run_failure.remember(vault, log, exit_code, verdict, end=end)
     typer.echo(f"class={verdict.failure_class}")
     typer.echo(f"retry={int(verdict.retry)}")
     typer.echo(f"why={verdict.why}")

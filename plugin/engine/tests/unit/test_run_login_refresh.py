@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -131,6 +132,11 @@ def test_skipped_when_the_run_uses_a_token(tmp_path: Path) -> None:
         ("Claude Code couldn’t verify your sign-in with Anthropic yet: the token was busy", "race"),
         ("Error: Claude Code (alex@example.com) sign-in token was still being refreshed", "race"),
         ("Failed to authenticate: OAuth session expired and could not be refreshed", "rejected"),
+        ("Failed to authenticate. API Error: 401 Invalid authentication credentials", "rejected"),
+        # A refused request is no login that ended: "rejected" here would end the run and ask for a sign-in.
+        ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare", "failed"),
+        ("Failed to authenticate. API Error: 403 Request not allowed", "failed"),
+        ("API Error: 403 Forbidden", "failed"),
         ("API Error: Unable to connect to API (ENOTFOUND)", "network"),
         (f"something else went wrong {FAKE_SECRET}", "failed"),
         ("", "failed"),
@@ -425,7 +431,81 @@ def test_one_refresh_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert after.outcome == "ok", "the lock is let go when the refresh ends"
 
 
-def test_a_lock_that_cannot_be_made_means_no_refresh(tmp_path: Path) -> None:
+def _hold(how: int) -> subprocess.Popen[bytes]:
+    """Another process that holds the lock file open ``how`` and locked, as no refresh does: without a mark."""
+    from scout.kb import hook_paths
+
+    path = hook_paths.login_refresh_lock_path(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)
+    code = "import fcntl,os,sys,time; fd=os.open(sys.argv[1], int(sys.argv[2])); fcntl.flock(fd, fcntl.LOCK_EX)\n"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", code + "print('held', flush=True); time.sleep(300)", str(path), str(how)],
+        stdout=subprocess.PIPE,
+    )
+    assert holder.stdout is not None and holder.stdout.readline() == b"held\n"
+    return holder
+
+
+@pytest.mark.parametrize("how", [os.O_RDONLY, os.O_RDWR])
+def test_a_lock_no_refresh_holds_only_delays_one(tmp_path: Path, how: int) -> None:
+    claude, record = _recording_claude(tmp_path)
+    holder = _hold(how)
+    try:
+        for _ in range(2):  # and the next one, which finds no mark of the first
+            assert rlr.refresh_login(claude_bin=str(claude), timeout=60, environ=_base_env(tmp_path)).outcome == "ok"
+    finally:
+        holder.kill()
+        holder.wait()
+    assert record.exists()
+
+
+def test_a_refresh_that_went_ahead_past_such_a_lock_keeps_the_next_one_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rlr, "_UNMARKED_WAIT_SECONDS", 0.0)
+    holder = _hold(os.O_RDONLY)
+    try:
+        with rlr._only_refresh(0.0, time.monotonic) as first, rlr._only_refresh(0.0, time.monotonic) as second:
+            assert (first, second) == (None, "busy")
+        holder.kill()
+        holder.wait()
+        with rlr._only_refresh(0.0, time.monotonic) as after:
+            assert after is None
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        b"",
+        b"not a mark",
+        b"999999999999999999999 99999999999 x",
+        b"%d 1 x" % os.getpid(),  # over long ago
+        b"0 99999999999 x",
+    ],
+)
+def test_a_mark_that_is_no_running_refreshs_is_ignored(left: bytes) -> None:
+    from scout.kb import hook_paths
+
+    path = hook_paths.login_refresh_lock_path(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(left)
+
+    with rlr._only_refresh(0.0, time.monotonic) as blocked:
+        assert blocked is None
+
+
+def test_a_mark_of_a_process_that_is_gone_is_ignored() -> None:
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    assert not rlr._live(f"{gone.pid} {int(time.time()) + 60} x".encode())
+    assert rlr._live(f"{os.getpid()} {int(time.time()) + 60} x".encode())
+
+
+def test_a_lock_that_cannot_be_made_does_not_stop_the_refresh(tmp_path: Path) -> None:
     from scout.kb import hook_paths
 
     folder = hook_paths.login_refresh_lock_path(os.environ).parent
@@ -435,5 +515,4 @@ def test_a_lock_that_cannot_be_made_means_no_refresh(tmp_path: Path) -> None:
 
     result = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
 
-    assert (result.outcome, result.reason) == ("failed", "lock_failed")
-    assert not record.exists()
+    assert result.outcome == "ok" and record.exists()

@@ -424,15 +424,17 @@ def test_a_session_that_prints_the_banner_and_fails_is_judged_by_its_own_failure
     assert got == klass
 
 
-def test_a_race_after_the_runners_check_already_rejected_the_login_ends_the_run(tmp_path: Path, home: Path) -> None:
+@pytest.mark.parametrize("rc", [0, 5])
+def test_only_a_refresh_made_after_the_race_can_end_the_run(tmp_path: Path, home: Path, rc: int) -> None:
+    """The runner's check said rejected before the attempt. Someone may have signed in since: it is asked again."""
     rig = Rig(tmp_path)
     claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
 
-    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl()), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="rejected")
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl(rc=rc)), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="rejected")
 
-    assert res.returncode == 1
-    assert _refresh_kinds(rig) == ["claude"]
-    assert "=== Authentication failure (HTTP 401/403)" in rig.text()
+    assert res.returncode == (1 if rc else 0)
+    assert _refresh_kinds(rig) == ["claude", "refresh"] + ([] if rc else ["claude"])
+    assert ("=== Authentication failure (HTTP 401/403)" in rig.text()) == bool(rc)
 
 
 @pytest.mark.parametrize("rc", [1, 2, 3])

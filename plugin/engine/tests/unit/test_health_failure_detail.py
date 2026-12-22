@@ -388,6 +388,22 @@ def test_a_start_timeout_finding_says_no_session_started(tmp_path):
     assert "session_start_seconds: off" in finding.fix and "othing was spent" not in finding.fix
 
 
+@pytest.mark.parametrize("later", ["nothing", "another slot ran"])
+def test_a_run_the_engine_could_not_judge_names_that_cause(tmp_path, later):
+    v = _vault(tmp_path)
+    _log(v, "API Error: Connection closed mid-response.\n=== Engine gave no answer \u2014 no retry (exit 1) ===\n")
+    rows = [_row(NOW - timedelta(hours=1), klass="engine_unreachable")]
+    if later != "nothing":
+        rows.append({**_row(NOW - timedelta(minutes=5), klass="ok"), "exit_code": 0, "outcome": "ok", "slot": "other"})
+    _ledger(v, rows)
+
+    finding = _only(health.evaluate(v, now=NOW))
+
+    assert finding.id == ("runs.failing" if later == "nothing" else "runs.failed_today")
+    assert "engine_unreachable" in finding.summary
+    assert "engine (scoutctl) didn't answer when the run failed" in finding.fix and "scout-run.log" in finding.fix
+
+
 def test_a_streak_of_runs_that_never_got_a_session_turns_red_like_any_recurring_failure(tmp_path):
     v = _vault(tmp_path)
     _log(v, f"{ORG_SETTINGS_LINE}\n")

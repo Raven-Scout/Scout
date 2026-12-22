@@ -21,11 +21,14 @@ What the judgement rests on:
 - **one attempt.** The pre-session hooks and earlier attempts are in the same log and say nothing about this one.
 
 The wrapper's verdict reaches the recorder through an owner store (:func:`store_path`), which a run can't write: a
-file in the vault, whatever it says, is never read. The wrapper writes it after the session has exited.
+file in the vault, whatever it says, is never read. The wrapper writes it after the session has exited. So the verdict
+is made and kept outside the run; what it is made from, the attempt's output, is still something the run prints.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -120,18 +123,22 @@ class Rule:
         return next((ln for ln in reversed(lines) if rx.search(ln) and not (not_rx and not_rx.search(ln))), None)
 
 
-def _auth_pattern() -> str:
+def rejected_login_rule(*, any_403: bool = True) -> Rule:
+    """The one rule for "Claude rejected the login", for a run's attempt and for the refresh outside the sandbox.
+
+    Cloudflare's challenge line also opens "Failed to authenticate.", but says nothing about the login. For the refresh
+    (``any_403=False``) no 403 does: a refused request isn't a login that ended, and "rejected" there ends the run."""
     from scout.health import CLI_AUTH_FAILURE_ERE
 
-    return CLI_AUTH_FAILURE_ERE
+    unless = EDGE_CHALLENGE_PATTERN if any_403 else r"\b403\b"
+    return Rule("oauth_expired", False, "login_rejected", CLI_AUTH_FAILURE_ERE, unless=unless)
 
 
 def claude_rules() -> tuple[Rule, ...]:
     """Claude Code's failures, first match wins. What a retry can't help comes before what it can, so a rejected
     login or a spent limit in the attempt beats a dropped connection beside it."""
     return (
-        # The challenge line also opens "Failed to authenticate.": it says nothing about the login.
-        Rule("oauth_expired", False, "login_rejected", _auth_pattern(), unless=EDGE_CHALLENGE_PATTERN),
+        rejected_login_rule(),
         Rule("timeout", False, "timeout", RUN_TIMEOUT_PATTERN, exit_code=RUN_TIMEOUT_EXIT),
         Rule("budget", False, "budget", BUDGET_PATTERN, ignore_case=True),
         Rule("rate_limited", False, "usage_limit", USAGE_LIMIT_PATTERN, ignore_case=True, unless=NETWORK_RETRY_PATTERN),
@@ -151,6 +158,9 @@ _NAMED_ONLY = (
     Rule("rate_limited", False, "not_retryable", RATE_LIMIT_PATTERN, ignore_case=True),
 )
 _UNKNOWN = Verdict("unknown", False, "not_retryable")
+# The engine didn't answer when the attempt failed, so it was neither named nor retried. run-outcome.sh writes the same
+# class when the engine can't answer it either.
+ENGINE_UNREACHABLE = "engine_unreachable"
 
 
 def _first(rules: Iterable[Rule], lines: Sequence[str], exit_code: int) -> Verdict | None:
@@ -196,9 +206,10 @@ def judge(
 ) -> Verdict:
     """The verdict on one attempt, from the CLI's own ``lines`` (:func:`own_lines`) and its exit code.
 
-    ``login_refresh`` is what the refresh outside the sandbox last said (``run_login_refresh.RefreshResult.outcome``).
-    A sign-in race with ``rejected`` is a login that has ended: inside the sandbox the two look the same. Any other
-    outcome, ``failed`` included, leaves the race a race. ``budget_spent``: no money is left for another attempt.
+    ``login_refresh`` is what a refresh outside the sandbox made after this attempt said
+    (``run_login_refresh.RefreshResult.outcome``), never an earlier one's answer. A sign-in race with ``rejected`` is a
+    login that has ended: inside the sandbox the two look the same. Any other outcome, ``failed`` included, leaves the
+    race a race. ``budget_spent``: no money is left for another attempt.
     """
     if exit_code == 0:
         return Verdict("ok", False, "ok")
@@ -222,7 +233,7 @@ RETRY_BANNER = "=== Claude retry attempt "
 # The line claude-with-retry.sh ends a failed run with, whole, whichever way it gave up (a test keeps them in step). It
 # is written once the last session has exited, so no session's output comes after it.
 _ENDING_RE = re.compile(
-    r"^=== (?:(?P<why>Authentication failure \(HTTP 401/403\)|Claude usage limit|Budget spent"
+    r"^=== (?:(?P<why>Authentication failure \(HTTP 401/403\)|Claude usage limit|Budget spent|Engine gave no answer"
     r"|Failure not classified as transient) \u2014 no retry \(exit (?P<code>\d+)\)"
     r"|Retry exhausted: \d+ attempts, last exit (?P<last>\d+)) ===$"
 )
@@ -230,15 +241,17 @@ _ENDING_RE = re.compile(
 
 def read_attempt(log: Path, start: int = 0, end: int | None = None) -> str:
     """``log`` from byte ``start`` to ``end`` (default: to its end), at most the last :data:`MAX_ATTEMPT_BYTES` of it,
-    in whole lines; "" when it can't be read."""
+    in whole lines; "" when it can't be read, or is shorter than ``start``: it was cut or replaced during the attempt,
+    so what is left isn't known to be the attempt's."""
     if not log.is_file():
         return ""
     try:
         with log.open("rb") as f:
             size = f.seek(0, os.SEEK_END)
             stop = size if end is None else max(0, min(end, size))
-            # A log shorter than the offset was replaced or cut: read what there is.
-            first = start if 0 <= start <= stop else 0
+            first = max(0, start)
+            if first > stop:
+                return ""
             cut = max(first, stop - MAX_ATTEMPT_BYTES)
             f.seek(cut)
             data = f.read(stop - cut)
@@ -279,7 +292,7 @@ def _last_message(path: Path, name: str) -> list[str]:
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):  # not JSON, a number too long to read, or nested too deep
                 continue
             if not isinstance(row, dict):
                 continue
@@ -310,11 +323,14 @@ def _model_text(row: dict[str, Any]) -> list[str]:
 def own_lines(text: str, messages: Iterable[str] = ()) -> list[str]:
     """``text``'s lines without the blocks that are one of ``messages``, whole: the CLI's own words.
 
-    Whole blocks, once each, never single lines: the CLI's real error stays even when the model quoted the same one."""
+    Whole blocks, once each, never single lines: the CLI's real error stays even when the model quoted the same one. A
+    message that is nothing but a rejected-login line is never taken out: the CLI prints the same line, and leaving out
+    its own would lose the sign-in alert."""
+    rejected = rejected_login_rule()
     lines = [ln.rstrip() for ln in text.split("\n") if ln.strip()]
     for message in messages:
         said = [ln.rstrip() for ln in message.split("\n") if ln.strip()]
-        if not said:
+        if not said or all(rejected.find([ln], 1) for ln in said):
             continue
         at = next((i for i in range(len(lines) - len(said) + 1) if lines[i : i + len(said)] == said), None)
         if at is not None:
@@ -360,7 +376,7 @@ def judge_attempt(
         # says of a login that was rejected outside the sandbox after a sign-in race. Called a race, the slot would be
         # offered again (schedule_tick.REOFFER_FAILURES): a second full session that can't sign in either. With no
         # such line, a rejected login on any attempt names the run: no attempt after it could sign in.
-        rejected = claude_rules()[0]
+        rejected = rejected_login_rule()
         ending = _ending(lines, exit_code)
         if exit_code != 0 and (
             ending.startswith("Authentication failure") if ending else rejected.find(lines, exit_code)
@@ -368,21 +384,29 @@ def judge_attempt(
             return Verdict(rejected.failure_class, rejected.retry, rejected.why)
         banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)
         lines = lines if banner is None else lines[banner + 1 :]
+        if ending.startswith("Engine gave no answer"):
+            # The run stopped because nobody could say whether a retry would help. A cause that stands by itself (a
+            # usage limit, the budget) is still named; one a retry might have got past isn't what ended this run.
+            verdict = judge(_tail(lines), exit_code, runtime=runtime)
+            if verdict.retry or verdict.failure_class == "unknown":
+                return Verdict(ENGINE_UNREACHABLE, False, "no_engine", verdict.line)
+            return verdict
     return judge(_tail(lines), exit_code, runtime=runtime, login_refresh=login_refresh, budget_spent=budget_spent)
 
 
 # --- the wrapper's verdict, for the recorder --------------------------------------------------------------------------
 
 STORE_SCHEMA = 1
-STORE_MAX_VAULTS = 20
+STORE_MAX_RUNS = 50
 _STATE_PARTS = (".local", "state", "scout")
 _CLASS_RE = re.compile(r"^[a-z][a-z_]{0,40}$")
 
 
 def store_path() -> Path:
-    """``~/.local/state/scout/<RUN_FAILURE_NAME>``, one of ``hook_paths.OWNER_STATE_NAMES``: both layers of the run
-    gate refuse a run's write to it, so only the owner's processes (the wrapper) write it. In ``$SCOUT_STATE_DIR``
-    for a test, an eval or a replay."""
+    """The folder ``~/.local/state/scout/<RUN_FAILURE_NAME>``, one of ``hook_paths.OWNER_STATE_NAMES``: both layers of
+    the run gate refuse a run's write to it, so only the owner's processes (the wrapper) write it. In
+    ``$SCOUT_STATE_DIR`` for a test, an eval or a replay. One file per run, so runs of two vaults that save at the same
+    moment can't lose each other's."""
     from scout.kb import hook_paths
 
     return hook_paths.run_failure_store_path(os.environ)
@@ -392,67 +416,107 @@ def _store_folder() -> tuple[Path, tuple[str, ...]]:
     from scout.kb import hook_paths
 
     path, home = store_path(), hook_paths.account_home()
-    return (home, _STATE_PARTS) if path.parent == home.joinpath(*_STATE_PARTS) else (path.parent, ())
+    owned = path.parent == home.joinpath(*_STATE_PARTS)
+    return (home, (*_STATE_PARTS, path.name)) if owned else (path.parent, (path.name,))
 
 
-def _load() -> dict[str, Any]:
+def _file_name(vault: Path, log: Path) -> str:
+    from scout.kb.owner_folder import vault_key
+
+    run = hashlib.sha256(log.name.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    return f"{vault_key(vault.resolve())}-{run}.json"
+
+
+def _load(vault: Path, log: Path) -> dict[str, Any]:
     base, parts = _store_folder()
     try:
         with safe_write.nofollow_dir(base, parts) as fd:
             if fd is None:
                 return {}
-            with safe_write.open_read(store_path().name, dir_fd=fd) as f:
+            with safe_write.open_read(_file_name(vault, log), dir_fd=fd) as f:
                 data = json.loads(f.read().decode("utf-8"))
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError):  # RecursionError is a RuntimeError
         return {}
-    vaults = data.get("vaults") if isinstance(data, dict) and data.get("schema") == STORE_SCHEMA else None
-    return vaults if isinstance(vaults, dict) else {}
+    return data if isinstance(data, dict) and data.get("schema") == STORE_SCHEMA else {}
 
 
-def _key(vault: Path) -> str:
-    from scout.kb.owner_folder import vault_key
-
-    return vault_key(vault.resolve())
+def _int(value: Any, default: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
-def _at(entry: Any) -> int:
-    at = entry.get("at") if isinstance(entry, dict) else None
-    return at if isinstance(at, int) and not isinstance(at, bool) else 0
+def _drop_oldest(fd: int) -> None:
+    """Keep the :data:`STORE_MAX_RUNS` newest verdicts. Best effort: another wrapper may be doing the same."""
+    found: list[tuple[float, str]] = []
+    for name in os.listdir(fd):
+        with contextlib.suppress(OSError):
+            if name.endswith(".json"):
+                found.append((os.stat(name, dir_fd=fd, follow_symlinks=False).st_mtime, name))
+    for _mtime, name in sorted(found, reverse=True)[STORE_MAX_RUNS:]:
+        with contextlib.suppress(OSError):
+            os.unlink(name, dir_fd=fd)
 
 
-def remember(vault: Path, log: Path, exit_code: int, verdict: Verdict, *, now: int | None = None) -> bool:
-    """Keep ``verdict`` as the last one for ``vault``; False when it can't be written (the recorder then judges the log
-    itself)."""
+def _size(log: Path) -> int:
+    try:
+        return log.stat().st_size
+    except OSError:
+        return 0
+
+
+def remember(
+    vault: Path, log: Path, exit_code: int, verdict: Verdict, *, end: int | None = None, now: int | None = None
+) -> bool:
+    """Keep ``verdict`` as the run's last one; False when it can't be written (the recorder then judges the log
+    itself). ``end`` is the byte of the log where the judged attempt's output ends (default: the log's end)."""
     entry = {
+        "schema": STORE_SCHEMA,
         "at": int(time.time()) if now is None else now,
         "log": log.name,
+        "to": _size(log) if end is None else end,
         "exit_code": exit_code,
         "class": verdict.failure_class,
     }
     try:
-        key = _key(vault)
-        others = {k: v for k, v in _load().items() if k != key}
-        keep = sorted(others, key=lambda k: _at(others[k]), reverse=True)[: STORE_MAX_VAULTS - 1]
-        data = {"schema": STORE_SCHEMA, "vaults": {key: entry, **{k: others[k] for k in keep}}}
         base, parts = _store_folder()
         with safe_write.nofollow_dir(base, parts, create=True, mode=0o700) as fd:
             if fd is None:  # pragma: no cover - create=True makes it or raises
                 return False
-            safe_write.atomic_write_bytes_at(fd, store_path().name, (json.dumps(data) + "\n").encode(), mode=0o600)
+            data = (json.dumps(entry) + "\n").encode()
+            safe_write.atomic_write_bytes_at(fd, _file_name(vault, log), data, mode=0o600)
+            _drop_oldest(fd)
     except (OSError, RuntimeError):
         return False
     return True
 
 
+def _judged_last(log: Path, end: int) -> bool:
+    """Whether the attempt whose output ends at byte ``end`` of ``log`` is the run's last one: the wrapper announces
+    every later one after it. False too for a log that is shorter than that now, which can't say."""
+    if end < 0 or not log.is_file():
+        return False
+    try:
+        with log.open("rb") as f:
+            if f.seek(0, os.SEEK_END) < end:
+                return False
+            f.seek(end)
+            return not any(line.startswith(RETRY_BANNER.encode()) for line in f)
+    except OSError:
+        return False
+
+
 def recorded(vault: Path, log: Path, exit_code: int, *, started: int, now: int | None = None) -> str | None:
-    """The class the wrapper gave this run's last attempt, or None: another run's, or none was kept."""
-    entry = _load().get(_key(vault))
-    if not isinstance(entry, dict):
-        return None
+    """The class the wrapper gave this run's last attempt, or None: another run's or attempt's, or none was kept."""
+    entry = _load(vault, log)
     latest = (int(time.time()) if now is None else now) + 60
     klass = entry.get("class")
-    ours = entry.get("log") == log.name and entry.get("exit_code") == exit_code and 0 < started <= _at(entry) <= latest
-    return klass if ours and isinstance(klass, str) and _CLASS_RE.match(klass) else None
+    ours = (
+        entry.get("log") == log.name
+        and entry.get("exit_code") == exit_code
+        and 0 < started <= _int(entry.get("at"), 0) <= latest
+    )
+    if not ours or not isinstance(klass, str) or not _CLASS_RE.match(klass):
+        return None
+    return klass if _judged_last(log, _int(entry.get("to"), -1)) else None
 
 
 def recorded_or_judged(
@@ -462,6 +526,9 @@ def recorded_or_judged(
     if exit_code == 0:
         return "ok"
     kept = recorded(vault, log, exit_code, started=started)
+    if kept == "auth_race" and _ending(read_attempt(log).split("\n"), exit_code).startswith("Authentication failure"):
+        # The refresh outside the sandbox found the login ended after that verdict, and the second one wasn't kept.
+        return "oauth_expired"
     if kept is not None:
         return kept
     return judge_attempt(vault, log, exit_code=exit_code, name=name, started=started, runtime=runtime).failure_class

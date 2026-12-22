@@ -96,8 +96,9 @@ C4Dynamic
    without the session's last message, and its exit code. A dropped connection,
    a 500 or 529 and a lid-close sleep are retried. A rejected or ended login
    stops immediately with remediation text, and so does a usage limit ("…
-   limit · resets <time>"), which lifts hours later. Without an engine that
-   answers, nothing is retried. The prompt is a literal
+   limit · resets <time>"), which lifts hours later. An engine that doesn't
+   answer is asked once more after the backoff; still no answer means no retry,
+   and the run is recorded as `engine_unreachable`. The prompt is a literal
    string: read `SKILL.md`, run mode `morning-briefing`, commit, send the DM.
 7. **The session reads and writes the vault.** It reads the assembled brain
    file, the knowledge base, `inbox.md`, meetings and the `.scout-cache` files,

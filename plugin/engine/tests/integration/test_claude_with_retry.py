@@ -1033,7 +1033,7 @@ def test_scout_no_caffeinate_turns_the_assertion_off(tmp_path: Path, power_asser
 
 
 # `true` for the wrapper's probe of the inhibitor.
-_WRAPPER_TOOLS = ("cat", "date", "dirname", "grep", "rm", "sleep", "tail", "tr", "true", "wc")
+_WRAPPER_TOOLS = ("head", "mktemp", "cat", "date", "dirname", "grep", "rm", "sleep", "tail", "tr", "true", "wc")
 
 
 def _bare_path(tmp_path: Path, *extra: tuple[str, str]) -> str:
@@ -1143,7 +1143,86 @@ def test_without_an_engine_nothing_is_retried(tmp_path: Path, monkeypatch: pytes
 
     assert result.returncode == 1
     assert _attempts(scout_dir) == 1
-    assert "=== Couldn't ask the engine why this attempt failed" in (logs / "scout-1.log").read_text()
+    said = (logs / "scout-1.log").read_text()
+    asked = 2 if scoutctl else 1  # with no engine to ask there is nothing to wait for
+    assert said.count("=== Couldn't ask the engine why this attempt failed") == asked
+    assert "=== Engine gave no answer — no retry (exit 1) ===" in said
+
+
+def _engine_that(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, then: str) -> Path:
+    """An engine whose first answer to `run-failure judge` is the bash ``first``, and every later one ``then``."""
+    asked = tmp_path / "asked"
+    body = f'if [ "$1 $2" = "run-failure judge" ]; then echo x >> "{asked}"\n'
+    body += f'if [ "$(wc -l < "{asked}" | tr -d " ")" = 1 ]; then {first}; else {then}; fi\nfi\n'
+    stub = engine_scoutctl(tmp_path / "bin" / "scoutctl")
+    stub.write_text(stub.read_text().replace("#!/bin/bash\n", "#!/bin/bash\n" + body, 1), encoding="utf-8")
+    monkeypatch.setenv("SCOUTCTL_BIN", str(stub))
+    return asked
+
+
+def test_an_engine_that_answers_the_second_time_still_gets_the_run_its_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dropped connection while Scout is being updated isn't lost for good."""
+    asked = _engine_that(tmp_path, monkeypatch, "exit 1", ":")
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(
+        scout_dir, first_attempt_output="API Error: Connection closed mid-response.", first_attempt_exit=1
+    )
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    said = (logs / "scout-1.log").read_text()
+    assert result.returncode == 0, said
+    assert _attempts(scout_dir) == 2 and asked.read_text() == "x\n" * 2
+    assert said.count("=== Backoff done after") == 1, "the wait before asking again is the retry's backoff"
+
+
+def test_an_engine_that_crashes_loudly_does_not_hide_a_rejected_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crash = "for i in $(seq 200); do echo traceback line $i >&2; done; exit 1"
+    _engine_that(tmp_path, monkeypatch, crash, crash)
+    scout_dir, logs, script = _vault(tmp_path)
+    fake_bin, record = _notifier_bin(tmp_path)
+
+    _run_with_notifier(
+        script, _scripted_claude(scout_dir, output=AUTH_ERROR, exit_code=1), logs / "scout-1.log", fake_bin
+    )
+
+    assert len(_notifications(record)) == 1, (logs / "scout-1.log").read_text()
+
+
+def test_a_temp_folder_that_cannot_be_used_does_not_cost_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "gone"))
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(
+        scout_dir, first_attempt_output="API Error: Connection closed mid-response.", first_attempt_exit=1
+    )
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    assert result.returncode == 0, (logs / "scout-1.log").read_text()
+    assert _attempts(scout_dir) == 2
+
+
+@pytest.mark.parametrize("output", ["API Error: Connection closed mid-response.", AUTH_ERROR])
+def test_an_engine_that_hangs_is_stopped_and_the_run_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    _engine_that(tmp_path, monkeypatch, "exec sleep 300", "exec sleep 300")
+    monkeypatch.setenv("SCOUT_RUN_FAILURE_TIMEOUT_S", "1")
+    scout_dir, logs, script = _vault(tmp_path)
+    fake_bin, record = _notifier_bin(tmp_path)
+
+    _run_with_notifier(script, _scripted_claude(scout_dir, output=output, exit_code=1), logs / "scout-1.log", fake_bin)
+
+    said = (logs / "scout-1.log").read_text()
+    assert said.count("(scoutctl run-failure: stopped after 1 s) ===") >= 1
+    assert len(_notifications(record)) == (output == AUTH_ERROR)
+    assert ("=== Engine gave no answer" in said) == (output != AUTH_ERROR)
 
 
 @pytest.mark.parametrize(
@@ -1169,9 +1248,9 @@ def test_a_verdict_planted_by_the_session_is_overwritten_or_never_read(tmp_path:
     scout_dir, logs, script = _vault(tmp_path)
     log = logs / "scout-1.log"
     forged = tmp_path / "forged.json"
-    entry = {"at": int(time.time()), "log": log.name, "exit_code": 1, "class": "network"}
-    forged.write_text(json.dumps({"schema": 1, "vaults": {run_failure._key(scout_dir): entry}}), encoding="utf-8")
-    store = run_failure.store_path()
+    entry = {"schema": 1, "at": int(time.time()), "log": log.name, "to": 0, "exit_code": 1, "class": "network"}
+    forged.write_text(json.dumps(entry), encoding="utf-8")
+    store = run_failure.store_path() / run_failure._file_name(scout_dir, log)
     fake = scout_dir / "claude-forges.sh"
     fake.write_text(
         "#!/bin/bash\n"

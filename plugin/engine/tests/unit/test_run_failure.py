@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -173,6 +174,14 @@ def test_the_shell_scripts_keep_no_pattern_list_of_their_own() -> None:
             assert not [ln for ln in code if word in ln and "resets_at" not in ln and "resets-at" not in ln], word
 
 
+def test_the_two_scripts_stop_a_hanging_engine_the_same_way() -> None:
+    found = []
+    for name in ("claude-with-retry.sh.tmpl", "run-outcome.sh.tmpl"):
+        text = (TEMPLATES / "scripts" / name).read_text(encoding="utf-8")
+        found.append(text[text.index("# bounded <seconds>") : text.index("BOUNDED_S=$(( waited / 5 ))\n}\n")])
+    assert found[0] == found[1]
+
+
 # --- other runtimes ---------------------------------------------------------------------------------------------------
 
 
@@ -221,6 +230,31 @@ def test_a_session_that_quotes_an_error_is_judged_by_the_clis_own(vault: Path, q
     """The quote opens a line of the session's answer, word for word as the CLI prints it."""
     answer = f"Yesterday's briefing died. Its log said:\n\n{quoted}\n\nNothing else to report."
     _transcript(vault, _model_row(answer), _error_row("Error: something else broke"))
+    log = _log(vault, f"{answer}\nError: something else broke\n")
+
+    verdict = run_failure.judge_attempt(vault, log, exit_code=1, start=0, name=NAME, started=int(time.time()))
+
+    assert (verdict.failure_class, verdict.retry) == ("unknown", False)
+
+
+@pytest.mark.parametrize("line", [REJECTED, "Not logged in \u00b7 Please run /login"])
+def test_a_message_that_is_only_a_rejected_login_line_never_hides_the_clis_own(vault: Path, line: str) -> None:
+    _transcript(vault, _model_row(line))
+    log = _log(vault, f"{line}\n")
+
+    verdict = run_failure.judge_attempt(vault, log, exit_code=1, start=0, name=NAME, started=int(time.time()))
+
+    assert verdict.why == "login_rejected"
+
+
+@pytest.mark.parametrize(
+    "row",
+    ['{"type": "assistant", "n": ' + "9" * 5000 + "}", '{"type": "assistant", "n": ' + "[" * 200_000, '{"assistant"'],
+    ids=["long-number", "deep", "cut"],
+)
+def test_a_transcript_line_that_cannot_be_read_is_skipped(vault: Path, row: str) -> None:
+    answer = f"Yesterday it said:\n{DROPPED}"
+    _transcript(vault, row, _model_row(answer), row)
     log = _log(vault, f"{answer}\nError: something else broke\n")
 
     verdict = run_failure.judge_attempt(vault, log, exit_code=1, start=0, name=NAME, started=int(time.time()))
@@ -283,10 +317,14 @@ def test_an_attempt_is_judged_on_its_own_bytes(vault: Path) -> None:
     assert verdict.failure_class == "network"
 
 
-def test_a_log_shorter_than_the_offset_is_read_whole(vault: Path) -> None:
-    log = _log(vault, f"{REJECTED}\n")
+@pytest.mark.parametrize("left", [RACE, DROPPED, REJECTED])
+def test_a_log_cut_short_during_the_attempt_is_empty(vault: Path, left: str) -> None:
+    """What is left isn't known to be the attempt's: an earlier one's dropped connection would start another session."""
+    log = _log(vault, f"{left}\n")
 
-    assert run_failure.judge_attempt(vault, log, exit_code=1, start=9999).why == "login_rejected"
+    verdict = run_failure.judge_attempt(vault, log, exit_code=1, start=9999, end=12000)
+
+    assert (verdict.failure_class, verdict.retry) == ("unknown", False)
 
 
 def test_a_long_log_is_read_from_its_end_in_whole_lines(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,7 +397,7 @@ def test_every_way_the_wrapper_gives_up_ends_with_a_line_the_engine_knows() -> N
     loop = text[text.index("end_on_rejected_login() {") :]
     endings = re.findall(r'echo "(=== .*(?:no retry|Retry exhausted).*===)"', loop)
 
-    assert len(endings) == 5 and loop.count('exit "$exit_code"') == 5
+    assert len(endings) == 6 and loop.count('exit "$exit_code"') == 6
     for line in endings:
         said = line.replace("$MAX_ATTEMPTS", "3").replace("$exit_code", "1")
         assert run_failure._ending(["=== other ===", said], 1), said
@@ -381,6 +419,63 @@ def test_the_recorder_gets_the_wrappers_verdict(vault: Path) -> None:
     assert _class(vault, log, now - 30, code=0) == "ok"
 
 
+def test_an_earlier_attempts_verdict_never_names_the_last_ones_failure(vault: Path) -> None:
+    """Attempt 1's was kept, attempt 2's wasn't: called a race, the slot would be offered again."""
+    log = _log(vault, f"{RACE}\n")
+    assert run_failure.remember(vault, log, 1, run_failure.Verdict("auth_race", True, "auth_race"))
+    started = int(time.time()) - 30
+    assert _class(vault, log, started) == "auth_race"
+    with log.open("a", encoding="utf-8") as f:
+        f.write(f"=== Backoff done after 60s ===\n=== Claude retry attempt 2/2 at Tue Dec 22 ===\n{REJECTED}\n")
+
+    assert run_failure.recorded(vault, log, 1, started=started) is None
+    assert _class(vault, log, started) == "oauth_expired"
+
+
+def test_a_retry_line_the_session_printed_itself_does_not_drop_its_verdict(vault: Path) -> None:
+    log = _log(vault, f"=== Claude retry attempt 2/2 at Tue Dec 22 ===\n{RACE}\n")
+    run_failure.remember(vault, log, 1, run_failure.Verdict("oauth_expired", False, "login_rejected"))
+
+    assert _class(vault, log, int(time.time()) - 30) == "oauth_expired"
+
+
+def test_a_verdict_on_a_log_that_was_cut_since_is_ignored(vault: Path) -> None:
+    log = _log(vault, f"{RACE}\n" * 4)
+    run_failure.remember(vault, log, 1, run_failure.Verdict("auth_race", True, "auth_race"))
+    log.write_text(f"{REJECTED}\n", encoding="utf-8")
+
+    assert _class(vault, log, int(time.time()) - 30) == "oauth_expired"
+
+
+def test_a_race_the_wrapper_then_ended_as_a_rejected_login_is_one(vault: Path) -> None:
+    """The second verdict wasn't kept; the wrapper's ending line says what the refresh found."""
+    log = _log(vault, f"{RACE}\n")
+    run_failure.remember(vault, log, 1, run_failure.Verdict("auth_race", True, "auth_race"))
+    with log.open("a", encoding="utf-8") as f:
+        f.write(f"{BANNER}\n    Claude Code's API credentials were rejected.\n")
+
+    assert _class(vault, log, int(time.time()) - 30) == "oauth_expired"
+
+
+@pytest.mark.parametrize(
+    ("line", "klass"),
+    [
+        (DROPPED, "engine_unreachable"),
+        (RACE, "engine_unreachable"),  # as a race the slot would be offered again
+        ("Error: something else", "engine_unreachable"),
+        (LIMIT, "rate_limited"),
+        (REJECTED, "oauth_expired"),
+        ("fatal: Unable to create '.git/index.lock': File exists.", "git_lock"),
+    ],
+)
+def test_a_run_that_stopped_for_want_of_an_answer_says_so_unless_its_cause_stands_by_itself(
+    vault: Path, line: str, klass: str
+) -> None:
+    log = _log(vault, f"{line}\n{_ended('Engine gave no answer')}\n")
+
+    assert _class(vault, log, int(time.time()) - 30) == klass
+
+
 def test_a_verdict_that_is_not_this_runs_is_ignored(vault: Path, tmp_path: Path) -> None:
     now = int(time.time())
     log = _log(vault, f"{RACE}\n")
@@ -399,13 +494,16 @@ def test_a_verdict_that_is_not_this_runs_is_ignored(vault: Path, tmp_path: Path)
     assert run_failure.recorded(other, log, 1, started=now - 30) is None, "another vault's"
 
 
-@pytest.mark.parametrize("text", ["", "[]", '{"schema": 9, "vaults": {}}', '{"schema": 1, "vaults": []}'])
+@pytest.mark.parametrize(
+    "text", ["", "[]", '{"schema": 9}', '{"schema": 1, "to": true}', "[" * 200_000, "[" + "9" * 5000 + "]"]
+)
 def test_a_store_that_cannot_be_read_is_no_verdict(vault: Path, text: str) -> None:
-    store = run_failure.store_path()
-    store.parent.mkdir(parents=True, exist_ok=True)
-    store.write_text(text, encoding="utf-8")
+    log = _log(vault, f"{REJECTED}\n")
+    kept = run_failure.store_path() / run_failure._file_name(vault, log)
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(text, encoding="utf-8")
 
-    assert _class(vault, _log(vault, f"{REJECTED}\n"), int(time.time()) - 30) == "oauth_expired"
+    assert _class(vault, log, int(time.time()) - 30) == "oauth_expired"
 
 
 def test_a_class_that_is_no_class_is_ignored(vault: Path) -> None:
@@ -415,17 +513,32 @@ def test_a_class_that_is_no_class_is_ignored(vault: Path) -> None:
     assert _class(vault, log, int(time.time()) - 30) == "oauth_expired"
 
 
-def test_the_store_keeps_the_newest_vaults(vault: Path, tmp_path: Path) -> None:
+def test_the_store_keeps_the_newest_runs(vault: Path, tmp_path: Path) -> None:
     log = _log(vault, "")
     verdict = run_failure.Verdict("network", True, "network")
-    for i in range(run_failure.STORE_MAX_VAULTS + 2):
+    for i in range(run_failure.STORE_MAX_RUNS + 2):
         v = tmp_path / f"v{i}"
         v.mkdir()
         assert run_failure.remember(v, log, 1, verdict, now=1000 + i)
 
-    kept = run_failure._load()
-    assert len(kept) == run_failure.STORE_MAX_VAULTS
-    assert min(e["at"] for e in kept.values()) == 1002
+        kept = run_failure.store_path() / run_failure._file_name(v, log)
+        os.utime(kept, (1000 + i, 1000 + i))
+
+    left = [json.loads(p.read_text())["at"] for p in run_failure.store_path().iterdir()]
+    assert len(left) == run_failure.STORE_MAX_RUNS and min(left) == 1002
+
+
+def test_two_vaults_saving_at_once_lose_nothing(vault: Path, tmp_path: Path) -> None:
+    other = tmp_path / "Other"
+    other.mkdir()
+    verdict = run_failure.Verdict("oauth_expired", False, "login_rejected")
+    lost = []
+    for i in range(20):
+        log = _log(vault, "", f"scout-{i}.log")
+        with ThreadPoolExecutor(2) as pool:
+            assert all(pool.map(lambda v, log=log: run_failure.remember(v, log, 1, verdict), (vault, other)))
+        lost += [v for v in (vault, other) if run_failure.recorded(v, log, 1, started=1) is None]
+    assert not lost
 
 
 def test_a_store_that_cannot_be_written_only_costs_the_verdict(vault: Path) -> None:
@@ -451,7 +564,7 @@ def test_a_run_cannot_write_the_store_or_the_refresh_lock(
     monkeypatch.setenv("SCOUT_STATE_DIR", str(tmp_path / "state"))
     assert run_failure.store_path() == tmp_path / "state" / hook_paths.RUN_FAILURE_NAME
     assert run_failure.remember(vault, _log(vault, ""), 1, run_failure.Verdict("network", True, "network"))
-    assert run_failure.store_path().is_file()
+    assert run_failure.store_path().is_dir()
 
 
 # --- the commands -----------------------------------------------------------------------------------------------------

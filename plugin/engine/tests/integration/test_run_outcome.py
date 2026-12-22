@@ -701,7 +701,8 @@ def test_a_failing_engine_leaves_resets_at_out(vault: Path, calls: Path, notifie
     )
 
     row = _ledger(vault)[-1]
-    assert row["failure_class"] == "unknown" and "resets_at" not in row  # only the engine names a limit (#937)
+    assert row["failure_class"] == "engine_unreachable" and "resets_at" not in row
+    # Only the engine names a limit (#937).
     assert len(_notifications(notifier[1])) == 1
 
 
@@ -1077,6 +1078,8 @@ def test_events_are_read_only_for_a_named_run_on_another_runtime(vault: Path, ca
 
 # ---------- the wrapper's verdict (#937) ----------
 
+WRAPPER_BANNER = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ===\n"
+
 
 def test_the_wrappers_verdict_names_the_class(vault: Path, outcome: Path) -> None:
     """What only the wrapper knew (a login rejected outside the sandbox) reaches the ledger."""
@@ -1091,15 +1094,12 @@ def test_the_wrappers_verdict_names_the_class(vault: Path, outcome: Path) -> Non
 def test_a_verdict_planted_in_the_vault_is_never_read(vault: Path, outcome: Path) -> None:
     """A run can write in its vault, the log folder included: no file there names the class."""
     log = _log(vault, "Failed to authenticate. API Error: 401\n")
-    forged = {
-        "schema": 1,
-        "vaults": {run_failure._key(vault): {"at": int(time.time()), "log": log.name, "exit_code": 1, "class": "ok"}},
-        "at": int(time.time()),
-        "class": "ok",
-    }
-    for name in (".run-failure.json", hook_paths.RUN_FAILURE_NAME):
-        (vault / ".scout-logs" / name).write_text(json.dumps(forged), encoding="utf-8")
-        (vault / name).write_text(json.dumps(forged), encoding="utf-8")
+    forged = {"schema": 1, "at": int(time.time()), "log": log.name, "to": 0, "exit_code": 1, "class": "ok"}
+    for folder in (vault, vault / ".scout-logs"):
+        store = folder / hook_paths.RUN_FAILURE_NAME
+        store.mkdir()
+        for path in (folder / ".run-failure.json", store / run_failure._file_name(vault, log)):
+            path.write_text(json.dumps(forged), encoding="utf-8")
 
     _record(outcome, "morning-briefing", 1, log)
 
@@ -1110,8 +1110,16 @@ def test_a_verdict_planted_in_the_vault_is_never_read(vault: Path, outcome: Path
     ("text", "klass"),
     [
         ("Failed to authenticate. API Error: 401\n", "oauth_expired"),
-        ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare\n", "unknown"),
-        ("API Error: Connection closed mid-response.\n", "unknown"),
+        ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare\n", "engine_unreachable"),
+        ("API Error: Connection closed mid-response.\n", "engine_unreachable"),
+        (
+            f"{WRAPPER_BANNER}    Re-authenticate.\n",
+            "oauth_expired",
+        ),
+        (
+            f"{WRAPPER_BANNER}=== Engine gave no answer \u2014 no retry (exit 1) ===\n",
+            "engine_unreachable",
+        ),
     ],
 )
 def test_without_an_engine_a_rejected_login_is_still_named(
@@ -1122,3 +1130,15 @@ def test_without_an_engine_a_rejected_login_is_still_named(
     _record(script, "morning-briefing", 1, _log(vault, text), **_env(notifier[0]))
 
     assert _ledger(vault)[-1]["failure_class"] == klass
+
+
+def test_a_hanging_engine_is_stopped_and_the_row_is_still_written(
+    vault: Path, tmp_path: Path, notifier: tuple[Path, Path]
+) -> None:
+    body = '#!/bin/bash\nif [ "$1" = "run-failure" ]; then exec sleep 300; fi\nexit 1\n'
+    script = _install(vault, scoutctl=_script(tmp_path / "hangs" / "scoutctl", body))
+
+    log = _log(vault, "API Error: Connection closed mid-response.\n")
+    _record(script, "morning-briefing", 1, log, **{**_env(notifier[0]), "SCOUT_RUN_FAILURE_TIMEOUT_S": "1"})
+
+    assert _ledger(vault)[-1]["failure_class"] == "engine_unreachable"

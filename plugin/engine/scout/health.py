@@ -691,7 +691,16 @@ _SELF_CLEARING_FIX = {
     "start_timeout": _START_TIMEOUT_FIX,
 }
 
+# Scout's engine didn't answer when the run failed (failure_class engine_unreachable), so nothing could say why, or
+# whether another try would help.
+_ENGINE_UNREACHABLE_FIX = (
+    "Scout's engine (scoutctl) didn't answer when the run failed, so Scout couldn't tell why it failed or whether "
+    "to try again. Run scoutctl bootstrap doctor, and update or reinstall Scout if that fails too. The run's log says "
+    "what Claude Code printed"
+)
+
 _RECURRING_FIX = {
+    "engine_unreachable": _ENGINE_UNREACHABLE_FIX,
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
         "in scout-config.yaml). Compare what the runs cost with that cap, then raise it or move those slots "
@@ -860,7 +869,8 @@ def failed_today_finding(
         since=first,
         summary=summary,
         fix=(
-            f"Read the failed run's log{log_hint}. This clears when "
+            (f"{_ENGINE_UNREACHABLE_FIX}. " if newest.failure_class == "engine_unreachable" else "")
+            + f"Read the failed run's log{log_hint}. This clears when "
             f"{'that schedule' if len(found) == 1 else 'each schedule'} next finishes a run, or run it again now."
         ),
         source="ledger",
@@ -977,6 +987,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     fix=(
                         _SELF_CLEARING_FIX[newest.failure_class]
                         if races
+                        else f"{_ENGINE_UNREACHABLE_FIX}{log_hint}"
+                        if newest.failure_class == "engine_unreachable"
                         else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
                     ),
                     source="ledger",

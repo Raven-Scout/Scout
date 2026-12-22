@@ -22,6 +22,7 @@ the Keychain itself; only the CLI does.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import re
 import signal
@@ -30,7 +31,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import IO, Any
 
 from scout import claude_auth
 
@@ -42,14 +43,16 @@ _KILL_GRACE_SECONDS = 3.0
 # How long a refresh waits for one that is already running, out of its own timeout.
 LOCK_WAIT_SECONDS = 20.0
 _LOCK_POLL_SECONDS = 0.2
+# How long the lock may be held with no live refresh's mark in it before a refresh goes ahead without it.
+_UNMARKED_WAIT_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
 class RefreshResult:
     """``outcome``: ok | rejected | failed | timed_out | skipped. ``reason`` is a short code, never CLI output.
 
-    ``rejected`` means the CLI said the login itself is gone or expired (its auth-failure line):
-    the signal for choosing a token instead. ``failed`` is everything else (network, the race, a
+    ``rejected`` means the CLI said the login itself is gone or expired (its auth-failure line, or
+    a 401): the signal for choosing a token instead. ``failed`` is everything else (network, the race, any 403, a
     missing CLI, another refresh still running, another error), which a later run may well not meet.
     """
 
@@ -96,15 +99,13 @@ def refresh_argv(claude_bin: str) -> list[str]:
 
 def _classify(returncode: int, output: str) -> tuple[str, str]:
     from scout.claude_sign_in import _NETWORK_RE, strip_ansi
-    from scout.health import CLI_AUTH_FAILURE_ERE
-    from scout.run_failure import AUTH_RACE_PATTERN
+    from scout.run_failure import AUTH_RACE_PATTERN, rejected_login_rule
 
     text = strip_ansi(output)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if any(re.search(AUTH_RACE_PATTERN, ln) for ln in lines):
         return "race", "another Claude Code process was refreshing the login at the same moment"
-    auth = re.compile(CLI_AUTH_FAILURE_ERE)
-    if any(auth.search(ln) for ln in lines):
+    if rejected_login_rule(any_403=False).find(lines, returncode):
         return "rejected", "Claude didn't accept the login: sign in to Claude again"
     if any(_NETWORK_RE.search(ln) for ln in lines):
         return "network", "Claude couldn't be reached"
@@ -197,24 +198,90 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=_KILL_GRACE_SECONDS)
 
 
+def _take(fh: IO[bytes]) -> bool:
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _read_mark(fh: IO[bytes]) -> bytes:
+    fh.seek(0)
+    return fh.read(200) or b""
+
+
+def _write_mark(fh: IO[bytes], mark: bytes) -> None:
+    with contextlib.suppress(OSError):
+        fh.seek(0)
+        fh.truncate()
+        fh.write(mark)
+
+
+def _live(mark: bytes) -> bool:
+    """Whether ``mark`` (``<pid> <until, epoch seconds> <nonce>``) is that of a refresh that is still running."""
+    try:
+        pid, until, _nonce = mark.split()
+        if not (0 < int(pid) < 1 << 31 and time.time() < int(until)):
+            return False
+        os.kill(int(pid), 0)
+    except (ValueError, ProcessLookupError):
+        return False
+    except PermissionError:  # some other user's process now has that pid
+        return False
+    return True
+
+
 @contextlib.contextmanager
-def _only_refresh(deadline: float, clock: Callable[[], float]) -> Iterator[str | None]:
-    """None while this is the only login refresh running on the machine, else why it can't be: ``busy`` (another one
-    still held the lock at ``deadline``) or ``lock_failed`` (no lock could be made). Never two at once: they would
-    race for one login."""
-    from scout.claude_sign_in import sign_in_lock
+def _only_refresh(
+    deadline: float, clock: Callable[[], float], *, lasts: float = DEFAULT_TIMEOUT_SECONDS
+) -> Iterator[str | None]:
+    """None when this refresh may go ahead, or ``busy``: another one was still running at ``deadline``. Never two at
+    once: they would race for one login.
+
+    A refresh holds the lock file and writes its mark in it (its pid, and when it is over at the latest: ``lasts``
+    seconds from now). Only a live mark keeps another refresh out. The lock held with no live mark is no refresh, so it
+    only delays this one, by :data:`_UNMARKED_WAIT_SECONDS`; and a lock file that can't be made or opened doesn't stop
+    it at all: a run must not lose its refresh over the lock.
+    """
+    from scout import safe_write
     from scout.kb import hook_paths
 
     path = hook_paths.login_refresh_lock_path(os.environ)
-    while True:
-        with sign_in_lock(path) as refusal:
-            if refusal is None:
-                yield None
-                return
-        if refusal.reason != "busy" or clock() >= deadline:
-            yield refusal.reason
-            return
-        time.sleep(_LOCK_POLL_SECONDS)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fh = safe_write.open_lock(path)  # refuses a planted link, dangling or not
+    except OSError:
+        yield None
+        return
+    mark = f"{os.getpid()} {int(time.time() + lasts) + 1} {os.urandom(8).hex()}".encode()
+    with fh:
+        held, unmarked_since = False, None
+        while True:
+            held = held or _take(fh)
+            now = clock()
+            if _live(_read_mark(fh)):
+                unmarked_since = None
+                if now >= deadline:
+                    yield "busy"
+                    return
+            elif held:
+                _write_mark(fh, mark)
+                break
+            elif unmarked_since is None:
+                unmarked_since = now
+            elif now - unmarked_since >= _UNMARKED_WAIT_SECONDS:
+                _write_mark(fh, mark)
+                time.sleep(_LOCK_POLL_SECONDS)
+                if not _live(left := _read_mark(fh)) or left == mark:  # else another one did the same, and goes first
+                    break
+            time.sleep(_LOCK_POLL_SECONDS)
+        try:
+            yield None
+        finally:
+            with contextlib.suppress(OSError):
+                if _read_mark(fh) == mark:
+                    _write_mark(fh, b"")
 
 
 def refresh_login(
@@ -235,7 +302,8 @@ def refresh_login(
     a caller with a handler of its own (``scout.run_start``) passes False to keep it.
 
     One refresh at a time (:func:`_only_refresh`): while another is running this one waits, at most
-    :data:`LOCK_WAIT_SECONDS` and within ``timeout``, and then gives up as ``failed`` with the reason ``busy``.
+    :data:`LOCK_WAIT_SECONDS` and within ``timeout``, and then gives up as ``failed`` with the reason ``busy``. A lock
+    that no running refresh holds, or that can't be made, never stops it.
     """
     src = dict(os.environ if environ is None else environ)
     if src.get(claude_auth.ENV_VAR):
@@ -249,10 +317,10 @@ def refresh_login(
     with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, stop, contextlib.ExitStack() as held:
         try:
             # The wait for the lock is outside the block that holds stop signals: a stop ends it at once.
-            blocked = held.enter_context(_only_refresh(started + min(LOCK_WAIT_SECONDS, timeout / 2), clock))
+            patience = started + min(LOCK_WAIT_SECONDS, timeout / 2)
+            blocked = held.enter_context(_only_refresh(patience, clock, lasts=timeout + 2 * _KILL_GRACE_SECONDS))
             if blocked is not None:
-                why = "another login refresh was still running" if blocked == "busy" else "its lock couldn't be made"
-                return RefreshResult("failed", blocked, why)
+                return RefreshResult("failed", blocked, "another login refresh was still running")
             with stop_signals_deferred():
                 proc = subprocess.Popen(
                     refresh_argv(claude_bin),
