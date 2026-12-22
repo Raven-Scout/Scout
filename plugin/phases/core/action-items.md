@@ -36,6 +36,15 @@ It runs every mechanical check on today's file, in order, and prints one line pe
 
 Never edit `session-context.json`, and never hide, merge or drop items, to make a check pass.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ## Action Item Categories
 
 Categorize every action item using these levels:
@@ -65,13 +74,58 @@ A task waiting on another task stays in its section with `Depends:`. The deadlin
 
 ### Hard Rule — Deadline-Distance Ceiling
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 Urgency is **capped by how far away the deadline is**. Distance sets a *ceiling*, not a floor. Every task with a real deadline (a Linear due date, a KB task's `deadline`, a date in the ask) says it in its body as `due <date>`. The `tier-ceiling` check reads it there and computes the ceiling, so you don't count days. Past-due tasks follow *Past-Due Tasks Step Down* below.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [agnes]
+---
+
+Urgency is **capped by how far away the deadline is**. Distance sets a *ceiling*, not a floor. Write every real deadline (a Linear due date, a KB task's `deadline`, a date in the ask) in the item's body as `due <date>`, and count the days to it yourself. Past-due tasks follow *Past-Due Tasks Step Down* below.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 **Every dated item gets a task line.** A dated item is new work assigned to {{USER_NAME}} with a deadline: a Linear issue, a KB task, an ask. It goes in the tier its distance allows: 30+ days out in 🟢 Watching, 7–29 days in 🟡 To Do, under 7 days in 🔴 Urgent when the next step is {{USER_NAME}}'s. A far deadline lowers the tier but never removes the item. A dated item that only appears in the Scout Digest or the run notes is a dropped task.
 
 **Tone never promotes.** "Action required", "expiring soon", "final notice" and "limit reached" are alarm words, not urgency, and never lift a task past its ceiling or justify an override. Deprecation and end-of-life notices stay 🟢 Watching until ~2–3 weeks before the cutover, even where the ceiling would allow 🟡. Escalation (under Knowledge Graph Personal Tasks) raises a task as its deadline nears; the ceiling stops a distant one from leading the list.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 The `tier-ceiling` check (*Pre-Commit Checks*) names each task above its ceiling, each 🟡 task under 3 days out whose next step is {{USER_NAME}}'s (it goes to 🔴; one that only waits, `waiting on <who> since <date>`, stays), and each pre-fetched dated Linear issue assigned to {{USER_NAME}} (`linear_assigned_due`) with no task line. Move or add each, or fix a wrong due date. If one really belongs where it is, add `- Ceiling override [#TAG] — <reason>` (`[PROJ-123]` for an issue) to this run's 🪵 Run notes entry.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 ### Hard Rule — Past-Due Tasks Step Down
 
@@ -84,6 +138,14 @@ The runner does the counting. `.scout-cache/session-context.json` → `past_due_
 - **`park`** (14 days after that line, still with no news): move it to 🅿️ Parked as it is, without editing its text. The board shows it as on hold, and `fit` later moves it to the backlog (*The Backlog and the Budget*).
 
 **New evidence restarts the count**: a reply, a PR or ticket update, a meeting mention, a comment from {{USER_NAME}}. Record it as a dated line in the context note and place the task under the usual rules again, even if it is parked. {{USER_NAME}} answering "still want this?" is evidence: yes means re-place it (with a new due date, if they give one); no means close it: tick it into ✅ Recently Completed with the answer as evidence. The count reads every dated note line as evidence except the step-down line, so never add a dated line that only says nothing happened. A task snoozed past today isn't listed: the snooze is {{USER_NAME}}'s decision.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 The `demotion` check (*Pre-Commit Checks*) names each past-due task off its branch.
 
@@ -149,6 +211,15 @@ All action items files must include `[[wikilinks]]` to any KB files referenced b
 
 Every `- [ ]`/`- [x]` line MUST carry a `[#TAG]`, and no two open tasks share one: the `tags` check (*Pre-Commit Checks*) names each line without one and each tag on two open tasks. Give a legacy line its tag on first touch, or run the idempotent `scripts/scoutctl action-items backfill-prefixes "$DAILY_FILE"`.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ### Hard Rule — Clean Title, Prose Body, Refs Block
 
 The **bold segment is the human-readable title** and must read as a short natural imperative phrase — what to do, in plain words. It is **one line of at most 80 characters** (about 12 words): the app shows it in bold, so a longer one turns a list into paragraphs. Detail goes in the body, evidence in the note.
@@ -163,7 +234,24 @@ The bold title MUST NOT contain any of:
 
 The **body** (after the ` — ` separator) is short human prose: the next step, with its status and dates, in at most two short sentences (about 25 words). A task stepped down under *Past-Due Tasks Step Down* carries its due date and "still want this?" instead. Write a date as a date (`due Oct 3`), never as an age that changes every day (`4 days overdue`, `now 5 days past`). Say what the work does and what breaks or waits without it. Never give a bare PR number as the reason, and never refer to internal context ("you asked session X…"). The `Action:` board field is only the 1–3-word form of that next step. Quotes, sources and longer context go in the item's note, `action-items/context/<TAG>.md`. Entity wikilinks (`[[people/alex|Alex]]`) may appear inline in the body ONLY where a name reads naturally in a sentence. Bare machine ids never appear in the body prose.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 The `titles` check (*Pre-Commit Checks*) names each title over 80 characters that is new or changed since the most recent earlier daily file, this run's 5 longest carried 🔴 titles, and a 💡 Today's Focus over 5 bullets or with a bullet over 300 characters. Shorten each named title, keeping its `[#TAG]` and every fact (move them into the body or the note). A rewording restarts the item's stale clock, so leave other carried titles until a run touches the item for a real reason.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 **All machine refs go in ONE `- Refs:` sub-bullet** directly under the task line, ` · `-separated: Linear ids, GitHub refs, Slack permalinks, cross-reference hashtags, and entity wikilinks that are pure references (not part of a sentence). Omit the sub-bullet when a task has no refs.
 
@@ -172,6 +260,14 @@ Good vs bad (anonymized):
     ✅  - [ ] [#REPLYX] **Reply to Alex about her purchase question** — She said 1/8–1/2; still open per the sweep. Loop in [[people/priya|Priya]] on onboarding.
     ✅    - Refs: [[people/alex]] · [[PROJ-3026]] · example-org/repo#7056 · #XREF
     ❌  - [ ] [#REPLYX] 🟡 **Reply to Alex — purchase Q still open (Thu 4:55 PM: "1/8 to 1/2") PROJ-3026** _(carries)_ — …
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 ### Hard Rule: Plan Markers Carry Verbatim
 
@@ -235,6 +331,15 @@ The app's topic board reads a few machine sub-bullets that a section can't expre
 - Give every entry the link to the thing itself whenever one exists. The link is how the entry is recognised: an entry without one is keyed by its exact text, so rewording it brings a dismissed entry back.
 - `action-items/dismissed.md` lists the entries the user closed, by link or else by text. Never re-add a listed entry, and never write that file yourself. It closes only that Inbox or Loose ends entry: it says nothing about tasks, so keep tracking any task for the same link as usual. `scoutctl action-items materialize` also drops listed entries when it carries a day forward.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ### Hard Rule — Trim by Demotion, Never by Omission
 
 When the list grows long, achieve focus by **reprioritizing**, never by hiding items from view. "Don't overwhelm me" and "don't drop my items" are both real constraints — resolve the tension by demotion *within* view, not omission *from* view.
@@ -242,6 +347,14 @@ When the list grows long, achieve focus by **reprioritizing**, never by hiding i
 1. Keep a tight, time-bound **🔴 Urgent** set at the top.
 2. Demote lower-priority open items from 🔴 to 🟡 and reorder within 🟡 — {{USER_NAME}} can scan a long, ordered list and ignore the bottom; he cannot recover items that aren't rendered at all. Never demote {{USER_NAME}}'s own work into 🟢 Watching: that section means the next step is someone else's. The one way down to 🅿️ Parked is *Past-Due Tasks Step Down*.
 3. Mark an item `[unverified]` or drop it **only** when {{USER_NAME}} has explicitly said so (reply, reaction, or an inline `//==<<` directive).
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 The two exceptions are the deterministic stale-item archive and the backlog below. Neither is an omission, and you must not undo either.
 
@@ -264,7 +377,37 @@ An open item whose block (the task line plus its indented sub-bullets) has not c
 
 `scripts/scoutctl action-items archive-stale` (`--dry-run` lists what would move) applies the rule to an existing file, e.g. after a manual cleanup.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [agnes]
+---
+
+### Hard Rule — The Backlog and the Budget
+
+The action list holds today's work: 🔴, personal tasks, and the 🟡 and 🟢 tasks due within 14 days (overdue counts as due). The other open tasks are in `action-items/backlog.md` in the clone, if there is one: read it too. Bring a backlog task into your list when this run found new evidence on it, or when it is now due within 14 days. Leave the rest there, and say how many in one line under 🟡: `Backlog: N more open tasks`. An item the previous list already shows stays in yours, whatever its date.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 **Every open carried item MUST be rendered as its own `- [ ]` checkbox row in exactly one section.** Summary lines like "…plus the standing backlog (#A, #B, … etc.) — carried unchanged" are **FORBIDDEN** as a substitute for rendering individual items. An `etc.` that hides open items reads as a drop from {{USER_NAME}}'s perspective even when the IDs technically persist inside the prose string.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 **Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run (open before, ticked today) and those auto-archived today. It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows. A drop {{USER_NAME}} asks for (a `//==<<` directive, a reply, a reaction) is a closure: tick it into ✅ Recently Completed with the directive or reply as evidence. A ✅ row carried from an earlier day closes nothing today. Its last line lists the ids the dropoff audit below must account for.
 
@@ -281,9 +424,26 @@ The count-guard catches *how many* dropped; this catches *which*. The `continuit
 
 The `review-requests` check (*Pre-Commit Checks*) lists each review request the runner pre-fetched into `.scout-cache/session-context.json` that today's file does not account for. An item accounts for a request when its line or its `- Refs:` line names the PR as `owner/repo#N` or by its URL. So does a skip line with a reason, or {{USER_NAME}} having dismissed the PR's link. A request sent only to a team counts like any other. For each listed `owner/repo#N`, run `gh pr view N --repo owner/repo --json state,author,headRefName,reviewRequests,isDraft`, classify it with the three-bucket rule in the GitHub connector phase, and place it in its bucket's section with `owner/repo#N` in its `- Refs:` line. A request sent only to a team goes to 🟢 Watching (see *🔴 and 🟡 Are {{USER_NAME}}'s Move*). Only when it should not be an item at all (it merged or closed since the fetch, say), write this line under this run's 🪵 Run notes entry instead: `  - Skipped review request owner/repo#N — <reason>`. On a `weekend-briefing`, the reason may be `weekend scope`: the next weekday consolidation places it.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ### Hard Rule — Leave-State Compose Gate
 
 Before generating any action item that names a specific person as the next-action owner (a 🟢 Watching item, since the next step is theirs), check their leave state. If `.scout-cache/session-context.json` has today's `generated_at` and lists them in `people_context.on_leave`, that is the answer: `leave` (with `since`/`until`) or `departed` means apply the gate below without a lookup, and `active_status_block` means read their note first. Not being listed proves nothing (the precompute only finds positive signals), so for anyone else, or when the file is missing or from another day, read the note: `scripts/scoutctl kb resolve <name>` finds it, `scripts/scoutctl kb read <path>` reads it. (`people_context.relevant` gives each person today's items name with `role`, `team`, `managers` and `reports`.) If it carries an active leave/out-of-office state (a `status:` containing `leave`/`oof`/`vacation`/`paternity`/`maternity`, a dated leave block overlapping today, or a 🚨/`### ACTIVE STATUS` body header) — do NOT assign them as the owner. Keep it in 🟢 and add `(on leave through <date>; auto-resume on return)`, unless the action item is itself about *responding to* that leave. This prevents assigning work to someone Scout already knows is away.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 Whenever you flip an item from `[ ]` to `[x]` — or process a {{USER_NAME}}-authored `[x]`, an inline `//==<<` close-out directive ("close this out", "I don't need this anymore", "move to completed"), or a close-it-out reply — you MUST, in the same write:
 
@@ -305,6 +465,15 @@ A `  - delegate-<id>:` comment is that agent's text (privacy phase): never a clo
 
 **Pre-commit audit:** no `[x]` row may sit outside ✅ Recently Completed. The `checked-rows` check (*Pre-Commit Checks*) names each one: migrate it, or end it with `_(kept intentionally — <reason>)_`.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ### Hard Rule — Transcript-Derived Names Must Pass an Ontology Match
 
 Auto-transcribed sources (Granola, Gemini/Drive auto-notes, Fathom recaps, meeting summaries) frequently mis-hear names. **Never** write a transcribed name into action items, KB, or a DM without first resolving it against the knowledge graph. For every name-shaped token from a transcribed source:
@@ -319,7 +488,24 @@ cd {{SCOUT_DIR}} && scripts/scoutctl kb name-lookup "<Token>" --lookup-type any
 - **Fuzzy match** (within threshold ≈ Levenshtein-2 / phonetic-equivalent) → use that entity, append a `[name-fuzzy-resolved]` marker.
 - **No match** → write at most "Contact person matching '<verbatim-token>' (no KB match — please confirm)" and route a `[transcript-drift]` entry to `review-queue.md`. **NEVER elevate an unresolved transcribed name to a 🔴 headline** — 🟡 with the explicit "no KB match" framing is the ceiling.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 If {{USER_NAME}} corrects a name ("who is X?", "X doesn't exist", "this is hallucinated"), bind the misheard form to the correct entity as a "known transcription drift" note so it resolves next time.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 ## Knowledge Graph Personal Tasks
 
@@ -329,7 +515,24 @@ Query the knowledge graph for personal tasks and deadlines:
 cd {{SCOUT_DIR}} && scripts/scoutctl kb query --type task --exclude-status "completed,cancelled"
 ```
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 Each result carries its label; a `[private]` task renders in the daily file as usual (an owner-only surface) and keeps its label into the wrap, where the privacy phase decides which channel may name it.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 **Never query a bare `--type task`:** it returns finished tasks too, and completed work resurfaces as open. Exclude the terminal statuses as above (live ones vary: `open`, `in-progress`, `scheduled`, …). Narrow with `--domain personal|work`, `--status <s>` or `--deadline-before <ISO-date>`.
 
@@ -342,6 +545,14 @@ For the morning briefing, focus on:
 3. **Birthday alerts** — check if any person entity has a `birthday` field matching today's month/day. If so, add a reminder to the action items.
 
 Personal tasks appear in the action items file in a **Personal** section after work items.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 During consolidation, also check for completion signals:
 - If any personal task has a `completion_signal: gmail_confirmation`, check Gmail for matching confirmations. If found, update the entity file's `status` to `completed` and add `completed_date`.
@@ -364,6 +575,36 @@ cd {{SCOUT_DIR}} && python3 scripts/recurring-task-status.py --date YYYY-MM-DD
 python3 scripts/recurring-task-status.py --date "<today>" \
     --last-completed <entity-slug>=<YYYY-MM-DD>
 ```
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [agnes]
+---
+
+## Recurring-Task Cadences
+
+A standing commitment, such as a weekly status update, is due because of its day, not because something happened. If the clone has a `knowledge-base/recurring-tasks/` folder, work out what is due, with today's date written in:
+
+```bash
+cd {{SCOUT_DIR}} && python3 scripts/recurring-task-status.py --date YYYY-MM-DD
+```
+
+It only reads. For each row it calls `due` or `overdue`, look for the real completion first, in a source you can read (a project update, a sent message). If you find one, run the script again with `--last-completed <slug>=<YYYY-MM-DD>`.
+
+If the script exits non-zero, the check did not run, which is not the same as nothing being due. Don't make an action item of its error. List the notes with `scripts/scoutctl kb query --type recurring_task`, take each one whose `cadence` plainly falls today, and say in the briefing that the check did not run.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 For each entity the script returns:
 
@@ -397,6 +638,14 @@ For each carryover item from the previous action-items file:
 - **Prepare for Z** — [meeting coming up, deadline approaching]
 ```
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 This is the file-side counterpart of the wrap-DM continuity line (see the notification phase) — the DM opens with the throughline; this section carries the reasoning.
 
 **Day-planning line.** When the engine advertises `planning_v1` (`scripts/scoutctl manifest show`), add at most one Focus bullet from the session context's `day_counts` (`scripts/scoutctl action-items list --json --with-plan --include-done` when it is missing):
@@ -404,6 +653,15 @@ This is the file-side counterpart of the wrap-DM continuity line (see the notifi
 - otherwise, `scheduled_today` is 0 -> `**Plan the day**: run /scout-plan (N open to-dos, none scheduled)`, N = `open_todos`.
 
 Skip it in weekend briefings and when the user has already planned today.
+
+---
+phase: core
+name: action-items
+slot: cross-check
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 ## Mandatory Cross-Check
 
@@ -422,6 +680,14 @@ Every check your connectors allow MUST run on each candidate before it is writte
 **Meeting transcripts and messages are signals, not facts.** Every action item candidate must be verified against other available sources before being written down. A meeting transcript saying "{{USER_NAME}} will do X" does not mean X is a valid action item — it means X is a *candidate* that must survive the cross-check.
 
 **{{USER_NAME}}'s own actions are the most important signal.** What {{USER_NAME}} has actually DONE (messages sent, meetings cancelled, code committed, PRs submitted) always takes priority over what notes say they should do. If a meeting transcript says "{{USER_NAME}} will send the proposal" but {{USER_NAME}} already sent it (found in outbound messages or sent mail), the item is Done, not To Do.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
 
 ## Per-Item Reconciliation (Consolidation Mode)
 
