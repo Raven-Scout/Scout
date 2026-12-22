@@ -52,6 +52,15 @@ Use `gmail_search_messages` to find recent emails in the inbox. Prioritize:
 3. **Replies to threads {{USER_NAME}} started** — these may contain answers or follow-ups to {{USER_NAME}}'s outbound emails
 4. **Calendar-related emails** — meeting invites, RSVPs, agenda shares (cross-reference with Calendar connector)
 
+---
+phase: connector
+name: email
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: email
+runs_in: [laptop, agnes]
+---
+
 ### Cold Outreach Filter
 
 **Do NOT surface cold outreach emails, vendor marketing, or unsolicited sales emails as action items.** Apply these heuristics:
@@ -66,6 +75,14 @@ Use `gmail_search_messages` to find recent emails in the inbox. Prioritize:
 
 Automated/transactional alerts — credential & token expiry, quota/spend thresholds, usage metrics, billing milestones, scheduled-maintenance notices — are **informational by default**: file them under **Watching** (🟢), never To Do or Urgent on tone alone. Promote one only when there is an *imminent functional impact*: a production credential expiring within days that breaks an active workflow, or a hard shutoff with a near deadline. The alert's own language ("action required", "expiring soon", "limit reached") is not urgency — evaluate the actual deadline and whether anything {{USER_NAME}} relies on would actually break. Test/dev/non-production credentials and routine threshold notices stay 🟢.
 
+---
+phase: connector
+name: email
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: email
+---
+
 ### What to Record
 
 For each legitimate inbound email:
@@ -75,9 +92,26 @@ For each legitimate inbound email:
 - **Whether {{USER_NAME}} already replied** (check sent mail for a response in the same thread)
 - **Urgency** — explicit deadline, tone, or sender importance
 
+---
+phase: connector
+name: email
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: email
+runs_in: [laptop, agnes]
+---
+
 ### Drill Active Threads — Don't Trust the Snippet
 
 `gmail_search_messages` returns a preview snippet of just *one* message in a thread — often not the latest. On any thread that has been replied to since the last run, the snippet you get is *not* the latest message; the reply you're looking for may already be sitting in the thread tail. **Never assert a thread's state — "still no reply", "awaiting X", "unanswered" — from the search snippet alone.** Inbound replies that land *between* {{USER_NAME}}'s own outbound messages are the classic miss: a `from:me`-only or snippet-only scan is structurally blind to them.
+
+---
+phase: connector
+name: email
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: email
+---
 
 For every thread returned by search, you MUST fetch the **full thread** (`get_thread`) and read the full message list when ANY of these is true:
 
@@ -96,6 +130,7 @@ name: email
 slot: query
 mode: [briefing]
 requires: email
+runs_in: [laptop, agnes]
 ---
 
 ## Email Query — Briefing Data Gathering

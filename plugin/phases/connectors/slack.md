@@ -108,6 +108,7 @@ name: slack
 slot: query
 mode: [briefing]
 requires: slack
+runs_in: [laptop, agnes]
 ---
 
 ## Slack Query — Briefing Data Gathering
@@ -139,6 +140,7 @@ name: slack
 slot: cross-check
 mode: [consolidation, briefing]
 requires: slack
+runs_in: [laptop, agnes]
 ---
 
 ## Slack Cross-Check

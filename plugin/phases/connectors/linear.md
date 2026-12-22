@@ -20,11 +20,28 @@ Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER
 - **Re-fetch fast-moving issues at compose time:** any issue you're about to cite with a state framing ("In Review", "blocked") must be re-read at compose time, not carried from cache (mirrors the Gmail/Pattern #43 rule).
 - **Before committing**, the action-items phase's `scoutctl action-items precommit` runs the `linear-delta` check. A FAIL names what's missing: add it and run it again.
 
+---
+phase: connector
+name: linear
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: linear
+runs_in: [laptop, agnes]
+---
+
 ### Project-Update Polling for {{USER_NAME}}-Led Projects (leadership pings)
 
 `list_issues` + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, call `get_status_updates` (and `list_comments` on the project) for updates since the last run.
 
 **Leadership-ping headline rule:** if a project-update comment on {{USER_NAME}}'s own project comes from someone with a managerial/leadership relationship to {{USER_NAME}} (`.scout-cache/session-context.json` → `people_context.owner_managers` lists them, from the ontology's `manages`/`managed_by`/`reports_to` relations, when its `generated_at` is today; for someone not listed, or with no file from today, check `people.md` or `scripts/scoutctl kb related <person>`), auto-promote it to the run summary's 🔴 headline — a manager's ask on {{USER_NAME}}'s project is the highest-priority inbound signal and must not be buried.
+
+---
+phase: connector
+name: linear
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: linear
+---
 
 ### Status Changes
 
@@ -62,6 +79,7 @@ name: linear
 slot: query
 mode: [briefing]
 requires: linear
+runs_in: [laptop, agnes]
 ---
 
 ## Linear Query — Briefing Data Gathering
@@ -93,6 +111,7 @@ name: linear
 slot: cross-check
 mode: [consolidation, briefing]
 requires: linear
+runs_in: [laptop, agnes]
 ---
 
 ## Linear Cross-Check
