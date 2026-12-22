@@ -20,7 +20,7 @@ struct RunSkipLineTests {
          .skippedSandbox),
         ("=== agent runtime claude-code refused here (exit 2; see above, or scoutctl agent-runtime check) — skipping this run ===",
          .skippedRuntime),
-        ("[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, or may be, and its agent runtime couldn't be resolved (see above). Skipping this run: it never moves to Claude Code",
+        ("[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, or may be, and its agent runtime couldn't be resolved (see above). Skipping this run instead of moving it to Claude Code",
          .skippedRuntime),
         ("=== model resolve failed for other-runtime — skipping this run (opus is Claude Code's) ===",
          .skippedRuntime),

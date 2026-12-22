@@ -229,36 +229,56 @@ _scout_yaml_child() {
         }' "$1"
 }
 
+# scout_may_run_local: 0 when this vault may have a run on a local model: the owner's consent record holds one for
+# it, or the record is there and can't be read (consent.may_run_local in the engine answers the same way).
+scout_may_run_local() {
+    local record="${HOME:-}/.local/state/scout/provider-consent.json" answer
+    [ -e "$record" ] || return 1
+    answer="$(python3 -I -S - "$record" "$SCOUT_DIR" 2>/dev/null <<'PY'
+import json, os, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+entry = data["vaults"].get(os.path.realpath(sys.argv[2]), {}) if data["schema"] == 1 else None
+print("yes" if "local" in entry.get("providers", {}) else "no")
+PY
+    )" || return 0
+    [ "$answer" != no ]
+}
+
 # scout_skip_unresolved_local <SCOUT_AGENT_RUNTIME as the run was started with>: records the skip and ends the
 # run when it was meant for a local model; returns when it wasn't, and the runner goes on to claude-code.
 #
 # Meant for one: the name set for it (the environment, the slot, then agent_runtimes.default, as the engine
 # looks) reads like claude-code-local, a typo in it included. When no name can be read, or it is like no
-# runtime's, the owner's consent record decides: with a local model consented to, this may be its slot, so it is
-# skipped; without one, no local run was ever allowed here, and the runner does what it always did.
+# runtime's, the owner's consent record decides: with a local model consented to for this vault, this may be its
+# slot, so it is skipped; without one, no local run was ever allowed here, and the runner does what it always did.
+# No name read isn't the same as none set: this reads lines, not YAML (a merge key, a value on the next line).
 scout_skip_unresolved_local() {
-    local name="$1" unread="" record="${HOME:-}/.local/state/scout/provider-consent.json" has=0
+    local name="$1" unread=""
     local schedule="$SCOUT_DIR/.scout-state/schedule.yaml" config="$SCOUT_DIR/scout-config.yaml"
     if [ -z "$name" ] && [ -e "$schedule" ]; then
         name="$(_scout_yaml_child "$schedule" "$MODE" agent_runtime 2>/dev/null)" || unread=1
+        # The slot's own line isn't there, but a local model is named somewhere in the file: maybe for this slot.
+        if [ -z "$name" ] && grep -qiE 'claude[-_]?code[-_]?loc' "$schedule" 2>/dev/null; then unread=1; fi
     fi
     if [ -z "$name" ] && [ -e "$config" ]; then
         name="$(_scout_yaml_child "$config" agent_runtimes default 2>/dev/null)" || unread=1
     fi
     name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
     case "$name" in
-        claude-code | claude_code | claudecode | claude | anti* | agy* | codex* | gemini*) return 0 ;;
-        *loc* | claude-code[-_]*) SCOUT_AGENT_RUNTIME=claude-code-local ;;
+        *loc*) SCOUT_AGENT_RUNTIME=claude-code-local ;;
+        claude-code | claude_code | claudecode | claude | anti* | agy* | codex* | gemini*)
+            if [ -z "$unread" ] || ! scout_may_run_local; then return 0; fi
+            SCOUT_AGENT_RUNTIME=""
+            ;;
         *)
-            [ -n "$name$unread" ] || return 0  # nothing is set: it is a claude-code run
-            # 1 is "no local consent"; a record that can't be read (2) may hold one.
-            grep -q '"local"' "$record" 2>/dev/null || has=$?
-            if [ "$has" -eq 1 ] || [ ! -e "$record" ]; then return 0; fi
+            scout_may_run_local || return 0
             SCOUT_AGENT_RUNTIME=""
             ;;
     esac
     export SCOUT_AGENT_RUNTIME
-    echo "[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, or may be, and its agent runtime couldn't be resolved (see above). Skipping this run: it never moves to Claude Code" >> "$LOG_FILE"
+    echo "[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, or may be, and its agent runtime couldn't be resolved (see above). Skipping this run instead of moving it to Claude Code" >> "$LOG_FILE"
     scout_record_skip skipped_runtime
     exit 0
 }

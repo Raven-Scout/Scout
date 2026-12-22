@@ -78,6 +78,24 @@ def _write(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
+def may_run_local(vault: Path, *, env: Mapping[str, str] | None = None) -> bool:
+    """Whether a run on *vault* may have been set to a local model: the record holds a ``local`` entry for it, or it
+    is there and can't be read. For telling a slot that was never local from one Scout can't tell; it consents to
+    nothing. ``scout_may_run_local`` (``scout-lock.sh``) answers the same way."""
+    try:
+        data = json.loads(record_path(env).read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    vaults = data.get("vaults") if isinstance(data, dict) and data.get("schema") == SCHEMA else None
+    if not isinstance(vaults, dict):
+        return True
+    entry = vaults.get(_vault_key(vault), {})
+    providers = entry.get("providers", {}) if isinstance(entry, dict) else None
+    return not isinstance(providers, dict) or "local" in providers
+
+
 def _normalise(provider: str) -> str:
     p = provider.strip().lower()
     if not p or not all(c.isalnum() or c in "-_." for c in p):
@@ -224,6 +242,7 @@ __all__ = [
     "is_consented",
     "local_target",
     "overlay_providers",
+    "may_run_local",
     "record_path",
     "recorded",
     "revoke",

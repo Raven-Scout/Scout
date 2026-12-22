@@ -17,8 +17,8 @@
   - A run is skipped when the server isn't answering (`endpoint_unavailable`), or doesn't say that it runs the model
     on this machine (`model_not_local`): Ollama's cloud models, a proxy and a gateway are refused. Run health says
     why. Scout doesn't start the server.
-  - A slot set to a local model never moves to Claude Code when its runtime can't be resolved: the run is skipped
-    (`local_unresolved`).
+  - When a run's agent runtime can't be read, the run is skipped (`local_unresolved`) if it is set to a local model,
+    or may be because you consented to one for this vault. Otherwise it runs on Claude Code as before.
   - A local run has no claude.ai connectors and no spend cap, so the run timeout and daily token ceiling apply. Its
     usage row keeps the tokens and records $0, so the budget ignores it. A Lab experiment it starts can't make metered
     model calls, since those go to Anthropic. An error from its server isn't reported as a Claude login or limit.

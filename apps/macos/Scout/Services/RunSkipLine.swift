@@ -24,7 +24,7 @@ nonisolated enum RunSkipLine {
         (#"^=== agent runtime .*daily token ceiling.*skipping this run"#, .skippedBudget),
         // `=== agent runtime X refused here (exit N; …) — skipping this run ===`
         (#"^=== agent runtime .*skipping this run"#, .skippedRuntime),
-        // `[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, … Skipping this run: …`
+        // `[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, … Skipping this run …`
         (#"^\[scout:agent-runtime\] local_unresolved:.*skipping this run"#, .skippedRuntime),
         // `=== model resolve failed for X — skipping this run (…) ===`
         (#"^=== model resolve failed\b.*skipping this run"#, .skippedRuntime),

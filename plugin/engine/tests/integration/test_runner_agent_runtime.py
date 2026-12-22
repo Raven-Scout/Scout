@@ -252,6 +252,16 @@ def _slot(scout_dir: Path, slot_key: str, runtime: str | None, *, also: str = ""
     )
 
 
+def _consent(tmp_path: Path, vault: Path, provider: str = "local") -> None:
+    """The owner's consent record, in the run's HOME, for *vault*."""
+    record = tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"consented_at": "2026-12-12T00:00:00Z"}
+    if provider == "local":
+        entry |= {"endpoint": "http://127.0.0.1:9931", "model": "inkling-2-mini"}
+    record.write_text(json.dumps({"schema": 1, "vaults": {str(vault.resolve()): {"providers": {provider: entry}}}}))
+
+
 def _run_unresolved(tmp_path: Path, script: Path, slot_key: str, **extra: str) -> None:
     """A run whose runtime the engine can't resolve, with a HOME of its own for the consent record."""
     (tmp_path / "home").mkdir(exist_ok=True)
@@ -319,10 +329,7 @@ def test_an_unreadable_config_skips_only_where_a_local_model_is_consented_to(tmp
     config = scout_dir / "scout-config.yaml"
     config.write_text("agent_runtimes:\n  default: claude-code-local\n", encoding="utf-8")
     config.chmod(0)
-    record = tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json"
-    record.parent.mkdir(parents=True)
-    providers = {"local" if consented else "openai": {"consented_at": "2026-12-12T00:00:00Z"}}
-    record.write_text(json.dumps({"schema": 1, "vaults": {"/v": {"providers": providers}}}), encoding="utf-8")
+    _consent(tmp_path, scout_dir, "local" if consented else "openai")
     try:
         _run_unresolved(tmp_path, script, "research")
     finally:
@@ -334,18 +341,76 @@ def test_an_unreadable_config_skips_only_where_a_local_model_is_consented_to(tmp
         assert _outcomes(scout_dir)[-1]["agent_runtime_fallback"] == "resolve_failed"
 
 
-@pytest.mark.parametrize("runtime", ["antigravty", "codexx", "claude-code", None])
-def test_every_other_slot_still_falls_back(tmp_path: Path, runtime: str | None) -> None:
-    """Even beside a slot set to a local model, and with one consented to."""
+@pytest.mark.parametrize("consent", ["none", "another vault's", "this vault's"])
+@pytest.mark.parametrize("runtime", ["antigravty", "codexx", "claude-code", "claude-code-2", None])
+def test_every_other_slot_still_falls_back(tmp_path: Path, runtime: str | None, consent: str) -> None:
+    """Even beside a slot set to a local model. With one consented to for this vault, only a slot whose own name says
+    it is another runtime's does."""
     scout_dir, script, _calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
     _slot(scout_dir, "research", runtime, also="  night:\n    type: research\n    agent_runtime: claude-code-locl\n")
-    record = tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json"
-    record.parent.mkdir(parents=True)
-    record.write_text('{"vaults": {"/v": {"providers": {"local": {}}}}}', encoding="utf-8")
+    if consent != "none":
+        _consent(tmp_path, scout_dir if consent == "this vault's" else tmp_path / "other")
     _run_unresolved(tmp_path, script, "research")
+    if consent == "this vault's" and runtime in ("claude-code-2", None):
+        _assert_skipped_local(scout_dir, _calls, argv_file)
+        return
     assert argv_file.exists()
     row = _outcomes(scout_dir)[-1]
     assert (row["agent_runtime"], row["agent_runtime_fallback"]) == ("claude-code", "resolve_failed")
+
+
+@pytest.mark.parametrize("default", ["", "agent_runtimes:\n  default: claude-code\n"])
+@pytest.mark.parametrize("how", ["merge key", "next line", "alias"])
+def test_a_local_runtime_the_line_reader_misses_is_skipped(tmp_path: Path, how: str, default: str) -> None:
+    """The runner reads lines, not YAML. With a local model consented to, no answer is "can't tell", not "Claude"."""
+    scout_dir, script, calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _slot(scout_dir, "research", None)
+    text = {
+        "merge key": "x: &x {agent_runtime: claude-code-local}\nslots:\n  research:\n    <<: *x\n    type: research\n",
+        "next line": "slots:\n  research:\n    agent_runtime:\n      claude-code-local\n    type: research\n",
+        "alias": "x: &x claude-code-local\nslots:\n  research:\n    agent_runtime: *x\n    type: research\n",
+    }[how]
+    (scout_dir / ".scout-state" / "schedule.yaml").write_text(text, encoding="utf-8")
+    (scout_dir / "scout-config.yaml").write_text(default or "instance_name: Scout\n", encoding="utf-8")
+    _consent(tmp_path, scout_dir)
+    _run_unresolved(tmp_path, script, "research")
+    _assert_skipped_local(scout_dir, calls, argv_file)
+
+
+@pytest.mark.parametrize("record", ["{not json", '{"schema": 2, "vaults": {}}', "[]"])
+def test_a_consent_record_that_cant_be_read_may_hold_one(tmp_path: Path, record: str) -> None:
+    scout_dir, script, calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _consent(tmp_path, scout_dir)
+    (tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json").write_text(record, encoding="utf-8")
+    _run_unresolved(tmp_path, script, "research")
+    _assert_skipped_local(scout_dir, calls, argv_file)
+
+
+@pytest.mark.parametrize("consent", ["local", "openai", None])
+def test_a_config_that_doesnt_load_never_moves_a_local_slot_to_claude_code(tmp_path: Path, consent: str | None) -> None:
+    """The real engine's resolver: a file that doesn't load used to give the packaged default, claude-code."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    subprocess.run(["git", "init", "-q", str(scout_dir)], check=True)
+    claude = _stub_claude(tmp_path)
+    scoutctl = _engine_scoutctl(tmp_path, scout_dir, claude)
+    script = _render(TEMPLATES / "run-research.sh.tmpl", scout_dir, str(scoutctl), str(claude))
+    argv_file = _stub_wrapper(scout_dir)
+    broken = "agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n"
+    (scout_dir / "scout-config.yaml").write_text(broken, encoding="utf-8")
+    if consent:
+        _consent(tmp_path, scout_dir, consent)
+    env = {"PYTHONPATH": str(ENGINE), **runner_state_env(tmp_path)}
+    _run_unresolved(tmp_path, script, "research", **env)
+    if consent == "local":
+        assert not argv_file.exists()
+        assert "a model on this machine is consented to for this vault" in _log(scout_dir)
+        row = _outcomes(scout_dir)[-1]
+        assert (row["outcome"], row["runtime_refusal"]) == ("skipped_runtime", "local_unresolved")
+    else:  # no local run was ever allowed here: exactly as before the runtime
+        assert argv_file.exists()
+        row = _outcomes(scout_dir)[-1]
+        assert row["agent_runtime"] == "claude-code" and "agent_runtime_fallback" not in row
 
 
 def test_a_resolve_answer_that_isnt_a_runtime_id_falls_back_to_claude_code(tmp_path: Path) -> None:
