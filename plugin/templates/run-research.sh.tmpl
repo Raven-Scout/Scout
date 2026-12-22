@@ -171,6 +171,7 @@ echo "=== git config: $SCOUT_GIT_CONFIG_PIN ===" >> "$LOG_FILE"
 # skipped_budget when the runtime is past its daily token ceiling. For claude-code the check is
 # the gate probe below and nothing more. An engine without the command (exit 2) launches claude
 # directly, as before.
+SCOUT_RUNTIME_ASKED="${SCOUT_AGENT_RUNTIME:-}"
 SCOUT_AGENT_RUNTIME="$(scout_step runtime_resolve "$SCOUTCTL_BIN" agent-runtime resolve --slot "$MODE" 2>>"$LOG_FILE" || true)"
 # Anything but one runtime id (lower-case letters, digits, dashes) is a failed resolve.
 case "$SCOUT_AGENT_RUNTIME" in
@@ -180,6 +181,8 @@ esac
 # didn't run where it was set to (agent_runtime.fallback), not only this log.
 SCOUT_AGENT_RUNTIME_FALLBACK=""
 if [ -z "$SCOUT_AGENT_RUNTIME" ]; then
+    # A slot set to a model on this machine is skipped, never moved to claude-code (scripts/scout-lock.sh).
+    scout_skip_unresolved_local "$SCOUT_RUNTIME_ASKED"
     echo "=== agent runtime resolve failed — running on claude-code ===" >> "$LOG_FILE"
     SCOUT_AGENT_RUNTIME=claude-code
     SCOUT_AGENT_RUNTIME_FALLBACK=resolve_failed

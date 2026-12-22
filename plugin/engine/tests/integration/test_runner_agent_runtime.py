@@ -241,6 +241,112 @@ def test_runner_resolve_failure_falls_back_to_claude_code(tmp_path: Path, name: 
     assert (row["agent_runtime"], row["agent_runtime_fallback"]) == ("claude-code", "resolve_failed")
 
 
+def _slot(scout_dir: Path, slot_key: str, runtime: str | None, *, also: str = "") -> None:
+    (scout_dir / ".scout-state").mkdir(exist_ok=True)
+    line = f"    agent_runtime: {runtime}\n" if runtime else ""
+    (scout_dir / ".scout-state" / "schedule.yaml").write_text(
+        f"schema_version: 1\nslots:\n{also}  {slot_key}:\n    type: research\n{line}    weekdays: [Mon]\n"
+        "  zz-last:\n    type: manual\n",
+        encoding="utf-8",
+    )
+
+
+def _run_unresolved(tmp_path: Path, script: Path, slot_key: str, **extra: str) -> None:
+    """A run whose runtime the engine can't resolve, with a HOME of its own for the consent record."""
+    (tmp_path / "home").mkdir(exist_ok=True)
+    env = _env(slot_key, HOME=str(tmp_path / "home"), **extra)
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
+def _assert_skipped_local(scout_dir: Path, calls: Path, argv_file: Path) -> dict[str, object]:
+    assert not argv_file.exists(), "a slot set to a local model must never start on Claude Code"
+    log = _log(scout_dir)
+    assert "local_unresolved" in log and "running on claude-code" not in log
+    assert "gates probe" not in calls.read_text(encoding="utf-8")
+    row = _outcomes(scout_dir)[-1]
+    assert (row["outcome"], row["runtime_refusal"]) == ("skipped_runtime", "local_unresolved")
+    assert "agent_runtime_fallback" not in row
+    return row
+
+
+@pytest.mark.parametrize(("name", "slot_key"), [*RUNNERS, ("run-respond.sh.tmpl", "respond")])
+def test_a_typo_in_a_local_slots_runtime_skips_the_run(tmp_path: Path, name: str, slot_key: str) -> None:
+    scout_dir, script, calls, argv_file = _setup(tmp_path, name, resolve=None)
+    _slot(scout_dir, slot_key, "claude-code-locl")
+    _run_unresolved(tmp_path, script, slot_key)
+    row = _assert_skipped_local(scout_dir, calls, argv_file)
+    assert row["agent_runtime"] == "claude-code-local"
+
+
+@pytest.mark.parametrize(
+    "case", ["slot", "quoted", "one line", "default", "environment", "no command", "broken yaml", "wrong answer"]
+)
+def test_an_engine_that_cant_resolve_a_local_slot_skips_the_run(tmp_path: Path, case: str) -> None:
+    """An engine from before the runtime (exit 1), or before the command (exit 2), wherever the id is set."""
+    scout_dir, script, calls, argv_file = _setup(
+        tmp_path, "run-research.sh.tmpl", resolve="two words" if case == "wrong answer" else None
+    )
+    extra: dict[str, str] = {}
+    _slot(scout_dir, "research", "claude-code-local" if case in ("slot", "no command", "wrong answer") else None)
+    schedule, config = scout_dir / ".scout-state" / "schedule.yaml", scout_dir / "scout-config.yaml"
+    if case == "quoted":
+        _slot(scout_dir, "research", '"Claude-Code-Local"  # on this Mac')
+    elif case == "one line":
+        text = "slots:\n  research: {type: research, agent_runtime: claude-code-local, weekdays: [Mon]}\n"
+        schedule.write_text(text, encoding="utf-8")
+    elif case == "default":
+        config.write_text("agent_runtimes:\n  # the default\n  default: claude-code-local\n", encoding="utf-8")
+    elif case == "environment":
+        extra["SCOUT_AGENT_RUNTIME"] = "claude-code-local"
+    elif case == "broken yaml":
+        config.write_text("agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n", encoding="utf-8")
+    elif case == "no command":
+        scoutctl = tmp_path / "bin" / "scoutctl"
+        scoutctl.write_text(scoutctl.read_text(encoding="utf-8").replace("exit 1; fi", "exit 2; fi", 1))
+    _run_unresolved(tmp_path, script, "research", **extra)
+    _assert_skipped_local(scout_dir, calls, argv_file)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.parametrize("consented", [True, False])
+def test_an_unreadable_config_skips_only_where_a_local_model_is_consented_to(tmp_path: Path, consented: bool) -> None:
+    """The runner can't see what the slot was set to. A consent to a local model means it may be that; with none,
+    no local run was ever allowed here, so it falls back as before."""
+    scout_dir, script, calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _slot(scout_dir, "research", None)
+    config = scout_dir / "scout-config.yaml"
+    config.write_text("agent_runtimes:\n  default: claude-code-local\n", encoding="utf-8")
+    config.chmod(0)
+    record = tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json"
+    record.parent.mkdir(parents=True)
+    providers = {"local" if consented else "openai": {"consented_at": "2026-12-12T00:00:00Z"}}
+    record.write_text(json.dumps({"schema": 1, "vaults": {"/v": {"providers": providers}}}), encoding="utf-8")
+    try:
+        _run_unresolved(tmp_path, script, "research")
+    finally:
+        config.chmod(0o600)
+    if consented:
+        assert "agent_runtime" not in _assert_skipped_local(scout_dir, calls, argv_file)
+    else:
+        assert argv_file.exists()
+        assert _outcomes(scout_dir)[-1]["agent_runtime_fallback"] == "resolve_failed"
+
+
+@pytest.mark.parametrize("runtime", ["antigravty", "codexx", "claude-code", None])
+def test_every_other_slot_still_falls_back(tmp_path: Path, runtime: str | None) -> None:
+    """Even beside a slot set to a local model, and with one consented to."""
+    scout_dir, script, _calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _slot(scout_dir, "research", runtime, also="  night:\n    type: research\n    agent_runtime: claude-code-locl\n")
+    record = tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json"
+    record.parent.mkdir(parents=True)
+    record.write_text('{"vaults": {"/v": {"providers": {"local": {}}}}}', encoding="utf-8")
+    _run_unresolved(tmp_path, script, "research")
+    assert argv_file.exists()
+    row = _outcomes(scout_dir)[-1]
+    assert (row["agent_runtime"], row["agent_runtime_fallback"]) == ("claude-code", "resolve_failed")
+
+
 def test_a_resolve_answer_that_isnt_a_runtime_id_falls_back_to_claude_code(tmp_path: Path) -> None:
     scout_dir, script, calls, argv_file = _setup(tmp_path, "run-scout.sh.tmpl", resolve="connector-health: 2 sessions")
     result = subprocess.run([str(script)], env=_env("x"), capture_output=True, text=True, timeout=60)

@@ -126,6 +126,29 @@ The other rules are unchanged and apply as they do to any runtime that isn't Ant
   Today that is research runs.
 - `agent-runtime exec` starts it only inside Scout's write sandbox, and asks `check` again.
 
+### 3. A slot set to a local model never moves to Claude Code
+
+When a runner can't resolve a slot's runtime, it runs the slot on `claude-code` and run health
+says so. That stays the rule for every other runtime. For a slot set to a local model it would
+be a silent switch to a billed service, so that run is skipped (`skipped_runtime`,
+`local_unresolved`).
+
+The runner decides this itself (`scout_skip_unresolved_local` in `scripts/scout-lock.sh`),
+because the engine may be what failed. It reads the name set for the run as text, in the
+engine's order: `SCOUT_AGENT_RUNTIME`, the slot, `agent_runtimes.default`.
+
+| What happened | The run |
+|---|---|
+| A typo in the id (`claude-code-locl`) | Skipped |
+| An older engine that doesn't know the id | Skipped |
+| A config that isn't valid YAML but still names the runtime | Skipped |
+| A config that can't be read at all, with a local model consented to | Skipped: it may be a local slot |
+| A config that can't be read at all, with no local model consented to | Claude Code, as before: no local run was ever allowed on this machine |
+| A name like another runtime's, or none set | Claude Code, as before |
+
+In the fourth case a slot meant for Claude Code is skipped too, until the file can be read. The
+consent is looked up for the machine, not for one vault.
+
 ## What a local run doesn't have
 
 - **claude.ai connectors.** They come with the owner's Claude sign-in, which this session

@@ -188,6 +188,66 @@ scout_record_skip() {
     fi
 }
 
+# ----- a slot set to a model on this machine --------------------------------
+# When the runner can't resolve a run's agent runtime it runs on claude-code, which is billed and sends the
+# vault to Anthropic. For a slot the owner set to a local model that would be a silent switch, so such a run is
+# skipped instead. The engine can't be asked: an older one doesn't know the id, and the config may be what it
+# couldn't read. So this reads the names as text.
+
+# _scout_yaml_child <file> <parent> <key>: the text of `key:` under `parent:`, bare; nothing when it isn't there.
+_scout_yaml_child() {
+    awk -v parent="$2" -v want="$3" '
+        function bare(t) { sub(/[ \t]#.*$/, "", t); gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", t); return t }
+        /^[ \t]*(#|\r?$)/ { next }
+        {
+            match($0, /^[ \t]*/); ind = RLENGTH; rest = substr($0, ind + 1)
+            name = rest; sub(/[ \t]*:.*$/, "", name); name = bare(name)
+            if (inside && ind <= pind) inside = 0
+            if (!inside && name == parent && rest ~ /:/) {
+                inside = 1; pind = ind
+                if (match(rest, "[{,][ \t]*[\"\047]?" want "[\"\047]?[ \t]*:")) {
+                    v = substr(rest, RSTART + RLENGTH); sub(/[,}].*$/, "", v); print bare(v); exit
+                }
+                next
+            }
+            if (inside && name == want) { v = rest; sub(/^[^:]*:/, "", v); print bare(v); exit }
+        }' "$1"
+}
+
+# scout_skip_unresolved_local <SCOUT_AGENT_RUNTIME as the run was started with>: records the skip and ends the
+# run when it was meant for a local model; returns when it wasn't, and the runner goes on to claude-code.
+#
+# Meant for one: the name set for it (the environment, the slot, then agent_runtimes.default, as the engine
+# looks) reads like claude-code-local, a typo in it included. When no name can be read, or it is like no
+# runtime's, the owner's consent record decides: with a local model consented to, this may be its slot, so it is
+# skipped; without one, no local run was ever allowed here, and the runner does what it always did.
+scout_skip_unresolved_local() {
+    local name="$1" unread="" record="${HOME:-}/.local/state/scout/provider-consent.json" has=0
+    local schedule="$SCOUT_DIR/.scout-state/schedule.yaml" config="$SCOUT_DIR/scout-config.yaml"
+    if [ -z "$name" ] && [ -e "$schedule" ]; then
+        name="$(_scout_yaml_child "$schedule" "$MODE" agent_runtime 2>/dev/null)" || unread=1
+    fi
+    if [ -z "$name" ] && [ -e "$config" ]; then
+        name="$(_scout_yaml_child "$config" agent_runtimes default 2>/dev/null)" || unread=1
+    fi
+    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+    case "$name" in
+        claude-code | claude_code | claudecode | claude | anti* | agy* | codex* | gemini*) return 0 ;;
+        *loc* | claude-code[-_]*) SCOUT_AGENT_RUNTIME=claude-code-local ;;
+        *)
+            [ -n "$name$unread" ] || return 0  # nothing is set: it is a claude-code run
+            # 1 is "no local consent"; a record that can't be read (2) may hold one.
+            grep -q '"local"' "$record" 2>/dev/null || has=$?
+            if [ "$has" -eq 1 ] || [ ! -e "$record" ]; then return 0; fi
+            SCOUT_AGENT_RUNTIME=""
+            ;;
+    esac
+    export SCOUT_AGENT_RUNTIME
+    echo "[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, or may be, and its agent runtime couldn't be resolved (see above). Skipping this run: it never moves to Claude Code" >> "$LOG_FILE"
+    scout_record_skip skipped_runtime
+    exit 0
+}
+
 # ----- run events (#941) ----------------------------------------------------
 # .scout-logs/run-events.jsonl: a start and an end event for each step of the run, the run as a whole
 # (`run`) included, so a step's time is read off its end event instead of guessed from timestamps in

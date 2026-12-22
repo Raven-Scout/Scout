@@ -431,6 +431,7 @@ _REFUSAL_WHY = {
     "model_not_local": "the model server on this machine didn't confirm that it runs the model itself",
     "local_target_changed": "a setting names another local model or server than the one you agreed to",
     "provider_not_consented": "you haven't agreed to its model provider for this vault",
+    "local_unresolved": "it is set to a model on this machine, or may be, and Scout couldn't read that setting",
     "sandbox_not_enforced": "the run wasn't inside Scout's write sandbox",
 }
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
