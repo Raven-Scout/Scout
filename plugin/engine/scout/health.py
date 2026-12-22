@@ -2432,7 +2432,7 @@ def config_findings(vault: Path) -> list[Finding]:
     """Red while scout-config.yaml doesn't load: runs fall back to the defaults, and their commits may be refused."""
     problem = config_load_problem(vault)
     if problem is None:
-        return []
+        return _privacy_config_findings(vault)
     return [
         Finding(
             id="config.unreadable",
@@ -2440,6 +2440,26 @@ def config_findings(vault: Path) -> list[Finding]:
             since=None,
             summary=f"scout-config.yaml doesn't load ({problem}), so runs use the default settings "
             "and their commits may be refused",
+            fix="Fix that line in scout-config.yaml, then check it with: scoutctl bootstrap doctor",
+            source="config",
+        )
+    ]
+
+
+def _privacy_config_findings(vault: Path) -> list[Finding]:
+    """The same finding while the file loads but its ``privacy:`` settings can't be used in full (a YAML merge key)."""
+    from scout.kb.privacy import privacy_config_problem
+
+    problem = privacy_config_problem(vault)
+    if problem is None:
+        return []
+    return [
+        Finding(
+            id="config.unreadable",
+            severity="red",
+            since=None,
+            summary=f"scout-config.yaml's privacy settings can't be read in full ({problem}), so scheduled runs' "
+            "commits, sync and sharing are refused",
             fix="Fix that line in scout-config.yaml, then check it with: scoutctl bootstrap doctor",
             source="config",
         )
