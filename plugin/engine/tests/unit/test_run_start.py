@@ -768,7 +768,7 @@ def test_every_runner_has_a_brain_file_its_prompt_names() -> None:
         assert f"Read {{{{SCOUT_DIR}}}}/{name} in full" in text
 
 
-@pytest.mark.parametrize("kind", ["missing", "link", "folder", "fifo"])
+@pytest.mark.parametrize("kind", ["missing", "link", "folder", "fifo", "too big"])
 def test_a_brain_that_isnt_a_plain_file_is_not_read(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
 ) -> None:
@@ -780,6 +780,9 @@ def test_a_brain_that_isnt_a_plain_file_is_not_read(
         brain.mkdir()
     elif kind == "fifo":
         os.mkfifo(brain)
+    elif kind == "too big":
+        with brain.open("wb") as fh:
+            fh.truncate(run_start.BRAIN_MAX_BYTES + 1)  # sparse
     assert run_start.brain_stamp(tmp_path, "scout") is None
     assert "won't say which brain it read" in capsys.readouterr().err
 

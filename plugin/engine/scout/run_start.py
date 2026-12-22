@@ -110,6 +110,8 @@ BRAIN_FILES: dict[str, str] = {
     "research": "RESEARCH.md",
     "respond": "RESPOND.md",
 }
+# A brain file over this is not hashed: a run can write the name, and the largest real one is a few hundred KB.
+BRAIN_MAX_BYTES = 4 * 1024 * 1024
 # The hooks every run that holds the lock runs, even one that goes no further (the daily-file invariant).
 ALWAYS: tuple[str, ...] = ("materialize_daily_file",)
 
@@ -378,15 +380,20 @@ class BrainStamp:
 def brain_stamp(vault: Path, runner: str) -> BrainStamp | None:
     """The runner's brain file as it is on disk now, or None (said in the run log) when it can't be read.
 
-    A link or anything else that isn't a plain file is not read: this runs outside the write sandbox, on a
-    name a run can write. The session starts either way.
+    A link or anything else that isn't a plain file is not read, and never more than :data:`BRAIN_MAX_BYTES`
+    (and a byte, to tell): this runs outside the write sandbox, on a name a run can write. The session starts
+    either way.
     """
     name = BRAIN_FILES[runner]
+    unsaid = "so this run's ledger row won't say which brain it read"
     try:
         with safe_write.open_read(vault / name) as fh:
-            data: bytes = fh.read()
+            data: bytes = fh.read(BRAIN_MAX_BYTES + 1)
     except OSError as e:
-        _warn(f"couldn't read {name} ({e.strerror or e}), so this run's ledger row won't say which brain it read")
+        _warn(f"couldn't read {name} ({e.strerror or e}), {unsaid}")
+        return None
+    if len(data) > BRAIN_MAX_BYTES:
+        _warn(f"{name} is over {BRAIN_MAX_BYTES} bytes, {unsaid}")
         return None
     return BrainStamp(hashlib.sha256(data).hexdigest(), len(data))
 
@@ -529,6 +536,7 @@ def materialize_today(
 __all__ = [
     "ALWAYS",
     "BRAIN_FILES",
+    "BRAIN_MAX_BYTES",
     "CONFIG_KEY",
     "CONFIG_SECTION",
     "HOOKS",
