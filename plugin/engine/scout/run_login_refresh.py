@@ -30,6 +30,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 from scout import claude_auth
 
@@ -139,6 +140,47 @@ def _stop_on_sigterm() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+@contextlib.contextmanager
+def stop_signals_deferred() -> Iterator[None]:
+    """Hold the stop signals while the block starts a child; their own handlers get them right after it.
+
+    ``Popen`` returns a moment after its child is running. A handler that raises in between (a stopped run, Ctrl-C)
+    ends the ``Popen`` call itself, so the caller never learns the child's pid and leaves it running, in a session or
+    group of its own that nothing else stops. Start the child in this block, inside the ``try`` that stops it: a stop
+    in that moment is raised once the caller holds the process.
+
+    Handlers, not a signal mask: a child inherits the mask, and would then ignore the TERM meant for it. A signal at
+    its default or ignored is left alone, as is everything off the main thread, where no handler runs.
+    """
+    handlers: dict[int, Callable[[int, Any], Any]] = {}
+    held: list[int] = []
+    holding = True
+
+    def hold(sig: int, frame: object) -> None:
+        if holding:
+            held.append(sig)
+        else:  # a stop among the lines that put the handlers back
+            handlers[sig](sig, frame)
+
+    with contextlib.suppress(ValueError):  # not the main thread
+        for sig in STOP_SIGNALS:
+            handler = signal.getsignal(sig)
+            if callable(handler):
+                handlers[sig] = handler
+                signal.signal(sig, hold)
+    try:
+        yield
+    finally:
+        holding = False
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+        for signum in held:
+            signal.raise_signal(signum)
+
+
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
     """SIGTERM, then SIGKILL, to the call's process group.
 
@@ -180,19 +222,21 @@ def refresh_login(
     started = clock()
     proc: subprocess.Popen[bytes] | None = None
     # The handler goes in before the call starts: a TERM between Popen and the wait would otherwise
-    # end this process and leave the call, in a session of its own, running with no timeout.
+    # end this process and leave the call, in a session of its own, running with no timeout. A stop
+    # while Popen is still returning waits until `proc` is set (stop_signals_deferred).
     stop = _stop_on_sigterm() if handle_sigterm else contextlib.nullcontext()
     with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, stop:
         try:
-            proc = subprocess.Popen(
-                refresh_argv(claude_bin),
-                cwd=cwd,
-                env=refresh_env(src),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            with stop_signals_deferred():
+                proc = subprocess.Popen(
+                    refresh_argv(claude_bin),
+                    cwd=cwd,
+                    env=refresh_env(src),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
             out, _ = proc.communicate(timeout=timeout)
         except OSError as e:
             return RefreshResult("failed", "no_claude", f"couldn't start {claude_bin}: {e.strerror or e}")

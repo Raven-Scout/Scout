@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from scout.agent_runtimes.gate_probe import DUMMY_KEY, PROBE_MODE
-from tests._waits import wait_until
+from tests._waits import has_text, wait_until
 from tests.eval.harness.claude_shim import SHIM, build_command, session_plugin_root, settings, tool_hooks
 from tests.eval.harness.runner_env import build_env
 
@@ -345,7 +345,7 @@ def test_terminating_the_shim_takes_its_claude_session_down(tmp_path: Path) -> N
     pgid_file, started = tmp_path / "result" / "claude.pgid", tmp_path / "argv.json"
     # the fake writes argv.json once it is running and has read its prompt
     wait_until(
-        lambda: pgid_file.exists() and started.exists(),
+        lambda: has_text(pgid_file) and started.exists(),
         timeout=30,
         interval=0.05,
         message="the shim never started its claude session",

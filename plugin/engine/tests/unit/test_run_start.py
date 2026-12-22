@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -21,6 +23,7 @@ from typer.testing import CliRunner
 
 from scout import __version__, claude_auth, health, run_login_refresh, run_start, run_steps
 from scout.cli import app
+from tests._waits import has_text, wait_until
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 DEFAULTS = REPO_ROOT / "engine" / "scout" / "defaults" / "scout-config.yaml"
@@ -72,6 +75,15 @@ def _wait_gone(pid: int, seconds: float = 10.0) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+def _wait_gone_or_kill(pid: int) -> bool:
+    """As :func:`_wait_gone`, and a process still there is killed, so a failing test leaves nothing running."""
+    gone = _wait_gone(pid)
+    if not gone:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    return gone
 
 
 # ----- the hook table and its budgets ---------------------------------------------
@@ -326,6 +338,61 @@ def test_a_stop_during_the_real_refresh_stops_its_call_too(tmp_path: Path, sig: 
     t.join()
     assert e.value.signum == sig
     assert _wait_gone(int(pid_file.read_text()))
+
+
+@contextlib.contextmanager
+def _stopped_while_starting(monkeypatch: pytest.MonkeyPatch, pid_file: Path, sig: signal.Signals) -> Iterator[None]:
+    """The stop lands while ``Popen`` is still returning: the child runs already, and nothing has its pid yet.
+
+    A loaded machine does this by itself now and then: the child writes its pid, which is what the tests above wait
+    for before they send the stop, sooner than its parent gets a core back."""
+
+    class Popen(subprocess.Popen):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            wait_until(lambda: has_text(pid_file), timeout=60, message="no child")
+            os.kill(os.getpid(), sig)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", Popen)
+        yield
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_stop_while_the_refresh_call_is_starting_stops_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    pid_file = tmp_path / "pid"
+    claude = _script(tmp_path / "claude", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
+    with (
+        _stopped_while_starting(monkeypatch, pid_file, sig),
+        pytest.raises(run_start.Stopped) as e,
+        run_start._stop_on_signals(),
+    ):
+        run_start.sign_in_check(
+            runtime="claude-code",
+            claude_bin=str(claude),
+            environ={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            store=_Store(False),
+        )
+    assert e.value.signum == sig
+    assert _wait_gone_or_kill(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_stop_while_a_hook_is_starting_stops_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    pid_file = tmp_path / "pid"
+    hook = _script(tmp_path / "hook.sh", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
+    with (
+        _stopped_while_starting(monkeypatch, pid_file, sig),
+        pytest.raises(run_start.Stopped) as e,
+        run_start._stop_on_signals(),
+    ):
+        run_start.run_hook([str(hook)], timeout=60)
+    assert e.value.signum == sig
+    assert _wait_gone_or_kill(int(pid_file.read_text()))
 
 
 def test_a_check_that_crashes_never_stops_the_run() -> None:

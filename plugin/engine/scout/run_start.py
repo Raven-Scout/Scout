@@ -222,7 +222,7 @@ def _seconds(raw: str, default: float) -> float:
 
 
 # What stops a run: the lock reaper and launchd send TERM, a closed terminal HUP, Ctrl-C INT.
-_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+_STOP_SIGNALS = run_login_refresh.STOP_SIGNALS
 
 
 class Stopped(BaseException):
@@ -348,18 +348,22 @@ def run_hook(
     group is stopped and the status is ``timed_out``.
     """
     started = clock()
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out_fd, stderr=out_fd, process_group=0)
-    except OSError as e:
-        print(f"scout: run-start: couldn't start {argv[0]}: {e.strerror or e}", file=sys.stderr)
-        return "failed", None, clock() - started
-    try:
+        with run_login_refresh.stop_signals_deferred():  # a stop now is raised once `proc` is set, not before
+            try:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out_fd, stderr=out_fd, process_group=0)
+            except OSError as e:
+                print(f"scout: run-start: couldn't start {argv[0]}: {e.strerror or e}", file=sys.stderr)
+                return "failed", None, clock() - started
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        assert proc is not None  # only its wait times out
         _stop_group(proc, grace)
         return "timed_out", None, clock() - started
     except BaseException:
-        _stop_group(proc, grace)
+        if proc is not None:
+            _stop_group(proc, grace)
         raise
     return ("ok" if rc == 0 else "failed"), rc, clock() - started
 
