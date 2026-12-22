@@ -9,6 +9,7 @@ non-test files are left to pytest.
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 import subprocess
 import sys
@@ -121,13 +122,61 @@ def _workflow() -> dict:
 
 def test_every_split_leg_runs_both_parts_and_an_unsplit_leg_runs_everything() -> None:
     legs = _workflow()["jobs"]["test"]["strategy"]["matrix"]["include"]
-    parts: dict[tuple[str, str, str], list[str | None]] = {}
+    parts: dict[tuple[str, str, str], list[str]] = {}
     for leg in legs:
-        parts.setdefault((leg["os"], leg["python"], leg["extras"]), []).append(leg.get("part"))
+        parts.setdefault((leg["os"], leg["python"], leg["extras"]), []).append(leg["part"])
+    assert len(parts) == 2
     for key, got in parts.items():
-        assert sorted(got, key=str) in (["gate", "rest"], [None]), f"{key} runs parts {got}"
-    # macOS stays one job: its runners are the scarce ones.
-    assert parts[("macos-latest", "3.12", "dev")] == [None]
+        assert sorted(got) == ["gate", "rest"], f"{key} runs parts {got}"
+
+
+def test_the_macos_leg_takes_its_parts_from_the_changes_job() -> None:
+    """The matrix's own axes are the macOS leg alone; GitHub adds each ``include`` entry as a leg of its own only
+    because every one names another ``os`` (an entry that overwrites no axis value would join the macOS leg)."""
+    matrix = dict(_workflow()["jobs"]["test"]["strategy"]["matrix"])
+    assert "macos-latest" not in {leg["os"] for leg in matrix.pop("include")}
+    assert matrix == {
+        "os": ["macos-latest"],
+        "python": ["3.12"],
+        "extras": ["dev"],
+        "workers": [6],
+        "part": "${{ fromJSON(needs.changes.outputs.macos_parts) }}",
+    }
+    assert _workflow()["jobs"]["test"]["needs"] == "changes"
+
+
+@pytest.mark.parametrize(
+    ("event", "head_ref", "parts"),
+    [
+        ("push", "", ["rest", "gate"]),
+        ("pull_request", "release/v1.2.3", ["rest", "gate"]),
+        ("pull_request", "claude/a-change", ["all"]),
+        ("pull_request", "fix/release/x", ["all"]),
+        ("workflow_dispatch", "", ["rest", "gate"]),
+    ],
+)
+def test_macos_is_two_jobs_only_where_it_runs_the_whole_suite(
+    tmp_path: Path, event: str, head_ref: str, parts: list[str]
+) -> None:
+    changes = _workflow()["jobs"]["changes"]
+    assert changes["outputs"]["macos_parts"] == "${{ steps.macos.outputs.parts }}"
+    step = next(s for s in changes["steps"] if s.get("id") == "macos")
+    assert "if" not in step and "env" not in step
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=WORKFLOW.parents[2],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_HEAD_REF": head_ref,
+            "GITHUB_OUTPUT": str(output),
+        },
+        check=True,
+        timeout=30,
+    )
+    name, _, value = output.read_text().strip().partition("=")
+    assert (name, json.loads(value)) == ("parts", parts)
 
 
 def test_both_pytest_steps_pass_the_part() -> None:
@@ -135,7 +184,7 @@ def test_both_pytest_steps_pass_the_part() -> None:
     runs = [s for s in steps if "bin/pytest" in str(s.get("run", ""))]
     assert len(runs) == 2
     for step in runs:
-        assert step["env"]["SUITE_PART"] == "${{ matrix.part }}"
+        assert step["env"]["SUITE_PART"] == "${{ matrix.part != 'all' && matrix.part || '' }}"
         assert '.venv/bin/pytest tests/ ${SUITE_PART:+"--suite-part=$SUITE_PART"} ' in step["run"]
 
 
@@ -144,7 +193,7 @@ def test_both_pytest_steps_pass_the_part() -> None:
     [
         ("gate", 5, 0),  # no perf test in the gate part: a pass
         ("rest", 5, 5),  # every perf test deselected where they live: the selection broke
-        ("", 5, 5),  # macOS, both parts
+        ("", 5, 5),  # `all`, a pull request's one macOS job
         ("gate", 1, 1),
         ("rest", 1, 1),
         ("gate", 0, 0),

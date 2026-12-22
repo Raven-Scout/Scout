@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import conftest
+
 ENGINE = Path(__file__).resolve().parents[2]
 
 _TESTS = """
@@ -103,12 +105,23 @@ def test_a_test_that_passes_on_its_retry_is_named_flaky_and_passes(tmp_path: Pat
     assert r.returncode == 0, r.stdout + r.stderr
     assert "1 passed" in r.stdout
     assert "flaky: failed, then passed on a retry" in r.stdout
-    line = "test_reruns.py::test_a_flake_with_no_marker`: AssertionError: first attempt fails"
+    line = "test_reruns.py::test_a_flake_with_no_marker`: AssertionError: first attempt fails assert False"
     assert report.read_text().splitlines() == [f"- `{line}"]
     (case,) = ET.parse(junit).getroot().iter("testcase")
     props = {p.get("name"): p.get("value") for p in case.iter("property")}
     assert props["flaky"] == "test_reruns.py::test_a_flake_with_no_marker"
-    assert props["flaky-first-failure"] == "AssertionError: first attempt fails"
+    assert props["flaky-first-failure"] == "AssertionError: first attempt fails assert False"
+
+
+def test_a_flakes_reason_is_one_line_with_the_failures_end_not_only_its_start() -> None:
+    """A regex mismatch's first line, or a traceback's, says nothing about what happened (#921)."""
+    mismatch = "AssertionError: Regex pattern did not match.\n  Expected regex: 'a'\n  Actual message: 'b'"
+    assert conftest._reason(mismatch) == (
+        "AssertionError: Regex pattern did not match. Expected regex: 'a' Actual message: 'b'"
+    )
+    long = conftest._reason("Traceback (most recent call last):\n" + "  File x\n" * 200 + "KeyError: 'pid'")
+    assert len(long) == 300
+    assert long.startswith("Traceback (most recent call last): File x") and long.endswith("File x KeyError: 'pid'")
 
 
 def test_a_test_that_fails_twice_fails_and_retries_stop_after_the_limit(tmp_path: Path) -> None:
