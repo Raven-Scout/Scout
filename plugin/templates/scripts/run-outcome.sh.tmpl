@@ -24,7 +24,8 @@
 # run queue starts the run again: #936), skipped_budget (the budget check said no),
 # skipped_redundant, skipped_gates (the gate probe found claude not loading
 # Scout's privacy hooks), skipped_sandbox (the write sandbox expected here couldn't be set up),
-# skipped_runtime (`scoutctl agent-runtime check` refused the run's agent runtime, spec 2026-11-13 §8.3),
+# skipped_runtime (`scoutctl agent-runtime check` refused the run's agent runtime, spec 2026-11-13 §8.3, or
+# `agent-runtime exec` did when the session was due to start: scout-lock.sh's scout_session_refused),
 # gates_unsafe_endpoint / gates_unsafe_launcher (the probe couldn't be
 # run safely; recorded as skipped_gates with that failure_class), or a Repository Writer Lease skip of a vault linked to
 # Agnes (R2): lease_held (Agnes holds the lease) or lease_unavailable (Agnes
@@ -126,7 +127,9 @@ BUDGET_RE='Exceeded USD budget|budget spent.{0,8}no retry'
 # cap it was given, or was withheld for budget, still has the first attempt's
 # network error in the tail, but the budget is what ended the run.
 classify_failure() {
-    local log="$1" code="$2" tail_txt last_txt auth_txt
+    local log="$1" code="$2" tail_txt last_txt auth_txt claude=1
+    # A model on this machine: a 401, a 403 or a limit is its own server's, never the Claude login's or plan's.
+    [ "${SCOUT_AGENT_RUNTIME:-}" = "claude-code-local" ] && claude=0
     [ "$code" -eq 0 ] && { echo "ok"; return; }
     [ -f "$log" ] || { echo "unknown"; return; }
     tail_txt="$(tail -c 20000 "$log" 2>/dev/null || true)"
@@ -137,13 +140,13 @@ classify_failure() {
     # before AUTH_RE looks: a real 401/403 on any attempt is still oauth_expired.
     auth_txt="$(grep -vE "$EDGE_CHALLENGE_RE" <<<"$tail_txt" || true)"
     if grep -qiE "$BUDGET_RE" <<<"$last_txt"; then echo "budget"
-    elif grep -qE "$AUTH_RE" <<<"$auth_txt"; then echo "oauth_expired"
-    elif grep -qE "$AUTH_RACE_RE" <<<"$last_txt"; then echo "auth_race"
-    elif grep -qE "$ORG_SETTINGS_RE" <<<"$last_txt"; then echo "org_settings"
+    elif [ "$claude" -eq 1 ] && grep -qE "$AUTH_RE" <<<"$auth_txt"; then echo "oauth_expired"
+    elif [ "$claude" -eq 1 ] && grep -qE "$AUTH_RACE_RE" <<<"$last_txt"; then echo "auth_race"
+    elif [ "$claude" -eq 1 ] && grep -qE "$ORG_SETTINGS_RE" <<<"$last_txt"; then echo "org_settings"
     elif [ "$code" -eq 75 ] && grep -qE "$START_TIMEOUT_RE" <<<"$last_txt"; then echo "start_timeout"
     elif grep -qiE "$NETWORK_RE" <<<"$tail_txt" || grep -qE "$EDGE_CHALLENGE_RE" <<<"$tail_txt"; then echo "network"
     elif grep -qiE "$GIT_LOCK_RE" <<<"$tail_txt"; then echo "git_lock"
-    elif grep -qiE "$RATE_LIMIT_RE" <<<"$tail_txt"; then echo "rate_limited"
+    elif [ "$claude" -eq 1 ] && grep -qiE "$RATE_LIMIT_RE" <<<"$tail_txt"; then echo "rate_limited"
     else echo "unknown"
     fi
 }

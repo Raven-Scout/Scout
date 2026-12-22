@@ -1047,3 +1047,21 @@ def test_events_are_read_only_for_a_named_run_on_another_runtime(vault: Path, ca
     _record(outcome, "evening-consolidation", 0, _log(vault, ""), **env)
     assert "denied_actions" not in _ledger(vault)[-1]
     assert not any(argv[:2] == ["agent-runtime", "events"] for argv in _notices(calls))
+
+
+@pytest.mark.parametrize(
+    ("line", "claudes"),
+    [
+        ("API Error: 401 unauthorized", "oauth_expired"),
+        (AUTH_RACE_LINE, "auth_race"),
+        (ORG_SETTINGS_LINE, "org_settings"),
+        ("API Error: 429 too many requests", "rate_limited"),
+    ],
+)
+def test_a_local_servers_errors_arent_the_claude_logins_or_plans(
+    vault: Path, outcome: Path, line: str, claudes: str
+) -> None:
+    log = _log(vault, line + "\n")
+    _record(outcome, "research", 1, log, SCOUT_AGENT_RUNTIME="claude-code-local")
+    _record(outcome, "research", 1, log)
+    assert [(r["outcome"], r["failure_class"]) for r in _ledger(vault)] == [("failed", "unknown"), ("failed", claudes)]

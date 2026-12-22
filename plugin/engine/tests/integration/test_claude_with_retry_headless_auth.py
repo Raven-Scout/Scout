@@ -307,3 +307,46 @@ def test_sign_in_record_for_file_and_environment(tmp_path: Path, home: Path) -> 
     _run(script, claude, log, fake_bin, CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-FAKE-FROM-ENVIRONMENT-00000")
     assert _sign_in(log)["source"] == "environment"
     assert FAKE not in (log.parent / ".claude-sign-in.json").read_text()
+
+
+# --- a run whose model is on this machine --------------------------------------------------------------------------
+
+LOCAL = "claude-code-local"
+
+
+@pytest.mark.parametrize("given", ["stored", "environment"])
+def test_a_local_run_is_handed_no_claude_token(tmp_path: Path, home: Path, given: str) -> None:
+    script, log, fake_bin, _ = _setup(tmp_path)
+    env = {"SCOUT_AGENT_RUNTIME": LOCAL}
+    if given == "stored":
+        _store_token(home)
+    else:
+        env |= {"CLAUDE_CODE_OAUTH_TOKEN": FAKE}
+    claude, seen = _claude(tmp_path / "Scout")
+    result = _run(script, claude, log, fake_bin, **env)
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text().strip() == "unset"
+    assert '"source": "local"' in (log.parent / ".claude-sign-in.json").read_text()
+
+
+@pytest.mark.parametrize("line", [AUTH_ERROR, "API Error: 401 unauthorized", "You've hit your limit · resets 6:50pm"])
+def test_a_local_runs_errors_are_never_claudes(tmp_path: Path, home: Path, line: str) -> None:
+    script, log, fake_bin, record = _setup(tmp_path)
+    claude, _ = _claude(tmp_path / "Scout", output=line, exit_code=1)
+    result = _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL, SCOUT_RETRY_MAX="3")
+    assert result.returncode == 1
+    text = _read(log)
+    assert "Failure not classified as transient" in text
+    assert "Authentication failure" not in text and "usage limit" not in text
+    assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
+
+
+def test_a_local_success_leaves_the_claude_alerts_marker(tmp_path: Path, home: Path) -> None:
+    script, log, fake_bin, _ = _setup(tmp_path)
+    marker = log.parent / ".auth-alert-sent"
+    marker.write_text("1767225600\n", encoding="utf-8")
+    claude, _ = _claude(tmp_path / "Scout")
+    assert _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL).returncode == 0
+    assert marker.exists()
+    assert _run(script, claude, log, fake_bin).returncode == 0
+    assert not marker.exists()
