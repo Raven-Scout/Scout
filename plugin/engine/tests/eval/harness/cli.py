@@ -402,7 +402,7 @@ def _cmd_track_r_run(args: argparse.Namespace) -> int:
     from scout import safe_write
     from scout.errors import ScoutError
 
-    from .plan import DEFAULT_MODEL, MAX_WITHOUT_MANY
+    from .plan import DEFAULT_MODEL, MAX_WITHOUT_MANY, TYPICAL_TRACK_R_USD, spend_estimate
     from .runner import LoginRequired
     from .track_r_golden import load_golden_set, refuse_public_repo_destination
     from .track_r_runner import format_track_r_summary, parse_track_r_arms, run_track_r
@@ -456,6 +456,11 @@ def _cmd_track_r_run(args: argparse.Namespace) -> int:
         f"Will start {sessions} read-only Track R Q&A sessions "
         f"({len(preview)} items × [{arm_desc}], interleaved) on {model} via your Claude login."
     )
+    # The gold-removal check may add one session per item that has gold notes.
+    extra = sum(1 for it in preview if it.gold_paths and it.category != "abstention") if args.dolphin_check else 0
+    if extra:
+        print(f"--dolphin-check adds up to {extra} more.")
+    print(spend_estimate(sessions + extra, budget=args.budget, typical_usd=TYPICAL_TRACK_R_USD, model=model))
     if not args.yes:
         input("Press Enter to start, Ctrl-C to cancel: ")
 
@@ -492,7 +497,7 @@ def _cmd_track_r_run(args: argparse.Namespace) -> int:
             mode=0o600,
         )
     print("\n" + format_track_r_summary(report))
-    return 0
+    return 3 if report.get("stopped") else 0
 
 
 def _cmd_track_s_build(args: argparse.Namespace) -> int:
@@ -557,7 +562,7 @@ def _cmd_track_s_run(args: argparse.Namespace) -> int:
     """Run Track S items interleaved across KB arms and report set recall against the decision rule."""
     from scout.errors import ScoutError
 
-    from .plan import DEFAULT_MODEL, MAX_WITHOUT_MANY
+    from .plan import DEFAULT_MODEL, MAX_WITHOUT_MANY, TYPICAL_TRACK_S_USD, spend_estimate
     from .runner import LoginRequired
     from .track_r_golden import refuse_public_repo_destination
     from .track_r_runner import parse_track_r_arms
@@ -603,6 +608,7 @@ def _cmd_track_s_run(args: argparse.Namespace) -> int:
             f"{args.reps} reps, interleaved) on {model} via your Claude login."
             + (f" Resuming {args.resume}: finished samples are re-scored, not re-run." if args.resume else "")
         )
+        print(spend_estimate(sessions, budget=args.budget, typical_usd=TYPICAL_TRACK_S_USD, model=model))
     if not args.yes and not args.rescore_only:
         input("Press Enter to start, Ctrl-C to cancel: ")
     try:

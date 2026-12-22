@@ -142,10 +142,13 @@ from scout.kb.privacy import (
     NoteFacts,
     Policy,
     classify,
+    config_text_problem,
     decode_head,
     delegate_flags_on,
+    header_merge_key,
     label_file,
     label_from_facts,
+    load_config_yaml,
     load_policy,
     note_facts,
     policy_from_config_text,
@@ -156,7 +159,6 @@ from scout.kb.read import all_labels, policy_hash
 from scout.kb.shared_reads import parse_shared_source, shared_sources
 from scout.plural import count
 from scout.repo_sync import LocalOnlyRules, RepoSyncError, fold, host_cache_problem, load_host_cache, load_state
-from scout.yaml_safe import load_yaml
 
 __all__ = ["ALLOW_MARKER_RE", "PolicyUnreadable", "format_report", "privacy_report", "privacy_staged"]
 
@@ -180,6 +182,8 @@ _MESSAGES = {
     "or federation_scope doesn't parse (it counts as none)",
     "privacy-contradiction": "visibility: private with a federation_scope other than none",
     "frontmatter-unparseable": "the frontmatter doesn't parse, so the note counts as private",
+    "header-merge-key": "the frontmatter uses a YAML merge key (<<), which YAML versions resolve differently, so "
+    "the note counts as private; write the merged keys out in full",
     "federation-ceiling": "federation_scope is wider than this folder may share (people notes, emails: none; "
     "meetings and threads: named people only), so part of it is dropped",
     "config-widening": "a scheduled run may not change the privacy: block — leave that to the owner",
@@ -211,14 +215,16 @@ _MESSAGES = {
     "privacy: block or is still on this computer — leave that to the owner",
     "config-link": "scout-config.yaml is a symlink: this commit is checked as if the file held the link's target "
     "name, while Scout reads the file behind it. Commit the settings as a regular file",
-    "privacy-overlay-unreadable": "scout-config.yaml doesn't parse, so the engine's default privacy policy applies, "
+    "privacy-overlay-unreadable": "scout-config.yaml's privacy settings can't be read in full, so the "
+    "engine's default privacy policy applies, "
     "plus the stricter settings in its privacy: block if that part reads cleanly; "
     "a scheduled run's commit is refused until it does",
 }
 
 
 class PolicyUnreadable(Exception):
-    """A scheduled run's commit carries a ``scout-config.yaml`` that doesn't parse (fail closed)."""
+    """A scheduled run's commit carries a ``scout-config.yaml`` whose privacy settings can't be read in full
+    (fail closed). Its text gives the cause and line, never the file's words, so the hook may show it."""
 
 
 def _md(rel: str) -> bool:
@@ -468,9 +474,11 @@ def privacy_staged(repo: Path, *, env: Mapping[str, str]) -> list[Finding]:
     ctx = _context(repo, env)
     out: list[Finding] = []
     if "privacy-overlay-unreadable" in ctx.policy.warnings:
+        why = config_text_problem(index_text_lossy(repo, CONFIG_FILE) or "") or "it isn't valid text"
         if ctx.scheduled:
-            raise PolicyUnreadable("the commit's scout-config.yaml doesn't parse")
-        out.append(Finding(CONFIG_FILE, "privacy-overlay-unreadable", False, _MESSAGES["privacy-overlay-unreadable"]))
+            raise PolicyUnreadable(f"scout-config.yaml's privacy settings can't be read in full: {why}")
+        message = f"{_MESSAGES['privacy-overlay-unreadable']} ({why})"
+        out.append(Finding(CONFIG_FILE, "privacy-overlay-unreadable", False, message))
     paths = staged_paths(repo)
     for rel in staged_gitlinks(repo):
         if ctx.scheduled:
@@ -709,7 +717,12 @@ def _file_findings(ctx: _Ctx, sp: StagedPath, staged: str) -> list[Finding]:
     rel = sp.rel
     facts = _facts(rel, staged)
     label = label_from_facts(rel, facts, ctx.policy)
-    out = [Finding(rel, w, False, _MESSAGES[w]) for w in label.warnings if w in LABEL_WARNINGS and _md(rel)]
+    warnings = [w for w in label.warnings if w in LABEL_WARNINGS and _md(rel)]
+    merged = "frontmatter-unparseable" in warnings and header_merge_key(_head_window(rel, staged))
+    out = [
+        Finding(rel, w, False, _MESSAGES["header-merge-key" if merged and w == "frontmatter-unparseable" else w])
+        for w in warnings
+    ]
     head_text = head_text_lossy(ctx.repo, sp.head_rel) if sp.head_rel else None
     head_facts: NoteFacts | None = None
     head_label: Label | None = None
@@ -1032,7 +1045,8 @@ def _first_new_line(old: str | None, new: str) -> int | None:
 
 
 class _Unparseable:
-    """A ``scout-config.yaml`` that doesn't parse: equal only to the same text."""
+    """A ``scout-config.yaml`` that doesn't parse, or whose privacy settings use a merge key:
+    equal only to the same text."""
 
     def __init__(self, text: str) -> None:
         self.text = text
@@ -1047,7 +1061,7 @@ def _config_data(text: str | None) -> Any:
     if text is None:
         return None
     try:
-        return load_yaml(text)
+        return load_config_yaml(text)
     except yaml.YAMLError:
         return _Unparseable(text)
 

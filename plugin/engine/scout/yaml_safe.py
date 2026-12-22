@@ -32,10 +32,54 @@ from typing import Any
 import yaml
 
 _KEY_TAGS = ("tag:yaml.org,2002:str", "tag:yaml.org,2002:value")  # what safe_load builds to a plain str
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 class YAMLValueError(yaml.YAMLError):
     """YAML that scans but holds a value PyYAML can't build. Names the cause, never the text."""
+
+
+class MergeKeyError(yaml.MarkedYAMLError):
+    """A YAML merge key (``<<:``) where none is accepted: PyYAML releases resolve some of them differently."""
+
+    def __init__(self, node: yaml.Node, problem: str | None = None) -> None:
+        super().__init__(
+            problem=problem or "uses a YAML merge key (<<), which YAML versions resolve differently",
+            problem_mark=node.start_mark,
+        )
+
+
+def merge_key(root: yaml.Node | None) -> yaml.Node | None:
+    """A merge key anywhere under a composed ``root`` (complex keys and aliased nodes included), or None.
+
+    By tag, as the constructor finds one: a plain ``<<`` or an explicit ``!!merge``,
+    never a quoted ``"<<"``. Each node is visited once, however many aliases reach it.
+    """
+    seen: set[int] = set()  # ids of nodes the tree under ``root`` keeps alive
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.tag == _MERGE_TAG:
+                    return key
+                todo += (key, value)
+        elif isinstance(node, yaml.SequenceNode):
+            todo += node.value
+    return None
+
+
+class NoMergeLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a document holding a merge key, before it builds anything."""
+
+    def get_single_node(self) -> yaml.Node | None:
+        root = super().get_single_node()
+        if (key := merge_key(root)) is not None:
+            raise MergeKeyError(key)
+        return root
 
 
 def load_yaml(stream: Any, *, loader: type[yaml.SafeLoader] = yaml.SafeLoader) -> Any:
@@ -63,7 +107,7 @@ def load_yaml_key(text: str, key: str) -> Any:
             raise YAMLValueError("not a mapping")
         found: yaml.Node | None = None
         for key_node, value_node in root.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
+            if key_node.tag == _MERGE_TAG:
                 raise YAMLValueError("merge key")
             # A key tagged anything else (``!!null privacy:``) builds to something other than ``key``.
             if isinstance(key_node, yaml.ScalarNode) and key_node.value == key and key_node.tag in _KEY_TAGS:
@@ -98,6 +142,8 @@ def error_line(text: str) -> int | None:
 
 def yaml_problem(error: yaml.YAMLError, text: str) -> str:
     """``error`` for a message: its cause and line, never the text, which YAML errors can quote."""
+    if isinstance(error, MergeKeyError) and error.problem_mark:
+        return f"line {error.problem_mark.line + 1}: {error.problem}"
     name = str(error) if isinstance(error, YAMLValueError) else type(error).__name__
     line = error_line(text)
     return f"{name} at line {line}" if line else name

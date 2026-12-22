@@ -4159,7 +4159,8 @@ def cli_run_start_prepare(
 
     Called by scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
     output and one line per step go to stderr (the run log); stdout is `login=`, `hooks=` and `hook_timeouts=`
-    lines for the runner. Budgets: run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
+    lines for the runner, then `brain_sha256=`, `brain_bytes=` and `plugin_version=` for the run's ledger row. Budgets:
+    run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
     Exit 128 + N when signal N stopped it (130: Ctrl-C), 64 on an unknown runner.
     """
     from pathlib import Path as _Path

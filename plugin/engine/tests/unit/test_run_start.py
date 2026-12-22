@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -20,13 +21,14 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from scout import claude_auth, health, run_login_refresh, run_start, run_steps
+from scout import __version__, claude_auth, health, run_login_refresh, run_start, run_steps
 from scout.cli import app
 from tests._waits import has_text, wait_until
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 DEFAULTS = REPO_ROOT / "engine" / "scout" / "defaults" / "scout-config.yaml"
-LOCK_LIB = REPO_ROOT / "templates" / "scripts" / "scout-lock.sh.tmpl"
+TEMPLATES = REPO_ROOT / "templates"
+LOCK_LIB = TEMPLATES / "scripts" / "scout-lock.sh.tmpl"
 
 
 @pytest.fixture(autouse=True)
@@ -701,7 +703,9 @@ def test_prepare_runs_the_hooks_after_a_good_check(tmp_path: Path, capsys: pytes
     )
     assert order == ["sign_in", "hooks"]
     assert got.lines() == ["login=ok", "hooks=ran", "hook_timeouts=cc_session_cache"]
-    assert "=== Claude sign-in: pre-run login refresh done (fine) ===" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "=== Claude sign-in: pre-run login refresh done (fine) ===" in err
+    assert "couldn't read SKILL.md" in err  # this vault has none: no stamp, and the run log says so
     assert _end_rows(tmp_path)["sign_in_check"]["status"] == "ok"
 
 
@@ -724,6 +728,63 @@ def test_prepare_makes_only_todays_file_when_claude_rejects_the_login(tmp_path: 
     )
     assert got.lines() == ["login=rejected", "hooks=skipped_sign_in", "hook_timeouts="]
     assert [kw["only"] for kw in seen] == [run_start.ALWAYS]
+
+
+@pytest.mark.parametrize(
+    ("runner", "name"),
+    [("scout", "SKILL.md"), ("dreaming", "DREAMING.md"), ("research", "RESEARCH.md"), ("respond", "RESPOND.md")],
+)
+def test_prepare_stamps_the_brain_the_session_is_given(tmp_path: Path, runner: str, name: str) -> None:
+    """The runner's own brain file, as it is once the hooks are done (#930)."""
+    (tmp_path / ".scout-logs").mkdir()
+    for other in run_start.BRAIN_FILES.values():
+        (tmp_path / other).write_text(f"before the hooks: {other}\n", encoding="utf-8")
+    brain = f"# {name} — the brain\n".encode()
+
+    def hooks(vault: Path, **_kw: object) -> list[run_start.HookResult]:
+        (vault / name).write_bytes(brain)
+        return []
+
+    got = run_start.prepare(
+        tmp_path,
+        runner=runner,
+        mode="m",
+        runtime="claude-code",
+        claude_bin="c",
+        sign_in=lambda **_kw: ("ok", "fine"),
+        hooks=hooks,
+    )
+    assert got.lines()[3:] == [
+        f"brain_sha256={hashlib.sha256(brain).hexdigest()}",
+        f"brain_bytes={len(brain)}",
+        f"plugin_version={__version__}",
+    ]
+
+
+def test_every_runner_has_a_brain_file_its_prompt_names() -> None:
+    assert set(run_start.BRAIN_FILES) == set(run_start.RUNNER_HOOKS)
+    for runner, name in run_start.BRAIN_FILES.items():
+        text = (TEMPLATES / f"run-{runner}.sh.tmpl").read_text(encoding="utf-8")
+        assert f"Read {{{{SCOUT_DIR}}}}/{name} in full" in text
+
+
+@pytest.mark.parametrize("kind", ["missing", "link", "folder", "fifo", "too big"])
+def test_a_brain_that_isnt_a_plain_file_is_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    brain = tmp_path / "SKILL.md"
+    if kind == "link":
+        (tmp_path / "elsewhere").write_text("x", encoding="utf-8")
+        brain.symlink_to(tmp_path / "elsewhere")
+    elif kind == "folder":
+        brain.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(brain)
+    elif kind == "too big":
+        with brain.open("wb") as fh:
+            fh.truncate(run_start.BRAIN_MAX_BYTES + 1)  # sparse
+    assert run_start.brain_stamp(tmp_path, "scout") is None
+    assert "won't say which brain it read" in capsys.readouterr().err
 
 
 def test_prepare_starts_no_hook_when_the_run_is_stopped_during_the_check(tmp_path: Path) -> None:

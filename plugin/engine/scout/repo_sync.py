@@ -94,9 +94,10 @@ from scout.kb.privacy import (
     Policy,
     classify,
     decode_head,
+    load_config_yaml,
     load_policy,
-    load_yaml,
     policy_from_overlay,
+    privacy_config_problem,
     under_from_agents,
     visible_to,
 )
@@ -606,7 +607,7 @@ def policy_at(vault: Path, rev: str, blobs: BlobReader) -> Policy:
     if entry is None:
         return base
     try:
-        data = load_yaml(blobs.read(entry.sha).decode("utf-8"))
+        data = load_config_yaml(blobs.read(entry.sha).decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError):
         return dataclasses.replace(base, warnings=("privacy-overlay-unreadable",))
     if data is None:
@@ -1231,12 +1232,13 @@ def migration_gate(vault: Path) -> None:
         )
 
 
-def overlay_gate(policy: Policy) -> None:
+def overlay_gate(policy: Policy, vault: Path) -> None:
     if "privacy-overlay-unreadable" in policy.warnings:
         raise RepoSyncError(
             "privacy_overlay_unreadable",
-            "refused: scout-config.yaml can't be read, so the vault's local-only paths are unknown "
-            "(scoutctl kb policy warns privacy-overlay-unreadable). Fix the file, then sync",
+            f"refused: scout-config.yaml's privacy settings can't be read in full ({privacy_config_problem(vault)}), "
+            "so the vault's local-only paths are unknown (scoutctl kb policy warns privacy-overlay-unreadable). "
+            "Fix the file, then sync",
         )
     if SYNC_ONLY_INVALID in policy.warnings:
         raise RepoSyncError(
@@ -1461,7 +1463,7 @@ def link(
     if load_state(vault) is not None:
         raise RepoSyncError("already_linked", "refused: this vault is already linked; run scoutctl repo sync")
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     migration_gate(vault)
     head = _head(vault)
     sharing_gate(vault, policy)
@@ -1743,7 +1745,7 @@ def sync(
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     sharing_gate(vault, policy)
 
     from scout import repo_lease
@@ -2259,7 +2261,7 @@ def accept_sync_only(vault: Path, *, env: Mapping[str, str] | None = None) -> Re
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     result = Result(action="sync-only")
     if policy.sync_only is not None:
         state.sync_only = list(policy.sync_only)
@@ -2357,7 +2359,7 @@ def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
     vault = vault.resolve()
     state = load_state(vault)
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     head = _head(vault)
     if state is not None:
         pinned = state.sync_only if state.sync_only is not None else _committed_sync_only(vault, state.last_laptop)

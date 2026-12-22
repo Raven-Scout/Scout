@@ -10,6 +10,7 @@ real Keychain out of it; HOME is a per-test temp dir (conftest).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import signal
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from scout import run_start, run_steps
+from scout import __version__, run_start, run_steps
 from tests._gate_probe import runner_state_env
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
@@ -163,7 +164,8 @@ def test_a_budget_skipped_run_starts_no_hook_but_makes_todays_file(
     rig = Rig(tmp_path, name)
     rig.budget(ok=False)
 
-    result = rig.run(slot, **engine)
+    # A run started from inside another run's session inherits that run's brain stamp (#930).
+    result = rig.run(slot, **engine, SCOUT_BRAIN_SHA256="0" * 64, SCOUT_BRAIN_BYTES="1", SCOUT_PLUGIN_VERSION="0.0.1")
 
     assert result.returncode == 0, result.stderr
     assert _ran_names(rig) == ["materialize_daily_file"]
@@ -171,6 +173,7 @@ def test_a_budget_skipped_run_starts_no_hook_but_makes_todays_file(
     assert not rig.session_env.exists()
     (row,) = rig.ledger()
     assert row["outcome"] == "skipped_budget"
+    assert not {"brain_sha256", "brain_bytes", "plugin_version"} & set(row)  # no session, so no brain was read
     starts = rig.starts()
     assert "sign_in_check" not in starts
     assert set(run_start.HOOK_NAMES) & set(starts) == {"materialize_daily_file"}
@@ -203,8 +206,10 @@ def test_the_start_order(tmp_path: Path, name: str, slot: str) -> None:
     """Lock first (the hooks write what the holder's session reads), then the gates, the sign-in check, the hooks
     and the session."""
     rig = Rig(tmp_path, name)
+    brain = f"# {name}: the brain\n".encode()
+    (rig.vault / run_start.BRAIN_FILES[_kind(name)]).write_bytes(brain)
 
-    result = rig.run(slot)
+    result = rig.run(slot, SCOUT_BRAIN_SHA256="0" * 64, SCOUT_BRAIN_BYTES="1")  # inherited from another run: dropped
 
     assert result.returncode == 0, result.stderr
     starts = rig.starts()
@@ -221,6 +226,9 @@ def test_the_start_order(tmp_path: Path, name: str, slot: str) -> None:
     assert rig.session_env.read_text(encoding="utf-8") == "login=ok hooks=ran timeouts=\n"
     (row,) = rig.ledger()
     assert row["outcome"] == "ok" and "hook_timeouts" not in row and "pre_session_hooks" not in row
+    # Which brain the session was given, and the plugin version (#930).
+    assert (row["brain_sha256"], row["brain_bytes"]) == (hashlib.sha256(brain).hexdigest(), len(brain))
+    assert row["plugin_version"] == __version__
 
 
 def test_a_hook_past_its_budget_is_stopped_and_the_run_goes_on(tmp_path: Path) -> None:
