@@ -179,6 +179,12 @@ GATE_PROBE_NAME = "scout-gate-probe.json"
 # The local marketplaces and plugin folders the last run's sandbox was built with (scout.kb.plugin_folders): what stays
 # protected when Claude Code's own list can't be read. Also a protected token.
 PLUGIN_FOLDERS_NAME = "scout-plugin-folders.json"
+# The retry wrapper's verdict on a run's last failed attempt (scout.run_failure), which names the failure in the run's
+# ledger row: a run that could write it could hide a rejected login from health. Also a protected token.
+RUN_FAILURE_NAME = "scout-run-failure.json"
+# Held while the login is refreshed outside the sandbox (scout.run_login_refresh), so two runs never refresh at once.
+# Also a protected token.
+LOGIN_REFRESH_LOCK_NAME = "scout-login-refresh.lock"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -207,6 +213,16 @@ def plugin_folders_store_path(env: Mapping[str, str]) -> Path:
     return gate_probe_store_path(env).with_name(PLUGIN_FOLDERS_NAME)
 
 
+def run_failure_store_path(env: Mapping[str, str]) -> Path:
+    """Where the last failed attempt's verdict is kept (:data:`RUN_FAILURE_NAME`): beside the gate probe's store."""
+    return gate_probe_store_path(env).with_name(RUN_FAILURE_NAME)
+
+
+def login_refresh_lock_path(env: Mapping[str, str]) -> Path:
+    """The login refresh's lock (:data:`LOGIN_REFRESH_LOCK_NAME`): beside the gate probe's store."""
+    return gate_probe_store_path(env).with_name(LOGIN_REFRESH_LOCK_NAME)
+
+
 # Every owner-only file and folder in ~/.local/state/scout/ (see engine_roots), protected under each of homes().
 OWNER_STATE_NAMES: tuple[str, ...] = (
     SANDBOX_SWITCH_NAME,
@@ -221,6 +237,8 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     NOTE_INDEX_NAME,
     GATE_PROBE_NAME,
     PLUGIN_FOLDERS_NAME,
+    RUN_FAILURE_NAME,
+    LOGIN_REFRESH_LOCK_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -680,6 +698,8 @@ def engine_roots(env: Mapping[str, str]) -> list[Path]:
     if given and os.path.isabs(given):
         roots.append(gate_probe_store_path(env))  # else under the homes above
         roots.append(plugin_folders_store_path(env))
+        roots.append(run_failure_store_path(env))
+        roots.append(login_refresh_lock_path(env))
     return roots
 
 
@@ -2451,6 +2471,8 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     NOTE_INDEX_NAME,
     GATE_PROBE_NAME,
     PLUGIN_FOLDERS_NAME,
+    RUN_FAILURE_NAME,
+    LOGIN_REFRESH_LOCK_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

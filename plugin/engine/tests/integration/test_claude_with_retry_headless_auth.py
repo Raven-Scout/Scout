@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._run_failure import engine_scoutctl
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
 FAKE = "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000"
@@ -28,6 +30,12 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     return h
+
+
+@pytest.fixture(autouse=True)
+def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wrapper asks the engine whether a failed attempt can be retried (#937)."""
+    monkeypatch.setenv("SCOUTCTL_BIN", str(engine_scoutctl(tmp_path_factory.mktemp("engine") / "scoutctl")))
 
 
 def _store_token(home: Path, text: str = FAKE + "\n") -> Path:
@@ -242,7 +250,7 @@ def test_macos_without_an_item_uses_the_login(tmp_path: Path, home: Path, fake_k
         "at": _sign_in(log)["at"],
         "source": "login",
         "token_unreadable": False,
-        "login_refresh": "unavailable",  # the test passes the wrapper no scoutctl
+        "login_refresh": "unavailable",  # the stand-in scoutctl has no such command
     }
     assert "couldn't read" not in log.read_text()
 

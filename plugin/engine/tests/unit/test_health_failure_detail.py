@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from scout import health
+from scout import health, run_failure
 
 NOW = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
-TEMPLATE = Path(health.__file__).resolve().parents[2] / "templates" / "scripts" / "run-outcome.sh.tmpl"
 
 # The sign-in race, as a synthetic line: the CLI's real one names the account's email.
 AUTH_RACE_LINE = (
@@ -218,54 +216,53 @@ def test_to_dict_emits_the_new_keys(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("klass", "var", "line"),
+    ("klass", "line"),
     [
-        ("network", "NETWORK_RE", "API Error: Connection error (ECONNREFUSED)"),
-        ("network", "NETWORK_RE", "Stream idle timeout - partial response received"),
-        ("network", "NETWORK_RE", "API Error: Unable to connect to API (FailedToOpenSocket)"),
-        ("git_lock", "GIT_LOCK_RE", "fatal: Unable to create '/v/.git/HEAD.lock': File exists."),
-        ("rate_limited", "RATE_LIMIT_RE", "You've hit your session limit · resets 2:10pm (Europe/Prague)"),
-        ("rate_limited", "RATE_LIMIT_RE", "API Error: 429 Too Many Requests"),
-        ("rate_limited", "RATE_LIMIT_RE", 'API Error: 529 {"type":"overloaded_error"}'),
+        ("network", "API Error: Connection error (ECONNREFUSED)"),
+        ("network", "API Error: 500 Internal server error. This is a server-side issue, usually temporary."),
+        ("network", "API Error: Your computer went to sleep mid-response. The response above may be incomplete."),
+        ("network", "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"),
+        ("network", "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare"),
+        ("network", "Stream idle timeout - partial response received"),
+        ("network", "API Error: Unable to connect to API (FailedToOpenSocket)"),
+        ("git_lock", "fatal: Unable to create '/v/.git/HEAD.lock': File exists."),
+        ("rate_limited", "You've hit your session limit · resets 2:10pm (Europe/Prague)"),
+        ("rate_limited", "API Error: 429 Too Many Requests"),
+        ("rate_limited", 'API Error: 529 {"type":"overloaded_error"}'),
         # Real CLI shapes the anchored patterns must keep catching (C8 delta review).
-        ("rate_limited", "RATE_LIMIT_RE", "Opus weekly limit reached ∙ resets Mon 9am"),
-        ("rate_limited", "RATE_LIMIT_RE", "5-hour limit reached ∙ resets 1am"),
-        ("rate_limited", "RATE_LIMIT_RE", "Error: 429 Too Many Requests"),
-        ("network", "NETWORK_RE", "API Error: Stream idle timeout - partial response received"),
-        ("network", "NETWORK_RE", 'code: "ConnectionRefused",'),
-        ("network", "NETWORK_RE", "error: FailedToOpenSocket: Was there a typo in the url or port?"),
-        ("budget", "BUDGET_RE", "Error: Exceeded USD budget (16.6)"),
-        ("budget", "BUDGET_RE", "budget spent, no retry: this run's attempts spent $25.00 of its $25.00 cap"),
+        ("rate_limited", "Opus weekly limit reached ∙ resets Mon 9am"),
+        ("rate_limited", "5-hour limit reached ∙ resets 1am"),
+        ("rate_limited", "Error: 429 Too Many Requests"),
+        ("network", "API Error: Stream idle timeout - partial response received"),
+        ("network", 'code: "ConnectionRefused",'),
+        ("network", "error: FailedToOpenSocket: Was there a typo in the url or port?"),
+        ("budget", "Error: Exceeded USD budget (16.6)"),
+        ("budget", "budget spent, no retry: this run's attempts spent $25.00 of its $25.00 cap"),
         (
             "auth_race",
-            "AUTH_RACE_RE",
             "Claude Code couldn't verify your sign-in with Anthropic yet (its sign-in token was still being refreshed)",
         ),
-        ("auth_race", "AUTH_RACE_RE", "Claude Code couldn\u2019t verify your sign-in with Anthropic yet."),
-        ("auth_race", "AUTH_RACE_RE", "Claude Code couldn't confirm it: its sign-in token was still being refreshed"),
-        ("org_settings", "ORG_SETTINGS_RE", "Claude Code is still loading your organization's settings"),
+        ("auth_race", "Claude Code couldn\u2019t verify your sign-in with Anthropic yet."),
+        ("auth_race", "Claude Code couldn't confirm it: its sign-in token was still being refreshed"),
+        ("org_settings", "Claude Code is still loading your organization's settings"),
         (
             "org_settings",
-            "ORG_SETTINGS_RE",
             "Claude Code couldn\u2019t load your organization\u2019s settings (timed out)",
         ),
         (
             "org_settings",
-            "ORG_SETTINGS_RE",
             "Claude Code couldn't load your organization's settings: Anthropic asked it to retry shortly",
         ),
         (
             "org_settings",
-            "ORG_SETTINGS_RE",
             "Claude Code couldn't reach Anthropic to load your organization's settings",
         ),
     ],
 )
-def test_a_detail_line_also_matches_the_runner_class_pattern(tmp_path, klass, var, line):
-    """failure_line only picks lines the runner's own class pattern matches too, so the detail never
-    names a different failure than the class beside it."""
-    shell = re.search(rf"^{var}='([^']*)'", TEMPLATE.read_text(encoding="utf-8"), re.MULTILINE)
-    assert shell is not None and re.search(shell.group(1), line, re.IGNORECASE)
+def test_a_detail_line_is_one_the_run_is_classed_by(tmp_path, klass, line):
+    """failure_line only picks lines the classifier names the same way, so the detail never names a different
+    failure than the class beside it."""
+    assert run_failure.judge([line], 1).failure_class == klass
 
     assert health.failure_line(_log(_vault(tmp_path), f"{line}\n"), klass) == line
 

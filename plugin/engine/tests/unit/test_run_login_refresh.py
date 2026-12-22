@@ -325,3 +325,31 @@ def test_cli_skips_under_a_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     res = CliRunner().invoke(app, ["auth", "refresh-login", "--claude-bin", str(tmp_path / "unused")])
     assert res.exit_code == 4
     assert FAKE_SECRET not in res.output
+
+
+def test_one_refresh_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While another refresh holds the lock this one makes no call, and says so as an unclear failure."""
+    claude, record = _recording_claude(tmp_path)
+    monkeypatch.setattr(rlr, "LOCK_WAIT_SECONDS", 0.3)
+
+    with rlr._only_refresh(0.0, time.monotonic) as held:
+        assert held is None
+        result = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
+    after = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
+
+    assert (result.outcome, result.reason, result.exit_code) == ("failed", "busy", 1)
+    assert after.outcome == "ok", "the lock is let go when the refresh ends"
+
+
+def test_a_lock_that_cannot_be_made_means_no_refresh(tmp_path: Path) -> None:
+    from scout.kb import hook_paths
+
+    folder = hook_paths.login_refresh_lock_path(os.environ).parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("in the way", encoding="utf-8")
+    claude, record = _recording_claude(tmp_path)
+
+    result = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
+
+    assert (result.outcome, result.reason) == ("failed", "lock_failed")
+    assert not record.exists()

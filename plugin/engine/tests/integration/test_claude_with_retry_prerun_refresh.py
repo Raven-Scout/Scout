@@ -16,6 +16,9 @@ from pathlib import Path
 
 import pytest
 
+from scout import run_failure
+from tests._run_failure import SH_RUN_FAILURE
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
 FAKE = "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000"
@@ -66,7 +69,7 @@ class Rig:
         hang_body = "exec sleep 60\n" if hang else ""  # exec: nothing is left behind once it's stopped
         return _script(
             self.root / "bin" / "scoutctl",
-            'if [ "$1 $2" = "auth refresh-login" ]; then\n'
+            SH_RUN_FAILURE + 'if [ "$1 $2" = "auth refresh-login" ]; then\n'
             f'  echo "refresh $*" >> "{self.order}"\n'
             '  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then echo "refresh-saw-token" >> "'
             + str(self.order)
@@ -328,3 +331,63 @@ def test_a_retry_after_another_transient_error_does_not_refresh_again(tmp_path: 
     res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_RETRY_MAX="2")
     assert res.returncode == 0, res.stderr
     assert [c.split(" ", 1)[0] for c in rig.calls()] == ["refresh", "claude", "claude"]
+
+
+def _refresh_kinds(rig: Rig) -> list[str]:
+    return [c.split(" ", 1)[0] for c in rig.calls()]
+
+
+def test_a_race_whose_refresh_finds_the_login_rejected_ends_the_run_and_alerts(tmp_path: Path, home: Path) -> None:
+    """Inside the sandbox an ended login looks like the race; outside, Claude says which it is (#893, #937)."""
+    rig = Rig(tmp_path)
+    scoutctl = rig.scoutctl(line="pre-run login refresh rejected (sign in to Claude again); the run goes ahead", rc=5)
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+
+    res = rig.run(
+        claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="ok", SCOUT_DATA_DIR=str(rig.scout)
+    )
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude", "refresh"], "no second session"
+    assert "=== Authentication failure (HTTP 401/403) — no retry (exit 1) ===" in rig.text()
+    assert "Desktop notification sent." in rig.text()
+    assert run_failure.recorded(rig.scout, rig.log, 1, started=int(time.time()) - 60) == "oauth_expired"
+
+
+def test_a_race_after_the_runners_check_already_rejected_the_login_ends_the_run(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl()), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="rejected")
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude"]
+    assert "=== Authentication failure (HTTP 401/403)" in rig.text()
+
+
+@pytest.mark.parametrize("rc", [1, 2, 3])
+def test_an_unclear_refresh_after_a_race_leaves_the_retry(tmp_path: Path, home: Path, rc: int) -> None:
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1),))
+
+    res = rig.run(
+        claude,
+        SCOUTCTL_BIN=str(rig.scoutctl(line="", rc=rc)),
+        SCOUT_RETRY_MAX="2",
+        SCOUT_LOGIN_REFRESH="ok",
+        SCOUT_DATA_DIR=str(rig.scout),
+    )
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude", "refresh", "claude"]
+    assert "Authentication failure" not in rig.text()
+    assert run_failure.recorded(rig.scout, rig.log, 1, started=int(time.time()) - 60) == "auth_race"
+
+
+def test_a_run_refreshes_once_after_races_however_many_there_are(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1),))
+
+    rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl()), SCOUT_RETRY_MAX="4", SCOUT_LOGIN_REFRESH="ok")
+
+    assert _refresh_kinds(rig) == ["claude", "refresh", "claude", "claude", "claude"]

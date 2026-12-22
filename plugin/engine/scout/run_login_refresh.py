@@ -38,12 +38,9 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 DISABLE_VAR = "SCOUT_PRERUN_REFRESH"  # "0" turns the refresh off (read by the wrapper too)
 _KILL_GRACE_SECONDS = 3.0
 
-# Claude Code's sign-in race, as claude-with-retry.sh's TRANSIENT_PATTERNS words it.
-_RACE_RE = re.compile(
-    r"^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet"
-    r"|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed",
-    re.MULTILINE,
-)
+# How long a refresh waits for one that is already running, out of its own timeout.
+LOCK_WAIT_SECONDS = 20.0
+_LOCK_POLL_SECONDS = 0.2
 
 
 @dataclass(frozen=True)
@@ -52,7 +49,7 @@ class RefreshResult:
 
     ``rejected`` means the CLI said the login itself is gone or expired (its auth-failure line):
     the signal for choosing a token instead. ``failed`` is everything else (network, the race, a
-    missing CLI, another error), which a later run may well not meet.
+    missing CLI, another refresh still running, another error), which a later run may well not meet.
     """
 
     outcome: str
@@ -99,10 +96,11 @@ def refresh_argv(claude_bin: str) -> list[str]:
 def _classify(returncode: int, output: str) -> tuple[str, str]:
     from scout.claude_sign_in import _NETWORK_RE, strip_ansi
     from scout.health import CLI_AUTH_FAILURE_ERE
+    from scout.run_failure import AUTH_RACE_PATTERN
 
     text = strip_ansi(output)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    if _RACE_RE.search("\n".join(lines)):
+    if any(re.search(AUTH_RACE_PATTERN, ln) for ln in lines):
         return "race", "another Claude Code process was refreshing the login at the same moment"
     auth = re.compile(CLI_AUTH_FAILURE_ERE)
     if any(auth.search(ln) for ln in lines):
@@ -157,6 +155,26 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=_KILL_GRACE_SECONDS)
 
 
+@contextlib.contextmanager
+def _only_refresh(deadline: float, clock: Callable[[], float]) -> Iterator[str | None]:
+    """None while this is the only login refresh running on the machine, else why it can't be: ``busy`` (another one
+    still held the lock at ``deadline``) or ``lock_failed`` (no lock could be made). Never two at once: they would
+    race for one login."""
+    from scout.claude_sign_in import sign_in_lock
+    from scout.kb import hook_paths
+
+    path = hook_paths.login_refresh_lock_path(os.environ)
+    while True:
+        with sign_in_lock(path) as refusal:
+            if refusal is None:
+                yield None
+                return
+        if refusal.reason != "busy" or clock() >= deadline:
+            yield refusal.reason
+            return
+        time.sleep(_LOCK_POLL_SECONDS)
+
+
 def refresh_login(
     *,
     claude_bin: str,
@@ -173,6 +191,9 @@ def refresh_login(
     caller's own signal handler, Ctrl-C), which then goes on up. With ``handle_sigterm`` (the
     default, for ``scoutctl auth refresh-login``) a SIGTERM stops the call and says ``timed_out``;
     a caller with a handler of its own (``scout.run_start``) passes False to keep it.
+
+    One refresh at a time (:func:`_only_refresh`): while another is running this one waits, at most
+    :data:`LOCK_WAIT_SECONDS` and within ``timeout``, and then gives up as ``failed`` with the reason ``busy``.
     """
     src = dict(os.environ if environ is None else environ)
     if src.get(claude_auth.ENV_VAR):
@@ -182,8 +203,12 @@ def refresh_login(
     # The handler goes in before the call starts: a TERM between Popen and the wait would otherwise
     # end this process and leave the call, in a session of its own, running with no timeout.
     stop = _stop_on_sigterm() if handle_sigterm else contextlib.nullcontext()
-    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, stop:
+    with tempfile.TemporaryDirectory(prefix="scout-login-refresh-") as cwd, stop, contextlib.ExitStack() as held:
         try:
+            blocked = held.enter_context(_only_refresh(started + min(LOCK_WAIT_SECONDS, timeout / 2), clock))
+            if blocked is not None:
+                why = "another login refresh was still running" if blocked == "busy" else "its lock couldn't be made"
+                return RefreshResult("failed", blocked, why)
             proc = subprocess.Popen(
                 refresh_argv(claude_bin),
                 cwd=cwd,
@@ -193,7 +218,7 @@ def refresh_login(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            out, _ = proc.communicate(timeout=timeout)
+            out, _ = proc.communicate(timeout=max(1.0, timeout - (clock() - started)))
         except OSError as e:
             return RefreshResult("failed", "no_claude", f"couldn't start {claude_bin}: {e.strerror or e}")
         except (subprocess.TimeoutExpired, _Stopped) as e:

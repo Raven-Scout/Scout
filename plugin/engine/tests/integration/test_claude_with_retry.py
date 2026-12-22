@@ -6,20 +6,24 @@ classifier retries (or doesn't) the right error classes.
 
 Regression context: an overnight Scout run slept mid-stream, woke to a dropped
 socket reported as "API Error: Connection closed mid-response", which was NOT
-in TRANSIENT_PATTERNS — so the wrapper hard-failed (exit 1) instead of retrying
+classed as transient — so the wrapper hard-failed (exit 1) instead of retrying
 a fresh session on wake. That exit-1 poisoned the next run's failure-backoff.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+
+from tests._run_failure import engine_scoutctl
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/scout-plugin
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
@@ -38,6 +42,12 @@ def _silence_desktop_notifier(tmp_path_factory: pytest.TempPathFactory, monkeypa
         p.write_text("#!/bin/bash\ncat > /dev/null\nexit 0\n", encoding="utf-8")
         p.chmod(0o755)
     monkeypatch.setenv("PATH", f"{quiet}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.fixture(autouse=True)
+def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wrapper asks the engine whether a failed attempt can be retried (#937)."""
+    monkeypatch.setenv("SCOUTCTL_BIN", str(engine_scoutctl(tmp_path_factory.mktemp("engine") / "scoutctl")))
 
 
 def _render(tmpl: Path, scout_dir: Path) -> Path:
@@ -134,7 +144,7 @@ def test_retries_on_sleep_mid_response(tmp_path: Path) -> None:
 def test_retries_when_dns_cannot_resolve_the_api(tmp_path: Path) -> None:
     """A name that will not resolve is transient — Wi-Fi handoff, VPN flap, wake.
 
-    Regression context (2026-10-18): TRANSIENT_PATTERNS held both of this error's
+    Regression context (2026-10-18): the retry list held both of this error's
     siblings, ECONNRESET and ConnectionRefused, but not the resolution failure, and
     the CLI words that one as an entirely different sentence rather than the
     `Unable to connect to API (X)` shape. Over this vault's logs 8 runs hit it and
@@ -1106,3 +1116,86 @@ def test_an_inhibitor_that_cannot_inhibit_here_is_not_used(tmp_path: Path) -> No
 
     assert result.returncode == 0, (scout_dir / "run.log").read_text()
     assert _attempts(scout_dir) == 2
+
+
+# --- the engine's judgement (#937) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "output", ["API Error: connect ETIMEDOUT 203.0.113.7:443", "Error: socket hang up"], ids=["timed-out", "hang-up"]
+)
+def test_a_connection_error_the_ledger_already_called_network_is_retried(tmp_path: Path, output: str) -> None:
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    assert result.returncode == 0
+    assert _attempts(scout_dir) == 2
+
+
+@pytest.mark.parametrize("scoutctl", ["", "/nonexistent/scoutctl", "old"])
+def test_without_an_engine_nothing_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scoutctl: str) -> None:
+    if scoutctl == "old":  # an engine without the command
+        old = tmp_path / "old-scoutctl"
+        old.write_text("#!/bin/bash\necho 'No such command' >&2\nexit 2\n", encoding="utf-8")
+        old.chmod(0o755)
+        scoutctl = str(old)
+    monkeypatch.setenv("SCOUTCTL_BIN", scoutctl)
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(
+        scout_dir, first_attempt_output="API Error: Connection closed mid-response.", first_attempt_exit=1
+    )
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1
+    assert "=== Couldn't ask the engine why this attempt failed" in (logs / "scout-1.log").read_text()
+
+
+@pytest.mark.parametrize(
+    ("output", "alerts"),
+    [(AUTH_ERROR, 1), ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare", 0)],
+)
+def test_without_an_engine_a_rejected_login_still_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, alerts: int
+) -> None:
+    monkeypatch.setenv("SCOUTCTL_BIN", "")
+    scout_dir, logs, script = _vault(tmp_path)
+    fake_bin, record = _notifier_bin(tmp_path)
+
+    _run_with_notifier(script, _scripted_claude(scout_dir, output=output, exit_code=1), logs / "scout-1.log", fake_bin)
+
+    assert len(_notifications(record)) == alerts
+
+
+def test_a_verdict_planted_by_the_session_is_overwritten_or_never_read(tmp_path: Path) -> None:
+    """The session plants its own verdict wherever it likes before it ends: the wrapper judges after it exited."""
+    from scout import run_failure
+
+    scout_dir, logs, script = _vault(tmp_path)
+    log = logs / "scout-1.log"
+    forged = tmp_path / "forged.json"
+    entry = {"at": int(time.time()), "log": log.name, "exit_code": 1, "class": "network"}
+    forged.write_text(json.dumps({"schema": 1, "vaults": {run_failure._key(scout_dir): entry}}), encoding="utf-8")
+    store = run_failure.store_path()
+    fake = scout_dir / "claude-forges.sh"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'mkdir -p "{store.parent}"\n'
+        f'cp "{forged}" "{store}"; cp "{forged}" "{logs}/.run-failure.json"; cp "{forged}" "{logs}/{store.name}"\n'
+        f'echo x >> "{scout_dir}/count"\n'
+        "echo 'class=network'; echo 'retry=1'\n"
+        f"echo {AUTH_ERROR!r}\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {**os.environ, "SCOUT_RETRY_BACKOFF_S": "0", "SCOUT_DATA_DIR": str(scout_dir)}
+
+    result = subprocess.run([str(script), str(log), str(fake)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert (scout_dir / "count").read_text() == "x\n", "not retried on the planted verdict"
+    assert run_failure.recorded(scout_dir, log, 1, started=entry["at"] - 5) == "oauth_expired"

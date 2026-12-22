@@ -1,0 +1,444 @@
+"""Why a scheduled run's attempt failed, and whether running it again can help (#937).
+
+One definition, in place of the regex lists the retry wrapper (``claude-with-retry.sh``), the outcome recorder
+(``run-outcome.sh``) and the Claude Code adapter each kept: they disagreed, so a run could be retried as a dropped
+connection and recorded as ``unknown``, or recorded as ``network`` and never retried.
+
+Who asks:
+
+- the wrapper, after each failed attempt and outside the write sandbox: ``scoutctl run-failure judge`` with the
+  attempt's own part of the run log (:func:`judge_attempt`). It retries only when the answer says so;
+- the recorder, at the end of the run: ``scoutctl run-failure class`` (:func:`recorded_or_judged`), the wrapper's
+  verdict on the last attempt when there is one, else the same judgement of the log;
+- :class:`scout.agent_runtimes.claude_code.ClaudeCode`, whose ``classify_failure`` maps :func:`judge`'s answer.
+
+What the judgement rests on:
+
+- **the CLI's own output and its exit code.** ``claude -p`` prints the session's last message and its own errors on
+  the same stream, so a message that quotes an error could pass for one. :func:`own_lines` takes the last message
+  the model wrote (from the session's transcript; Claude Code marks its own error rows there) out of the attempt's
+  output before anything is matched;
+- **one attempt.** The pre-session hooks and earlier attempts are in the same log and say nothing about this one.
+
+The wrapper's verdict reaches the recorder through an owner store (:func:`store_path`), which a run can't write: a
+file in the vault, whatever it says, is never read. The wrapper writes it after the session has exited.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from scout import safe_write
+
+# Claude Code's sign-in race: another of its processes was refreshing the shared login's token as this one started, or
+# the login's access token was due inside the write sandbox, where it can't be refreshed. Anchored to the line start;
+# both say "yet" / "still", and a signed-out state words itself differently (see scout.health.CLI_AUTH_FAILURE_ERE).
+# ``.{1,3}`` is the apostrophe, straight or curly.
+AUTH_RACE_PATTERN = (
+    r"^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet"
+    r"|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed"
+)
+# Its managed-settings gate: the account's organization publishes settings and they hadn't loaded, so no session began.
+# Only the endings Claude Code itself follows with "Try again". Left out, because a retry can't fix them: "the reply
+# came from a network proxy", "couldn't apply your organization's managed settings", "doesn't allow Claude Code for
+# this account", "because of an internal error", "does not load your organization's settings in the mode …".
+ORG_SETTINGS_PATTERN = (
+    r"^(Error: )?Claude Code is still loading your organization.{1,3}s settings"
+    r"|^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings"
+    r"( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))"
+    r"|^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings"
+)
+# Cloudflare's bot-challenge page in front of the API. Claude Code prints it as "Failed to authenticate. API Error: 403
+# Attention Required! | Cloudflare", but no credential was rejected: the edge refused the request.
+EDGE_CHALLENGE_PATTERN = r"API Error: 403 Attention Required! \| Cloudflare"
+# `scoutctl agent-runtime exec`'s banners (scout/agent_runtimes/exec.py), each meaning something only with its exit
+# code: it stopped an attempt that started no session, or the run at its timeout.
+START_TIMEOUT_PATTERN = r"^=== Scout session start timeout: "
+START_TIMEOUT_EXIT = 75
+RUN_TIMEOUT_PATTERN = r"^=== Scout run timeout: "
+RUN_TIMEOUT_EXIT = 124
+# claude's cap message, or the line `scoutctl budget record-attempt` writes when the run's money is spent (#561).
+BUDGET_PATTERN = r"^(Error: )?Exceeded USD budget|^(=== )?budget spent.{0,8}no retry"
+# Claude Code's quota message names its own reset ("You've hit your weekly limit · resets Oct 13 at 2pm"). Keyed on
+# the reset, not the wording. It lifts hours later: a backoff of seconds would retry into the same limit.
+USAGE_LIMIT_PATTERN = r"limit.{0,20}resets"
+OVERLOADED_PATTERN = r"529 Overloaded"
+# What a fresh attempt can get past: a dropped or refused connection, a name that didn't resolve, a host that slept,
+# the API's own "usually temporary" 500 (the trailing space keeps "5000…" out). `.` in Can.t is the apostrophe.
+NETWORK_RETRY_PATTERN = (
+    r"socket connection was closed unexpectedly"
+    r"|Unable to connect to API \((?:ECONNRESET|ConnectionRefused|ENOTFOUND|FailedToOpenSocket)\)"
+    r"|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response"
+    r"|^API Error: 500 "
+    r"|^(API )?Error: .{0,200}(\bETIMEDOUT\b|socket hang up)"
+)
+# Named for the ledger only, never retried on: words that say what kind of failure it was, in any own line.
+NETWORK_SEEN_PATTERN = (
+    r"ENOTFOUND|ECONNRESET|ECONNREFUSED|ConnectionRefused|ETIMEDOUT|socket hang up|FailedToOpenSocket"
+    r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
+)
+GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock"
+RATE_LIMIT_PATTERN = (
+    r"rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit"
+)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """``failure_class`` is the ledger's name for it (``run-outcomes.jsonl``); ``why`` a short code for the wrapper's
+    messages; ``line`` the CLI's line it rests on, never anything the model wrote."""
+
+    failure_class: str
+    retry: bool
+    why: str
+    line: str | None = None
+
+
+@dataclass(frozen=True)
+class Rule:
+    failure_class: str
+    retry: bool
+    why: str
+    pattern: str
+    exit_code: int | None = None  # the exit code it needs, or None: any
+    ignore_case: bool = False
+    unless: str | None = None  # a line this matches isn't the rule's, whatever else it says
+
+    def find(self, lines: Sequence[str], exit_code: int) -> str | None:
+        """The last line that matches, or None."""
+        if self.exit_code is not None and exit_code != self.exit_code:
+            return None
+        rx = re.compile(self.pattern, re.IGNORECASE if self.ignore_case else 0)
+        not_rx = re.compile(self.unless) if self.unless else None
+        return next((ln for ln in reversed(lines) if rx.search(ln) and not (not_rx and not_rx.search(ln))), None)
+
+
+def _auth_pattern() -> str:
+    from scout.health import CLI_AUTH_FAILURE_ERE
+
+    return CLI_AUTH_FAILURE_ERE
+
+
+def claude_rules() -> tuple[Rule, ...]:
+    """Claude Code's failures, first match wins. What a retry can't help comes before what it can, so a rejected
+    login or a spent limit in the attempt beats a dropped connection beside it."""
+    return (
+        # The challenge line also opens "Failed to authenticate.": it says nothing about the login.
+        Rule("oauth_expired", False, "login_rejected", _auth_pattern(), unless=EDGE_CHALLENGE_PATTERN),
+        Rule("timeout", False, "timeout", RUN_TIMEOUT_PATTERN, exit_code=RUN_TIMEOUT_EXIT),
+        Rule("budget", False, "budget", BUDGET_PATTERN, ignore_case=True),
+        Rule("rate_limited", False, "usage_limit", USAGE_LIMIT_PATTERN, ignore_case=True, unless=NETWORK_RETRY_PATTERN),
+        Rule("auth_race", True, "auth_race", AUTH_RACE_PATTERN),
+        Rule("org_settings", True, "org_settings", ORG_SETTINGS_PATTERN),
+        Rule("start_timeout", True, "start_timeout", START_TIMEOUT_PATTERN, exit_code=START_TIMEOUT_EXIT),
+        Rule("network", True, "edge_challenge", EDGE_CHALLENGE_PATTERN),
+        Rule("rate_limited", True, "overloaded", OVERLOADED_PATTERN),
+        Rule("network", True, "network", NETWORK_RETRY_PATTERN),
+        *_NAMED_ONLY,
+    )
+
+
+_NAMED_ONLY = (
+    Rule("network", False, "not_retryable", NETWORK_SEEN_PATTERN, ignore_case=True),
+    Rule("git_lock", False, "not_retryable", GIT_LOCK_PATTERN, ignore_case=True),
+    Rule("rate_limited", False, "not_retryable", RATE_LIMIT_PATTERN, ignore_case=True),
+)
+_UNKNOWN = Verdict("unknown", False, "not_retryable")
+
+
+def _first(rules: Iterable[Rule], lines: Sequence[str], exit_code: int) -> Verdict | None:
+    for rule in rules:
+        line = rule.find(lines, exit_code)
+        if line is not None:
+            return Verdict(rule.failure_class, rule.retry, rule.why, line.strip()[:300])
+    return None
+
+
+def _judge_other_runtime(runtime: str, lines: Sequence[str], exit_code: int) -> Verdict:
+    """A run of another agent CLI, by its adapter's own rules. Its sign-in trouble is ``unknown`` in the ledger:
+    ``oauth_expired`` tells the owner to sign in to Claude."""
+    from scout.agent_runtimes import registry
+    from scout.agent_runtimes.base import FailureKind
+
+    # Scout's own banners and the cap, whatever the runtime; and Claude's rejected-login line, which alerts today
+    # whichever runtime the run was on.
+    scouts = [r for r in claude_rules() if r.why in ("login_rejected", "timeout", "budget", "start_timeout")]
+    if found := _first(scouts, lines, exit_code):
+        return found
+    try:
+        failure = registry.get(runtime).classify_failure("\n".join(lines), exit_code)
+    except KeyError:
+        return _UNKNOWN
+    if failure.kind is FailureKind.USAGE_LIMIT:
+        return Verdict("rate_limited", False, "usage_limit", (failure.detail or "")[:300] or None)
+    if failure.kind is FailureKind.TRANSIENT:
+        return Verdict("network", True, "network", (failure.detail or "")[:300] or None)
+    if failure.kind is FailureKind.AUTH:
+        return _UNKNOWN
+    # Not its stream-json events (lines that open with "{"): they carry the model's text.
+    return _first(_NAMED_ONLY, [ln for ln in lines if not ln.lstrip().startswith("{")], exit_code) or _UNKNOWN
+
+
+def judge(
+    lines: Sequence[str],
+    exit_code: int,
+    *,
+    runtime: str = "claude-code",
+    login_refresh: str = "",
+    budget_spent: bool = False,
+) -> Verdict:
+    """The verdict on one attempt, from the CLI's own ``lines`` (:func:`own_lines`) and its exit code.
+
+    ``login_refresh`` is what the refresh outside the sandbox last said (``run_login_refresh.RefreshResult.outcome``).
+    A sign-in race with ``rejected`` is a login that has ended: inside the sandbox the two look the same. Any other
+    outcome, ``failed`` included, leaves the race a race. ``budget_spent``: no money is left for another attempt.
+    """
+    if exit_code == 0:
+        return Verdict("ok", False, "ok")
+    if runtime != "claude-code":
+        verdict = _judge_other_runtime(runtime, lines, exit_code)
+    else:
+        verdict = _first(claude_rules(), lines, exit_code) or _UNKNOWN
+    if verdict.failure_class == "auth_race" and login_refresh == "rejected":
+        return Verdict("oauth_expired", False, "login_rejected", verdict.line)
+    if budget_spent and verdict.why not in ("login_rejected", "timeout", "usage_limit"):
+        return Verdict("budget", False, "budget", verdict.line)
+    return verdict
+
+
+# --- the attempt's output, without the model's words ------------------------------------------------------------------
+
+MAX_ATTEMPT_BYTES = 2_000_000
+# As much of the attempt's end as the error is looked for in: the CLI prints it last.
+TAIL_CHARS = 20_000
+RETRY_BANNER = "=== Claude retry attempt "
+
+
+def read_attempt(log: Path, start: int = 0, end: int | None = None) -> str:
+    """``log`` from byte ``start`` to ``end`` (default: to its end), at most the last :data:`MAX_ATTEMPT_BYTES` of it,
+    in whole lines; "" when it can't be read."""
+    if not log.is_file():
+        return ""
+    try:
+        with log.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            stop = size if end is None else max(0, min(end, size))
+            # A log shorter than the offset was replaced or cut: read what there is.
+            first = start if 0 <= start <= stop else 0
+            cut = max(first, stop - MAX_ATTEMPT_BYTES)
+            f.seek(cut)
+            data = f.read(stop - cut)
+    except OSError:
+        return ""
+    text = data.decode("utf-8", "replace")
+    return text.partition("\n")[2] if cut > first else text
+
+
+def last_messages(vault: Path, name: str, *, started: int, home: Path | None = None) -> list[str]:
+    """The text blocks of the last message the model wrote in each of the run's sessions: what ``claude -p`` may have
+    printed as the session's answer. ``name`` is the runner's ``--name``. The rows Claude Code writes for its own
+    errors (``isApiErrorMessage``, model ``<synthetic>``, no tokens) are not the model's and are left out."""
+    from scout.scripts import run_cost
+
+    if not name:
+        return []
+    found: list[str] = []
+    for folder in run_cost.transcript_dirs(vault, run_cost.projects_dir(home)):
+        for path in sorted(folder.glob("*.jsonl")):
+            try:
+                # A regular file only: opening a pipe left there would wait for ever, with the session lock held.
+                if not path.is_file() or path.stat().st_mtime < started - 60:
+                    continue
+                found.extend(_last_message(path, name))
+            except OSError:
+                continue
+    return found
+
+
+def _last_message(path: Path, name: str) -> list[str]:
+    title: str | None = None
+    message_id: object = None
+    blocks: list[str] = []
+    with path.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"custom-title"' not in line and '"assistant"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if row.get("type") == "custom-title":
+                title = row.get("customTitle")
+            elif texts := _model_text(row):
+                if row["message"].get("id") != message_id:
+                    message_id, blocks = row["message"].get("id"), []
+                blocks.extend(texts)
+    return blocks if title == name else []
+
+
+def _model_text(row: dict[str, Any]) -> list[str]:
+    message = row.get("message")
+    if row.get("type") != "assistant" or row.get("isApiErrorMessage") or row.get("isSidechain"):
+        return []
+    if not isinstance(message, dict):
+        return []
+    model, usage, content = message.get("model"), message.get("usage"), message.get("content")
+    spoke = isinstance(usage, dict) and isinstance(usage.get("output_tokens"), int) and usage["output_tokens"] > 0
+    if not isinstance(model, str) or model.startswith("<") or not spoke or not isinstance(content, list):
+        return []
+    return [
+        b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+    ]
+
+
+def own_lines(text: str, messages: Iterable[str] = ()) -> list[str]:
+    """``text``'s lines without the blocks that are one of ``messages``, whole: the CLI's own words.
+
+    Whole blocks, once each, never single lines: the CLI's real error stays even when the model quoted the same one."""
+    lines = [ln.rstrip() for ln in text.split("\n") if ln.strip()]
+    for message in messages:
+        said = [ln.rstrip() for ln in message.split("\n") if ln.strip()]
+        if not said:
+            continue
+        at = next((i for i in range(len(lines) - len(said) + 1) if lines[i : i + len(said)] == said), None)
+        if at is not None:
+            del lines[at : at + len(said)]
+    return lines
+
+
+def _tail(lines: list[str]) -> list[str]:
+    room, first = TAIL_CHARS, len(lines)
+    while first > 0 and room > 0:
+        first -= 1
+        room -= len(lines[first]) + 1
+    return lines[first:]
+
+
+def judge_attempt(
+    vault: Path,
+    log: Path,
+    *,
+    exit_code: int,
+    start: int | None = None,
+    end: int | None = None,
+    name: str = "",
+    started: int = 0,
+    runtime: str = "claude-code",
+    login_refresh: str = "",
+    budget_spent: bool = False,
+) -> Verdict:
+    """The verdict on the attempt whose output is ``log[start:end]``; with no ``start``, on the log's last attempt."""
+    messages = last_messages(vault, name, started=started) if runtime == "claude-code" else []
+    lines = own_lines(read_attempt(log, start or 0, end), messages)
+    if start is None:
+        # The wrapper ends a run on a rejected login, so an earlier attempt's still names it.
+        if (ended := claude_rules()[0]).find(lines, exit_code) and exit_code != 0:
+            return Verdict(ended.failure_class, ended.retry, ended.why)
+        banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)
+        lines = lines if banner is None else lines[banner + 1 :]
+    return judge(_tail(lines), exit_code, runtime=runtime, login_refresh=login_refresh, budget_spent=budget_spent)
+
+
+# --- the wrapper's verdict, for the recorder --------------------------------------------------------------------------
+
+STORE_SCHEMA = 1
+STORE_MAX_VAULTS = 20
+_STATE_PARTS = (".local", "state", "scout")
+_CLASS_RE = re.compile(r"^[a-z][a-z_]{0,40}$")
+
+
+def store_path() -> Path:
+    """``~/.local/state/scout/<RUN_FAILURE_NAME>``, one of ``hook_paths.OWNER_STATE_NAMES``: both layers of the run
+    gate refuse a run's write to it, so only the owner's processes (the wrapper) write it. In ``$SCOUT_STATE_DIR``
+    for a test, an eval or a replay."""
+    from scout.kb import hook_paths
+
+    return hook_paths.run_failure_store_path(os.environ)
+
+
+def _store_folder() -> tuple[Path, tuple[str, ...]]:
+    from scout.kb import hook_paths
+
+    path, home = store_path(), hook_paths.account_home()
+    return (home, _STATE_PARTS) if path.parent == home.joinpath(*_STATE_PARTS) else (path.parent, ())
+
+
+def _load() -> dict[str, Any]:
+    base, parts = _store_folder()
+    try:
+        with safe_write.nofollow_dir(base, parts) as fd:
+            if fd is None:
+                return {}
+            with safe_write.open_read(store_path().name, dir_fd=fd) as f:
+                data = json.loads(f.read().decode("utf-8"))
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    vaults = data.get("vaults") if isinstance(data, dict) and data.get("schema") == STORE_SCHEMA else None
+    return vaults if isinstance(vaults, dict) else {}
+
+
+def _key(vault: Path) -> str:
+    from scout.kb.owner_folder import vault_key
+
+    return vault_key(vault.resolve())
+
+
+def _at(entry: Any) -> int:
+    at = entry.get("at") if isinstance(entry, dict) else None
+    return at if isinstance(at, int) and not isinstance(at, bool) else 0
+
+
+def remember(vault: Path, log: Path, exit_code: int, verdict: Verdict, *, now: int | None = None) -> bool:
+    """Keep ``verdict`` as the last one for ``vault``; False when it can't be written (the recorder then judges the log
+    itself)."""
+    entry = {
+        "at": int(time.time()) if now is None else now,
+        "log": log.name,
+        "exit_code": exit_code,
+        "class": verdict.failure_class,
+    }
+    try:
+        key = _key(vault)
+        others = {k: v for k, v in _load().items() if k != key}
+        keep = sorted(others, key=lambda k: _at(others[k]), reverse=True)[: STORE_MAX_VAULTS - 1]
+        data = {"schema": STORE_SCHEMA, "vaults": {key: entry, **{k: others[k] for k in keep}}}
+        base, parts = _store_folder()
+        with safe_write.nofollow_dir(base, parts, create=True, mode=0o700) as fd:
+            if fd is None:  # pragma: no cover - create=True makes it or raises
+                return False
+            safe_write.atomic_write_bytes_at(fd, store_path().name, (json.dumps(data) + "\n").encode(), mode=0o600)
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
+def recorded(vault: Path, log: Path, exit_code: int, *, started: int, now: int | None = None) -> str | None:
+    """The class the wrapper gave this run's last attempt, or None: another run's, or none was kept."""
+    entry = _load().get(_key(vault))
+    if not isinstance(entry, dict):
+        return None
+    latest = (int(time.time()) if now is None else now) + 60
+    klass = entry.get("class")
+    ours = entry.get("log") == log.name and entry.get("exit_code") == exit_code and 0 < started <= _at(entry) <= latest
+    return klass if ours and isinstance(klass, str) and _CLASS_RE.match(klass) else None
+
+
+def recorded_or_judged(
+    vault: Path, log: Path, *, exit_code: int, started: int, name: str = "", runtime: str = "claude-code"
+) -> str:
+    """The class for the run's ledger row."""
+    if exit_code == 0:
+        return "ok"
+    kept = recorded(vault, log, exit_code, started=started)
+    if kept is not None:
+        return kept
+    return judge_attempt(vault, log, exit_code=exit_code, name=name, started=started, runtime=runtime).failure_class

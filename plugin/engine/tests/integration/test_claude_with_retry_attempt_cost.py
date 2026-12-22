@@ -3,7 +3,7 @@
 Renders the wrapper and drives it with a fake ``claude`` that writes a
 transcript per attempt the way Claude Code does (a ``custom-title`` row with the
 run's ``--name``, then ``cost-state`` at exit) and records the argv it got. A
-stub ``scoutctl`` runs this checkout's engine for ``scoutctl budget …``. After a
+stub ``scoutctl`` runs this checkout's engine for ``scoutctl budget …`` and ``run-failure``. After a
 failed attempt the wrapper calls ``scoutctl budget record-attempt``: the attempt's
 row lands before the retry starts, the retry's ``--max-budget-usd`` is what the
 run has left, and no retry follows once that or the window's budget is spent.
@@ -28,7 +28,7 @@ CAP = "25"
 
 SCOUTCTL_STUB = """#!/usr/bin/env python3
 import os, sys
-if sys.argv[1:2] == ["budget"]:
+if sys.argv[1:2] in (["budget"], ["run-failure"]):
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 sys.exit(0)
 """

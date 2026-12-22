@@ -91,10 +91,13 @@ C4Dynamic
    `runs.paused` until it passes.
    Either non-zero result ends the runner with exit 0 and a log line.
 6. **One `claude -p`, retried whole.** `claude-with-retry.sh` re-runs the entire
-   invocation when the tail of the log matches a known transient signature
-   (connection reset, stream idle timeout, 529 overloaded, lid-close sleep).
-   401 and 403 stop immediately with remediation text, and so does a usage
-   limit ("… limit · resets <time>"), which lifts hours later. The prompt is a literal
+   invocation when the engine says another try can help: `scoutctl run-failure
+   judge` (`scout/run_failure.py`, #937) reads the failed attempt's own output
+   without the session's last message, and its exit code. A dropped connection,
+   a 500 or 529 and a lid-close sleep are retried. A rejected or ended login
+   stops immediately with remediation text, and so does a usage limit ("…
+   limit · resets <time>"), which lifts hours later. Without an engine that
+   answers, nothing is retried. The prompt is a literal
    string: read `SKILL.md`, run mode `morning-briefing`, commit, send the DM.
 7. **The session reads and writes the vault.** It reads the assembled brain
    file, the knowledge base, `inbox.md`, meetings and the `.scout-cache` files,
@@ -115,7 +118,8 @@ C4Dynamic
     can key on IDs. On a non-zero exit, `rate-limit-detect.sh` scans the log
     and may append a `rate_limit` row, with `resets_at` when the log names the
     reset (`scoutctl budget resets-at`). `run-outcome.sh` records how the run
-    ended in `run-outcomes.jsonl` (with a failure class read from the log, and
+    ended in `run-outcomes.jsonl` (with the failure class the engine
+    gave the last attempt, kept where a run can't write, and
     the same reset as `resets_at` for a `rate_limited` run) and
     sends a Telegram notice at the first and second consecutive failure. The
     runner calls `scoutctl connector-health-report`, so `connector-health.md`
