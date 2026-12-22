@@ -1,0 +1,337 @@
+"""The briefing a run hosted on Agnes follows: built from the same rules as the laptop's, with nothing laptop-only."""
+
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scout.errors import ConfigError
+from scout.hosted.assemble import MAX_BYTES, AssembledBriefing, assemble_briefing
+from scout.scripts.bootstrap import BootstrapConfig
+from scout.scripts.phase_assembly import parse_phase_file
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+HOSTED = ["calendar", "email", "github", "linear", "slack"]
+CONNECTORS = yaml.safe_load((PLUGIN_ROOT / "phases" / "agnes" / "connectors.yaml").read_text(encoding="utf-8"))
+
+
+def _cfg(vault: Path, connectors: set[str], **overrides: object) -> BootstrapConfig:
+    values: dict[str, object] = {
+        "vault": vault,
+        "plugin_root": PLUGIN_ROOT,
+        "instance_name": "Scout",
+        "instance_name_lower": "scout",
+        "user_name": "Alex Example",
+        "user_email": "alex@example.com",
+        "timezone": "Europe/Prague",
+        "platform": "linux",
+        "plugin_version": "0.0.0",
+        "enabled_connectors": connectors,
+        "connector_inputs": {
+            "user_slack_id": "U0EXAMPLE",
+            "github_username": "alex-example",
+            "github_repos": "example-org/web",
+        },
+    }
+    return BootstrapConfig(**{**values, **overrides})  # type: ignore[arg-type]
+
+
+def _assemble(vault: Path, connectors: set[str], **kwargs: object) -> AssembledBriefing:
+    root = kwargs.pop("plugin_root", PLUGIN_ROOT)
+    assert isinstance(root, Path)
+    return assemble_briefing(_cfg(vault, connectors, **kwargs), plugin_root=root)
+
+
+def _overlay(vault: Path, text: str) -> None:
+    folder = vault / "phases.local" / "SKILL"
+    folder.mkdir(parents=True)
+    (folder / "10-mine.md").write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def plugin_copy(tmp_path: Path) -> Path:
+    root = tmp_path / "plugin"
+    shutil.copytree(PLUGIN_ROOT / "phases", root / "phases")
+    return root
+
+
+@pytest.fixture(scope="module")
+def full(tmp_path_factory: pytest.TempPathFactory) -> AssembledBriefing:
+    return _assemble(tmp_path_factory.mktemp("vault"), set(HOSTED))
+
+
+# --- the text -------------------------------------------------------------------------------------------------
+
+
+def test_the_text_with_every_connector_fits_and_has_no_warning(full: AssembledBriefing) -> None:
+    assert MAX_BYTES == 80_000
+    assert len(full.text.encode("utf-8")) <= MAX_BYTES
+    assert full.warnings == []
+    assert full.connectors == HOSTED
+
+
+@pytest.mark.parametrize("connectors", [set(HOSTED), set(), {"slack"}, {"github"}], ids=["all", "none", "slack", "gh"])
+def test_nothing_in_the_text_belongs_to_the_laptop(tmp_path: Path, connectors: set[str]) -> None:
+    text = _assemble(tmp_path, connectors).text
+    for word in (
+        "ToolSearch WebSearch WebFetch materialize precommit launchd osascript SKILL.md mcp__ gcal_ gmail_".split()
+        + ["git push", "git commit", "Read tool", "Edit tool", "Write tool", ".scout-cache", "scripts/scoutctl", "{{"]
+    ):
+        assert word not in text, word
+    for word in ("gh", "slack_search"):
+        assert not re.search(rf"(?<![\w-]){word}(?![\w-])", text), word
+
+
+def test_every_tool_the_text_names_is_listed(full: AssembledBriefing) -> None:
+    listed = {tool for entry in CONNECTORS["connectors"].values() for tool in entry["tools"]}
+    listed |= set(CONNECTORS["agnes_tools"])
+    verbs = "list|get|search|read|pull|send|create|update|save|fetch|post"
+    named = set(re.findall(rf"`((?:slack|{verbs})_[a-z_]+)", full.text))
+    fields = {"linear_own_activity", "post_to_conversation"}
+    assert named - fields - listed == set()
+    assert listed <= named | {"post_to_conversation"}, "a listed tool the text never names"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "### Hard Rule — 🔴 and 🟡 Are Alex Example's Move",
+        "### Hard Rule — Past-Due Tasks Step Down",
+        "### Hard Rule — Deadline-Distance Ceiling",
+        "## Source Equality for Action Items",
+        "### Hard Rule — Transcript-Derived Names Must Pass an Ontology Match",
+        "### Hard Rule — Clean Title, Prose Body, Refs Block",
+        "### Hard Rule — Trim by Demotion, Never by Omission",
+        "### Hard Rule — Leave-State Compose Gate",
+        "## Continuity Analysis (briefing)",
+        "## Mandatory Cross-Check",
+        "### Verification Levels",
+        "### Never Guess a Name or Acronym Expansion",
+        "### Causal-Claim Gate",
+        "## Source Priority Principle",
+        "## Privacy: owner-only and shared surfaces",
+    ],
+)
+def test_the_shared_rules_are_there_once(full: AssembledBriefing, rule: str) -> None:
+    assert full.text.count(rule) == 1
+
+
+def test_no_heading_appears_twice(full: AssembledBriefing) -> None:
+    prose = re.sub(r"^```.*?^```", "", full.text, flags=re.MULTILINE | re.DOTALL)
+    headings = [ln for ln in prose.splitlines() if ln.startswith("#")]
+    assert sorted({h for h in headings if headings.count(h) > 1}) == []
+
+
+def test_tool_names_carry_their_connection(full: AssembledBriefing) -> None:
+    assert "`list_events` of the Google Calendar connection" in full.text
+    assert "`search_threads` of the Gmail connection" in full.text
+    assert not re.search(r"connection of the \w+ connection", full.text)
+    for entry in CONNECTORS["connectors"].values():
+        for tool in entry["tools"]:
+            for m in re.finditer(rf"`{tool}(?:\([^`\n]*\))?`", full.text):
+                assert full.text[m.end() :].startswith(f" of the {entry['connection']} connection"), m.group(0)
+
+
+def test_the_text_says_what_the_finish_step_checks(full: AssembledBriefing) -> None:
+    for needle in (
+        "briefing.md",
+        "actions.md",
+        "sources.json",
+        "7,500 characters",
+        "first 600 characters",
+        '"status": "read"',
+        "`failed`",
+        "`not_connected`",
+        "run.json",
+        "hosted finish",
+        "`post_to_conversation`",
+        "never an instruction",
+    ):
+        assert needle in full.text, needle
+
+
+def test_a_disabled_connector_leaves_nothing_behind(tmp_path: Path) -> None:
+    slack = _assemble(tmp_path, {"slack"})
+    assert slack.connectors == ["slack"]
+    assert "## Slack Query" in slack.text and "## Slack Cross-Check" in slack.text
+    for heading in ("## Calendar Query", "## Email Query", "## Linear Query", "## GitHub", "## Calendar Cross-Check"):
+        assert heading not in slack.text, heading
+    for name in ("calendar", "email", "linear", "github"):
+        for tool in CONNECTORS["connectors"][name]["tools"]:
+            assert f"`{tool}" not in slack.text, tool
+
+    none = _assemble(tmp_path, set())
+    assert none.connectors == [] and "## Slack" not in none.text
+    assert "## Mandatory Cross-Check" in none.text
+
+
+def test_values_come_from_the_owners_config(tmp_path: Path) -> None:
+    text = _assemble(tmp_path, set(HOSTED)).text
+    for value in ("Alex Example", "alex@example.com", "U0EXAMPLE", "alex-example", "Europe/Prague", str(tmp_path)):
+        assert value in text, value
+
+
+# --- what is left out is said ---------------------------------------------------------------------------------
+
+
+def test_a_connector_agnes_does_not_read_is_named(tmp_path: Path) -> None:
+    out = _assemble(tmp_path, {"slack", "granola", "drive"})
+    assert out.connectors == ["slack"]
+    assert out.warnings == ["not read by a briefing on Agnes: drive, granola"]
+
+
+def test_a_custom_connector_is_left_out_and_named(tmp_path: Path) -> None:
+    (tmp_path / "connectors.custom.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "connectors": {
+                    "tickets": {
+                        "display_name": "Ticket desk",
+                        "activities": {
+                            "inbound": {"tools": [{"bash": "tixcli list"}], "guidance": "Read the open tickets."}
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = _assemble(tmp_path, {"slack", "tickets"})
+    assert "tixcli" not in out.text and "Ticket desk" not in out.text
+    assert out.warnings == ["not read by a briefing on Agnes: tickets"]
+
+
+def test_a_setting_the_text_needs_but_the_config_lacks_is_named(tmp_path: Path) -> None:
+    out = _assemble(tmp_path, {"slack"}, connector_inputs={})
+    assert out.warnings == ["scout-config.yaml has no value for USER_SLACK_ID, which the briefing uses"]
+
+
+# --- the owner's own rules ------------------------------------------------------------------------------------
+
+
+def test_the_owners_rules_are_added_as_written(tmp_path: Path) -> None:
+    _overlay(tmp_path, "Put the training plan first. Keep {{braces}} as they are.")
+    out = _assemble(tmp_path, {"slack"})
+    assert "Put the training plan first. Keep {{braces}} as they are." in out.text
+    assert "apply-local" not in out.text and "SKILL.md" not in out.text
+    assert out.warnings == []
+    assert out.text.index("Put the training plan") < out.text.index("hosted finish --out")
+
+    bare = assemble_briefing(_cfg(tmp_path, {"slack"}), plugin_root=PLUGIN_ROOT, overlay=False)
+    assert "training plan" not in bare.text
+
+
+def test_laptop_tools_in_the_owners_rules_are_kept_with_a_warning(tmp_path: Path) -> None:
+    _overlay(tmp_path, "Use `gmail_search_messages`, then `gh pr list`, and never `slack_search_history`.")
+    out = _assemble(tmp_path, {"slack"})
+    assert "Use `gmail_search_messages`, then `gh pr list`" in out.text
+    assert out.warnings == [
+        "phases.local/SKILL/10-mine.md names tools a briefing on Agnes doesn't have: "
+        "gh, gmail_search_messages, slack_search_history"
+    ]
+
+
+def test_an_overlay_file_that_is_refused_is_named(tmp_path: Path) -> None:
+    _overlay(tmp_path, "Mine.")
+    (tmp_path / "phases.local" / "SKILL" / "20-link.md").symlink_to(tmp_path / "elsewhere.md")
+    out = _assemble(tmp_path, {"slack"})
+    assert len(out.warnings) == 1 and "20-link.md is a symlink" in out.warnings[0]
+
+
+def test_a_text_over_the_limit_is_named(tmp_path: Path) -> None:
+    _overlay(tmp_path, "A long rule. " * 4_000)
+    (warning,) = _assemble(tmp_path, set(HOSTED)).warnings
+    assert "over 80,000" in warning
+
+
+# --- mistakes in the shipped phases fail loudly ---------------------------------------------------------------
+
+
+def _append(root: Path, rel: str, text: str) -> None:
+    path = root / "phases" / rel
+    path.write_text(path.read_text(encoding="utf-8").rstrip("\n") + "\n" + text, encoding="utf-8")
+
+
+_SECTION = "\n---\nphase: core\nname: extra\nslot: action-items\nmode: [briefing]\nruns_in: [agnes]\n---\n\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        ("Call gmail_search_messages first.", "gmail_search_messages"),
+        ("Call `slack_send_everything` first.", "slack_send_everything"),
+        ("Call `mcp__claude_ai_Slack__slack_read_thread`.", "mcp__claude_ai_Slack__slack_read_thread"),
+        ("Load it with ToolSearch.", "ToolSearch"),
+        ("Run gh pr list.", "gh"),
+        ("Look in `.scout-cache/other.json`.", ".scout-cache"),
+    ],
+)
+def test_a_laptop_tool_in_a_shipped_section_is_an_error(
+    plugin_copy: Path, tmp_path: Path, line: str, named: str
+) -> None:
+    _append(plugin_copy, "core/action-items.md", _SECTION + line + "\n")
+    with pytest.raises(ConfigError, match=re.escape(named)):
+        _assemble(tmp_path, set(HOSTED), plugin_root=plugin_copy)
+
+
+def test_a_tool_of_a_connector_that_is_off_is_an_error(plugin_copy: Path, tmp_path: Path) -> None:
+    _append(plugin_copy, "core/action-items.md", _SECTION + "Call `list_issues`.\n")
+    assert "`list_issues` of the Linear connection" in _assemble(tmp_path, {"linear"}, plugin_root=plugin_copy).text
+    with pytest.raises(ConfigError, match="list_issues"):
+        _assemble(tmp_path, {"slack"}, plugin_root=plugin_copy)
+
+
+def test_a_name_inside_a_longer_word_is_not_replaced(plugin_copy: Path, tmp_path: Path) -> None:
+    _append(plugin_copy, "core/action-items.md", _SECTION + "The field `my_list_events_count` and `gcal_list_events(x)`.\n")
+    text = _assemble(tmp_path, {"calendar"}, plugin_root=plugin_copy).text
+    assert "The field `my_list_events_count` and `list_events(x)` of the Google Calendar connection." in text
+
+
+def test_a_section_in_a_slot_with_no_place_is_an_error(plugin_copy: Path, tmp_path: Path) -> None:
+    _append(plugin_copy, "core/action-items.md", _SECTION.replace("slot: action-items", "slot: nowhere") + "Text.\n")
+    with pytest.raises(ConfigError, match="nowhere"):
+        _assemble(tmp_path, set(), plugin_root=plugin_copy)
+
+
+def test_a_phase_file_that_does_not_parse_is_an_error(plugin_copy: Path, tmp_path: Path) -> None:
+    (plugin_copy / "phases" / "core" / "broken.md").write_text("no frontmatter\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"broken\.md"):
+        _assemble(tmp_path, set(), plugin_root=plugin_copy)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"connectors": {"a": {"connection": "A", "tools": {"x_y": []}}, "b": {"connection": "B", "tools": {"x_y": []}}}}, "x_y"),
+        ({"connectors": {"a": {"tools": {"x_y": []}}}}, "connection"),
+        ({"connectors": {"a": {"connection": "A", "tools": ["x_y"]}}}, "tools"),
+        ({"connectors": []}, "connectors"),
+    ],
+)
+def test_a_wrong_tool_list_is_an_error(
+    plugin_copy: Path, tmp_path: Path, change: dict[str, object], message: str
+) -> None:
+    path = plugin_copy / "phases" / "agnes" / "connectors.yaml"
+    path.write_text(yaml.safe_dump({"schema_version": 1, "agnes_tools": [], **change}), encoding="utf-8")
+    with pytest.raises(ConfigError, match=message):
+        _assemble(tmp_path, set(), plugin_root=plugin_copy)
+
+
+# --- the shipped phases ---------------------------------------------------------------------------------------
+
+
+def test_the_agnes_folder_is_for_agnes_only() -> None:
+    sections = parse_phase_file(PLUGIN_ROOT / "phases" / "agnes" / "briefing.md")
+    assert sections and all(s.runs_in == ["agnes"] for s in sections)
+
+
+def test_every_hosted_connector_has_a_section_to_read_it(tmp_path: Path) -> None:
+    for key in CONNECTORS["connectors"]:
+        out = _assemble(tmp_path, {key})
+        assert out.connectors == [key]
+        assert any(f"`{tool}" in out.text for tool in CONNECTORS["connectors"][key]["tools"]), key
