@@ -144,7 +144,7 @@ def test_timeouts_take_the_vaults_overrides_and_keep_defaults_for_bad_values(
     assert got == {"kb_pre_filter": 120, "pre_session_data": 180, "cc_session_cache": 7, "materialize_daily_file": 60}
     err = capsys.readouterr().err
     assert "kb_pre_filter" in err and "pre_session_data" in err and "materialize_daily_file" in err
-    assert "no_such_hook: no such hook" in err
+    assert "run_start.hook_timeouts_s.no_such_hook: unknown key" in err
 
 
 def test_timeouts_ignore_a_section_that_isnt_a_mapping(tmp_path: Path) -> None:
@@ -156,7 +156,7 @@ def test_timeouts_ignore_a_section_that_isnt_a_mapping(tmp_path: Path) -> None:
 def test_timeouts_keep_the_defaults_when_the_loaded_budgets_arent_a_mapping(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: object
 ) -> None:
-    monkeypatch.setattr("scout.config.load_config", lambda _d=None: {"run_start": section})
+    monkeypatch.setattr("scout.config.vault_layer", lambda _d=None: {"run_start": section})
     assert run_start.timeouts(tmp_path) == {h.name: h.timeout_s for h in run_start.HOOKS}
 
 
@@ -180,7 +180,7 @@ def test_timeouts_survive_a_config_that_cant_load(tmp_path: Path, monkeypatch: p
     def boom(_d: Path | None = None) -> dict:
         raise RuntimeError("broken")
 
-    monkeypatch.setattr("scout.config.load_config", boom)
+    monkeypatch.setattr("scout.config.vault_layer", boom)
     assert run_start.timeouts(tmp_path) == {h.name: h.timeout_s for h in run_start.HOOKS}
 
 

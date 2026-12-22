@@ -70,6 +70,12 @@ python_version = "3.11"
 strict = false
 warn_unused_ignores = true
 
+# Strict checking, module by module, starting with new code (#943). Never globally: add a module here once
+# `mypy scout` passes with it listed.
+[[tool.mypy.overrides]]
+module = ["scout.typed_config"]
+strict = true
+
 # Textual is in the [full] extras, not [dev]. CI lint runs in a [dev]-only
 # environment to keep that job lean, so its mypy invocation cannot resolve
 # textual.* — silence those imports rather than installing the heavier

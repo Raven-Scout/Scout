@@ -248,6 +248,28 @@ def load_config(data_dir: Path | None = None) -> dict[str, Any]:
     return merged
 
 
+def vault_layer(data_dir: Path | None = None) -> dict[str, Any]:
+    """Layers 2 and 3 without the packaged defaults: the vault's own file, its legacy spellings normalized, with
+    the ``SCOUT_USER_*`` overrides on top. What :mod:`scout.typed_config` checks against its schema, which holds
+    the defaults itself. Never raises: an unreadable file warns as :func:`load_config` does and reads as {}."""
+    user_path = paths.config_path(data_dir)
+    try:
+        user_overrides = _read_yaml(user_path)
+    except (ConfigError, OSError, UnicodeDecodeError) as e:
+        _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
+        user_overrides = {}
+    return _deep_merge(_normalize_legacy_keys(user_overrides), _env_overrides())
+
+
+def stable_stat_key(path: Path) -> _StatKey | None:
+    """``path``'s stat key when it is safe to cache on (see the parse cache above), else None: the file is missing
+    or changed too recently for its key to be trusted."""
+    key = _stat_key(path)
+    if key is None or time.time_ns() - max(key[0], key[1]) <= _RACY_WINDOW_NS:
+        return None
+    return key
+
+
 def config_load_problem(data_dir: Path | None = None) -> str | None:
     """Why the vault's scout-config.yaml doesn't load, or None when it does (or isn't there).
 
