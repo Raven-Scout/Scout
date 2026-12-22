@@ -110,6 +110,12 @@ def test_trigger_show_unknown_id_exits_nonzero(fake_data_dir: Path):
     assert "no-such-trigger" in result.output
 
 
+def test_trigger_show_unknown_id_names_the_known_ids(fake_data_dir: Path):
+    _write_triggers(fake_data_dir, [_notify_trigger()])
+    result = runner.invoke(app, ["trigger", "show", "no-such-trigger"])
+    assert "unknown trigger: no-such-trigger (known: slack_mention_alex)" in result.output
+
+
 # ----- validate / reload ---------------------------------------------------------
 
 

@@ -34,9 +34,9 @@ INTERNAL_ERROR_EXIT_CODE = 70
 
 
 class _ScoutGroup(TyperGroup):
-    """The root command group. ``lab`` is added the first time it is looked up (a ``scoutctl lab ...`` call, or
-    ``--help`` listing the commands), so every other command starts without importing the Lab
-    (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
+    """The root command group. ``lab`` and ``replay`` are added the first time they are looked up (a
+    ``scoutctl lab ...`` call, or ``--help`` listing the commands), so every other command starts without
+    importing them (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
 
     def _add_lab(self) -> None:
         if "lab" not in self.commands:
@@ -44,13 +44,22 @@ class _ScoutGroup(TyperGroup):
 
             self.add_command(typer.main.get_group(lab_app), "lab")
 
+    def _add_replay(self) -> None:
+        if "replay" not in self.commands:
+            from scout.replay.cli import app as replay_app
+
+            self.add_command(typer.main.get_group(replay_app), "replay")
+
     def list_commands(self, ctx: Any) -> list[str]:
         self._add_lab()
+        self._add_replay()
         return super().list_commands(ctx)
 
     def get_command(self, ctx: Any, cmd_name: str) -> Any:
         if cmd_name == "lab":
             self._add_lab()
+        elif cmd_name == "replay":
+            self._add_replay()
         return super().get_command(ctx, cmd_name)
 
 
@@ -2470,7 +2479,7 @@ def kb_search(
     caps = lifted | ({"max_line": 0} if as_json else {}) | given
 
     def body(who: str, vault: Path) -> Output:
-        out = cmd_search(vault, who, pattern, glob or (), fixed, ignore_case, **caps, order=order)
+        out = cmd_search(vault, who, pattern, glob or (), fixed, ignore_case, **caps, order=order, env=None)
         if as_json:  # the JSON form stays a list of matches: what was left out goes to stderr
             for line in out.notice:
                 print(line, file=sys.stderr)
@@ -4196,11 +4205,13 @@ def session_index_cmd(
 
 @session_app.command("list")
 def session_list_cmd(
-    state: list[str] = typer.Option([], "--state", help="Only these states (repeatable)."),
+    state: list[str] = typer.Option(
+        [], "--state", help="Only these states (repeatable): needs_you, running, waiting, parked, stale, done."
+    ),
     project: str = typer.Option(None, "--project", help="Project name, folder name or key."),
-    include_archived: bool = typer.Option(False, "--include-archived"),
-    include_scout_runs: bool = typer.Option(False, "--include-scout-runs"),
-    json_out: bool = typer.Option(False, "--json"),
+    include_archived: bool = typer.Option(False, "--include-archived", help="Also list archived sessions."),
+    include_scout_runs: bool = typer.Option(False, "--include-scout-runs", help="Also list Scout's own runs."),
+    json_out: bool = typer.Option(False, "--json", help="Print the sessions as JSON."),
 ) -> None:
     """List sessions from the written index (builds it first if missing)."""
     from scout.sessions.index import list_main
@@ -4273,8 +4284,8 @@ def _read_text_arg(path: str | Path) -> str:
 
 
 def _register_connectors() -> None:
-    """scoutctl connectors {list,show,reload} — read-only roster ops in v0.4."""
-    connectors_app = typer.Typer(help="Connector roster operations (read-only in v0.4).")
+    """scoutctl connectors — roster operations."""
+    connectors_app = typer.Typer(help="The connector roster: list, inspect, detect and set up connectors.")
     app.add_typer(connectors_app, name="connectors")
 
     @connectors_app.command("list")
@@ -4304,7 +4315,9 @@ def _register_connectors() -> None:
             typer.echo(f"{key}\t{c.tier.value}\t{c.display_name}")
 
     @connectors_app.command("show")
-    def cli_connectors_show(key: str) -> None:
+    def cli_connectors_show(
+        key: str = typer.Argument(..., help="Connector key; `scoutctl connectors list` shows them."),
+    ) -> None:
         """Show one connector's full record as JSON."""
         import json as _json
 
@@ -4313,7 +4326,7 @@ def _register_connectors() -> None:
 
         reg = load_registry()
         if key not in reg:
-            raise ConfigError(f"unknown connector: {key}")
+            raise ConfigError(f"unknown connector: {key} (known: {', '.join(sorted(reg.keys()))})")
         c = reg[key]
         record = {
             "key": c.key,
@@ -4332,7 +4345,7 @@ def _register_connectors() -> None:
 
     @connectors_app.command("reload")
     def cli_connectors_reload() -> None:
-        """Force-reload the YAML (operational signal; load_registry is uncached in v0.4)."""
+        """Force-reload the YAML (operational signal)."""
         from scout.connectors import load_registry
 
         load_registry()  # exercise the path; raises ConfigError on bad YAML
@@ -4839,7 +4852,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("reload")
     def cli_schedule_reload() -> None:
-        """Force-reload the schedule (forward-compat signal; loader has no cache in v0.5)."""
+        """Force-reload the schedule (forward-compat signal)."""
         from scout.schedule import load_default_schedule
 
         load_default_schedule()
@@ -4922,7 +4935,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-plist")
     def cli_schedule_install_plist(
-        force: bool = typer.Option(False, "--force", "-f"),
+        force: bool = typer.Option(False, "--force", "-f", help="Overwrite the existing file."),
         bootstrap: bool = typer.Option(
             True,
             "--bootstrap/--no-bootstrap",
@@ -4960,8 +4973,8 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-wake-schedule")
     def cli_schedule_install_wake_schedule(
-        uninstall: bool = typer.Option(False, "--uninstall"),
-        dry_run: bool = typer.Option(False, "--dry-run"),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change without changing it."),
     ) -> None:
         """Install (or remove) a pmset repeat rule that wakes the Mac for the earliest weekday slot.
 
@@ -5125,9 +5138,13 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-heartbeat-plist")
     def cli_schedule_install_heartbeat_plist(
-        force: bool = typer.Option(False, "--force", "-f"),
-        bootstrap: bool = typer.Option(True, "--bootstrap/--no-bootstrap"),
-        uninstall: bool = typer.Option(False, "--uninstall"),
+        force: bool = typer.Option(False, "--force", "-f", help="Overwrite the existing file."),
+        bootstrap: bool = typer.Option(
+            True,
+            "--bootstrap/--no-bootstrap",
+            help="Run launchctl bootstrap to load the job after writing the plist.",
+        ),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
     ) -> None:
         """Install or remove com.scout.heartbeat.plist."""
         from scout import paths as _paths
@@ -5151,7 +5168,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-cron")
     def cli_schedule_install_cron(
-        uninstall: bool = typer.Option(False, "--uninstall"),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
     ) -> None:
         """Install or remove the Linux scout-managed crontab block.
 
@@ -5183,8 +5200,8 @@ def _register_schedule() -> None:
 
     @schedule_app.command("install-all")
     def cli_schedule_install_all(
-        uninstall: bool = typer.Option(False, "--uninstall"),
-        force: bool = typer.Option(False, "--force"),
+        uninstall: bool = typer.Option(False, "--uninstall", help="Remove it instead of installing."),
+        force: bool = typer.Option(False, "--force", help="Overwrite existing files."),
     ) -> None:
         """Platform-aware installer (launchd on macOS, cron on Linux)."""
         import platform as _platform
@@ -5681,16 +5698,17 @@ def _register_agent_runtime() -> None:
 
     @agent_runtime_app.command("install")
     def cli_agent_runtime_install(
-        runtime: str = typer.Argument(..., help="The runtime id (antigravity)."),
+        runtime: str = typer.Argument(..., help="The runtime id (antigravity, codex or gemini)."),
         check: bool = typer.Option(False, "--check", help="Write nothing; list how the template differs (exit 1)."),
         binary: str = typer.Option("", "--bin", help="The CLI for the first start (default: the adapter finds it)."),
         as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
     ) -> None:
-        """Make the per-run HOME template for RUNTIME (agy): its first start, outside the sandbox, then Scout's hooks.
+        """Make the per-run HOME template for RUNTIME: agy's first start, outside the sandbox, then Scout's hooks.
 
         Every scheduled run's HOME is cloned from it. The owner only, never a run (exit 4). Writes only under
-        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini. --check writes nothing in the
-        template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
+        ~/.scout-agent-homes/RUNTIME/template, never the owner's own ~/.gemini or ~/.codex. Codex and Gemini CLI
+        need no first start: their template holds Scout's hooks until the owner signs it in. --check writes nothing
+        in the template and exits 1 when it isn't as Scout writes it: a run refuses to start on that too. With the CLI
         installed, --check also checks whether a clone of the template is signed in and records the answer, which
         health and the runners' check read. Hook files in the vault that an agent CLI would load are reported as
         warnings: Scout writes none there.
@@ -6031,7 +6049,9 @@ def _register_triggers() -> None:
             typer.echo(f"{t.id}\t{t.source}\t{t.match_type}\t{t.action.kind.value}\t{enabled}\tcap={t.daily_fire_cap}")
 
     @trigger_app.command("show")
-    def cli_trigger_show(trigger_id: str) -> None:
+    def cli_trigger_show(
+        trigger_id: str = typer.Argument(..., help="Trigger id; `scoutctl trigger list` shows them."),
+    ) -> None:
         """Show one trigger's full record (incl. dedup/fire state) as JSON."""
         import json as _json
 
@@ -6042,7 +6062,8 @@ def _register_triggers() -> None:
         _path, triggers = _load_vault_triggers()
         found = next((t for t in (triggers or []) if t.id == trigger_id), None)
         if found is None:
-            typer.echo(f"unknown trigger: {trigger_id}", err=True)
+            known = ", ".join(t.id for t in (triggers or [])) or "none"
+            typer.echo(f"unknown trigger: {trigger_id} (known: {known})", err=True)
             raise typer.Exit(code=1)
         record = _trigger_record(found)
         record["fire_state"] = DedupStore(dedup_path(_paths.data_dir())).state(trigger_id)
@@ -8410,6 +8431,51 @@ def setup_cmd(
         no_jobs=no_jobs,
     )
     raise typer.Exit(code=run_setup(opts, prompter, default_deps(claude_bin)))
+
+
+@app.command("try")
+def try_cmd(
+    vault: Path | None = typer.Option(
+        None, "--vault", help="Folder to write the seed Scout folder to. Default: the same one `setup` uses."
+    ),
+    days: int = typer.Option(
+        14, "--days", min=1, max=90, help="Session window, in days (repos: always 30, notes: always 60)."
+    ),
+    local_only: bool = typer.Option(False, "--local-only", help="Rank locally; never call Claude."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print exactly what Claude would receive, then stop: no model call, nothing written."
+    ),
+    no_write: bool = typer.Option(False, "--no-write", help="Print the result; write no folder."),
+    as_json: bool = typer.Option(False, "--json", help="Print one JSON result document on stdout, nothing else."),
+    from_installer: bool = typer.Option(False, "--from-installer", hidden=True),
+) -> None:
+    """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    import io as _io
+    import os as _os
+
+    from scout import paths as _paths
+    from scout.first_run import claude as _claude
+    from scout.first_run.run import TryOptions, run_try
+
+    for stream in (sys.stdout, sys.stderr):  # a terminal that can't show "·" or "✅" gets "?", not a crash
+        if isinstance(stream, _io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
+    home = Path.home()
+    opts = TryOptions(
+        # Resolved exactly as `setup` resolves it: --vault, else SCOUT_DATA_DIR, else the vault around the working
+        # directory, else ~/Scout. So `try` previews an installed vault instead of seeding a second one.
+        vault=_paths.data_dir(vault.expanduser() if vault is not None else None),
+        home=home,
+        claude_home=Path(_os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser(),
+        days=days,
+        local_only=local_only,
+        dry_run=dry_run,
+        no_write=no_write,
+        as_json=as_json,
+        from_installer=from_installer,
+        ask=_claude.ask,
+    )
+    raise typer.Exit(code=run_try(opts, sys.stdout))
 
 
 def _register_repo() -> None:

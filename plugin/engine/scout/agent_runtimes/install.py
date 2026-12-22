@@ -1,6 +1,12 @@
 """``scoutctl agent-runtime install <runtime> [--check]`` (plan 2C.4): a per-run-home runtime's template, made and
 checked by the owner, outside any run.
 
+For ``codex`` and ``gemini`` (#889) it is steps 1, 3 and 4 below, with no first start: the folder, private;
+:data:`run_home.PRUNE`'s entries removed; and Scout's ``hooks`` key in the template's ``.codex/hooks.json`` or
+``.gemini/settings.json`` (``codex_gate.gate_config``, ``gemini_gate.gate_config``), every other key kept. Never the
+owner's own ``~/.codex`` or ``~/.gemini``. A run's codex finds its sign-in in the clone's ``.codex`` (``CODEX_HOME``)
+and a run's gemini in the clone's ``.gemini``: the owner signs the template in once (docs/runtimes.md).
+
 Every scheduled agy run gets a ``HOME`` cloned from ``~/.scout-agent-homes/antigravity/template``
 (:mod:`scout.agent_runtimes.run_home`). ``install`` makes that template:
 
@@ -43,11 +49,13 @@ from types import ModuleType
 from typing import Any
 
 from scout.agent_runtimes import oneshot, run_home
-from scout.agent_runtimes.base import GateContext
+from scout.agent_runtimes.base import GateContext, GeneratedFile
 
 # The runtimes `install` makes a template for: those that run in a per-run HOME.
-INSTALLABLE: tuple[str, ...] = ("antigravity",)
-# The first start, as arguments to the CLI: no model turn, no sign-in wait (2C.4 spike, agy 1.5.25).
+INSTALLABLE: tuple[str, ...] = ("antigravity", "codex", "gemini")
+# The first start, as arguments to the CLI: no model turn, no sign-in wait (2C.4 spike, agy 1.5.25). Only agy needs
+# one: Codex CLI and Gemini CLI write their state on their own first run, and a run starts with no first-start files
+# missing (#889). Their templates hold only Scout's hooks until the owner signs one in.
 FIRST_START_ARGV: Mapping[str, tuple[str, ...]] = {"antigravity": ("models",)}
 # What a first start leaves, relative to the home; a template without them makes every run fail (agy exits 1 on a
 # first start the run profile denies).
@@ -113,6 +121,14 @@ def translator(runtime_id: str) -> ModuleType:
         from scout.agent_runtimes import antigravity_gate
 
         return antigravity_gate
+    if runtime_id == "codex":
+        from scout.agent_runtimes import codex_gate
+
+        return codex_gate
+    if runtime_id == "gemini":
+        from scout.agent_runtimes import gemini_gate
+
+        return gemini_gate
     raise InstallError(f"Scout has nothing to install for the {runtime_id!r} runtime")
 
 
@@ -125,17 +141,53 @@ def _rel(path: Path, home: Path) -> str:
     return path.relative_to(home).as_posix()
 
 
-def gate_drift(runtime_id: str, *, scoutctl: Path | None = None, base: Path | None = None) -> list[str]:
+_MISSING = object()
+
+
+def _managed(runtime_id: str, gen: GeneratedFile, first: bool) -> list[tuple[tuple[str, ...], Any]]:
+    """What Scout manages in one generated config file, as (path in the file, value): its hooks key, and in the
+    runtime's first file the translator's ``MANAGED_SETTINGS`` (gemini's ``hooksConfig``, telemetry and self-update:
+    #889 review, S3)."""
+    out: list[tuple[tuple[str, ...], Any]] = [((gen.marker,), json.loads(gen.content)[gen.marker])]
+    if first:
+        out += list(getattr(translator(runtime_id), "MANAGED_SETTINGS", {}).items())
+    return out
+
+
+def _get(doc: Any, path: tuple[str, ...]) -> Any:
+    for key in path:
+        if not isinstance(doc, dict) or key not in doc:
+            return _MISSING
+        doc = doc[key]
+    return doc
+
+
+def _set(doc: dict[str, Any], path: tuple[str, ...], value: Any, rel: str) -> None:
+    for key in path[:-1]:
+        nxt = doc.setdefault(key, {})
+        if not isinstance(nxt, dict):
+            raise InstallError(f"{key!r} in the template's {rel} isn't a JSON object; Scout won't overwrite it")
+        doc = nxt
+    doc[path[-1]] = value
+
+
+def gate_drift(
+    runtime_id: str, *, scoutctl: Path | None = None, base: Path | None = None, home: Path | None = None
+) -> list[str]:
     """How the template's installed hook config differs from what this engine writes; ``[]`` when it matches.
 
-    Only Scout's own key is compared: the owner may keep other hooks beside it. A link on the way to the file is
-    drift, never followed.
+    Only what Scout manages is compared (:func:`_managed`): its hooks key, and every other setting of the file that
+    decides whether those hooks run or what the CLI sends or updates (gemini's ``hooksConfig``). The owner may keep
+    other settings beside them. A link on the way to the file is drift, never followed. ``home`` compares a run home
+    (a clone of the template) instead: what a run in it loads, and the one copy a run's own process may read (the
+    run sandbox denies every run the template, ``sandbox.profile.run_home_read_rules``).
     """
     _check_runtime(runtime_id)
-    template = run_home.template_dir(runtime_id, base)
+    template = home if home is not None else run_home.template_dir(runtime_id, base)
+    where = "the run home" if home is not None else "the template"
     ctx = GateContext(scoutctl=scoutctl or default_scoutctl(), home=template)
     drift: list[str] = []
-    for gen in translator(runtime_id).gate_config(ctx):
+    for i, gen in enumerate(translator(runtime_id).gate_config(ctx)):
         rel = _rel(gen.path, template)
         try:
             path = run_home._inside(template, rel)
@@ -143,19 +195,23 @@ def gate_drift(runtime_id: str, *, scoutctl: Path | None = None, base: Path | No
             drift.append(str(e))
             continue
         if path.is_symlink():
-            drift.append(f"{rel} in the template is a link")
+            drift.append(f"{rel} in {where} is a link")
             continue
         try:
             current = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            drift.append(f"Scout's hooks aren't installed in the template ({rel} is missing)")
+            drift.append(f"Scout's hooks aren't installed in {where} ({rel} is missing)")
             continue
         except (OSError, UnicodeDecodeError, ValueError) as e:
-            drift.append(f"{rel} in the template isn't readable JSON ({type(e).__name__})")
+            drift.append(f"{rel} in {where} isn't readable JSON ({type(e).__name__})")
             continue
-        expected = json.loads(gen.content)[gen.marker]
-        if not isinstance(current, dict) or current.get(gen.marker) != expected:
-            drift.append(f"Scout's {gen.marker!r} hooks in the template's {rel} aren't what this engine writes")
+        for key, expected in _managed(runtime_id, gen, i == 0):
+            if _get(current, key) == expected:
+                continue
+            if key == (gen.marker,):
+                drift.append(f"Scout's {gen.marker!r} hooks in {where}'s {rel} aren't what this engine writes")
+            else:
+                drift.append(f"{'.'.join(key)} in {where}'s {rel} isn't what Scout writes ({json.dumps(expected)})")
     return drift
 
 
@@ -220,18 +276,22 @@ def links(runtime_id: str, template: Path) -> list[str]:
 
 def _missing_first_start(runtime_id: str, template: Path) -> list[str]:
     return [
-        rel for rel in FIRST_START_FILES[runtime_id] if (template / rel).is_symlink() or not (template / rel).is_file()
+        rel
+        for rel in FIRST_START_FILES.get(runtime_id, ())
+        if (template / rel).is_symlink() or not (template / rel).is_file()
     ]
 
 
 def _leftovers(runtime_id: str, template: Path) -> list[str]:
-    return [rel for rel in run_home.PRUNE[runtime_id] if (template / rel).exists() or (template / rel).is_symlink()]
+    return [
+        rel for rel in run_home.PRUNE.get(runtime_id, ()) if (template / rel).exists() or (template / rel).is_symlink()
+    ]
 
 
 def _write_hooks(runtime_id: str, template: Path, scoutctl: Path) -> list[str]:
     """Scout's key into each generated config file, every other key kept; the files it changed, relative."""
     changed: list[str] = []
-    for gen in translator(runtime_id).gate_config(GateContext(scoutctl=scoutctl, home=template)):
+    for i, gen in enumerate(translator(runtime_id).gate_config(GateContext(scoutctl=scoutctl, home=template))):
         rel = _rel(gen.path, template)
         try:
             path = run_home._inside(template, rel)
@@ -248,11 +308,12 @@ def _write_hooks(runtime_id: str, template: Path, scoutctl: Path) -> list[str]:
             if not isinstance(loaded, dict):
                 raise InstallError(f"{rel} in the template isn't a JSON object; Scout won't overwrite it")
             current = loaded
-        block = json.loads(gen.content)[gen.marker]
-        if current.get(gen.marker) == block:
+        merged: dict[str, Any] = json.loads(json.dumps(current))
+        for key, value in _managed(runtime_id, gen, i == 0):
+            _set(merged, key, value, rel)
+        if merged == current:
             _private_file(path)  # already Scout's: only its mode, in case it was loosened
             continue
-        merged = {**current, gen.marker: block}
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         try:
@@ -322,7 +383,7 @@ def _refresh_auth(runtime_id: str, binary: Path, report: InstallReport, base: Pa
     if auth.signed_in is False:
         report.notes.append(
             f"a clone of the template isn't signed in ({auth.detail}): the runs are refused until it is "
-            f"(scoutctl agent-runtime signin {runtime_id})"
+            f"({run_home.sign_in_how(runtime_id)})"
         )
     elif auth.signed_in is None:
         report.notes.append(f"couldn't tell whether a clone of the template is signed in ({auth.detail})")
@@ -429,6 +490,8 @@ def signin(
     :class:`InstallError` when there is no template as ``install`` makes it, or no terminal to sign in from.
     """
     _check_runtime(runtime_id)
+    if how := run_home.SIGN_IN.get(runtime_id):  # codex and gemini sign in with their own steps (#889)
+        raise InstallError(f"Scout doesn't start {runtime_id} to sign it in: {how}")
     template = run_home.template_dir(runtime_id, base)
     if template.is_symlink() or not template.is_dir() or _missing_first_start(runtime_id, template):
         raise InstallError(f"there is no template to sign in yet: run scoutctl agent-runtime install {runtime_id}")
@@ -465,17 +528,20 @@ def _owner_uid() -> int:
 
 
 def sign_in_file_problems(runtime_id: str, template: Path, *, tighten: bool = False) -> tuple[list[str], list[str]]:
-    """The template's sign-in file (``hook_paths.AGENT_TOKEN_FILES``), if it has one, must be a plain file of the
-    owner's, with no other name (a hard link: a change to it, or install's chmod, would reach a file outside the
-    template), that no one else can read (#911 review, N1 and round 2): a link would send agy's sign-in, and every
-    clone's copy, somewhere else. Looked at through a descriptor opened without following a link, so what is
-    checked is what is changed. ``tighten``: group and other bits are taken off (the owner's own bits are kept: 400
-    stays 400), and that is reported as changed; else they are a problem. Returns (changed, problems)."""
+    """Each of the template's sign-in files (``hook_paths.AGENT_TOKEN_FILES``: agy's token, codex's ``auth.json``,
+    gemini's ``.env``, ``oauth_creds.json`` and ``google_accounts.json``) it has must be a plain file of the owner's,
+    with no other name (a hard link: a change to it, or install's chmod, would reach a file outside the template),
+    that no one else can read (#911 review, N1 and round 2; #889 review, B1): a link would send the CLI's sign-in,
+    and every clone's copy, somewhere else, and the doctor's sign-in check (``codex login status``) runs outside the
+    sandbox. ``template`` may be a clone too (``run_home.prepare`` checks each one). Looked at through a descriptor
+    opened without following a link, so what is checked is what is changed. ``tighten``: group and other bits are
+    taken off (the owner's own bits are kept: 400 stays 400), and that is reported as changed; else they are a
+    problem. Returns (changed, problems)."""
     from scout.kb import hook_paths
 
     changed: list[str] = []
     problems: list[str] = []
-    again = f"remove it, then sign in again (scoutctl agent-runtime signin {runtime_id})"
+    again = f"remove it, then sign in again ({run_home.sign_in_how(runtime_id)})"
     for rel in hook_paths.AGENT_TOKEN_FILES.get(runtime_id, ()):
         try:
             fd = os.open(template / rel, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

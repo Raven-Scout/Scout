@@ -64,7 +64,7 @@ def _pointer(managed_by, python=THIS_PYTHON):
     )
 
 
-def _deps(tmp_path, *, plan=AutoAction.INSTALL, manager=None, codes=None, pointer=None, has_token=True):
+def _deps(tmp_path, *, plan=AutoAction.INSTALL, manager=None, codes=None, pointer=None, has_token=True, reason="test"):
     calls: list[list[str]] = []
     codes = codes or {}
 
@@ -75,7 +75,7 @@ def _deps(tmp_path, *, plan=AutoAction.INSTALL, manager=None, codes=None, pointe
     if pointer is None and manager is not None:
         pointer = _pointer(manager)
     deps = sw.SetupDeps(
-        plan=lambda vault: Plan(plan, "test"),
+        plan=lambda vault: Plan(plan, reason),
         pointer=lambda: pointer,
         git_identity=lambda: ("Alex", "alex@example.com"),
         host_zone=lambda: "America/New_York",
@@ -110,6 +110,22 @@ def test_fresh_install_asks_and_calls_bootstrap_auto(tmp_path):
     assert "--timezone" not in auto
     assert ["budget", "set", "--daily-usd", "20"] in calls
     assert ["schedule", "fire-now", "briefing-am"] in calls
+
+
+def test_setup_says_finishing_the_try_folder(tmp_path):
+    deps, calls = _deps(tmp_path, reason="finishing the folder scoutctl try started")
+    p = Scripted(["", "", "", "", "", "U0123", "", "20", "", "y"])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
+    line = f"Found the Scout folder `scoutctl try` started in {tmp_path / 'Scout'}; finishing it."
+    assert p.said[0] == line  # before _gather asks anything
+    assert calls[0][:2] == ["bootstrap", "auto"]
+
+
+def test_setup_stays_quiet_about_try_on_a_plain_install(tmp_path):
+    deps, _ = _deps(tmp_path)
+    p = Scripted(["", "", "", "", "", "U0123", "", "20", "", "y"])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
+    assert not any("scoutctl try" in s for s in p.said)
 
 
 def test_setup_names_both_budget_caps_it_set(tmp_path):
@@ -325,6 +341,19 @@ def test_cli_upgrade_without_a_terminal_and_without_yes_proceeds(monkeypatch, tm
 def test_invoke_scoutctl_returns_the_exit_code():
     assert sw.invoke_scoutctl(["connectors", "custom", "remove", "--help"]) == 0
     assert sw.invoke_scoutctl(["no-such-command"]) == 2
+
+
+def test_connectors_help_does_not_contain_stale_version_notes():
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["connectors", "--help"])
+    assert result.exit_code == 0
+    assert "read-only" not in result.output
+    assert "v0.4" not in result.output
+    assert "The connector roster" in result.output
 
 
 def test_cli_setup_yes_wires_flags_into_options_and_runs(monkeypatch, tmp_path):

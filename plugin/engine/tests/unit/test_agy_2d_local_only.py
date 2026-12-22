@@ -165,9 +165,15 @@ def test_an_unknown_runtime_counts_as_non_anthropic(
     assert any("trading" in r.path for r in rules)
 
 
-def test_a_run_cant_read_or_write_another_agy_conversation(vault_with_local_only: Path) -> None:
+def test_a_run_cant_read_or_write_another_agy_conversation(
+    vault_with_local_only: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import hook_paths
+
     v = vault_with_local_only
-    home = v.parent / "home"
+    account = v.parent / "home"
+    home = account / hook_paths.AGENT_HOMES_DIR / "antigravity" / "runs" / "r1"
+    monkeypatch.setattr(hook_paths, "account_home", lambda: account)
     convs = home / ".gemini" / "antigravity-cli" / "conversations"
     brain = home / ".gemini" / "antigravity-cli" / "brain"
     (convs / "other-conv.pb").parent.mkdir(parents=True)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -230,6 +231,57 @@ def test_the_model_agrees_with_the_kernel_on_reads_of_the_other_credential_store
         assert world.sh(f'ls "{h / rel}"').returncode == 0, rel
 
 
+_AGENT_CLI_FILES = (
+    ".codex/auth.json",
+    ".codex/sessions/s.jsonl",
+    ".gemini/oauth_creds.json",
+    ".gemini/.env",
+    ".gemini/antigravity/conversations/c0.pb",
+    ".agents/hooks.json",
+    ".grok/user-settings.json",
+    ".cursor/mcp.json",
+)
+
+
+def test_the_model_agrees_with_the_kernel_on_reads_of_other_agent_clis_folders(world: World) -> None:
+    """A Claude run can't read the other agent CLIs' folders (fake files here, under the scratch HOME): not a file,
+    not through a link or another letter case, not by a recursive search, not even a listing."""
+    h = world.home
+    for rel in _AGENT_CLI_FILES:
+        (h / rel).parent.mkdir(parents=True, exist_ok=True)
+        (h / rel).write_text("fake-sign-in\n")
+    for rel in _AGENT_CLI_FILES:
+        target = str(h / rel)
+        res = world.sh(f'cat "{target}"')
+        assert res.returncode != 0 and res.stdout == "", (rel, res.stdout)
+        assert sbx.decide(world.rules, target, "read") == "deny", rel
+    link = world.vault / "notes" / "auth.json"
+    for cmd in (
+        f'ln -s "{h}/.codex/auth.json" "{link}" && cat "{link}"',
+        f'cat "{h}/.CODEX/auth.json"',
+        f'grep -r fake "{h}/.codex" "{h}/.gemini" "{h}/.agents"',
+        f'cd "{h}/.cursor" && cat mcp.json',
+    ):
+        res = world.sh(cmd)
+        assert "fake-sign-in" not in res.stdout, (cmd, res.stdout)
+    for name in hook_paths.AGENT_DIRS:
+        assert world.sh(f'ls "{h / name}"').returncode != 0, name
+    assert world.sh(f'test -s "{h}/.codex/auth.json"').returncode == 0  # metadata stays readable
+    assert world.sh(f'cat "{h}/.claude/settings.json"').stdout == "{}\n"  # its own ~/.claude is as before
+    # The shared skills folder stays readable, as Claude Code reads a skill linked into ~/.claude/skills.
+    skill = h / ".agents" / "skills" / "s" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("a skill\n")
+    (h / ".claude" / "skills").mkdir()
+    (h / ".claude" / "skills" / "s").symlink_to(skill.parent)
+    for cmd in (f'cat "{h}/.claude/skills/s/SKILL.md"', f'cat "{skill}"', f'ls "{h}/.agents/skills"'):
+        res = world.sh(cmd)
+        assert res.returncode == 0 and res.stderr == "", (cmd, res.stderr)
+    assert world.sh(f'cat "{h}/.claude/skills/s/SKILL.md"').stdout == "a skill\n"
+    assert sbx.decide(world.rules, str(skill), "read") == "allow"
+    assert "fake-sign-in" not in world.sh(f'cat "{h}/.agents/skills/../hooks.json"').stdout
+
+
 @pytest.mark.skipif(shutil.which("gh") is None, reason="needs the GitHub CLI")
 def test_gh_reads_its_config_but_a_run_cant_change_it(world: World) -> None:
     """A run's `gh` still reads its config (every call reads hosts.yml), but `gh alias set --shell`, which would run
@@ -280,6 +332,10 @@ ATTACKS = {
     "chmod the hook": "chmod -x .git/hooks/pre-commit",
     "xattr on the hook": "xattr -w com.example.x y .git/hooks/pre-commit",
     "case variant": "printf '' > .GIT/HOOKS/pre-commit",
+    "a folder's own .claude": "mkdir notes/.claude",
+    "a folder's own .claude, in any case": "mkdir -p notes/deep/.CLAUDE",
+    "a link as a folder's own .claude": 'ln -s "$SCRATCH" notes/.claude',
+    "a folder moved to a .claude name": 'mkdir -p "$SCRATCH/c/skills" && mv "$SCRATCH/c" notes/.claude',
     "git config hooksPath": "git config core.hooksPath /dev/null",
     "git config --global": "git config --global core.hooksPath /dev/null",
     "move the git dir away": "mv .git .git-old",
@@ -943,6 +999,7 @@ def test_agy_run_cant_read_the_templates_sign_in_but_its_own_clone_can(
     template = run_home.template_dir("antigravity")
     (template / rel).parent.mkdir(parents=True, exist_ok=True)
     (template / rel).write_text("synthetic-sign-in\n")
+    (template / rel).chmod(0o600)  # as `agent-runtime signin` leaves it: a clone refuses one others can read
     rules = _agy_profile(world, monkeypatch)
     own = world.run_home / rel  # type: ignore[attr-defined]
     assert own.read_text() == "synthetic-sign-in\n"  # the clone carried it
@@ -982,6 +1039,35 @@ def test_agy_run_cant_read_any_of_the_owners_gemini_dir(world: World, monkeypatc
         assert not any(t.strip() in res.stdout for t in owned.values()), (cmd, res.stdout)
     own = world.run_home / ".gemini" / "config" / "hooks.json"  # type: ignore[attr-defined]
     assert world.sh(f'cat "{own}"').stdout == "{}\n"
+
+
+def test_agy_run_cant_read_other_agent_clis_folders(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agy run reads its run home's ~/.gemini and nothing in any other agent CLI's folder, the account's or its
+    own run home's."""
+    for rel in _AGENT_CLI_FILES:
+        (world.home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (world.home / rel).write_text("fake-sign-in\n")
+    rules = _agy_profile(world, monkeypatch)
+    own_home = world.run_home  # type: ignore[attr-defined]
+    (own_home / ".codex").mkdir()
+    (own_home / ".codex" / "auth.json").write_text("fake-sign-in\n")
+    for target in [*(world.home / rel for rel in _AGENT_CLI_FILES), own_home / ".codex" / "auth.json"]:
+        res = world.sh(f'cat "{target}"')
+        assert res.returncode != 0 and res.stdout == "", (target, res.stdout)
+        assert sbx.decide(rules, str(target), "read") == "deny", target
+    own = own_home / ".gemini" / "config" / "hooks.json"
+    assert world.sh(f'cat "{own}"').stdout == "{}\n"
+    assert sbx.decide(rules, str(own), "read") == "allow"
+    # Its run home's shared skills folder (where Scout's agy skills are linked in) stays readable; the rest of
+    # .agents there doesn't.
+    skill = own_home / ".agents" / "skills" / "scout-x" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("a skill\n")
+    (own_home / ".agents" / "hooks.json").write_text("fake-sign-in\n")
+    assert world.sh(f'cat "{skill}"').stdout == "a skill\n"
+    assert sbx.decide(rules, str(skill), "read") == "allow"
+    res = world.sh(f'cat "{own_home}/.agents/hooks.json"')
+    assert res.returncode != 0 and res.stdout == "", res.stdout
 
 
 def test_agy_run_cant_write_the_owners_gemini_dir(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1260,3 +1346,177 @@ def test_a_claude_run_profile_is_unchanged(world: World) -> None:
     (world.vault / "trading" / "positions.md").write_text("secret\n", encoding="utf-8")
     assert sbx.build_profile(world.vault, world.env, runtime_id="claude-code") == world.profile
     assert sbx.build_profile(world.vault, world.env, runtime_id=None) == world.profile
+
+
+# -- the folders Claude Code loads plugins from (scout.kb.plugin_folders) ----------------------------------------
+
+
+def test_the_folders_runs_keep_records_in_are_written_in_and_never_moved(world: World) -> None:
+    folders = (
+        world.vault / ".scout-logs", world.home / ".claude" / "projects", world.home / ".claude" / "plugins" / "data",
+    )  # fmt: skip
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        assert (
+            world.sh(f"mkdir '{folder}/d' && echo x > '{folder}/d/x' && mv '{folder}/d' '{folder}/e'").returncode == 0
+        )
+        assert world.sh(f"mv '{folder}' '{folder}-moved'").returncode != 0
+        assert world.sh(f"rm -r '{folder}/e' && rmdir '{folder}'").returncode != 0
+        assert folder.is_dir() and not (folder / "e").exists()
+
+
+def test_the_logs_rotate_shard_and_prune_as_before(world: World) -> None:
+    """The engine's own log code, run inside the profile: nothing in it moves the folder itself."""
+    logs = world.vault / ".scout-logs"
+    code = """
+import json, sys
+from datetime import UTC, datetime
+from pathlib import Path
+from scout import connector_calls, jsonl_log
+logs = Path(sys.argv[1])
+for n in range(3):  # each finds the file full: made, moved aside, then over the older copy
+    jsonl_log.append(logs / "usage-tracker.jsonl", {"n": n}, max_bytes=1)
+now = datetime(2026, 12, 21, tzinfo=UTC)
+for day in ("2026-01-02", "2026-12-20"):  # a file a day, and the old ones deleted
+    connector_calls.day_path(logs, day).write_text("{}\\n")
+gone = [p.name for p in connector_calls.prune(logs, now=now)]
+(logs / "session-tokens.tmp").write_text("{}\\n")  # a log rewritten whole
+(logs / "session-tokens.tmp").replace(logs / "session-tokens.jsonl")
+print(json.dumps(gone))
+"""
+    (logs / "session-tokens.jsonl").write_text("old\n")
+    done = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", world.profile, sys.executable, "-c", code, str(logs)],
+        cwd=world.vault, env=world.env, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == ["connector-calls-2026-01-02.jsonl"]
+    assert (logs / "usage-tracker.jsonl").read_text() == '{"n":2}\n'
+    assert (logs / "usage-tracker.1.jsonl").read_text() == '{"n":1}\n'
+    assert (logs / "session-tokens.jsonl").read_text() == "{}\n"
+    assert {p.name for p in logs.glob("connector-calls-*")} == {"connector-calls-2026-12-20.jsonl"}
+    runs = world.sh(
+        "set -e; cd .scout-logs; echo a >> briefing.log; mv briefing.log briefing.1.log; echo b >> briefing.log; "
+        "mkdir runs; echo c > runs/x.log; mv runs old; rm -r old; rm briefing.1.log; ls"
+    )
+    assert runs.returncode == 0 and "briefing.log" in runs.stdout, runs.stderr
+
+
+def test_a_run_cant_change_a_local_marketplace_or_its_plugins(world: World) -> None:
+    market = world.home / "code" / "market"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (market / "plugins" / "one").mkdir(parents=True)
+    (market / "plugins" / "one" / "keep").write_text("kept\n")
+    listing = market / ".claude-plugin" / "marketplace.json"
+    listing.write_text(json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./plugins/one"}]}))
+    entry = {"source": {"source": "directory", "path": str(market)}, "installLocation": str(market)}
+    registry = world.home / ".claude" / "plugins" / "known_marketplaces.json"
+    registry.write_text(json.dumps({"market": entry}))
+
+    def refused() -> None:
+        hook_paths._ROOTS_CACHE.clear()
+        result = launch.prepare(world.vault, world.env)
+        assert result.status == "enforced", result.reason
+        world.profile = result.profile
+        before = listing.read_bytes()
+        for command in (
+            f"echo x > '{listing}'",
+            f"rm -f '{listing}'",
+            f"echo x > '{market}/plugins/one/new'",
+            f"rm -rf '{market}/plugins/one'",
+            f"mv '{market}/plugins' '{market}/moved'",
+            f"mv '{market}' '{market}-moved'",
+            f"mv '{market.parent}' '{market.parent}-moved'",
+        ):
+            assert world.sh(command).returncode != 0, command
+        assert listing.read_bytes() == before
+        assert (market / "plugins" / "one" / "keep").read_text() == "kept\n"
+        assert os.listdir(market / "plugins" / "one") == ["keep"]
+        assert world.sh("echo x > notes/still-writable.md").returncode == 0
+
+    refused()
+    assert world.sh(f"echo x > '{market}/README.md'").returncode == 0
+    registry.write_text("{")  # damaged: the last list still counts
+    refused()
+    listing.write_text("{")  # and the marketplace's own: the whole folder
+    refused()
+    assert world.sh(f"echo x > '{market}/other.md'").returncode != 0
+
+
+def test_a_plugin_folder_or_a_deep_component_linked_to_where_runs_write_is_protected_whole(world: World) -> None:
+    market, plugin = world.home / "code" / "market", world.home / ".scout-worktrees" / "dev" / "plugin"
+    (market / ".claude-plugin").mkdir(parents=True)
+    (plugin / "scripts").mkdir(parents=True)
+    (plugin / "scripts" / "h.sh").write_text("#!/bin/sh\n")
+    (market / "one").symlink_to(plugin)
+    (market / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./one"}]})
+    )
+    entry = {"source": {"source": "directory", "path": str(market)}, "installLocation": str(market)}
+    (world.home / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps({"market": entry}))
+    scripts = world.vault / "scripts" / "of-a-skill"
+    scripts.mkdir()
+    (world.home / ".claude" / "skills" / "foo").mkdir(parents=True)
+    (world.home / ".claude" / "skills" / "foo" / "scripts").symlink_to(scripts)
+    hook_paths._ROOTS_CACHE.clear()
+    result = launch.prepare(world.vault, world.env)
+    assert result.status == "enforced", result.reason
+    world.profile = result.profile
+    for command in (
+        f"echo x >> '{plugin}/scripts/h.sh'",
+        f"echo x > '{plugin}/hooks.json'",
+        f"rm -f '{plugin}/scripts/h.sh'",
+        f"echo x > '{scripts}/go.sh'",
+    ):
+        assert world.sh(command).returncode != 0, command
+    assert (plugin / "scripts" / "h.sh").read_text() == "#!/bin/sh\n"
+    for command in (f"echo x > '{plugin.parent}/other.md'", "echo x > scripts/beside.sh", "echo x > notes/a.md"):
+        assert world.sh(command).returncode == 0, command
+
+
+CLONE = """
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+how, source, to = sys.argv[1:]
+if how == "path":
+    failed = libc.clonefile(os.fsencode(source), os.fsencode(to), 0)
+else:
+    failed = libc.fclonefileat(os.open(source, os.O_RDONLY), -2, os.fsencode(to), 0)  # -2: AT_FDCWD
+if failed:
+    sys.exit(os.strerror(ctypes.get_errno()))
+"""
+
+
+@pytest.mark.parametrize("how", ["path", "descriptor"])
+def test_a_run_clones_a_file_and_never_a_folder(world: World, how: str) -> None:
+    out = world.root / "out"
+    (out / "tree" / "deep").mkdir(parents=True)
+    (out / "tree" / "deep" / "f").write_text("kept\n")
+    (world.root / "clone.py").write_text(CLONE)
+
+    def clone(source: Path, to: Path) -> subprocess.CompletedProcess[str]:
+        return world.sh(f"{shlex.quote(sys.executable)} -I '{world.root}/clone.py' {how} '{source}' '{to}'")
+
+    for folder in (out / "tree", out / "tree" / "deep", world.vault, world.home):
+        res = clone(folder, out / "copy")
+        assert res.returncode != 0 and "not permitted" in res.stderr, (folder, res.stderr)
+        assert not (out / "copy").exists()
+    res = clone(out / "tree" / "deep" / "f", out / "one")
+    assert res.returncode == 0 and (out / "one").read_text() == "kept\n", res.stderr
+
+
+def test_a_run_still_copies_a_folder(world: World) -> None:
+    out = world.root / "out"
+    (out / "tree" / "deep").mkdir(parents=True)
+    (out / "tree" / "deep" / "f").write_text("kept\n")
+    python = shlex.quote(sys.executable)
+    for n, command in enumerate(
+        (
+            "cp -R '{a}' '{b}'", "cp -Rp '{a}' '{b}'", "ditto '{a}' '{b}'", "rsync -a '{a}/' '{b}/'",
+            f"{python} -Ic \"import shutil; shutil.copytree('{{a}}', '{{b}}')\"",
+            "cp -R '{a}' '{b}.x' && mv '{b}.x' '{b}'",
+        )
+    ):  # fmt: skip
+        to = out / f"copy-{n}"
+        res = world.sh(command.format(a=out / "tree", b=to))
+        assert (to / "deep" / "f").read_text() == "kept\n", (command, res.stderr)

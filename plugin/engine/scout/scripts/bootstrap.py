@@ -1358,6 +1358,9 @@ _VAULT_MARKERS = ("scout-config.yaml", ".scout-state")
 # Without it, a failure between the first stage (.scout-state/) and the last
 # (scout-config.yaml) looked like a legacy vault to the retry.
 INSTALL_INCOMPLETE_MARKER = ".scout-state/install-incomplete"
+# Root marker `scoutctl try` leaves in the folder it seeds. first_run/write.py keeps its own copy (it must not
+# import this module); a test pins the two together.
+TRY_MARKER = ".scout-try.json"
 
 
 def install_incomplete(vault: Path) -> bool:
@@ -1445,6 +1448,8 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
         _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
+        # The folder is a vault now: `scoutctl try`'s marker has done its job (its seed files stay).
+        (cfg.vault / TRY_MARKER).unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
         _stage_git_init(cfg)

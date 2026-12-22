@@ -959,6 +959,47 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/agent_runtimes/exec.py",),
     ),
     _v(
+        "SCOUT_KNOWN_MARKETPLACES",
+        "The `known_marketplaces.json` file `install.sh` checks for a marketplace pointing at another repo.",
+        default="`known_marketplaces.json` under `$CLAUDE_CONFIG_DIR/plugins` (`~/.claude/plugins`)",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_NO_RELEASE_CHECK",
+        "Any non-empty value skips the installer's check of the latest release (`DO_NOT_TRACK=1` does too).",
+        default="unset (the installer checks)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_RELEASE_MANIFEST_URL",
+        "The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub.",
+        default="the latest GitHub release's `scout-release.json`",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_SKIP_TRY",
+        (
+            "Any non-empty value stops `install.sh` running `scoutctl try` before `scoutctl setup`. Read by the "
+            "installer, not by the engine."
+        ),
+        default="unset (the installer runs `try` on a first interactive install)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_TTY_DEVICE",
+        (
+            "The terminal device `install.sh` tries to open before it runs `scoutctl try`, and then gives it as "
+            "stdin to ask on; a test points it at a pseudo-terminal, or at a missing path to see the skip."
+        ),
+        default="`/dev/tty`",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
         "SCOUT_SKIP_REASON",
         (
             "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap). "
@@ -1097,6 +1138,9 @@ EXTERNAL: dict[str, str] = {
         "Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that "
         "inherits it uses it instead of the stored login; the lab meter passes it through."
     ),
+    "CLAUDE_CODE_PLUGIN_CACHE_DIR": "Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected.",
+    "CLAUDE_CODE_PLUGIN_DIRS": "Folders Claude Code loads plugins from: a run can't write to them.",
+    "CLAUDE_CODE_PLUGIN_SEED_DIR": "Folders Claude Code takes ready-made plugins from: a run can't write to them.",
     "CLAUDE_CONFIG_DIR": "Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`.",
     "CLAUDE_PLUGIN_ROOT": (
         "The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a "
@@ -1130,6 +1174,7 @@ EXTERNAL: dict[str, str] = {
     "KUBECONFIG": "kubectl's config files (a list): the run gates protect each one.",
     "LANG": "Passed through to the git and `claude` calls the lab and the sandbox broker make.",
     "LOGNAME": "Read by the run gate when a command names it.",
+    "NO_COLOR": "The no-color convention: `scoutctl replay` plays without colors when it is set.",
     "PATH": "Where hooks look for programs; passed through to the calls the lab and the sandbox broker make.",
     "PYTHONPATH": "The lab supervisor puts the engine's folder in front of it for the process it starts.",
     "RELATE_TELEMETRY": "Set to `0` (if unset) before the KB's graph backend loads, so it sends no telemetry.",

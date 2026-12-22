@@ -457,6 +457,13 @@ def _deny_agent_settings(form: str) -> str:
     )
 
 
+def _deny_plugin_folder(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run can't change the folders Claude Code loads plugins from ({form}): what is there takes "
+        "part in every later run. If a plugin needs a change, say so in the run notes for the owner."
+    )
+
+
 def _deny_engine(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form}, which start each run and run Scout's checks. If something "
@@ -792,6 +799,14 @@ def _deny_credentials(form: str) -> str:
     )
 
 
+def _deny_agent_cli(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't read {form} (~/.codex, ~/.gemini, ~/.agents, ~/.grok, ~/.cursor): their "
+        "sign-ins, sessions and config. A run never needs them. A search, archive or recursive read of a folder "
+        "that holds them (~, /) reads them too: search a narrower folder."
+    )
+
+
 def _deny_keychains(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't read or change {form} (~/Library/Keychains): the owner's saved passwords, "
@@ -1006,6 +1021,7 @@ def _deny_skip_form(form: str) -> str:
         hp.CREDENTIALS: _deny_credentials,
         hp.CREDENTIAL_CONFIG: _deny_credential_config,
         hp.KEYCHAINS: _deny_keychains,
+        hp.AGENT_CLI_DATA: _deny_agent_cli,
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
         hp.TITLE_REWRITES: _deny_title_rewrites,
@@ -1015,6 +1031,7 @@ def _deny_skip_form(form: str) -> str:
         hp.UNACCEPTED_GIT: _deny_unaccepted_git,
         hp.OWNER_SNAPSHOT: _deny_owner_snapshot,
         hp.AGENT_SETTINGS: _deny_agent_settings,
+        hp.PLUGIN_FOLDERS: _deny_plugin_folder,
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,

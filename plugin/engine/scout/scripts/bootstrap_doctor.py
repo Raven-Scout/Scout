@@ -631,6 +631,13 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
     auth = auth_cache.status(adapter, binary)
 
+    if auth.signed_in is False and (how := run_home.SIGN_IN.get(runtime)):
+        # Each run gets its own HOME, cloned from a template the owner signs in once (#889).
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, cloned from Scout's template, and that template "
+            f"isn't signed in ({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
+            f"refused until it is. Signing in to your own {name} doesn't reach it. Fix: {how}."
+        ], []
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
@@ -677,6 +684,19 @@ def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list
     return warnings
 
 
+def _in_run() -> bool:
+    """Whether this doctor runs inside a scheduled run's sandbox (the runner exports its status)."""
+    import os
+
+    return os.environ.get("SCOUT_SANDBOX_STATUS") == "enforced"
+
+
+def _uses_run_home(runtime: str) -> bool:
+    from scout.agent_runtimes import run_home
+
+    return run_home.uses_run_home(runtime)
+
+
 def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
     """For a runtime whose runs start in a clone of its template (``run_home``): how that template differs from
     what ``scoutctl agent-runtime install`` writes (plan 2C.4). Each run on it is refused until it doesn't (check
@@ -694,6 +714,9 @@ def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
         f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused. Fix: scoutctl agent-runtime install "
         f"{runtime}"
     ]
+
+
+MAX_PLUGIN_FOLDER_LINES = 5
 
 
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
@@ -759,6 +782,30 @@ def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[s
         notes.append("the last scheduled run ran with the write sandbox turned off (`scoutctl sandbox off`)")
     notes.extend(_run_broker_notes(vault))
     return warnings, notes
+
+
+def _check_plugin_folders(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
+    """The folders Claude Code loads plugins from: (what couldn't be read, what each link of the owner's means for
+    where runs write). The owner may mark the second kind reviewed: its text names the link and where it leads, so it
+    is back when either changes."""
+    import os
+
+    def shown(found: list[str], *, name_all: bool = False) -> list[str]:
+        out = [f"plugin folders: {note}" for note in found[:MAX_PLUGIN_FOLDER_LINES]]
+        if rest := found[len(out) :]:  # named when they can be reviewed: a review holds for the text it was given
+            out.append(
+                f"plugin folders: and {len(rest)} more like these" + (f": {'; '.join(rest)}" if name_all else "")
+            )
+        return out
+
+    try:
+        from scout.kb import hook_paths
+
+        scan = hook_paths.plugin_scan(vault, {**os.environ, "HOME": str(home)} if home is not None else os.environ)
+        scan.places()  # its own limit is said too
+        return shown(scan.notes), shown(scan.on_links, name_all=True)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        return [f"plugin folders: couldn't check ({e})"], []
 
 
 def _run_broker_notes(vault: Path) -> list[str]:
@@ -2192,6 +2239,10 @@ def run_doctor(
         sandbox_warnings, sandbox_notes = _check_run_sandbox(vault=vault, home=home)
         warnings.extend(protection(sandbox_warnings))
         notes.extend(sandbox_notes)
+        if "claude-code" in runtimes:
+            folder_warnings, link_warnings = _check_plugin_folders(vault=vault, home=home)
+            warnings.extend(protection(folder_warnings))
+            warnings.extend(link_warnings)
         # How those runs sign in, per runtime. Claude Code: the interactive login or a stored long-lived token.
         for runtime_id, slots in runtimes.items():
             if runtime_id == "claude-code":
@@ -2199,6 +2250,14 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_claude_auth(home=home, vault=vault, now=now)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to Claude: {e}"]
+            elif _in_run() and _uses_run_home(runtime_id):
+                # A run can't read any run template (#889 review, B1): the doctor checks it outside runs.
+                auth_notes = [f"{runtime_id}'s run template isn't checked inside a run, which can't read it"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots)
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_warnings = []
+                    auth_notes.append(f"could not check which kinds of run {runtime_id} has: {e}")
             else:
                 try:
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)
