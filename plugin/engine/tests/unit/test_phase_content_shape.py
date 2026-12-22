@@ -54,8 +54,8 @@ def test_check_titles_is_a_real_subcommand() -> None:
 
 
 def test_action_items_phase_still_reaches_briefing_and_consolidation() -> None:
-    (section,) = parse_phase_file(ACTION_ITEMS)
-    assert set(section.mode) >= {"briefing", "consolidation"}
+    for section in parse_phase_file(ACTION_ITEMS):
+        assert set(section.mode) >= {"briefing", "consolidation"}, section.body[:60]
 
 
 def test_wishlist_cards_keep_status_and_link_a_progress_note() -> None:
