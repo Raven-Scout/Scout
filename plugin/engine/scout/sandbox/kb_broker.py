@@ -56,6 +56,8 @@ MAX_ARGS = 256
 MAX_ARG_CHARS = 4096
 MAX_STDIN_BYTES = 1 << 20
 TIMEOUT_S = 120.0
+CHECK_TIMEOUT_S = 300.0  # the KB's own checks (lint, fact check): lint calls git several times for each changed note
+CLIENT_SLACK_S = 30.0  # the client waits this much longer than the broker lets the command run, so it hears why
 SLOTS = 4  # kb calls a broker answers at once; one more is answered busy
 REFUSED_OPTIONS = ("--repo", "--kb-root", "--schema")
 _REFUSED_PARAMS = (
@@ -90,12 +92,14 @@ class Verb:
     """A kb verb the broker runs. ``stdin(argv)``: whether the call reads its standard input (sent along).
     ``file``: the verb's one positional argument is a file the caller names; the client reads it and sends its
     content as stdin, with :data:`STDIN` in its place (the broker reads no file a request names). ``refused``: the
-    parameters, as the command's parser names them, no request may set. ``pinned``: those that take one value only."""
+    parameters, as the command's parser names them, no request may set. ``pinned``: those that take one value only.
+    ``timeout``: the seconds the broker lets the command run."""
 
     stdin: Callable[[Sequence[str]], bool] = _never
     file: bool = False
     refused: tuple[str, ...] = ()
     pinned: tuple[tuple[str, str], ...] = ()
+    timeout: float = TIMEOUT_S
 
 
 # The kb verbs a sandboxed run's broker runs for it, by their command path below ``kb``: the reads, the graph
@@ -132,9 +136,9 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
             "via",
         )
     },
-    ("check-fact-check",): Verb(refused=("data_dir", "context")),
+    ("check-fact-check",): Verb(refused=("data_dir", "context"), timeout=CHECK_TIMEOUT_S),
     ("label",): Verb(),
-    ("lint",): Verb(pinned=(("lossless_rev", "HEAD"),)),
+    ("lint",): Verb(pinned=(("lossless_rev", "HEAD"),), timeout=CHECK_TIMEOUT_S),
     ("check-outbound",): Verb(stdin=_file_on_stdin, file=True),
     ("edit",): Verb(stdin=_ops_on_stdin),
     ("git", "head"): Verb(),
@@ -313,7 +317,7 @@ def run_verb(
     run_id: str | None,
     *,
     profile: Path | None,
-    timeout: float = TIMEOUT_S,
+    timeout: float | None = None,
 ) -> Result:
     """Run the request's kb verb as ``scoutctl kb`` would, inside the sandbox ``profile`` (the run's own tightened
     profile, :data:`scout.sandbox.broker.KB_PROFILE`), so it reads nothing the run couldn't but what the note-read
@@ -324,6 +328,7 @@ def run_verb(
     if why is not None:
         return Result(2, stderr=f"{verb_name(path)} refused by the run broker: {why}\n".encode())
     assert isinstance(path, list) and isinstance(argv, list)
+    timeout = ALLOWED[tuple(path)].timeout if timeout is None else timeout
     from scout._spawn import python_module_argv
 
     cmd = python_module_argv("scout", "kb", *path, *argv)  # -P: the vault, its cwd, is never on sys.path
@@ -352,7 +357,8 @@ def run_verb(
             proc.communicate(stdin.encode() if isinstance(stdin, str) else None, timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_group(proc)
-            return Result(1, stderr=f"kb {' '.join(path)}: no answer within {timeout:.0f} s\n".encode())
+            why = f"kb {' '.join(path)}: NOT FINISHED, stopped after {timeout:.0f} s. It has no result, good or bad.\n"
+            return Result(1, stderr=why.encode())
         size = out.seek(0, os.SEEK_END) + err.seek(0, os.SEEK_END)
         if size > MAX_REPLY_BYTES:
             return Result(
@@ -444,7 +450,8 @@ def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None, *, leave_ou
         return 2
     req = {"v": broker.PROTOCOL, "verb": "kb", "path": list(path), "argv": argv, "stdin": stdin}
     try:
-        reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=TIMEOUT_S + 30, cap=MAX_REPLY_BYTES)
+        wait = verb.timeout + CLIENT_SLACK_S
+        reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=wait, cap=MAX_REPLY_BYTES)
     except broker.Unreachable as e:
         print(f"kb {' '.join(path)}: this run's broker didn't answer ({e}); it can't run in this run", file=sys.stderr)
         return 1

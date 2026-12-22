@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -204,6 +205,37 @@ def test_the_broker_runs_the_fact_check(vault: Path) -> None:
     req = _req(["check-fact-check"], ["--date", "2026-12-20"])
     res = kb_broker.run_verb(vault, {**os.environ, **RUN}, req, "r1", profile=None)
     assert res.exit == 1 and f"· {PRIYA}" in res.stdout.decode(), res
+
+
+# -- a check that takes too long --------------------------------------------------------------------------------------
+
+BASH_MAX_S = 600  # the longest a session lets one command run (Claude Code's own maximum)
+
+
+@pytest.mark.parametrize(
+    "call", [["lint"], ["lint", "--report"], ["lint", "--lossless-rev", "HEAD", "--lossless-path", PRIYA],
+             ["check-fact-check"]],
+)  # fmt: skip
+def test_a_check_that_is_stopped_never_looks_like_a_result(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, call: list[str]
+) -> None:
+    verb = kb_broker.ALLOWED[(call[0],)]
+    monkeypatch.setitem(kb_broker.ALLOWED, (call[0],), dataclasses.replace(verb, timeout=0.05))
+    _served(vault, monkeypatch)
+    monkeypatch.chdir(vault)
+    for key in ("GIT_INDEX_FILE", "GIT_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    r = runner.invoke(app, ["kb", *call])
+    assert r.exit_code == 1 and r.stdout == ""
+    assert r.stderr == f"kb {call[0]}: NOT FINISHED, stopped after 0 s. It has no result, good or bad.\n"
+
+
+@pytest.mark.parametrize("call", [["lint", "--report"], ["check-fact-check"], ["read", PRIYA]])
+def test_the_run_waits_longer_than_the_broker_lets_the_command_run(in_run: Sent, call: list[str]) -> None:
+    invoke(*call)
+    limit = kb_broker.CHECK_TIMEOUT_S if call[0] != "read" else kb_broker.TIMEOUT_S
+    assert kb_broker.ALLOWED[(call[0],)].timeout == limit
+    assert in_run.timeouts == [limit + kb_broker.CLIENT_SLACK_S] and in_run.timeouts[0] < BASH_MAX_S
 
 
 # -- the hooks' labels ------------------------------------------------------------------------------------------------

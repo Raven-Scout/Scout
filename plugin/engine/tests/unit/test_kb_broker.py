@@ -52,12 +52,14 @@ class Sent:
     def __init__(self, reply: broker.Reply | Exception) -> None:
         self.reply = reply
         self.reqs: list[dict[str, Any]] = []
+        self.timeouts: list[float] = []
 
     def __call__(
         self, sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0, total: bool = False
     ) -> broker.Reply:
         assert sock == "/tmp/fake.sock" and cap == kb_broker.MAX_REPLY_BYTES
         assert total == (req["path"] == ["label"])  # one limit for the whole answer: the hooks' questions only
+        self.timeouts.append(timeout)
         self.reqs.append(req)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -328,7 +330,7 @@ def test_output_over_the_cap_is_refused_whole(vault: Path, monkeypatch: pytest.M
 
 def test_a_command_that_doesnt_answer_in_time(vault: Path) -> None:
     result = kb_broker.run_verb(vault, dict(os.environ), _req(["git", "head"], []), None, timeout=0.001, profile=None)
-    assert result.exit == 1 and b"no answer within" in result.stderr
+    assert result.exit == 1 and b"NOT FINISHED" in result.stderr
 
 
 def test_a_timeout_kills_the_commands_children_too(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,7 +340,7 @@ def test_a_timeout_kills_the_commands_children_too(vault: Path, monkeypatch: pyt
     monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", script])
     deadline = time.monotonic() + 5
     result = kb_broker.run_verb(vault, {}, _req(["git", "head"], []), None, timeout=1, profile=None)
-    assert result.exit == 1 and b"no answer within" in result.stderr
+    assert result.exit == 1 and b"NOT FINISHED" in result.stderr
     pid = int(pidfile.read_text())
     while time.monotonic() < deadline:
         try:
