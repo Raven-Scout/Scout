@@ -22,6 +22,8 @@ struct BoardItemSheet: View {
     /// The page's toast, which this panel covers.
     var notice: String?
     var onDraft: (Bool) -> Void = { _ in }
+    /// Where the card keeps unsent comments, for tests to hold their own.
+    var drafts: CommentDraftStore = .shared
     /// The page's undo and redo. The panel is a window of its own, so ⌘Z
     /// would look for the page's changes here and find none.
     var onUndo: () -> Void = {}
@@ -106,7 +108,8 @@ struct BoardItemSheet: View {
     private func card(_ task: ActionTask) -> some View {
         TaskCardView(
             task: task, kind: item.column.kind, displayedDate: displayedDate, scoutDirectory: scoutDirectory,
-            startsExpanded: true, collapses: false, fields: fields, onOp: onOp)
+            startsExpanded: true, collapses: false, fields: fields,
+            drafts: drafts, onOp: onOp)
     }
 }
 

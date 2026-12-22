@@ -111,8 +111,8 @@ CLAUDE_HOME_CARVE_DIRS: tuple[str, ...] = (
     "debug",
     f"plugins/{PLUGIN_DATA}",
 )
-# The vault's own .claude/ is denied as a whole too (skills, commands, agents, hooks and settings alike); a session
-# writes nothing there.
+# The vault's own .claude/ is denied as a whole too (skills, commands, agents, hooks and settings alike), and so is one
+# in any folder below it, where Claude Code reads that folder's own; a session writes nothing there.
 VAULT_CLAUDE_DIR = ".claude"
 # Any git repo's hooks and config and any project's agent settings, wherever they are (another repo, the dev
 # checkout, a clone in a temp dir): literal suffixes, no character classes, so case-insensitive matching (§5.4)
@@ -189,6 +189,10 @@ LOOPBACK_SSH = "localhost:22"
 # program hands its lines to diagnosticd only for a live stream, so a run's own show in `log show`, not `log stream`.
 SYSTEM_LOG_TREES: tuple[str, ...] = ("/private/var/db/diagnostics", "/private/var/db/uuidtext")
 SYSTEM_LOG_MACH: tuple[str, ...] = ("com.apple.diagnosticd", "com.apple.logd.admin", "com.apple.logd.events")
+
+# A run never clones a whole folder. cp, ditto, rsync and Python copy one file by file, and a single file may still be
+# cloned.
+NO_FOLDER_CLONES = "(deny file-clone (vnode-type DIRECTORY))"
 
 SELF_TEST_TIMEOUT_S = 10.0
 
@@ -497,7 +501,7 @@ def build_rules(
     rules: list[Rule] = []
     protected: list[Rule] = []
     for spec in specs:
-        for form in _forms(spec.path, env):
+        for form in [os.path.abspath(spec.path)] if spec.link else _forms(spec.path, env):
             if _device(form):
                 # GIT_CONFIG_GLOBAL=/dev/null names no file a run could change; denying it breaks `> /dev/null`.
                 continue
@@ -582,6 +586,8 @@ def build_rules(
             # objects/ is carved out, but the folder holding alternates can't be removed or renamed either.
             for form in _forms(str(gitdir / "objects" / "info"), env):
                 redeny.append(Rule("deny", "file-write-unlink", "literal", form))
+        for form in _forms(str(vault), env):
+            redeny.append(Rule("deny", "file-write*", "regex", f"^{_rx_escape(form)}/(.*/)?{_CLAUDE_DIR_RX}(/|$)"))
     redeny += [Rule("deny", "file-write*", "regex", rx) for rx in ANYWHERE_SUFFIXES]
     if extra.writable:
         redeny += [
@@ -605,13 +611,15 @@ def build_rules(
             redeny.append(rule)
     rules += redeny + engine_clone_rules(env) + readable
     # 4. ancestors: no rename or unlink of a folder that holds a protected root (or the secrets)
-    ancestors: list[str] = []
+    ancestors: dict[str, None] = {}  # in order, without repeats
     for rule in [*protected, *secrets]:
         parent = os.path.dirname(rule.path.rstrip("/"))
         while parent and parent != "/":
-            if parent not in ancestors:
-                ancestors.append(parent)
+            ancestors.setdefault(parent)
             parent = os.path.dirname(parent)
+    # Every run's records are kept in these: written in, never moved or replaced.
+    kept = [*hook_paths.session_records(env), *([vault / ".scout-logs"] if vault is not None else [])]
+    ancestors.update(dict.fromkeys(form for p in kept for form in _forms(str(p), env)))
     rules += [Rule("deny", "file-write-unlink", "literal", a) for a in ancestors]
     rules += [Rule("deny", "file-write*", "subpath", p) for p in SPAWN_WRITE_TREES]
     # 5. the PATH the runners start programs from: no new or changed entry (a `date` that runs before any
@@ -676,6 +684,9 @@ def _rx_any_case(name: str) -> str:
     return "".join(f"[{c.lower()}{c.upper()}]" if c.lower() != c.upper() else _rx_escape(c) for c in name)
 
 
+_CLAUDE_DIR_RX = _rx_any_case(VAULT_CLAUDE_DIR)
+
+
 def _check_path(path: str) -> None:
     if path.startswith("^"):
         path = path[1:]
@@ -715,6 +726,7 @@ def render(rules: Sequence[Rule], *, network: str = "") -> str:
     ]
     lines += [
         "(deny file-mount)",
+        NO_FOLDER_CLONES,
         "(deny job-creation)",
         "(deny appleevent-send)",
         "(deny process-exec\n" + "\n".join(f"  (literal {_quote(p)})" for p in SPAWN_EXECS) + ")",

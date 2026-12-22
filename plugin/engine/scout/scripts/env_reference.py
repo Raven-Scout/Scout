@@ -57,6 +57,8 @@ PAGE = REPO_ROOT / "docs" / "reference" / "environment.md"
 PYTHON_GLOBS = ("engine/scout/**/*.py", "templates/**/*.py", "scripts/**/*.py")
 # The registry names every variable, and this module describes what it scans: neither is a read.
 NOT_SCANNED = frozenset({"engine/scout/env_registry.py", "engine/scout/scripts/env_reference.py"})
+INSTALLER_GLOB = "install.sh"
+"""The one-command installer, at the repo root (a sibling of ``plugin/``); its paths start at the repo root."""
 SWIFT_GLOB = "apps/macos/Scout/**/*.swift"
 """The desktop app's sources, under the repo root (a sibling of ``plugin/``)."""
 SHELL_GLOBS = (
@@ -555,6 +557,17 @@ def _scan_shell(root: Path, scan: Scan) -> None:
             scan.mentions[name].add(rel)
 
 
+def _scan_installer(root: Path, scan: Scan) -> None:
+    """``install.sh``, when ``root`` is ``plugin/`` in a checkout of the repo."""
+    repo = root.parent
+    for path in _files(repo, (INSTALLER_GLOB,)):
+        reads, exported = shell_names(path.read_text(encoding="utf-8"))
+        for name in reads:
+            scan.reads[name].add(INSTALLER_GLOB)
+        for name in exported:
+            scan.mentions[name].add(INSTALLER_GLOB)
+
+
 def _scan_prompts(root: Path, scan: Scan) -> None:
     for path in _files(root, PROMPT_GLOBS):
         rel = path.relative_to(root).as_posix()
@@ -600,6 +613,7 @@ def scan(root: Path = PLUGIN_ROOT) -> Scan:
     result = Scan()
     _scan_python(root, result)
     _scan_shell(root, result)
+    _scan_installer(root, result)
     _scan_prompts(root, result)
     _scan_swift(root, result)
     # An unresolved read the registry explains reads the names it says it can be.
@@ -661,7 +675,7 @@ def render() -> str:
         )
     lines += [
         "",
-        "Paths are relative to `plugin/`, except the desktop app's, which start at the repo root (`apps/`).",
+        "Paths are relative to `plugin/`, except `install.sh` and the desktop app's, which start at the repo root.",
         "",
         "## What a run can't change",
         "",

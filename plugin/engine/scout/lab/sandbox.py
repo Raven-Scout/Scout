@@ -52,6 +52,7 @@ from pathlib import Path
 from scout.kb import hook_paths
 from scout.sandbox.profile import (
     ANYWHERE_SUFFIXES,
+    NO_FOLDER_CLONES,
     SPAWN_EXECS,
     SPAWN_MACH,
     ProfileError,
@@ -164,6 +165,7 @@ def experiment_profile(
         f"(allow network-outbound (remote unix-socket (path-literal {_quote(sock)})))",
         "(deny process-exec\n" + "\n".join(f"  (literal {_quote(p)})" for p in execs) + ")",
         "(deny file-mount)",
+        NO_FOLDER_CLONES,
         "(deny job-creation)",
         "(deny appleevent-send)",
         # I1/I5: signals and process information only within this sandbox (the script and its children).

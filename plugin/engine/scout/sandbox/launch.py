@@ -180,6 +180,24 @@ def precheck(
     return None
 
 
+def remember_plugin_folders(vault: Path | None, env: Mapping[str, str]) -> None:
+    """Keep the plugin folders this run protects in the owner's state, for its hooks and for a later run that can't
+    read Claude Code's own list (:mod:`scout.kb.plugin_folders`). Never stops a run: a failure is said on stderr, which
+    the runners log."""
+    try:
+        from scout.kb import hook_paths, plugin_folders
+
+        store = hook_paths.plugin_folders_store_path(env)
+        scan = hook_paths.plugin_scan(vault, env)
+        scan.places()  # past the profile's limit, it keeps only what fits
+        now = scan.known
+        if now != plugin_folders.load(store, vault):
+            plugin_folders.save(store, vault, now, home=hook_paths.account_home())
+    except Exception as e:  # noqa: BLE001 - the profile reads the folders again, and that failing does stop the run
+        if env.get("SCOUT_SANDBOX_STATUS") != "enforced":  # inside a run the sandbox refuses the write, as it should
+            print(f"[scout:plugin-folders] couldn't keep the list: {e!r}", file=sys.stderr)
+
+
 def prepare(
     vault: Path | None,
     env: Mapping[str, str] | None = None,
@@ -198,6 +216,7 @@ def prepare(
     is the run's own ``HOME`` (:mod:`scout.agent_runtimes.run_home`): the switch and Claude's settings are still read
     from ``env``, and the profile is built for ``env`` with ``HOME`` set to it, as the run will see it."""
     env = os.environ if env is None else env
+    remember_plugin_folders(vault, env)
     decided = precheck(vault, env, available=available, platform=platform)
     if decided is not None:
         return decided

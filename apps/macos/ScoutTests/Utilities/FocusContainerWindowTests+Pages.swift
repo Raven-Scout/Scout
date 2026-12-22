@@ -423,7 +423,7 @@ private struct ComposerProbe: View {
     var body: some View {
         let task = Self.task
         VStack(alignment: .leading) {
-            CommentComposerView(task: task, displayedDate: SmokeFixtures.day, onSubmit: { _ in true })
+            CommentComposerView(task: task, displayedDate: SmokeFixtures.day, onSubmit: { _ in { true } })
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(probeSpace)) } action: { frame in
                     if log.button == nil { log.button = frame }
                 }
