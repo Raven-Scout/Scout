@@ -8422,6 +8422,51 @@ def setup_cmd(
     raise typer.Exit(code=run_setup(opts, prompter, default_deps(claude_bin)))
 
 
+@app.command("try")
+def try_cmd(
+    vault: Path | None = typer.Option(
+        None, "--vault", help="Folder to write the seed Scout folder to. Default: the same one `setup` uses."
+    ),
+    days: int = typer.Option(
+        14, "--days", min=1, max=90, help="Session window, in days (repos: always 30, notes: always 60)."
+    ),
+    local_only: bool = typer.Option(False, "--local-only", help="Rank locally; never call Claude."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print exactly what Claude would receive, then stop: no model call, nothing written."
+    ),
+    no_write: bool = typer.Option(False, "--no-write", help="Print the result; write no folder."),
+    as_json: bool = typer.Option(False, "--json", help="Print one JSON result document on stdout, nothing else."),
+    from_installer: bool = typer.Option(False, "--from-installer", hidden=True),
+) -> None:
+    """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    import io as _io
+    import os as _os
+
+    from scout import paths as _paths
+    from scout.first_run import claude as _claude
+    from scout.first_run.run import TryOptions, run_try
+
+    for stream in (sys.stdout, sys.stderr):  # a terminal that can't show "·" or "✅" gets "?", not a crash
+        if isinstance(stream, _io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
+    home = Path.home()
+    opts = TryOptions(
+        # Resolved exactly as `setup` resolves it: --vault, else SCOUT_DATA_DIR, else the vault around the working
+        # directory, else ~/Scout. So `try` previews an installed vault instead of seeding a second one.
+        vault=_paths.data_dir(vault.expanduser() if vault is not None else None),
+        home=home,
+        claude_home=Path(_os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser(),
+        days=days,
+        local_only=local_only,
+        dry_run=dry_run,
+        no_write=no_write,
+        as_json=as_json,
+        from_installer=from_installer,
+        ask=_claude.ask,
+    )
+    raise typer.Exit(code=run_try(opts, sys.stdout))
+
+
 def _register_repo() -> None:
     repo_app = typer.Typer(
         help="Sync this vault with your Agnes Personal Knowledge Repository; local-only paths stay on this computer."
