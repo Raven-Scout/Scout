@@ -56,9 +56,46 @@ If `engine clone` exits non-zero, describe the change and why in the wrap notifi
 
 Commit there, on `scout/$NAME` (`git -C ~/.scout-worktrees/$NAME commit -m …`). A run never pushes and never opens a PR: run `{{SCOUT_DIR}}/scripts/scoutctl engine push $NAME`, and the run broker checks the branch and stages it for {{USER_NAME}}, who reviews it and promotes it to Scout's repository as a draft PR. Never leave uncommitted work (commit unfinished work too). In the wrap notification, name the branch and the push's last line, or the clone's path if it wasn't staged; never retry a refused push by other means. `scoutctl phases backport --apply` needs `--plugin-root ~/.scout-worktrees/$NAME/plugin`. The repo is public: no vault content (people, companies, issue IDs, channels). A run-health `engine.dirty` or `engine.off_release` finding means that checkout was changed: report it, and never clean or switch it yourself.
 
+---
+phase: core
+name: git-setup
+slot: setup
+mode: [briefing, consolidation, dreaming, research, respond]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ## Timezone Handling
 
+---
+phase: core
+name: git-setup
+slot: setup
+mode: [briefing, consolidation, dreaming, research, respond]
+requires: null
+---
+
 The sandbox/server clock may run in UTC. You **must** use the run's display zone for all time checks and timestamp generation throughout the run: the computer's own timezone (the clock the scheduler fires on), unless `scout-config.yaml` sets a `timezone:` override. Never use bare `date`: run `scripts/scout-tz.sh date '+FMT'`, which resolves it. Never hardcode a zone name: the user travels, and the resolver follows them.
+
+---
+phase: core
+name: git-setup
+slot: setup
+mode: [briefing, consolidation, dreaming, research, respond]
+requires: null
+runs_in: [agnes]
+---
+
+The sandbox's clock runs in UTC. {{USER_NAME}}'s zone is `{{TIMEZONE}}`, and every date and time you write is in that zone. Never use bare `date`: `scripts/scout-tz.sh` in the clone prints times in the right zone. Run it once without arguments: it must print `{{TIMEZONE}}`. If it prints anything else, don't use it: `generated_at` in `session-context.json` is a time in the right zone, so take today's date from it, work out the offset by comparing it with `date -u`, and say so in the briefing.
+
+---
+phase: core
+name: git-setup
+slot: setup
+mode: [briefing, consolidation, dreaming, research, respond]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 **Convert ingested connector timestamps at write time.** Connector payloads frequently carry timestamps in UTC (a trailing `Z`, or `+00:00`) — never copy one verbatim into the KB, an action item, or a DM as if it were already in the display zone. Unconverted, it is hours or even a day off on every surface downstream. At write time, parse the source's zone and convert to the display zone (`scripts/scout-tz.sh local <iso>` prints it as `YYYY-MM-DD HH:MM <zone>`), then label the result. If a connector timestamp's zone is ambiguous, resolve it before writing — don't assume it matches the display zone.
 
@@ -72,6 +109,14 @@ Every DM, briefing, and file header that includes a day name (e.g., "Sat Apr 18"
 scripts/scout-tz.sh date '+%A %b %-d'     # e.g., "Saturday Apr 18"
 scripts/scout-tz.sh date '+%Y-%m-%d'      # date for filenames
 ```
+
+---
+phase: core
+name: git-setup
+slot: setup
+mode: [briefing, consolidation, dreaming, research, respond]
+requires: null
+---
 
 **Pre-send assertion:** before sending any notification or writing any file header that contains a day name, verify the day name matches `scripts/scout-tz.sh date '+%A'` for the current moment. On mismatch, regenerate — do not send.
 
