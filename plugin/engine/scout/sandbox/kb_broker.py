@@ -392,12 +392,12 @@ def _read_file_arg(argv: list[str]) -> tuple[list[str], bytes | str]:
 
 
 def ask(env: Mapping[str, str], path: tuple[str, ...], argv: Sequence[str], *, timeout: float) -> bytes:
-    """A hook's own question to the run's broker: the verb's output. :class:`scout.sandbox.broker.Unreachable` with no
-    answer, :class:`Refused` when the verb failed."""
+    """A hook's own question to the run's broker: the verb's output, whole within ``timeout`` seconds.
+    :class:`scout.sandbox.broker.Unreachable` with no answer, :class:`Refused` when the verb failed."""
     from scout.sandbox import broker
 
     req = {"v": broker.PROTOCOL, "verb": "kb", "path": list(path), "argv": list(argv), "stdin": None}
-    reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=timeout, cap=MAX_REPLY_BYTES)
+    reply = broker.call(env.get(broker.ENV_SOCKET, ""), req, timeout=timeout, cap=MAX_REPLY_BYTES, total=True)
     if reply.exit != 0:
         raise Refused(f"exit {reply.exit}")
     return reply.out_bytes or b""

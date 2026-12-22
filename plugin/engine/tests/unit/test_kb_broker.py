@@ -53,8 +53,11 @@ class Sent:
         self.reply = reply
         self.reqs: list[dict[str, Any]] = []
 
-    def __call__(self, sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0) -> broker.Reply:
+    def __call__(
+        self, sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0, total: bool = False
+    ) -> broker.Reply:
         assert sock == "/tmp/fake.sock" and cap == kb_broker.MAX_REPLY_BYTES
+        assert total == (req["path"] == ["label"])  # one limit for the whole answer: the hooks' questions only
         self.reqs.append(req)
         if isinstance(self.reply, Exception):
             raise self.reply

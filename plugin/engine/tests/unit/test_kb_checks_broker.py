@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -46,7 +47,7 @@ def _served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]
     """The broker's answer to each request, from the real command over ``vault``, as a call the hooks make gets it."""
     asked: list[dict[str, Any]] = []
 
-    def call(_sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0) -> broker.Reply:
+    def call(_sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0, total: bool = False) -> broker.Reply:
         asked.append(req)
         res = kb_broker.run_verb(vault, {**os.environ, **RUN}, req, "r1", profile=None)
         return broker.Reply(res.exit, out_bytes=res.stdout, err_bytes=res.stderr)
@@ -284,32 +285,60 @@ def test_a_note_is_read_from_a_regular_file_only(vault: Path) -> None:
     assert time.monotonic() - start < 60  # the verb's own limit is 120 s
 
 
-def test_a_slow_answer_is_cut_off_in_total(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A broker that sends its reply a byte at a time gets the whole time once, not once a byte."""
-    monkeypatch.chdir(tmp_path)  # a socket's path has a length limit
+def _slow_broker(monkeypatch: pytest.MonkeyPatch, folder: Path, seconds: float) -> threading.Thread:
+    """A broker that keeps sending its reply for ``seconds``, a byte at a time, and then finishes it."""
+    monkeypatch.chdir(folder)  # a socket's path has a length limit
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind("s")
     srv.listen(1)
-    stop = threading.Event()
 
-    def drip() -> None:
-        conn, _ = srv.accept()
-        with conn:
-            while not stop.wait(0.05):
-                try:
+    def answer() -> None:
+        with srv, contextlib.suppress(OSError):  # the client may be gone
+            conn, _ = srv.accept()
+            with conn:
+                end = time.monotonic() + seconds
+                while time.monotonic() < end:
                     conn.sendall(b" ")
-                except OSError:
-                    return
+                    time.sleep(0.05)
+                conn.sendall(b'{"v": 1, "exit": 0, "stdout_bytes": 5, "stderr_bytes": 0}\ndone\n')
 
-    dripping = threading.Thread(target=drip, daemon=True)
-    dripping.start()
-    try:
-        with pytest.raises(broker.Unreachable):
-            broker.call("s", {"v": broker.PROTOCOL, "verb": "ping"}, timeout=0.5)
-    finally:
-        stop.set()
-        dripping.join(10)
-        srv.close()
+    t = threading.Thread(target=answer, daemon=True)
+    t.start()
+    return t
+
+
+def test_a_hooks_question_has_one_limit_for_the_whole_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = _slow_broker(monkeypatch, tmp_path, 3)
+    monkeypatch.setattr(hook_labels, "TIMEOUT_S", 0.5)
+    start = time.monotonic()
+    with pytest.raises(hook_labels.Unavailable):
+        hook_labels._ask({broker.ENV_SOCKET: "s"}, ["--json", "--", PRIYA])
+    assert time.monotonic() - start < 3
+    t.join(10)
+
+
+def test_a_command_that_keeps_sending_past_the_hooks_limit_finishes(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hooks' limit is theirs alone: a run's own call may send for longer, and is never cut off for it."""
+    seconds = hook_labels.TIMEOUT_S + 0.5
+    t = _slow_broker(monkeypatch, tmp_path, seconds)
+    for key in ("GIT_INDEX_FILE", "GIT_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(broker, "_sandboxed", lambda: True)
+    monkeypatch.setenv(broker.ENV_SOCKET, "s")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    start = time.monotonic()
+    r = runner.invoke(app, ["kb", "lint", "--report", "--repo", str(vault)])
+    assert (r.exit_code, r.stdout) == (0, "done\n"), r.output
+    assert time.monotonic() - start >= seconds
+    t.join(10)
+
+
+def test_a_reply_may_take_longer_than_one_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = _slow_broker(monkeypatch, tmp_path, 1.5)
+    assert broker.call("s", {"v": broker.PROTOCOL, "verb": "kb"}, timeout=1, cap=10).out_bytes == b"done\n"
+    t.join(10)
 
 
 # -- an agent's note the owner hasn't accepted ----------------------------------------------------------------------
