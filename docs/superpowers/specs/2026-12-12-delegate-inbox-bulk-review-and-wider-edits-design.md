@@ -1,300 +1,120 @@
 # Delegate inbox: bulk review and wider edits — design
 
-Status: **revision 3, decisions recorded.** The maintainer accepted every recommendation (§15, D1–D12).
-Phase 0 (§3) is being built first; P1 onward waits until it has merged. Calls the spec author made are
-marked *(author's call)*.
-Builds on: the vault-access spec (`2026-10-31-vault-access-for-agents-design.md`, §7.1a and §7.1b, on the
-spec branch) and #718, #725, #735, #738, #739, #740, #741, plus the `note_edit` kind and the MCP propose
-tools that shipped with `scoutctl mcp serve` (v0.18.28).
+Status: **partly shipped.** Phase 0 (§3) is on `main` in #1043 (2026-12-14). P1 to P5 (§14) are not
+built, and each starts only on the maintainer's go. The maintainer accepted every recommendation on
+2026-12-12 (§15, D1–D12). Calls the spec author made are marked *(author's call)*.
 
-**Changes in revision 3** (after the coordinator's review of revision 2):
+Builds on: the vault-access spec (`2026-10-31-vault-access-for-agents-design.md`, #550, §7) and #718,
+#725, #735, #738, #739, #740, #741, plus the `note_edit` kind and the MCP propose tools that shipped with
+`scoutctl mcp serve` (v0.18.28).
 
-- **§3.2's H1 fix is rebuilt on regions.**
-  - **Regions.** Owner directives, HTML comments, `%%` comments, fenced blocks, `scout: user:` lines
-    and the frontmatter are now *regions*. No replaced span may lie inside one, overlap one or contain
-    one. That blocks rewording an owner directive, deleting a lone closer, and deleting a directive
-    outright.
-  - **Sequence, not counts.** Tokens are compared as a sequence by position, not as a multiset of
-    kinds, which could be swapped.
-- **Phase 0 gains three more holes:**
-  - link-reference definitions (hidden when rendered, read raw by runs) are banned (H9);
-  - accepted notes' `about` becomes a private search term, which hides that entity's lines from
-    every delegate and refuses sends naming it (H10);
-  - a run's commit could pass itself off as an accept commit: the run-commit ledger now always wins
-    in `lane_of`.
-- **Reconciliation can't be forged** (§7.3). It now needs a signed intent written before the commit,
-  a commit not in the run ledger, and the expected bytes.
-- **Filed notes, tightened** (§9.2):
-  - delegates are never served `subject:`;
-  - delegate and elsewhere readers never touch the subject index;
-  - claims in agent notes are never fact-checked: named as a residual, with a new decision (D12).
-- **Claims and links get a hold** (`claim_marks`), and `show` warns on them.
-- **Corrected:** how an older engine fails on a filed note; the session lock moves to the residuals;
-  older engines drop rows in the new lane.
-- **The threat model** grows to 40 rows.
+**What `main` has changed since the design was accepted**, already folded in below:
 
-**Changes in revision 2** (after the coordinator's adversarial review of revision 1):
-
-- **Phase 0 stands alone** (§3), shippable before anything else. It is rebuilt around one rule:
-  check the *composed* result of all edits, not each edit alone. The reason is that edits placed side
-  by side can mint a directive, a link or a comment that no single edit holds.
-- **Phase 0 gains four holes the review found in shipped code:**
-  - raw HTML passes every ban;
-  - Scout's own record files can be edited;
-  - an MCP probe oracle;
-  - delegates learning review outcomes through `changes`.
-- **H3 is corrected:** `source: shared:` notes are already invisible to delegates.
-- **Filed text moves out of the subject note's body** (§5, §9.2). An observation filed under a note
-  becomes an agent note in its own file, linked to its subject. Blocks in the body would leak through
-  MCP reads, sit past the classifier's 64 KiB window, be published by older engines and the Agnes
-  indexer, and stall runs' front-page rewrites.
-- **Corrections to revision 1's claims:**
-  - expiry lives in the owner store, not `scout-config.yaml`, which runs can write;
-  - authorization stays "mirror copy **and** current view";
-  - `base` is defined per serving path, so it can actually match;
-  - `inbox review --json` keeps its shape.
-- **The threat model** (§11) is rebuilt to match: 35 rows, with Phase 0's rows marked.
-- **Folded in from the review:** crash reconciliation, per-item failures leaving the item waiting,
-  the signing of `batches.json`, one mirror snapshot per delegate, a new entry kind for filed notes,
-  narrower suggestions and warm-up, the comment-batch caveat, and the bulk-accept residual named
-  outright.
+- **#1043** shipped Phase 0. §3 describes the rules as built.
+- **#1048** serves a delegate's live reads (MCP, `scoutctl query`, `scoutctl kb`) from a view of the last
+  commit, holding what its mirror would hold, and drops `subject:` from every delegate copy. So §9.2's rule
+  about `subject:` already holds, and §9.5 defines `base` on that view.
+- **#1137** hides an agent's note from scheduled runs until its frontmatter records `accepted_at` or a
+  promotion. A filed note (§9.2) records `accepted_at`, as an accepted observation does today.
+- **#1143 and #1175** bring home research notes an Agnes agent saved, and give the owner `scoutctl inbox
+  review research`, `research-accept` and `research-reject` for them. This design predates them. They keep
+  their own commands, and P1 decides whether its digest lists them.
+- **#1078** made the app's tests read the engine's contract fixtures directly, so there is no app copy to
+  keep in step (§12).
 
 ## 1. Why
 
-The Health panel says: *Delegate inbox `<id>`: 15 proposals have waited over a week for your review
-(observations and comments).* The inbox works, but reviewing it one card at a time doesn't keep up with
-one agent, and the owner wants it rethought in two ways:
+The Health panel can say that a delegate inbox has proposals waiting over a week for review. The inbox
+works, but reviewing it one card at a time doesn't keep up with one agent, and the owner wants it rethought
+in two ways:
 
 1. **Fast bulk review.** Accept all, accept everything of one kind, reject all, accept with filters, so
    a backlog doesn't build up. Bulk accept must stay safe. That means deciding which kinds are low
    risk, which checks still run per item, how a bulk accept is reviewed afterwards and undone, and how
-   the app shows one digest instead of fifteen cards.
+   the app shows one digest instead of a card per item.
 2. **Wider reach.** Accepted observations land only in `knowledge-base/from-agents/`, a folder runs
    read but KB tooling skips. The owner wants accepted proposals to update the project, person or
    topic note they are about.
 
-Shapes from the maintainer's vault on 2026-12-12 (counts only; read with `inbox review --json` and
-`delegate status --json`):
-
-- One delegate, 10 waiting proposals, all observations. They are 0–4 days old and 400–1300 characters
-  long. None has look-alike words.
-- 7 of the 10 name a subject (`about`) that resolves to an existing KB note.
-- 5 accepted observations, none promoted. No note edit has been proposed yet.
-
-## 2. What exists today (mapped on `main` at 75c0411c)
+## 2. What exists today (on `main`, 2026-12-22)
 
 - **Kinds** (`delegate_proposals.py`, `schema_version` 1):
   - `observation`: `text`, `about`, `source`;
   - `action_item_op`: six ops, addressed by `[#TAG]`;
-  - `note_edit`: `path` under `knowledge-base/`, 1–10 exact `{old, new}` replacements, and a `reason`.
+  - `note_edit`: `path` in one of the allowed note folders, 1–10 exact `{old, new}` replacements, and a
+    `reason`.
   - `REVIEWED_KINDS` (observation, note_edit) are never applied by `inbox apply`.
 - **`inbox review`** (`delegate_review.py`) has list, accept, reject, promote and unpromote. One item at a
   time, each confirmed by its ULID (`--confirm <ULID>`), between runs, under the session and inbox
   locks, one commit per change, recorded by ULID in the signed state.
   - A `limited` op can only be rejected there. Apply retries it on a later day, where it ends `stale`,
     because apply takes today's file only (§6.1).
+- **`inbox review research`** (`research_review.py`, #1175) is a separate list for the research notes an
+  Agnes agent saved.
 - **What accepting a `note_edit` checks today:**
   - every `old` was in a signed mirror copy of the note **and** is in what the delegate would be shown
     from HEAD now;
   - every `old` occurs exactly once in the body;
-  - the spans don't overlap, though they may touch: the check is `nxt < end`;
+  - Phase 0's rules on the composed result, the text, the folder and the readers (§3);
   - the frontmatter, and so the label, is unchanged.
 
-  The edited note keeps its label, so the agent's words reach whoever can read the note. Nothing in the
-  note marks them as an agent's; only the commit subject names the delegate.
-- **Where agents read notes.**
-  - **A delegate mirror clone:** a redacted tree.
-  - **`scoutctl mcp serve`:** it serves the vault's working tree whole-note through the delegate
-    reader (`read_file` gates by label and does not redact lines). Search, related and links serve
-    raw bytes the same way.
-- **What a run can write.** A run can write `scout-config.yaml` (`sandbox/launch.py`). Owner-only
-  switches live in the owner store, a protected engine root, written only from an owner session.
-  `kb/delegate_trust.py` is the pattern.
+  Only the commit subject names the delegate; §9.7 adds a mark in the note.
+- **Where agents read notes.** A mirror clone and the live reads (`scoutctl mcp serve`, `scoutctl query`,
+  `scoutctl kb` as a delegate) hold the same thing: the notes that delegate may see, at the last commit,
+  without the lines that name a note hidden from it (`delegate_view.py`, #1048). The owner's own agent
+  (`profile: owner`, #888) reads the vault live.
+- **Owner-only switches** live in the owner store, a protected engine root, written only from an owner
+  session. `kb/delegate_trust.py` is the pattern.
 - **The signed state.** `load_state` ignores unknown top-level keys, but `save_state` writes back only
   the fields it knows. Two engine versions, the app-bundled one and a dev CLI, can write one vault.
 - **The app** (`InboxReviewSheet`, `InboxReviewService`) shows one card per item. It can accept an
   observation or a held comment, and promote or unpromote. It can only **reject** a `note_edit`.
 
-## 3. Phase 0: holes in shipped code (standalone, ship first)
+## 3. Phase 0: the rules a proposal passes (shipped in #1043)
 
-This phase is independent of every decision in §15 except D10. It changes no contract and no UI. It hardens what
-an agent can already do today through `note_edit`, `observation` and the MCP propose tools.
+Phase 0 was independent of every decision in §15 except D9 and D10. It hardened `note_edit`, `observation`
+and the MCP propose tools; the PR has the full account. These are the rules the later phases build on, as
+built.
 
-### 3.1 The holes
+1. **Edits never touch.** Two edits of one note that meet are refused.
+2. **An edit keeps the note's structure** (`delegate_markup.py`). It is checked on the result of applying
+   every edit, at propose over MCP and again at accept.
+   - **Regions are untouchable.** No edit may lie inside, overlap or contain the frontmatter, an owner
+     directive, a comment, a code or HTML block, a tag, callout, `scout: user:` or link-definition line, a
+     link or its target, a web address, or a checkbox. An unclosed one runs to the end of the note.
+   - **Tokens keep their places.** The result's structural tokens must be the original's, each where the
+     edits moved it, compared by position.
+   - **The parsed structure is the same.** The note is parsed before and after with the options the app's
+     reader uses, and the two structures are compared.
+3. **Text bans** in every text field of every kind: links, tags, comments, directives, raw HTML, fences,
+   callouts, link definitions, `scout: user:` and Scout's own `[from-agent` mark. Web addresses are banned
+   too, except as an observation's `source`. An `old` holds none of it either.
+4. **Note folders by allowlist** (D10): `knowledge-base/projects/`, `people/`, `topics/`,
+   `ontology/entities/` and `sources/`. A name like one of Scout's record files is refused at any depth,
+   and so is a match of the vault's own `log_globs` at accept.
+5. **Off-limits notes** (D9): a note that is shared, federated (declared or effective), in
+   `shared_files_add` or `local_only`; one from a shared source, or an agent's own; and, stricter than the
+   design, **a note any other delegate reads**.
+   - The folder ceiling is not the test. `defaults/privacy.yaml` gives `projects/**`, `topics/**` and
+     `ontology/entities/**` the ceiling `org`, so a ceiling test would refuse the very notes this spec is
+     for.
+6. **One answer at propose.** Every edit that doesn't apply gets the same code and message, whatever the
+   reason.
+7. **Accept commits have their own lane.** An `inbox:` commit is `agent_accepted` in the changes map, never
+   the owner's engagement. The run-commit ledger is checked first, so a run's commit stays in its run's
+   lane. A delegate's `changes` shows such a commit as "edited".
+   - **Not built: trailers.** The design also gave every accept commit Scout-written trailers. P1 adds
+     them, since §7.3 and §9.7 need them: `Scout-Proposal: <ULID>`, `Scout-Delegate: delegate-<id>`,
+     `Scout-Landing: <landing>` and, for bulk only, `Scout-Batch: <id>`. A trailer never outranks the
+     ledger.
+8. **The audience.** The review list and accept say who reads the note: the owner, runs and the delegate.
+9. **`about` is not a private search term.** An accepted observation is titled `Observation <ULID>` and
+   keeps the agent's `about` in its own key. No name, alias or title of an unpromoted agent's note becomes
+   a term, earlier notes included.
 
-- **H1: minting markup by composition.** `old` may hold markup (it is matched, never written), and the
-  bans run on each `new` alone. Two problems follow:
-  - **Adjacent edits.** The overlap check allows touching spans. Three edits whose `new` texts are
-    `//==`, `<< …instruction… >>==` and `//` each pass the bans, and together they write a well-formed
-    owner directive, which deep-work runs act on as the owner's instruction. This was reproduced end
-    to end through `_accept_note_edit`. The same works for `[[…]]`, `<!--`, `%%`,
-    `%%privacy:allow%%` and `[#TAG]`.
-  - **Neighbouring bytes.** One edit can combine with the bytes around it: `Talk to Bob` becomes
-    `[x] Talk to Bob` after an existing `- `, which forges a checked task.
-  - **Cutting a boundary.** An `old` can cut through an existing token: end inside `>>==//`, start
-    inside a fence, delete a comment opener. That extends a directive over the agent's text, or
-    reveals or hides text.
-  - **Working inside a region.** An edit wholly inside an owner directive rewrites the owner's
-    instruction while every marker stays put. An edit that deletes a lone closer (say
-    `old = " >>==//\n\nSome owner prose"`) extends the directive over the prose that follows. An edit
-    that contains a whole directive deletes the owner's instruction. Rules that look only at markers
-    miss all three.
-- **H2: raw HTML passes every ban.** `<img src=https://…>` loads a remote image in a renderer;
-  `<span style="display:none">` and `<details>` hide text; `<a href="obsidian://…">` runs an Obsidian
-  action.
-- **H3: `scout: user:` and `[!` aren't banned.** The changes map counts a `scout: user:` line, in an
-  interactive commit, as the owner's own inline comment. Accept commits (`inbox: …`) fall into the
-  `interactive` lane (`changes/scan.lane_of`), so accepted agent text holding the marker counts as the
-  owner's engagement. `[!` opens an Obsidian callout.
-- **H4: shared notes can take an edit.** Accept refuses a widening, but not a note that is already
-  shared with people.
-  - `source: shared:` notes are **not** affected: delegates never see them (`kb/privacy.py`, the
-    `visible_to` rule), so no `old` can match.
-  - **Affected:** a note federated by a declared or folder-default scope, a note in a
-    `shared_files_add` overlay, and, for a delegate with the owner's trust, `local_only` notes, which
-    such a delegate can see.
-- **H5: Scout's record files can be edited.** `note_edit` takes any `knowledge-base/…` note but
-  `from-agents/`. That includes Scout's own record files, which runs read as their state:
-  - the mistake audit, the review queue, the research queue and the session log;
-  - `connector-health.md` and `channels.md`;
-  - `lab/**` and the change map.
-- **H6: the MCP propose check is a probe oracle.** `_check_note_edit` answers one way when `old` isn't
-  in the agent's view, and another when it is in the view but not exactly once in the whole note. So
-  an agent can learn whether hidden lines contain a string. *(Low.)*
-- **H7: delegates learn review outcomes.** The `changes` verb shows commit subjects, and an accept's
-  subject names the proposal. That tells the agent what was accepted, contradicting the
-  no-feedback-channel decision (§15 D7). *(Low.)*
-- **H8: no audience for an edit.** Promote shows exactly who will see a note. Accepting a note edit,
-  which publishes the same way, shows no one.
-- **H9: link-reference definitions pass every ban.** A line such as `[x]: https://… "text"` is hidden
-  when the note is rendered, but runs read it raw: a URL and text the owner never sees.
-- **H10: `about` becomes a private search term.**
-  - **How.** Accepting an observation writes `title: <about>` into the private agent note
-    (`delegate_review.py`). The outbound term extractor (`kb/outbound.py`, `note_from_text`) turns
-    every private note's `name`, `aliases` and `title` into terms (`private_terms`). Nothing subtracts
-    a name that visible notes also carry.
-  - **The effect.** Once an agent writes `about: <an entity>`, every line naming that entity is
-    likely to be:
-    - redacted from every delegate's mirror;
-    - refused in outbound sends;
-    - refused in shared-note edits.
+`scoutctl inbox review audit` counts accepted text the rules would refuse today, without printing it.
 
-    So an agent can hide an entity from the other agents, and the owner's sends about it get
-    refused.
-  - **Probably live already:** the maintainer's vault holds accepted observations whose `about` names
-    existing notes.
-- **H11: a run's commit can pass as an accept commit.** This is a hole in revision 2's own §3.2 rule
-  7, not in shipped code. Rule 7 put any commit with an `inbox:` subject or a `Scout-Proposal` trailer
-  in the `agent_accepted` lane. A run could then label its own commit that way, and the run's verdicts
-  and auto-rollback, which work by lane, would skip it.
-
-### 3.2 The fixes
-
-1. **Edits never touch.** The span check becomes `nxt <= end`: two edits that meet are refused, with
-   "merge them into one edit".
-2. **The composed-result check** runs at propose (agent side and MCP) and again at accept. It works on
-   the result of applying every edit:
-   - **Regions are untouchable.** The tokenizer first marks the original note's *regions*, each from
-     its opener through its closer:
-     - the frontmatter;
-     - an owner directive (`//==<<` … `>>==//`);
-     - an HTML comment (`<!--` … `-->`) and a `%%` comment;
-     - a fenced block (```` ``` ```` or `~~~` line through its matching fence);
-     - a `scout: user:` line.
-
-     An opener with no closer makes a region running to the end of the note, which fails closed.
-     **No replaced span may lie inside a region, overlap one, or contain one.** That covers
-     rewording an owner instruction, deleting a lone closer, and deleting a directive whole. An
-     agent never edits inside the owner's directives or comments, and never removes them.
-   - **The tokens.** Outside regions, the tokenizer lists the inline structural tokens, with their
-     positions:
-     - `[[` and `]]`, and `[#TAG]`;
-     - `[!` and `[from-agent`;
-     - `![` and `](`;
-     - a raw HTML opener (`<` followed by a letter, `/`, `!` or `?`);
-     - a task checkbox at a line's start;
-     - a link-reference-definition line (H9);
-     - every region's opener and closer, so a region can't appear either.
-   - **No cut tokens.** No replaced span may start or end inside an original token.
-   - **The same sequence.** The result's tokens, in order, must equal the original's tokens outside
-     the replaced spans, in order, each by kind and text. This is compared by position, not as a
-     multiset of kinds, so an edit can't swap one token for another of the same count. Since every
-     `new` is banned from holding any token, a token can only appear by joining across a boundary,
-     and this rule catches that.
-   - **Neighbouring bytes.** Every changed region, widened to whole lines in the result, passes the
-     line-start rules (checkbox, fence, `scout: user:`, link-reference definition).
-   - **The old rules stay:** the label and `note_facts` unchanged; each `old` exactly once.
-3. **New text bans** in every text field of every kind:
-   - raw HTML (`<` followed by a letter, `/`, `!` or `?`);
-   - fence lines;
-   - `scout: user:` (any case, whitespace squeezed, as the directive marker is matched);
-   - `[!`;
-   - a link-reference-definition line: optional indent of up to three spaces, `[label]:`, then
-     anything (H9).
-4. **Note folders by allowlist, not denylist** (H5).
-   - **Allowed:** a note edit (and a filing subject, §9) must sit under `knowledge-base/projects/`,
-     `people/`, `topics/`, `ontology/entities/` or `sources/` *(decided: §15 D10)*.
-   - **Also refused**, compared NFC and case-folded at any depth: a file whose stem names one of
-     Scout's record files.
-   - **Unchanged:** `from-agents/` stays refused.
-5. **Off-limits by label** (H4): a note whose effective `federation_scope` isn't `none`, a
-   `shared_file` note, a note matched by `shared_files_add`, a note with a declared `federation_scope`
-   key, a `local_only` note, and an agent's own note (`delegate_source` or `promoted_from`).
-   - **The ceiling is not the test.** `defaults/privacy.yaml` gives `projects/**`, `topics/**` and
-     `ontology/entities/**` the ceiling `org`, so a ceiling test would refuse the very notes this spec
-     is for.
-6. **One answer at propose** (H6). Whether `old` is missing from the view, or found more than once in
-   the view or in the whole note, the agent gets the same code and message: *edit N's old text must
-   appear exactly once in the part of the note you may edit*. A hidden or missing note gets one
-   refusal too.
-7. **Accept commits get their own lane** (H3, H7).
-   - **Trailers.** Every accept commit carries Scout-written trailers:
-     - `Scout-Proposal: <ULID>`;
-     - `Scout-Delegate: delegate-<id>`;
-     - `Scout-Landing: <landing>`;
-     - for bulk only, `Scout-Batch: <id>`.
-   - **The ledger wins** (H11). `lane_of` already puts a commit with a run-commit ledger row
-     (`changes/run_commits`, which the runner writes and a run can't) in that run's lane, whatever
-     its subject says. That check stays first, and now also overrides trailers. A run's commit can
-     never reach the new lane, so verdicts and auto-rollback always see it.
-   - **The lane.** Only a commit with no ledger row as a run or the broker goes in the new
-     `agent_accepted` lane, when its subject starts `inbox:` or it has the trailer. It is never
-     `interactive`, so never counted as the owner's engagement.
-   - **Older engines.** An older engine's changes ledger refuses an unknown lane
-     (`changes/models._check`) and drops those rows, so accept commits vanish from its changes map.
-     That is harmless, since they aren't the owner's engagement, but the builder notes it in the
-     release notes.
-   - **What delegates see.** For a delegate reader, the `changes` verb shows such a commit's paths
-     (when visible) with a generic subject ("edited"), never the proposal or outcome.
-8. **The audience** (H8): accept's output (and `--json`) lists the delegates whose `visible_to` admits
-   the edited note, plus "runs". This is the computation promote's preview already uses.
-9. **`about` is never a private term** (H10).
-   - **New notes.** An accepted agent note gets a neutral title, `Observation <ULID>`, and keeps the
-     agent's `about` under the key `about:`, which the term extractor ignores. Promote's preview and
-     the app show `about` from there.
-   - **Every note, existing ones included.** For a `delegate_source` note, `note_from_text` skips
-     `name`, `aliases` and `title` and keeps only its path terms. This fixes notes accepted before
-     P0 without rewriting them, so their accepted hashes and undo still hold.
-   - **A test** checks that an accepted note whose `about` names a visible entity leaves that
-     entity's lines in a delegate's mirror, and doesn't change outbound refusals.
-
-**Done when.** A hostile-edit corpus is refused at propose and at accept. It holds:
-
-- every adjacency and neighbour-byte probe from the review's repro;
-- a cut fence, comment and directive;
-- an edit inside a directive, one deleting a lone closer, and one containing a whole directive;
-- a swap of two tokens of the same kind;
-- raw HTML, and a link-reference definition, in each field;
-- `scout: user:` and `[!`;
-- a record file and a shared note.
-
-Also:
-
-- legitimate edits next to existing links and directives still pass;
-- the changes map leaves accept commits out of engagement;
-- a run's commit with an `inbox:` subject or a `Scout-Proposal` trailer stays in its run's lane;
-- a delegate's `changes` shows no proposal subject;
-- an accepted note's `about` no longer redacts or refuses anything.
+Not built: an owner-store setting to widen the folder allowlist (D10 left it for later).
 
 ## 4. Goals, non-goals, anti-goals
 
@@ -368,8 +188,8 @@ narrow this; they don't remove it. Choosing bulk accept (§15 D1) is choosing th
     It gains a diff preview, an audience, conflict states and provenance.
 - **B3. Marked blocks in the subject note's body** (revision 1's design). *Rejected after the review.*
   A block is a region inside a file whose label is the note's, so:
-  - **it leaks:** MCP `get`, search, related and links serve the note's raw bytes to any delegate that
-    can read the note, so every block would need stripping in every read path;
+  - **it spreads:** a block carries the note's label, so every read path a delegate has would need to strip
+    each block;
   - **it hides:** the classifier reads the first 64 KiB, and blocks sit at the end;
   - **older engines and the Agnes indexer** don't know blocks, so they publish unpromoted ones;
   - **runs rewrite front pages** and would have to keep blocks verbatim. Agent text would also sit in
@@ -413,8 +233,8 @@ A held item can always be bulk-*rejected*.
 | `look_alikes` | a look-alike word in any text field (today's detector) |
 | `escaped` | a character that is not printable ASCII, not a letter, and not in a small typographic allowlist |
 | `long` | text over 2000 characters *(author's call)* |
-| `secret_like` | a credential shape (`redact.py`'s patterns plus common key prefixes); also refused at accept (§9.6) |
-| `claim_marks` | the text carries Scout's verification markers (`[verified]`, `[single-source]` and the rest of the KB's set), a citation in the KB's own form (`per [<source> …]`), or a URL. Runs read these as evidence, so the owner looks at each one |
+| `secret_like` | a credential shape (`redact.py`'s patterns plus common key prefixes); accept refuses it too (§9.6) |
+| `claim_marks` | the text carries Scout's verification markers (`[verified]`, `[single-source]` and the rest of the KB's set), a citation in the KB's own form (`per [<source> …]`), or a URL as its source. The owner looks at each one |
 | `duplicate` | the same normalised text as another waiting item, or as an accepted note from the same delegate |
 | `burst` | the delegate had more than 20 proposals taken in one hour *(author's call)* |
 | `warm_up` | the delegate has fewer than 10 per-item owner decisions (§15 D6) |
@@ -491,7 +311,7 @@ delegate-a"), as the V4b3 decision for single accepts. Never a bare `--yes`.
 
    The mirror state is read **once per delegate per batch** (one `_Seen` snapshot), so every item is
    judged against the same mirror commits.
-4. **One commit per item** (#725's rule), with the trailers (§3.2 7).
+4. **One commit per item** (#725's rule), with the trailers (§3 7).
 5. **A failed item stays waiting.** No outcome is recorded for it in `applied`. Its code goes into the
    batch's `outcomes`, and the next batch or a single accept can take it. Only a structural failure
    (the lock lost, HEAD moved by someone else) stops the batch.
@@ -519,10 +339,9 @@ Every accept commits first and saves the signed state second; a crash can fall b
 
   Otherwise the intent is cleared and the item stays waiting. A trailer-bearing commit that fails a
   test is reported in health as a stray, never acted on.
-- **Why this shape.** Runs can see waiting ULIDs, and they reach the network. Trusting any commit's
-  trailer would let a hijacked run mark a waiting proposal accepted and so suppress it. A run can't
-  write the intent (a protected root), can't keep its commit out of the ledger, and can only match
-  the hash by writing exactly what the owner was accepting.
+- **Why this shape.** A trailer alone proves nothing about who made a commit. A run can't write the
+  intent (a protected root), can't keep its commit out of the ledger, and can only match the hash by
+  writing exactly what the owner was accepting.
 - **A batch left `started`** is reported as `interrupted`, with its items reconciled one by one.
 
 ### 7.4 The signed records
@@ -592,9 +411,7 @@ This chapter gathers in one place how runs treat text from every landing.
   front-page excerpts carry the same count line.
   - **Delegate and elsewhere readers never touch the subject index.** They get no footer, and no
     counts in MCP `get`, search, related or links, or in a mirror. A test pins this for each path.
-- **Fact-checking.** Deep work's fact-check skips `from-agents/` (`kb-management.md`), so claims in
-  agent notes are never checked against sources. That is named as a residual (§11), and P3 asks the
-  maintainer decided fact-check reads agent notes *as claims* in P3 (§15 D12).
+- **Fact-checking.** P3 has deep work's fact-check read accepted agent notes *as claims* (§15 D12).
 - **An adopted edit** is the note's text. Its note carries `agent_edits` (§9.7), so `kb read` prints
   `[agent-edited: delegate-a ×2, last 2026-12-12]` with the data-not-instructions notice. `kb delta`
   labels a diff from an `agent_accepted` commit the same way.
@@ -637,10 +454,9 @@ This chapter gathers in one place how runs treat text from every landing.
     harmless but ugly, and the release notes say so.
   - **This matters for promote:** an older engine wouldn't know that `subject` can name a note hidden
     from a delegate, so promoting would publish that path.
-- **Delegates are never served `subject:`.** Every delegate path drops the key: mirror copies, MCP
-  `get` (which serves frontmatter scalars), search, related and links. Promote's audience is a
-  snapshot, and a subject visible at promote may be hidden later; dropping the key means a promoted
-  note can never name a hidden note. A test pins this for each path.
+- **Delegates are never served `subject:`** (shipped in #1048). Every delegate copy drops the key.
+  Promote's audience is a snapshot, and a subject visible at promote may be hidden later; dropping the
+  key means a promoted note can never name a hidden note. P3 adds a test for each path.
 - **Promote** (per note, never bulk). The audience is the delegates that can see the promoted note
   **and** its subject at promote time. That keeps the promoted note to readers for whom it is about
   something they know, though they never see `subject:` itself.
@@ -654,7 +470,7 @@ The subject comes from one of three places, in this order:
 1. **The agent.** Proposal `schema_version` 2 adds an optional `subject` (a note path, under the same
    rules as `note_edit`'s `path`) and `base` to `observation`, and `base` to `note_edit`.
    - The subject must be a note that delegate's mirror showed **and** that it would see now; otherwise
-     it is refused at propose with the single refusal (§3.2 6).
+     it is refused at propose with the single refusal (§3 6).
 2. **The owner, at accept.** `accept <ULID> --file-under <path>`, or *File under…* in the app: any
    eligible note (§9.6). A subject the delegate can't see is allowed. The note stays hidden from it,
    and promote leaves it out (§9.2).
@@ -684,31 +500,24 @@ shows in health.
   HEAD over the touched lines.
 - **`audience`:**
   - for agent notes: the owner and runs;
-  - for `edit`: every delegate whose `visible_to` admits the note, by id, plus runs.
+  - for `edit`: the owner, runs and the delegate that proposed it (a note any other delegate reads is
+    off-limits, §3 5).
 - **`holds`.**
-- **`warnings`:** what an edit adds that runs would read as evidence:
-  - a verification marker or a citation in the KB's own form (`claim_marks`);
-  - every URL the edit adds that the note didn't have, listed by host. In `sources/` an added URL is a
-    new source, and the warning says so in those words.
-
-  The app shows them above the diff. An edit with a warning needs the per-item accept it already
-  needs, so a warning is never a way into a batch.
+- **`warnings`:** what an edit adds that deserves a second look: a verification marker or a citation in
+  the KB's own form (`claim_marks`). Web addresses are already refused (§3 3). The app shows warnings
+  above the diff. An edit needs a per-item accept anyway, so a warning is never a way into a batch.
 
 **Pinning.** A single accept of an `edit` takes `--previewed <result_sha256>` and refuses
 (`note_changed`) if the note moved in between. The app always passes it.
 
 ### 9.5 When the note changed since the agent read it
 
-**What `base` is.** It is the SHA-256 of the exact bytes the agent was served, defined per serving
-path. It **describes**; it never authorizes:
-
-- **Through `scoutctl mcp serve`:** the raw bytes `read_file` returned. MCP doesn't redact lines.
-  - Matched against: `HEAD:<path>`, and `<c>:<path>` for each signed seen commit `c` (`_Seen` gives
-    commit ids, and `git show` gives that commit's blob).
-- **Through a mirror clone:** the checked-out file's bytes, which are redacted.
-  - Matched against: today's redaction for that delegate (`redact_lines`, as `shown_to` uses) of
-    `HEAD:<path>` and of each seen commit's blob. If the redaction rules changed since, it reads as
-    `unknown_base`, which is safe.
+**What `base` is.** It is the SHA-256 of the exact text the agent was served. It **describes**; it never
+authorizes. A mirror clone and the live reads now serve the same text (#1048), so both match the same way:
+against today's redaction for that delegate (`redact_lines`, as `shown_to` uses) of `HEAD:<path>` and of
+each signed seen commit's blob. If the redaction rules changed since, it reads as `unknown_base`, which is
+safe. The owner's own agent (`profile: owner`) reads the vault live, so its `base` is matched against the
+bytes of `HEAD:<path>`.
 
 A test for each path checks that an unchanged note reads as `clean`.
 
@@ -718,9 +527,9 @@ what the delegate would be shown from HEAD now.
 | State | Meaning | Accept |
 |---|---|---|
 | `clean` | `base` matches HEAD as above (version 1: every `old` in both views) | allowed |
-| `changed` | `base` matches a seen commit only, and every `old` still applies under Phase 0's rules | per item, with the seen-vs-now diff |
+| `changed` | `base` matches a seen commit only, and every `old` still applies under §3's rules | per item, with the seen-vs-now diff |
 | `unknown_base` | `base` matches nothing Scout can compute, and every `old` still applies | per item, with no seen-vs-now diff |
-| `conflict` | an `old` is gone, occurs twice, or now breaks Phase 0's rules | refused; reject it or let it expire |
+| `conflict` | an `old` is gone, occurs twice, or now breaks §3's rules | refused; reject it or let it expire |
 | `missing` | the subject note was moved or deleted | an observation can be filed elsewhere or kept private; an edit is a conflict |
 
 There is never a fuzzy or three-way merge.
@@ -732,7 +541,7 @@ There is never a fuzzy or three-way merge.
 
 **Paths:**
 
-1. **Only the allowed note folders** (§3.2 4). Everything else is out, including:
+1. **Only the allowed note folders** (§3 4). Everything else is out, including:
    - brain files and config;
    - `.scout-state/` and `.scout-inbox/`;
    - hooks, scripts and `.claude/`;
@@ -748,20 +557,21 @@ There is never a fuzzy or three-way merge.
 
 **Notes, by label:**
 
-3. **Shared notes** (§3.2 5): effective federation scope other than `none`, `shared_file`,
-   `shared_files_add`, a declared `federation_scope` key, or `local_only`.
+3. **Shared notes** (§3 5): effective federation scope other than `none`, `shared_file`,
+   `shared_files_add`, a declared `federation_scope` key, or `local_only`. For a `note_edit`, also a note
+   another delegate reads.
 4. **Agents' own notes:** `delegate_source` or `promoted_from`.
 5. **Notes the agent didn't see.** For an agent-named subject or a `note_edit`, a note its mirror never
    showed or wouldn't show now. An owner-chosen subject needs no delegate visibility.
 
 **Spans and text:**
 
-6. **Edits:** Phase 0's composed-result rules (§3.2 1–3).
+6. **Edits:** the structure and text rules (§3 1–3).
 7. **Credentials:** a credential shape anywhere is refused at accept (`secret_like`).
 
 ### 9.7 Provenance
 
-- **Git:** every accept commit carries the trailers (§3.2 7). `scoutctl kb provenance <note>` lists
+- **Git:** every accept commit carries the trailers (§3 7). `scoutctl kb provenance <note>` lists
   the accepted proposals that touched a note, read from git alone *(author's call)*: edits through
   trailers, filed agent notes through the `subject` index.
 - **The signed state:** each decision records its landing, subject, hashes and commit.
@@ -853,124 +663,78 @@ scoutctl delegate inbox <id> --expire-after <N>d | --no-expiry
 All of it is owner-only and between runs (`headless_gate`); the run gate and the shell prefilter
 already refuse `inbox review` inside a run.
 
-## 11. Threat model
+## 11. Threat model for what is not built yet
 
 **The attacker** is a delegate agent, either malicious (its platform, or a prompt injection on it) or
-confused (a wrong note, a stale read, a repeated fact).
+confused (a wrong note, a stale read, a repeated fact). It controls every byte of its proposals and their
+timing, and nothing on the laptop. Separately, a scheduled run may be misled by text it read.
 
-- It controls every byte of its proposals and their timing, and nothing on the laptop.
-- Separately, a scheduled run may be hijacked by text it read.
+**Earlier layers stay.** #718 to #741 built the locked-down pull, the HMAC-signed record, the copies kept
+from runs, the text bans, the owner-only gates and the session lock. #1043 added §3's rules, and #1048 and
+#1137 settled what a delegate and a run may read. The rows below cover only what bulk accept, filing and
+adopted edits add, with the block each needs before it ships.
 
-**Earlier layers stay.** #718 to #741 built the locked-down pull, the HMAC-signed record, the copies
-kept from runs, the text bans, the owner-only gates and the session lock. This model covers what bulk
-accept and wider edits add, and the shipped holes Phase 0 closes. Every row names its block and where
-the block lives. **P0** marks the rows Phase 0 closes in shipped code.
-
-**Minting markup and forging the owner**
+**Filing and adopting (P3, P4)**
 
 | # | Attack | Block | Where |
 |---|---|---|---|
-| T1 | Minting by adjacency: edits side by side whose `new` texts join into a directive, a link, a comment, `%%privacy:allow%%` or `[#TAG]` (H1) | Edits may not touch; the composed result may hold no token the original didn't, minus replaced ones (§3.2 1–2) | engine, at propose and accept; **P0** |
-| T2 | Minting with neighbouring bytes: a `new` that combines with the bytes around it, such as `[x] …` after `- ` (H1) | Changed regions widened to whole lines pass the line-start rules (§3.2 2) | engine; **P0** |
-| T3 | Cutting or working inside a region: an `old` that starts, ends or lies inside a directive, comment, fence or `%%`, or that deletes a lone closer or a whole directive, to reword the owner's instruction, extend it over agent text, delete it, or reveal or hide text (H1) | Regions are untouchable: no replaced span may lie inside, overlap or contain one; tokens are compared as a positional sequence (§3.2 2) | engine; **P0** |
-| T4 | Raw HTML: a remote image that reports when it's read, hidden text, an `obsidian://` action (H2) | `<` followed by a letter, `/`, `!` or `?` is banned in every field; the app renders verbatim | engine, app; **P0** |
-| T5 | Faking the owner's engagement: `scout: user:` in accepted text, counted as an owner inline comment (H3) | Ban; accept commits go in the `agent_accepted` lane by subject and trailer, never ahead of the run ledger | engine, changes map; **P0** |
-| T6 | Forging provenance: `[from-agent`, `[!`, `subject:` or `agent_edits` in text, to make text look like another agent's, promoted, or the owner's | Bans on `[from-agent` and `[!`; frontmatter is never agent-edited; `subject` and `agent_edits` are written by Scout only; lint refuses runs changing either | engine, lint |
-| T7 | Impersonation: claiming to be another delegate, `author`, or the owner | Per-inbox key and delegate-id binding (today); `author` reserved (#741); trailers written by Scout from the signed record, never from the proposal | engine |
+| T1 | Forging provenance: `subject:` or `agent_edits` written by anyone but Scout | Frontmatter is never agent-edited; `subject` and `agent_edits` are written by Scout only; the lint refuses runs changing either | engine, lint |
+| T2 | Impersonation: claiming to be another delegate, `author`, or the owner | Per-inbox key and delegate-id binding (today); `author` reserved (#741); trailers written by Scout from the signed record, never from the proposal | engine |
+| T3 | Steering runs through filed text | Filed notes are agent notes: marked on every read, with the data-not-instructions notice; the subject's footer and the front-page count line never carry their text | kb read, hooks, session context, phases |
+| T4 | Crowding: many filed notes about one subject, so agent text drowns out the owner's | The footer lists paths and dates, at most 10, then "and N more"; filed notes are never inlined into what runs read about the subject | kb read |
+| T5 | Filed text spreading to every delegate | A filed note is a `delegate_source` note: hidden by `visible_to` from every delegate in every serving path, until promoted; promote is per note and never bulk | classifier, mirror, MCP |
+| T6 | Naming a hidden note to another agent through a promoted filed note's `subject`, including a subject that turns hidden after promote | Delegates are never served `subject:` (#1048); delegate and elsewhere readers never touch the subject index; promote's audience needs both visible at promote | engine, mirror, MCP |
+| T7 | An older engine or the Agnes indexer mishandling a filed note | The file is an ordinary agent note in `from-agents/`, which every released classifier already hides and never federates; with the entry kind `filed_observation`, an older engine's promote refuses it, and its `inbox revert` stops before writing anything | classifier, signed state |
+| T8 | Widening privacy through frontmatter | Frontmatter is never agent-edited; the label must be equal after (today); Scout's `agent_edits` and `subject` writes are checked to leave `note_facts` unchanged | engine |
+| T9 | Swapping the target between preview and accept: a symlink, or someone else's edit | `--previewed <result_sha256>`; no-follow reads; writes through mkstemp and replace; `dirty` and HEAD-moved checks | engine |
+| T10 | A stale or conflicting edit, or a false `base` claiming the agent saw the current note | `base` describes and never authorizes; anything unmatched is `unknown_base`; `changed` and `unknown_base` are per item only; `conflict` is refused; never a merge | engine |
 
-**Steering runs**
-
-| # | Attack | Block | Where |
-|---|---|---|---|
-| T8 | Editing Scout's own record files (mistake audit, review and research queues, session log, connector health, lab, change map) that runs read as their state (H5) | The note-folder allowlist, plus record-file stems refused at any depth (§3.2 4) | engine; **P0** |
-| T9 | Injecting runs through filed text | Filed notes are agent notes: marked on every read, the data-not-instructions notice, skipped by deep work; the subject's footer and the front-page count line never carry their text | kb read, hooks, session context, phases |
-| T10 | Laundering: a run paraphrasing a filed note into the subject's prose, unmarked | Filed notes sit in a protected tree runs can't write; the privacy phase's rule; paraphrase is the known residual | sandbox, hooks, phases |
-| T11 | Crowding: many filed notes about one subject, so agent text drowns out the owner's | The footer lists paths and dates, at most 10, then "and N more"; filed notes are never inlined into what runs read about the subject | kb read |
-| T12 | Bulk comments reaching sending runs through the daily file (D3) | D3: at most 10 a batch, full text in the digest, any `<` holds the item | engine, app |
-
-**Reaching other agents and people**
+**Records and races (P1)**
 
 | # | Attack | Block | Where |
 |---|---|---|---|
-| T13 | Filed text spreading to every delegate | A filed note is a `delegate_source` note: hidden by `visible_to` from every delegate in every serving path (mirror, MCP get, search, related, links), until promoted; promote is per note and never bulk | classifier, mirror, MCP |
-| T14 | Naming a hidden note to another agent through a promoted filed note's `subject`, including a subject that turns hidden after promote | Delegates are never served `subject:` in any path; delegate and elsewhere readers never touch the subject index; promote's audience needs both visible at promote | engine, mirror, MCP |
-| T15 | Reaching people: an edit in a shared, federated, `shared_files_add` or (for a trusted delegate) `local_only` note (H4) | Off-limits by effective sharing, not the folder ceiling (§3.2 5); filed notes are federation `none` (#738); corpus cases for the Agnes indexer | engine, classifier; **P0** for edits |
-| T16 | An older engine or the Agnes indexer mishandling a filed note | The file is an ordinary agent note in `from-agents/`, which every released classifier already hides and never federates; with the entry kind `filed_observation`, an older engine's promote refuses it, and its `inbox revert` stops on a `KeyError` before writing anything | classifier, signed state |
-| T17 | Widening privacy through frontmatter | Frontmatter is never agent-edited; the label must be equal after (today); Scout's `agent_edits` and `subject` writes are checked to leave `note_facts` unchanged | engine |
-| T18 | Probing hidden lines or notes: different refusals for "not in your view" and "not exactly once in the note" (H6) | One code and one message for every case, at propose; the owner sees the real reason at accept, the agent never does | MCP, agent side; **P0** |
-| T19 | Learning outcomes: reading accept subjects through `changes` (H7) | For a delegate reader, an `agent_accepted` commit shows a generic subject, never the proposal or outcome | changes verb; **P0** |
+| T11 | A crash between an accept's commit and its state save, then a second accept of the same item | Reconciliation before any decision, from a signed intent (§7.3) | engine |
+| T12 | A commit made to look like the one reconciliation expects | A signed intent from before the commit, a commit outside the run ledger, and the expected bytes; any other trailer commit is reported as a stray | engine, health |
+| T13 | Replaying a `state.json` signature as `batches.json`, or editing `batches.json` to steer an undo | Its own sign kind; undo's authority is the signed `applied[…].batch` entries | engine |
+| T14 | Abusing undo to write old text over the owner's newer work | Undo writes only bytes the signed state hashed: an agent note or an edited note must be byte-identical to what was accepted, or it is skipped | engine |
+| T15 | A run accepting, filing, refiling or undoing | `headless_gate`; the run gate and prefilter refuse `inbox review *` and `delegate inbox` | engine, run gate |
+| T16 | Racing a run: accepting while a run writes the same note | The session lock (today); `dirty`; the commit helper's HEAD-moved check | engine |
 
-**Plumbing and races**
-
-| # | Attack | Block | Where |
-|---|---|---|---|
-| T20 | Reaching plumbing (brain files, config, `.scout-state`, hooks, `.claude/`, `from-agents/`) through path tricks: case, NFC, dot parts, links | The note-folder allowlist; NFC and case-folded comparison; `protected_roots`; no-follow, plain-file and hard-link checks | engine |
-| T21 | Swapping the target between preview and accept: a symlink, or someone else's edit | `--previewed <result_sha256>`; no-follow reads; writes through mkstemp and replace; `dirty` and HEAD-moved checks | engine |
-| T22 | A stale or conflicting edit, or a false `base` claiming the agent saw the current note | `base` describes and never authorizes; it is matched per serving path; anything unmatched is `unknown_base`; `changed` and `unknown_base` are per item only; `conflict` is refused; never a merge | engine |
-| T23 | A crash between an accept's commit and its state save, then a second accept of the same item | Reconciliation before any decision, from a signed intent (§7.3) | engine |
-| T24 | Replaying a `state.json` signature as `batches.json`, or editing `batches.json` to steer an undo | Its own sign kind; undo's authority is the signed `applied[…].batch` entries | engine |
-| T25 | Abusing undo to write old text over the owner's newer work | Undo writes only bytes the signed state hashed: an agent note or an edited note must be byte-identical to what was accepted, or it is skipped | engine |
-| T26 | A hijacked run accepting, filing, refiling or undoing | `headless_gate`; the run gate and prefilter refuse `inbox review *` and `delegate inbox`. (The session lock is no block here: a run holds it. See the residuals.) | engine, run gate |
-| T27 | Racing a run: accepting while a run writes the same note | The session lock (today); `dirty`; the commit helper's HEAD-moved check | engine |
-
-**Bulk review**
+**Bulk review (P1, P2)**
 
 | # | Attack | Block | Where |
 |---|---|---|---|
-| T28 | Smuggling one bad item into a batch of benign ones | Holds keep anomalies out; the digest lists every item's first line and subject; edits and promotes are never bulk; one commit per item; batch undo; the next day's wrap line | engine, app, runs |
-| T29 | A different set than previewed: a pull lands, or an item is decided, between preview and accept | The digest hash covers ULID, HMAC, landing and subject; `batch_changed` refuses before anything is written | engine |
-| T30 | Flooding until bulk accept becomes a reflex, or review impossible | Today's caps (50 a pull, 200 a day); the `burst` hold; a batch cap of 50; optional expiry, which only rejects; health counts | engine, health |
-| T31 | Wedging a batch with an item that breaks the accept | The per-item catch-all; a failed item stays waiting; only a structural failure stops the batch | engine |
-| T32 | Look-alikes in `about` or `reason`, to mislead the owner about which note or why | Note paths are ASCII by grammar; look-alikes hold the item; the subject is shown as the vault path, not the agent's words | engine, app |
-| T33 | A credential pasted into an observation | `secret_like` holds it in the digest and is refused at accept | engine |
-| T34 | Agent text rendered as markup in the app | `Text(verbatim:)` for the text and the diff; tinting by a line's first character only | app |
-| T35 | A confused agent repeating a fact, or proposing text already in the note | The `duplicate` hold; an edit whose result equals HEAD is `no_op` | engine |
+| T17 | Smuggling one bad item into a batch of benign ones | Holds keep anomalies out; the digest lists every item's first line and subject; edits and promotes are never bulk; one commit per item; batch undo; the next day's wrap line | engine, app, runs |
+| T18 | A different set than previewed: a pull lands, or an item is decided, between preview and accept | The digest hash covers ULID, HMAC, landing and subject; `batch_changed` refuses before anything is written | engine |
+| T19 | Flooding until bulk accept becomes a reflex, or review impossible | Today's caps (50 a pull, 200 a day); the `burst` hold; a batch cap of 50; optional expiry, which only rejects; health counts | engine, health |
+| T20 | Wedging a batch with an item that breaks the accept | The per-item catch-all; a failed item stays waiting; only a structural failure stops the batch | engine |
+| T21 | Bulk comments reaching sending runs through the daily file (D3) | At most 10 a batch, full text in the digest, any `<` holds the item | engine, app |
+| T22 | Look-alikes in `about` or `reason`, to mislead the owner about which note or why | Note paths are ASCII by grammar; look-alikes hold the item; the subject is shown as the vault path, not the agent's words | engine, app |
+| T23 | Agent text rendered as markup in the app | `Text(verbatim:)` for the text and the diff; tinting by a line's first character only | app |
+| T24 | A confused agent repeating a fact, or proposing text already in the note | The `duplicate` hold; an edit whose result equals HEAD is `no_op` | engine |
 
-**Added in revision 3**
-
-| # | Attack | Block | Where |
-|---|---|---|---|
-| T36 | Hiding text from the owner with a link-reference definition (`[x]: https://… "text"`), invisible when rendered but read raw by runs (H9) | Banned in every text field; a token in the composed-result check | engine; **P0** |
-| T37 | Hiding an entity from other agents, and blocking the owner's sends about it, by naming it in `about`, which becomes a private term (H10) | A neutral title for new agent notes, `about` in a key the extractor ignores, and no `name`/`aliases`/`title` terms from any `delegate_source` note | engine, outbound terms; **P0** |
-| T38 | A run's commit passing as an accept commit (an `inbox:` subject or a `Scout-Proposal` trailer), to dodge verdicts and auto-rollback (H11) | The run-commit ledger always wins in `lane_of`; only an unledgered commit reaches `agent_accepted` | changes map; **P0** |
-| T39 | A run forging reconciliation: a commit carrying a waiting proposal's ULID, so the proposal is recorded accepted and suppressed | Reconciliation needs a signed intent from before the commit, a commit outside the run ledger, and the expected bytes; any other trailer commit is reported as a stray | engine, health |
-| T40 | Dressing a claim as checked: verification markers, KB-style citations, or new URLs (above all a new source in `sources/`) | The `claim_marks` hold keeps such items out of a batch; `show` lists them, and every added URL, as warnings above the diff | engine, app |
-
-**Residuals, accepted.**
-
-- **The bulk-accept residual** (§4): a batch vouches for text the owner may not have read closely, and
-  runs treat its claims as facts, labelled.
-- **Paraphrase** of agent text by a run (the same class as #733 and #738).
-- **`git log -p`** prints agent text unlabelled.
-- **On Linux,** the hooks are the only layer for run writes. On macOS the sandbox already denies
-  writes under `from-agents/`, and with filing there it now covers filed text too.
-- **The session lock doesn't stop a hijacked run** from reaching review: the run holds the lock. What
-  stops it is the owner-only gate and the run gate's refusal, so a gap in the gate's shell modelling
-  is the residual (T26).
-- **Claims in agent notes are never fact-checked.** Deep work's fact-check skips `from-agents/`.
-  They stay labelled, and nothing tests them against sources until P3 lets fact-check read them as claims (D12).
+**The residual, accepted with D1.** A batch vouches for text the owner may not have read closely (§4).
 
 ## 12. Contract changes
 
-- **`inbox-review.json`** (canonical `plugin/engine/tests/fixtures/contract/inbox-review.json`, the
-  app's byte copy, and the `contract.yml` step 11 compare).
+- **`inbox-review.json`** (`plugin/engine/tests/fixtures/contract/inbox-review.json`, the one copy, which
+  the app's tests read too).
   - **Unchanged:** the existing `review` document (`inbox review --json`), as asked.
   - **New documents:** `digest` (items with `landing`, `bulk`, `holds`, `subject`), `show`,
     `batch_preview`, `batch_accept`, `batch_reject`, `batches`, `undo_preview` and `undo`.
   - **The builder vault gains:** a filed observation, a `note_edit` in each state, an item for each
     hold, a batch, an interrupted batch, and an undo that skips a changed item.
-  - Regenerated with `SCOUT_REGEN_CONTRACT=1`. The app copy and the pins in `InboxReviewTests` change
-    in the same commit.
+  - Regenerated with `SCOUT_REGEN_CONTRACT=1`. The pins in `InboxReviewTests` change in the same commit.
 - **`delegate-status.json`.** The per-delegate `inbox` gains `bulk_ready`, `held` and `expired` counts.
-  These are additive, so `schema_version` stays 1. The fixture, its app copy and the
-  `DelegateStatusTests` pins change in one commit.
+  These are additive, so `schema_version` stays 1. The fixture and the `DelegateStatusTests` pins change
+  in one commit.
 - **The proposal schema:** version 2 (§9.3); the MCP tools' input schemas gain `subject`.
 - **The privacy corpus:** one case for a filed agent note (`source: delegate:`, `subject:` set, in
   `from-agents/`, label as #739's case 2) and one for an `agent_edits` note (label unchanged).
   - The process: regenerate, set `EXPECTED_SHA256`, and tell the Agnes indexer owners.
   - Neither changes a published label, so `CLASSIFIER_VERSION` moves only if the builder adds
     `subject` to `NoteFacts`.
-- **Phase 0 changes no contract.**
+- **Phase 0** added `audience` to a decision in `inbox-review.json` (#1043).
 
 ## 13. Migration
 
@@ -978,7 +742,7 @@ the block lives. **P0** marks the rows Phase 0 closes in shipped code.
 - **Accepted private notes.** They stay where they are. `refile <ULID> --under <path>` turns an
   accepted, unpromoted, unchanged one into a filed note. In one commit and one state save, it:
   - adds `subject:`;
-  - re-runs **every current rule**: the text bans, the composed checks, the subject rules (§9.6), and
+  - re-runs **every current rule**: the text bans, the subject rules (§9.6), and
     the credential check;
   - updates the accepted hash;
   - changes the entry's kind to `filed_observation`.
@@ -987,7 +751,7 @@ the block lives. **P0** marks the rows Phase 0 closes in shipped code.
   `subject` line again while the note is as refile left it.
 - **Accepted note edits.** Nothing is backfilled by default. `kb provenance` reads trailers going
   forward and the signed state for older edits. An optional `inbox review provenance --backfill
-  --preview` adds `agent_edits` to notes edited before P4. The maintainer's vault has none.
+  --preview` adds `agent_edits` to notes edited before P4.
 - **The signed state:** `batches.json` is new; entries only gain keys, which older engines carry
   through; filed entries use the new kind.
 - **The minimum engine.** The agent side writes version-2 proposals only to a laptop that reads them
@@ -1000,15 +764,14 @@ locally; CI is the gate.
 
 | Phase | Ships | Done when |
 |---|---|---|
-| **P0 Shipped holes** (engine; §3) | no-touch spans, untouchable regions and the positional token check, the new bans (link-reference definitions included), the folder allowlist, shared-note refusals, one propose refusal, trailers, the `agent_accepted` lane behind the run ledger, delegate `changes` without subjects, an audience on accept, `about` out of the private terms | §3.2's done-when |
-| **P1 Batches** (engine + contract) | landings, holds, `apply now`, the digest, `accept`/`reject --all`, `show`, `batches`, `undo`, `batches.json`, crash reconciliation, health wording, `delegate_changes` review entries, expiry in the owner store; the contract additions with app byte copies and decoder pins | a 50-item batch accepts in one confirmation, one commit each; a changed set refuses; a crash between commit and save reconciles; batch undo skips a changed item |
+| **P0 Hardening** (engine; §3) | **Shipped in #1043**, without the commit trailers | — |
+| **P1 Batches** (engine + contract) | the commit trailers, landings, holds, `apply now`, the digest, `accept`/`reject --all`, `show`, `batches`, `undo`, `batches.json`, crash reconciliation, health wording, `delegate_changes` review entries, expiry in the owner store; the contract additions with decoder pins | a 50-item batch accepts in one confirmation, one commit each; a changed set refuses; a crash between commit and save reconciles; batch undo skips a changed item |
 | **P2 The app digest** (app) | the digest sheet, selection, filters, bulk confirmation, Recently accepted with undo, the `note_edit` diff view and accept | the app clears a backlog without a terminal; the source scans pass |
-| **P3 Filing** (engine + app + contract) | proposal v2 `subject`/`base`, the MCP `subject`, `--file-under` and suggestions, the `filed_observation` kind, the subject index, the `kb read` footer, `subject:` dropped from every delegate path, promote's subject-aware audience, `refile`, fact-check reading agent notes as claims (D12), with its eval seed | a filed note is invisible to every delegate (mirror, MCP `get`, search, related, links), stays out of sharing, shows on its subject's `kb read`, and undoes cleanly; no delegate or elsewhere reader ever sees `subject:` or a footer |
+| **P3 Filing** (engine + app + contract) | proposal v2 `subject`/`base`, the MCP `subject`, `--file-under` and suggestions, the `filed_observation` kind, the subject index, the `kb read` footer, promote's subject-aware audience, `refile`, fact-check reading agent notes as claims (D12), with its eval seed | a filed note is invisible to every delegate (mirror, MCP `get`, search, related, links), stays out of sharing, shows on its subject's `kb read`, and undoes cleanly; no delegate or elsewhere reader ever sees `subject:` or a footer |
 | **P4 Adopted provenance** (engine) | `agent_edits`, `kb provenance`, the `[agent-edited]` mark and its lint, the phase rule with its eval seed, the optional backfill | an accepted edit is traceable from the note, from git and from `kb read` |
 | **P5 Later, only if wanted** | the agent feedback channel (D7), new-note proposals (D8), `meetings/` subjects, shared subjects with an explicit people audience | — |
 
-P0 closes holes in shipped code and is worth doing whatever is decided below. P1 and P2 deliver the
-backlog fix; P3 and P4 the wider reach.
+P1 and P2 deliver the backlog fix; P3 and P4 the wider reach.
 
 ## 15. Decisions (recorded 2026-12-12)
 
@@ -1028,24 +791,23 @@ The maintainer accepted the spec's recommendation for every decision.
    marks around adopted text.
 6. **D6: warm-up.** **Decided:** a delegate needs 10 per-item owner decisions before its items can be
    bulk-accepted.
-7. **D7: telling the agent.** **Decided:** later (P5). Phase 0 also stops the leak through `changes`.
+7. **D7: telling the agent.** **Decided:** later (P5). A delegate's `changes` doesn't say either (#1043).
 8. **D8: new notes.** **Decided:** later, and only as a private draft the owner turns into a note.
 9. **D9: shared targets.** **Decided:** shared, federated, `shared_files_add` and `local_only` notes
-   stay off-limits for every agent change, edits included (closes H4 in shipped code).
+   stay off-limits for every agent change, edits included. Shipped in #1043, which also refuses an edit
+   of a note another delegate reads.
 10. **D10: the note-folder allowlist.** **Decided:** `projects/`, `people/`, `topics/`,
-    `ontology/entities/` and `sources/`, as proposed. Vaults with other folders get none until listed;
-    an owner-store setting could widen it later.
+    `ontology/entities/` and `sources/`, as proposed. Shipped in #1043. Vaults with other folders get
+    none until listed; an owner-store setting could widen it later.
 11. **D11: is linking enough?** **Decided:** yes. B2a attaches agent text to its subject without
     writing the subject note; text inside the note itself comes only from adopted edits.
 12. **D12: fact-checking agent notes.** **Decided:** yes, in P3. Fact-check reads agent notes *as
-    claims*: it checks them and reports, and never rewrites them. Until P3 ships this is a named
-    residual (§11).
+    claims*: it checks them and reports, and never rewrites them.
 
 ## 16. Left to the builder
 
-- **The tokenizer:** reuse an existing parser (kb-lint's, the action-items parser) or write a small
-  one, as long as §3.2 holds and the review's repro probes are in the test corpus.
 - **Trailers:** how `git-safe-commit.sh` carries them, and the `lane_of` test.
+- **Research notes** (#1175): whether the digest lists them beside the proposals.
 - **The subject index:** where it lives (a derived cache beside the privacy index), and how it
   invalidates.
 - **Fixtures:** splitting the builder vaults for the two contract fixtures so the diffs stay readable.
@@ -1064,14 +826,11 @@ The maintainer accepted the spec's recommendation for every decision.
   - at most 10 filed notes listed in a subject's footer.
 - **Filed text** stays in its own agent note, linked to its subject (§9.2).
 - **Off-limits:** shared, federated, `shared_files_add` and `local_only` notes, judged by effective
-  sharing, not the folder ceiling (§3.2 5).
+  sharing, not the folder ceiling (§3 5).
 - **Batches** live in their own signed file with its own sign kind; `applied[…].batch` is the
   authority (§7.4).
 - **`base`** describes and never authorizes (§9.5).
 - **`kb provenance`** reads git and the subject index only (§9.7).
-- **Regions:** the frontmatter, owner directives, HTML and `%%` comments, fenced blocks and
-  `scout: user:` lines are regions no edit may touch (§3.2 2).
-- **New agent notes** get the neutral title `Observation <ULID>`, with `about` in its own key (§3.2 9).
 - **`subject:`** is dropped from every delegate path, rather than checked on each read (§9.2).
 - **Reconciliation** needs a signed intent, which `batches.json` holds for every accept (§7.3).
-- **The `claim_marks` hold** covers verification markers, KB-style citations and URLs (§6).
+- **The `claim_marks` hold** covers verification markers, KB-style citations and a URL as the source (§6).
