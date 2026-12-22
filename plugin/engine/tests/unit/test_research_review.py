@@ -162,6 +162,17 @@ def test_a_title_stays_on_one_line(research_vault: Path) -> None:
     assert waiting(research_vault)[0].title == "One\\u{000A}Two"
 
 
+def test_blank_letters_are_listed_as_escapes_and_accepted_as_written(research_vault: Path) -> None:
+    text = research_note("\u3164", "b", body="A blank\u3164letter, 태양광.\n")
+    add_note(research_vault, NAME("b"), text)
+    item = next(i for i in waiting(research_vault) if i.note_id == "b" * 32)
+    assert item.title == "\\u{3164}" and "A blank\\u{3164}letter, 태양광." in item.text
+    assert item.sha256 == hashlib.sha256(text.encode()).hexdigest()
+    done = accept(research_vault, item.note_id, confirm=item.note_id, previewed=item.sha256, now=T)
+    stamped = text.replace("Z\n---\n", "Z\naccepted_at: 2026-12-16T09:00:00Z\n---\n", 1)
+    assert (research_vault / done.path).read_bytes() == stamped.encode()
+
+
 def test_the_id_is_the_file_names_and_only_waiting_notes_are_listed(research_vault: Path) -> None:
     text = research_note("Another question", "e")  # its frontmatter's note_id is another note's
     add_note(research_vault, NAME("b"), text)

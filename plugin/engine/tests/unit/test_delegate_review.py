@@ -138,6 +138,15 @@ def test_hidden_characters_are_shown() -> None:
     assert dr.shown("Žluťoučký kůň\nnext") == "Žluťoučký kůň\nnext"  # letters stay letters
 
 
+@pytest.mark.parametrize("code", [0x115F, 0x1160, 0x3164, 0xFFA0, 0x13441, 0x13442, 0x2800, 0x17B4, 0xFE0F, 0x34F])
+def test_characters_that_draw_as_blank_are_shown(code: int) -> None:
+    assert dr.shown(f"a{chr(code)}b") == f"a\\u{{{code:04X}}}b"
+
+
+def test_korean_words_stay_as_they_are() -> None:
+    assert dr.shown("태양광 요금") == "태양광 요금"
+
+
 def test_look_alike_words_are_named() -> None:
     assert dr.look_alikes("Log in to pаypal now") == ["pаypal"]  # a Cyrillic а inside a Latin word
     assert dr.look_alikes("Send it to раураl today") == ["раураl"]

@@ -1,3 +1,4 @@
 - **Accepting or rejecting a research note cleans up after an accept that was killed** (`engine/scout/research_review.py`). The accepted copy it left is the one committed when you accept again, and is removed when you reject; a copy that was edited, or that git has already, is named and kept. Its hidden `.tmp` file is removed by the next accept or reject, or the next research pull.
 - **A research note left only under hidden names that Scout can't choose between is listed and counted**, with the names of the files to check. A hidden copy of a note you have accepted no longer brings the original back.
 - **The `git show` command that `scoutctl inbox review research-reject` prints works from any folder.**
+- **Reviews show blank letters as escapes** (`engine/scout/delegate_review.py`). A letter that draws as nothing, such as the Hangul filler, is listed as `\u{3164}`, like other hidden characters. The file and its `sha256` don't change.
