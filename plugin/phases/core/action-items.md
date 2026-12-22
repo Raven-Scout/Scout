@@ -388,7 +388,7 @@ runs_in: [agnes]
 
 ### Hard Rule — The Backlog and the Budget
 
-The action list holds today's work: 🔴, personal tasks, and the 🟡 and 🟢 tasks due within 14 days (overdue counts as due). The other open tasks are in `action-items/backlog.md` in the clone, if there is one: read it too. Bring a backlog task into your list when this run found new evidence on it, or when it is now due within 14 days. Leave the rest there, and say how many in one line under 🟡: `Backlog: N more open tasks`. An item the previous list already shows stays in yours, whatever its date.
+The action list holds today's work: 🔴, personal tasks, and the 🟡 and 🟢 tasks due within 14 days (overdue counts as due). The other open tasks are in `action-items/backlog.md` in the notes folder, if there is one: read it too. Bring a backlog task into your list when this run found new evidence on it, or when it is now due within 14 days. Leave the rest there, and say how many in one line right under the 🟡 heading: `Backlog: N more open tasks`. That line counts the backlog file only: an item the previous list shows stays in yours, whatever its date.
 
 ---
 phase: core
@@ -587,7 +587,7 @@ runs_in: [agnes]
 
 ## Recurring-Task Cadences
 
-A standing commitment, such as a weekly status update, is due because of its day, not because something happened. If the clone has a `knowledge-base/recurring-tasks/` folder, work out what is due, with today's date written in:
+A standing commitment, such as a weekly status update, is due because of its day, not because something happened. If the notes have a `knowledge-base/recurring-tasks/` folder, work out what is due, with today's date written in:
 
 ```bash
 cd {{SCOUT_DIR}} && python3 scripts/recurring-task-status.py --date YYYY-MM-DD

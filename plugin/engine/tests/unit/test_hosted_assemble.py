@@ -181,7 +181,7 @@ def test_values_come_from_the_owners_config(tmp_path: Path) -> None:
 def test_a_connector_agnes_does_not_read_is_named(tmp_path: Path) -> None:
     out = _assemble(tmp_path, {"slack", "granola", "drive"})
     assert out.connectors == ["slack"]
-    assert out.warnings == ["not read by a briefing on Agnes: drive, granola"]
+    assert out.warnings == ["not used by a briefing on Agnes: drive, granola"]
 
 
 def test_a_custom_connector_is_left_out_and_named(tmp_path: Path) -> None:
@@ -203,7 +203,7 @@ def test_a_custom_connector_is_left_out_and_named(tmp_path: Path) -> None:
     )
     out = _assemble(tmp_path, {"slack", "tickets"})
     assert "tixcli" not in out.text and "Ticket desk" not in out.text
-    assert out.warnings == ["not read by a briefing on Agnes: tickets"]
+    assert out.warnings == ["not used by a briefing on Agnes: tickets"]
 
 
 def test_a_setting_the_text_needs_but_the_config_lacks_is_named(tmp_path: Path) -> None:
@@ -287,7 +287,9 @@ def test_a_tool_of_a_connector_that_is_off_is_an_error(plugin_copy: Path, tmp_pa
 
 
 def test_a_name_inside_a_longer_word_is_not_replaced(plugin_copy: Path, tmp_path: Path) -> None:
-    _append(plugin_copy, "core/action-items.md", _SECTION + "The field `my_list_events_count` and `gcal_list_events(x)`.\n")
+    _append(
+        plugin_copy, "core/action-items.md", _SECTION + "The field `my_list_events_count` and `gcal_list_events(x)`.\n"
+    )
     text = _assemble(tmp_path, {"calendar"}, plugin_root=plugin_copy).text
     assert "The field `my_list_events_count` and `list_events(x)` of the Google Calendar connection." in text
 
@@ -307,7 +309,15 @@ def test_a_phase_file_that_does_not_parse_is_an_error(plugin_copy: Path, tmp_pat
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"connectors": {"a": {"connection": "A", "tools": {"x_y": []}}, "b": {"connection": "B", "tools": {"x_y": []}}}}, "x_y"),
+        (
+            {
+                "connectors": {
+                    "a": {"connection": "A", "tools": {"x_y": []}},
+                    "b": {"connection": "B", "tools": {"x_y": []}},
+                }
+            },
+            "x_y",
+        ),
         ({"connectors": {"a": {"tools": {"x_y": []}}}}, "connection"),
         ({"connectors": {"a": {"connection": "A", "tools": ["x_y"]}}}, "tools"),
         ({"connectors": []}, "connectors"),
