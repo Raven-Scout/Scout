@@ -29,7 +29,7 @@ from tests.unit.test_kb_privacy import _ROWS
 
 CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "contract" / "privacy-corpus.json"
 
-EXPECTED_SHA256 = "2aae32eacae23b93f737a92401e45ca11d48f5934b0688d82d83052c6ebee15f"
+EXPECTED_SHA256 = "bb05807d27ce6fdff914d2ad19127f2dbeaf59c9e2c223718190f291d46a7c05"
 
 _CASES: list[dict[str, Any]] = json.loads(CORPUS.read_text(encoding="utf-8")) if CORPUS.exists() else []
 

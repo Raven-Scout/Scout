@@ -53,6 +53,7 @@ from scout.kb.outbound import PrivateTerms, find_mentions, private_terms
 from scout.kb.privacy import (
     VISIBILITIES,
     classifier_block,
+    load_config_yaml,
     load_frontmatter_yaml,
     load_policy,
     normalize_rel,
@@ -366,7 +367,7 @@ def add_local_only(vault: Path, globs: Iterable[str]) -> list[str]:
     config = paths.config_path(root)
     text = config.read_text(encoding="utf-8") if config.exists() else ""
     try:
-        data = load_yaml(text) if text.strip() else {}
+        data = load_config_yaml(text) if text.strip() else {}
     except yaml.YAMLError as e:
         raise ValueError(f"scout-config.yaml doesn't parse ({yaml_problem(e, text)}); fix it by hand first") from e
     if data is None:

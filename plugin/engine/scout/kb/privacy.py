@@ -56,8 +56,8 @@ touch ``visibility_forced_private``: the paths private whatever a file's own
 frontmatter says (``visibility_source == "forced"``; a lab experiment's folder).
 
 Fail-closed everywhere: an unknown ``visibility`` value, an unparseable
-frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``,
-included) and a frontmatter fence that never closes all classify as
+frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``, or
+a YAML merge key, ``<<:``, included) and a frontmatter fence that never closes all classify as
 ``private``; an unparseable ``federation_scope`` counts as ``none``.
 
 Warning rule ids carried on a :class:`Label` (kb-lint ids, spec §8.2):
@@ -82,7 +82,8 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
 - ``visibility-value``: an overlay ``visibility_defaults`` entry has a value
   other than ``normal``/``private``; it is kept as ``private``.
 - ``privacy-overlay-unreadable``: ``scout-config.yaml`` exists but can't be
-  read or parsed (or isn't a mapping). The settings in its ``privacy:`` block that
+  read or parsed (or isn't a mapping), or a YAML merge key (``<<:``) sits at its
+  top level or in its ``privacy:`` block. The settings in its ``privacy:`` block that
   narrow still apply if that part alone can be built; everything else in it is
   dropped and the engine default applies. Later tasks refuse sync while it is set.
 - ``privacy-overlay-invalid``: the ``privacy:`` block or one of its keys has the
@@ -117,7 +118,8 @@ privacy bug, not a reason to reword the rule.
 
 - R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
   policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
-- R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse, is private
+- R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse (a header
+  holding a YAML merge key counts as one that doesn't), is private
   (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
   ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
 - R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
@@ -179,7 +181,7 @@ from scout import paths
 from scout.kb.frontmatter import FENCE, frontmatter_block
 from scout.kb.lint_config import glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
-from scout.yaml_safe import _KEY_TAGS, load_yaml, load_yaml_key
+from scout.yaml_safe import _KEY_TAGS, MergeKeyError, NoMergeLoader, load_yaml, load_yaml_key, merge_key, yaml_problem
 
 SCHEMA_VERSION = 1
 
@@ -188,10 +190,11 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 9: a header holding a YAML merge key is unparseable, so private;
 # 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 8
+CLASSIFIER_VERSION = 9
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -205,8 +208,53 @@ CLASSIFIER_VERSION = 8
 # frontmatter parse on the label path (the classifier and ``KnowledgeGraph``)
 # goes through :func:`load_frontmatter_yaml`.
 def load_frontmatter_yaml(text: str) -> Any:
-    """``yaml.safe_load`` of a frontmatter block: pure ``SafeLoader``, never libyaml."""
-    return load_yaml(text)  # pure SafeLoader, never the C loader
+    """``yaml.safe_load`` of a frontmatter block: pure ``SafeLoader``, never libyaml.
+
+    A block holding a YAML merge key (``<<:``, at any depth) raises :class:`~scout.yaml_safe.MergeKeyError`, a
+    ``YAMLError``: YAML versions resolve merge keys differently, and a label must not depend on the version.
+    """
+    return load_yaml(text, loader=NoMergeLoader)  # a pure SafeLoader, never the C loader
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a merge key which could set any part of the ``privacy:`` block."""
+
+    def get_single_node(self) -> yaml.Node | None:
+        root = super().get_single_node()
+        if isinstance(root, yaml.MappingNode):
+            for key, value in root.value:
+                # At the top level a merge can supply `privacy:` itself.
+                if key.tag == "tag:yaml.org,2002:merge":
+                    raise MergeKeyError(key, _MERGED_SETTINGS.format("at the top level"))
+                if _key(key) == "privacy" and (found := merge_key(value)) is not None:
+                    raise MergeKeyError(*_merged_setting(value, found))
+        return root
+
+
+_MERGED_SETTINGS = (
+    "the YAML merge key (<<) {} pulls settings in from elsewhere in the file, and YAML versions do that "
+    "differently; replace it with those settings, written out in full"
+)
+
+
+def _merged_setting(block: yaml.Node, found: yaml.Node) -> tuple[yaml.Node, str]:
+    """The first merge key of a ``privacy:`` block that has one (``found``), and words saying which setting it is in."""
+    where = "in the privacy: block"
+    for key, value in block.value if isinstance(block, yaml.MappingNode) else ():
+        if key.tag == "tag:yaml.org,2002:merge":
+            return key, _MERGED_SETTINGS.format(where)
+        if (inner := merge_key(key) or merge_key(value)) is not None:
+            name = _key(key)
+            # Only a setting's own name: the owner's text stays out of a message that reaches logs and pushes.
+            known = isinstance(name, str) and re.fullmatch(r"[a-z_]{1,40}", name)
+            return inner, _MERGED_SETTINGS.format(f"under privacy.{name}" if known else where)
+    return found, _MERGED_SETTINGS.format(where)
+
+
+def load_config_yaml(text: str) -> Any:
+    """``scout-config.yaml`` for a reader of its ``privacy:`` block: a merge key at the top level or inside that
+    block raises :class:`~scout.yaml_safe.MergeKeyError`, for the reason in :func:`load_frontmatter_yaml`."""
+    return load_yaml(text, loader=_ConfigLoader)
 
 
 VISIBILITIES = ("normal", "private")
@@ -829,7 +877,7 @@ def policy_from_config_text(text: str | None) -> Policy:
     if text is None:
         return _engine_default()
     try:
-        data = load_yaml(text)
+        data = load_config_yaml(text)
     except yaml.YAMLError:
         return _unreadable_policy(text)
     if data is None:
@@ -904,9 +952,39 @@ def _unreadable_policy(text: str | None) -> Policy:
         try:
             overlay = load_yaml_key(text, "privacy")
         except yaml.YAMLError:
-            overlay = None
+            overlay = _merged_privacy(text)
     policy = policy_from_overlay(_narrowing_overlay(overlay))
     return dataclasses.replace(policy, warnings=(*policy.warnings, "privacy-overlay-unreadable"))
+
+
+def config_text_problem(text: str) -> str | None:
+    """Why the ``privacy:`` settings in a ``scout-config.yaml`` text can't be used in full (the cases that set
+    ``privacy-overlay-unreadable``), with the line, or None. Never quotes the file."""
+    try:
+        data = load_config_yaml(text)
+    except yaml.YAMLError as e:
+        return yaml_problem(e, text)
+    return None if data is None or isinstance(data, dict) else "not a mapping"
+
+
+def privacy_config_problem(vault: Path) -> str | None:
+    """:func:`config_text_problem` for the vault's own file; None when there is no file."""
+    config = paths.config_path(vault)
+    if not config.exists():
+        return None
+    try:
+        return config_text_problem(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        return type(e).__name__
+
+
+def _merged_privacy(text: str) -> Any:
+    """The ``privacy:`` block of a file that does load, but with a merge key at its top level; else None."""
+    try:
+        data = load_yaml(text)
+    except yaml.YAMLError:
+        return None
+    return data.get("privacy") if isinstance(data, dict) else None
 
 
 def _narrowing_overlay(overlay: Any) -> Any:
@@ -1175,6 +1253,20 @@ def classifier_block(text: str) -> list[str] | None:
     if not lines or lines[0].rstrip() != FENCE:
         return None
     return frontmatter_block(lines)
+
+
+def header_merge_key(text: str | None) -> bool:
+    """Whether what makes a note's (leading) text unparseable is a YAML merge key in its header."""
+    block = classifier_block(text) if text else None
+    if block is None:
+        return False
+    try:
+        load_frontmatter_yaml("\n".join(block))
+    except MergeKeyError:
+        return True
+    except yaml.YAMLError:
+        return False
+    return False
 
 
 def _frontmatter(text: str | None) -> dict[str, Any] | None:

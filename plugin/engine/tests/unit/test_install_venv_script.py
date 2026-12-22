@@ -249,3 +249,19 @@ def test_the_dependency_check_reads_this_engines_pyproject(tmp_path):
     assert run('"not-a-real-package-x"') == 1
     assert run('"rich[jupyter]"') == 1  # rich is there, its jupyter extra's packages aren't
     assert run('"pyyaml>=6.0"', tmp_path) == 3
+
+    # A version outside the declared bounds is stale too: an in-place venv upgrades when a floor is raised.
+    import importlib.metadata as md
+
+    major, minor = (int(n) for n in md.version("pyyaml").split(".")[:2])
+    assert run(f'"pyyaml>={major}.{minor + 1}"') == 1
+    assert run(f'"pyyaml>={major}"') == 0
+    assert run(f'"pyyaml>=5.4,<{major}.{minor}.0"') == 1
+    assert run(f'"pyyaml>=5.4, <{major + 1}; python_version >= \\"3.11\\""') == 0
+
+
+def test_the_engine_requires_pyyaml_6_0_5():
+    import tomllib
+
+    with (PLUGIN_ROOT / "engine" / "pyproject.toml").open("rb") as f:
+        assert "pyyaml>=6.0.5" in tomllib.load(f)["project"]["dependencies"]
