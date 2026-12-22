@@ -486,6 +486,7 @@ def test_a_refresh_that_went_ahead_past_such_a_lock_keeps_the_next_one_out(
         b"%d 1 x" % os.getpid(),  # over long ago
         b"0 99999999999 x",
     ],
+    ids=["empty", "not-a-mark", "huge-pid", "over", "pid-0"],  # fixed: a pid in a name breaks xdist
 )
 def test_a_mark_that_is_no_running_refreshs_is_ignored(left: bytes) -> None:
     from scout.kb import hook_paths
