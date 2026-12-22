@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ import pytest
 
 from scout import run_failure
 from scout.scripts import schedule_tick
+from tests._retry_wrapper import write_retry_wrapper
 from tests._run_failure import SH_RUN_FAILURE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -51,11 +53,7 @@ class Rig:
         logs.mkdir(parents=True)
         self.log = logs / "scout-1.log"
         self.order = tmp_path / "order"
-        self.wrapper = self.scout / "scripts" / "claude-with-retry.sh"
-        self.wrapper.parent.mkdir(parents=True)
-        text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
-        self.wrapper.write_text(text.replace("{{SCOUT_DIR}}", str(self.scout)), encoding="utf-8")
-        self.wrapper.chmod(0o755)
+        self.wrapper = write_retry_wrapper(self.scout / "scripts" / "claude-with-retry.sh", self.scout)
         fake_bin = tmp_path / "fakebin"
         # The wrapper picks the token store by `uname -s`: the file store keeps the Keychain out of it.
         _script(fake_bin / "uname", "echo Linux\n")
@@ -359,9 +357,7 @@ def test_a_verdict_that_could_not_be_kept_still_names_the_ended_login(
 ) -> None:
     """With no verdict the log shows only the race, which the scheduler offers again: a second full session that
     can't sign in either. The wrapper's banner says what happened."""
-    in_the_way = tmp_path / "in-the-way"
-    in_the_way.write_text("a file, so no store can be made below it", encoding="utf-8")
-    monkeypatch.setenv("SCOUT_STATE_DIR", str(in_the_way / "state"))
+    _no_store(tmp_path, monkeypatch)
     rig = Rig(tmp_path)
     claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
 
@@ -373,6 +369,59 @@ def test_a_verdict_that_could_not_be_kept_still_names_the_ended_login(
     assert run_failure.recorded(rig.scout, rig.log, 1, started=started) is None
     klass = run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=1, started=started)
     assert klass == "oauth_expired" and klass not in schedule_tick.REOFFER_FAILURES
+
+
+REJECTED_BANNER = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ==="
+
+
+def _no_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    in_the_way = tmp_path / "in-the-way"
+    in_the_way.write_text("a file, so no store can be made below it", encoding="utf-8")
+    monkeypatch.setenv("SCOUT_STATE_DIR", str(in_the_way / "state"))
+
+
+def test_a_session_that_prints_the_banner_and_succeeds_is_ok(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_store(tmp_path, monkeypatch)
+    rig = Rig(tmp_path)
+
+    res = rig.run(rig.claude(outputs=((REJECTED_BANNER, 0),)), SCOUTCTL_BIN=str(rig.scoutctl()))
+
+    assert res.returncode == 0 and REJECTED_BANNER in rig.text()
+    assert run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=0, started=int(time.time()) - 60) == "ok"
+
+
+@pytest.mark.parametrize(
+    ("failure", "retries", "klass"),
+    [
+        ("Error: something else broke", "2", "unknown"),
+        ("API Error: Connection closed mid-response.", "1", "network"),
+        ("You've hit your weekly limit \u00b7 resets Oct 13 at 2pm", "2", "rate_limited"),
+        ("Error: Exceeded USD budget (5)", "2", "budget"),
+    ],
+)
+@pytest.mark.parametrize("printed_last", [False, True])
+def test_a_session_that_prints_the_banner_and_fails_is_judged_by_its_own_failure(
+    tmp_path: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    retries: str,
+    klass: str,
+    printed_last: bool,
+) -> None:
+    """With no verdict kept, only the line the wrapper itself ended the run with counts: the session's came first."""
+    _no_store(tmp_path, monkeypatch)
+    rig = Rig(tmp_path)
+    said = [failure, REJECTED_BANNER] if printed_last else [REJECTED_BANNER, failure]
+    claude = _script(rig.root / "bin" / "claude", "".join(f"echo {shlex.quote(line)}\n" for line in said) + "exit 1\n")
+
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl()), SCOUT_RETRY_MAX=retries)
+
+    assert res.returncode == 1 and "Desktop notification sent." not in rig.text()
+    got = run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=1, started=int(time.time()) - 60)
+    assert got == klass
 
 
 def test_a_race_after_the_runners_check_already_rejected_the_login_ends_the_run(tmp_path: Path, home: Path) -> None:

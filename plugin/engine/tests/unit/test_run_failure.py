@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -324,16 +325,44 @@ def test_without_a_verdict_the_logs_last_attempt_is_judged_and_a_rejected_login_
     assert (dropped.failure_class, rejected.failure_class) == ("unknown", "oauth_expired")
 
 
-def test_without_a_verdict_the_wrappers_banner_names_a_login_rejected_after_a_race(vault: Path) -> None:
-    banner = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ==="
-    log = _log(vault, f"{RACE}\n{banner}\n")
+def _ended(why: str, code: int = 1) -> str:
+    return f"=== {why} \u2014 no retry (exit {code}) ==="
 
-    assert run_failure.judge_attempt(vault, log, exit_code=1).failure_class == "oauth_expired"
-    # A session that quotes the banner isn't the wrapper.
-    _transcript(vault, _model_row(f"The log says:\n{banner}"))
-    log = _log(vault, f"The log says:\n{banner}\n{DROPPED}\n")
-    got = run_failure.judge_attempt(vault, log, exit_code=1, name=NAME, started=int(time.time()))
-    assert got.failure_class == "network"
+
+BANNER = _ended("Authentication failure (HTTP 401/403)")
+
+
+@pytest.mark.parametrize(
+    ("lines", "klass"),
+    [
+        ([RACE, BANNER, "    Claude Code's API credentials were rejected."], "oauth_expired"),
+        # A session's own copy comes before the line the wrapper ended the run with, whichever that is.
+        ([BANNER, DROPPED, "=== Retry exhausted: 1 attempts, last exit 1 ==="], "network"),
+        ([DROPPED, BANNER, "=== Retry exhausted: 1 attempts, last exit 1 ==="], "network"),
+        ([BANNER, "Error: x", _ended("Failure not classified as transient")], "unknown"),
+        ([BANNER, LIMIT, _ended("Claude usage limit")], "rate_limited"),
+        ([BANNER, "Error: Exceeded USD budget (5)", _ended("Budget spent")], "budget"),
+        # Not the wrapper's line: another exit code, or only part of a line.
+        ([DROPPED, _ended("Authentication failure (HTTP 401/403)", 7)], "network"),
+        ([DROPPED, f"The log says: {BANNER}"], "network"),
+        ([DROPPED, f"{BANNER} again"], "network"),
+    ],
+)
+def test_without_a_verdict_the_line_the_wrapper_ended_with_decides(vault: Path, lines: list[str], klass: str) -> None:
+    log = _log(vault, "\n".join(lines) + "\n")
+
+    assert run_failure.judge_attempt(vault, log, exit_code=1).failure_class == klass
+
+
+def test_every_way_the_wrapper_gives_up_ends_with_a_line_the_engine_knows() -> None:
+    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text(encoding="utf-8")
+    loop = text[text.index("end_on_rejected_login() {") :]
+    endings = re.findall(r'echo "(=== .*(?:no retry|Retry exhausted).*===)"', loop)
+
+    assert len(endings) == 5 and loop.count('exit "$exit_code"') == 5
+    for line in endings:
+        said = line.replace("$MAX_ATTEMPTS", "3").replace("$exit_code", "1")
+        assert run_failure._ending(["=== other ===", said], 1), said
 
 
 # --- the verdict the recorder reads -----------------------------------------------------------------------------------

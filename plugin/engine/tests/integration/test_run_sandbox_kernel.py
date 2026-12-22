@@ -23,6 +23,7 @@ from scout.kb import hook_paths
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
+from tests._retry_wrapper import write_retry_wrapper
 
 pytestmark = pytest.mark.skipif(not sbx.available(), reason="macOS sandbox-exec only")
 
@@ -648,13 +649,7 @@ def test_kb_read_gate_records_a_runs_script_once_inside_the_profile(world: World
 
 
 def _wrapper(w: World) -> Path:
-    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text()
-    text = render_template(text, {"SCOUT_DIR": str(w.vault), "INSTANCE_NAME": "Scout", "INSTANCE_NAME_LOWER": "scout"})
-    path = w.root / "bin" / "claude-with-retry.sh"
-    path.parent.mkdir(parents=True)
-    path.write_text(text)
-    path.chmod(0o755)
-    return path
+    return write_retry_wrapper(w.root / "bin" / "claude-with-retry.sh", w.vault)
 
 
 def _fake_claude(w: World) -> Path:

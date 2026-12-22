@@ -21,10 +21,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._retry_wrapper import SCRIPTS, fill, write_retry_wrapper
 from tests._run_failure import PY_STATE_DIR, SH_RUN_FAILURE
 
-REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
-TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
 NAME = "scout-research-20261102-1300"
 CAP = "25"
 
@@ -87,9 +86,7 @@ class Rig:
         self.config = tmp_path / "claude-config"
         self.tracker = self.vault / ".scout-logs" / "usage-tracker.jsonl"
         self.log = self.vault / ".scout-logs" / "run.log"
-        text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
-        text = text.replace("{{SCOUT_DIR}}", str(self.vault))
-        self.wrapper = _exe(self.vault / "scripts" / "claude-with-retry.sh", text)
+        self.wrapper = write_retry_wrapper(self.vault / "scripts" / "claude-with-retry.sh", self.vault)
         self.scoutctl = _exe(tmp_path / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable))
         transcripts = self.config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.vault))
         self.claude = _exe(
@@ -182,13 +179,8 @@ def test_no_retry_once_the_attempts_spent_the_runs_cap(tmp_path: Path) -> None:
 
 def _failure_class(rig: Rig, exit_code: int) -> str:
     """run-outcome.sh's class for the wrapper's log, as the runner records it."""
-    text = (TEMPLATE.parent / "run-outcome.sh.tmpl").read_text(encoding="utf-8")
-    for placeholder, value in {
-        "{{SCOUT_DIR}}": str(rig.vault),
-        "{{SCOUTCTL_BIN}}": str(rig.scoutctl),
-        "{{INSTANCE_NAME}}": "Scout",
-    }.items():
-        text = text.replace(placeholder, value)
+    values = {"SCOUT_DIR": str(rig.vault), "SCOUTCTL_BIN": str(rig.scoutctl), "INSTANCE_NAME": "Scout"}
+    text = fill((SCRIPTS / "run-outcome.sh.tmpl").read_text(encoding="utf-8"), values)
     script = _exe(rig.vault / "scripts" / "run-outcome.sh", text)
     result = subprocess.run(
         ["bash", "-c", f'. "{script}"; classify_failure "{rig.log}" {exit_code}'],

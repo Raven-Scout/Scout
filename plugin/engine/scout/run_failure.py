@@ -219,7 +219,13 @@ MAX_ATTEMPT_BYTES = 2_000_000
 # As much of the attempt's end as the error is looked for in: the CLI prints it last.
 TAIL_CHARS = 20_000
 RETRY_BANNER = "=== Claude retry attempt "
-REJECTED_LOGIN_BANNER = "=== Authentication failure (HTTP 401/403)"
+# The line claude-with-retry.sh ends a failed run with, whole, whichever way it gave up (a test keeps them in step). It
+# is written once the last session has exited, so no session's output comes after it.
+_ENDING_RE = re.compile(
+    r"^=== (?:(?P<why>Authentication failure \(HTTP 401/403\)|Claude usage limit|Budget spent"
+    r"|Failure not classified as transient) \u2014 no retry \(exit (?P<code>\d+)\)"
+    r"|Retry exhausted: \d+ attempts, last exit (?P<last>\d+)) ===$"
+)
 
 
 def read_attempt(log: Path, start: int = 0, end: int | None = None) -> str:
@@ -324,6 +330,15 @@ def _tail(lines: list[str]) -> list[str]:
     return lines[first:]
 
 
+def _ending(lines: list[str], exit_code: int) -> str:
+    """Why the wrapper gave up, from the last line it ends a run with, or "". Only the last one, with the run's exit
+    code: one a session printed comes before the wrapper's own."""
+    for line in reversed(lines):
+        if m := _ENDING_RE.match(line):
+            return (m["why"] or "Retry exhausted") if int(m["code"] or m["last"]) == exit_code else ""
+    return ""
+
+
 def judge_attempt(
     vault: Path,
     log: Path,
@@ -341,14 +356,16 @@ def judge_attempt(
     messages = last_messages(vault, name, started=started) if runtime == "claude-code" else []
     lines = own_lines(read_attempt(log, start or 0, end), messages)
     if start is None:
-        # No verdict was kept (the store couldn't be written). The wrapper ends a run on a rejected login, so one on
-        # any attempt names the run, and so does the wrapper's own banner: it is all the log says of a login that was
-        # rejected outside the sandbox after a sign-in race. Called a race, the slot would be offered again
-        # (schedule_tick.REOFFER_FAILURES): a second full session that can't sign in either.
-        ended = claude_rules()[0]
-        stopped = any(line.startswith(REJECTED_LOGIN_BANNER) for line in lines)
-        if exit_code != 0 and (stopped or ended.find(lines, exit_code)):
-            return Verdict(ended.failure_class, ended.retry, ended.why)
+        # No verdict was kept (the store couldn't be written). The line the wrapper ended the run with is all the log
+        # says of a login that was rejected outside the sandbox after a sign-in race. Called a race, the slot would be
+        # offered again (schedule_tick.REOFFER_FAILURES): a second full session that can't sign in either. With no
+        # such line, a rejected login on any attempt names the run: no attempt after it could sign in.
+        rejected = claude_rules()[0]
+        ending = _ending(lines, exit_code)
+        if exit_code != 0 and (
+            ending.startswith("Authentication failure") if ending else rejected.find(lines, exit_code)
+        ):
+            return Verdict(rejected.failure_class, rejected.retry, rejected.why)
         banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)
         lines = lines if banner is None else lines[banner + 1 :]
     return judge(_tail(lines), exit_code, runtime=runtime, login_refresh=login_refresh, budget_spent=budget_spent)

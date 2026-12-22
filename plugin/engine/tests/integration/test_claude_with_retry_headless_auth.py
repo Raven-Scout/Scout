@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._retry_wrapper import write_retry_wrapper
 from tests._run_failure import engine_scoutctl
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -44,15 +45,6 @@ def _store_token(home: Path, text: str = FAKE + "\n") -> Path:
     path.write_text(text, encoding="utf-8")
     path.chmod(0o600)
     return path
-
-
-def _render(scout_dir: Path) -> Path:
-    out = scout_dir / "scripts" / "claude-with-retry.sh"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
-    out.write_text(text.replace("{{SCOUT_DIR}}", str(scout_dir)), encoding="utf-8")
-    out.chmod(0o755)
-    return out
 
 
 def _claude(scout_dir: Path, *, output: str = "session complete", exit_code: int = 0) -> tuple[Path, Path]:
@@ -103,7 +95,12 @@ def _setup(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     logs = scout_dir / ".scout-logs"
     logs.mkdir(parents=True)
     fake_bin, record = _notifier(tmp_path)
-    return _render(scout_dir), logs / "scout-1.log", fake_bin, record
+    return (
+        write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir),
+        logs / "scout-1.log",
+        fake_bin,
+        record,
+    )
 
 
 def _read(path: Path) -> str:

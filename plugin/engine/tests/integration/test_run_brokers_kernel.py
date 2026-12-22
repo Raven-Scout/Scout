@@ -27,6 +27,7 @@ from scout.sandbox import broker, launch
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
 from tests._gate_probe import runner_state_env
+from tests._retry_wrapper import write_retry_wrapper
 
 pytestmark = pytest.mark.skipif(not sbx.available(), reason="macOS sandbox-exec only")
 
@@ -240,13 +241,7 @@ def test_the_model_agrees_with_the_kernel(world: World) -> None:
 
 
 def _wrapper(w: World) -> Path:
-    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text()
-    text = render_template(text, {"SCOUT_DIR": str(w.vault), "INSTANCE_NAME": "Scout", "INSTANCE_NAME_LOWER": "scout"})
-    path = w.root / "bin" / "claude-with-retry.sh"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    path.chmod(0o755)
-    return path
+    return write_retry_wrapper(w.root / "bin" / "claude-with-retry.sh", w.vault)
 
 
 def _wrapper_env(w: World, tmpdir: Path = Path("/tmp")) -> dict[str, str]:
