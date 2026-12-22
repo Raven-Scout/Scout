@@ -1576,3 +1576,29 @@ def test_action_items_commands_all_have_help_text() -> None:
     group = typer.main.get_command(cli.app).commands["action-items"]
     blank = [name for name, cmd in group.commands.items() if not cmd.hidden and not (cmd.help or "").strip()]
     assert blank == []
+
+
+def test_session_planning_action_items_and_schedule_install_options_have_help() -> None:
+    import typer.main
+
+    root = typer.main.get_command(cli.app)
+    # bootstrap and self-update are out of scope for #1097.
+    allowlist = {"bootstrap", "self-update"}
+    blank: list[str] = []
+    for group_name in ("session", "planning", "action-items", "schedule"):
+        group = root.commands[group_name]
+        for cmd_name, cmd in group.commands.items():
+            if cmd.hidden or cmd_name in allowlist:
+                continue
+            if group_name == "schedule" and not cmd_name.startswith("install-"):
+                continue
+            if group_name == "session" and cmd_name != "list":
+                continue
+            if group_name == "action-items" and cmd_name != "list":
+                continue
+            for param in cmd.params:
+                if getattr(param, "hidden", False):
+                    continue
+                if param.opts and not (getattr(param, "help", None) or "").strip():
+                    blank.append(f"{group_name} {cmd_name} {param.opts[0]}")
+    assert blank == []

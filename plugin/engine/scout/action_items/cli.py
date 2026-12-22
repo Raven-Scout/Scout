@@ -322,13 +322,13 @@ def cli_set_actual(
 
 @app.command("list")
 def cli_list(
-    path: Path | None = typer.Argument(None),
-    include_done: bool = typer.Option(False, "--include-done"),
+    path: Path | None = typer.Argument(None, help=_PATH_HELP),
+    include_done: bool = typer.Option(False, "--include-done", help="Also list items already marked done."),
     priority: str | None = typer.Option(
         None, "--priority", help="Only items of this priority: high, medium, low, or its emoji (🔴 🟡 🟢)."
     ),
-    section: str | None = typer.Option(None, "--section"),
-    json_out: bool = typer.Option(False, "--json"),
+    section: str | None = typer.Option(None, "--section", help="Only items in this section."),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
     with_plan: bool = typer.Option(False, "--with-plan", help="With --json: add each item's estimate/block/actual."),
 ) -> None:
     """List the tasks in a daily file, as text or JSON."""
