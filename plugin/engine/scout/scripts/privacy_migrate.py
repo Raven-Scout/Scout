@@ -12,7 +12,7 @@ Three things an existing vault needs once ``visibility`` means something:
     (``drafts/**``, a declared ``federation_scope``) that link or name a private
     note, reported as file + line numbers only (:func:`private_links_in_shared`).
 (c) **The link step.** Trading/brokerage folders and root-level files, which
-    stay on the laptop (D6), proposed by :func:`local_only_proposals` and
+    stay on the laptop (D6), proposed by :func:`report` and
     written to ``scout-config.yaml → privacy.local_only_add`` by
     :func:`add_local_only` with the owner present. A "no" goes to
     ``privacy.local_only_declined`` (:func:`decline_local_only`, #508), so the
@@ -327,11 +327,6 @@ def _local_only_answers(vault: Path) -> tuple[list[str], list[str]]:
         hit = any(g == found or glob_match(g, inside) for g in declined)
         (refused if hit else asked).append(found)
     return asked, refused
-
-
-def local_only_proposals(vault: Path) -> list[str]:
-    """What the link step asks about: ``<folder>/**`` globs and root-level files, less the declined ones. Sorted."""
-    return _local_only_answers(vault)[0]
 
 
 def _check_glob(glob: str) -> str:

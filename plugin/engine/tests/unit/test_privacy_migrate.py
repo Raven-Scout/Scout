@@ -222,7 +222,7 @@ def test_proposes_trading_and_brokerage_folders(vault: Path) -> None:
     (vault / "Brokerage Statements").mkdir()
     (vault / "Brokerage Statements/2026-09.md").write_text("Stand-in.\n")
     (vault / "knowledge-base/projects/widget/trade-show").mkdir()  # `trade` is not a match
-    assert pm.local_only_proposals(vault) == [
+    assert pm.report(vault).local_only_proposals == [
         "Brokerage Statements/**",
         "knowledge-base/projects/agentic-trading/**",
         "trading/**",
@@ -231,17 +231,17 @@ def test_proposes_trading_and_brokerage_folders(vault: Path) -> None:
 
 def test_already_local_only_paths_are_not_proposed(vault: Path) -> None:
     # The fixture's overlay already has `trading/**`.
-    assert pm.local_only_proposals(vault) == []
+    assert pm.report(vault).local_only_proposals == []
 
 
 def test_proposes_trading_files_at_the_root_only(vault: Path) -> None:
     _no_overlay(vault)
     for rel in ("TRADING.md", "brokerage-notes.md", ".trading-cache", "trade-show.md", "knowledge-base/portfolio.md"):
         (vault / rel).write_text("Stand-in.\n")
-    assert pm.local_only_proposals(vault) == ["TRADING.md", "brokerage-notes.md", "trading/**"]
+    assert pm.report(vault).local_only_proposals == ["TRADING.md", "brokerage-notes.md", "trading/**"]
     assert cli("--local-only", "TRADING.md").exit_code == 0
     assert label_file(vault, "TRADING.md", load_policy(vault)).local_only is True
-    assert pm.local_only_proposals(vault) == ["brokerage-notes.md", "trading/**"]
+    assert pm.report(vault).local_only_proposals == ["brokerage-notes.md", "trading/**"]
 
 
 def test_a_declined_path_is_not_proposed_again(vault: Path) -> None:
@@ -286,7 +286,7 @@ def test_a_scheduled_run_cannot_decline(vault: Path, env: dict[str, str]) -> Non
 def test_a_malformed_declined_list_silences_nothing(vault: Path, value: str) -> None:
     config = _no_overlay(vault)
     config.write_text(CONFIG_NO_PRIVACY + f"privacy:\n  local_only_declined: {value}\n", encoding="utf-8")
-    assert pm.local_only_proposals(vault) == ["trading/**"]
+    assert pm.report(vault).local_only_proposals == ["trading/**"]
 
 
 def test_recording_a_decline_leaves_the_consent_as_it_was(vault: Path) -> None:
@@ -318,7 +318,7 @@ def test_link_step_writes_local_only_add_and_keeps_comments(vault: Path) -> None
     assert text.startswith(CONFIG_NO_PRIVACY)  # every comment and line before it intact
     assert yaml.safe_load(text)["privacy"] == {"local_only_add": ["trading/**"]}
     assert label_file(vault, "trading/positions.md", load_policy(vault)).local_only is True
-    assert pm.local_only_proposals(vault) == []
+    assert pm.report(vault).local_only_proposals == []
 
 
 def test_link_step_is_idempotent_and_never_removes(vault: Path) -> None:
@@ -640,7 +640,7 @@ def test_link_step_raises_when_no_rewrite_loads_back(vault: Path, monkeypatch: p
     from scout.scripts import bootstrap
 
     config = _no_overlay(vault)
-    monkeypatch.setattr(pm, "_insert_globs", lambda _text, _new: None)
+    monkeypatch.setattr(pm, "_insert_globs", lambda _text, _new, _name: None)
     monkeypatch.setattr(bootstrap, "_dump_keeping_comments", lambda _text, _data: "privacy: [broken\n")
     with pytest.raises(RuntimeError, match="could not write"):
         pm.add_local_only(vault, ["trading/**"])
@@ -792,7 +792,7 @@ def test_accept_is_its_own_action(vault: Path, other: tuple[str, str]) -> None:
 
 def test_accepting_after_a_decline_records_the_decline(vault: Path) -> None:
     _no_overlay(vault)  # trading/** is now proposed; the owner says no
-    assert pm.local_only_proposals(vault) == ["trading/**"]
+    assert pm.report(vault).local_only_proposals == ["trading/**"]
     assert cli("--accept").exit_code == 0
     marker = json.loads((vault / MARKER).read_text(encoding="utf-8"))
     assert marker["declined_local_only"] == ["trading/**"]
@@ -809,10 +809,10 @@ def test_accepting_after_a_decline_records_the_decline(vault: Path) -> None:
 
 
 def test_accept_writes_nothing_when_the_report_fails(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(*_a: object, **_k: object) -> list[str]:
+    def boom(*_a: object, **_k: object) -> tuple[list[str], list[str]]:
         raise OSError("disk went away")
 
-    monkeypatch.setattr(pm, "local_only_proposals", boom)
+    monkeypatch.setattr(pm, "_local_only_answers", boom)
     result = cli("--accept")
     assert result.exit_code == 1
     assert "nothing was recorded" in result.output
