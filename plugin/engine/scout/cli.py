@@ -4837,7 +4837,7 @@ def _register_schedule() -> None:
             typer.echo("missing slot name. Slots: " + ", ".join(sorted(sched.keys())), err=True)
             raise typer.Exit(code=2)
         if key not in sched:
-            typer.echo(f"unknown slot: {key}", err=True)
+            typer.echo(f"unknown slot: {key} (known: {', '.join(sorted(sched.keys()))})", err=True)
             raise typer.Exit(code=1)
         slot = sched[key]
         record = {
