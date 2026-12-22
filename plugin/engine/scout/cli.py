@@ -8540,6 +8540,22 @@ def try_cmd(
     raise typer.Exit(code=run_try(opts, sys.stdout))
 
 
+@app.command("github-counts")
+def github_counts_cmd(
+    days: int = typer.Option(14, "--days", min=1, max=30, help="How far back to count, in days."),
+    as_json: bool = typer.Option(False, "--json", help="Print the counts as JSON."),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+) -> None:
+    """Count which kinds of GitHub request scheduled runs make.
+
+    Read from the runs' own transcripts each time; nothing is stored. It prints totals per kind, never a repository,
+    a number or a search. The totals are a minimum: a request made inside a script isn't counted.
+    """
+    from scout import github_counts, paths
+
+    raise typer.Exit(github_counts.main(paths.data_dir(data_dir), days=days, as_json=as_json))
+
+
 def _register_repo() -> None:
     repo_app = typer.Typer(
         help="Sync this vault with your Agnes Personal Knowledge Repository; local-only paths stay on this computer."
