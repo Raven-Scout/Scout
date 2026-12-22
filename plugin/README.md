@@ -441,6 +441,7 @@ plugin/
     scout-research/
     scout-respond/
   phases/
+    agnes/
     connectors/
     core/
     custom/
