@@ -1848,7 +1848,7 @@ extension FocusContainerWindowTests {
                                                   characters: "k", charactersIgnoringModifiers: "k",
                                                   isARepeat: false, keyCode: 40))
         _ = window.performKeyEquivalent(with: event)
-        try await settle()
+        for _ in 0..<50 where !(window.firstResponder is NSText) { try await settle(100) }  // up to 5 s on CI
         try #require(window.firstResponder is NSText, "Ask did not take the keys")
     }
 

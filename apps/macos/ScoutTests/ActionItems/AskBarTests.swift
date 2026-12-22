@@ -285,7 +285,8 @@ struct AskBarTests {
                                                       characters: "k", charactersIgnoringModifiers: "k",
                                                       isARepeat: false, keyCode: 40))
             _ = window.performKeyEquivalent(with: event)
-            try await Task.sleep(for: .milliseconds(200))
+            // ⌘K focuses the field a turn or more later; on CI's loaded runner, several. Up to 5 s.
+            for _ in 0..<50 where !(window.firstResponder is NSText) { try await Task.sleep(for: .milliseconds(100)) }
             try #require(window.firstResponder is NSText)
             WindowEvents.type("summarize", in: window)
             WindowEvents.press(("\r", UInt16(36)), in: window)
@@ -306,7 +307,8 @@ struct AskBarTests {
             #expect(sent.first { $0.label == "Ask Claude" }?.value == "")
             #expect(defaults.string(forKey: key) == "session")
             _ = window.performKeyEquivalent(with: event)
-            try await Task.sleep(for: .milliseconds(200))
+            // ⌘K focuses the field a turn or more later; on CI's loaded runner, several. Up to 5 s.
+            for _ in 0..<50 where !(window.firstResponder is NSText) { try await Task.sleep(for: .milliseconds(100)) }
             try #require(window.firstResponder is NSText)
             WindowEvents.press(("\u{1b}", UInt16(53)), in: window)
             try await Task.sleep(for: .milliseconds(200))
