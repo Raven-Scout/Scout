@@ -63,6 +63,85 @@ struct ResearchReviewSectionTests {
         ])
     }
 
+    /// Markdown an agent wrote shows as the characters it is, in the list and in the open note, and makes no link.
+    @Test func markdownInANoteIsShownAsItIsWritten() async throws {
+        let title = "**Cheap** _night_ [tariffs](https://example.com/t) `now`"
+        let agent = "**Research** [helper](https://example.com)"
+        let raw = try #require(try InboxReviewTests.fixture("research-review")["research"] as? [[String: Any]])
+        let written = raw[0].merging(["title": title, "agent_name": agent, "text": "# \(title)"]) { _, new in new }
+        let svc = service(String(decoding: try JSONSerialization.data(withJSONObject: [written]), as: UTF8.self))
+        await svc.loadResearch()
+        let note = try #require(svc.research.first)
+        let list = await AccessibilityTree.nodes(of: ResearchReviewSheet(service: svc))
+        #expect(list.shows("\(title), \(agent)") && !list.contains { $0.role == "AXLink" })
+        let open = await AccessibilityTree.nodes(of: ResearchNoteView(note: note, work: nil, accept: {}, reject: {}))
+        let words = open.flatMap { [$0.label, $0.value] }
+        #expect(words.contains(title) && words.contains("Agent: \(agent)") && words.contains("# \(title)"))
+        #expect(!open.contains { $0.role == "AXLink" })
+    }
+
+    // MARK: - Deciding in the sheet
+
+    /// Opens the first note in the real sheet, refreshes the list once the note has been saved again, and presses
+    /// `button`: what scoutctl was then asked to do, and what VoiceOver was told.
+    private func decide(_ button: String, answer: String, exit: Int32, says words: String)
+        async throws -> (calls: [[String]], announced: [String]) {
+        let read = ["inbox", "review", "research", "--json"]
+        let runner = RuleBasedRunner()
+        var notes = try #require(try InboxReviewTests.fixture("research-review")["research"] as? [[String: Any]])
+        runner.on({ _, args in args == read }) { _, _, _ in
+            ProcessResult(exitCode: 0, stdout: try JSONSerialization.data(withJSONObject: notes), stderr: Data())
+        }
+        runner.on(tool: "scoutctl", stdout: answer, exit: exit)
+        let svc = InboxReviewService(runner: runner, environment: [:],
+                                     scoutctl: { URL(fileURLWithPath: "/engine/scoutctl") })
+        await svc.loadResearch()
+        var announced: [String] = []
+        let tree = await LiveAccessibilityTree(ResearchReviewSheet(service: svc, announce: { announced.append($0) }),
+                                               size: CGSize(width: 900, height: 700))
+        defer { tree.close() }
+        #expect(await tree.press("How solar"))
+        #expect(await tree.nodes(until: { $0.shows("Back to the list") }).shows("Back to the list"))
+
+        let newer = String(repeating: "e", count: 64)
+        notes[0]["sha256"] = newer
+        notes[0]["text"] = "Saved again since."
+        #expect(await tree.press("Refresh"))
+        let refreshed = await tree.nodes(until: { _ in svc.research.first?.sha256 == newer && svc.work == nil })
+        #expect(svc.research.first?.sha256 == newer)
+        #expect(refreshed.shows("An agent wrote this note") && !refreshed.shows("Saved again since."))
+
+        #expect(await tree.press(button))
+        let after = await tree.nodes(until: { $0.shows(words) && $0.shows("Which heat pumps") && !announced.isEmpty })
+        #expect(after.shows(words) && after.shows("Which heat pumps") && !after.shows("Back to the list"))
+        return (runner.calls(to: "scoutctl").filter { $0 != read }, announced)
+    }
+
+    @Test func acceptInTheSheetSendsTheHashOfTheTextOnScreen() async throws {
+        let shown = try notes()[0]
+        let refusal = "refused: this isn't the text you were shown any more"
+        let done = try await decide(
+            "Accept", answer: #"{"ok": false, "code": "note_changed", "message": "\#(refusal)"}"#, exit: 2, says: refusal)
+        #expect(done.calls == [["inbox", "review", "research-accept", shown.noteID, "--confirm", shown.noteID,
+                                "--previewed", shown.sha256, "--json"]])
+        #expect(done.announced == ["Problem: \(refusal)"])
+    }
+
+    @Test func rejectInTheSheetRejectsTheNoteOnScreen() async throws {
+        let id = try notes()[0].noteID
+        let said = "Rejected. The note is out of the vault; git history keeps it."
+        let done = try await decide(
+            "Reject", answer: #"{"ok": true, "outcome": "rejected", "note_id": "\#(id)", "path": "p", "notes": []}"#,
+            exit: 0, says: said)
+        #expect(done.calls == [["inbox", "review", "research-reject", id, "--json"]])
+        #expect(done.announced == [said])
+    }
+
+    @Test func theSheetsTitleIsAHeading() async throws {
+        let nodes = await AccessibilityTree.nodes(of: ResearchReviewSheet(service: service("[]")))
+        #expect(nodes.shows("Research from agents") && nodes.filter { $0.role == "AXHeading" }.count == 1)
+    }
+
     @Test func anEmptyListSaysSoButNotWhenItCouldNotBeRead() async throws {
         let empty = service("[]")
         await empty.loadResearch()

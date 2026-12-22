@@ -148,11 +148,12 @@ final class InboxReviewService: ObservableObject {
     // MARK: - Research from agents
 
     /// Read the research notes that wait, after any other step that is running. Read-only. A research step that was
-    /// running read the list on its way out, so there is nothing more to read, and its words stay.
+    /// running read the list on its way out, so there is nothing more to read, and its words stay; unless that read
+    /// failed after its view went away, which nobody was told.
     func loadResearch() async {
         while let running = work {
             await stepEnds()
-            guard !Task.isCancelled, !running.isResearch else { return }
+            guard !Task.isCancelled, !running.isResearch || researchReadGivenUp else { return }
         }
         if let exe = scoutctl() {
             work = .loadingResearch
@@ -195,17 +196,27 @@ final class InboxReviewService: ObservableObject {
 
     private func decideResearch(_ id: String, _ kind: Work, _ command: Command, _ args: [String], outcome: String,
                                 _ done: String) async -> ResearchOutcome {
-        // After any step that is running, as a read waits: a press that beat the buttons' redraw isn't dropped.
-        while work != nil {
-            await stepEnds()
-            guard !Task.isCancelled else { return .failed }
-        }
-        guard InboxReview.isResearchID(id), research.contains(where: { $0.noteID == id }) else { return .failed }
-        guard let exe = scoutctl() else {
-            researchMessage = Self.noEngine
+        func failed(_ why: String) -> ResearchOutcome {
+            researchMessage = why
             researchFailed = true
             return .failed
         }
+        // After any step that is running, as a read waits: a press that beat the buttons' redraw isn't dropped.
+        var pressedTwice = false
+        while let running = work {
+            if running == .acceptingResearch(id) || running == .rejectingResearch(id) { pressedTwice = true }
+            await stepEnds()
+            guard !Task.isCancelled else { return failed("Nothing was \(outcome): this was stopped before it ran.") }
+        }
+        guard research.contains(where: { $0.noteID == id }) else {
+            // The first press decided this note, and what it said stays.
+            if pressedTwice { return .failed }
+            return failed("Nothing was \(outcome): this note isn't waiting for you any more.")
+        }
+        guard InboxReview.isResearchID(id) else {
+            return failed("Nothing was \(outcome): Scout can't use the id the engine gave for this note.")
+        }
+        guard let exe = scoutctl() else { return failed(Self.noEngine) }
         work = kind
         defer { work = nil }
         var cameTo = ResearchOutcome.failed
@@ -242,12 +253,18 @@ final class InboxReviewService: ObservableObject {
             if let notes = decoded {
                 research = notes
                 researchReadError = nil
-            } else if !Task.isCancelled {
-                researchReadError = Self.whyNoResearch(listed)
+                researchReadGivenUp = false
+            } else {
+                readFailed(Self.whyNoResearch(listed))
             }
         } catch {
-            if !Task.isCancelled { researchReadError = EngineLaunchFailure.explain(error) }
+            readFailed(EngineLaunchFailure.explain(error))
         }
+    }
+
+    private func readFailed(_ why: String) {
+        researchReadGivenUp = Task.isCancelled
+        if !researchReadGivenUp { researchReadError = why }
     }
 
     nonisolated private static func whyNoResearch(_ result: ProcessResult) -> String {
@@ -262,6 +279,9 @@ final class InboxReviewService: ObservableObject {
 
     private static let noEngine = "Scout's engine isn't set up yet."
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// The last read of the research list failed after its view went away, so nobody was told: a read that waited
+    /// behind it runs.
+    private var researchReadGivenUp = false
 
     /// Returns when the running step ends. Another may have started by then.
     private func stepEnds() async {

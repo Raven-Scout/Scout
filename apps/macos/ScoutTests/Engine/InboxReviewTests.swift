@@ -449,6 +449,7 @@ struct InboxReviewTests {
         #expect(svc.research.last?.noteID == "--help")
         #expect(await svc.rejectResearch("--help") == .failed)
         #expect(await svc.acceptResearch(try #require(svc.research.last)) == .failed)
+        #expect(svc.researchFailed && svc.researchMessage?.hasPrefix("Nothing was accepted") == true)
         #expect(runner.calls(to: "scoutctl") == [Self.researchRead])
     }
 
@@ -602,6 +603,86 @@ struct InboxReviewTests {
         #expect(svc.work == nil)
     }
 
+    /// Settings left and opened again during a slow read: the first read's view is gone, so nobody is told that it
+    /// failed, and the second, which waited behind it, reads the list itself.
+    @Test func aReadBehindOneWhoseViewWentAwayReportsItsFailure() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let runner = RuleBasedRunner()
+        runner.on({ _, args in args == Self.researchRead }) { _, _, _ in
+            await Task.detached { for await _ in gate {} }.value   // as with the real runner, a cancel doesn't stop it
+            return ProcessResult(exitCode: 2, stdout: Data(), stderr: Data("Error: No such command 'research'.".utf8))
+        }
+        let svc = service(runner)
+        let gone = Task { await svc.loadResearch() }
+        while runner.calls.isEmpty { await Task.yield() }
+        gone.cancel()
+        let reading = Task { await svc.loadResearch() }
+        for _ in 0..<20 { await Task.yield() }
+        release.finish()
+        await gone.value
+        await reading.value
+        #expect(runner.calls(to: "scoutctl") == [Self.researchRead, Self.researchRead])
+        #expect(svc.researchReadError?.hasPrefix("This engine is too old") == true && svc.researchFailed)
+        #expect(svc.work == nil)
+    }
+
+    /// Accept pressed while a read runs that finds the note gone (decided in Terminal): nothing runs, and it says so.
+    @Test func aDecisionOnANoteThatIsGoneSaysSo() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let runner = RuleBasedRunner()
+        var reads = 0
+        let list = try Self.researchList()
+        runner.on({ _, args in args == Self.researchRead }) { _, _, _ in
+            reads += 1
+            if reads == 2 { for await _ in gate {} }
+            return ProcessResult(exitCode: 0, stdout: Data((reads == 1 ? list : "[]").utf8), stderr: Data())
+        }
+        let svc = service(runner)
+        await svc.loadResearch()
+        let shown = try #require(svc.research.first)
+        let reading = Task { await svc.loadResearch() }
+        while runner.calls.count < 2 { await Task.yield() }
+        let accepting = Task { await svc.acceptResearch(shown) }
+        for _ in 0..<20 { await Task.yield() }
+        release.finish()
+        await reading.value
+        #expect(await accepting.value == .failed)
+        #expect(svc.researchFailed && svc.researchMessage == "Nothing was accepted: this note isn't waiting for you any more.")
+        #expect(await svc.rejectResearch(shown.noteID) == .failed)
+        #expect(svc.researchMessage == "Nothing was rejected: this note isn't waiting for you any more.")
+        #expect(runner.calls(to: "scoutctl") == [Self.researchRead, Self.researchRead])
+    }
+
+    /// Accept pressed twice before the buttons redraw: the note is decided once, and the second press leaves the
+    /// first one's words alone.
+    @Test func aSecondPressKeepsWhatTheFirstOneSaid() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let runner = RuleBasedRunner()
+        var decided = false
+        let list = try Self.researchList()
+        let answer = try Self.text("accept", of: "research-review")
+        runner.on({ _, args in args == Self.researchRead }) { _, _, _ in
+            ProcessResult(exitCode: 0, stdout: Data((decided ? "[]" : list).utf8), stderr: Data())
+        }
+        runner.on({ _, args in args.starts(with: ["inbox", "review", "research-accept"]) }) { _, _, _ in
+            for await _ in gate {}
+            decided = true
+            return ProcessResult(exitCode: 0, stdout: Data(answer.utf8), stderr: Data())
+        }
+        let svc = service(runner)
+        await svc.loadResearch()
+        let shown = try #require(svc.research.first)
+        let first = Task { await svc.acceptResearch(shown) }
+        while runner.calls.count < 2 { await Task.yield() }
+        let second = Task { await svc.acceptResearch(shown) }
+        for _ in 0..<20 { await Task.yield() }
+        release.finish()
+        #expect(await first.value == .decided)
+        #expect(await second.value == .failed)
+        #expect(runner.calls(to: "scoutctl").count == 3)
+        #expect(svc.researchMessage?.hasPrefix("Accepted.") == true && !svc.researchFailed)
+    }
+
     /// Research is no proposal: it never counts in the agents' inbox, which Today and the sidebar badge show.
     @Test func waitingResearchNeverCountsInTheAgentsInbox() async throws {
         let vault = FileManager.default.temporaryDirectory.appendingPathComponent("research-inbox-\(UUID().uuidString)")
@@ -652,9 +733,19 @@ struct InboxReviewTests {
             guard ["InboxReview.swift", "InboxReviewService.swift", "InboxReviewSheet.swift", "ResearchReviewSheet.swift"]
                 .contains(file.lastPathComponent) else { continue }
             for word in ["FileManager", "contentsOf", "delegate-inbox/state", ".textSelection", "AttributedString",
-                         "LocalizedStringKey(", "Link("] {
+                         "LocalizedString", "LocalizationValue", "markdown:", "Link("] {
                 #expect(!text.contains(word), "\(file.lastPathComponent) mentions \(word)")
             }
+            // `Text(.init(title))` renders a title's Markdown without naming the type that does it.
+            #expect(!text.contains(#/\(\s*\.init\(/#), "\(file.lastPathComponent) hides a type behind .init(")
+            guard file.lastPathComponent == "ResearchReviewSheet.swift" else { continue }
+            var texts = 0
+            for match in text.matches(of: #/\bText\(\s*([^\n]*)/#) {
+                texts += 1
+                let argument = match.1   // the app's own words are a `Self.` constant or a literal with nothing put in
+                #expect(argument.starts(with: #/verbatim:|Self\.[a-z]+\)|"[^"\\]*"\)/#), "Text(\(argument) isn't verbatim")
+            }
+            #expect(texts > 10)
         }
         #expect(inService == 1)   // runInbox's argv, and nothing else
     }

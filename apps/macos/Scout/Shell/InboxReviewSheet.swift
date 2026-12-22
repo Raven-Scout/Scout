@@ -38,6 +38,7 @@ struct InboxReviewSheet: View {
             Text(verbatim: "Review delegate-\(delegate)'s proposals")
                 .font(DS.font(.headline, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
+                .accessibilityAddTraits(.isHeader)
             Text(Self.intro)
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p2)

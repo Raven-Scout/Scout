@@ -9,6 +9,8 @@ import SwiftUI
 struct ResearchReviewSheet: View {
     @ObservedObject var service: InboxReviewService
     var onClose: () -> Void = {}
+    /// Tells VoiceOver what a decision came to, at a priority that moving back to the list doesn't cut off.
+    var announce: (String) -> Void = { ListCursorAnnouncement.post($0) }
 
     /// The open note as the owner opened it, split once. A later read of the list never changes the text under their
     /// eyes, and Accept passes this text's hash.
@@ -25,6 +27,7 @@ struct ResearchReviewSheet: View {
             Text("Research from agents")
                 .font(DS.font(.headline, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
+                .accessibilityAddTraits(.isHeader)
             if open == nil {
                 Text(Self.intro)
                     .font(DS.font(.caption))
@@ -39,7 +42,7 @@ struct ResearchReviewSheet: View {
                     .font(DS.font(.caption))
                     .foregroundStyle(service.researchFailed ? DS.Status.err : DS.Ink.p1)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(Text(verbatim: service.researchFailed ? "Problem: \(message)" : message))
+                    .accessibilityLabel(Text(verbatim: Self.spoken(message, failed: service.researchFailed)))
             }
             if service.researchReadError != nil && !service.research.isEmpty {
                 Text(Self.stale)
@@ -77,8 +80,12 @@ struct ResearchReviewSheet: View {
         Task {
             let outcome = await step()
             if opened?.note == note, Self.leaves(note, after: outcome, now: service.research) { opened = nil }
+            if let message = service.researchMessage { announce(Self.spoken(message, failed: service.researchFailed)) }
         }
     }
+
+    /// What a step said, for VoiceOver: the colour that marks a problem can't be heard.
+    static func spoken(_ message: String, failed: Bool) -> String { failed ? "Problem: \(message)" : message }
 
     /// Whether to go back to the list from `note` after a step: it is decided; the engine says it changed or no
     /// longer waits; or the list read since has another text for it, or none. Then the owner opens it again.
