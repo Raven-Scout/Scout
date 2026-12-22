@@ -274,7 +274,7 @@ def test_a_front_pages_notes_come_from_the_broker_too(vault: Path, monkeypatch: 
     assert hook_labels.project_knowledge_notes(vault, front, "autonomous") is None
 
 
-def test_a_named_pipe_in_a_notes_place_is_private_and_never_waited_on(vault: Path) -> None:
+def test_a_note_is_read_from_a_regular_file_only(vault: Path) -> None:
     pipe = "knowledge-base/people/pipe.md"
     os.mkfifo(vault / pipe)
     start = time.monotonic()
@@ -356,7 +356,7 @@ def test_a_note_hidden_from_the_run_gets_no_more_than_that(agents: Path, monkeyp
     assert json.loads(res.stdout)["visible"] is True and "why" in json.loads(res.stdout)
 
 
-def test_a_named_pipe_among_the_agents_notes_is_hidden(agents: Path) -> None:
+def test_an_agents_note_is_read_from_a_regular_file_only(agents: Path) -> None:
     pipe = f"{NOTE.rpartition('/')[0]}/pipe.md"
     os.mkfifo(agents / pipe)
     assert pipe in unaccepted.unaccepted_paths(agents, "autonomous")

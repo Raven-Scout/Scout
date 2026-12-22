@@ -1638,8 +1638,8 @@ def read_head(path: Path) -> tuple[str | None, bool]:
 
     Text is :func:`decode_head` of a markdown (``.md``) file. A non-markdown or
     missing file gives ``(None, False)`` (path defaults only); any other
-    failure on an existing ``.md`` (permission, a directory or a named pipe
-    called ``x.md``, which is never waited on)
+    failure on an existing ``.md`` (permission, anything but a regular file,
+    such as a directory named ``x.md``)
     gives ``(None, True)``, which ``classify`` treats as private. Every reader
     of vault files labels through this (or :func:`decode_head` on bytes it
     already read), so they all label a file the same way.
