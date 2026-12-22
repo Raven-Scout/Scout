@@ -214,7 +214,7 @@ class OutcomeRow:
     agent_runtime: str | None = None
     # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
     agent_runtime_fallback: str | None = None
-    # Why the runtime was refused (skipped_runtime only): a code _REFUSAL_WHY has words for, else None.
+    # Why the runtime was refused (skipped_runtime only): the check's code, or the runner's local_unresolved.
     runtime_refusal: str | None = None
     # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
     # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
@@ -263,7 +263,8 @@ class Finding:
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
     # slot.stale whose runs were dropped that way). VAULT_WORDS_CAUSE: an engine push refused because the branch
-    # held words from the vault (the names or vault-content check), so clients may say so.
+    # held words from the vault (the names or vault-content check), so clients may say so. agent_runtime.refused: the
+    # newest refusal's code (agent_runtimes.check.REFUSAL_CODES, or the runner's local_unresolved).
     cause: str | None = None
     # Who has to act, and the fix as a verb the app turns into a button (scout.health_groups). A producer sets
     # them when its data decides; build_report fills in the rest from the table and sets severity to match.
@@ -389,7 +390,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
         agent_runtime_fallback=_member(obj.get("agent_runtime_fallback"), _RUNTIME_FALLBACKS),
-        runtime_refusal=_member(obj.get("runtime_refusal"), _REFUSAL_WHY),
+        runtime_refusal=_opt_token(obj.get("runtime_refusal"), _FAILURE_CLASS_RE),
         denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=_member(obj.get("runner"), _RUNNERS),
@@ -1253,10 +1254,12 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
         return []
     streak.reverse()
     log = _run_log(vault, streak[-1])
+    refusal = streak[-1].runtime_refusal
+    why = _REFUSAL_WHY.get(refusal or "")
     general = (
-        "its privacy gates aren't proven, its provider isn't consented, or the check couldn't run"
-        if streak[-1].runtime_refusal is None
-        else f"last time, {_REFUSAL_WHY[streak[-1].runtime_refusal]}"
+        f"last time, {why}"
+        if why
+        else "its privacy gates aren't proven, its provider isn't consented, or the check couldn't run"
     )
     return [
         Finding(
@@ -1274,6 +1277,7 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             ),
             source="ledger",
             log=str(log) if log else None,
+            cause=refusal,
         )
     ]
 
