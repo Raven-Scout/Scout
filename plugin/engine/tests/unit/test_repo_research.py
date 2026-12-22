@@ -338,6 +338,18 @@ def test_a_pull_leaves_a_hidden_name_alone_while_a_run_is_live(pulling: SimpleNa
     assert aside.exists() and not os.path.lexists(pulling.vault / NAME("a"))
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_a_pull_goes_on_when_the_repair_can_not_take_the_lock(pulling: SimpleNamespace) -> None:
+    logs = pulling.vault / ".scout-logs"
+    logs.mkdir(exist_ok=True)
+    logs.chmod(0o500)
+    try:
+        result = pull(pulling.vault, pulling.host)
+    finally:
+        logs.chmod(0o755)
+    assert result.pulled == [] and result.stopped is None and result.skipped is None
+
+
 def test_a_held_lease_makes_the_pull_wait(pulling: SimpleNamespace) -> None:
     _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
     pulling.host.lease = {"holder_ref": "agnes:run", "label": "a run in Agnes", "token": "theirs"}

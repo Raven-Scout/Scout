@@ -112,10 +112,13 @@ def _unaccepted(vault: Path) -> dict[str, list[str]]:
     """Every waiting note's path, with the hidden names beside it (:func:`_take_away`) that an accept or reject
     stopped part-way may have left: the note can be under one of them alone."""
     found: dict[str, list[str]] = {}
-    for rel in sorted(unaccepted_paths(vault, "autonomous")):
+    unaccepted = unaccepted_paths(vault, "autonomous")
+    for rel in sorted(unaccepted):
         folder, _, name = rel.rpartition("/")
         aside = _ASIDE.fullmatch(name)
         note = f"{folder}/{aside.group(1)}.md" if aside else rel
+        if note not in unaccepted and os.path.lexists(vault / note):
+            continue  # accepted already: the hidden file beside it is another one
         if research._NAME.fullmatch(note):
             found.setdefault(note, []).extend([rel] if aside else [])
     return dict(sorted(found.items()))
@@ -226,6 +229,8 @@ def _find(vault: Path, note_id: str) -> tuple[str, bytes]:
         ) from e
     if data is None:
         raise RepoSyncError("note_unsafe", f"refused: {rel} isn't a plain file; left alone")
+    if da.git(vault, "cat-file", "-e", f"HEAD:{rel}", check=False).returncode != 0:
+        raise RepoSyncError("dirty", f"refused: {rel} isn't in git yet; commit it first, then try again")
     if not da._clean(vault, rel):
         raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit or discard them first")
     return rel, data
@@ -414,7 +419,9 @@ def _put_back_on_failure(
         raise
     except BaseException as e:
         if not _put_back(vault, saved, left, head):
-            rels = " and ".join(_rel(vault, path) for path in saved)
+            rels = " and ".join(
+                _rel(vault, path) + ("" if os.path.lexists(path) else " (not there now)") for path in saved
+            )
             raise RepoSyncError(
                 "commit_unclear",
                 f"refused: this stopped part-way ({str(e) or type(e).__name__}), and the files couldn't be put back; "
@@ -568,6 +575,23 @@ def _move_back(vault: Path, aside: Path, note: Path, data: bytes) -> None:
     )
 
 
+def _create(vault: Path, path: Path, data: bytes) -> None:
+    """Write ``path``, never over a file saved there since its name was chosen: that is refused."""
+    tmp = path.with_name(f".{path.stem}.{secrets.token_hex(4)}.tmp")
+    try:
+        da._write_bytes(tmp, data)
+        _name_back(tmp, path)
+        if os.path.lexists(tmp) and not os.path.samestat(os.lstat(tmp), os.lstat(path)):
+            raise RepoSyncError(
+                "name_taken",
+                f"refused: a file was saved as {_rel(vault, path)} just now, the name the accepted note would get; "
+                "nothing was changed. Try again, and the note gets another name",
+            )
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+
+
 def _drop_copies(vault: Path, left: Mapping[Path, bytes | None], head: str | None, stopped: BaseException) -> None:
     """Remove what this step wrote, once ``stopped`` has kept the note. A copy that was edited since, or whose commit
     may have landed (HEAD moved), stays, and the refusal names it."""
@@ -604,7 +628,7 @@ def _carry_out(
     with _put_back_on_failure(vault, saved, left, what):
         for path, data in left.items():
             if data is not None:
-                da._write_bytes(path, data)
+                _create(vault, path, data)
         for path, data in saved.items():
             if data is not None:
                 try:

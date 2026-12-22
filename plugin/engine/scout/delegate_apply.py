@@ -373,7 +373,7 @@ def _commit_change(vault: Path, message: str, saved: Mapping[Path, bytes | None]
                     f"refused: no commit landed ({e}), and {', '.join(rels)} changed again since the op; left as it "
                     "is for you to check (git diff)",
                 ) from e
-            for path in post:
+            for path in sorted(post, key=lambda path: saved[path] is None):  # what had content, then what was added
                 data = saved[path]
                 if data is None:
                     path.unlink(missing_ok=True)

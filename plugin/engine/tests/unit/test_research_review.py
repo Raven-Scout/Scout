@@ -26,7 +26,6 @@ from typer.testing import CliRunner
 from scout import delegate_apply as da
 from scout import research_review as rr
 from scout.cli import app
-from scout.delegate_review import _split
 from scout.kb.agent_git import FOLDER
 from scout.kb.hook import install_hook
 from scout.kb.privacy import label_file, load_policy, visible_to
@@ -890,24 +889,112 @@ def test_two_hidden_copies_of_a_missing_note_are_named_and_kept(research_vault: 
     assert sorted(os.listdir(research_vault / FOLDER)) == sorted([first.name, second.name])
 
 
-def test_the_text_is_on_disk_at_every_step_of_an_accept(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    body = _split((research_vault / NAME("a")).read_text(encoding="utf-8"))[1].encode()
+def no_hard_links(*_: object, **__: object) -> None:
+    raise OSError(errno.ENOTSUP, "no hard links here")
+
+
+@pytest.mark.parametrize("lands", [True, False])
+@pytest.mark.parametrize(("c", "title"), [("a", "How solar tariffs work"), ("f", "Air prices")])
+def test_the_text_is_on_disk_at_every_step_of_an_accept(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, c: str, title: str, lands: bool
+) -> None:
+    add_note(research_vault, NAME(c), research_note(title, c, body="Only this note says so.\n"))
     seen: list[str] = []
 
     def watched(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
         def step(*args: Any, **kwargs: Any) -> Any:
             done = real(*args, **kwargs)
-            assert any(body in p.read_bytes() for p in (research_vault / FOLDER).iterdir()), name
+            notes = (research_vault / FOLDER).glob("*.md")
+            assert any("Only this note says so." in p.read_text(encoding="utf-8") for p in notes), name
             seen.append(name)
             return done
 
         return step
 
+    def fails(*_: object) -> str:
+        raise RuntimeError("no commit")
+
     with monkeypatch.context() as patch:
         for owner, name in ((os, "rename"), (os, "replace"), (Path, "unlink")):
             patch.setattr(owner, name, watched(name, getattr(owner, name)))
-        assert STEPS["accept"](research_vault).commit
+        if lands:
+            assert accept(research_vault, c * 32, confirm=c * 32).commit
+        else:
+            assert refusal(lambda: accept(research_vault, c * 32, confirm=c * 32, commit=fails)) == "commit_failed"
     assert {"rename", "replace", "unlink"} <= set(seen)
+
+
+@pytest.mark.parametrize(("c", "title"), [("a", "How solar tariffs work"), ("f", "Air prices")])
+def test_a_note_that_can_not_be_written_back_is_still_in_the_accepted_copy(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, c: str, title: str
+) -> None:
+    add_note(research_vault, NAME(c), research_note(title, c, body="Only this note says so.\n"))
+    real, disk_full = da._write_bytes, []
+
+    def write(path: Path, data: bytes) -> None:
+        if disk_full:
+            raise OSError(errno.ENOSPC, "disk full")
+        real(path, data)
+
+    def fails(*_: object) -> str:
+        disk_full.append(True)
+        raise RuntimeError("no commit")
+
+    monkeypatch.setattr(da, "_write_bytes", write)
+    message = unclear(lambda: accept(research_vault, c * 32, confirm=c * 32, commit=fails))
+    copy = f"{FOLDER}2026-12-15-{rr._slug(title, c * 32)}.md"
+    assert "Only this note says so." in (research_vault / copy).read_text(encoding="utf-8")
+    assert f"{NAME(c)} (not there now)" in message and copy in message and f"{copy} (not" not in message
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("taken", [True, False])
+def test_an_accepted_copy_never_replaces_a_file_saved_under_its_name(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, taken: bool, links: bool
+) -> None:
+    before, real = (research_vault / NAME("a")).read_bytes(), rr._free_name
+
+    def then_saved(*args: Any) -> str:
+        name = real(*args)
+        if taken:
+            _save(research_vault / name, "The owner's own.\n")
+        return name
+
+    monkeypatch.setattr(rr, "_free_name", then_saved)
+    if not links:
+        monkeypatch.setattr(os, "link", no_hard_links)
+    if not taken:
+        assert STEPS["accept"](research_vault).path == ACCEPTED
+        assert os.listdir(research_vault / FOLDER) == [Path(ACCEPTED).name]
+        return
+    assert refusal(lambda: STEPS["accept"](research_vault)) == "name_taken"
+    assert (research_vault / ACCEPTED).read_text(encoding="utf-8") == "The owner's own.\n"
+    assert (research_vault / NAME("a")).read_bytes() == before
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted([Path(NAME("a")).name, Path(ACCEPTED).name])
+
+
+def test_an_accepted_note_with_a_hidden_file_beside_it_does_not_wait(research_vault: Path) -> None:
+    note = research_vault / NAME("a")
+    other = note.with_name(f".{note.stem}.0123abcd.md")
+    other.write_bytes(note.read_bytes())
+    note.write_bytes(rr._stamped(NAME("a"), note.read_bytes(), T)[0])
+    assert waiting(research_vault) == [] and rr.waiting_paths(research_vault) == []
+    assert refusal(lambda: reject(research_vault, A)) == "not_waiting" and note.exists() and other.exists()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("name", STEPS)
+def test_a_note_that_is_not_in_git_is_never_said_to_be_discardable(
+    research_vault: Path, name: str, staged: bool
+) -> None:
+    git(research_vault, "rm", "-q", "--cached", NAME("a"))
+    git(research_vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "a run's commit")
+    if staged:
+        git(research_vault, "add", "--", NAME("a"))
+    with pytest.raises(RepoSyncError) as e:
+        STEPS[name](research_vault)
+    assert e.value.code == "dirty" and "isn't in git yet" in e.value.message and "discard" not in e.value.message
+    assert (research_vault / NAME("a")).exists()
 
 
 @pytest.mark.parametrize("then", STEPS)

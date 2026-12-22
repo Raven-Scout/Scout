@@ -205,7 +205,7 @@ def pull(
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     from scout import research_review
 
-    with contextlib.suppress(RepoSyncError), da._session(vault, "the research pull"):
+    with contextlib.suppress(RepoSyncError, OSError), da._session(vault, "the research pull"):
         research_review.repair(vault)
     result = PullResult()
     refusal = _hidden(vault)
