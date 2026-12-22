@@ -347,7 +347,9 @@ def test_respond_brain_excludes_slack_and_telegram_wrap_sections():
             for s in parse_phase_file(f):
                 if not s.mode or "respond" in s.mode:
                     continue
-                heading = next(ln for ln in s.body.splitlines() if ln.startswith("#"))
+                lines_in = s.body.splitlines()
+                # A section split off for a run on Agnes can start in the middle of a topic, without a heading.
+                heading = next((ln for ln in lines_in if ln.startswith("#")), lines_in[0])
                 assert render_template(heading, {"USER_NAME": "Test User"}) not in lines, f"{f.name}:{s.slot}"
     for wrap in (
         "## Slack Notification",

@@ -12,7 +12,7 @@ any: list_recent_files  # drive
 any: read_file_content  # drive
 any: search_files  # drive
 
-# The connections of a briefing hosted on Agnes (phases/agnes/), which no scenario runs
+# The connections of a hosted briefing (phases/agnes/), which no scenario runs
 any: search_threads  # Gmail
 any: search_pull_requests  # GitHub
 any: search_issues  # GitHub

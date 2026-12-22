@@ -121,8 +121,14 @@ def test_the_shared_rules_are_there_once(full: AssembledBriefing, rule: str) -> 
 
 
 def test_no_heading_appears_twice(full: AssembledBriefing) -> None:
+    """A sub-heading may come back under another heading: Email and Slack each have a "Synthesis"."""
     prose = re.sub(r"^```.*?^```", "", full.text, flags=re.MULTILINE | re.DOTALL)
-    headings = [ln for ln in prose.splitlines() if ln.startswith("#")]
+    headings: list[tuple[str, str]] = []
+    parent = ""
+    for line in (ln for ln in prose.splitlines() if ln.startswith("#")):
+        parent = "" if line.startswith(("# ", "## ")) else parent
+        headings.append((parent, line))
+        parent = line if line.startswith("## ") else parent
     assert sorted({h for h in headings if headings.count(h) > 1}) == []
 
 
