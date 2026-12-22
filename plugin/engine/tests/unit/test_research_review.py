@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -1228,6 +1229,20 @@ def test_with_no_research_the_review_reads_as_before(make_research_vault: Callab
     make_research_vault([])
     assert run() == (0, "Nothing waits for review.\n")
     assert run("research") == (0, "No research notes wait for review.\n")
+
+
+def test_a_vault_that_is_a_folder_of_a_larger_repository(make_research_vault: Callable[..., Path]) -> None:
+    vault = make_research_vault(["How solar tariffs work", "How wind tariffs work"])
+    outer = vault.parent
+    shutil.rmtree(vault / ".git")
+    git(outer, "init", "-q", "-b", "main")
+    commit(outer, "outer: start", ["vault"])
+    assert rr.preview(vault, A).title == "How solar tariffs work"
+    assert (vault / accept(vault, A, confirm=A).path).is_file()
+    done = reject(vault, "b" * 32)
+    assert waiting(vault) == [] and git(outer, "status", "--porcelain", "--", "vault") == ""
+    shown = done.notes[0].split("git ", 1)[1].split()  # the command it prints, run in the vault
+    assert "wind" in git(vault, *shown)
 
 
 def test_accept_and_reject_from_the_command_line(make_research_vault: Callable[..., Path]) -> None:

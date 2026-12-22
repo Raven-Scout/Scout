@@ -229,7 +229,7 @@ def _find(vault: Path, note_id: str) -> tuple[str, bytes]:
         ) from e
     if data is None:
         raise RepoSyncError("note_unsafe", f"refused: {rel} isn't a plain file; left alone")
-    if da.git(vault, "cat-file", "-e", f"HEAD:{rel}", check=False).returncode != 0:
+    if da.git(vault, "cat-file", "-e", f"HEAD:./{rel}", check=False).returncode != 0:
         raise RepoSyncError("dirty", f"refused: {rel} isn't in git yet; commit it first, then try again")
     if not da._clean(vault, rel):
         raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit or discard them first")
@@ -711,5 +711,5 @@ def reject(
             commit,
         )
     return ResearchDecision(
-        "rejected", note_id, rel, sha, [f"Git history keeps it: git show {sha}^:{rel}"] if sha else []
+        "rejected", note_id, rel, sha, [f"Git history keeps it: git show {sha}^:./{rel}"] if sha else []
     )
