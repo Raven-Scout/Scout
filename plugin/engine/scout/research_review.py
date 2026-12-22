@@ -568,6 +568,28 @@ def _move_back(vault: Path, aside: Path, note: Path, data: bytes) -> None:
     )
 
 
+def _drop_copies(vault: Path, left: Mapping[Path, bytes | None], head: str | None, stopped: BaseException) -> None:
+    """Remove what this step wrote, once ``stopped`` has kept the note. A copy that was edited since, or whose commit
+    may have landed (HEAD moved), stays, and the refusal names it."""
+    kept = []
+    for path, data in left.items():
+        if data is None or not os.path.lexists(path):
+            continue
+        try:
+            if da._head(vault) == head and _holds(vault, path, data):
+                path.unlink()
+                continue
+        except OSError:
+            pass
+        kept.append(_rel(vault, path))
+    if kept and isinstance(stopped, RepoSyncError):
+        raise RepoSyncError(
+            "commit_unclear",
+            f"{stopped.message}. The accepted copy, {' and '.join(kept)}, changed too or couldn't be removed, and is "
+            "kept; check it as well (git log -1, git status)",
+        ) from stopped
+
+
 def _carry_out(
     vault: Path,
     saved: Mapping[Path, bytes | None],
@@ -576,14 +598,21 @@ def _carry_out(
     subject: str,
     commit: da.Committer | None,
 ) -> str | None:
-    """Turn the files of ``saved`` into ``left`` and commit them; the new HEAD."""
+    """Turn the files of ``saved`` into ``left`` and commit them; the new HEAD. The new file is written first, so the
+    note's text is on disk under some name whenever this is killed."""
+    head = da._head(vault)
     with _put_back_on_failure(vault, saved, left, what):
-        for path, data in saved.items():
-            if data is not None:
-                _take_away(vault, path, data)
         for path, data in left.items():
             if data is not None:
                 da._write_bytes(path, data)
+        for path, data in saved.items():
+            if data is not None:
+                try:
+                    _take_away(vault, path, data)
+                except BaseException as e:
+                    if os.path.lexists(path) or _asides(path):
+                        _drop_copies(vault, left, head, e)
+                    raise
         if not all(_holds(vault, path, data) for path, data in left.items()):
             raise OSError("a file was saved again meanwhile")
         return da._commit_change(vault, subject, saved, commit or da._default_commit)

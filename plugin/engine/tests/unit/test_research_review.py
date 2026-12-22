@@ -26,6 +26,7 @@ from typer.testing import CliRunner
 from scout import delegate_apply as da
 from scout import research_review as rr
 from scout.cli import app
+from scout.delegate_review import _split
 from scout.kb.agent_git import FOLDER
 from scout.kb.hook import install_hook
 from scout.kb.privacy import label_file, load_policy, visible_to
@@ -706,6 +707,7 @@ def test_a_note_saved_just_before_it_is_removed_stays_with_the_edit(
     moved_aside(monkeypatch, lambda: _save(note, "The edit.\n"), lambda _: None)
     assert refusal(lambda: STEPS[name](research_vault)) == "dirty"
     assert note.read_text(encoding="utf-8") == "The edit.\n" and note.stat().st_nlink == 1
+    assert git(research_vault, "status", "--porcelain") == f" M {NAME('a')}\n"
     assert os.listdir(research_vault / FOLDER) == [note.name] and git(research_vault, "rev-parse", "HEAD") == head
 
 
@@ -886,6 +888,82 @@ def test_two_hidden_copies_of_a_missing_note_are_named_and_kept(research_vault: 
         STEPS[name](research_vault)
     assert e.value.code == "dirty" and first.name in e.value.message and second.name in e.value.message
     assert sorted(os.listdir(research_vault / FOLDER)) == sorted([first.name, second.name])
+
+
+def test_the_text_is_on_disk_at_every_step_of_an_accept(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _split((research_vault / NAME("a")).read_text(encoding="utf-8"))[1].encode()
+    seen: list[str] = []
+
+    def watched(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def step(*args: Any, **kwargs: Any) -> Any:
+            done = real(*args, **kwargs)
+            assert any(body in p.read_bytes() for p in (research_vault / FOLDER).iterdir()), name
+            seen.append(name)
+            return done
+
+        return step
+
+    with monkeypatch.context() as patch:
+        for owner, name in ((os, "rename"), (os, "replace"), (Path, "unlink")):
+            patch.setattr(owner, name, watched(name, getattr(owner, name)))
+        assert STEPS["accept"](research_vault).commit
+    assert {"rename", "replace", "unlink"} <= set(seen)
+
+
+@pytest.mark.parametrize("then", STEPS)
+def test_a_note_whose_accepted_copy_a_kill_left_still_waits(research_vault: Path, then: str) -> None:
+    note, copy = research_vault / NAME("a"), research_vault / ACCEPTED
+    before = waiting(research_vault)
+    stamped = rr._stamped(NAME("a"), note.read_bytes(), T)[0]
+    copy.write_bytes(stamped)
+    assert waiting(research_vault) == before and rr.waiting_paths(research_vault) == [NAME("a")]
+    done = STEPS[then](research_vault)
+    second = ACCEPTED.replace(".md", "-2.md")
+    assert done.commit and done.path == (second if then == "accept" else NAME("a"))
+    left = [copy.name, Path(second).name] if then == "accept" else [copy.name]
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted(left) and copy.read_bytes() == stamped
+    assert git(research_vault, "status", "--porcelain", "-uall") == f"?? {ACCEPTED}\n"
+
+
+def test_an_accepted_copy_that_can_not_be_written_leaves_the_note_alone(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = git(research_vault, "rev-parse", "HEAD")
+    moves: list[Path] = []
+
+    def full(*_: object) -> None:
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as patch:
+        moved_aside(patch, lambda: None, moves.append)
+        patch.setattr(da, "_write_bytes", full)
+        assert refusal(lambda: STEPS["accept"](research_vault)) == "write_failed"
+    assert moves == [] and untouched(research_vault, head)
+    assert os.listdir(research_vault / FOLDER) == [Path(NAME("a")).name]
+
+
+@pytest.mark.parametrize("what", ["the copy", "both", "the note, and HEAD moved"])
+def test_an_accepted_copy_that_is_not_only_ours_any_more_is_kept_and_named(
+    research_vault: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    note, copy = research_vault / NAME("a"), research_vault / ACCEPTED
+
+    def meanwhile() -> None:
+        if what != "the copy":
+            _save(note, "The edit.\n")
+        if what.endswith("moved"):
+            git(research_vault, "commit", "-q", "--no-verify", "--allow-empty", "-m", "the owner's")
+        else:
+            _save(copy, "An edit of the copy.\n")
+
+    moved_aside(monkeypatch, meanwhile, lambda _: None)
+    assert ACCEPTED in unclear(lambda: STEPS["accept"](research_vault))
+    if what.endswith("moved"):
+        assert b"accepted_at:" in copy.read_bytes()
+    else:
+        assert copy.read_text(encoding="utf-8") == "An edit of the copy.\n"
+    if what != "the copy":
+        assert note.read_text(encoding="utf-8") == "The edit.\n"
 
 
 def test_a_change_that_stays_staged_is_reported(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
