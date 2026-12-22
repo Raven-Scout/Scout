@@ -1162,21 +1162,31 @@ def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_pa
         res = world.sh(cmd)
         assert res.returncode != 0, (cmd, res.stderr)
     assert path.is_file() and folder.is_dir()
+    # The run races for as long as the owner's engine uses the index, and at least 50 rounds: a fixed count either ended
+    # before the owner did or, on a busy machine, kept on long after it.
+    done = tmp_path / "owner-done"
     racer = subprocess.Popen(
         [
             "/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
-            f'for i in $(seq 3000); do ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
+            f'echo racing; i=0; while [ "$i" -lt 50 ] || [ ! -e "{done}" ]; do i=$((i + 1));'
+            f' ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
             f' mv "{folder}" "{folder}.x" 2>/dev/null && ln -s "{attacker}" "{folder}" 2>/dev/null; done; echo ran',
         ],
         env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
     )  # fmt: skip
+    assert racer.stdout is not None
     try:
+        assert racer.stdout.readline() == "racing\n"
         for n in range(30):
             churn.write_text(f"# Churn {n}\n[[seed]]\n")
             os.utime(churn, (1e9 + n, 1e9 + n))
             assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
     finally:
-        out, _ = racer.communicate(timeout=120)
+        done.touch()
+        try:
+            out, _ = racer.communicate(timeout=120)
+        finally:
+            racer.kill()
     assert out.strip() == "ran"
     assert victim.read_text() == "precious\n" * 10
     assert list(attacker.iterdir()) == [] and folder.is_dir() and not folder.is_symlink()
