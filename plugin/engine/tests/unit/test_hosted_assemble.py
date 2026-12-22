@@ -74,7 +74,9 @@ def test_the_text_with_every_connector_fits_and_has_no_warning(full: AssembledBr
     assert full.connectors == HOSTED
 
 
-@pytest.mark.parametrize("connectors", [set(HOSTED), set(), {"slack"}, {"github"}], ids=["all", "none", "slack", "gh"])
+@pytest.mark.parametrize(
+    "connectors", [set(HOSTED), set(), *({key} for key in HOSTED)], ids=lambda c: "+".join(sorted(c))
+)
 def test_nothing_in_the_text_belongs_to_the_laptop(tmp_path: Path, connectors: set[str]) -> None:
     text = _assemble(tmp_path, connectors).text
     for word in (
@@ -242,6 +244,30 @@ def test_laptop_tools_in_the_owners_rules_are_kept_with_a_warning(tmp_path: Path
     ]
 
 
+@pytest.mark.parametrize(
+    ("rule", "named"),
+    [
+        ("Send it with slack_send_message.", "slack_send_message"),
+        ("`git push`, then `scripts/scoutctl action-items materialize`.", "git push, materialize, scripts/scoutctl"),
+        ("Use the Edit tool and osascript.", "Edit tool, osascript"),
+        ("Accept with `respond_to_event`.", "respond_to_event"),
+        ("Read {{SCOUT_DIR}}/.scout-cache/session-context.json.", ".scout-cache"),
+    ],
+)
+def test_every_way_of_writing_a_laptop_tool_in_the_owners_rules_warns(tmp_path: Path, rule: str, named: str) -> None:
+    _overlay(tmp_path, rule)
+    out = _assemble(tmp_path, {"slack"})
+    assert rule in out.text
+    assert out.warnings == [f"phases.local/SKILL/10-mine.md names tools a briefing on Agnes doesn't have: {named}"]
+
+
+def test_ordinary_words_in_the_owners_rules_do_not_warn(tmp_path: Path) -> None:
+    _overlay(
+        tmp_path, "Call list_events. Commit to one plan, push back on meetings, materialized views, a tool to edit."
+    )
+    assert _assemble(tmp_path, {"calendar"}).warnings == []
+
+
 def test_an_overlay_file_that_is_refused_is_named(tmp_path: Path) -> None:
     _overlay(tmp_path, "Mine.")
     (tmp_path / "phases.local" / "SKILL" / "20-link.md").symlink_to(tmp_path / "elsewhere.md")
@@ -275,6 +301,28 @@ _SECTION = "\n---\nphase: core\nname: extra\nslot: action-items\nmode: [briefing
         ("Load it with ToolSearch.", "ToolSearch"),
         ("Run gh pr list.", "gh"),
         ("Look in `.scout-cache/other.json`.", ".scout-cache"),
+        ("Send it with slack_send_message.", "slack_send_message"),
+        ("```bash\nslack_send_message --to me\n```", "slack_send_message"),
+        ("Read get_meeting_transcript first.", "get_meeting_transcript"),
+        ("Accept with `respond_to_event`.", "respond_to_event"),
+        ("Then `merge_pull_request`.", "merge_pull_request"),
+        ("React with `add_reaction`.", "add_reaction"),
+        ("Close it with `issue_write`.", "issue_write"),
+        ("Load it with WebSearch.", "WebSearch"),
+        ("Load it with WebFetch.", "WebFetch"),
+        ("Run /opt/homebrew/bin/gh pr list.", "gh"),
+        ("Then git push.", "git push"),
+        ("Then `git -C {{SCOUT_DIR}} commit -m x`.", "commit"),
+        ("Run `scoutctl action-items materialize`.", "materialize"),
+        ("Run `scoutctl action-items precommit`.", "precommit"),
+        ("Tell them with osascript.", "osascript"),
+        ("Open it with the Read tool.", "Read tool"),
+        ("Change it with the `Edit` tool.", "Edit tool"),
+        ("Save it with the Write\ntool.", "Write tool"),
+        ("Run `{{SCOUT_DIR}}/scripts/scoutctl kb read x`.", "scripts/scoutctl"),
+        ("Run my-scripts/scoutctl.", "scripts/scoutctl"),
+        ("Read `{{SCOUT_DIR}}/.scout-cache/session-context.json`.", ".scout-cache"),
+        ("Call list_issues now.", "list_issues"),
     ],
 )
 def test_a_laptop_tool_in_a_shipped_section_is_an_error(
@@ -298,6 +346,21 @@ def test_a_name_inside_a_longer_word_is_not_replaced(plugin_copy: Path, tmp_path
     )
     text = _assemble(tmp_path, {"calendar"}, plugin_root=plugin_copy).text
     assert "The field `my_list_events_count` and `list_events(x)` of the Google Calendar connection." in text
+
+
+def test_a_laptop_path_becomes_the_hosted_one(plugin_copy: Path, tmp_path: Path) -> None:
+    line = "Run scripts/scoutctl kb files, read (`.scout-cache/session-context.json`) and .scout-cache/kb-filter.md.\n"
+    _append(plugin_copy, "core/action-items.md", _SECTION + line)
+    text = _assemble(tmp_path, set(), plugin_root=plugin_copy).text
+    assert "Run scoutctl kb files, read (`session-context.json`) and kb-filter.md." in text
+
+
+@pytest.mark.parametrize("name", ["agnes/briefing.md", "core", *(f"core/{f}.md" for f in ("privacy", "git-setup"))])
+def test_a_missing_part_is_an_error(plugin_copy: Path, tmp_path: Path, name: str) -> None:
+    path = plugin_copy / "phases" / name
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    with pytest.raises(ConfigError, match="no section for Agnes"):
+        _assemble(tmp_path, set(), plugin_root=plugin_copy)
 
 
 def test_a_section_in_a_slot_with_no_place_is_an_error(plugin_copy: Path, tmp_path: Path) -> None:
@@ -327,6 +390,13 @@ def test_a_phase_file_that_does_not_parse_is_an_error(plugin_copy: Path, tmp_pat
         ({"connectors": {"a": {"tools": {"x_y": []}}}}, "connection"),
         ({"connectors": {"a": {"connection": "A", "tools": ["x_y"]}}}, "tools"),
         ({"connectors": []}, "connectors"),
+        ({"connectors": {7: {"connection": "A", "tools": {"x_y": []}}}}, "7"),
+        ({"connectors": {"a": {"connection": "A", "tools": {5: []}}}}, "a: 5"),
+        ({"connectors": {"a": {"connection": "A", "tools": {"x_y": 5}}}}, "a: x_y"),
+        ({"connectors": {"a": {"connection": "A", "tools": {"x_y": [5]}}}}, "a: x_y"),
+        ({"connectors": {"a": {"connection": "A", "tools": {"x_y": "z_y"}}}}, "a: x_y"),
+        ({"connectors": {}, "agnes_tools": [5]}, "agnes_tools"),
+        ({"connectors": {}, "agnes_tools": "x_y"}, "agnes_tools"),
     ],
 )
 def test_a_wrong_tool_list_is_an_error(
@@ -336,6 +406,25 @@ def test_a_wrong_tool_list_is_an_error(
     path.write_text(yaml.safe_dump({"schema_version": 1, "agnes_tools": [], **change}), encoding="utf-8")
     with pytest.raises(ConfigError, match=message):
         _assemble(tmp_path, set(), plugin_root=plugin_copy)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "named"),
+    [
+        ("  slack:\n", "  calendar:\n", "calendar"),
+        ("      slack_read_channel: []\n", "      slack_read_thread: []\n", "slack_read_thread"),
+    ],
+)
+def test_a_repeated_key_in_the_tool_list_is_an_error(
+    plugin_copy: Path, tmp_path: Path, old: str, new: str, named: str
+) -> None:
+    path = plugin_copy / "phases" / "agnes" / "connectors.yaml"
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(ConfigError, match=rf"duplicate key '{named}'") as e:
+        _assemble(tmp_path, set(), plugin_root=plugin_copy)
+    assert "\n" not in str(e.value)
 
 
 # --- the shipped phases ---------------------------------------------------------------------------------------

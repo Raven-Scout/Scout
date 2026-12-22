@@ -307,6 +307,7 @@ Continues the list of YYYY-MM-DD.
 - **Leave out the lines that only a program reads**: `estimate:`, `block:`, `actual:`, `Topic:`, `Parent:`, `State:`, `Action:`, `Depends:`, `Session:`, `Priority:` and `Cycle:`. Leave out {{USER_NAME}}'s comments too. Where a rule asks for `Depends:`, say in the item what it waits for.
 - **Keep a `snoozed-until:` line.** {{USER_NAME}} put that item off, so it stays out of 🔴 until that day.
 - **A finished item moves to ✅ Recently Completed**, with the proof, and out of the section it was in. List only what was finished since the previous list.
+- **A ticked box doesn't show who ticked it.** {{USER_NAME}}'s agents can tick items too, and nothing here tells you which. Write that the item is done, and that {{USER_NAME}} did it only when a source you read in this run shows it. An entry that says `Completed by: delegate-<id>` was done by that agent: name it that way.
 - **Before you stop, compare your list with the previous one, tag by tag.** Every open tag there must be in yours, open or finished. One that is missing was dropped: put it back.
 
 ### `sources.json`

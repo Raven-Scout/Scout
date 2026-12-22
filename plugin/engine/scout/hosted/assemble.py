@@ -8,7 +8,7 @@ The text is one document in the order the agent works (:data:`_PARTS`), not in f
 connectors.yaml`` lists the connections and their tools; a tool name in a shared section becomes "`<tool>` of the
 <connection> connection", because each Agnes instance names its sources its own way.
 
-A mistake in the shipped phases (a laptop tool left in, a tool nobody listed, a section with no place) raises
+A mistake in the shipped phases (a laptop tool left in, a tool nobody listed, a missing or misplaced section) raises
 :class:`~scout.errors.ConfigError`. What an owner's vault brings never does: their ``phases.local/SKILL`` rules are
 added as written, and a connector that a run on Agnes can't read is left out. Both are named in ``warnings``.
 """
@@ -26,6 +26,7 @@ from scout.errors import ConfigError
 from scout.scripts import brain_overlay
 from scout.scripts.bootstrap import BootstrapConfig, _template_vars
 from scout.scripts.phase_assembly import PhaseSection, parse_phase_file, render_template, select_sections
+from scout.scripts.privacy_migrate import _StrictLoader
 
 MAX_BYTES = 80_000
 
@@ -43,8 +44,10 @@ _START = (
 _END = ((("agnes", "write"),),)  # after the owner's own rules
 _PARTS = (*_START, *_END)
 _FOLDERS = ("core", "connectors", "agnes")
+_PER_CONNECTOR = {("agnes", "query")}  # with every place in ``connectors``: only filled when a connector is on
 
-# Laptop paths in shared sections. ``prepare`` puts both files in the output folder.
+# Laptop paths in shared sections. ``prepare`` puts both files in the output folder. One inside a longer path stays
+# and is then an error (_LAPTOP_ONLY): `{{SCOUT_DIR}}/scripts/scoutctl` cut short would name a file that isn't there.
 _PATHS = {
     ".scout-cache/session-context.json": "session-context.json",
     ".scout-cache/kb-filter.md": "kb-filter.md",
@@ -54,10 +57,15 @@ _PATHS = {
 _VAR = re.compile(r"\{\{(\w+)\}\}")
 _CALL = r"(?:\([^`\n]*\))?"
 _TOOL_LIKE = re.compile(
-    r"`((?:slack|gcal|gmail|list|get|search|read|pull|save|send|create|update|delete|fetch|find|query|post)"
-    r"_[a-z0-9_]+)(?=\(|`)"
+    r"(?<![\w-])(?:slack|gcal|gmail|list|get|search|read|pull|save|send|create|update|delete|fetch|find|query|post"
+    r"|respond|suggest|merge|add|remove|label|unlabel|mark|reply|forward|edit|move|trash|archive|schedule|upload|issue)"
+    r"_[a-z0-9_]+"
 )
-_LAPTOP_ONLY = re.compile(r"mcp__\w+|\b(?:ToolSearch|WebSearch|WebFetch)\b|(?<![\w./-])gh(?![\w-])|\.scout-cache\b")
+_LAPTOP_ONLY = re.compile(
+    r"mcp__\w+|\b(?:ToolSearch|WebSearch|WebFetch|materialize|precommit|osascript)\b|(?<![\w-])gh(?![\w-])"
+    r"|\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b|\b(?:Read|Edit|Write)`?\s+tools?\b"
+    r"|\.scout-cache\b|scripts/scoutctl(?![\w-])"
+)
 
 
 @dataclass(frozen=True)
@@ -91,18 +99,20 @@ def _load_tools(path: Path) -> _Tools:
         return ConfigError(f"{path}: {why}")
 
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
-        raise bad(str(e)) from None
+        raise bad(" ".join(str(e).split())) from None
     entries = data.get("connectors") if isinstance(data, dict) else None
     if not isinstance(entries, dict):
         raise bad("`connectors` must be a mapping")
     own = data.get("agnes_tools") or []
-    if not isinstance(own, list):
-        raise bad("`agnes_tools` must be a list")
+    if not _names(own):
+        raise bad("`agnes_tools` must be a list of tool names")
     connectors: dict[str, HostedConnector] = {}
-    seen: dict[str, str] = {str(tool): "agnes_tools" for tool in own}
+    seen: dict[str, str] = {tool: "agnes_tools" for tool in own}
     for key, entry in entries.items():
+        if not isinstance(key, str):
+            raise bad(f"{key}: a connector's key must be text")
         connection = entry.get("connection") if isinstance(entry, dict) else None
         if not isinstance(connection, str) or not connection:
             raise bad(f"{key}: `connection` must name the connection")
@@ -111,13 +121,21 @@ def _load_tools(path: Path) -> _Tools:
             raise bad(f"{key}: `tools` must map each tool to the laptop's other names for it")
         tools: dict[str, str] = {}
         for tool, others in listed.items():
-            for name in (tool, *(others or [])):
+            if not isinstance(tool, str):
+                raise bad(f"{key}: {tool}: a tool's name must be text")
+            if not _names(others):
+                raise bad(f"{key}: {tool}: the laptop's other names for it must be a list, like [name]")
+            for name in (tool, *others):
                 if name in seen:
                     raise bad(f"{name} is listed twice ({seen[name]}, {key})")
                 seen[name] = key
                 tools[name] = tool
         connectors[key] = HostedConnector(key, connection, tools)
-    return _Tools(connectors, frozenset(map(str, own)))
+    return _Tools(connectors, frozenset(own))
+
+
+def _names(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(name, str) and name for name in value)
 
 
 def _sections(
@@ -126,6 +144,7 @@ def _sections(
     """Every section the briefing uses, with its sort key: part, connector, place within the part."""
     places = {place: (p, i) for p, part in enumerate(_PARTS) for i, place in enumerate(part)}
     out: list[tuple[tuple[int, str, int], PhaseSection]] = []
+    filled: set[tuple[str, str]] = set()
     for folder in _FOLDERS:
         for path in sorted((phases / folder).glob("*.md")):
             try:
@@ -140,14 +159,19 @@ def _sections(
                     raise ConfigError(
                         f"{path}: a section for Agnes has slot {s.slot!r}, which has no place in the text"
                     )
+                if s.requires is None:
+                    filled.add((folder, s.slot))
                 part, place = places[(folder, s.slot)]
                 out.append(((part, s.requires or "", place), s))
+    needed = {place for place in places if place[0] != "connectors"} - _PER_CONNECTOR
+    if missing := sorted(f"phases/{folder} ({slot})" for folder, slot in needed - filled):
+        raise ConfigError(f"{phases.parent}: no section for Agnes in {', '.join(missing)}")
     return sorted(out, key=lambda item: item[0])  # stable, so file order decides the rest
 
 
 def _foreign_names(text: str, allowed: Collection[str], laptop: Iterable[str]) -> list[str]:
-    """The tools and paths ``text`` names that a run on Agnes doesn't have, sorted."""
-    found = {m.group(0) for m in _LAPTOP_ONLY.finditer(text)}
+    """The tools, commands and paths ``text`` names that a run on Agnes doesn't have, sorted."""
+    found = {" ".join(m.group(0).replace("`", "").split()) for m in _LAPTOP_ONLY.finditer(text)}
     found |= {name for name in _TOOL_LIKE.findall(text) if name not in allowed}
     found |= {name for name in laptop if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text)}
     return sorted(found)
@@ -197,16 +221,18 @@ def assemble_briefing(cfg: BootstrapConfig, *, plugin_root: Path, overlay: bool 
 
     allowed = tools.own | {tool for c in active for tool in c.tools.values()}
     renamed = [name for name, tool in tools.names().items() if name != tool]
+    connections = "|".join(re.escape(c.connection) for c in active) or "(?!)"
+    with_connection = re.compile(rf"`\w+{_CALL}` of the (?:{connections}) connection")
     rendered: list[tuple[int, str]] = []
     for (part, _, _), section in placed:
         body = section.body
         for old, new in _PATHS.items():
-            body = body.replace(old, new)
+            body = re.sub(rf"(?<![\w./}}-]){re.escape(old)}(?![\w-])", new, body)
         body = _name_connections(body, active)
-        if foreign := _foreign_names(body, allowed, renamed):
+        if foreign := _foreign_names(with_connection.sub("", body), tools.own, renamed):
             raise ConfigError(
-                f"phases: the {section.name} section ({section.slot}) names what a run on Agnes doesn't have: "
-                f"{', '.join(foreign)}"
+                f"phases: the {section.name} section ({section.slot}) names what a run on Agnes doesn't have, or a "
+                f"tool without the backticks that let its connection be named: {', '.join(foreign)}"
             )
         rendered.append((part, render_template(body, vars_)))
 
