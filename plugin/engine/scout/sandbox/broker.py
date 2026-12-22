@@ -1805,23 +1805,25 @@ def _reply(conn: socket.socket, req: Any, reply: Reply) -> None:
 
 
 def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0) -> Reply:
-    """Send ``req``, return the broker's reply. :class:`Unreachable` when there is no answer.
+    """Send ``req``, return the broker's reply. :class:`Unreachable` when the whole of it isn't here in ``timeout``
+    seconds.
 
     ``cap``: the most bytes of output a kb reply may carry after its line (``kb_broker.MAX_REPLY_BYTES``); 0 for
     every other verb, whose reply is its line."""
     if not sock_path:
         raise Unreachable("no broker")
+    deadline = time.monotonic() + timeout
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        s.settimeout(CONNECT_TIMEOUT_S)
+        s.settimeout(min(CONNECT_TIMEOUT_S, timeout))
         try:
             s.connect(sock_path)
         except OSError as e:
             raise Unreachable(str(e)) from None
-        s.settimeout(timeout)
+        s.settimeout(_left(deadline))
         try:
             s.sendall((json.dumps(req) + "\n").encode())
-            line, rest = _read_reply_line(s, MAX_REPLY_BYTES)
+            line, rest = _read_reply_line(s, MAX_REPLY_BYTES, deadline)
             if not line:
                 raise Unreachable("the broker closed the connection without a reply")
             try:
@@ -1836,7 +1838,7 @@ def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0
                 n_out, n_err = int(sizes[0]), int(sizes[1])
                 if n_out + n_err > cap:
                     raise Unreachable(f"the broker's reply is over the {cap} bytes this reads")
-                body = _read_exact(s, rest, n_out + n_err)
+                body = _read_exact(s, rest, n_out + n_err, deadline)
                 reply = replace(reply, out_bytes=body[:n_out], err_bytes=body[n_out:])
         except (OSError, ValueError) as e:
             raise Unreachable(str(e)) from None
@@ -1845,10 +1847,15 @@ def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0
     return reply
 
 
-def _read_reply_line(conn: socket.socket, cap: int) -> tuple[bytes, bytes]:
+def _left(deadline: float) -> float:
+    return max(deadline - time.monotonic(), 0.001)  # never 0, which means "don't wait" to a socket
+
+
+def _read_reply_line(conn: socket.socket, cap: int, deadline: float) -> tuple[bytes, bytes]:
     """The reply's line and whatever followed it in the last read."""
     buf = bytearray()
     while b"\n" not in buf:
+        conn.settimeout(_left(deadline))
         chunk = conn.recv(65536)
         if not chunk:
             break
@@ -1859,9 +1866,10 @@ def _read_reply_line(conn: socket.socket, cap: int) -> tuple[bytes, bytes]:
     return line, rest
 
 
-def _read_exact(conn: socket.socket, have: bytes, n: int) -> bytes:
+def _read_exact(conn: socket.socket, have: bytes, n: int, deadline: float) -> bytes:
     buf = bytearray(have[:n])
     while len(buf) < n:
+        conn.settimeout(_left(deadline))
         chunk = conn.recv(min(1 << 20, n - len(buf)))
         if not chunk:
             raise ValueError("the broker's reply ended early")

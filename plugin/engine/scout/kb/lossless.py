@@ -7,6 +7,7 @@ one-time migration and by every nightly KB pass."""
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 from scout.kb.git_io import git, tracked_files
@@ -20,6 +21,10 @@ _ISSUE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b")
 _URL = re.compile(r"https?://[^\s)\]>|`\"']+")
 
 
+class NoOldVersion(ValueError):
+    """The old revision holds no text file at that path (or there is no such revision)."""
+
+
 def _plain_tokens(text: str) -> list[str]:
     seen: dict[str, None] = {}
     for rx in (_TAG, _ISSUE):
@@ -31,7 +36,10 @@ def _plain_tokens(text: str) -> list[str]:
 
 
 def lossless_check(repo: Path, old_rev: str, rel: str) -> list[str]:
-    old = git(repo, "show", f"{old_rev}:{rel}").stdout
+    try:
+        old = git(repo, "show", f"{old_rev}:{rel}").stdout
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        raise NoOldVersion(f"{old_rev} has no text file {rel}") from None
     parts: list[str] = []
     for p in tracked_files(repo):
         if p.endswith(".md") and not glob_match(_ARCHIVE, p) and (repo / p).is_file():

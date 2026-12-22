@@ -8,15 +8,19 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from scout import safe_write
 from scout.cli import app
 from scout.hooks import kb_read_gate, kb_read_label
 from scout.kb import hook_labels, unaccepted
-from scout.kb.privacy import load_policy
+from scout.kb.privacy import load_policy, read_head
 from scout.sandbox import broker, kb_broker
 from tests.unit import unaccepted_vault_helpers as agent_notes
 from tests.unit.privacy_vault_helpers import git
@@ -56,14 +60,19 @@ def _served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]
 
 def _refuse_here(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every note is refused to this process, as a run's sandbox would; the broker's process still reads them."""
-    real = Path.open
 
-    def refused(self: Path, *args: Any, **kw: Any) -> Any:
-        if "knowledge-base" in self.parts and self.suffix == ".md":
-            raise PermissionError(1, "Operation not permitted", str(self))
-        return real(self, *args, **kw)
+    def refuse(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
-    monkeypatch.setattr(Path, "open", refused)
+        def refused(path: Path, *args: Any, **kw: Any) -> Any:
+            if "knowledge-base" in path.parts and path.suffix == ".md":
+                raise PermissionError(1, "Operation not permitted", str(path))
+            return real(path, *args, **kw)
+
+        monkeypatch.setattr(owner, name, refused)
+
+    refuse(Path, "open")
+    refuse(safe_write, "open_read")
 
 
 # -- kb lint ----------------------------------------------------------------------------------------------------------
@@ -132,12 +141,35 @@ def test_the_lossless_check_against_head_runs_in_the_broker(vault: Path) -> None
 
 @pytest.mark.parametrize(
     "args", [["lint", "--report", "--repo", "/"], ["check-fact-check", "--data-dir", "/"],
-             ["check-fact-check", "--context", "/x"]],
+             ["check-fact-check", "--context", "/x"],
+             ["lint", "--lossless-rev", "HEAD~1", "--lossless-path", PRIYA],
+             ["lint", "--lossless-rev", "", "--lossless-path", PRIYA]],
 )  # fmt: skip
 def test_a_served_call_refuses_them_itself_too(vault: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]) -> None:
     env = {kb_broker.ENV_RUN: "r1", "SCOUT_DATA_DIR": str(vault)}
     r = runner.invoke(app, ["kb", *args], env=env)
     assert r.exit_code == 2 and "refused in a call a run's broker runs" in r.stderr
+
+
+def test_a_served_lossless_check_against_head_still_runs(vault: Path) -> None:
+    env = {kb_broker.ENV_RUN: "r1", "SCOUT_DATA_DIR": str(vault)}
+    args = ["kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", PRIYA]
+    cwd = os.getcwd()
+    os.chdir(vault)
+    try:
+        r = runner.invoke(app, args, env=env)
+    finally:
+        os.chdir(cwd)
+    assert r.exit_code == 0 and "0 tokens missing" in r.stdout, r.output
+
+
+@pytest.mark.parametrize("path", ["../../etc", "knowledge-base/no-such.md", "knowledge-base/blob.md"])
+def test_a_lossless_path_with_no_old_text_is_refused_in_words(vault: Path, path: str) -> None:
+    (vault / "knowledge-base" / "blob.md").write_bytes(b"\xff\xfe\x00")
+    git(vault, "add", "knowledge-base/blob.md")
+    git(vault, "commit", "-qm", "blob")
+    r = runner.invoke(app, ["kb", "lint", "--repo", str(vault), "--lossless-rev", "HEAD", "--lossless-path", path])
+    assert r.exit_code == 2 and r.stderr.strip() == f"--lossless-path: HEAD has no text file {path}"
 
 
 # -- kb check-fact-check ----------------------------------------------------------------------------------------------
@@ -242,6 +274,44 @@ def test_a_front_pages_notes_come_from_the_broker_too(vault: Path, monkeypatch: 
     assert hook_labels.project_knowledge_notes(vault, front, "autonomous") is None
 
 
+def test_a_named_pipe_in_a_notes_place_is_private_and_never_waited_on(vault: Path) -> None:
+    pipe = "knowledge-base/people/pipe.md"
+    os.mkfifo(vault / pipe)
+    start = time.monotonic()
+    assert read_head(vault / pipe) == (None, True) and not hook_labels._refused(vault / pipe)
+    res = kb_broker.run_verb(vault, {**os.environ, **RUN}, _req(["label"], ["--", pipe]), "r1", profile=None)
+    assert res.exit == 0 and json.loads(res.stdout)["private"] is True, res
+    assert time.monotonic() - start < 60  # the verb's own limit is 120 s
+
+
+def test_a_slow_answer_is_cut_off_in_total(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broker that sends its reply a byte at a time gets the whole time once, not once a byte."""
+    monkeypatch.chdir(tmp_path)  # a socket's path has a length limit
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind("s")
+    srv.listen(1)
+    stop = threading.Event()
+
+    def drip() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            while not stop.wait(0.05):
+                try:
+                    conn.sendall(b" ")
+                except OSError:
+                    return
+
+    dripping = threading.Thread(target=drip, daemon=True)
+    dripping.start()
+    try:
+        with pytest.raises(broker.Unreachable):
+            broker.call("s", {"v": broker.PROTOCOL, "verb": "ping"}, timeout=0.5)
+    finally:
+        stop.set()
+        dripping.join(10)
+        srv.close()
+
+
 # -- an agent's note the owner hasn't accepted ----------------------------------------------------------------------
 
 
@@ -272,6 +342,25 @@ def _accept(vault: Path) -> None:
         text = f.read()
     with open(vault / NOTE, "w", encoding="utf-8") as f:
         f.write(text.replace("accepted_at: null", "accepted_at: 2026-12-12T09:00:00+00:00"))
+
+
+def test_a_note_hidden_from_the_run_gets_no_more_than_that(agents: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    res = kb_broker.run_verb(agents, {**os.environ, **RUN}, _req(["label"], ["--", NOTE]), "r1", profile=None)
+    assert json.loads(res.stdout) == {"unaccepted": True, "visible": False}
+    _served(agents, monkeypatch)
+    _refuse_here(monkeypatch)
+    text = _read_label(agents, NOTE)  # what the label hook says, should such a read ever go through
+    assert "[private] (hidden from this session)" in text and "the owner hasn't accepted" in text
+    _accept(agents)
+    res = kb_broker.run_verb(agents, {**os.environ, **RUN}, _req(["label"], ["--", NOTE]), "r1", profile=None)
+    assert json.loads(res.stdout)["visible"] is True and "why" in json.loads(res.stdout)
+
+
+def test_a_named_pipe_among_the_agents_notes_is_hidden(agents: Path) -> None:
+    pipe = f"{NOTE.rpartition('/')[0]}/pipe.md"
+    os.mkfifo(agents / pipe)
+    assert pipe in unaccepted.unaccepted_paths(agents, "autonomous")
+    assert unaccepted.unaccepted_keys(agents, "autonomous")
 
 
 def test_with_no_answer_the_gate_refuses_an_agents_note(agents: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1714,10 +1714,10 @@ def kb_lint(
 
     root = _kb_repo(repo)
     if _lints_the_runs_vault(root):
-        _to_run_broker(repo=repo)
+        _to_run_broker(repo=repo, lossless_rev=None if lossless_rev == "HEAD" else lossless_rev)
     reader = resolve_reader(None, os.environ)
     if lossless_rev or lossless_path:
-        from scout.kb.lossless import lossless_check
+        from scout.kb.lossless import NoOldVersion, lossless_check
         from scout.kb.privacy import under_from_agents
 
         if not (lossless_rev and lossless_path):
@@ -1726,7 +1726,11 @@ def kb_lint(
         if reader != "owner" and under_from_agents(os.path.normpath(lossless_path)):
             print("--lossless-path: a run never rewrites an agent's note", file=sys.stderr)
             raise typer.Exit(2)
-        missing = lossless_check(root, lossless_rev, lossless_path)
+        try:
+            missing = lossless_check(root, lossless_rev, lossless_path)
+        except NoOldVersion as e:
+            print(f"--lossless-path: {e}", file=sys.stderr)
+            raise typer.Exit(2) from None
         for tok in missing:
             print(f"missing: {tok}")
         print(f"lossless: {count(len(missing), 'token')} missing")

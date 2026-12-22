@@ -3,3 +3,5 @@
   own pre-fetched context.
 - The hooks that label a note, and the read gate's check for an agent's note you haven't accepted, ask the run's broker
   when the run's sandbox refuses them the note, and treat it as private or not accepted when nobody can say.
+- `scoutctl kb lint --lossless-path` says so when the old revision has no such text file, instead of ending in an
+  internal error, and a named pipe in a note's place is labelled private without being waited on.

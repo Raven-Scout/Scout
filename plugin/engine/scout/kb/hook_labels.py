@@ -16,7 +16,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-TIMEOUT_S = 5.0  # below the read gate's own watchdog (kb_read_gate.WATCHDOG_S), so a slow broker is a refusal
+from scout import safe_write
+
+# One question, asked and answered. Below the read gate's own watchdog (kb_read_gate.WATCHDOG_S), so a slow broker is
+# a refusal.
+TIMEOUT_S = 5.0
+
+
+_HIDDEN = {"unaccepted", "visible"}  # all ``kb label`` says of a note the reader may not see
 
 
 class Unavailable(Exception):
@@ -61,6 +68,10 @@ def note_label(vault: Path, rel: str, reader: str, env: Mapping[str, str] | None
     if not unreadable or not kb_broker.wanted(env):
         return label
     data = _ask(env, ["--json", "--", rel])
+    if isinstance(data, dict) and data.keys() == _HIDDEN and data["visible"] is False:
+        from scout.kb.privacy import from_agent
+
+        data = {**data, "private": True, "why": "hidden from this session", "mark": from_agent({"path": rel})}
     try:
         found = NoteLabel(**data)
     except TypeError:
@@ -101,7 +112,7 @@ def project_knowledge_notes(
 
 def _refused(path: Path) -> bool:
     try:
-        path.open("rb").close()
+        safe_write.open_read(path, follow_symlinks=True).close()
     except PermissionError:
         return True
     except OSError:
@@ -119,4 +130,5 @@ def _ask(env: Mapping[str, str], argv: list[str]) -> Any:
 
 
 def to_json(label: NoteLabel) -> dict[str, Any]:
-    return asdict(label)
+    """What ``kb label`` prints: of a note the reader may not see, only :data:`_HIDDEN`."""
+    return {k: v for k, v in asdict(label).items() if label.visible or k in _HIDDEN}

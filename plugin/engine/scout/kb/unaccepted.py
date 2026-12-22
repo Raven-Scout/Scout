@@ -16,6 +16,7 @@ from pathlib import Path
 
 import yaml
 
+from scout import safe_write
 from scout.errors import KBError
 from scout.kb.privacy import (
     FROM_AGENTS,
@@ -102,7 +103,8 @@ def unaccepted_keys(vault: Path, reader: str, policy: Policy | None = None) -> f
         if not rel.lower().endswith(".md"):
             continue
         try:
-            text = (root / rel).read_bytes().decode("utf-8", errors="replace")
+            with safe_write.open_read(root / rel, follow_symlinks=True) as fh:
+                text = fh.read().decode("utf-8", errors="replace")
         except OSError:
             text = ""
         props, names = frontmatter_head_info(text)
