@@ -111,7 +111,6 @@ name: linear
 slot: cross-check
 mode: [consolidation, briefing]
 requires: linear
-runs_in: [laptop, agnes]
 ---
 
 ## Linear Cross-Check

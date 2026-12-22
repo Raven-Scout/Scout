@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
@@ -15,6 +18,8 @@ from scout.scripts.bootstrap import BootstrapConfig
 from scout.scripts.phase_assembly import parse_phase_file
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+OUT = Path("/work/out folder")
+SCOUTCTL = "/opt/scout/bin/scoutctl"
 HOSTED = ["calendar", "email", "github", "linear", "slack"]
 CONNECTORS = yaml.safe_load((PLUGIN_ROOT / "phases" / "agnes" / "connectors.yaml").read_text(encoding="utf-8"))
 
@@ -43,7 +48,7 @@ def _cfg(vault: Path, connectors: set[str], **overrides: object) -> BootstrapCon
 def _assemble(vault: Path, connectors: set[str], **kwargs: object) -> AssembledBriefing:
     root = kwargs.pop("plugin_root", PLUGIN_ROOT)
     assert isinstance(root, Path)
-    return assemble_briefing(_cfg(vault, connectors, **kwargs), plugin_root=root)
+    return assemble_briefing(_cfg(vault, connectors, **kwargs), plugin_root=root, out_dir=OUT, scoutctl=SCOUTCTL)
 
 
 def _overlay(vault: Path, text: str) -> None:
@@ -114,7 +119,9 @@ def test_every_tool_the_text_names_is_listed(full: AssembledBriefing) -> None:
         "### Verification Levels",
         "### Never Guess a Name or Acronym Expansion",
         "### Causal-Claim Gate",
-        "## Source Priority Principle",
+        "## The time this run covers",
+        "## How much to check",
+        "### Before You Run Finish",
         "## Privacy: owner-only and shared surfaces",
     ],
 )
@@ -123,7 +130,7 @@ def test_the_shared_rules_are_there_once(full: AssembledBriefing, rule: str) -> 
 
 
 def test_no_heading_appears_twice(full: AssembledBriefing) -> None:
-    """A sub-heading may come back under another heading: Email and Slack each have a "Synthesis"."""
+    """A sub-heading may come back under another heading."""
     prose = re.sub(r"^```.*?^```", "", full.text, flags=re.MULTILINE | re.DOTALL)
     headings: list[tuple[str, str]] = []
     parent = ""
@@ -165,8 +172,14 @@ def test_the_text_says_what_the_finish_step_checks(full: AssembledBriefing) -> N
 def test_a_disabled_connector_leaves_nothing_behind(tmp_path: Path) -> None:
     slack = _assemble(tmp_path, {"slack"})
     assert slack.connectors == ["slack"]
-    assert "## Slack Query" in slack.text and "## Slack Cross-Check" in slack.text
-    for heading in ("## Calendar Query", "## Email Query", "## Linear Query", "## GitHub", "## Calendar Cross-Check"):
+    assert "## Slack Query" in slack.text and "### How to Search Slack" in slack.text
+    for heading in (
+        "## Calendar Query",
+        "## Email Query",
+        "## Linear Query",
+        "## GitHub Query",
+        "## GitHub Cross-Check",
+    ):
         assert heading not in slack.text, heading
     for name in ("calendar", "email", "linear", "github"):
         for tool in CONNECTORS["connectors"][name]["tools"]:
@@ -181,6 +194,85 @@ def test_values_come_from_the_owners_config(tmp_path: Path) -> None:
     text = _assemble(tmp_path, set(HOSTED)).text
     for value in ("Alex Example", "alex@example.com", "U0EXAMPLE", "alex-example", "Europe/Prague", str(tmp_path)):
         assert value in text, value
+
+
+def test_the_commands_name_the_real_folder_and_command(tmp_path: Path, full: AssembledBriefing) -> None:
+    assert f'{SCOUTCTL} hosted finish --out "{OUT}" --trial' in full.text
+    assert "<output folder>" not in full.text
+    assert not re.search(r"(?<!/opt/scout/bin/)scoutctl", full.text), "a command the agent can't run as it is written"
+
+
+@pytest.mark.parametrize(
+    ("out", "command"),
+    [(Path("out"), SCOUTCTL), (OUT, ""), (OUT, "  "), (OUT, "scoutctl\nrm x"), (OUT, "`scoutctl`")],
+)
+def test_a_folder_or_command_the_text_cannot_use_is_an_error(tmp_path: Path, out: Path, command: str) -> None:
+    with pytest.raises(ConfigError, match="output folder|scoutctl command"):
+        assemble_briefing(_cfg(tmp_path, set()), plugin_root=PLUGIN_ROOT, out_dir=out, scoutctl=command)
+
+
+def test_an_unknown_placeholder_is_an_error(plugin_copy: Path, tmp_path: Path) -> None:
+    _append(plugin_copy, "agnes/briefing.md", _SECTION.replace("action-items", "write") + "In {{OUTPUT_FOLDER}}.\n")
+    with pytest.raises(ConfigError, match="OUTPUT_FOLDER"):
+        _assemble(tmp_path, set(), plugin_root=plugin_copy)
+
+
+def test_the_limit_leaves_room_to_finish(full: AssembledBriefing) -> None:
+    assert "at most 200 calls" in full.text and "At about 170 calls, stop checking and finish" in full.text
+
+
+def test_the_parts_that_only_repeat_a_rule_stay_on_the_laptop(full: AssembledBriefing) -> None:
+    for part in ("Calendar Cross-Check", "Linear Cross-Check", "Slack Cross-Check", "### Synthesis"):
+        assert part not in full.text
+    for part in ("## Source Priority Principle", "## Task Surface-Rule Triggers", "Never fan a causal claim out"):
+        assert part not in full.text
+    assert "## GitHub Cross-Check" in full.text
+
+
+def _block(text: str, heading: str) -> str:
+    """The first shell block under ``heading``."""
+    return text.split(heading, 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+
+
+@pytest.mark.parametrize(("days", "back"), [(0, 1), (1, None), (3, None), (30, 7)])
+def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing, days: int, back: int | None) -> None:
+    """24 hours at least, 7 days at most, and in between the start of the previous list's day."""
+    now = datetime.now(ZoneInfo("Europe/Prague"))
+    listed = (now - timedelta(days=days)).date()
+    command = _block(full.text, "## The time this run covers").replace("YYYY-MM-DD", str(listed), 1)
+    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True)
+    start = datetime.fromisoformat(done.stdout.split()[-2])
+    if back is None:
+        assert (start.date(), start.hour, start.minute) == (listed, 0, 0)
+    else:
+        assert abs(now - timedelta(days=back) - start) < timedelta(minutes=5)
+
+
+@pytest.mark.parametrize(
+    ("previous", "expected"),
+    [
+        (
+            "- [ ] [#KEPT] **One**\n- [ ] [#LOST] **Two**\n- [ ] [#DONE] **Three**\n- [x] [#OLD] **Four**\n",
+            ["3 open tags in the previous list", "missing: [#LOST]"],
+        ),
+        ("", ["0 open tags in the previous list"]),
+    ],
+)
+def test_the_check_before_finish_names_a_dropped_item(tmp_path: Path, previous: str, expected: list[str]) -> None:
+    out = tmp_path / "my out"
+    out.mkdir()
+    (out / "actions.md").write_text(
+        "- [ ] [#KEPT] **One**\n  - Refs: [#LOST]\n- [x] [#DONE] **Three**\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "previous.md").write_text(previous, encoding="utf-8")
+    fake = tmp_path / "scoutctl"
+    fake.write_text(f'#!/bin/sh\ncat "{tmp_path}/previous.md"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    text = assemble_briefing(_cfg(tmp_path, set()), plugin_root=PLUGIN_ROOT, out_dir=out, scoutctl=str(fake)).text
+    command = _block(text, "### Before You Run Finish")
+    done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=False)
+    assert [line.strip() for line in done.stdout.splitlines()] == expected, done.stderr
 
 
 # --- what is left out is said ---------------------------------------------------------------------------------
@@ -230,7 +322,9 @@ def test_the_owners_rules_are_added_as_written(tmp_path: Path) -> None:
     assert out.warnings == []
     assert out.text.index("Put the training plan") < out.text.index("hosted finish --out")
 
-    bare = assemble_briefing(_cfg(tmp_path, {"slack"}), plugin_root=PLUGIN_ROOT, overlay=False)
+    bare = assemble_briefing(
+        _cfg(tmp_path, {"slack"}), plugin_root=PLUGIN_ROOT, out_dir=OUT, scoutctl=SCOUTCTL, overlay=False
+    )
     assert "training plan" not in bare.text
 
 
@@ -384,7 +478,7 @@ def test_a_laptop_path_becomes_the_hosted_one(plugin_copy: Path, tmp_path: Path)
     line = "Run scripts/scoutctl kb files, read (`.scout-cache/session-context.json`) and .scout-cache/kb-filter.md.\n"
     _append(plugin_copy, "core/action-items.md", _SECTION + line)
     text = _assemble(tmp_path, set(), plugin_root=plugin_copy).text
-    assert "Run scoutctl kb files, read (`session-context.json`) and kb-filter.md." in text
+    assert f"Run {SCOUTCTL} kb files, read (`session-context.json`) and kb-filter.md." in text
 
 
 @pytest.mark.parametrize("name", ["agnes/briefing.md", "core", *(f"core/{f}.md" for f in ("privacy", "git-setup"))])

@@ -173,7 +173,24 @@ Any statement asserting that one issue / PR / metric / event **caused, contribut
 2. If no source states it but the inference is useful → write it with a **`[speculative]`** marker and the basis ("timing overlap", "same author") so {{USER_NAME}} can weigh it.
 3. If you can do neither → **drop the causal framing** and report the two facts independently.
 
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+---
+
 Never fan a causal claim out to multiple KB surfaces (project file + people + DM) off a single unverified inference — re-verify before propagating, or one speculative link becomes "established fact" across the KB.
+
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 ### Fact-Check Pass + Citations for Consequential Claims
 
@@ -227,15 +244,6 @@ The KB's value depends on its graph being connected. Rules:
 
 ***
 
----
-phase: core
-name: kb-management
-slot: kb-guidelines
-mode: [briefing, consolidation, dreaming]
-requires: null
-runs_in: [laptop, agnes]
----
-
 ## Source Priority Principle
 
 **Lead signals for {{USER_NAME}}'s own work: Linear → Claude Code sessions → GitHub.** These are {{USER_NAME}}'s primary work surfaces, so they are the **lead/primary** sources for the consolidation delta-scan and for ordering the run summary: scan them first and most deeply, and lead the DM with what they show. Messaging (Slack), email, calendar, and meeting transcripts are **corroborating** signals layered on top.
@@ -243,13 +251,5 @@ runs_in: [laptop, agnes]
 **No source is taken as fact without corroboration.** Lead-source priority governs *what to scan first and what to headline* — it does NOT mean a Linear/CC/GitHub datum is true by itself. Every consequential claim, from any source including the existing KB, must still be verified against a primary source before it is stated as fact (see the Fact-Check Pass and Verification Levels). Priority orders attention; it does not bypass verification.
 
 **The existing KB is NOT trusted as fact.** It contains information written by previous runs that may be incorrect, incomplete, or outdated. Every run should treat KB content as "claims to verify" rather than "facts to preserve." When you encounter a claim (e.g., "Person X built the Y feature"), ask: can I confirm this from at least one live source? If not, flag it as unverified or correct it if you find contradicting evidence.
-
----
-phase: core
-name: kb-management
-slot: kb-guidelines
-mode: [briefing, consolidation, dreaming]
-requires: null
----
 
 **{{USER_NAME}}'s own actions are the most important signal.** What {{USER_NAME}} has actually DONE (messages sent, meetings cancelled, DMs written, PRs submitted, code committed) always takes priority over what meeting notes SAY they should do.

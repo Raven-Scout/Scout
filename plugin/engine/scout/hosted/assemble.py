@@ -37,7 +37,7 @@ _START = (
     (("core", "privacy"),),
     (("core", "setup"),),
     (("agnes", "read"), ("connectors", "query"), ("connectors", "inbound-scan"), ("agnes", "query")),
-    (("core", "cross-check"), ("agnes", "cross-check"), ("connectors", "cross-check")),
+    (("core", "cross-check"), ("agnes", "cross-check")),
     (("agnes", "kb-guidelines"), ("core", "kb-guidelines")),
     (("core", "action-items"),),
 )
@@ -51,7 +51,8 @@ _PER_CONNECTOR = {("agnes", "query")}  # with every place in ``connectors``: onl
 _PATHS = {
     ".scout-cache/session-context.json": "session-context.json",
     ".scout-cache/kb-filter.md": "kb-filter.md",
-    "scripts/scoutctl": "scoutctl",
+    "scripts/scoutctl": "{{SCOUTCTL}}",
+    "scoutctl": "{{SCOUTCTL}}",
 }
 
 _VAR = re.compile(r"\{\{(\w+)\}\}")
@@ -205,8 +206,17 @@ def _local_rules(overlay: brain_overlay.Overlay, user: str) -> str:
     return "\n\n".join([intro, *(f.text for f in overlay.files)])
 
 
-def assemble_briefing(cfg: BootstrapConfig, *, plugin_root: Path, overlay: bool = True) -> AssembledBriefing:
-    """The text an agent on Agnes follows for ``cfg``'s briefing; ``overlay=False`` leaves the owner's rules out."""
+def assemble_briefing(
+    cfg: BootstrapConfig, *, plugin_root: Path, out_dir: Path, scoutctl: str, overlay: bool = True
+) -> AssembledBriefing:
+    """The text an agent on Agnes follows for ``cfg``'s briefing; ``overlay=False`` leaves the owner's rules out.
+
+    The text gives its commands ready to run: ``out_dir`` is the output folder, and ``scoutctl`` the command, quoted
+    for a shell. The agent runs them from the notes folder, so ``out_dir`` must be absolute."""
+    if not out_dir.is_absolute():
+        raise ConfigError(f"the output folder must be an absolute path, not {out_dir}")
+    if not scoutctl.strip() or "\n" in scoutctl or "`" in scoutctl:
+        raise ConfigError(f"the scoutctl command must be one line without backticks, not {scoutctl!r}")
     phases = plugin_root / "phases"
     tools = _load_tools(phases / "agnes" / "connectors.yaml")
     active = [c for key, c in sorted(tools.connectors.items()) if key in cfg.enabled_connectors]
@@ -218,7 +228,7 @@ def assemble_briefing(cfg: BootstrapConfig, *, plugin_root: Path, overlay: bool 
         if not (file := phases / "connectors" / f"{c.key}.md").is_file():
             raise ConfigError(f"{file} is missing, and {c.key} is on")
     placed = _sections(phases, {c.key for c in active}, tools.connectors.keys())
-    vars_ = _template_vars(cfg)
+    vars_ = {**_template_vars(cfg), "OUT_DIR": str(out_dir), "SCOUTCTL": scoutctl}
     used = {name for _, s in placed for name in _VAR.findall(s.body)}
     if unknown := sorted(used - vars_.keys()):
         raise ConfigError(f"the Agnes briefing uses {', '.join(unknown)}, which no setting fills")

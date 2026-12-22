@@ -152,6 +152,14 @@ Also search sent mail from the past 24 hours using `from:{{USER_EMAIL}}`. This r
 - Active threads where {{USER_NAME}} is waiting for a reply
 - Deliverables sent (which may correspond to completed action items)
 
+---
+phase: connector
+name: email
+slot: query
+mode: [briefing]
+requires: email
+---
+
 ### Synthesis
 
 For each email finding:

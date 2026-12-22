@@ -110,7 +110,6 @@ name: calendar
 slot: cross-check
 mode: [consolidation, briefing]
 requires: calendar
-runs_in: [laptop, agnes]
 ---
 
 ## Calendar Cross-Check

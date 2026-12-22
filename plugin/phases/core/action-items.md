@@ -388,7 +388,7 @@ runs_in: [agnes]
 
 ### Hard Rule — The Backlog and the Budget
 
-The action list holds today's work: 🔴, personal tasks, and the 🟡 and 🟢 tasks due within 14 days (overdue counts as due). The other open tasks are in `action-items/backlog.md` in the notes folder, if there is one: read it too. Bring a backlog task into your list when this run found new evidence on it, or when it is now due within 14 days. Leave the rest there, and say how many in one line right under the 🟡 heading: `Backlog: N more open tasks`. That line counts the backlog file only: an item the previous list shows stays in yours, whatever its date.
+Your list holds every open item of the previous list and every new one, also those with a far date or none. Older open tasks can be in `action-items/backlog.md` in the notes folder: if it is there, read it too. Bring a backlog task into your list when this run found new evidence on it, or when it is now due within 14 days (overdue counts as due). Leave the rest there, and say how many in one line right under the 🟡 heading: `Backlog: N more open tasks`.
 
 ---
 phase: core
@@ -615,9 +615,26 @@ For each entity the script returns:
 
 **Do not write "quiet window" / "nothing material" framing until the `due`/`overdue` list is exhausted** — a `weekly:friday` cadence is by definition material on a Friday.
 
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+---
+
 ## Task Surface-Rule Triggers (briefing AND every consolidation)
 
 Paired with the recurring-task step above: nothing else pulls an otherwise-idle task onto the list when its trigger goes live. Surface as an action item every `live` task in `surface_triggers`, and each `judge` task whose condition fires this run: *this run's own* connector scan or computed watch value shows it (a schedule change, a budget/threshold anomaly), or the date distance you compute says so, at its `surface` priority (default 🟡; 🔴 when `always_visible_if` fires, per the render rule) — with **explicit transition framing drawn from the entity** (e.g. *"Final week — N days to the [date] deadline: \<render the entity's prep-task list\>"*), never as a bare day-counter buried in a header. **Forbid "nothing hard-due / quiet day" framing while any task's trigger window is live.** A declared trigger that never fires because no step computed it is a silent-miss bug, not a quiet day.
+
+---
+phase: core
+name: action-items
+slot: action-items
+mode: [briefing, consolidation]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 ## Continuity Analysis (briefing)
 

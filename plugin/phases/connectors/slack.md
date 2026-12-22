@@ -126,6 +126,14 @@ Gather Slack context for the briefing. Check the past 24 hours of activity.
 4. **Messages FROM {{USER_NAME}}**: Search for messages sent by {{USER_NAME}} in the past 24 hours. This reveals what's already been dealt with — critical for avoiding stale action items.
 5. **Thread participation**: Check threads where {{USER_NAME}} has replied. If {{USER_NAME}} replied in a thread about a topic, that topic is likely in-progress or handled.
 
+---
+phase: connector
+name: slack
+slot: query
+mode: [briefing]
+requires: slack
+---
+
 ### Synthesis
 
 For each finding, note whether it's:
@@ -140,7 +148,6 @@ name: slack
 slot: cross-check
 mode: [consolidation, briefing]
 requires: slack
-runs_in: [laptop, agnes]
 ---
 
 ## Slack Cross-Check
