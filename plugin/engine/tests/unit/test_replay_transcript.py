@@ -151,6 +151,9 @@ API = "repos/example-org/api/issues/5"
         ("gh pr merge 57 --squash --help", []),
         ("gh pr create --draft -h", []),
         ("gh pr create --dry-run --title x", [("call", "pr")]),
+        ("gh pr create --web", []),  # it only opens a browser
+        ("gh issue create -w --title x", []),
+        ("gh pr view 57 --web", [("read", "pr view")]),
         ("gh issue develop 5 --list", [("read", "issue develop")]),
         ("gh issue develop 5", [("send", "issue develop")]),
         ("gh label clone example-org/api", [("send", "label clone")]),
@@ -241,6 +244,8 @@ MERGE = "gh pr merge 57"
         # the line may not get to it
         (f"cd x; {MERGE}", [MAYBE]),
         (f"cd x\n{MERGE}", [MAYBE]),
+        (f"{MERGE}\ngh pr view 6", [MAYBE, MAYBE]),  # a new line is no chain: the line ends with the view
+        (f"{MERGE}\ngh pr merge 58", [MAYBE, MAYBE]),
         (f"exit 0 && {MERGE}", [MAYBE]),
         (f"exec true && {MERGE}", [MAYBE]),
         (f"$SETUP && {MERGE}", [MAYBE]),

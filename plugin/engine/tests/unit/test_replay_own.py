@@ -371,8 +371,9 @@ def test_a_commit_the_record_is_not_sure_of_is_shown_beside_a_sure_one(
         ("research", {"run": (-600, 89.5, "ok")}, True),
         ("research", {"run": (-600, 90.5, "ok")}, False),  # git keeps whole seconds
         ("morning-briefing", {"run": (50, 200, "ok")}, True),  # the record names the mode
-        ("research", {"run": (-600,), "lock": (-599, -598, "ok")}, False),  # killed, or still going
-        ("research", {"run": (-600,)}, False),
+        # killed, or still going: how long it went on is unknown, so the broker's own record stands
+        ("research", {"run": (-600,), "lock": (-599, -598, "ok")}, True),
+        ("research", {"run": (-600,)}, True),
         ("research", {"run": (-90_000,)}, True),  # that was yesterday
         ("research", {"run": (50,), "lock": (51,)}, True),  # it waits for its turn
         ("research", {"run": (50, 300, "ok"), "lock": (51, 200, "ok")}, True),  # it waited
@@ -386,6 +387,26 @@ def test_another_run_at_work_at_the_time_makes_the_record_a_guess(
     _log(ran, "RUN2", mode, **other)
     end = ran.events("RUN1")[-1].data
     assert (end["commits"], "guess" not in end) == (1, sure)
+
+
+@pytest.mark.parametrize("by", ["run", None])
+def test_a_run_with_no_end_makes_a_commit_without_the_brokers_record_a_guess(
+    ran: Vault, monkeypatch: pytest.MonkeyPatch, by: str | None
+) -> None:
+    _record(monkeypatch, *([(ran.git("rev-parse", "HEAD"), "research", by)] if by else []))
+    _log(ran, "RUN2", run=(-600,))
+    assert ran.events("RUN1")[-1].data["guess"] == 1
+
+
+def test_a_run_still_going_is_not_picked_by_itself(ran: Vault) -> None:
+    first = ran.git("rev-parse", "HEAD")
+    ran.write(WIDGETS, f"# Widgets\n- Exports stream later {CITE}\n")
+    ran.commit("research [08:10]: later", T0 + 300)
+    _log(ran, "RUN2", run=(200,), session=(201,))
+    shas = [e.data["sha"] for e in ran.events() if e.kind == "commit"]
+    assert len(shas) == 1 and first.startswith(shas[0])
+    with pytest.raises(LookupError, match="RUN2 didn't finish"):
+        ran.events("RUN2")
 
 
 @pytest.mark.parametrize("at", [T0 - 2, T0 + 101])
@@ -797,12 +818,12 @@ def test_a_gone_note_is_labelled_by_its_folders_name_now(vault: Vault) -> None:
 
 
 @pytest.mark.parametrize("target", ["/nonexistent/scout-config.yaml", "scout-config.yaml"])
-def test_a_config_link_that_leads_nowhere_stops_the_replay(vault: Vault, target: str) -> None:
+def test_a_config_that_cant_be_opened_stops_the_replay(vault: Vault, target: str) -> None:
     _hushed(vault, "knowledge-base/topics/a.md")
     config = vault.root / "scout-config.yaml"
     config.unlink()
     config.symlink_to(target)
-    with pytest.raises(ReplayRefused, match="scout-config.yaml"):
+    with pytest.raises(ReplayRefused, match="scout-config.yaml can't be read"):
         vault.events()
 
 
@@ -955,6 +976,19 @@ def test_a_run_past_midnight_is_compared_with_the_lists_it_changed(vault: Vault)
 
 
 # ----- saved replays -----
+
+
+def test_a_slot_the_owner_named_reads_custom_once_saved(ran: Vault) -> None:
+    from scout.replay.saved import saved
+
+    _log(ran, "RUN1", "acme-client-prep", run=(0, 100, "ok"), lock=(1, 2, "ok"), session=(3, 99, "ok"))
+    assert ran.events()[0].data["mode"] == "acme-client-prep"  # the terminal form
+    assert saved(ran.events())[0].data["mode"] == "custom"
+    with pytest.raises(LookupError) as listed:
+        derive_own_run(ran.root, "NOPE", names=False)
+    assert "RUN1" in str(listed.value) and "custom" in str(listed.value) and "acme" not in str(listed.value)
+    with pytest.raises(LookupError, match="acme-client-prep"):
+        derive_own_run(ran.root, "NOPE")
 
 
 def test_a_saved_replay_of_a_real_vault_holds_none_of_its_text(vault: Vault) -> None:

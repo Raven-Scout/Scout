@@ -350,6 +350,8 @@ def _gh_call(words: Sequence[str]) -> Call | None:
     if group not in _GH_GROUPS:
         return Call("github", "call", "gh")
     word = rest[1] if len(rest) > 1 else ""
+    if word == "create" and {"--web", "-w"} & set(rest):
+        return None  # it only opens a browser, where the person creates it or not
     if group == "search":
         return Call("github", "read", f"search {word}" if word in _GH_SEARCHES else "search")
     kind = "read" if word in _GH_READS else "send" if word in _GH_SENDS else "call"

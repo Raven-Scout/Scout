@@ -4,8 +4,8 @@
   run as a file to play later. Both files are readable only by you, and neither can be written inside the vault.
   - **Its text stays in your terminal.** There the replay shows claim lines, note names, item titles and commit
     subjects, after a warning. A saved replay (`record`, `--svg`, or output into a file or a pipe) holds none of that:
-    only counts, the run's kind and times, connector names, kinds of step, markers and commit SHAs. No switch puts
-    the text back.
+    only counts, the run's kind and times, connector names, kinds of step, markers and commit SHAs. A slot you named
+    yourself shows as "custom". No switch puts the text back.
   - **Which run.** The latest run that finished and made a commit. A run that was skipped or only waited for another
     is never picked by itself, and a run counts from when it got the vault, so another run's work is never shown as
     its own.
@@ -19,8 +19,8 @@
     under `personal/`, notes marked private or local-only, notes shared with you, and notes that have moved or gone
     since. It also leaves out Personal sections of the daily list, and lines that link to or name a private note or
     hold something that looks like a credential. A commit that touches any such file shows as "vault update". When
-    anything is left out, the last line says "some left out". Privacy
-    settings that can't be read stop the replay.
+    anything is left out, the last line says "some left out". Damaged
+    privacy settings stop the replay.
   - **What it read** comes from every session of the run and their subagents. When a session is no longer on this
     machine, the replay says that the reads are unknown, or "at least" how many there were. A `gh` command counts as
     sent only when its line's exit status is its own; any other reads "may not have run or may have failed".

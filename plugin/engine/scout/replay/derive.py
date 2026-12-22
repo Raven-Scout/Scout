@@ -31,7 +31,6 @@ _MODE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _STATUS = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # How a run ends that wasn't skipped. Any other word says why it was (scout_record_skip in scripts/scout-lock.sh).
 _NOT_SKIPPED = frozenset({"ok", "failed", "error", "unknown", "unfinished"})
-_UNFINISHED_S = 24 * 3600.0  # a run with no end was killed or is still going: for how long is a guess, on the long side
 
 
 @dataclass(frozen=True)
@@ -42,7 +41,7 @@ class RunWindow:
     end: float
     asked: float = 0.0  # when it was started
     worked: bool = True  # False: it was skipped, or never got the lock
-    ended: bool = True  # False: the log has no end for it, and ``end`` is a guess
+    ended: bool = True  # False: the log has no end for it (killed, or still going), and ``end`` is its start
 
 
 def _ts(value: Any) -> float | None:
@@ -102,7 +101,7 @@ def _window(run: dict[str, Any]) -> RunWindow:
         mode=_word(run["mode"], "run"),
         status=status if status != "ok" else _word(run.get("outcome"), "unknown", _STATUS),
         start=run.get("lock") or run.get("session") or run["asked"],
-        end=run["end"] if ended else run["asked"] + _UNFINISHED_S,
+        end=run["end"] if ended else run["asked"],
         asked=run["asked"],
         worked=not waited and status in _NOT_SKIPPED,
         ended=ended,

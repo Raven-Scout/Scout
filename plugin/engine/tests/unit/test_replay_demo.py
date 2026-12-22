@@ -11,6 +11,7 @@ from pathlib import Path
 
 from scout.replay.events import read_events
 from scout.replay.render import to_svg
+from scout.replay.saved import DEMO_SHA256, is_demo
 from tests.eval.harness.scrub import EVAL_ROOT, load_allowlist, scan
 
 REPO = Path(__file__).resolve().parents[4]
@@ -24,6 +25,15 @@ def test_demo_events_exist_and_tell_the_story() -> None:
     kinds = {e.kind for e in events}
     assert {"run", "read", "claim", "commit", "end"} <= kinds
     assert events[0].data["label"] == "demo vault · invented data"
+
+
+def test_the_demo_is_known_by_its_bytes() -> None:
+    """Only the committed demo plays with its text (`scoutctl replay play`), so a new one needs its new hash."""
+    import hashlib
+
+    now = hashlib.sha256(EVENTS.read_bytes()).hexdigest()
+    assert is_demo(EVENTS.read_bytes()), f'docs/demo/replay/replay-demo.jsonl changed: set DEMO_SHA256 = "{now}"'
+    assert DEMO_SHA256 == now
 
 
 def test_demo_events_scan_clean() -> None:

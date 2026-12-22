@@ -131,7 +131,8 @@ def _layout(event: ReplayEvent) -> list[Span]:
         n = int(d.get("n", 1))
         what = str(d.get("what", "")) + (f" ×{n}" if n > 1 else "")
         # How it failed comes before what it was, so a narrow terminal can't cut it off.
-        failure = [(f"{error if isinstance(error, str) else 'failed'}: ", "contradicted")] if error else []
+        said = f"{error if isinstance(error, str) else 'failed'}{': ' if d.get('what') else ''}"
+        failure = [(said, "contradicted")] if error else []
         return [at, (f"{verb:<5}  ", "dim"), (f"{d.get('connector', ''):<10} ", "read"), *failure, (what, "plain")]
     if event.kind == "claim":
         tag = str(d.get("tag"))

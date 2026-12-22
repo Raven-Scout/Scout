@@ -40,6 +40,7 @@ def _file(tmp_path: Path) -> Path:
 def test_play_into_a_pipe_is_plain_whole_and_immediate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
     monkeypatch.setattr("scout.replay.render.play", lambda _e, **options: seen.update(options) or play(_e, **options))
+    monkeypatch.setattr("scout.replay.saved.is_demo", lambda _data: True)  # a demo, so its text shows
     path = tmp_path / "long.jsonl"
     write_events(path, [*EVENTS, ReplayEvent(9.0, "commit", {"sha": "a", "subject": "x" * 300})])
     result = runner.invoke(app, ["replay", "play", str(path)])
@@ -197,7 +198,7 @@ def own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     seen = [ReplayEvent(0.0, "run", {**EVENTS[0].data, "label": "your vault"}), *EVENTS[1:]]
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda given, run_id: seen if given == vault else [])
+    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda given, run_id, **_: seen if given == vault else [])
     monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
     return vault
 
@@ -210,13 +211,14 @@ def test_replay_plays_the_vaults_latest_run(own: Path) -> None:
 
 
 PLANTED = "zq7planted"
+SLOT = "acme-client-prep"  # a slot the owner named
 
 
 @pytest.fixture
 def planted(own: Path, monkeypatch: pytest.MonkeyPatch) -> list[ReplayEvent]:
     """The vault's latest run, with text from the vault in every field that may hold some."""
     seen = [
-        ReplayEvent(0.0, "run", {"mode": "research", "date": "2026-12-18", "label": f"your vault {PLANTED}1"}),
+        ReplayEvent(0.0, "run", {"mode": SLOT, "date": "2026-12-18", "label": f"your vault {PLANTED}1"}),
         ReplayEvent(1.0, "read", {"connector": "github", "what": f"{PLANTED}2/api#5"}),
         ReplayEvent(
             2.0, "claim", {"tag": "cited", "text": f"{PLANTED}3", "note": f"projects/{PLANTED}4/x", "sources": 1}
@@ -226,7 +228,7 @@ def planted(own: Path, monkeypatch: pytest.MonkeyPatch) -> list[ReplayEvent]:
         ReplayEvent(5.0, "commit", {"sha": "f42a4ca", "subject": f"research [08:01]: {PLANTED}7", "files": 1}),
         ReplayEvent(9.0, "end", {"duration_s": 9, "reads": 1, "claims": 1, "commits": 1, PLANTED: f"{PLANTED}8"}),
     ]
-    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda given, run_id: seen if given == own else [])
+    monkeypatch.setattr("scout.replay.own.derive_own_run", lambda given, run_id, **_: seen if given == own else [])
     return seen
 
 
@@ -236,14 +238,25 @@ def test_a_replay_of_the_vault_leaves_the_terminal_without_its_text(planted: lis
     for args in (["--svg", str(svg)], ["record", "-o", str(events)], [], ["--run", "RUN1"], ["play", str(events)]):
         result = runner.invoke(app, ["replay", *args])
         assert result.exit_code == 0, (args, result.output)
-        assert PLANTED not in result.stdout and PLANTED not in result.stderr, args
+        assert all(t not in result.stdout + result.stderr for t in (PLANTED, SLOT)), args
         assert "leave out note text and names" in result.stderr or args[0] == "play", args
         assert ("reading the run from your vault" in result.stderr) == (args[:1] != ["play"]), args
     result = runner.invoke(app, ["replay", "play", str(events), "--svg", str(svg), "--force"])
     assert result.exit_code == 0 and "commit f42a4ca" in result.stdout + svg.read_text(encoding="utf-8")
     for written in (events, svg):
-        assert PLANTED not in written.read_text(encoding="utf-8")
-    assert "research" in events.read_text(encoding="utf-8")
+        assert all(t not in written.read_text(encoding="utf-8") for t in (PLANTED, SLOT))
+    assert '"mode": "custom"' in events.read_text(encoding="utf-8")
+
+
+def test_the_list_of_runs_names_no_slot_outside_a_terminal(own: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[bool] = []
+
+    def derive(given: Path, run_id: str | None, *, names: bool = True) -> list[ReplayEvent]:
+        asked.append(names)
+        raise LookupError("no finished run has that id")
+
+    monkeypatch.setattr("scout.replay.own.derive_own_run", derive)
+    assert runner.invoke(app, ["replay", "--run", "NOPE"]).exit_code != 0 and asked == [False]
 
 
 def test_a_recording_that_still_holds_text_plays_without_it(own: Path, tmp_path: Path) -> None:
@@ -276,15 +289,31 @@ class _Context:
     invoked_subcommand = None
 
 
-def test_the_harness_demo_keeps_its_text(tmp_path: Path) -> None:
-    """Its data is invented: only the eval harness's own label lets text through."""
-    demo = tmp_path / "demo.jsonl"
-    write_events(demo, [ReplayEvent(0.0, "run", {"label": "demo vault · invented data"}), *EVENTS[1:]])
+DEMO = Path(__file__).resolve().parents[4] / "docs" / "demo" / "replay" / "replay-demo.jsonl"
+
+
+def test_the_readmes_demo_keeps_its_text(tmp_path: Path) -> None:
+    """Its data is invented. It is known by its bytes: a copy plays the same, wherever it is."""
+    copy = tmp_path / "copy.jsonl"
+    copy.write_bytes(DEMO.read_bytes())
     for args in ([], ["--svg", str(tmp_path / "x.svg")]):
-        result = runner.invoke(app, ["replay", "play", str(demo), *args])
+        result = runner.invoke(app, ["replay", "play", str(copy), *args])
         assert result.exit_code == 0 and "leave out" not in result.stderr
-    assert "PROJ-1207" in runner.invoke(app, ["replay", "play", str(demo)]).stdout
-    assert "PROJ-1207" in (tmp_path / "x.svg").read_text(encoding="utf-8")
+    assert "example-org/api#57" in runner.invoke(app, ["replay", "play", str(copy)]).stdout
+    assert "example-org/api#57" in (tmp_path / "x.svg").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", ["label", "one byte"])
+def test_a_recording_that_only_says_it_is_the_demo_plays_without_text(tmp_path: Path, change: str) -> None:
+    path = tmp_path / "made.jsonl"
+    if change == "label":
+        write_events(path, EVENTS)  # the demo's label, the vault's text
+    else:
+        path.write_bytes(DEMO.read_bytes().replace(b"example-org/api#57", b"example-org/api#58"))
+    for args in ([], ["--svg", str(tmp_path / "x.svg")]):
+        result = runner.invoke(app, ["replay", "play", str(path), *args])
+        assert result.exit_code == 0 and "PROJ-1207" not in result.stdout and "api#5" not in result.stdout
+    assert "PROJ-1207" not in (svg := (tmp_path / "x.svg").read_text(encoding="utf-8")) and "api#5" not in svg
 
 
 def test_a_scheduled_run_does_not_replay_the_vault(own: Path, monkeypatch: pytest.MonkeyPatch) -> None:

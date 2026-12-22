@@ -8,8 +8,9 @@ Everything a replay prints from the vault passes one :class:`Gate`:
 - **A line** is shown only if every note it links to may be shown, it names no private note (the engine's own
   outbound check), and it holds nothing that looks like a credential. Home folders are masked.
 
-It fails closed: a policy or a record of shared notes that can't be read stops the replay. It can't see a
-paraphrase, so the command still asks the owner to read a replay before sharing it. It never writes to the vault.
+It fails closed: damaged privacy settings, or a record of shared notes that can't be read, stop the replay. It
+can't see a paraphrase, which is one reason a replay that leaves the terminal holds no text (scout.replay.saved). It
+never writes to the vault.
 """
 
 from __future__ import annotations
@@ -102,11 +103,11 @@ class Gate:
         revs = list(revs)
         config = paths.config_path(root)
         if config.is_symlink() and not config.exists():
-            raise ReplayRefused("scout-config.yaml is a link that leads nowhere, so nobody can tell what may be shown")
+            raise ReplayRefused("scout-config.yaml can't be read, so nothing can be replayed")
         policy = privacy.load_policy(root)
         if _POLICY_UNREADABLE & set(policy.warnings):
             raise ReplayRefused(
-                "the privacy settings in scout-config.yaml can't be read, so nothing can be replayed; "
+                "scout-config.yaml can't be read, so nothing can be replayed; "
                 "`scoutctl kb classify` shows what is wrong"
             )
         labels = all_labels(root, policy, persist=False)

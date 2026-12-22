@@ -2,15 +2,18 @@
 
 A replay written to a file, an SVG, a pipe or anything else that isn't a terminal holds no text from the vault: no
 claim, item or queue text, no note, file, folder or project names, no commit subjects, and no arguments of the run's
-calls. It keeps counts, the run's kind and times, connector names, kinds of step and commit SHAs.
+calls. It keeps counts, the run's kind and times, connector names, kinds of step and commit SHAs. A run's kind is
+Scout's own name for it; a slot the owner named reads "custom".
 
 It is an allow-list. Each saved event is built from the fields below, and only from values of the kind that field
 holds (a count, a SHA, one of a fixed set of words), so a field added to the events later stays out of saved replays
-until it is added here. Nothing puts the text back.
+until it is added here. Nothing puts the text back. The one recording that keeps its text is the README's demo,
+which is invented data, and it is known by its bytes, not by anything it says about itself.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Callable, Sequence
@@ -23,7 +26,21 @@ from scout.replay.vault_diff import MARKERS
 SAVED_LABEL = "note text and names left out"
 WARNING = "This replay may show private notes. Saved replays leave them out."
 
-_MODE = re.compile(r"[a-z][a-z-]{0,39}")
+# Scout's own kinds of run: the slots and slot types it ships, its one-off runs, the defaults of its runners, and
+# "run" for a log that names none. Any other mode is a slot the owner named, and reads "custom".
+# tests/unit/test_replay_saved.py keeps this in step with scout.schedule and the runner templates.
+MODES = frozenset(
+    {
+        *("morning-briefing", "weekend-briefing", "dreaming-evening", "dreaming-nightly", "dreaming-weekend-morning"),
+        *("morning-consolidation", "midday-consolidation", "afternoon-consolidation", "evening-consolidation"),
+        *("briefing", "consolidation", "dreaming", "research", "manual"),
+        *("briefing-oneoff", "consolidation-oneoff", "dreaming-oneoff", "research-oneoff"),
+        *("dreaming-manual", "research-manual", "respond", "run"),
+    }
+)
+CUSTOM = "custom"
+# The sha256 of docs/demo/replay/replay-demo.jsonl. tests/unit/test_replay_demo.py says the new value when it changes.
+DEMO_SHA256 = "660ae058f6d3eab7bc1f3ec0329f393db5fd8892191d24faaa87371620d4c2b7"
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SHA = re.compile(r"[0-9a-f]{7,40}")
 _TAGS = frozenset(MARKERS)
@@ -64,6 +81,16 @@ def _shaped(pattern: re.Pattern[str]) -> Check:
     return lambda value: value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 
+def mode_name(value: Any) -> str | None:
+    """A run's kind as a saved replay shows it: Scout's own name for it, else ``custom``."""
+    return None if not isinstance(value, str) else value if value in MODES else CUSTOM
+
+
+def is_demo(data: bytes) -> bool:
+    """Whether ``data`` is the README's demo recording, whose data is invented: the one that keeps its text."""
+    return hashlib.sha256(data).hexdigest() == DEMO_SHA256
+
+
 def _status(value: Any) -> str | None:
     return None if value is None else value if isinstance(value, str) and value in _STATUSES else "unknown"
 
@@ -94,7 +121,7 @@ _CALL: dict[str, Check] = {
     "n": _count,
 }
 FIELDS: dict[str, dict[str, Check]] = {
-    "run": {"mode": _shaped(_MODE), "date": _shaped(_DATE), "guess": _guess},
+    "run": {"mode": mode_name, "date": _shaped(_DATE), "guess": _guess},
     "read": _CALL,
     "send": _CALL,
     "draft": _CALL,

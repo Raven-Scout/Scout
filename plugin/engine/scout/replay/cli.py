@@ -3,7 +3,8 @@
 On its own it plays the vault's latest run. In a terminal it shows the run's text, after a warning. A replay of your
 vault that goes anywhere else (a file, an SVG, a pipe) is saved, and holds no text from the vault
 (scout.replay.saved). A recording is an events file made from a run of the vault, or of the eval harness, which works
-on a vault of invented data; the README's replay is one of those (docs/demo/record-replay.sh).
+on a vault of invented data; the README's replay is one of those (docs/demo/record-replay.sh), and the one recording
+`play` shows with its text.
 
 Top-level imports stay minimal (Typer + stdlib); the work is imported inside each command so scoutctl
 startup is unaffected (tests/perf/test_no_heavy_imports.py).
@@ -94,16 +95,9 @@ def _own_run(data_dir: Path | None, run_id: str | None) -> list[ReplayEvent]:
     _check_owner()
     typer.echo("reading the run from your vault; a large vault takes some seconds…", err=True)
     try:
-        return derive_own_run(paths.data_dir(data_dir), run_id)
+        return derive_own_run(paths.data_dir(data_dir), run_id, names=sys.stderr.isatty())
     except (LookupError, OSError) as exc:
         _fail(exc)
-
-
-def _demo(events: list[ReplayEvent]) -> bool:
-    """Whether the events come from the eval harness, whose data is invented: only they keep their text when saved."""
-    from scout.replay.derive import EVAL_LABEL
-
-    return next((e.data.get("label") for e in events if e.kind == "run"), None) == EVAL_LABEL
 
 
 def _show(events: list[ReplayEvent], *, seconds: float, svg: Path | None, vault: bool) -> None:
@@ -204,18 +198,19 @@ def play_file(
     svg: Path | None = SVG,
     force: bool = FORCE,
 ) -> None:
-    """Play an events file. One that isn't the eval harness's plays as a saved replay, without text."""
-    from scout.replay.events import read_events
-    from scout.replay.saved import saved
+    """Play an events file. Any but the README's demo plays as a saved replay, without text."""
+    from scout.replay.events import parse_events
+    from scout.replay.saved import is_demo, saved
 
     if svg is not None:
         _check_output(svg, force=force)
         if svg.exists() and svg.samefile(file):
             _fail(f"{svg} is the recording itself; name another file for the SVG")
     try:
-        events = read_events(file)
+        data = file.read_bytes()
+        events = parse_events(data.decode("utf-8", errors="replace").split("\n"))
     except (ValueError, OSError) as exc:
         _fail(exc)
     if not events:
         _fail(f"{file} holds no replay events")
-    _show(events if _demo(events) else saved(events), seconds=seconds, svg=svg, vault=False)
+    _show(events if is_demo(data) else saved(events), seconds=seconds, svg=svg, vault=False)

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import io
+import re
+from pathlib import Path
 
 import pytest
 
 from scout.replay.events import KINDS, ReplayEvent, parse_events, to_lines
 from scout.replay.render import play, to_svg
-from scout.replay.saved import FIELDS, SAVED_LABEL, saved
+from scout.replay.saved import CUSTOM, FIELDS, MODES, SAVED_LABEL, mode_name, saved
+from scout.schedule import ONE_OFF_RUNS, SlotType, load_default_schedule
+
+TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
 
 PLANTED = "zq7planted"
 
@@ -123,8 +128,8 @@ def test_what_a_saved_replay_keeps() -> None:
         "or",
         "may",
         "have",
-        "failed:",
-    ]
+        "failed",
+    ]  # no target, so no colon
 
 
 @pytest.mark.parametrize(
@@ -146,9 +151,49 @@ def test_what_a_saved_replay_keeps() -> None:
 )
 def test_a_value_of_the_wrong_shape_is_left_out(kind: str, name: str, value: object) -> None:
     (event,) = saved([ReplayEvent(1.0, kind, {name: value})])
-    assert "zed" not in str(event.data).lower() and event.data.get(name) in (None, {}, "unknown")
+    assert "zed" not in str(event.data).lower() and event.data.get(name) in (None, {}, "unknown", CUSTOM)
+
+
+@pytest.mark.parametrize("mode", ["acme-client-prep", "zed", "morning-briefing-acme", "Research", "research "])
+def test_a_slot_the_owner_named_reads_custom(mode: str) -> None:
+    (event,) = saved([ReplayEvent(0.0, "run", {"mode": mode})])
+    assert event.data["mode"] == CUSTOM and mode_name(mode) == CUSTOM
+
+
+def test_scouts_own_kinds_of_run_keep_their_names() -> None:
+    """The slots and slot types Scout ships, its one-off runs and its runners' defaults: no more, no fewer."""
+    runners = set()
+    for template in TEMPLATES.glob("run-*.sh.tmpl"):
+        text = template.read_text(encoding="utf-8")
+        runners |= set(re.findall(r"SCOUT_FORCE_MODE:-([a-z-]+)", text)) | set(
+            re.findall(r"^MODE=([a-z-]+)$", text, re.M)
+        )
+    own = {
+        *load_default_schedule().keys(),
+        *(t.value for t in SlotType),
+        *(run.mode for run in ONE_OFF_RUNS.values()),
+        *runners,
+    }
+    assert runners >= {"manual", "dreaming-manual", "research-manual", "respond"}
+    assert MODES == own | {"run"}
+    assert all(saved([ReplayEvent(0.0, "run", {"mode": m})])[0].data["mode"] == m for m in MODES)
 
 
 def test_a_saved_file_reads_back_the_same() -> None:
     kept = saved(_everywhere())
     assert parse_events(to_lines(kept)) == kept
+
+
+@pytest.mark.parametrize("guess", ["all", "some"])
+def test_a_saved_replay_says_which_commits_are_a_guess(guess: str) -> None:
+    events = saved(
+        [
+            ReplayEvent(0.0, "run", {"mode": "research", "guess": guess}),
+            ReplayEvent(1.0, "commit", {"sha": "f42a4ca", "subject": "x", "guess": True}),
+            ReplayEvent(2.0, "commit", {"sha": "0b1c2d3", "subject": "y"}),
+            ReplayEvent(3.0, "end", {"duration_s": 3, "commits": 2, "guess": 1}),
+        ]
+    )
+    first, *_, one, two, last = [line for line in _outputs(events)[2].splitlines() if line.strip()]
+    assert f"{'some of ' if guess == 'some' else ''}its commits are a guess" in first
+    assert ("a guess" in one, "a guess" in two) == (True, False) and "2 commits (1 a guess)" in last

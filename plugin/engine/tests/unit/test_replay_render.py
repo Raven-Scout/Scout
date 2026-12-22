@@ -163,6 +163,8 @@ def test_a_failed_call_says_so_in_words() -> None:
     merge = {"connector": "github", "what": "pr merge", "error": "failed"}
     assert _text(ReplayEvent(1.0, "send", merge)) == " +00:01  send   github     failed: pr merge"  # never "sent"
     assert _text(ReplayEvent(1.0, "read", {**merge, "error": "no result"})).endswith("no result: pr merge")
+    left = ReplayEvent(1.0, "send", {"connector": "github", "error": "may not have run or may have failed"})
+    assert _text(left).endswith("github     may not have run or may have failed")  # saved: no target, no colon
     assert _text(ReplayEvent(1.0, "send", {**merge, "error": ""})) == " +00:01  sent   github     pr merge"
     assert _text(ReplayEvent(1.0, "draft", {"connector": "gmail", "what": "x"})) == " +00:01  draft  gmail      x"
 

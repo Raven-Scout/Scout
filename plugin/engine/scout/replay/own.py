@@ -21,7 +21,7 @@ from typing import Any
 from scout import jsonl_log, paths, run_steps
 from scout.changes import run_commits, store
 from scout.changes.scan import lane_of
-from scout.replay import vault_diff
+from scout.replay import saved, vault_diff
 from scout.replay.derive import RunWindow, Wrote, _jsonl, derive, runs_in
 from scout.replay.events import ReplayEvent
 from scout.replay.privacy import Gate, mask_home
@@ -55,8 +55,9 @@ def _wrote(vault: Path, window: RunWindow, others: list[RunWindow]) -> Wrote:
     lane = run_commits.mode_lane(window.mode)
     lanes = _RUN_LANES if lane == "run" else {lane}
     # The record names a commit's mode, not its run. Runs of one vault wait for each other; when two of a mode did
-    # overlap (one was killed, or its lock was taken over), a commit of that time may be either's.
-    twins = [o for o in others if o.worked and run_commits.mode_label(o.mode) == mode]
+    # overlap (its lock was taken over), a commit of that time may be either's. A run with no end isn't counted: how
+    # long it went on is unknown, and a commit without the broker's exact record is a guess anyway.
+    twins = [o for o in others if o.worked and o.ended and run_commits.mode_label(o.mode) == mode]
     ledger = run_commits.read()
     key = store.vault_key(vault)
     gap = any(g.vault_key == key and window.start <= g.ts.timestamp() <= window.end for g in ledger.gaps)
@@ -138,9 +139,12 @@ def _uses(vault: Path, run_id: str, window: RunWindow, home: Path | None) -> tup
     return inside, "all" if whole else "some"
 
 
-def derive_own_run(vault: Path, run_id: str | None = None, *, home: Path | None = None) -> list[ReplayEvent]:
+def derive_own_run(
+    vault: Path, run_id: str | None = None, *, home: Path | None = None, names: bool = True
+) -> list[ReplayEvent]:
     """Replay events for the vault's latest finished run that made a commit, or for ``run_id``. One that was skipped
-    or only waited its turn is never picked by itself."""
+    or only waited its turn is never picked by itself. Without ``names`` the list of runs an unknown id prints shows
+    each run's kind as a saved replay does."""
     from scout.config import resolve_timezone
 
     if not (vault / ".git").exists():
@@ -152,9 +156,12 @@ def derive_own_run(vault: Path, run_id: str | None = None, *, home: Path | None 
         raise LookupError(f"{vault} has no finished run in its log")
     zone = resolve_timezone(vault)
     wanted = [(r, w) for r, w in reversed(finished) if run_id in (None, r)]
+    if not wanted and any(r == run_id for r, _ in runs):
+        raise LookupError(f"run {run_id} didn't finish: its log has no end, so there is nothing to replay")
     if not wanted:
         started = {r: datetime.fromtimestamp(w.start, zone).strftime("%Y-%m-%d %H:%M") for r, w in finished[-_RECENT:]}
-        recent = "\n".join(f"  {r}  {started[r]}  {w.mode}" for r, w in reversed(finished[-_RECENT:]))
+        kinds = {r: w.mode if names else saved.mode_name(w.mode) for r, w in finished[-_RECENT:]}
+        recent = "\n".join(f"  {r}  {started[r]}  {kinds[r]}" for r, w in reversed(finished[-_RECENT:]))
         raise LookupError(f"no finished run has that id. The latest ones:\n{recent}")
     for found, window in wanted:
         wrote = _wrote(vault, window, [w for r, w in runs if r != found])

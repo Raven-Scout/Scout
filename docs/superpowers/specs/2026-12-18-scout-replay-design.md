@@ -91,7 +91,9 @@ replay always means "none", never "unknown".
     which says how many.
   - A commit the ledger records only as made by a run (`by=run`), or by the broker for a run of unknown kind, is a
     guess if its subject fits.
-  - A commit made while another run of that kind was at work (one with no end counts as still at work) is a guess too.
+  - A commit made while another finished run of that kind was at work is a guess too. A run with no end (killed, or
+    still going) doesn't count: how long it went on is unknown, so the broker's exact record stands. Named with
+    `--run`, such a run says it didn't finish.
 - **Its reads.** The connector log and the token log name the run's sessions (a retried run has several). Their
   transcripts and those of their subagents are read, a call that appears twice counts once, and calls outside the run's
   window are dropped. With no transcript the end line says "what it read is unknown", and with some of them missing,
@@ -102,20 +104,24 @@ replay always means "none", never "unknown".
   to may be shown, the engine's outbound check finds no private note named in it, and nothing in it looks like a
   credential. Home folders are masked. Items under a Personal heading are left out. When anything the run did is left
   out, the last line ends "some left out", without a number. A commit that touches a file that
-  may not be shown gets a neutral subject, without its size. A policy that can't be read stops the replay.
+  may not be shown gets a neutral subject, without its size. Damaged privacy settings stop the replay.
 - **Saved replays** (`scout/replay/saved.py`). Anything that leaves the terminal is saved: `record`, `--svg`,
   `play --svg`, and output into a pipe or a file. A saved replay of the vault holds counts, the run's kind and times,
   connector names, kinds of step, how calls ended, markers, item changes and priorities, and commit SHAs. It holds no
   claim, queue or item text, no note, file, folder or project names, no commit subjects, and no arguments of the
   run's calls (so no repo names, ids or keys). It is an allow-list: each saved event is built from fields whose
   values are safe by type (a count, a SHA, one of a fixed set of words), so a field added later stays out until it is
-  let in. A run status outside the known set reads "unknown". `play` of a file that isn't the harness's plays it as
-  saved, so a recording that still held text shows none.
+  let in. The run's kind is Scout's own name for it (its shipped slots and slot types, one-off runs and runner
+  defaults); a slot the owner named reads "custom", in the saved replay and in the list of runs an unknown `--run`
+  prints outside a terminal. A run status outside the known set reads "unknown". `play` of any file but the README's
+  demo plays it as saved, so a recording that still held text shows none.
 - **In the terminal** the replay shows the run's text, after one line: "This replay may show private notes. Saved
   replays leave them out." The privacy checks above still apply there; what no check sees (a paraphrase, names in a
   line that links nothing private) is what the warning is for. The replay's label is "your vault", never the
   folder's name.
-- **The demo** keeps its text: the eval harness's events carry their own label, which a run of a vault never does.
+- **The demo** keeps its text. It is known by its bytes: `play` shows text only for a file whose sha256 is the
+  committed demo's (`DEMO_SHA256`), so no file can claim to be it. `record-replay.sh` writes the demo's SVG straight
+  from its events and prints the new hash to set.
 - A replay of the vault is for the owner: a scheduled run is refused. Its files are readable only by the owner and are
   never written inside the vault, where the next run would commit them.
 
@@ -177,6 +183,8 @@ can't be replayed, and the command says why.
   too. One of the demo's four is such a question.
 - Two pages that differ only in their query string count as one source.
 - A `gh` command run from inside a script file isn't seen; only the commands on the shell line itself are.
+- A read that feeds a pipe at the end of its line (`gh pr view 999 | head`) counts as a read even when gh failed:
+  the pipe hides how it ended, and a read only needs to have run.
 
 ### Pacing and look
 
