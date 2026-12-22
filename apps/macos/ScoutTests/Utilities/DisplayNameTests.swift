@@ -124,7 +124,7 @@ struct DisplayNameTests {
     // MARK: - Failure classes
 
     @Test("failure classes explain what happened and what to do", arguments: [
-        "oauth_expired", "network", "git_lock", "rate_limited", "budget", "timeout",
+        "oauth_expired", "auth_race", "network", "git_lock", "rate_limited", "budget", "timeout",
         "lease_held", "lease_unavailable", "gates_unsafe_endpoint", "gates_unsafe_launcher", "unknown",
     ])
     func failureClass(raw: String) {
@@ -139,7 +139,7 @@ struct DisplayNameTests {
         let e = DisplayName.failureClass("disk_full")
         #expect(e.title == "Disk full")
         #expect(e.fix?.contains("log") == true)
-        #expect(DisplayName.failureClass("oauth_expired").title == "Signed out of Claude")
+        #expect(DisplayName.failureClass("oauth_expired").title == "Couldn't sign in to Claude")
     }
 
     // MARK: - Schedules
@@ -171,9 +171,13 @@ struct DisplayNameTests {
         #expect(OnMissPolicy.fire.displayName == "Run late")
         #expect(OnMissPolicy.skip.displayName == "Skip")
         #expect(OnMissPolicy.collapse.displayName == "Latest only")
-        // Engine semantics (#193): skip still runs late inside the window,
-        // like fire; collapse runs only the latest missed schedule of a kind.
-        #expect(OnMissPolicy.skip.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
+        // Engine semantics: skip drops a run the Mac was asleep or off for
+        // (never one Scout was only busy for); fire runs late inside the
+        // window; collapse runs only the latest missed schedule of a kind.
+        #expect(OnMissPolicy.skip.explanation.contains("If the Mac was asleep or off at its time, that run is skipped"))
+        #expect(OnMissPolicy.skip.explanation.contains("still runs when that one ends"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Run late"))
+        #expect(!OnMissPolicy.skip.explanation.contains("Runs late"))
         #expect(OnMissPolicy.fire.explanation.contains("Runs late if the Mac wakes within the catch-up window"))
         #expect(OnMissPolicy.collapse.explanation.contains("only the latest one runs"))
         #expect(OnMissPolicy.collapse.explanation.contains("that also use Latest only"))
@@ -284,6 +288,9 @@ struct ProblemTests {
     func failureClasses() {
         #expect(Problem(failureClass: "oauth_expired").severity == .error)
         #expect(Problem(failureClass: "network").severity == .warning)
+        // The sign-in race is retried and the login is fine: never "an error Scout doesn't recognise".
+        #expect(Problem(failureClass: "auth_race").severity == .warning)
+        #expect(Problem(failureClass: "auth_race").title == "Couldn't sign in to Claude")
         #expect(Problem(failureClass: "rate_limited").title == "Usage limit reached")
     }
 
@@ -341,6 +348,22 @@ struct ProblemTests {
 @MainActor
 struct PlainLanguageSurfaceTests {
 
+    @Test("a change Scout made to its own rules is described without file names or settings keys")
+    func governanceBypassWords() {
+        let reasons = ["section:privacy", "section:engine-changes", "section:self-change-commits", "section:autonomy",
+                       "section:rollback", "section:vault-git", "section:guardrails", "section:governance",
+                       "term:approval", "term:safety", "term:not-known-yet", "config:not_known_yet", "config:kb_lint"]
+        let shown = reasons.map(GovernanceBypass.words(for:)) + [
+            BypassedStrip.unknownNote, FlaggedEdits.title, ChangeCard.bypassPill,
+            FlaggedEdits.olderLine(count: 2, last: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 0)),
+        ]
+        for text in shown {
+            for banned in ["_", ".yaml", ".md", "scout-config", "scoutctl", "config:", "section:", "term:", "SKILL"] {
+                #expect(!text.contains(banned), "\(text) shows \(banned)")
+            }
+        }
+    }
+
     @Test("the Sessions banner speaks plainly and keeps the engine message in details")
     func sessionsBanner() throws {
         let missing = try #require(SessionsView.problem(availability: .engineMissing,
@@ -368,6 +391,15 @@ struct PlainLanguageSurfaceTests {
         let missing = ActionItemsView.environmentProblem(ActionItemsEnvironmentResult(ok: false, message: nil))
         #expect(missing.severity == .error)
         #expect(missing.details == "scoutctl unavailable")
+    }
+
+    /// R2: the banner says writes "are turned off"; that has to be true.
+    @Test("a failed engine check turns the writes off, exactly when the banner says so")
+    func actionItemsWritesFollowTheBanner() {
+        let failed = ActionItemsEnvironmentResult(ok: false, message: "scoutctl not found")
+        #expect(ActionItemsView.environmentProblem(failed).impact?.contains("turned off") == true)
+        #expect(!ActionItemsView.writesEnabled(failed))
+        #expect(ActionItemsView.writesEnabled(.okResult))
     }
 
     @Test("run search matches the words on screen, not only the engine key")
@@ -418,9 +450,21 @@ struct GlossaryTests {
         ("slot", .schedule),
         ("delegate", .delegate),
         ("scoutctl", .engine),
+        // Audit #51: the action-item states are explained too.
+        ("done", .done),
+        ("recently completed", .done),
+        ("on hold", .onHold),
+        ("snoozed", .onHold),
+        ("parked", .parked),
+        ("archived", .archived),
     ])
     func findsTerm(query: String, term: GlossaryTerm) {
         #expect(GlossaryTerm.matching(query).contains(term))
+    }
+
+    @Test("a search for an unrelated word doesn't turn up Archived")
+    func archivedHasNoStrayAlias() {
+        #expect(!GlossaryTerm.matching("details").contains(.archived))
     }
 
     @Test("definitions are plain sentences without engine words")

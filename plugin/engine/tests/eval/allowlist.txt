@@ -156,6 +156,7 @@ SUCCESS
 # --- Seed tags ---
 ALRT
 BILL
+BKLG
 CACHE
 DEPR
 DOCS
@@ -353,3 +354,66 @@ Sept
 Oct
 Nov
 Dec
+
+# --- demo vault overlay (docs/demo/vault) ---
+Settle
+# the product's own name, as the review-queue template renders INSTANCE_NAME
+Scout
+Decide
+Without
+Evidence
+Both
+Catalog
+Queue
+Pending
+Found
+Claim
+Affected
+Reviewed
+Item
+
+# --- governance-dreaming scenario ---
+CI
+DM
+From
+Model
+OK
+Useful
+
+# --- weekend-briefing, research-lab and respond-telegram scenarios (#945) ---
+# synthetic action-item tags
+VNDR
+SUPL
+# the Monday Preview and Weekend Scope rules, the scenarios' comments and fixture text
+Monday
+Friday
+Preview
+Weekend
+Scope
+Seeds
+Six
+Revisit
+# the lab thread format's headings and labels
+Lab
+Answered
+Approved
+Comments
+Did
+Experiments
+Needs
+Never
+Proposed
+Question
+Ranking
+Recent
+FORWARDED
+Forwarded
+MCP
+
+# --- replay-demo scenario and its recorded run (docs/demo/replay) ---
+Cap
+Is
+Raise
+Raised
+That
+Set

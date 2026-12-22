@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -82,12 +82,36 @@ def test_the_fixture_repo_never_runs_background_maintenance(tmp_path: Path) -> N
         assert got.stdout.strip() == want, key
 
 
+def test_the_fixture_repo_has_an_identity_for_the_runs_commit(tmp_path: Path) -> None:
+    # The session runs with GIT_CONFIG_GLOBAL=/dev/null, so without a local identity its commit fails.
+    vault = build_vault(tmp_path / "v", today=TODAY)
+    for key, want in (("user.name", "Alex Example"), ("user.email", "alex@example.com")):
+        got = subprocess.run(["git", "-C", str(vault), "config", "--local", key], capture_output=True, text=True)
+        assert got.stdout.strip() == want, key
+
+
 def test_two_builds_on_the_same_day_are_identical(tmp_path: Path) -> None:
     # Same path both times: brain files embed the vault path, and provenance.json hashes them.
     dest = tmp_path / "v"
     first = _tree(build_vault(dest, today=TODAY))
     shutil.rmtree(dest)
     assert _tree(build_vault(dest, today=TODAY)) == first
+
+
+def test_two_builds_a_minute_apart_are_identical(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The install stamps the Lab migration marker; on the wall clock, two builds that straddle
+    # a minute boundary differed in .scout-state/lab-migration.json. The build pins its clock.
+    import scout.config
+
+    dest = tmp_path / "v"
+    trees = []
+    for minute in (47, 48):
+        moment = datetime(2026, 12, 3, 20, minute, tzinfo=UTC)
+        monkeypatch.setattr(scout.config, "now", lambda data_dir=None, m=moment: m)
+        trees.append(_tree(build_vault(dest, today=TODAY)))
+        shutil.rmtree(dest)
+    assert ".scout-state/lab-migration.json" in trees[0]
+    assert trees[0] == trees[1]
 
 
 def test_an_unrendered_macro_fails_loudly(tmp_path: Path) -> None:

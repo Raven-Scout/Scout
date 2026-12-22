@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 import typer
 
 from scout.errors import ActionItemError
+from scout.plural import count, have
 
 if TYPE_CHECKING:
     from scout.events import Event
@@ -35,24 +36,15 @@ def cli_mark_done(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Mark a task done (or reopen it with --undo)."""
     from scout.action_items.mark_done import mark_done
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("mark-done requires exactly one of --subject or --by-id")
+    _require_one_selector("mark-done", subject, by_id)
 
     # Backward compat: if a path argument is given, its grandparent serves as
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        # Filename: action-items-YYYY-MM-DD.md
-        stem = path.stem  # e.g. action-items-2026-04-15
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     mark_done(by_id=by_id, by_subject=subject, date=date, data_dir=data_dir, undo=undo)
 
@@ -75,10 +67,10 @@ def cli_snooze(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Snooze a task until a date."""
     from scout.action_items.snooze import snooze
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("snooze requires exactly one of --subject or --by-id")
+    _require_one_selector("snooze", subject, by_id)
 
     try:
         target_date = _dt.date.fromisoformat(until)
@@ -88,15 +80,7 @@ def cli_snooze(
     # Backward compat: if a path argument is given, its grandparent serves as
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem  # e.g. action-items-2026-04-15
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     snooze(
         by_id=by_id,
@@ -121,23 +105,15 @@ def cli_add_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Add a comment beneath a task."""
     from scout.action_items.add_comment import add_comment
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("add-comment requires exactly one of --subject or --by-id")
+    _require_one_selector("add-comment", subject, by_id)
 
     # Backward compat: if a path argument is given, its grandparent serves as
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem  # e.g. action-items-2026-04-15
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     add_comment(by_id=by_id, by_subject=subject, comment=comment, author=author, date=date, data_dir=data_dir)
 
@@ -153,22 +129,14 @@ def cli_delete_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Delete a comment from a task."""
     from scout.action_items.delete_comment import delete_comment
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("delete-comment requires exactly one of --subject or --by-id")
+    _require_one_selector("delete-comment", subject, by_id)
     if (index is None) == (text is None):
         raise ActionItemError("delete-comment requires exactly one of --index or --text")
 
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     delete_comment(
         by_id=by_id,
@@ -192,22 +160,14 @@ def cli_edit_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Replace the text of a comment on a task."""
     from scout.action_items.edit_comment import edit_comment
 
-    if (subject is None) == (by_id is None):
-        raise ActionItemError("edit-comment requires exactly one of --subject or --by-id")
+    _require_one_selector("edit-comment", subject, by_id)
     if (index is None) == (text is None):
         raise ActionItemError("edit-comment requires exactly one of --index or --text")
 
-    data_dir: Path | None = None
-    date: _dt.date | None = None
-    if path is not None:
-        data_dir = path.parent.parent
-        stem = path.stem
-        try:
-            date = _dt.date.fromisoformat(stem.removeprefix("action-items-"))
-        except ValueError as e:
-            raise ActionItemError(f"unrecognized daily filename: {path.name}") from e
+    data_dir, date = _daily_target(path)
 
     edit_comment(
         new_text=new_text,
@@ -224,6 +184,7 @@ def cli_edit_comment(
 def cli_render(
     path: Path | None = typer.Argument(None),
 ) -> None:
+    """Render a daily action-items file as the HTML dashboard."""
     from scout import paths
     from scout.action_items.render import render
 
@@ -361,18 +322,28 @@ def cli_set_actual(
 
 @app.command("list")
 def cli_list(
-    path: Path | None = typer.Argument(None),
-    include_done: bool = typer.Option(False, "--include-done"),
-    priority: str | None = typer.Option(None, "--priority"),
-    section: str | None = typer.Option(None, "--section"),
-    json_out: bool = typer.Option(False, "--json"),
+    path: Path | None = typer.Argument(None, help=_PATH_HELP),
+    include_done: bool = typer.Option(False, "--include-done", help="Also list items already marked done."),
+    priority: str | None = typer.Option(
+        None, "--priority", help="Only items of this priority: high, medium, low, or its emoji (🔴 🟡 🟢)."
+    ),
+    section: str | None = typer.Option(None, "--section", help="Only items in this section."),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
     with_plan: bool = typer.Option(False, "--with-plan", help="With --json: add each item's estimate/block/actual."),
 ) -> None:
+    """List the tasks in a daily file, as text or JSON."""
     from scout import paths
-    from scout.action_items.list import format_items, list_items
+    from scout.action_items.list import PRIORITY_ALIASES, format_items, list_items
 
     if with_plan and not json_out:
         raise typer.BadParameter("--with-plan needs --json", param_hint="--with-plan")
+    if priority is not None and priority not in PRIORITY_ALIASES:
+        raise typer.BadParameter(
+            f"unknown priority {priority!r}; expected one of {', '.join(PRIORITY_ALIASES)}",
+            param_hint="--priority",
+        )
+    if path is not None and not path.exists():
+        raise ActionItemError(f"list: file not found: {path}")
     target = path or paths.action_items_daily_path()
     items = list_items(target, include_done=include_done, priority=priority, section=section)
     if json_out:
@@ -442,8 +413,12 @@ def cli_materialize(
     banner, so no session or app surface ever renders a missing/stub list.
     Deterministic and idempotent — a no-op when the file already exists.
     Runner preambles call this before every session (Pattern #110 backstop).
+
+    First, on every call, daily files dated more than 7 days before the day
+    move into `action-items/archive/` (the action-items phase's Step 0). A
+    name the archive already holds stays where it is: nothing is overwritten.
     """
-    from scout.action_items.materialize import materialize
+    from scout.action_items.materialize import archive_old_daily_files, materialize, target_day
 
     target_date: _dt.date | None = None
     if date is not None:
@@ -452,6 +427,18 @@ def cli_materialize(
         except ValueError as e:
             raise ActionItemError(f"--date: invalid date {date!r}") from e
 
+    # The archive counts back from the real today (or the eval's pinned day), never from a later
+    # --date: a future --date must not sweep this week's files into archive/.
+    today = target_day(data_dir)[0]
+    archived = archive_old_daily_files(data_dir, min(target_date, today) if target_date else today)
+    for name in archived.moved:
+        sys.stdout.write(f"materialize: archived action-items/{name} -> action-items/archive/{name}\n")
+    for name in archived.kept:
+        sys.stderr.write(
+            f"materialize: left action-items/{name} in place: archive/ already has one, or it would not move\n"
+        )
+    if archived.error:
+        sys.stderr.write(f"materialize: archiving old daily files failed: {archived.error}\n")
     created = materialize(data_dir=data_dir, date=target_date)
     if created is None:
         sys.stdout.write("materialize: nothing to do (daily file exists or no prior file within 7 days)\n")
@@ -477,7 +464,10 @@ def cli_archive_stale(
     verbatim to `action-items/archive/stale-items-YYYY-MM.md` — nothing is
     deleted.
     """
+    from contextlib import nullcontext
+
     from scout import paths
+    from scout.action_items.fit import apply_lock
     from scout.action_items.stale import STALE_AFTER_DAYS, archive_stale
     from scout.config import today
 
@@ -489,7 +479,9 @@ def cli_archive_stale(
             day = _dt.date.fromisoformat(date)
         except ValueError as e:
             raise ActionItemError(f"--date: invalid date {date!r}") from e
-    archived = archive_stale(data_dir=vault, date=day, max_age_days=days or STALE_AFTER_DAYS, dry_run=dry_run)
+    # It rewrites the daily file and the backlog: like fit, never race a live run (the run's own call goes ahead).
+    with nullcontext() if dry_run else apply_lock(vault):
+        archived = archive_stale(data_dir=vault, date=day, max_age_days=days or STALE_AFTER_DAYS, dry_run=dry_run)
     if not archived:
         sys.stdout.write("archive-stale: nothing untouched long enough to archive\n")
         return
@@ -498,6 +490,135 @@ def cli_archive_stale(
     sys.stdout.write(f"archive-stale: {verb} {len(archived)} {noun}:\n")
     for item in archived:
         sys.stdout.write(f"  [#{item.tag}] unchanged since {item.last_changed.isoformat()}\n")
+
+
+@app.command("fit")
+def cli_fit(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to fit, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    apply: bool | None = typer.Option(
+        None,
+        "--apply/--dry-run",
+        help="Write the changes, or only report them (default: action_items.fit in scout-config.yaml).",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+) -> None:
+    """Keep today's daily file to its budget: backlog, open-task cap, context notes, Recently Completed.
+
+    Moves 🅿️ Parked, 🟢 Watching and 🟡 tasks not due within 14 days to
+    `action-items/backlog.md` (and backlog 🟡 tasks that came due back), spills
+    the bottom of 🟡 past the open-task cap, moves extra prose sub-bullets to
+    each task's context note and deletes completed Recently Completed entries
+    past 3 days (git keeps them). No open task is deleted. `materialize` runs it once a day; with
+    `action_items.fit: report` (the default) it only reports, to
+    `.scout-logs/action-items-fit.json`.
+    """
+    from scout import paths
+    from scout.action_items.budget import load_settings
+    from scout.action_items.fit import apply_lock, fit
+    from scout.config import today
+
+    vault = data_dir or paths.data_dir()
+    if date is None:
+        day = today(vault)
+    else:
+        try:
+            day = _dt.date.fromisoformat(date)
+        except ValueError as e:
+            raise ActionItemError(f"--date: invalid date {date!r}") from e
+    settings = load_settings(vault)
+    writing = settings.fit == "apply" if apply is None else apply
+    if writing:
+        # Like retitle: never race a live run's edits (a fit the run starts itself goes ahead).
+        with apply_lock(vault):
+            result = fit(data_dir=vault, date=day, apply=True, settings=settings)
+    else:
+        result = fit(data_dir=vault, date=day, apply=False, settings=settings)
+    if result is None:
+        raise ActionItemError(f"no daily file for {day.isoformat()}")
+    applied = result.applied
+    if json_out:
+        sys.stdout.write(_json.dumps({"applied": applied, "mode": settings.fit, **result.to_json()}) + "\n")
+        return
+    if not result.changed:
+        sys.stdout.write("fit: nothing to move — the daily file already fits\n")
+    else:
+        verb = "fitted" if applied else "would fit (dry run; `--apply` or action_items.fit: apply writes)"
+        sys.stdout.write(f"fit: {verb}: {result.summary()}\n")
+        for move in result.moves:
+            sys.stdout.write(f"  [#{move.tag}] {move.section} → {move.to} ({move.reason})\n")
+    if result.conflicts:
+        sys.stdout.write(
+            "fit: open in both files with different text, left alone (merge by hand): "
+            + ", ".join(f"[#{t}]" for t in result.conflicts)
+            + "\n"
+        )
+    if applied:
+        sys.stdout.write("fit: re-read the daily file and backlog.md before editing either\n")
+
+
+@app.command("check-size")
+def cli_check_size(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+) -> None:
+    """Check today's daily file against its budget (`action_items.budget` in scout-config.yaml).
+
+    Measures the file's size, its open tasks and the tasks carrying more prose
+    sub-bullets than allowed. Exit codes: 0 = within the target, 1 = over the
+    target or the hard limit (a warning: follow what it prints, then note it in
+    this run's 🪵 Run notes), 2 = cannot check.
+    """
+    from scout import paths
+    from scout.action_items.budget import load_settings, measure
+
+    name = "check-size"
+    day = _check_day(name, date, data_dir)
+    vault = data_dir or paths.data_dir()
+    target = paths.action_items_daily_path(vault, date=_dt.date.fromisoformat(day))
+    try:
+        text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise _cannot_check(name, e, json_out) from e
+    from scout.action_items.fit import report_conflicts
+
+    settings = load_settings(vault)
+    budget = settings.budget
+    report = measure(text, budget)
+    conflicts = report_conflicts(vault, day=_dt.date.fromisoformat(day))
+    level = report.level(budget)
+    if json_out:
+        payload = {"day": day, **report.to_json(budget), "conflicts": conflicts}
+        sys.stdout.write(_json.dumps(payload) + "\n")
+    elif level == "ok":
+        sys.stdout.write(f"{name}: within budget ({report.bytes / 1024:.1f} KB, {report.open_tasks} open tasks)\n")
+    else:
+        label = "over the hard limit" if level == "hard" else "over the target"
+        sys.stdout.write(f"{name}: {label}:\n")
+        for problem in report.problems(budget):
+            sys.stdout.write(f"  {problem}\n")
+        first = (
+            "Run `scoutctl action-items fit`, re-read the daily file and backlog.md, then shorten"
+            if settings.fit == "apply"
+            else "`fit` is in report mode, so don't run it; shorten"
+        )
+        sys.stdout.write(
+            f"{first} anything this run wrote past the item format, and add `action items over budget: "
+            "<these numbers>` to this run's 🪵 Run notes entry.\n"
+        )
+    if conflicts and not json_out:
+        sys.stdout.write(
+            f"{name}: open twice with different text (fit left both copies): "
+            + ", ".join(f"[#{t}]" for t in conflicts)
+            + ". Merge each into one row if this run has the news; otherwise note it in 🪵 Run notes.\n"
+        )
+    if level != "ok":
+        raise typer.Exit(code=1)
 
 
 @app.command("check-review-requests")
@@ -557,6 +678,53 @@ def cli_check_review_requests(
             f"Classify each with `gh pr view` and place it, or add a run-notes line: `{SKIP_LINE_FORMAT}`.\n"
         )
     if result.unaccounted:
+        raise typer.Exit(code=1)
+
+
+@app.command("check-continuity")
+def cli_check_continuity(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """The compose-time count-guard: no open item may vanish between daily files.
+
+    Counts the unique open `[#TAG]` rows in today's file plus the working
+    backlog.md against the latest earlier daily file plus the committed
+    backlog, less the rows closed today (open before, checked today) and
+    those auto-archived today, and
+    lists the ids open before but not now, for the dropoff audit. Run it
+    before committing. Exit codes: 0 = the count holds, 1 = it dropped
+    (expand the collapsed items), 2 = cannot check.
+    """
+    from scout.action_items.continuity import ContinuityError, check_continuity
+
+    name = "check-continuity"
+    day = _check_day(name, date, data_dir)
+    try:
+        result = check_continuity(data_dir, _dt.date.fromisoformat(day))
+    except ContinuityError as e:
+        raise _cannot_check(name, e, json_out) from e
+    if json_out:
+        sys.stdout.write(
+            _json.dumps({**dataclasses.asdict(result), "missing": list(result.missing), "dropped": result.dropped})
+            + "\n"
+        )
+    elif result.previous is None:
+        sys.stdout.write(f"{name}: no earlier daily file to compare with\n")
+    else:
+        verdict = "dropped" if result.dropped else "holds"
+        sys.stdout.write(
+            f"{name}: open rows {result.prev_open} ({result.previous}) → {result.today_open} today, "
+            f"{result.closed_today} closed, {result.archived_today} auto-archived: the count {verdict}\n"
+        )
+        if result.dropped:
+            sys.stdout.write("Items were collapsed: expand them back into individual rows before committing.\n")
+        if result.missing:
+            sys.stdout.write("Open before, not open now (account for each): " + " ".join(result.missing) + "\n")
+    if result.dropped:
         raise typer.Exit(code=1)
 
 
@@ -886,6 +1054,12 @@ def cli_check_titles(
     ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
     json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+    list_all: bool = typer.Option(
+        False,
+        "--all",
+        help="Read-only inventory instead of the check: every open title over 80 characters, carried or not, "
+        "by tag and length with its stale clock. Never prints a title. Exit 0 (2 = cannot read).",
+    ),
 ) -> None:
     """Check task titles and Today's Focus in today's file against *Clean Title, Prose Body, Refs Block*.
 
@@ -906,6 +1080,9 @@ def cli_check_titles(
 
     name = "check-titles"
     day = _check_day(name, date, data_dir)
+    if list_all:
+        _list_long_titles(name, day, data_dir, json_out)
+        return
     try:
         result = check_titles(data_dir=data_dir, today=day)
     except PrefetchCheckError as e:
@@ -938,10 +1115,223 @@ def cli_check_titles(
         )
     else:
         n_long = result.long_carried
-        carried = f"; {n_long} carried title(s) still long, left for a later touch" if n_long else ""
-        sys.stdout.write(f"{name}: {result.checked} task title(s) and Today's Focus within the limits{carried}\n")
+        carried = f"; {count(n_long, 'carried title')} still long, left for a later touch" if n_long else ""
+        sys.stdout.write(
+            f"{name}: {count(result.checked, 'task title')} and Today's Focus within the limits{carried}\n"
+        )
     if not result.passed:
         raise typer.Exit(code=1)
+
+
+def _list_long_titles(name: str, day: str, data_dir: Path | None, json_out: bool) -> None:
+    """`check-titles --all`: tags, lengths and stale clocks only, never a title."""
+    from scout.action_items.prefetched import PrefetchCheckError
+    from scout.action_items.titles import TITLE_MAX, list_long_titles
+
+    try:
+        listing = list_long_titles(data_dir=data_dir, today=day)
+    except PrefetchCheckError as e:
+        raise _cannot_check(name, e, json_out) from e
+    buckets = listing.buckets()
+    longest = max((t.chars for t in listing.long), default=0)
+    if json_out:
+        payload = {
+            "date": listing.date.isoformat(),
+            "limit": TITLE_MAX,
+            "checked": listing.checked,
+            "over": len(listing.long),
+            "longest": longest,
+            "buckets": buckets,
+            "items": [
+                {
+                    "tag": t.tag,
+                    "chars": t.chars,
+                    "section": t.section,
+                    "carried": t.carried,
+                    "last_changed": t.last_changed.isoformat(),
+                    "archive_due": t.archive_due.isoformat(),
+                }
+                for t in listing.long
+            ],
+        }
+        sys.stdout.write(_json.dumps(payload, ensure_ascii=False) + "\n")
+        return
+    bands = ", ".join(f"{label}: {n}" for label, n in buckets.items())
+    sys.stdout.write(
+        f"{name} --all: {len(listing.long)} of {listing.checked} open titles over {TITLE_MAX} characters"
+        f" (longest {longest}; {bands})\n"
+    )
+    for t in listing.long:
+        sys.stdout.write(
+            f"  [#{t.tag}] {t.chars} chars · {t.section or '-'} · {'carried' if t.carried else 'new'}"
+            f" · unchanged since {t.last_changed} · archives {t.archive_due} if untouched\n"
+        )
+
+
+@app.command("precommit")
+def cli_precommit(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    context: Path | None = typer.Option(
+        None, "--context", help="Pre-fetched context (default: <vault>/.scout-cache/session-context.json)."
+    ),
+    mode: str | None = typer.Option(
+        None,
+        "--mode",
+        envvar="SCOUT_MODE",
+        help="This run's mode (default: $SCOUT_MODE). A weekend-briefing skips the Linear and Slack checks.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """Run every pre-commit check on today's action items, in order, and list what passed and failed.
+
+    In order: tags (every task line has a [#TAG], none on two open tasks),
+    checked-rows (checked rows only in ✅ Recently Completed), layout (the fixed
+    sections in order, 🪵 Run notes last with at most 3 runs), parents (an open
+    parent has two or more open children, no Action:), check-continuity,
+    check-review-requests, check-tier-ceiling, check-demotion, check-titles,
+    check-linear-delta (Linear connected) and check-red-polls (Slack connected),
+    both skipped on a weekend-briefing, and check-size (a warning). A failing
+    check's own findings and fix instructions are printed under it. Run it
+    before committing a briefing or consolidation. Exit codes: 0 = all passed,
+    1 = some failed (fix them, run it again), 2 = none failed but some warned
+    or could not run (add the 🪵 Run notes lines it prints, then commit).
+    """
+    from scout.action_items.precommit import render, run_precommit
+
+    day = _check_day("precommit", date, data_dir)
+    report = run_precommit(data_dir=data_dir, day=day, context=context, mode=mode or None)
+    if json_out:
+        sys.stdout.write(_json.dumps(report.to_json(), ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write(render(report))
+    if report.exit_code:
+        raise typer.Exit(code=report.exit_code)
+
+
+@app.command("retitle")
+def cli_retitle(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to use, YYYY-MM-DD (default: today; --apply and --undo need today)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    model: str = typer.Option("sonnet", "--model", help="Model the claude CLI proposes titles with."),
+    section: list[str] | None = typer.Option(
+        None, "--section", help="Only items in this section, by its emoji (e.g. 🔴). Repeatable."
+    ),
+    skip_within: int = typer.Option(
+        7, "--skip-archiving-within", min=0, help="Leave out items the stale archive takes within this many days."
+    ),
+    refresh: bool = typer.Option(False, "--refresh", help="Ask the model again for every row, not just new ones."),
+    apply_sha: str | None = typer.Option(
+        None, "--apply", metavar="WORKSHEET_SHA", help="Apply the worksheet the dry run printed this sha for."
+    ),
+    undo_commit: str | None = typer.Option(
+        None, "--undo", metavar="COMMIT", help="Put back the titles a cleanup commit shortened (with --yes)."
+    ),
+    yes: bool = typer.Option(False, "--yes", help="With --undo: do it. Without, --undo only shows what it would do."),
+) -> None:
+    """The owner's one-off title cleanup: shorten every open title over 80 characters, keeping each stale clock.
+
+    Run it yourself, in a terminal: it refuses in a scheduled run, without a TTY
+    and while a run of the vault is live. The dry run (the default) asks your
+    own `claude` login for proposals (API-key variables are removed from its
+    environment), checks each against *Clean Title, Prose Body, Refs Block*,
+    saves them to `.scout-cache/retitle/<date>.json` (edit any proposal there,
+    or set "skip": true, and run the dry run again) and prints a worksheet sha.
+    Nothing else is written. `--apply <sha>` then changes only the bold titles
+    in today's file, keeps each original word for word in the item's context
+    note (`former_title`), records each rewrite in
+    `.scout-state/title-rewrites.jsonl` so the 60-day clock is kept, and makes
+    one commit with `scripts/git-safe-commit.sh`. Undo it with
+    `--undo <commit> --yes`, never `git revert` on a later day: that drops the
+    records and restarts every clock from the cleanup day.
+    Exit codes: 0 = done, 1 = nothing to apply, 2 = refused or cannot run.
+    """
+    from scout import paths
+    from scout.action_items import retitle
+    from scout.action_items.prefetched import PrefetchCheckError
+    from scout.errors import DataDirError
+
+    name = "retitle"
+    day = _check_day(name, date, data_dir)
+    try:
+        vault = paths.require_data_dir(data_dir)
+        retitle.owner_gate(vault)
+        if undo_commit is not None:
+            _retitle_undo(vault, day, undo_commit, yes)
+            return
+        if apply_sha is not None:
+            result = retitle.apply(vault=vault, today=day, sha=apply_sha, commit=retitle.git_safe_commit)
+            for tag in result.drifted:
+                sys.stdout.write(f"  [#{tag}] skipped: changed since the dry run\n")
+            if not result.applied:
+                sys.stdout.write(f"{name}: nothing applied\n")
+                raise typer.Exit(code=1)
+            n = len(result.applied)
+            sys.stdout.write(
+                f"{name}: shortened {n} title{'s' if n != 1 else ''}, clocks kept; committed {result.commit}\n"
+                f"Undo with: scoutctl action-items retitle --undo {result.commit} --yes (not git revert)\n"
+            )
+            return
+        sheet = retitle.plan(
+            vault=vault,
+            today=day,
+            proposer=retitle.ask_claude(model),
+            sections=tuple(section or ()),
+            skip_within=skip_within,
+            refresh=refresh,
+        )
+    except (retitle.RetitleError, PrefetchCheckError, DataDirError) as e:
+        sys.stdout.write(f"{name}: {e}\n")
+        raise typer.Exit(code=2) from e
+
+    ready = [r for r in sheet.rows if r.ready]
+    for r in sheet.rows:
+        clock = (
+            "touched today, its clock restarts regardless"
+            if r.touched_today
+            else f"unchanged since {r.last_changed}, archive due {r.archive_due}: kept"
+        )
+        new = len(r.proposed) if r.proposed is not None else "?"
+        sys.stdout.write(f"[#{r.tag}] {r.chars} → {new}  {r.section or '-'}  {clock}\n")
+        if r.skip:
+            sys.stdout.write(f"    skip: {'yours' if r.skip is True else r.skip}\n")
+            continue
+        if r.proposed is not None:
+            sys.stdout.write(f"    new: {r.proposed}\n")
+        for problem in r.problems:
+            sys.stdout.write(f"    problem: {problem}\n")
+    skipped = sum(1 for r in sheet.rows if r.skip)
+    with_problems = len(sheet.rows) - skipped - len(ready)
+    sys.stdout.write(
+        f"{name}: {len(ready)} to apply, {with_problems} with problems, {skipped} skipped — dry run, nothing changed\n"
+        f'Worksheet: {sheet.path} (edit a proposal or set "skip": true, then run this again)\n'
+        f"worksheet sha: {sheet.sha}\n"
+    )
+    if ready:
+        sys.stdout.write(f"Apply with: scoutctl action-items retitle --apply {sheet.sha}\n")
+
+
+def _retitle_undo(vault: Path, day: str, commit_sha: str, yes: bool) -> None:
+    from scout.action_items import retitle
+
+    if not yes:
+        undo_plan = retitle.plan_undo(vault=vault, today=day, commit_sha=commit_sha)
+    else:
+        undo_plan, sha = retitle.undo(vault=vault, today=day, commit_sha=commit_sha, commit=retitle.git_safe_commit)
+    for tag, (_cur, former) in undo_plan.restore.items():
+        note = "its note goes (the cleanup made it)" if tag in undo_plan.delete_notes else "its note's title goes back"
+        sys.stdout.write(f"  [#{tag}] back to the original ({len(former)} characters); {note}\n")
+    for tag in undo_plan.changed:
+        sys.stdout.write(f"  [#{tag}] left alone: changed since the cleanup\n")
+    n = len(undo_plan.restore)
+    if not yes:
+        sys.stdout.write(f"retitle --undo: would restore {count(n, 'title')}; run again with --yes to do it\n")
+    else:
+        sys.stdout.write(f"retitle --undo: restored {count(n, 'title')}, clocks kept; committed {sha}\n")
 
 
 @app.command("backfill-prefixes")
@@ -970,7 +1360,7 @@ def cli_backfill_prefixes(
         sys.stdout.write("no unprefixed open tasks found\n")
         return
     verb = "would add" if dry_run else "added"
-    sys.stdout.write(f"{verb} {len(added)} prefix(es):\n")
+    sys.stdout.write(f"{verb} {count(len(added), 'prefix', 'prefixes')}:\n")
     for line_no, prefix, title in added:
         sys.stdout.write(f"  line {line_no}: [#{prefix}] {title}\n")
 
@@ -1002,7 +1392,7 @@ def cli_backfill_context(
     data_dir = daily.parent.parent if daily is not None else paths.data_dir()
     report = backfill_context(data_dir=data_dir, snapshot=snapshot, daily=target, write=write)
     verb = "wrote" if write else "would write"
-    sys.stdout.write(f"{verb} {len(report.to_write)} note(s); {len(report.existing)} already had one\n")
+    sys.stdout.write(f"{verb} {count(len(report.to_write), 'note')}; {len(report.existing)} already had one\n")
     if report.missing:
         sys.stdout.write(f"no snapshot entry: {', '.join(report.missing)}\n")
     if report.ambiguous:
@@ -1013,7 +1403,8 @@ def cli_backfill_context(
             sys.stdout.write(f"  'action-items/context/{tag}.md': null   # {size} bytes\n")
     if report.long_lines:
         sys.stdout.write(
-            f"{len(report.long_lines)} note(s) have line(s) over the kb-lint limit (blocking `mega-line` "
+            f"{count(len(report.long_lines), 'note')} {have(len(report.long_lines))} a line over the kb-lint limit "
+            "(blocking `mega-line` "
             "in block mode) — commit the backfill with SCOUT_LINT_OVERRIDE='restore pre-restructure context'\n"
         )
 

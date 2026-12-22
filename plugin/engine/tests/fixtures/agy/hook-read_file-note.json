@@ -1,0 +1,32 @@
+{
+ "payload": {
+  "hookEventName": "PreToolUse",
+  "conversationId": "00000000-0000-4000-8000-00000000c0de",
+  "cwd": "{vault}",
+  "workspacePaths": [
+   "{vault}"
+  ],
+  "lastUserInput": "Scout fixture.",
+  "modelName": "gemini-fixture",
+  "stepIdx": 2,
+  "toolCall": {
+   "id": "call-1",
+   "name": "read_file",
+   "args": {
+    "Path": "{vault}/knowledge-base/people/sam.md",
+    "StartLine": 1
+   }
+  },
+  "transcriptPath": "{home}/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-00000000c0de/.system_generated/logs/transcript_full.jsonl",
+  "artifactDirectoryPath": "{home}/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-00000000c0de"
+ },
+ "kind": "read",
+ "claude": [
+  [
+   "Read",
+   {
+    "file_path": "{vault}/knowledge-base/people/sam.md"
+   }
+  ]
+ ]
+}

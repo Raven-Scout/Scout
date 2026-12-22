@@ -1,13 +1,12 @@
 """``scoutctl runs --json`` is a contract with the macOS app's Health panel.
 
-``tests/fixtures/contract/run-ledger.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/run-ledger.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below — never edit
+``tests/fixtures/contract/run-ledger.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below — never edit
 it by hand. The vault holds one row per outcome family the app must name: a clean run, a timeout, a
 usage limit with its reset, an integrity restore, and every skip (privacy checks, write protection,
-agent runtime, writer lease, lock, budget, redundant). One lock skip started in the same minute as the
-run it was skipped for, so it logs to the seconds+PID name (``<runner>-YYYY-MM-DD_HH-MM-SS-PID.log``)
-and its row never shares a log with that run's.
+agent runtime, writer lease, lock, budget, redundant) plus a run queued after losing its lock wait. One lock skip
+started in the same minute as the run it was skipped for, so it logs to the seconds+PID name
+(``<runner>-YYYY-MM-DD_HH-MM-SS-PID.log``) and its row never shares a log with that run's.
 """
 
 from __future__ import annotations
@@ -66,13 +65,35 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
     ),
     # Started 30 s into the minute the next row's run started in, while it held the lock.
     (66 + 2.5 / 60, 0, "evening-consolidation", "scout", {"outcome": "skipped_lock", "log_pid": 48213}),
-    (66, 3, "evening-consolidation", "scout", {"outcome": "ok", "model": "sonnet", **PROTECTED}),
+    # On Antigravity, which keeps an events file: Scout's gate denied three of its tool calls (plan 2F.1). It is
+    # the slot's newest run that names a runtime, so health shows agent_runtime.denied_calls.
+    (
+        66,
+        3,
+        "evening-consolidation",
+        "scout",
+        {
+            "outcome": "ok",
+            "model": "gemini-4-neon-medium",
+            **PROTECTED,
+            "agent_runtime": "antigravity",
+            "denied_actions": 3,
+        },
+    ),
     (
         51,
         4,
         "morning-briefing",
         "scout",
         {"outcome": "ok", "model": "sonnet", **PROTECTED, "integrity": "restored", "newest_commit": "3f9c2a1"},
+    ),
+    # Another Claude Code process was refreshing the shared sign-in: the run died in seconds.
+    (
+        45,
+        0,
+        "morning-briefing",
+        "scout",
+        {"outcome": "failed", "exit_code": 1, "failure_class": "auth_race", **PROTECTED},
     ),
     (42, 0, "evening-consolidation", "scout", {"outcome": "skipped_lock"}),
     (
@@ -85,14 +106,43 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
     (18, 0, "evening-consolidation", "scout", {"outcome": "skipped_budget"}),
     (9, 0, "evening-consolidation", "scout", {"outcome": "skipped_redundant"}),
     (8, 0, "evening-consolidation", "scout", {"outcome": "skipped_lease", "failure_class": "lease_held"}),
+    # Failed today, and its schedule hasn't finished a run since; a later briefing did (runs.failed_today, R1).
+    (
+        7,
+        2,
+        "weekly-research",
+        "research",
+        {
+            "outcome": "failed",
+            "exit_code": 1,
+            "failure_class": "network",
+            "model": "opus",
+            # Signed in with the stored token: none of the claude.ai connectors (spec 2026-12-08 §7).
+            "sign_in": "token",
+            "claude_ai_tools": 0,
+            "claude_ai_servers": 0,
+            **PROTECTED,
+        },
+    ),
     (6, 0, "evening-consolidation", "scout", {"outcome": "skipped_runtime"}),
+    # Lost its wait for the session lock and went into the run queue (#936); the tick starts it later.
+    (5.5, 0, "evening-consolidation", "scout", {"outcome": "queued"}),
     (5, 0, "evening-consolidation", "scout", {"outcome": "skipped_sandbox", "sandbox": "failed"}),
     (
         4,
         5,
         "morning-briefing",
         "scout",
-        {"outcome": "ok", "model": "sonnet", **PROTECTED, "sandbox": "off", "sandbox_source": "switch"},
+        {
+            "outcome": "ok",
+            "model": "sonnet",
+            **PROTECTED,
+            "sandbox": "off",
+            "sandbox_source": "switch",
+            "sign_in": "login",
+            "claude_ai_tools": 335,
+            "claude_ai_servers": 2,
+        },
     ),
     (3.5, 0, "morning-briefing", "scout", {"outcome": "skipped_gates", "failure_class": "gates_unsafe_endpoint"}),
 ]
@@ -104,6 +154,8 @@ def _build_vault(root: Path) -> Path:
     state.mkdir(parents=True)
     logs.mkdir()
     (state / "schedule.yaml").write_text(SCHEDULE, encoding="utf-8")
+    # The vault's day is UTC's, so "today" (runs.failed_today) is the same on every host.
+    (v / "scout-config.yaml").write_text("user:\n  timezone: UTC\n", encoding="utf-8")
     old = (NOW - timedelta(days=60)).timestamp()
     os.utime(state / "schedule.yaml", (old, old))
     rows, fires = [], {}
@@ -162,9 +214,7 @@ def test_run_ledger_matches_the_shared_fixture(tmp_path, monkeypatch):
     text = _render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/run-ledger.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):
@@ -172,10 +222,19 @@ def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):
     assert doc["schema_version"] == 1
     runs = doc["runs"]
     assert {r["outcome"] for r in runs} == {"ok", "failed"} | SKIP_OUTCOMES
-    assert {r["failure_class"] for r in runs if r["outcome"] == "failed"} == {"timeout", "rate_limited"}
+    assert {r["failure_class"] for r in runs if r["outcome"] == "failed"} == {
+        "timeout",
+        "rate_limited",
+        "auth_race",
+        "network",
+    }
     assert {r["sandbox"] for r in runs} >= {"enforced", "off", "failed", None}
     assert {r["integrity"] for r in runs} >= {"clean", "restored", None}
     assert any(r["resets_at"] for r in runs) and any(r["awake_s"] for r in runs)
+    # How each run signed in and how many claude.ai connector tools it got; null for older runners.
+    signed = {(r["sign_in"], r["claude_ai_tools"], r["claude_ai_servers"]) for r in runs}
+    assert signed == {("login", 335, 2), ("token", 0, 0), (None, None, None)}
+    assert all(r["sign_in_reason"] is None for r in runs)
     finished = [r["finished_at"] for r in runs]
     assert finished == sorted(finished, reverse=True)
     # Two runs started in one minute, each with its own log.
@@ -191,8 +250,22 @@ def test_the_fixture_carries_findings_with_fixes(tmp_path, monkeypatch):
     # The integrity restore and the privacy-check skip are both on the panel, each with a fix.
     assert any(i.startswith("run.integrity") for i in ids), ids
     assert any(i.startswith("gates.") for i in ids), ids
+    # Today's failed research run stays on the panel after the later briefing finished (R1).
+    today = next(f for f in rh["findings"] if f["id"] == "runs.failed_today")
+    assert today["group"] == "fyi" and today["summary"].startswith("weekly-research (at 05:00, network)")
     assert all(f["fix"] for f in rh["findings"] if f["severity"] != "note")
     assert all({"detail", "log", "until"} <= set(f) for f in rh["findings"])
+
+
+def test_the_fixture_carries_an_agy_run_with_denied_calls(tmp_path, monkeypatch):
+    doc = json.loads(_render(tmp_path, monkeypatch))
+    (agy,) = [r for r in doc["runs"] if r["agent_runtime"] == "antigravity"]
+    assert agy["denied_actions"] == 3
+    # Every other run is Claude Code's or a skip: null, never 0.
+    assert all(r["denied_actions"] is None for r in doc["runs"] if r is not agy)
+    denied = next(f for f in doc["health"]["findings"] if f["id"] == "agent_runtime.denied_calls")
+    assert denied["group"] == "guarded" and "3 tool calls denied" in denied["summary"]
+    assert denied["log"] == f".scout-logs/{agy['log']}"
 
 
 def test_no_machine_or_vault_content_leaks(tmp_path, monkeypatch):

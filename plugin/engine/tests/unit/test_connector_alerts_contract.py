@@ -4,10 +4,9 @@ The engine rewrites the file on every connector-health run; the app's
 `ConnectorAlert.parseFile` reads it for the alert banner and keys its
 acknowledgements on `connector_key|level|first_seen`.
 
-``tests/fixtures/contract/connector-alerts.json`` is the canonical copy; the app
-keeps a byte copy at ``apps/macos/ScoutTests/Fixtures/connector-alerts.json``
-(``contract.yml`` compares them). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite the
-canonical file from the deterministic runs below, then ``cp`` it over the app copy.
+``tests/fixtures/contract/connector-alerts.json`` is the only copy; the app's
+tests read it from their bundle (#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite
+it from the deterministic runs below, never by hand.
 """
 
 from __future__ import annotations
@@ -57,7 +56,7 @@ def _seed(
 @pytest.fixture
 def vault(fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (fake_data_dir / "scout-config.yaml").write_text("user:\n  timezone: America/New_York\n", encoding="utf-8")
-    monkeypatch.setattr(chr_mod, "fire_macos_notification", lambda _alerts: None)
+    monkeypatch.setattr(chr_mod, "fire_desktop_notification", lambda _alerts: None)
     log_dir = fake_data_dir / ".scout-logs"
     # Two healthy runs give Slack a baseline its failures then break.
     for d, sid in ((3, "s_prev1"), (2, "s_prev2")):
@@ -83,9 +82,7 @@ def test_connector_alerts_matches_the_shared_fixture(vault: Path) -> None:
     text = _render(vault)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/connector-alerts.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_exercises_the_contract_shape(vault: Path) -> None:
@@ -104,7 +101,7 @@ def test_the_fixture_exercises_the_contract_shape(vault: Path) -> None:
     assert by_key[LINEAR]["level"] == "WARNING"
     assert by_key[LINEAR]["first_seen"] == by_key[LINEAR]["ts"]
     assert by_key[SLACK]["name"] == "Slack"
-    assert "failed call(s)" in by_key[SLACK]["reason"]
+    assert "failed calls" in by_key[SLACK]["reason"]
 
 
 def test_a_clean_run_empties_the_state_and_a_recurrence_starts_a_new_streak(vault: Path) -> None:

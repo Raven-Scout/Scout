@@ -61,6 +61,7 @@ _STRUCTURAL_FILES = frozenset(
         "SKILL.md",
         "DREAMING.md",
         "RESEARCH.md",
+        "RESPOND.md",
         "knowledge-base/ontology/parser.py",
         "action-items/render.py",
     }
@@ -80,7 +81,7 @@ _GIT_FILES = frozenset(
         ".git/MERGE_HEAD",
     }
 )
-_STRUCTURAL_MD = frozenset({"CLAUDE.md", "SKILL.md", "DREAMING.md", "RESEARCH.md", "README.md"})
+_STRUCTURAL_MD = frozenset({"CLAUDE.md", "SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md", "README.md"})
 # Scout's own folder names: never hidden as names, though what is inside them is walked.
 _KEEP_WORDS = frozenset(
     {"knowledge-base", "action-items", "ontology", "wishlist", "research", "proposals", "archive", "scripts", "hooks"}
@@ -113,6 +114,7 @@ _OUTCOMES = frozenset(
         "skipped_gates",
         "skipped_sandbox",
         "skipped_runtime",
+        "queued",
     }
 )
 _FAILURE_CLASSES = frozenset(
@@ -123,6 +125,9 @@ _FAILURE_CLASSES = frozenset(
         "timeout",
         "budget",
         "oauth_expired",
+        "auth_race",
+        "org_settings",
+        "start_timeout",
         "network",
         "git_lock",
         "rate_limited",
@@ -139,8 +144,10 @@ _FAILURE_CLASSES = frozenset(
         "off",
         "conflict",
         "failed",
+        "mode_needs_connectors",
         "version_unverified",
         "tier_too_low",
+        "signed_out",
         "restrict_tools_unenforceable",
         "provider_not_consented",
         "local_only_unenforced",

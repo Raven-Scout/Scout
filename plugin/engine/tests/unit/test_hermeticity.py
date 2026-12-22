@@ -25,8 +25,9 @@ def test_home_is_isolated() -> None:
 
 def test_no_scout_env_leaks() -> None:
     # The fixture's own: SCOUT_LOCALTIME hides the host's timezone, SCOUT_RUN_SANDBOX=off keeps the runners'
-    # write sandbox off for tests that stand in a no-op engine.
-    ours = {"SCOUT_LOCALTIME", "SCOUT_RUN_SANDBOX"}
+    # write sandbox off for tests that stand in a no-op engine. SCOUT_TEST_ACCOUNT_HOME (_owner_store_follows_home)
+    # keeps processes a test starts off the real owner stores.
+    ours = {"SCOUT_LOCALTIME", "SCOUT_RUN_SANDBOX", "SCOUT_TEST_ACCOUNT_HOME"}
     leaked = sorted(k for k in os.environ if k.startswith("SCOUT_") and k not in ours)
     assert leaked == [], f"SCOUT_* env vars leaked into the test env: {leaked}"
 

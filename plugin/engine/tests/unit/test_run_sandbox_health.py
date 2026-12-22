@@ -88,11 +88,12 @@ def test_a_sandbox_skip_counts_as_a_recorded_fire(tmp_path: Path) -> None:
     assert "skipped_sandbox" in health.SKIP_OUTCOMES
 
 
-def test_a_run_with_the_env_switch_off_gets_a_note(tmp_path: Path) -> None:
+def test_a_run_with_the_env_switch_off_is_a_quick_fix(tmp_path: Path) -> None:
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=1), sandbox="off", sandbox_source="env")])
     (finding,) = health.evaluate(v, now=NOW).findings
-    assert (finding.id, finding.severity) == ("runs.sandbox_env_off", "note")
+    assert (finding.id, finding.severity) == ("runs.sandbox_env_off", "yellow")
+    assert finding.group == "fix"
     assert "SCOUT_RUN_SANDBOX" in finding.summary and "LaunchAgent" in finding.fix
 
 
@@ -106,7 +107,7 @@ def test_the_owners_switch_off_says_nothing(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("status", ["restored", "unrestored"])
-def test_a_run_whose_protected_files_were_put_back_is_red(tmp_path: Path, status: str) -> None:
+def test_a_run_whose_protected_files_were_put_back(tmp_path: Path, status: str) -> None:
     v = _vault(tmp_path)
     _ledger(
         v,
@@ -116,8 +117,15 @@ def test_a_run_whose_protected_files_were_put_back_is_red(tmp_path: Path, status
         ],
     )
     (finding,) = health.evaluate(v, now=NOW).findings
-    assert (finding.id, finding.severity) == ("run.integrity_restored", "red")
-    assert ("tag or the stash" in finding.summary) == (status == "unrestored")
+    still = status == "unrestored"
+    # Put back: waiting for a look. Still changed: Scout isn't working safely (spec 2026-12-12 §7 Q2).
+    assert (finding.id, finding.severity, finding.group) == (
+        ("run.integrity_restored", "red", "broken") if still else ("run.integrity_restored", "yellow", "waiting")
+    )
+    assert ("tag or the" in finding.summary) == still
+    # A branch Scout left alone because another session has it checked out: name that case and how to fix it.
+    assert ("another session has checked out" in finding.summary) == still
+    assert ("git revert" in finding.fix and "keeps the bad file" in finding.fix) == still
 
 
 def test_an_old_restore_ages_out(tmp_path: Path) -> None:

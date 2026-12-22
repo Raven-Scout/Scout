@@ -21,13 +21,15 @@ from pathlib import Path
 
 import yaml
 
-from scout import health, notify_desktop
+from scout import events, health, health_groups, notify_desktop, safe_write
 from scout.errors import ConfigError
 from scout.health import RunHealth
 from scout.scripts import notify_telegram
 from scout.yaml_safe import load_yaml, load_yaml_key
 
 AUTH_FINDING_ID = "auth.expired"
+# Ids the grouping release renamed (old -> new): an old red still reported under a new id hasn't recovered.
+_RENAMED = {"engine.push_refused": ("engine.push_credential", "engine.push_failed")}
 COMMAND_TIMEOUT_S = 30
 STATE_FILE = ".scout-state/health-notify.json"
 LOCK_FILE = ".scout-state/health-notify.lock"
@@ -97,7 +99,7 @@ def desktop_channel(push: Push, *, vault: Path, now: datetime, send: Callable | 
     if send(push.title, push.body):
         if AUTH_FINDING_ID in ids:
             try:
-                _wrapper_alert_marker(vault).write_text(str(int(now.timestamp())), encoding="utf-8")
+                safe_write.atomic_write_text(_wrapper_alert_marker(vault), str(int(now.timestamp())))
             except OSError:
                 pass  # best-effort: the wrapper may alert again, as before
         return _result("desktop", True, "sent")
@@ -220,11 +222,9 @@ def load_state(vault: Path) -> dict:
 def save_state(vault: Path, state: dict) -> None:
     """Atomically write the state; a write failure must never break a run."""
     path = vault / STATE_FILE
-    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        safe_write.atomic_write_text(path, json.dumps(state, indent=2))
     except OSError:
         return
 
@@ -345,10 +345,17 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
         for key, _, _ in listed:
             findings[key]["last_pushed"] = stamp
             findings[key]["pushes"] += 1
-    new_state: dict = {"findings": findings, "last_overall": announced}
+    new_state: dict = {"findings": findings, "last_overall": announced, "groups_version": health_groups.GROUPS_VERSION}
     if "last_recovered" in state:
         new_state["last_recovered"] = state["last_recovered"]
-    if state.get("last_overall") == "red" and announced != "red":
+    # The first sweep after a release that moved findings between groups (spec 2026-12-12 §5): a red that is still
+    # reported, only no longer red, hasn't recovered, so there is nothing to announce. Only then: after it, a red
+    # that drops to yellow is a real partial recovery and says so.
+    prior_red = {k for k, v in prior.items() if isinstance(v, dict) and v.get("last_pushed")}
+    present = set(findings) | {old for old, new in _RENAMED.items() if any(n in findings for n in new)}
+    regrouped = state.get("groups_version") != health_groups.GROUPS_VERSION
+    downgraded = regrouped and bool(prior_red) and prior_red <= present
+    if state.get("last_overall") == "red" and announced != "red" and not downgraded:
         pause = next((f for f in report.findings if f.id == health.PAUSED_FINDING_ID), None)
         warnings = sum(1 for f in report.findings if f.severity == "yellow")
         title, body = "Scout: runs recovered", "Scout runs are healthy again."
@@ -366,7 +373,10 @@ def _acquire_lock(vault: Path, *, timeout: float, sleep: Callable[[float], None]
     """Take the exclusive advisory lock, retrying up to ``timeout`` s; None if it stays held."""
     path = vault / LOCK_FILE
     path.parent.mkdir(exist_ok=True)  # the state dir only, never the vault itself
-    handle = path.open("a")
+    record = events.unsafe_file_recorder(
+        vault / ".scout-logs", kind="health_notify.unsafe_file_replaced", source="health_notify"
+    )
+    handle = safe_write.open_lock(path, on_unsafe=record)  # a planted link must not silence every alert
     deadline = time.monotonic() + timeout
     while True:
         try:

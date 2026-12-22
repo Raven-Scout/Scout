@@ -181,7 +181,7 @@ def test_cli_record_run(env):
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "run cost: $18.97 by claude's figure (1 of 1 attempt(s) measured)" in result.output
+    assert "run cost: $18.97 by claude's figure (1 of 1 attempt measured)" in result.output
     row = json.loads((vault / ".scout-logs" / "usage-tracker.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert row["type"] == "midday-consolidation" and row["budget_spent"] == 18.97 and row["budget_cap"] == 20.0
 
@@ -191,7 +191,7 @@ def test_cli_record_run_without_a_transcript_says_so(env):
         app, ["budget", "record-run", "research", "--name", NAME, "--started", str(int(STARTED.timestamp()))]
     )
     assert result.exit_code == 0, result.output
-    assert f"run cost: not measured (0 transcript(s) named {NAME}) — recorded $0" in result.output
+    assert f"run cost: not measured (0 transcripts named {NAME}) — recorded $0" in result.output
 
 
 # ----- an attempt claude never priced, and per-attempt rows (#561) ----------
@@ -293,6 +293,43 @@ def test_a_second_failure_records_only_the_new_attempt(env):
     assert outcome.next_cap == 8.5
 
 
+def test_an_attempt_row_names_a_plain_model(env, monkeypatch):
+    vault, projects = env
+    _transcript(projects, vault, "a1", name=NAME, cost=8.4)
+    monkeypatch.setenv("SCOUT_MODEL", "claude-opus-5")
+    run_cost.record_attempt("research", name=NAME, started=STARTED, cap=20.0, exit_code=1, vault=vault, now=STARTED)
+    [row] = _tracker_rows(vault)
+    assert row["model"] == "claude-opus-5"
+
+
+def test_an_uncapped_run_retries_with_no_cap(env):
+    """``cap`` 0 is no cap: the retry follows while the window is under its skip threshold, and has none either."""
+    vault, projects = env
+    _transcript(projects, vault, "a1", name=NAME, cost=8.4)
+    outcome = run_cost.record_attempt(
+        "research", name=NAME, started=STARTED, cap=0.0, exit_code=1, vault=vault, now=STARTED
+    )
+    assert outcome.retry and outcome.next_cap is None
+    assert [r["session_id"] for r in _tracker_rows(vault)] == ["a1"]
+
+
+def test_an_unreadable_transcript_is_no_attempt(env, monkeypatch):
+    """A transcript whose stat fails (gone between the listing and the read) is skipped, not fatal."""
+    vault, projects = env
+    gone = _transcript(projects, vault, "a1", name=NAME, cost=8.4)
+    _transcript(projects, vault, "a2", name=NAME, cost=3.1)
+    real = Path.stat
+
+    def stat(self: Path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self == gone:
+            raise FileNotFoundError(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    cost = run_cost.measure(vault, NAME, started=STARTED)
+    assert [s.session_id for s in cost.sessions] == ["a2"]
+
+
 def test_an_attempt_that_spent_nothing_writes_no_row(env):
     vault, projects = env
     _transcript(projects, vault, "a1", name=NAME, cost=0.0)
@@ -381,3 +418,179 @@ def test_cli_record_attempt_exits_3_when_no_retry_should_follow(env):
     assert result.exit_code == run_cost.EXIT_NO_RETRY == 3
     assert result.stdout.strip() == ""
     assert "no retry" in result.stderr
+
+
+# -- task 1.6: rows name the agent runtime, its provider, and the cost kind (spec 2026-11-13 §8.6) ----------
+
+
+def test_record_run_writes_runtime_keys(env, monkeypatch):
+    vault, projects = env
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    _transcript(projects, vault, "a1", name=NAME, cost=4.0)
+    row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=0, vault=vault)
+    assert (row["agent_runtime"], row["provider"], row["cost_kind"]) == ("claude-code", "anthropic", "reported")
+    assert row["cost_source"] == "transcript"  # the older key keeps its meaning
+
+
+def test_a_run_priced_from_usage_is_cost_kind_priced(env, monkeypatch):
+    vault, projects = env
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    _transcript(projects, vault, "a1", name=NAME, cost=4.0)
+    _transcript(projects, vault, "a2", name=NAME, cost=None, usage=[("msg_a", TOKENS)])
+    row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=1, vault=vault)
+    assert row["cost_kind"] == "priced"
+
+
+def test_attempt_rows_carry_the_runtime_keys(env, monkeypatch):
+    vault, projects = env
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    _transcript(projects, vault, "a1", name=NAME, cost=None, usage=[("msg_a", TOKENS)])
+    run_cost.record_attempt("research", name=NAME, started=STARTED, cap=20.0, exit_code=1, vault=vault)
+    [row] = _tracker_rows(vault)
+    assert (row["agent_runtime"], row["provider"], row["cost_kind"]) == ("claude-code", "anthropic", "priced")
+
+
+def test_legacy_rows_default_to_claude_code(env, monkeypatch):
+    """No SCOUT_AGENT_RUNTIME (an older runner): no keys, which every reader takes as Claude Code."""
+    from scout.agent_runtimes import limits
+
+    vault, projects = env
+    monkeypatch.delenv("SCOUT_AGENT_RUNTIME", raising=False)
+    _transcript(projects, vault, "a1", name=NAME, cost=4.0)
+    now = STARTED + timedelta(minutes=20)
+    row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=0, vault=vault, now=now)
+    assert "agent_runtime" not in row and "provider" not in row
+    tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
+    with tracker.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"source": "runner", "ts": row["ts"], "tokens": 7}) + "\n")
+    assert limits.tokens_used(vault, "claude-code", now=now + timedelta(hours=1)) == 7
+
+
+@pytest.mark.parametrize("value", ["", "Claude Code", 'x", "y'])
+def test_an_unsafe_runtime_value_is_left_out(env, monkeypatch, value):
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", value)
+    assert run_cost.runtime_keys() == {}
+
+
+def test_an_unknown_runtime_is_named_without_a_provider(monkeypatch):
+    assert run_cost.runtime_keys({"SCOUT_AGENT_RUNTIME": "grok-build"}) == {"agent_runtime": "grok-build"}
+
+
+def test_a_registered_runtime_carries_its_provider(monkeypatch):
+    keys = run_cost.runtime_keys({"SCOUT_AGENT_RUNTIME": "antigravity"})
+    assert keys == {"agent_runtime": "antigravity", "provider": "google"}
+
+
+# -- the runner's row carries the run's real tokens, so the daily token ceiling can trip (review on #654) ------
+
+
+def test_the_runner_row_carries_the_runs_tokens_each_message_once(env, monkeypatch):
+    vault, projects = env
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code")
+    # Attempt 1 died before its cost-state; attempt 2 finished. msg_a's usage is repeated per content block.
+    _transcript(projects, vault, "a1", name=NAME, cost=None, usage=[("msg_a", TOKENS), ("msg_a", TOKENS)])
+    _transcript(projects, vault, "a2", name=NAME, cost=6.5, usage=[("msg_b", TOKENS_2)])
+    run_cost.record_attempt("research", name=NAME, started=STARTED, cap=20.0, exit_code=1, vault=vault)
+    row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=0, vault=vault)
+    assert (row["input_tokens"], row["output_tokens"]) == (1200 + 300, 800 + 2500)
+    assert (row["cache_read_tokens"], row["cache_creation_tokens"]) == (90000 + 120000, 0)
+    assert row["tokens"] == 1500 + 3300 + 210000
+    # Only the runner's row carries tokens: the attempt row never makes the run count twice.
+    attempt_rows = [r for r in _tracker_rows(vault) if r.get("source") == "attempt"]
+    assert attempt_rows and all("tokens" not in r and "input_tokens" not in r for r in attempt_rows)
+
+
+def test_the_runs_tokens_include_its_subagents_but_its_usd_doesnt_change(env):
+    """Subagent transcripts (``<session>/subagents/*.jsonl``) count toward tokens, as ``budget usage`` (#658) counts
+    them, each message once across all the files. The run's USD is still claude's own figure (review of #654)."""
+    vault, projects = env
+    main = _transcript(projects, vault, "a1", name=NAME, cost=6.5, usage=[("msg_a", TOKENS)])
+    sub = main.parent / "a1" / "subagents"
+    sub.mkdir(parents=True)
+    rows = [
+        {"type": "assistant", "message": {"id": "msg_s", "model": "claude-opus-5", "usage": TOKENS_2}},
+        {"type": "assistant", "message": {"id": "msg_s", "model": "claude-opus-5", "usage": TOKENS_2}},
+        {"type": "assistant", "message": {"id": "msg_a", "model": "claude-opus-5", "usage": TOKENS}},  # also in main
+    ]
+    (sub / "agent-1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    cost = run_cost.measure(vault, NAME, started=STARTED)
+    assert (cost.usd, cost.attempts) == (6.5, 1)  # the subagent file is no attempt of its own
+    assert cost.tokens is not None
+    assert (cost.tokens.input, cost.tokens.output, cost.tokens.cache_read) == (1500, 3300, 210000)
+
+
+def test_a_run_without_usage_rows_writes_no_tokens(env):
+    vault, projects = env
+    _transcript(projects, vault, "a1", name=NAME, cost=4.0)
+    row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=0, vault=vault)
+    assert "tokens" not in row
+
+
+def test_real_token_rows_trip_the_daily_ceiling(env, monkeypatch, tmp_path):
+    """End to end: transcript usage -> the runner's row -> tokens_used -> agent-runtime check refuses (exit 4)."""
+    from scout.agent_runtimes import check as rt_check
+    from scout.agent_runtimes import limits
+    from scout.agent_runtimes.base import TIER_F_REQUIRES
+    from tests._agent_runtimes import DummyRuntime, registered
+
+    vault, projects = env
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "dummy")
+    now = datetime.now(UTC)
+    started = now - timedelta(minutes=30)
+    _transcript(projects, vault, "a1", name=NAME, cost=6.5, usage=[("msg_a", TOKENS)], mtime=now)
+    dummy = DummyRuntime("dummy", provider="anthropic", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))
+    with registered(dummy):
+        row, _ = run_cost.record("dreaming", name=NAME, started=started, cap=20.0, exit_code=0, vault=vault, now=now)
+        assert (row["agent_runtime"], row["tokens"]) == ("dummy", 92000)
+        assert limits.tokens_used(vault, "dummy") == 92000
+        limits.set_owner_limit(vault, "dummy", max_tokens_per_day="92001")
+        assert rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False) is None
+        limits.set_owner_limit(vault, "dummy", max_tokens_per_day="92000")
+        r = rt_check.check(vault, dummy, reader="autonomous", mode="dreaming", interactive=False)
+        assert r is not None and r.code == "token_ceiling" and r.exit_code == rt_check.EXIT_BUDGET
+
+
+# ---- transcripts a run can't trust whole --------------------------------------------------------------
+
+
+def test_title_and_cost_skip_rows_they_cant_read(tmp_path: Path) -> None:
+    """A row cut off mid-write, a row that isn't an object, a figure that isn't a cost: skipped, not fatal."""
+    p = tmp_path / "t.jsonl"
+    rows = [
+        '{"type": "custom-title", "customTitle": "cut short',
+        '["custom-title"]',
+        json.dumps({"type": "custom-title", "customTitle": NAME}),
+        json.dumps({"type": "cost-state", "totalCostUSD": True}),
+        json.dumps({"type": "cost-state", "totalCostUSD": -1}),
+        json.dumps({"type": "cost-state", "totalCostUSD": 1.25}),
+        json.dumps({"type": "assistant", "note": "cost-state"}),  # names the row's type, isn't one
+    ]
+    p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert run_cost._title_and_cost(p) == (NAME, 1.25)
+
+
+def test_an_unreadable_transcript_has_no_title_cost_or_usage(tmp_path: Path) -> None:
+    assert run_cost._title_and_cost(tmp_path) == (None, None)  # a directory: open() fails
+    assert run_cost._usage_turns(tmp_path) == []
+
+
+def test_usage_rows_skip_what_they_cant_read_and_keep_rows_without_an_id_apart(tmp_path: Path) -> None:
+    p = tmp_path / "t.jsonl"
+    rows = [
+        '{"message": {"usage": ',
+        json.dumps({"usage": TOKENS}),  # no message
+        json.dumps({"message": {"usage": "none"}}),  # usage isn't an object
+        json.dumps({"message": {"usage": TOKENS}}),
+        json.dumps({"message": {"id": "", "usage": TOKENS_2}}),
+    ]
+    p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert [t["message"]["usage"] for t in run_cost._usage_turns(p)] == [TOKENS, TOKENS_2]
+
+
+def test_usage_cost_is_zero_without_usage_rows_and_priced_with_them(tmp_path: Path) -> None:
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps({"type": "user", "message": {"role": "user"}}) + "\n", encoding="utf-8")
+    assert run_cost._usage_cost(p) == 0.0
+    p.write_text(json.dumps({"message": {"id": "m", "model": "claude-opus-5", "usage": TOKENS}}) + "\n")
+    assert run_cost._usage_cost(p) == pytest.approx(_usage_cost(TOKENS))

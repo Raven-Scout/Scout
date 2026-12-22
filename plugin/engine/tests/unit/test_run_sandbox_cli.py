@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from typer.testing import CliRunner
 
 from scout.cli import app
 from scout.kb import hook_paths
-from scout.sandbox import launch, replay
+from scout.sandbox import backend, launch, replay
 from scout.sandbox import profile as sbx
 from scout.scripts import bootstrap_doctor
 
@@ -91,6 +92,7 @@ def _fake_sandbox_exec(monkeypatch, *, rc: int, write_canary: bool = False, writ
             Path(ordinary).write_text("y")
         return subprocess.CompletedProcess(argv, rc, "", "boom")
 
+    monkeypatch.setattr(backend, "current", backend.SandboxExec)  # the macOS backend on any platform
     monkeypatch.setattr(sbx.subprocess, "run", run)
 
 
@@ -157,12 +159,13 @@ def test_self_test_fails_when_sandbox_exec_wont_run(monkeypatch) -> None:
     def run(*_a, **_k):
         raise OSError("no such file")
 
+    monkeypatch.setattr(backend, "current", backend.SandboxExec)
     monkeypatch.setattr(sbx.subprocess, "run", run)
     assert "didn't run" in (sbx.self_test("(version 1)") or "")
 
 
 def test_available_is_false_off_macos(monkeypatch) -> None:
-    monkeypatch.setattr(sbx.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     assert sbx.available() is False
 
 
@@ -226,17 +229,41 @@ def _slow_git(tmp_path: Path) -> Path:
     return slow
 
 
+@pytest.mark.real_git_config
 def test_the_hooks_roots_build_keeps_to_its_time_budget(vault: Path, tmp_path: Path, monkeypatch) -> None:
     # kb-read-gate's watchdog blocks at 8 s: slow gits on PATH mustn't use it up building the list (review of #642).
     env = {**os.environ, "HOME": str(tmp_path / "home"), "PATH": f"{_slow_git(tmp_path)}:/usr/bin:/bin"}
     monkeypatch.setattr(hook_paths, "HOOK_ROOTS_BUDGET_S", 0.5)
     hook_paths._ROOTS_CACHE.clear()
-    started = time.monotonic()
+    # Judged by what each git call is allowed, not by the seconds the build took (2.5 s flaked on loaded runners):
+    # every git started inside the build must be told to stop by the build's deadline. The slack covers only the
+    # instant between the code reading the clock and this check reading it; a call given its own 3 s cap
+    # (_GIT_TIMEOUT_S) instead of what is left of the 0.5 s fails at once, before it waits out the slow git.
+    deadlines: list[float | None] = []
+    real_build, real_run = hook_paths._build_roots, subprocess.run
+
+    def build(*args, deadline=None, **kwargs):
+        deadlines.append(deadline)
+        return real_build(*args, deadline=deadline, **kwargs)
+
+    gits: list[float | None] = []
+
+    def run(argv, *args, **kwargs):
+        if deadlines and os.path.basename(str(argv[0])) == "git":
+            timeout = kwargs.get("timeout")
+            gits.append(timeout)
+            assert deadlines[-1] is not None and timeout is not None
+            assert time.monotonic() + timeout <= deadlines[-1] + 0.25, f"git {argv[1:]} may run {timeout}s"
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hook_paths, "_build_roots", build)
+    monkeypatch.setattr(hook_paths.subprocess, "run", run)
     hook_paths.protected_roots(vault, env)
-    assert time.monotonic() - started < 2.5
+    assert len(deadlines) == 1 and gits, "the build ran no git under its deadline"
     assert hook_paths.protected_write(vault / ".git" / "hooks" / "pre-commit", vault, env) is not None
 
 
+@pytest.mark.real_git_config
 def test_a_gitdir_include_that_matches_only_the_vault_is_protected(vault: Path, tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -251,6 +278,61 @@ def test_a_gitdir_include_that_matches_only_the_vault_is_protected(vault: Path, 
     assert hook_paths.protected_write(inc, vault, env) == hook_paths.USER_GIT_CONFIG
 
 
+def _fake_git(tmp_path: Path, name: str, *, stdout: str = "", stderr: str = "", code: int = 0) -> Path:
+    """A folder holding a ``git`` that answers ``config --system …`` with ``stdout``/``stderr``/``code``."""
+    d = tmp_path / name
+    d.mkdir()
+    (d / "out").write_text(stdout)
+    (d / "err").write_text(stderr)
+    (d / "git").write_text(
+        f'#!/bin/sh\ncase " $* " in *" --system "*) cat "{d}/out"; cat "{d}/err" >&2; exit {code} ;; esac\nexit 0\n'
+    )
+    (d / "git").chmod(0o755)
+    return d
+
+
+@pytest.mark.real_git_config
+def test_each_gits_system_config_is_protected_whether_or_not_it_exists(vault: Path, tmp_path: Path) -> None:
+    # Two gits with their own system configs (Homebrew's and Apple's read different ones): one file exists and git
+    # lists it (--show-origin), the other doesn't yet and git names it in its error. Both are a run's to leave alone.
+    there = tmp_path / "brew" / "etc" / "gitconfig"
+    there.parent.mkdir(parents=True)
+    there.write_text("[core]\n\teditor = vi\n")
+    absent = tmp_path / "apple" / "etc" / "gitconfig"
+    one = _fake_git(tmp_path, "git-one", stdout=f"file:{there}\tcore.editor=vi\n")
+    missing = f"fatal: unable to read config file '{absent}': No such file or directory\n"
+    two = _fake_git(tmp_path, "git-two", stderr=missing, code=128)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=str(tmp_path / "home"), PATH=f"{one}:{two}:/usr/bin:/bin")
+    named = {p for p, _ in hook_paths.git_config_files(env)}
+    assert {str(there), str(absent)} <= named
+    hook_paths._ROOTS_CACHE.clear()
+    rules = sbx.build_rules(vault, env)
+    for path in (there, absent):
+        assert hook_paths.protected_write(path, vault, env) == hook_paths.USER_GIT_CONFIG
+        assert sbx.decide(rules, str(path)) == "deny"
+    hook_paths._ROOTS_CACHE.clear()
+
+
+@pytest.mark.real_git_config
+def test_the_default_system_config_of_the_git_on_path_is_protected(vault: Path, tmp_path: Path) -> None:
+    # The real git, asked where its system config lives without --show-origin: `config --system --edit` hands the
+    # file to $GIT_EDITOR, here `echo`, whether or not the file exists.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["HOME"] = str(tmp_path / "home")
+    where = subprocess.run(
+        ["git", "config", "--system", "--edit"], env={**env, "GIT_EDITOR": "echo"},
+        capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=20,
+    ).stdout.strip()  # fmt: skip
+    if not where:
+        pytest.skip("this git reads no system config file")
+    hook_paths._ROOTS_CACHE.clear()
+    assert hook_paths.protected_write(where, vault, env) == hook_paths.USER_GIT_CONFIG
+    assert sbx.decide(sbx.build_rules(vault, env), where) == "deny"
+    hook_paths._ROOTS_CACHE.clear()
+
+
+@pytest.mark.real_git_config
 def test_no_time_left_skips_the_git_calls(vault: Path) -> None:
     gone = time.monotonic() - 1
     assert hook_paths.git_hooks_dir(vault, deadline=gone) is None

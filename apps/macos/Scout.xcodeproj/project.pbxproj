@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		BEEE45A02F9599AB0078191D /* Grape in Frameworks */ = {isa = PBXBuildFile; productRef = BEEE45A22F9599AB0078191D /* Grape */; };
 		5AC0FFEE2F9599AB00000003 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 5AC0FFEE2F9599AB00000002 /* Sparkle */; };
 /* End PBXBuildFile section */
 
@@ -37,6 +36,12 @@
 			path = ScoutTests;
 			sourceTree = "<group>";
 		};
+		5AC0FFEE2F9599AB000000C0 /* ContractFixtures */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = ContractFixtures;
+			path = ../../plugin/engine/tests/fixtures/contract;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,7 +49,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				BEEE45A02F9599AB0078191D /* Grape in Frameworks */,
 				5AC0FFEE2F9599AB00000003 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -64,6 +68,7 @@
 			children = (
 				BEEE45562F95613D0078191D /* Scout */,
 				BEEE45672F9599AA0078191D /* ScoutTests */,
+				5AC0FFEE2F9599AB000000C0 /* ContractFixtures */,
 				BEEE45552F95613D0078191D /* Products */,
 			);
 			sourceTree = "<group>";
@@ -98,7 +103,6 @@
 			);
 			name = Scout;
 			packageProductDependencies = (
-				BEEE45A22F9599AB0078191D /* Grape */,
 				5AC0FFEE2F9599AB00000002 /* Sparkle */,
 			);
 			productName = Scout;
@@ -120,6 +124,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				BEEE45672F9599AA0078191D /* ScoutTests */,
+				5AC0FFEE2F9599AB000000C0 /* ContractFixtures */,
 			);
 			name = ScoutTests;
 			productName = ScoutTests;
@@ -155,7 +160,6 @@
 			mainGroup = BEEE454B2F95613D0078191D;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				BEEE45A12F9599AB0078191D /* XCRemoteSwiftPackageReference "Grape" */,
 				5AC0FFEE2F9599AB00000001 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -239,14 +243,6 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		BEEE45A12F9599AB0078191D /* XCRemoteSwiftPackageReference "Grape" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/SwiftGraphs/Grape";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.1.0;
-			};
-		};
 		5AC0FFEE2F9599AB00000001 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
@@ -258,11 +254,6 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		BEEE45A22F9599AB0078191D /* Grape */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = BEEE45A12F9599AB0078191D /* XCRemoteSwiftPackageReference "Grape" */;
-			productName = Grape;
-		};
 		5AC0FFEE2F9599AB00000002 /* Sparkle */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5AC0FFEE2F9599AB00000001 /* XCRemoteSwiftPackageReference "Sparkle" */;
@@ -409,7 +400,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.18.16;
+				MARKETING_VERSION = 0.18.39;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.Scout.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -443,7 +434,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.18.16;
+				MARKETING_VERSION = 0.18.39;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.Scout;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -464,7 +455,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.18.16;
+				MARKETING_VERSION = 0.18.39;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.ScoutTests.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -483,7 +474,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.18.16;
+				MARKETING_VERSION = 0.18.39;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.ScoutTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;

@@ -29,7 +29,7 @@ struct RunLedgerServiceTests {
         #expect(svc.state == .loading)
         await svc.refresh()
         #expect(runner.calls == [["--engine", "runs", "--json", "--since", "14d"]])
-        #expect(svc.ledger?.runs.count == 14)
+        #expect(svc.ledger?.runs.count == 17)
         #expect(svc.needsAttention)
         #expect(svc.lastChecked != nil)
         // Each finding's first-seen time is the read's time, and survives a re-read.
@@ -129,5 +129,136 @@ struct LedgerOverlayTests {
         let ledger = try RunLedgerContractTests.fixture()
         svc.applyLedger(ledger.entriesByLog)
         #expect(svc.runs.first?.status == .skippedGates)
+        // Card R3: the row's slot rides along, so "Run again" fires it.
+        #expect(svc.runs.first?.slotKey == "morning-briefing")
+    }
+
+    /// Finding #19: two consolidation runs of different schedules each get
+    /// their own slot from the ledger, not one picked from the run type.
+    @Test func eachRunGetsItsOwnRowsSlot() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let runs = [run("scout-a.log", status: .success, startedAt: t), run("scout-b.log", status: .failure, startedAt: t + 60)]
+        let out = SessionLogService.overlayLedger(
+            runs, statuses: [:],
+            slots: ["scout-a.log": "morning-consolidation", "scout-b.log": "evening-consolidation"]
+        )
+        #expect(out.map(\.slotKey) == ["morning-consolidation", "evening-consolidation"])
+        #expect(out.map(\.rerunSlotKey) == ["morning-consolidation", "evening-consolidation"])
+        // A status change keeps the slot.
+        #expect(out[1].with(status: .timeout).slotKey == "evening-consolidation")
+    }
+}
+
+@Suite("Run again's slot")
+struct RerunSlotTests {
+    @Test func aScheduledSlotIsRerun() {
+        #expect(Run.make(type: .consolidation, slotKey: "evening-consolidation").rerunSlotKey == "evening-consolidation")
+        // A schedule made in the app, which the run type could never name.
+        #expect(Run.make(type: .research, slotKey: "late-research").rerunSlotKey == "late-research")
+    }
+
+    /// No ledger row: Scout doesn't know the slot, so nothing is guessed.
+    @Test func anUnknownSlotIsNotGuessed() {
+        #expect(Run.make(type: .consolidation).rerunSlotKey == nil)
+        #expect(Run.make(type: .consolidation, slotKey: "unknown").rerunSlotKey == nil)
+        #expect(Run.make(type: .consolidation, slotKey: "  ").rerunSlotKey == nil)
+    }
+
+    /// An event-triggered run's slot is the skill it ran, maybe a schedule's
+    /// name too: never re-run it as that schedule (review of #686).
+    @Test func anEventTriggeredRunIsNotRerun() {
+        #expect(Run.make(type: .consolidation, slotKey: "review-pr", trigger: "event").rerunSlotKey == nil)
+        #expect(Run.make(type: .consolidation, slotKey: "evening-consolidation", trigger: "event").rerunSlotKey == nil)
+        #expect(Run.make(type: .consolidation, slotKey: "evening-consolidation", trigger: "some-new-kind").rerunSlotKey == nil)
+        for trigger in [nil, "schedule", "heartbeat", "manual"] as [String?] {
+            #expect(Run.make(type: .consolidation, slotKey: "evening-consolidation", trigger: trigger).rerunSlotKey
+                    == "evening-consolidation", "\(trigger ?? "nil")")
+        }
+    }
+
+    @Test func theLedgersTriggerRidesAlong() {
+        let run = Run.make(type: .consolidation, logPath: URL(fileURLWithPath: "/v/.scout-logs/scout-a.log"))
+        let out = SessionLogService.overlayLedger(
+            [run], statuses: [:], slots: ["scout-a.log": "review-pr"], triggers: ["scout-a.log": "event"]
+        )
+        #expect(out[0].trigger == "event")
+        #expect(out[0].rerunSlotKey == nil)
+        #expect(out[0].with(status: .failure).trigger == "event")
+    }
+
+    /// A run started outside the schedule has no slot `fire-now` knows.
+    @Test func aManualRunHasNoSlotToRerun() {
+        for key in ["manual", "dreaming-manual", "research-manual"] {
+            #expect(Run.make(type: .manual, slotKey: key).rerunSlotKey == nil, "\(key)")
+        }
+    }
+}
+
+/// Card C9, part two: each run's write protection and integrity check, from its ledger row.
+@MainActor
+@Suite("Run protection on each run")
+struct RunProtectionOnRunsTests {
+
+    @Test func overlayCarriesEachRunsProtectionFromTheLedger() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = Run.make(startedAt: t, endedAt: t.addingTimeInterval(60), logPath: URL(fileURLWithPath: "/l/scout-a.log"))
+        let b = Run.make(startedAt: t, endedAt: t.addingTimeInterval(60), logPath: URL(fileURLWithPath: "/l/scout-b.log"))
+        let off = Run.Protection(sandbox: "off", sandboxSource: "switch", integrity: "clean")
+        let out = SessionLogService.overlayLedger([a, b], statuses: [:], protection: ["scout-a.log": off])
+        #expect(SessionLogService.restoreCommitPrefix(mode: nil) == nil)
+        #expect(out[0].protection == off && out[0].ranUnprotected && !out[0].changedProtectedFile)
+        #expect(out[1].protection == nil && !out[1].ranUnprotected)
+    }
+
+    @Test func onlyARunThatRanCountsAsUnprotected() {
+        let off = Run.Protection(sandbox: "failed")
+        #expect(Run.make(status: .success, protection: off).ranUnprotected)
+        #expect(Run.make(status: .failure, protection: off).ranUnprotected)
+        #expect(!Run.make(status: .skippedSandbox, protection: off).ranUnprotected)   // it never ran
+        #expect(!Run.make(status: .success, protection: .init(sandbox: "enforced")).ranUnprotected)
+        #expect(!Run.make(status: .success, protection: .init(sandbox: nil)).ranUnprotected)   // an older runner
+        #expect(Run.make(protection: .init(sandbox: "enforced", integrity: "restored")).changedProtectedFile)
+        #expect(Run.make(protection: .init(sandbox: "enforced", integrity: "unrestored")).changedProtectedFile)
+        #expect(!Run.make(protection: .init(sandbox: "enforced", integrity: "error")).changedProtectedFile)
+    }
+
+    @Test func theProtectedFileBlockNamesTheRestoringCommit() {
+        let commit = Commit(id: String(repeating: "a", count: 40), shortSHA: "aaaaaaa", timestamp: Date(),
+                            subject: "Scout: restore protected files a scout run changed in git",
+                            filesChanged: 1, insertions: 1, deletions: 1)
+        let found = ProtectedFileBlock(restored: true, commits: [commit], showChange: {}, openLog: {})
+        #expect(found.title == "Scout put the protected file back")
+        #expect(found.message.hasSuffix("in commit aaaaaaa."))
+        let notFound = ProtectedFileBlock(restored: true, commits: [], showChange: {}, openLog: {})
+        #expect(notFound.message.contains("The run's log names the file and the commit."))
+        let stuck = ProtectedFileBlock(restored: false, commits: [], showChange: {}, openLog: {})
+        #expect(stuck.title.contains("couldn't put it back") && stuck.message.contains("by hand"))
+        // A branch another session has checked out is left alone: say so, and that a reset or stash won't fix it.
+        #expect(stuck.message.contains("Another session has the branch checked out, so Scout left that branch alone"))
+        #expect(stuck.message.contains("git reset --hard or git stash there keeps the bad file"))
+        // Only this run's own mode: a run that started right after another's restore never shows that commit.
+        #expect(SessionLogService.restoreCommitPrefix(mode: "evening-consolidation")
+                == "Scout: restore protected files a evening-consolidation run changed in git")
+        #expect(SessionLogService.restoreCommitPrefix(mode: "") == nil)
+    }
+
+    @Test func theRunBadgeSaysWhatHappened() {
+        #expect(ProtectionBadge(kind: .unprotected("Write protection turned off in Settings")).title == "Unprotected")
+        #expect(ProtectionBadge(kind: .unprotected("Write protection turned off in Settings")).help
+                .hasPrefix("Write protection turned off in Settings."))
+        #expect(ProtectionBadge(kind: .fileChanged(restored: true)).title == "File put back")
+        #expect(ProtectionBadge(kind: .fileChanged(restored: false)).title == "Protected file changed")
+        #expect(ProtectionBadge(kind: .unchecked).title == "Files not checked")
+    }
+
+    @Test func aRunGetsEveryBadgeItEarns() {
+        let both = Run.make(status: .success, protection: .init(sandbox: "off", sandboxSource: "switch", integrity: "restored"))
+        #expect(ProtectionBadge.kinds(for: both).map(\.title) == ["File put back", "Unprotected"])
+        let unchecked = Run.make(status: .success, protection: .init(sandbox: "enforced", integrity: "error"))
+        #expect(ProtectionBadge.kinds(for: unchecked).map(\.title) == ["Files not checked"])
+        #expect(unchecked.protectedFilesUnchecked)
+        #expect(ProtectionBadge.kinds(for: Run.make(status: .success, protection: .init(sandbox: "enforced", integrity: "clean"))).isEmpty)
+        #expect(!Run.make(status: .skippedSandbox, protection: .init(sandbox: "failed", integrity: "unchecked")).protectedFilesUnchecked)
+        #expect(SessionsListView.matches(both, "put back") && SessionsListView.matches(both, "unprotected"))
     }
 }

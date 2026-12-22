@@ -16,7 +16,6 @@ unparseable rows are silently skipped (same as the bash original).
 
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -37,6 +36,15 @@ DEFAULT_FAILURE_BACKOFF_MIN = 60
 EXIT_PROCEED = 0
 EXIT_SKIP_OVER_BUDGET = 1
 EXIT_BACKOFF = 2
+
+# Why the check said no, as `--verbose` prints it (``[budget-check] skip_reason: <code>``). The runner records it
+# in the skip's ledger row (``skip_reason``), so the scheduler can offer the slot again after a limit that lifts by
+# itself (USAGE_LIMIT, RATE_LIMIT, RECENT_FAILURE) and never after a cap the owner set (COST_CAP; the agent
+# runtime's daily token ceiling is the runner's ``token_cap``).
+USAGE_LIMIT = "usage_limit"  # a usage limit that named its reset: backs off until then
+RATE_LIMIT = "rate_limit"  # a rate limit with no reset named: backs off for twice the failure backoff
+RECENT_FAILURE = "recent_failure"  # the last run failed: backs off for the failure backoff
+COST_CAP = "cost_cap"  # the rolling window's spend is at the skip threshold
 
 
 @dataclass(frozen=True)
@@ -74,6 +82,7 @@ CONFIG_BOUNDS: dict[str, tuple[float, float]] = {
 class BudgetDecision:
     exit_code: int
     reason: str  # human-readable explanation for --verbose / event logs
+    code: str = ""  # why it said no (USAGE_LIMIT, RATE_LIMIT, RECENT_FAILURE, COST_CAP); "" when it proceeds
 
     @property
     def should_proceed(self) -> bool:
@@ -200,21 +209,17 @@ def load_config(config_path: Path) -> BudgetConfig:
 
 
 def iter_tracker_rows(tracker_path: Path) -> Iterable[dict]:
-    """Yield decoded JSON rows from the tracker; skip malformed lines silently."""
-    try:
-        with tracker_path.open("r", encoding="utf-8") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(row, dict):
-                    yield row
-    except OSError:
-        return
+    """The tracker's rows in the order they were written, ``usage-tracker.1.jsonl`` first; malformed lines
+    skipped silently.
+
+    Every row of both files, and the caller checks each row's time. The tracker is bounded
+    (``scout.log_retention``: at most about twice ``logs.max_mb``, within the read budget), so the whole of it is
+    cheap to read, and nothing a run or a clock jump appends can make a reader stop short: a reader that stopped
+    at the first old rows from the end would let backdated rows hide the window from the budget gate (#939 review).
+    """
+    from scout import jsonl_log
+
+    return jsonl_log.since(tracker_path, None)
 
 
 def _parse_ts(value: object) -> datetime | None:
@@ -326,11 +331,27 @@ def window_cost(tracker_path: Path, config: BudgetConfig, *, now: datetime | Non
     return window_cost_of_rows(rows)
 
 
+# How far back the tracker has to reach for :func:`decide` to see a usage limit whose named reset is still ahead: a
+# weekly limit lifts at most seven days after the row that named it. The doctor says when the kept rows are shorter
+# (``scout.log_retention``).
+LIMIT_LOOKBACK = timedelta(days=8)
+
+# A row without ``agent_runtime`` is Claude Code's: every row written before the key existed (run_cost.runtime_keys).
+DEFAULT_RUNTIME = "claude-code"
+
+
+def row_runtime(row: dict) -> str:
+    """The agent runtime a tracker row is about: its ``agent_runtime``, else Claude Code."""
+    runtime = row.get("agent_runtime")
+    return runtime if isinstance(runtime, str) and runtime else DEFAULT_RUNTIME
+
+
 def decide(
     tracker_path: Path,
     config: BudgetConfig,
     *,
     now: datetime | None = None,
+    runtime: str | None = None,
 ) -> BudgetDecision:
     """Return the budget decision for *now* given the tracker history.
 
@@ -340,8 +361,14 @@ def decide(
     the failure-backoff window (×2). A rate_limit event that carries
     ``resets_at`` (the reset time Claude Code named) backs off until then
     instead of for the window.
+
+    With ``runtime`` (the run's agent runtime, plan 2F.2) the back-offs read only that runtime's rows, so one
+    provider's quota or failure never pauses another's slots; the window's cost is everyone's. Without it, every
+    row counts, as before.
     """
-    if not tracker_path.exists():
+    from scout import jsonl_log
+
+    if not tracker_path.exists() and not jsonl_log.rotated(tracker_path).exists():
         return BudgetDecision(EXIT_PROCEED, "no tracker — first run")
 
     now = now or datetime.now(UTC)
@@ -352,14 +379,16 @@ def decide(
     last_ts: datetime | None = None
     saw_recent_rate_limit = False
     limit_lifts_at: datetime | None = None
+    limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
     in_window: list[tuple[datetime, dict]] = []
 
     for row in iter_tracker_rows(tracker_path):
         ts = row_ts(row)
         if ts is None:
             continue
+        mine = runtime is None or row_runtime(row) == runtime
 
-        if row.get("type") == "rate_limit":
+        if mine and row.get("type") == "rate_limit":
             # A usage limit that named its reset (#407) is waited out exactly:
             # a session limit can outlast the window below by hours, or lift
             # minutes after the run.
@@ -369,6 +398,7 @@ def decide(
                     resets_at = resets_at.replace(tzinfo=UTC)
                 if resets_at > now and (limit_lifts_at is None or resets_at > limit_lifts_at):
                     limit_lifts_at = resets_at
+                    limit_runtime = row_runtime(row)
             # Otherwise the gate uses the wider 2× backoff window from bash:86-103.
             elif ts >= rate_limit_cutoff:
                 saw_recent_rate_limit = True
@@ -377,6 +407,8 @@ def decide(
             continue
 
         in_window.append((ts, row))
+        if not mine:
+            continue
         try:
             last_exit = int(row.get("exit_code", 0))
         except (TypeError, ValueError):
@@ -385,14 +417,25 @@ def decide(
 
     total_cost = window_cost_of_rows(in_window)
 
+    # The owner's cap comes first: a skip over it is recorded as cost_cap even while a limit or a failure also
+    # holds, so the tick never offers the slot again just to skip it on the cap (#919 review).
+    if total_cost >= config.skip_threshold_usd:
+        return BudgetDecision(
+            EXIT_SKIP_OVER_BUDGET,
+            f"window cost ${total_cost:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
+            COST_CAP,
+        )
+
     if limit_lifts_at is not None:
         lifts = limit_lifts_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return BudgetDecision(EXIT_BACKOFF, f"Claude usage limit — backing off until {lifts}")
+        who = "Claude" if limit_runtime == DEFAULT_RUNTIME else limit_runtime
+        return BudgetDecision(EXIT_BACKOFF, f"{who} usage limit — backing off until {lifts}", USAGE_LIMIT)
 
     if saw_recent_rate_limit:
         return BudgetDecision(
             EXIT_BACKOFF,
             f"rate_limit event in last {config.failure_backoff_min * 2}m — backing off",
+            RATE_LIMIT,
         )
 
     if last_exit not in (0, None) and last_ts is not None:
@@ -401,13 +444,8 @@ def decide(
             return BudgetDecision(
                 EXIT_BACKOFF,
                 f"recent failure {minutes_since}m ago (backoff: {config.failure_backoff_min}m)",
+                RECENT_FAILURE,
             )
-
-    if total_cost >= config.skip_threshold_usd:
-        return BudgetDecision(
-            EXIT_SKIP_OVER_BUDGET,
-            f"window cost ${total_cost:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
-        )
 
     return BudgetDecision(
         EXIT_PROCEED,
@@ -415,18 +453,34 @@ def decide(
     )
 
 
-def run(*, verbose: bool = False, data_dir: Path | None = None) -> int:
+def slot_runtime(data_dir: Path, slot: str) -> str:
+    """The runtime the slot's run will use (``resolve_runtime``), Claude Code when that can't be resolved: the
+    runner falls back to it then too."""
+    from scout.agent_runtimes.resolve import resolve_runtime
+    from scout.errors import ConfigError
+
+    try:
+        return resolve_runtime(data_dir, slot).runtime
+    except (ConfigError, ValueError, OSError):
+        return DEFAULT_RUNTIME
+
+
+def run(*, verbose: bool = False, data_dir: Path | None = None, slot: str | None = None) -> int:
     """Execute the check and return the appropriate exit code.
 
     ``data_dir`` is exposed so tests can target a tmp vault without setting
-    the environment variable. Production callers leave it None.
+    the environment variable. Production callers leave it None. With ``slot``
+    the back-offs are that slot's runtime's only (:func:`decide`).
     """
     target = data_dir or paths.data_dir()
     tracker_path = paths.logs_dir(target) / "usage-tracker.jsonl"
     config_path = paths.config_path(target)
     config, source = load_config_with_source(config_path)
-    decision = decide(tracker_path, config)
+    runtime = slot_runtime(target, slot) if slot else None
+    decision = decide(tracker_path, config, runtime=runtime)
     if verbose:
+        if runtime is not None:
+            print(f"[budget-check] runtime: {runtime} (slot {slot}); back-offs count its rows only")
         # Say WHICH file supplied the numbers — the silent-defaults fallback
         # is what kept #202 invisible for months.
         state = "" if config_path.exists() else " (missing — using engine defaults)"
@@ -441,6 +495,9 @@ def run(*, verbose: bool = False, data_dir: Path | None = None) -> int:
         elif source == SOURCE_DEFAULTS:
             print("[budget-check] no budget: block in the vault — running on engine defaults")
         print(f"[budget-check] {decision.reason}")
+        if decision.code:
+            # One line the runner reads back (run-scout.sh and its siblings): the skip's ledger row records it.
+            print(f"[budget-check] skip_reason: {decision.code}")
         print(
             f"[budget-check] window: {config.window_hours}h, "
             f"daily: ${config.daily_budget_usd:.2f}, "
@@ -452,22 +509,29 @@ def run(*, verbose: bool = False, data_dir: Path | None = None) -> int:
 
 __all__ = [
     "CONFIG_BOUNDS",
+    "COST_CAP",
     "DEFAULT_DAILY_BUDGET_USD",
     "DEFAULT_FAILURE_BACKOFF_MIN",
+    "DEFAULT_RUNTIME",
     "DEFAULT_SKIP_THRESHOLD_PCT",
     "DEFAULT_WINDOW_HOURS",
     "EXIT_BACKOFF",
     "EXIT_PROCEED",
     "EXIT_SKIP_OVER_BUDGET",
+    "RATE_LIMIT",
+    "RECENT_FAILURE",
     "SOURCE_DEFAULTS",
     "SOURCE_LEGACY",
     "SOURCE_VAULT",
+    "USAGE_LIMIT",
     "BudgetConfig",
     "BudgetDecision",
     "decide",
     "iter_tracker_rows",
     "load_config",
     "load_config_with_source",
+    "row_runtime",
     "run",
+    "slot_runtime",
     "window_cost",
 ]

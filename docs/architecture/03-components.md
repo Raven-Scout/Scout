@@ -1,5 +1,11 @@
 # Level 3 — Components
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 One diagram per container from [02-containers.md](02-containers.md). The
 engine is large enough to split into four views by concern rather than one
 diagram of forty modules.
@@ -245,7 +251,7 @@ flowchart LR
 
   subgraph engine ["scoutctl engine: telemetry and notification"]
     direction LR
-    tokens["<b>hooks/session_tokens.py</b><br/>[hook session-tokens]<br/>Sum usage turns from the transcript,<br/>price per turn, append one row to<br/>session-tokens.jsonl. Schema shared with<br/>the desktop app"]:::component
+    tokens["<b>hooks/session_tokens.py</b><br/>[hook session-tokens]<br/>Sum usage turns from the transcript,<br/>price per turn, keep the session's row in<br/>session-tokens.jsonl (runs, and sessions<br/>in a vault). Schema shared with<br/>the desktop app"]:::component
     toollog["<b>hooks/session_tool_log.py</b><br/>[hook session-tool-log]<br/>Pair tool_use with tool_result, classify<br/>the connector, one row per call to<br/>connector-calls-DATE.jsonl.<br/>Requires SCOUT_MODE"]:::component
     classify["<b>hooks/connector_log.py</b><br/>[legacy PostToolUse]<br/>classify: Bash with gh becomes github,<br/>mcp__server__tool becomes mcp:server.<br/>Unbound in hooks.json, reused by the Stop hook"]:::component
     health["<b>scripts/connector_health_report.py</b><br/>[connector-health-report]<br/>14-day rollup into connector-health.md,<br/>alert log, pending-alerts cache.<br/>Each runner calls it after the session"]:::component

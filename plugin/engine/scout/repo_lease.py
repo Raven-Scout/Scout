@@ -21,7 +21,10 @@ another process here already holds:
   read from the lease file, and leaves the lease to the run;
 - otherwise sync and link take a lease of their own (holder ``…:sync``) and
   give it back when they are done;
-- a run that finds a manual sync's lease waits for it, briefly.
+- a run that finds a manual sync's lease waits for it, briefly;
+- an engine step between runs (the inbox sync, the research pull) holds a
+  lease of kind ``step``, which a sync never borrows: the step writes HEAD and
+  the link state itself, so the sync is refused (``repository_lease_held``).
 
 **A run killed before it releases.** The keepalive renews the lease every five
 minutes and watches the runner's PID: when the runner is gone it releases the
@@ -45,7 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scout import repo_sync
+from scout import repo_sync, safe_write
 from scout.repo_sync import Host, RepoSyncError
 from scout.sessions.cli_home import pid_alive
 
@@ -54,6 +57,7 @@ LEASE_SUFFIX = ".lease.json"
 MACHINE_ID_FILE = "machine.id"
 LOST_CODES = frozenset({"repository_lease_lost", "repository_lease_not_held"})
 HELD_CODE = "repository_lease_held"
+STEP_OWNER = "step"
 RUN_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,120}")
 
 RENEW_SECS_ENV = "SCOUT_LEASE_RENEW_SECS"
@@ -118,12 +122,7 @@ def save(vault: Path, lease: LocalLease) -> None:
     p = lease_path(vault)
     p.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(p.parent, 0o700)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(dataclasses.asdict(lease), indent=2, sort_keys=True) + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, p)
+    safe_write.atomic_write_text(p, json.dumps(dataclasses.asdict(lease), indent=2, sort_keys=True) + "\n", mode=0o600)
 
 
 def forget(vault: Path, token: str) -> None:
@@ -153,7 +152,9 @@ def machine_ref() -> str:
     os.chmod(p.parent, 0o700)
     new = secrets.token_hex(6)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # A stale temp file is ours to remove; then O_EXCL | O_NOFOLLOW: never written through a planted symlink.
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(new + "\n")
     try:
@@ -239,12 +240,15 @@ def acquire_for_run(
     poll_s: int = DEFAULT_POLL_SECS,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    owner: str = "run",
 ) -> tuple[LocalLease, list[str]]:
     """Take the lease for one scheduled run and record it in the lease file.
 
     Raises ``repository_lease_held`` when Agnes (or a manual sync here that
     outlasts *wait_s*) holds it; any other :class:`RepoSyncError` means Agnes
-    can't grant it now.
+    can't grant it now. An engine step between runs (the inbox sync, the
+    research pull) passes ``owner=STEP_OWNER``: a sync here never borrows its
+    lease, since the step writes HEAD and the link state itself.
     """
     notes: list[str] = []
     deadline = clock() + wait_s
@@ -255,7 +259,7 @@ def acquire_for_run(
         local = load(vault)
         if local is None:
             break
-        if local.owner == "run" and local.run_id == run_id:
+        if local.owner == owner and local.run_id == run_id:
             return local, notes
         if clock() >= deadline:
             raise RepoSyncError(
@@ -266,7 +270,7 @@ def acquire_for_run(
         sleep(poll_s)
     ref = run_holder_ref(run_id)
     label = f"{machine_label()} ({what})"
-    lease = _from_grant(host.lease_acquire(ref, label), owner="run", run_id=run_id, pid=pid, ref=ref, label=label)
+    lease = _from_grant(host.lease_acquire(ref, label), owner=owner, run_id=run_id, pid=pid, ref=ref, label=label)
     save(vault, lease)
     note = refresh_host_cache(vault, host)
     if note:
@@ -390,7 +394,8 @@ def for_push(vault: Path, host: Host) -> Iterator[tuple[str, int]]:
 
     During a live scheduled run that is the run's own lease, which this leaves
     alone: acquiring again would rotate the token and end the run's lease.
-    Otherwise this takes a lease of its own and releases it afterwards.
+    Another sync's or an engine step's live lease is refused. Otherwise this
+    takes a lease of its own and releases it afterwards.
     """
     local = load(vault)
     if local is not None and pid_alive(local.pid):
@@ -403,6 +408,12 @@ def for_push(vault: Path, host: Host) -> Iterator[tuple[str, int]]:
                 )
             yield local.token, local.generation
             return
+        if local.owner == STEP_OWNER:
+            raise RepoSyncError(
+                HELD_CODE,
+                f"refused: a Scout step on this computer ({local.run_id}, pid {local.pid}) is committing; try "
+                "again in a moment",
+            )
         raise RepoSyncError(
             HELD_CODE,
             f"refused: another scoutctl repo sync on this computer (pid {local.pid}) is pushing; try again "

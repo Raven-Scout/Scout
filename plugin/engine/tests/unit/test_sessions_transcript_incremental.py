@@ -14,6 +14,7 @@ from scout.sessions import transcript as tr
 from scout.sessions.model import TranscriptInfo
 from scout.sessions.stats import BuildStats
 from scout.sessions.transcript import CachedTranscript, transcript_info
+from tests.unit.sessions_reference_head import reference_custom_title, reference_recorded_cwd
 from tests.unit.sessions_reference_parse import reference_parse
 from tests.unit.sessions_transcript_cases import HOME, REPO, call, cases, jsonl, prompt, result, say
 
@@ -193,3 +194,142 @@ def test_tail_parses_in_steps_equal_one_full_parse(tmp_path: Path, name: str, sp
             tails += stats.transcripts_tail_parsed
         assert tails == len(pieces) - 1, (name, cut)
         assert info == reference_parse(p, home=HOME), (name, cut)
+
+
+# ----- head facts: a CLI-only session's recorded cwd and custom title (#368) ------------
+#
+# Every head is checked against the readers index.py used before the cache took them over.
+
+PROJECT_DIR = "-Users-alex-code-example-suite"  # the dir name Claude Code gives MATCH
+MATCH = "/Users/alex/code/example-suite"
+WORKTREE = MATCH + "/.claude/worktrees/w2"
+TITLE = {"type": "custom-title", "customTitle": "scout-research-20260908-0300"}
+
+
+def _at(cwd: str, second: int) -> dict:
+    return {**prompt("go", second), "cwd": cwd}
+
+
+def _head_cases() -> dict[str, bytes]:
+    filler = [{"type": "system", "content": f"note {n}"} for n in range(tr._CWD_HEAD_LINES - 2)]
+    return {
+        "worktree_then_launch_dir": jsonl(
+            {"type": "file-history-snapshot", "cwd": WORKTREE}, TITLE, _at(MATCH, 1), _at(WORKTREE, 2)
+        ),
+        "never_matches": jsonl(_at("/Users/alex/code/new_name", 0), _at("/Users/alex/code/other", 1)),
+        "no_cwd_or_title": jsonl(prompt("go", 0), say("done", 1)),
+        "crlf": jsonl(TITLE, _at(WORKTREE, 0), _at(MATCH, 1), newline=b"\r\n"),
+        "garbled": jsonl(
+            b'{"type":"custom-title","customTitle":',
+            {"type": "custom-title", "customTitle": ""},
+            b'{"cwd": 42}',
+            {"cwd": ""},
+            TITLE,
+            b'["cwd", "/Users/alex/code/example-suite"]',  # names a cwd, but not as a row's own field
+            _at(WORKTREE, 0),
+            b"\xff\xfe not json",
+            _at(MATCH, 1),
+        ),
+        "title_too_late": jsonl(*(prompt(f"turn {n}", n) for n in range(tr._CUSTOM_TITLE_HEAD_LINES)), TITLE),
+        "match_on_the_last_head_line": jsonl(_at(WORKTREE, 0), *filler, _at(MATCH, 1), _at(MATCH, 2)),
+        "match_past_the_head": jsonl(_at(WORKTREE, 0), *filler, say("x", 1), _at(MATCH, 2)),
+    }
+
+
+def _head_file(tmp_path: Path) -> Path:
+    p = tmp_path / PROJECT_DIR / "s.jsonl"
+    p.parent.mkdir(exist_ok=True)
+    return p
+
+
+def _head_lookup(p: Path, cache: dict[str, CachedTranscript]) -> tuple[tr.TranscriptHead, BuildStats]:
+    stats = BuildStats()
+    return tr.transcript_head(p, cache=cache, home=HOME, stats=stats), stats
+
+
+def _reference_head(p: Path) -> tr.TranscriptHead:
+    return tr.TranscriptHead(recorded_cwd=reference_recorded_cwd(p), custom_title=reference_custom_title(p))
+
+
+def test_the_head_cases_mean_what_they_say(tmp_path: Path) -> None:
+    p = _head_file(tmp_path)
+    expected = {
+        "worktree_then_launch_dir": (MATCH, TITLE["customTitle"]),
+        "never_matches": ("/Users/alex/code/new_name", None),
+        "no_cwd_or_title": (None, None),
+        "crlf": (MATCH, TITLE["customTitle"]),
+        "garbled": (MATCH, TITLE["customTitle"]),
+        "title_too_late": (None, None),
+        "match_on_the_last_head_line": (MATCH, None),
+        "match_past_the_head": (WORKTREE, None),
+    }
+    for name, data in _head_cases().items():
+        p.write_bytes(data)
+        assert (reference_recorded_cwd(p), reference_custom_title(p)) == expected[name], name
+        head, stats = _head_lookup(p, {})
+        assert head == _reference_head(p) and stats.cli_only_heads_read == 0, name
+
+
+@pytest.mark.parametrize("name", sorted(_head_cases()))
+def test_heads_found_in_steps_equal_the_head_read_whole(tmp_path: Path, name: str) -> None:
+    data = _head_cases()[name]
+    p = _head_file(tmp_path)
+    for cut in _split_points(data):
+        mid = (cut + len(data)) // 2
+        pieces = [x for x in (data[:cut], data[cut:mid], data[mid:]) if x]
+        cache: dict[str, CachedTranscript] = {}
+        for step, piece in enumerate(pieces):
+            _write(p, piece, step)
+            head, stats = _head_lookup(p, cache)
+            assert head == _reference_head(p), (name, cut, step)
+            assert stats.transcripts_full_parsed == (step == 0) and stats.cli_only_heads_read == 0, (name, cut)
+
+
+def test_an_unchanged_transcripts_head_is_not_read_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = _head_file(tmp_path)
+    _write(p, _head_cases()["worktree_then_launch_dir"], 0)
+    cache: dict[str, CachedTranscript] = {}
+    first, _ = _head_lookup(p, cache)
+
+    def no_reads(*_a: object, **_k: object) -> object:
+        raise AssertionError("an unchanged transcript was opened")
+
+    monkeypatch.setattr(Path, "open", no_reads)
+    again, warm = _head_lookup(p, cache)
+    assert again == first == tr.TranscriptHead(recorded_cwd=MATCH, custom_title=TITLE["customTitle"])
+    assert warm == BuildStats()
+
+
+def test_the_cwd_is_final_after_two_hundred_lines(tmp_path: Path) -> None:
+    p = _head_file(tmp_path)
+    _write(p, jsonl(*({"type": "system", "content": f"note {n}"} for n in range(tr._CWD_HEAD_LINES))), 0)
+    cache: dict[str, CachedTranscript] = {}
+    assert _head_lookup(p, cache)[0] == tr.TranscriptHead(recorded_cwd=None, custom_title=None)
+    cp = cache[str(p)].checkpoint
+    assert cp is not None and cp.head_lines == tr._CWD_HEAD_LINES
+    _write(p, jsonl(_at(MATCH, 0)), 1)
+    head, stats = _head_lookup(p, cache)
+    assert stats.transcripts_tail_parsed == 1 and head == _reference_head(p) and head.recorded_cwd is None
+
+
+def test_a_rewritten_head_resolves_its_cwd_again(tmp_path: Path) -> None:
+    p = _head_file(tmp_path)
+    _write(p, jsonl(_at(WORKTREE, 0), _at(MATCH, 1)), 0)
+    cache: dict[str, CachedTranscript] = {}
+    assert _head_lookup(p, cache)[0].recorded_cwd == MATCH
+    underscored = "/Users/alex/code/example_suite"  # encodes to the same dir name
+    with p.open("r+b") as f:  # the same file, grown, its first bytes changed
+        f.write(jsonl(_at(underscored, 0), _at(MATCH, 1), say("done", 2)))
+    t = BASE_NS + 5_000_000_000
+    os.utime(p, ns=(t, t))
+    head, stats = _head_lookup(p, cache)
+    assert (stats.transcripts_full_parsed, stats.transcripts_tail_parsed) == (1, 0)
+    assert head.recorded_cwd == underscored == reference_recorded_cwd(p)
+
+
+def test_the_head_of_an_unreadable_transcript_is_read_alone(tmp_path: Path) -> None:
+    p = _head_file(tmp_path)
+    p.mkdir()  # stat works, opening it fails: the parse caches no checkpoint
+    head, stats = _head_lookup(p, {})
+    assert head == tr.TranscriptHead(recorded_cwd=None, custom_title=None)
+    assert stats.cli_only_heads_read == 1

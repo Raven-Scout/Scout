@@ -68,6 +68,7 @@ struct ScoutStatusTests {
                        doctor: DoctorReport(severity: .red, errors: ["a", "b"], warnings: []), run: run(.success))
         #expect(s.kind == .needsAttention)
         #expect(s.detail == "2 problems with the engine")
+        #expect(s.fix == .openHealth)
     }
 
     @Test("red run health shows its first finding's summary")
@@ -78,6 +79,7 @@ struct ScoutStatusTests {
         let s = derive(.managed(install, vaultBootstrapped: true), doctor: doctor, run: run(.success))
         #expect(s.kind == .needsAttention)
         #expect(s.detail == "Morning briefing ran but did nothing")
+        #expect(s.fix == .openHealth)
     }
 
     @Test("a usage-limit pause reads as paused")
@@ -88,15 +90,78 @@ struct ScoutStatusTests {
         let s = derive(.external(install, .devCheckout), doctor: doctor)
         #expect(s.kind == .paused)
         #expect(s.detail.hasPrefix("Claude usage limit · resumes"))
+        #expect(s.fix == .openHealth)
     }
 
-    @Test("warnings keep Ready but drop the green")
+    @Test("what waits for the owner keeps Ready but drops the green")
     func readyWithWarnings() {
-        let s = derive(.external(install, .devCheckout),
-                       doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w"]), run: run(.success))
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["w"])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
         #expect(s.kind == .ready)
         #expect(s.tone == .warn)
-        #expect(s.detail.hasSuffix("1 warning in Settings"))
+        #expect(s.title == "Ready · 1 waits for you")
+        #expect(s.detail == HealthSummary(doctor: doctor).reason)   // the reason, not a bare count
+        #expect(s.detail == "Something in Scout's setup needs a look")
+        #expect(s.fix == .openHealth)
+    }
+
+    @Test("a run that failed today makes Ready amber and names it, after a later run of another schedule finished")
+    func failedTodayNamesTheReason() {
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["w1", "w2"], runHealth: runHealth(.yellow, [
+            finding("runs.failed_today", "yellow", "morning-briefing (at 08:00, unknown) failed today and hasn't finished a run since."),
+        ]))
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
+        #expect(s.tone == .warn)
+        // The same count Settings and the Health page show; the run's failure first.
+        #expect(s.title == "Ready · 3 wait for you")
+        let summary = HealthSummary(doctor: doctor)
+        #expect(summary.issues.first?.id == "runs.failed_today.0")
+        #expect(s.detail == summary.reason)
+    }
+
+    @Test("34 grouped warnings count once")
+    func groupedWarningsCountOnce() {
+        let summary = "privacy: 34 vault scripts read the knowledge base directly"
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: [summary],
+                                  warningGroups: [.init(kind: "privacy.script-raw-kb-read", summary: summary,
+                                                        items: (1...34).map { "scripts/s\($0).py" })])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
+        // A quick fix, in its card's words.
+        #expect(s.title == "Ready · 1 quick fix")
+        #expect(s.detail == "34 helper scripts read your notes without Scout's privacy labels")
+    }
+
+    @Test("notes and what the safety checks stopped are never counted")
+    func foldedGroupsAreNotCounted() {
+        let doctor = DoctorReport(severity: .yellow, errors: [],
+                                  warnings: ["privacy: 2 blocked outbound checks or denied reads in the last 7 days"],
+                                  notes: ["write protection is on"])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
+        #expect(s.kind == .ready && s.title == "Ready" && s.tone != .warn)
+    }
+
+    @Test("something broken that the engine didn't call red says Scout isn't working")
+    func brokenByGroup() {
+        let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["w"],
+                                  items: [.init(id: "warning.w", group: "broken", text: "w", source: "warning")])
+        let s = derive(.external(install, .devCheckout), doctor: doctor, run: run(.success))
+        #expect(s.title == "Scout isn't working" && s.tone == .err && s.fix == .openHealth)
+    }
+
+    /// UI audit T4: the panel's problem button said "Open Settings" where Control Center
+    /// says "Open Health". A problem Health explains opens Health; only what Settings
+    /// alone can fix opens Settings.
+    @Test("problems open Health; repairs open Settings")
+    func fixTitles() {
+        #expect(ScoutStatus.Fix.openHealth.title == "Open Health")
+        #expect(ScoutStatus.Fix.openSettings.title == "Open Settings")
+        #expect(ScoutStatus.Fix.setUp.title == "Set up Scout…")
+        // The status bar routes each fix the way the panel does (T4 review).
+        #expect(StatusBarView.destination(for: .openHealth) == .health)
+        #expect(StatusBarView.destination(for: .openSettings) == .engineSettings)
+        // Setup already fills the main window above the bar: no second destination.
+        #expect(StatusBarView.destination(for: .setUp) == nil)
+        #expect(StatusBarView.destination(for: nil) == nil)
     }
 
     // MARK: - Then the latest run
@@ -111,6 +176,7 @@ struct ScoutStatusTests {
             let s = derive(engine, doctor: green, run: run(status))
             #expect(s.kind == .lastFailed, "\(status)")
             #expect(!s.detail.contains(status.rawValue), "raw status leaked for \(status)")
+            #expect(s.fix == .openHealth, "\(status)")
         }
     }
 
@@ -119,13 +185,33 @@ struct ScoutStatusTests {
         let engine = EngineState.external(install, .devCheckout)
         for status in RunStatus.allCases where status.isSkip {
             let s = derive(engine, doctor: green, run: run(status))
-            #expect(s.kind == .skipped, "\(status)")
+            let kind: ScoutStatus.Kind = status.isSafetySkip ? .heldForSafety
+                : status == .skippedRuntime ? .agentNotAllowed : .skipped
+            #expect(s.kind == kind, "\(status)")
             #expect(s.detail.contains(status.skipReason!), "\(status)")
         }
         #expect(derive(engine, doctor: green, run: run(.skippedSandbox)).tone == .err)
-        #expect(derive(engine, doctor: green, run: run(.skippedSandbox)).fix == .openSettings)
+        #expect(derive(engine, doctor: green, run: run(.skippedSandbox)).fix == .openHealth)
         #expect(derive(engine, doctor: green, run: run(.skippedBudget)).tone == .warn)
         #expect(derive(engine, doctor: green, run: run(.skippedBudget)).fix == nil)
+    }
+
+    @Test("a safety skip has its own words, not a routine skip's (R2)")
+    func safetySkipsAreNotRoutine() {
+        let engine = EngineState.external(install, .devCheckout)
+        #expect(RunStatus.allCases.filter(\.isSafetySkip) == [.skippedGates, .skippedSandbox])
+        for status in [RunStatus.skippedGates, .skippedSandbox] {
+            let s = derive(engine, doctor: green, run: run(status))
+            #expect(s.kind == .heldForSafety, "\(status)")
+            #expect(s.title == "Run held back for safety", "\(status)")
+            #expect(s.tone == .err, "\(status)")
+        }
+        #expect(derive(engine, doctor: green, run: run(.skippedBudget)).title == "Last run skipped")
+        // An agent that isn't allowed isn't routine either: its own kind, an error with a fix.
+        let runtime = derive(engine, doctor: green, run: run(.skippedRuntime))
+        #expect(runtime.kind == .agentNotAllowed)
+        #expect(runtime.tone == .err)
+        #expect(runtime.fix == .openSettings)
     }
 
     // MARK: - AppState keeps it current

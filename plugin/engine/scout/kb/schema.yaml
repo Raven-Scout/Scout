@@ -6,7 +6,7 @@ entity_types:
   person:
     properties:
       required: [name, type]
-      optional: [email, slack_id, github, birthday, role, team, employer, phone]
+      optional: [email, slack_id, github, birthday, role, team, employer, phone, important]
     relationships:
       - works_with
       - manages
@@ -22,14 +22,15 @@ entity_types:
   pet:
     properties:
       required: [name, type, species]
-      optional: [breed, birthday]
+      optional: [breed, birthday, important]
     relationships:
       - owned_by
       - has_vet
   project:
     properties:
       required: [name, type, status, priority]
-      optional: [linear_id, repo, team]
+      optional: [linear_id, repo, team, important]
+      # repo: a folder name or a ~-relative path, or a list of them (`repo: []` links no repo).
     relationships:
       - worked_on_by
       - depends_on
@@ -39,7 +40,7 @@ entity_types:
   task:
     properties:
       required: [name, type, status]
-      optional: [deadline, priority, domain, completion_signal, created_date, completed_date, surface_rule]
+      optional: [deadline, priority, domain, completion_signal, created_date, completed_date, surface_rule, important]
       # surface_rule (optional): controls when a long-window task is rendered into
       # daily action items. Shape:
       #   surface_rule:
@@ -65,7 +66,7 @@ entity_types:
     # handle). When it isn't the vault owner, a due cadence is a 🟢 watch, not their 🔴.
     properties:
       required: [name, type, cadence, surface_window, active_from, status]
-      optional: [active_until, completion_evidence, completion_query, last_completed_date, observed_author, last_completed_by, priority, domain, sources]
+      optional: [active_until, completion_evidence, completion_query, last_completed_date, observed_author, last_completed_by, priority, domain, sources, important]
     relationships:
       - feeds
       - confirmed_on
@@ -73,7 +74,7 @@ entity_types:
   organization:
     properties:
       required: [name, type]
-      optional: [domain, industry, address, phone, website, hours, category, founded, headquarters, employees, funding]
+      optional: [domain, industry, address, phone, website, hours, category, founded, headquarters, employees, funding, important]
     relationships:
       - employs
       - employed_by
@@ -86,7 +87,7 @@ entity_types:
   technology:
     properties:
       required: [name, type]
-      optional: [domain, category, license, language, latest_version]
+      optional: [domain, category, license, language, latest_version, important]
     relationships:
       - used_by
       - forked_from
@@ -95,21 +96,21 @@ entity_types:
   invoice-review:
     properties:
       required: [name, type]
-      optional: [person, billing_period, hours_billed, amount_billed_czk, hourly_rate_czk, created, sources, status]
+      optional: [person, billing_period, hours_billed, amount_billed_czk, hourly_rate_czk, created, sources, status, important]
     relationships:
       - about
       - details
   invoice-line-item-review:
     properties:
       required: [name, type]
-      optional: [person, parent_review, billing_period, scope, created, sources]
+      optional: [person, parent_review, billing_period, scope, created, sources, important]
     relationships:
       - details
       - about
   event:
     properties:
       required: [name, type]
-      optional: [domain, date, location, status, created_date, completed_date, attendees]
+      optional: [domain, date, location, status, created_date, completed_date, attendees, important]
     relationships:
       - attended_by
       - hosted_by
@@ -119,7 +120,7 @@ entity_types:
   design:
     properties:
       required: [name, type]
-      optional: [domain, project, status, created_date, author, sources]
+      optional: [domain, project, status, created_date, author, sources, important]
     relationships:
       - about
       - feeds

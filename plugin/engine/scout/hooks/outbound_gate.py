@@ -41,7 +41,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from scout import paths
+from scout import error_log, paths
 
 GATE = "outbound-gate"
 MARK = f"[scout:{GATE}]"
@@ -86,11 +86,16 @@ def _strings(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
 
 def flagged_fields(vault: Path, tool_input: Mapping[str, Any], surface: str) -> dict[str, list[int]]:
     """Field → line numbers that name a private note. Never the matched text."""
-    from scout.kb.outbound import check_outbound
+    from scout.kb import outbound
 
+    # Once for the call, not once per field: building the terms walks the vault (about a second on
+    # a mature one), so a call with eleven strings used to run past DEADLINE_S.
+    terms = outbound.outbound_terms(vault, surface)
     out: dict[str, list[int]] = {}
+    if terms is None:
+        return out
     for field, text in _strings(tool_input):
-        lines = check_outbound(vault, text, surface)
+        lines = outbound.find_mentions(text, terms, allow_markers=False)
         if lines:
             out[field] = lines
     return out
@@ -140,8 +145,8 @@ def _record(
                 source=f"hook:{GATE}",
                 payload={"surface": surface, "tool": tool, "fields": dict(found)},
             )
-    except Exception:  # noqa: BLE001, S110 - the decision stands without its record
-        pass
+    except Exception:  # noqa: BLE001 - the decision stands without its record
+        error_log.record("hook:outbound-gate:record", vault=vault)
 
 
 def _deny(reason: str) -> dict[str, Any]:
@@ -188,6 +193,7 @@ def decide(payload: Mapping[str, Any], *, scheduled: bool, reader: str) -> dict[
             raise LookupError("no Scout vault to check against")
         found = flagged_fields(vault, tool_input, surface)
     except Exception as exc:  # noqa: BLE001 — a run fails closed, the owner is warned
+        error_log.record("hook:outbound-gate", exc)
         why = f"Scout's outbound privacy check could not run ({type(exc).__name__})"
         if scheduled:
             return _deny(
@@ -216,6 +222,7 @@ def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -
     try:
         payload = json.load(src)
     except Exception:  # noqa: BLE001
+        error_log.record("hook:outbound-gate:payload")
         payload = None
     if not isinstance(payload, dict):
         payload = {}

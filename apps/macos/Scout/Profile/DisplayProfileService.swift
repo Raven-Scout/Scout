@@ -1,4 +1,5 @@
 import Combine
+import SwiftUI
 import Foundation
 import OSLog
 
@@ -27,7 +28,7 @@ final class DisplayProfileService: ObservableObject {
     /// Set when the last write failed (permissions, full disk); cleared by the
     /// next successful write.
     @Published private(set) var writeError: String?
-    /// The List/Board view for this session. The toolbar switch sets it and it
+    /// The List/Board view for this session. The page's switch sets it and it
     /// is never written. It starts from the profile's default view and follows
     /// the default whenever that changes.
     @Published var currentView: ActionItemsViewMode
@@ -89,6 +90,28 @@ final class DisplayProfileService: ObservableObject {
         apply(next)
         guard status.canWrite else { return }
         write(entries)
+    }
+
+    /// Where the Topics board kept its Done range before it read this profile
+    /// (audit #46).
+    static let legacyDoneRangeKey = "topicBoard.doneRange"
+
+    /// Moves a Done range the Topics board saved in `defaults` into the
+    /// profile, once, then drops the old key. A range already chosen in
+    /// Settings (anything but the default, last 7 days) wins over it. While
+    /// the file can't be written the key is kept, so the choice isn't lost.
+    func migrateLegacyDoneRange(from defaults: UserDefaults) {
+        guard let raw = defaults.string(forKey: Self.legacyDoneRangeKey) else { return }
+        if let legacy = DoneRange(rawValue: raw),
+           legacy != .week,
+           profile.actionItems.topics.doneRange == ActionItemsDisplay.Topics().doneRange {
+            guard status.canWrite else { return }
+            update { $0.topics.doneRange = legacy }
+            // A failed write (permissions, full disk) leaves `status` .ok but
+            // sets `writeError`: keep the key so the next launch tries again.
+            guard writeError == nil, status.canWrite else { return }
+        }
+        defaults.removeObject(forKey: Self.legacyDoneRangeKey)
     }
 
     // MARK: - Private
@@ -159,5 +182,15 @@ final class DisplayProfileService: ObservableObject {
         case .unsupportedSchema(let found):
             Self.log.error("\(name, privacy: .public) has schema \(found, privacy: .public), newer than this app; it is ignored and won't be rewritten")
         }
+    }
+}
+
+extension DisplayProfileService {
+    /// A binding into the Action Items options that writes through `update`.
+    func binding<V>(_ keyPath: WritableKeyPath<ActionItemsDisplay, V>) -> Binding<V> {
+        Binding(
+            get: { self.profile.actionItems[keyPath: keyPath] },
+            set: { value in self.update { $0[keyPath: keyPath] = value } }
+        )
     }
 }

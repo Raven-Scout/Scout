@@ -17,9 +17,12 @@
 #   replaces the flat app codesign       sparkle-release.sh sign <app> <identity>    signs inside-out: Installer.xpc,
 #                                                                                    Downloader.xpc (entitlements kept),
 #                                                                                    Autoupdate, Updater.app, Sparkle.framework,
-#                                                                                    then the app; each --force --options
-#                                                                                    runtime --timestamp, never --deep; then
-#                                                                                    codesign --verify --strict --deep
+#                                                                                    then the app with Scout.entitlements;
+#                                                                                    each --force --options runtime
+#                                                                                    --timestamp, never --deep; then
+#                                                                                    codesign --verify --strict --deep, and
+#                                                                                    dies unless the app, and only the app,
+#                                                                                    has the Apple Events entitlement
 #   after the DMG is final (stapled, or  sparkle-release.sh appcast <dmg> <tag>      runs generate_appcast on the DMG + notes,
 #   signed only under SKIP_NOTARIZE=1)     <owner/repo> <notes.md> <out.xml>         checks the one-item feed against the app in
 #                                                                                    the DMG, then writes <out.xml>
@@ -60,6 +63,7 @@ DOWNLOADER=Versions/B/XPCServices/Downloader.xpc
 
 # The app's own entitlements. Under the hardened runtime, Apple events to
 # Terminal fail with no consent prompt unless this file grants them.
+APPLE_EVENTS=com.apple.security.automation.apple-events
 APP_ENTITLEMENTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/Scout.entitlements"
 
 # State the EXIT trap cleans up (appcast only).
@@ -187,8 +191,19 @@ sign_one() {
   fi
 }
 
+# allows_apple_events <path>: true when the signature there grants the
+# entitlement. Dies when the entitlements can't be read. (Code with none prints
+# nothing and exits 0.)
+allows_apple_events() {
+  local xml
+  xml="$(codesign -d --entitlements - --xml "$1" 2>/dev/null)" || die "can't read the entitlements of $1"
+  xml="$(printf '%s' "$xml" | tr -d ' \t\n')"
+  case "$xml" in *"<key>$APPLE_EVENTS</key><true/>"*) return 0 ;; esac
+  return 1
+}
+
 cmd_sign() {
-  local app="$1" ident="$2" fw
+  local app="$1" ident="$2" fw nested
   [ -n "$ident" ] || die "empty codesign identity"
   # Check every path before signing anything.
   require_sparkle_tree "$app"
@@ -207,11 +222,15 @@ cmd_sign() {
     || die "codesign failed on $app"
 
   codesign --verify --strict --deep --verbose=2 "$app" || die "codesign --verify --strict --deep failed on $app"
-  # Read the entitlements back from the signed app, not just the arguments we
+  # Read the entitlements back from the signed code, not just the arguments we
   # passed: without this one, the Terminal hand-off fails with no prompt.
-  codesign -d --entitlements - --xml "$app" 2>/dev/null | tr -d ' \t\n' \
-    | grep -qF '<key>com.apple.security.automation.apple-events</key><true/>' \
-    || die "$app is signed without com.apple.security.automation.apple-events"
+  allows_apple_events "$app" || die "$app is signed without $APPLE_EVENTS"
+  # Only Scout itself sends Apple events; Sparkle's code must not be able to.
+  for nested in "$INSTALLER" "$DOWNLOADER" "$AUTOUPDATE" "$UPDATER"; do
+    if allows_apple_events "$fw/$nested"; then
+      die "$fw/$nested is signed with $APPLE_EVENTS; only the app may have it"
+    fi
+  done
   echo "✓ sparkle-release sign: Sparkle's nested code, Sparkle.framework and $app signed"
 }
 

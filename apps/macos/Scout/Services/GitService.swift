@@ -340,7 +340,8 @@ struct SystemProcessRunner: ProcessRunner {
         // `run()` launches and returns immediately; it throws synchronously if
         // the executable can't be spawned. Start draining only after a
         // successful launch so the error path never leaks a blocked reader.
-        try p.run()
+        // This is the only throw in this method, and it is typed: no child exists yet.
+        do { try p.run() } catch { throw ProcessLaunchError(executable: executable, underlying: error) }
 
         // Drain both pipes concurrently rather than reading them inside the
         // termination handler. A child that writes more than the ~64KB pipe

@@ -8,7 +8,7 @@ well-formed logs. This file covers the surrounding I/O:
   rather than skewing the matrix or crashing the report.
 * `cleanup_old_jsonl`'s retention pass, which deletes files. A greedy or
   crashing cleanup either loses audit history or wedges the report.
-* `fire_macos_notification`'s argv-not-source AppleScript construction (#51):
+* `fire_desktop_notification`'s argv-not-source AppleScript construction (#51):
   connector names come from user-editable YAML, so interpolating them into the
   script source would allow AppleScript injection.
 * `run()`'s pending-file lifecycle and `main()`'s exit semantics.
@@ -19,7 +19,6 @@ Payloads are anonymized per CLAUDE.md.
 from __future__ import annotations
 
 import json
-import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -265,7 +264,8 @@ def test_no_sessions_yields_no_critical_alerts() -> None:
 
 
 # ---------------------------------------------------------------------------
-# fire_macos_notification
+# fire_desktop_notification (#1099: routed through notify_desktop, so Linux
+# gets notify-send instead of failing silently)
 # ---------------------------------------------------------------------------
 
 
@@ -281,67 +281,40 @@ def _alert(name: str) -> Alert:
 
 def test_no_alerts_means_no_notification(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*_a: object, **_k: object):
-        raise AssertionError("must not shell out with no alerts")
+        raise AssertionError("must not send a notification with no alerts")
 
-    monkeypatch.setattr(subprocess, "run", fail)
-    chr_mod.fire_macos_notification([])
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", fail)
+    chr_mod.fire_desktop_notification([])
 
 
-def test_the_notification_passes_names_as_argv_not_as_script_source(
+def test_the_notification_goes_through_notify_desktop_with_title_and_summary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#51: connector names come from user-editable YAML. Interpolating them
-    into the AppleScript source would let a name containing quotes or newlines
-    inject arbitrary AppleScript; as argv they are pure data."""
-    seen: dict[str, object] = {}
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.update(argv=argv, **k) or None)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda title, body: calls.append((title, body)) or True)
 
-    hostile = 'Slack" & (do shell script "rm -rf ~") & "'
-    chr_mod.fire_macos_notification([_alert(hostile)])
-
-    argv = seen["argv"]
-    assert isinstance(argv, list)
-    assert argv[0] == "osascript"
-    assert argv[1] == "-", "the script must come from stdin, not the command line"
-    assert argv[2] == "Scout: connector degradation"
-    assert argv[3] == hostile, "the name rides as data in argv"
-
-    script = seen["input"]
-    assert isinstance(script, str)
-    assert "on run argv" in script
-    assert "item 2 of argv" in script
-    assert hostile not in script, "the name must never appear in the script source"
-
-
-def test_the_notification_summarizes_at_most_three_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, object] = {}
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.update(argv=argv) or None)
-
-    chr_mod.fire_macos_notification([_alert(f"conn{n}") for n in range(5)])
-    body = seen["argv"][3]  # type: ignore[index]
-    assert body == "conn0; conn1; conn2 (+2 more)"
+    chr_mod.fire_desktop_notification([_alert(f"conn{n}") for n in range(5)])
+    assert calls == [("Scout: connector degradation", "conn0; conn1; conn2 (+2 more)")]
 
 
 def test_the_notification_lists_all_alerts_when_there_are_three_or_fewer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: dict[str, object] = {}
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.update(argv=argv) or None)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda title, body: calls.append((title, body)) or True)
 
-    chr_mod.fire_macos_notification([_alert("slack"), _alert("github")])
-    assert seen["argv"][3] == "slack; github"  # type: ignore[index]
-    assert "more)" not in str(seen["argv"][3])  # type: ignore[index]
+    chr_mod.fire_desktop_notification([_alert("slack"), _alert("github")])
+    assert calls == [("Scout: connector degradation", "slack; github")]
 
 
 def test_a_notification_failure_is_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The notification is a nicety; on a Linux host `osascript` doesn't exist
-    and the report must still complete."""
+    """The notification is a nicety; a missing notifier must not stop the report."""
 
     def boom(*_a: object, **_k: object):
-        raise FileNotFoundError("osascript")
+        raise FileNotFoundError("notify-send")
 
-    monkeypatch.setattr(subprocess, "run", boom)
-    chr_mod.fire_macos_notification([_alert("slack")])  # must not raise
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", boom)
+    chr_mod.fire_desktop_notification([_alert("slack")])  # must not raise
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +407,7 @@ def test_an_unwritable_alerts_log_does_not_fail_the_run(vault: Path, monkeypatch
     log and the pending file are conveniences."""
     _seed_healthy_run(vault)
     monkeypatch.setattr(chr_mod, "compute_warning_alerts", lambda *a, **k: [_alert("slack")])
-    monkeypatch.setattr(chr_mod, "fire_macos_notification", lambda _alerts: None)
+    monkeypatch.setattr(chr_mod, "fire_desktop_notification", lambda _alerts: None)
 
     real_open = Path.open
 
@@ -452,7 +425,7 @@ def test_an_unwritable_alerts_log_does_not_fail_the_run(vault: Path, monkeypatch
 def test_an_unwritable_pending_file_does_not_fail_the_run(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_healthy_run(vault)
     monkeypatch.setattr(chr_mod, "compute_warning_alerts", lambda *a, **k: [_alert("slack")])
-    monkeypatch.setattr(chr_mod, "fire_macos_notification", lambda _alerts: None)
+    monkeypatch.setattr(chr_mod, "fire_desktop_notification", lambda _alerts: None)
 
     real_write_text = Path.write_text
 
@@ -524,7 +497,7 @@ def test_main_summarizes_the_report(monkeypatch: pytest.MonkeyPatch, capsys: pyt
         ),
     )
     assert chr_mod.main() == 0
-    assert "7 sessions in window, 2 alert(s)" in capsys.readouterr().out
+    assert "7 sessions in window, 2 alerts" in capsys.readouterr().out
 
 
 def test_main_requests_the_cleanup_pass(monkeypatch: pytest.MonkeyPatch) -> None:

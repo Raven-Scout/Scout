@@ -63,7 +63,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Protocol
@@ -71,9 +71,11 @@ from typing import Any, Protocol
 import yaml
 
 from scout.errors import KBError, KBSchemaError
+from scout.kb.file_walk import notes_under
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.lint_config import glob_match
 from scout.kb.privacy import (
+    FROM_AGENTS,
     FULL_READERS,
     Label,
     NoteFacts,
@@ -91,6 +93,7 @@ from scout.kb.privacy import (
     reads_any,
     visible_to,
 )
+from scout.kb.unaccepted import names_one, unaccepted_keys
 
 # Per-process frontmatter cache (#77). ``load()`` used to read and YAML-parse
 # every KB file on every call; a 3,000-file KB took ~1 s each time. Now each
@@ -252,63 +255,35 @@ def _break_cycles(v: Any, path: frozenset[int] = frozenset()) -> Any:
 
 
 class _Labeller:
-    """Vault-relative paths and labels for one ``load()``: the policy is loaded once.
+    """The KB root's place in the vault, and its policy, for one ``load()``: the policy is loaded once.
 
     The vault is ``vault`` when given, else :func:`find_vault`. The KB root's
     vault-relative spelling comes from :func:`~scout.kb.privacy.normalize_rel`
-    (symlinks such as ``knowledge_base`` and case resolved); each file's path
-    is that plus the walk's own entry names, which is what ``normalize_rel``
-    returns for them, so labels match ``scoutctl kb classify``. A file reached
-    through a symlink (the file or a folder) goes through ``normalize_rel``
-    itself and is labelled by its target; one whose target is outside the
-    vault keeps its in-KB spelling.
+    (symlinks such as ``knowledge_base`` and case resolved; ``ValueError``
+    when it is outside the vault). :meth:`notes` lists its notes as the
+    engine's file index does (:mod:`scout.kb.file_walk`): no symlink below the
+    root is followed and plumbing is left out, so a note's label path is the
+    walk's own path, which is what ``kb classify`` and ``kb files`` give it.
     """
 
     def __init__(self, kb_root: str, vault: Path | None = None) -> None:
         self.kb_root = Path(kb_root)
-        kb_real = self.kb_root.resolve()
+        self.kb_real = self.kb_root.resolve()
         self.vault = (vault if vault is not None else find_vault(kb_root)).resolve()
-        self.kb_rel = normalize_rel(self.vault, kb_real)  # ValueError: kb_root is outside vault
+        self.kb_rel = normalize_rel(self.vault, self.kb_real)  # ValueError: kb_root is outside vault
         self.policy: Policy = load_policy(self.vault)
-        # String forms: pathlib's relative_to costs more than the label itself.
-        root = str(self.kb_root)
-        self._prefix = "" if root == "." else root.rstrip(os.sep) + os.sep
-        self._real = str(kb_real)
-        self._dir_ok: dict[str, bool] = {}
 
-    def _plain(self, path: str, tail: str) -> bool:
-        """No symlink between the KB root and ``path`` (``tail`` is its part below the root)."""
-        if os.path.islink(path):
-            return False
-        parent = os.path.dirname(path)
-        ok = self._dir_ok.get(parent)
-        if ok is None:
-            below = os.path.dirname(tail)
-            ok = os.path.realpath(parent) == (os.path.join(self._real, below) if below else self._real)
-            self._dir_ok[parent] = ok
-        return ok
+    def notes(self, listing: Sequence[str] | None = None) -> list[tuple[str, str, Path]]:
+        """``(vault-relative path, path below the KB root, path as spelled from the KB root)`` per note, sorted.
 
-    def _tail(self, s: str) -> str:
-        return s[len(self._prefix) :] if s.startswith(self._prefix) else os.path.relpath(s, self.kb_root)
+        ``listing`` is the same walk's result when the caller already made it (the note index does).
+        """
+        cut = len(self.kb_rel) + 1
+        rels = notes_under(self.vault, self.policy, self.kb_rel, self.kb_real) if listing is None else listing
+        return [(rel, rel[cut:], self.kb_root / rel[cut:]) for rel in rels]
 
-    def tail(self, path: Path) -> str:
-        """``path`` (a walk result under the KB root) relative to the root, ``/``-separated."""
-        return self._tail(str(path)).replace(os.sep, "/")
-
-    def rel(self, path: Path) -> str:
-        """``path`` (a walk result under the KB root) as a vault-relative label path."""
-        s = str(path)
-        tail = self._tail(s)
-        fast = f"{self.kb_rel}/{tail.replace(os.sep, '/')}"
-        if self._plain(s, tail):
-            return fast
-        try:
-            return normalize_rel(self.vault, path)
-        except ValueError:
-            return fast
-
-    def label_obj(self, path: Path, facts: NoteFacts) -> Label:
-        return label_from_facts(self.rel(path), facts, self.policy)
+    def label_obj(self, rel: str, facts: NoteFacts) -> Label:
+        return label_from_facts(rel, facts, self.policy)
 
 
 class FrontmatterStore(Protocol):
@@ -339,8 +314,12 @@ class KnowledgeGraph:
         reader: str = "owner",
         vault: Path | str | None = None,
         store: FrontmatterStore | None = None,
+        listing: Sequence[str] | None = None,
     ) -> None:
         self.schema_path = schema_path
+        # The KB's notes (vault-relative, sorted) from a walk the caller just made, as
+        # file_walk.notes_under lists them, for the next load() only; None makes load() walk the KB.
+        self.listing = listing
         self.kb_root = kb_root
         self.reader = reader
         # The cross-process parse cache (FrontmatterStore); None uses the per-process one.
@@ -361,8 +340,9 @@ class KnowledgeGraph:
         self._adj: dict[str, list[tuple[str, str]]] | None = None
 
     @property
-    def _full(self) -> bool:
-        """Every entity: ``owner`` and ``autonomous``. A delegate reads too, filtered (``_reads``)."""
+    def _keeps_dangling(self) -> bool:
+        """Whether a relationship target no entity answers to stays, as a gap to report: for ``owner`` and
+        ``autonomous``. A delegate doesn't get one: it may be a hidden entity's name."""
         return self.reader in FULL_READERS
 
     @property
@@ -381,17 +361,23 @@ class KnowledgeGraph:
     def load(self) -> KnowledgeGraph:
         """Walk all .md files in kb_root, extract frontmatter, build graph.
 
-        Two passes: every entity first, then each relationship target resolved
-        against them (:meth:`_resolve_target`). Files matching the schema's
+        The files are the engine's file index's (:mod:`scout.kb.file_walk`),
+        the ones ``kb files`` lists: a symlinked note or folder is never
+        followed, so no entity is parsed from a file outside the vault or from
+        a second spelling of a note, and plumbing (``.git``) is left out. They
+        are walked sorted by path. Two passes: every entity first, then each
+        relationship target resolved against them (:meth:`_resolve_target`). Files matching the schema's
         ``graph.exclude`` are skipped; a malformed frontmatter block lands in
         ``parse_errors``. Each entity gets ``_source_path`` and ``_label``. A
         reader that sees nothing (:func:`~scout.kb.privacy.reads_any`) gets an
-        empty graph and nothing is read. A ``delegate:<id>`` reader gets only
-        the entities and parse errors :func:`~scout.kb.privacy.visible_to`
-        shows it, and only relationships between two of them: a link to a
-        hidden entity resolves to nothing and is dropped, so its name never
-        appears as a dangling target. ``KBError`` when no ``vault`` was given and :func:`find_vault`
-        finds none.
+        empty graph and nothing is read. Any other reader gets only the entities
+        and parse errors :func:`~scout.kb.privacy.visible_to` shows it. A
+        ``delegate:<id>`` reader gets only relationships between two of them: a
+        link to a hidden entity resolves to nothing and is dropped, so its name
+        never appears as a dangling target. ``autonomous`` keeps its dangling
+        targets, except one naming an agent's note the owner hasn't accepted
+        (:mod:`scout.kb.unaccepted`). ``KBError`` when no ``vault`` was given
+        and :func:`find_vault` finds none.
         """
         self.entities = {}
         self.relationships = []
@@ -412,13 +398,12 @@ class KnowledgeGraph:
         current: _FrontmatterCache = {}
 
         pending: list[tuple[str, Any]] = []
-        for md_file in Path(self.kb_root).rglob("*.md"):
-            if exclude:
-                tail = labeller.tail(md_file)
-                if any(glob_match(g, tail) for g in exclude):
-                    continue
+        listing, self.listing = self.listing, None  # one load's walk: a later load() walks again
+        for rel_path, tail, md_file in labeller.notes(listing):
+            if exclude and any(glob_match(g, tail) for g in exclude):
+                continue
             if self.store is not None:
-                frontmatter = self._stored_frontmatter(md_file, labeller.rel(md_file), self.store)
+                frontmatter = self._stored_frontmatter(md_file, rel_path, self.store)
             else:
                 frontmatter = self._cached_frontmatter(md_file, previous, current)
             if isinstance(frontmatter, dict) and PARSE_ERROR_KEY in frontmatter:
@@ -426,12 +411,12 @@ class KnowledgeGraph:
                 if not isinstance(facts, NoteFacts):
                     text, unreadable = read_head(md_file)
                     facts = note_facts(text, unreadable=unreadable)
-                error_label = labeller.label_obj(md_file, facts)
-                if not self._full and not visible_to(error_label, self.reader, labeller.policy):
+                error_label = labeller.label_obj(rel_path, facts)
+                if not visible_to(error_label, self.reader, labeller.policy):
                     continue
                 self.parse_errors.append(
                     {
-                        "path": labeller.rel(md_file),
+                        "path": rel_path,
                         "error": str(frontmatter[PARSE_ERROR_KEY]),
                         "_source_path": str(md_file),
                         "_label": error_label.to_json(),
@@ -446,8 +431,13 @@ class KnowledgeGraph:
             if not isinstance(facts, NoteFacts):  # an override's own parse: read the head
                 text, unreadable = read_head(md_file)
                 facts = note_facts(text, unreadable=unreadable)
-            label = labeller.label_obj(md_file, facts)
-            if not self._full and not visible_to(label, self.reader, labeller.policy):
+            label = labeller.label_obj(rel_path, facts)
+            if label.delegate_source and (facts.state == "ok" or label.path.startswith(FROM_AGENTS)):
+                # An agent's text the owner hasn't promoted is never an entity, for any reader: its name could
+                # stand in for a real one (#550 V4b2). It stays readable as a note. (Unreadable frontmatter
+                # elsewhere counts as one only for delegates, who never see it: it stays an entity.)
+                continue
+            if not visible_to(label, self.reader, labeller.policy):
                 continue
             frontmatter["_source_path"] = str(md_file)
             frontmatter["_label"] = label.to_json()
@@ -456,12 +446,17 @@ class KnowledgeGraph:
             pending.append((name, raw_relationships))
 
         self._build_indexes()
+        hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
         for name, raw_relationships in pending:
             for rel in raw_relationships or []:
                 target = self._resolve_target(rel.get("target", ""))
                 rel_type = rel.get("type", "")
-                if not self._full and target not in self.entities:
-                    continue  # a delegate: a dangling target may be a hidden entity's name
+                if target not in self.entities and (
+                    not self._keeps_dangling
+                    or names_one(target, hidden)
+                    or names_one(self._resolve_wikilink(rel.get("target", "")), hidden)
+                ):
+                    continue
                 if target and rel_type:
                     self.relationships.append({"source": name, "type": rel_type, "target": target})
                     inverse = self._get_inverse(rel_type)
@@ -643,6 +638,20 @@ class KnowledgeGraph:
             )
             return found or right or left
         return self._lookup(self._slug_index, text) or self._lookup(self._alias_index, text) or text
+
+    def link_target(self, raw: str, *, aliases: bool = True) -> str | None:
+        """The entity a link ``raw`` (``[[...]]`` or bare) resolves to by :meth:`_resolve_target`, else None.
+
+        With ``aliases=False`` only a display name, file stem or path counts. ``kb`` graph verbs resolve
+        what an agent typed with this first (:mod:`scout.kb.name_resolution`), so ``[[x]]`` there names
+        the entity a note's ``[[x]]`` links to.
+        """
+        if aliases:
+            found = self._resolve_target(raw)
+            return found if found in self.entities else None
+        text = self._resolve_wikilink(raw).partition("|")[0].strip()
+        stem = text if text in self.entities else self._lookup(self._slug_index, text)
+        return stem if stem in self.entities else None
 
     def entity(self, name: str) -> dict[str, Any] | None:
         """Get an entity by name. Returns None if not found."""

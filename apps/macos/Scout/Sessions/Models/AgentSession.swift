@@ -22,16 +22,20 @@ nonisolated enum AgentSessionState: String, Codable, CaseIterable, Hashable, Sen
         }
     }
 
-    var label: String {
+    /// The state in plain words, as it reads inside a line: "working now".
+    var words: String {
         switch self {
-        case .needsYou: return "Needs you"
-        case .running:  return "Running"
-        case .waiting:  return "Waiting"
-        case .parked:   return "Parked"
-        case .stale:    return "Stale"
-        case .done:     return "Done"
+        case .needsYou: return "needs you"
+        case .running:  return "working now"
+        case .waiting:  return "waiting on GitHub"
+        case .parked:   return "paused"
+        case .stale:    return "idle"
+        case .done:     return "finished"
         }
     }
+
+    /// The same words starting a line: "Working now".
+    var label: String { words.prefix(1).uppercased() + words.dropFirst() }
 }
 
 nonisolated struct SessionWorktree: Codable, Equatable, Hashable, Sendable {
@@ -80,7 +84,7 @@ nonisolated struct SessionPR: Codable, Equatable, Hashable, Sendable {
         case updatedAt = "updated_at"
     }
 
-    /// Short review label for chips; nil when there is nothing to say.
+    /// Short review label for the copied summary; nil when there is nothing to say.
     var reviewLabel: String? {
         if state == "MERGED" { return "merged" }
         if state == "CLOSED" { return "closed" }
@@ -90,16 +94,6 @@ nonisolated struct SessionPR: Codable, Equatable, Hashable, Sendable {
         case "APPROVED":          return "approved"
         case "REVIEW_REQUIRED":   return "review required"
         default:                  return reviewRequested ? "review requested" : nil
-        }
-    }
-
-    /// ✓ / ✗ / … for the checks rollup; nil for `none` and `unknown`.
-    var checksSymbol: String? {
-        switch checks {
-        case "passing": return "✓"
-        case "failing": return "✗"
-        case "pending": return "…"
-        default:        return nil
         }
     }
 
@@ -189,6 +183,19 @@ nonisolated struct AgentSession: Codable, Equatable, Hashable, Identifiable, Sen
         return firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine
     }
 
-    /// The reason shown on a card: the deciding one (the engine lists it first).
+    /// The deciding reason for the state (the engine lists it first), in the
+    /// engine's own words.
     var primaryReason: String? { stateReasons.first }
+
+    /// Whether Claude's desktop app has this session. One that was only ever
+    /// run in a terminal has no record there, so it can't be picked in the
+    /// app; it is continued in a terminal instead.
+    var isInClaudeApp: Bool { !id.hasPrefix("cli:") }
+
+    /// The pull request that can put a session on the Sessions page: open,
+    /// and not a draft. A draft never asks for anything.
+    var livePR: SessionPR? {
+        guard let pr, pr.state == "OPEN", !pr.isDraft else { return nil }
+        return pr
+    }
 }

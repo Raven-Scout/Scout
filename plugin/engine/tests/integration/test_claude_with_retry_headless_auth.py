@@ -238,7 +238,12 @@ def test_macos_without_an_item_uses_the_login(tmp_path: Path, home: Path, fake_k
     claude, seen = _claude(tmp_path / "Scout")
     _run(script, claude, log, fake_bin, FAKE_UNAME="Darwin")
     assert seen.read_text().strip() == "unset"
-    assert _sign_in(log) == {"at": _sign_in(log)["at"], "source": "login", "token_unreadable": False}
+    assert _sign_in(log) == {
+        "at": _sign_in(log)["at"],
+        "source": "login",
+        "token_unreadable": False,
+        "login_refresh": "unavailable",  # the test passes the wrapper no scoutctl
+    }
     assert "couldn't read" not in log.read_text()
 
 

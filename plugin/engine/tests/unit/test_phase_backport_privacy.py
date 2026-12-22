@@ -122,7 +122,8 @@ def test_the_cli_refuses_a_private_bundle_and_writes_nothing(
     _brain(vault, plugin, PRIVATE_LINE)
     result = _cli(monkeypatch, vault, plugin, *(["--apply"] if apply else []))
     assert result.exit_code == 1, result.output
-    assert "phases/core/kb.md" in result.output and "line 11" in result.output
+    # Line 12 of the file as it would be written: the section's `<!-- backported -->` line comes first (#170).
+    assert "phases/core/kb.md" in result.output and "line 12" in result.output
     assert "permit" not in result.output
     assert (plugin / "phases" / "core" / "kb.md").read_text() == before
 

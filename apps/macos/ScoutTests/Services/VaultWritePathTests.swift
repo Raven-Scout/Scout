@@ -86,6 +86,31 @@ struct ActionItemsWritePathTests {
         #expect(vault.read(dayFile) == openTask)
     }
 
+    /// R2 review: undo and redo of Done/Reopen run scoutctl too, so they
+    /// refuse while the engine check fails, asking at the moment they run.
+    @Test @MainActor func engineInverseUndoRefusesWhileWritesAreOff() async throws {
+        let vault = try TempVault()
+        try vault.write(dayFile, openTask)
+        let runner = scoutctl(vault) { $0.contains("--undo") ? openTask : doneTask }
+        let w = writer(vault, runner)
+        let op = WriteOp.markDone(subject: "Draft the demo outline", shortPrefix: "QZX7")
+        let result = try await w.submit(op, displayedDate: day)
+        let envState = ActionItemsEnvironmentState()
+        envState.result = ActionItemsEnvironmentResult(ok: false, message: "timed out")
+        let step = try #require(ActionItemsView.undoStep(for: op, result: result, writer: w, date: day,
+                                                          writesEnabled: { ActionItemsView.writesEnabled(envState.result) }))
+        let callsBefore = await runner.calls.count
+        await #expect(throws: ActionItemsWritesOffError()) { try await step.undo() }
+        await #expect(throws: ActionItemsWritesOffError()) { try await step.redo() }
+        #expect(await runner.calls.count == callsBefore, "no scoutctl call while writes are off")
+        #expect(vault.read(dayFile) == doneTask)
+        #expect(WriteProblem.from(ActionItemsWritesOffError(), action: "undo Mark Done").kind == .environment)
+
+        envState.result = .okResult                   // the check passes again
+        try await step.undo()
+        #expect(vault.read(dayFile) == openTask)
+    }
+
     @Test func untaggedWriteIsRefusedWhenTheDayFileChangedSinceShown() async throws {
         let vault = try TempVault()
         try vault.write(dayFile, openTask)
@@ -171,10 +196,10 @@ struct ActionItemsWritePathTests {
     }
 
     @Test @MainActor func eachNoUndoReasonReadsDifferently() {
-        let messages = [UndoUnavailable.unreadable, .multiLineText, .mixedEdit].map {
+        let messages = [UndoUnavailable.unreadable, .multiLineText, .mixedEdit, .ownerRecord].map {
             VaultUndoController.notice(for: "Add Comment", $0)
         }
-        #expect(Set(messages).count == 3)
+        #expect(Set(messages).count == 4)
         #expect(messages[1] == "Comment added. Undo isn't available for multi-line comments.")
         #expect(messages[0].contains("couldn't read"))
     }
@@ -310,104 +335,6 @@ struct BoardWritePathTests {
     }
 }
 
-// MARK: - Proposals (frontmatter field)
-
-private let proposal = """
----
-title: Add a re-check step
-status: Proposed (awaiting Alex approval)
----
-
-# Add a re-check step
-"""
-
-@Suite("C10 write path: proposals")
-struct ProposalsWritePathTests {
-    private func writer(_ vault: TempVault) -> ProposalsWriter {
-        ProposalsWriter(scoutDirectory: vault.root, gitService: nil,
-                        now: { Date(timeIntervalSince1970: 1_780_000_000) })
-    }
-
-    @Test func approveIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("dreaming-proposals/p.md", proposal)
-        let w = writer(vault)
-        let change = try #require(try await w.decide(.approve, fileURL: url, label: "p"))
-        #expect(change.actionName == "Approve")
-        #expect(vault.read("dreaming-proposals/p.md")?.contains("status: Approved") == true)
-
-        try await w.restore(change, .undo)
-        #expect(vault.read("dreaming-proposals/p.md") == proposal)
-    }
-
-    @Test func undoIsRefusedOnceADreamingRunActedOnIt() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("dreaming-proposals/p.md", proposal)
-        let w = writer(vault)
-        let change = try #require(try await w.decide(.approve, fileURL: url, label: "p"))
-        let applied = proposal.replacingOccurrences(of: "Proposed (awaiting Alex approval)", with: "Applied (2026-06-15)")
-        try vault.write("dreaming-proposals/p.md", applied)
-
-        await #expect(throws: VaultWriteError.undoStale(file: "p.md")) { try await w.restore(change, .undo) }
-        #expect(vault.read("dreaming-proposals/p.md") == applied)
-    }
-
-    @Test func aFileWithoutStatusFailsAndIsLeftAlone() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("dreaming-proposals/p.md", "# no frontmatter\n")
-        await #expect(throws: ProposalsWriterError.frontmatterNotFound(file: "p.md")) {
-            try await writer(vault).decide(.decline, fileURL: url, label: "p")
-        }
-        #expect(vault.read("dreaming-proposals/p.md") == "# no frontmatter\n")
-    }
-
-    @Test func aStaleFileIsReappliedNotClobbered() async throws {
-        // A field write is targeted: it lands on whatever the file holds now,
-        // keeping the other writer's change.
-        let vault = try TempVault()
-        let url = try vault.write("dreaming-proposals/p.md", proposal + "\nA run appended this.\n")
-        _ = try await writer(vault).decide(.approve, fileURL: url, label: "p")
-        let text = try #require(vault.read("dreaming-proposals/p.md"))
-        #expect(text.contains("A run appended this."))
-        #expect(text.contains("status: Approved"))
-    }
-}
-
-// MARK: - Wishlist / Research (frontmatter field)
-
-@Suite("C10 write path: wishlist and research")
-struct PerFileWritePathTests {
-    private let item = "---\ntitle: Try the tracing job\nstatus: open\npriority: high\n---\n\n# Try the tracing job\n"
-
-    @Test func markDoneIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("wishlist/t.md", item)
-        let w = PerFileItemWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.resolve(.done, fileURL: url, label: "t"))
-        #expect(change.actionName == "Mark Done")
-        try await w.restore(change, .undo)
-        #expect(vault.read("wishlist/t.md") == item)
-    }
-
-    @Test func undoIsRefusedAfterAnotherEdit() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("wishlist/t.md", item)
-        let w = PerFileItemWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.setPriority(.low, fileURL: url, label: "t"))
-        try vault.write("wishlist/t.md", item + "\nProgress: a dreaming run logged this.\n")
-        await #expect(throws: VaultWriteError.undoStale(file: "t.md")) { try await w.restore(change, .undo) }
-    }
-
-    @Test func aFileWithoutFrontmatterFails() async throws {
-        let vault = try TempVault()
-        let url = try vault.write("wishlist/t.md", "just text\n")
-        await #expect(throws: PerFileItemWriterError.frontmatterNotFound(file: "t.md")) {
-            try await PerFileItemWriter(scoutDirectory: vault.root, gitService: nil).setStatus(.done, fileURL: url, label: "t")
-        }
-        #expect(vault.read("wishlist/t.md") == "just text\n")
-    }
-}
-
 // MARK: - Knowledge base (whole-file writes)
 
 @Suite("C10 write path: knowledge base")
@@ -482,7 +409,10 @@ struct KnowledgeBaseWritePathTests {
         let vault = try TempVault()
         let url = try vault.write(note, "keep me\n")
         let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.delete(fileURL: url, label: "demo"))
+        // A change that removed the note (as a delete did): undo would write it back.
+        let change = try #require(VaultChange(actionName: "Delete Note",
+                                              before: [FileSnapshot(url: url, data: Data("keep me\n".utf8))],
+                                              after: [FileSnapshot(url: url, data: nil)]))
         try vault.write(note, "recreated, then locked\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
@@ -490,60 +420,6 @@ struct KnowledgeBaseWritePathTests {
         await #expect(throws: VaultWriteError.self) { try await w.restore(change, .undo) }
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         #expect(vault.read(note) == "recreated, then locked\n")
-    }
-
-    @Test func deleteIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write(note, "keep me\n")
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let change = try #require(try await w.delete(fileURL: url, label: "demo"))
-        #expect(!vault.exists(note))
-        try await w.restore(change, .undo)
-        #expect(vault.read(note) == "keep me\n")
-    }
-
-    @Test func renameIsUndoable() async throws {
-        let vault = try TempVault()
-        let url = try vault.write(note, "body\n")
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let (dest, change) = try await w.renameReturningChange(fileURL: url, to: "renamed")
-        #expect(dest.lastPathComponent == "renamed.md")
-        try await w.restore(try #require(change), .undo)
-        #expect(vault.read(note) == "body\n")
-        #expect(!vault.exists("knowledge-base/projects/renamed.md"))
-    }
-
-    @Test @MainActor func renameUndoMovesTheNoteItsDraftAndTheSelectionBack() async throws {
-        let vault = try TempVault()
-        let url = try vault.write(note, "body\n")
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        let drafts = KBDraftStore()
-        let (dest, change) = try await w.renameReturningChange(fileURL: url, to: "renamed")
-        #expect(dest == (try KnowledgeBaseFileWriter.renameDestination(for: url, to: "renamed")))
-        // As the editor does after a rename: the draft follows the note.
-        drafts.update(KBDraft(text: "edited\n", originalText: "body\n", baselineContents: "body\n", baselineDate: nil), for: dest)
-        var moves: [(URL, URL)] = []
-        let step = KBEditorView.renameUndoStep(try #require(change), from: url, to: dest, writer: w,
-                                                drafts: drafts, onMoved: { moves.append(($0, $1)) })
-
-        try await step.undo()
-        #expect(vault.read(note) == "body\n")
-        #expect(drafts.draft(for: url)?.text == "edited\n")
-        #expect(drafts.draft(for: dest) == nil)
-        #expect(moves.last.map { [$0.0, $0.1] } == [dest, url])
-
-        try await step.redo()
-        #expect(vault.exists("knowledge-base/projects/renamed.md"))
-        #expect(drafts.draft(for: dest)?.text == "edited\n")
-        #expect(moves.last.map { [$0.0, $0.1] } == [url, dest])
-    }
-
-    @Test func deleteOfAMissingNoteFails() async throws {
-        let vault = try TempVault()
-        let w = KnowledgeBaseFileWriter(scoutDirectory: vault.root, gitService: nil)
-        await #expect(throws: KBWriterError.notFound("demo.md")) {
-            try await w.delete(fileURL: vault.url(note), label: "demo")
-        }
     }
 
     @Test func restoreNeverWritesOutsideTheKnowledgeBase() async throws {

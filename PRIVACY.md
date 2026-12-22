@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: November 16, 2026**
+**Last updated: December 19, 2026**
 
 This Privacy Policy explains how the **Scout** project ("Scout", "we", "us", or "the
 project" — the maintainers who publish the [Raven Scout](https://github.com/Raven-Scout)
@@ -9,19 +9,25 @@ apps for macOS, iOS, and Android, as well as this project's website.
 
 ## The short version
 
-**Scout is local-first, and we collect nothing.** There is no Scout account, no Scout
-server, no analytics, and no telemetry. The plugin runs as scheduled
+**Scout is local-first, and the plugin and apps collect nothing.** There is no Scout account
+and no Scout server, and the plugin and apps send no analytics and no telemetry. The plugin runs as scheduled
 [Claude Code](https://claude.com/claude-code) sessions on *your own* computer, and everything
 it produces — your knowledge base, action items, logs, and configuration — is written to
 files on *your* machine (by default, the `~/Scout/` folder) and to *your* own git history.
 Your data never reaches us, because there is nowhere for it to go.
 
-There is one thing we can count. Scout's one-command installer downloads a small version
-file from our GitHub Releases page, and GitHub publicly shows how many times each release
-file has been downloaded. That running total tells us roughly how many times the installer
-has run. It is a number and nothing more: no IP address, no identity, nothing about you or
-your machine. See ["The installer's version check"](#the-installers-version-check), which
-also says how to turn it off.
+There are two things we can count, both from totals GitHub already shows for every file on
+our GitHub Releases page: how many times it has been downloaded. Scout's one-command
+installer downloads a small version file, so that file's total tells us roughly how many
+times the installer has run. The Mac app downloads its update feed and its updates from
+there, so those totals tell us roughly how many copies of the app are in use. They are
+numbers and nothing more: no IP address, no identity, nothing about you or your machine. See
+["The installer's version check"](#the-installers-version-check), which also says how to
+turn it off, and the Mac app's updates under ["Scout for macOS"](#scout-for-macos).
+
+This website also counts its page views, anonymously and without cookies, so we know how
+often it's read. That count never involves the plugin or the apps. See
+["This website"](#this-website).
 
 Because we never receive your data, there is nothing for us to sell, share, mine, or lose.
 The honest privacy story for Scout is one of **architecture, not promises**: the data stays
@@ -42,7 +48,9 @@ a processor of that data, because it is never transmitted to us.
 The plugin runs inside Claude Code on your machine. It reads from the tools *you* connect —
 for example Slack, Gmail, Google Calendar, Linear, GitHub, and meeting transcripts — using
 *your own* credentials and connector authorizations, and it writes the results to local files
-in your Scout vault (`~/Scout/` by default).
+in your Scout vault (`~/Scout/` by default). The one exception is `scoutctl try`, which reads
+files on your machine before you connect anything: see "Trying Scout before you connect anything"
+below.
 
 To do its work, the plugin sends relevant content to **Claude (Anthropic)** for processing —
 this is inherent to how Claude Code works, and it happens under *your own* Claude Code / API
@@ -58,11 +66,19 @@ the `~/Scout/` folder on your Mac and runs local commands (`scoutctl`, `launchct
 manage your schedule and action items. It does not contain analytics or crash reporting, does
 not create any account, and does not send your data to us or to any third party.
 
-**Updates.** The app checks for new versions of itself about once a day by fetching a release
-feed from the project's GitHub repository, and downloads signed updates from there. This is an
-ordinary web request: GitHub can see your IP address and the app's version, as it would for any
-download. The app does not send usage data or a system profile with it. Setting up the engine
-also downloads the tools it needs, such as `uv`, from their public sources.
+**Updates.** While it's running, the app checks for new versions of itself about once an hour
+by fetching a release feed from the project's GitHub repository, and downloads signed updates
+from there. This is an ordinary web request: GitHub can see your IP address and the app's
+version, as it would for any download. The app does not send usage data or a system profile
+with it. Setting up the engine also downloads the tools it needs, such as `uv`, from their
+public sources.
+
+As with the installer's version file, what we can see is the running total GitHub publishes
+for each release file. The feed's total is how many update checks were made while that release
+was the newest, and an update's total is roughly how many copies of the app installed it. We
+use those totals to estimate how many copies of the app are in use. They are single numbers
+with no IP address, account, device or vault information in them, and the app adds nothing to
+these requests for us to count.
 
 ### Optional sharing with your team
 
@@ -104,7 +120,8 @@ phone's activity back into Scout. Specifically:
 This is the most important thing to understand: **Scout's entire purpose is to read your work
 data and reason over it.** When it runs, it sends relevant content from the tools you connect to
 **Claude (Anthropic)** so the model can cross-check and summarize it, and it reads from (and may
-update) those connected tools. All of this happens:
+update) those connected tools. (`scoutctl try` can do this before you connect a tool: see the end of
+this section.) All of this happens:
 
 - on your machine,
 - under *your own* accounts, API keys, and connector authorizations, and
@@ -114,6 +131,42 @@ update) those connected tools. All of this happens:
 We are not a party to any of it. To understand how your data is handled there, see
 [Anthropic's Privacy Policy](https://www.anthropic.com/legal/privacy) and the privacy policy of
 each service you connect.
+
+**Trying Scout before you connect anything.** `scoutctl try` needs no connectors. It reads files
+already on your machine, writes a starter `~/Scout` folder and, unless you pass `--local-only`, sends
+short snippets to Claude for a first briefing. The installer runs it on a first install at a terminal,
+with no installer options, shows you what it found on this machine, and asks before sending anything to
+Claude. If you run
+`scoutctl try` yourself, it tells you it is about to send and does not ask.
+
+- **What it reads.** Your Claude Code sessions from the last 14 days (or `--days`): the start of what you
+  typed, and the end of each session, to see whether it stopped on a question. Git repositories with a commit
+  in the last 30 days that those sessions ran in, or that sit up to two levels deep in the folders `code`,
+  `src`, `projects`, `dev`, `Developer`, `GitHub`, `repos` and `work` in your home folder: branch names,
+  commit subjects, TODO lines you added, and files such as `TODO.md`. Markdown notes in your `notes` and
+  `Documents/Notes` folders and in the Obsidian vaults registered on this Mac, wherever they are, except
+  hidden folders, `archive`, `templates` and `node_modules` folders, and Scout's own. It reads only notes
+  changed in the last 60 days. Claude's own memory files (`~/.claude/CLAUDE.md` and each project's `memory`
+  folder). Notes in a folder named Private, or marked `private: true` at the top of the note, are left out. So
+  is code in such a folder, but Claude Code sessions that ran there are still read.
+- **What it sends.** Up to 80 snippets of up to 200 characters each, with the name of the project each
+  came from, what kind of item it is and its age. They go to Claude through your own Claude Code
+  login, as scheduled runs do, so the same Anthropic terms apply and nothing reaches us.
+- **What it removes first.** Your home folder path, your account name (unless it is under three
+  letters or a common word such as `admin` or `dev`), and what it recognises as passwords, keys,
+  tokens, email addresses and phone, card and social security numbers. It recognises these by their
+  pattern, so it can miss some. It does not remove other people's names, client names or anything else
+  you wrote.
+- **What it keeps.** What it found is saved in `~/Scout` on this machine: the briefing, and up to 10
+  redacted snippets for each project with the file, branch or session each came from, including snippets it
+  did not send. A file in that folder, `.scout-try.json`, also keeps what Claude wrote about each project.
+  Running it again adds and updates files but never deletes one, so text you have since deleted or made
+  private can still be in them. Files you have edited are left as they are. If you go on to set Scout up,
+  they become part of that folder's local git history.
+- **How to limit it.** `--dry-run` prints the exact text Scout would send, without sending it or
+  writing anything. (Claude Code adds its own instructions to what it sends.) With `--local-only`,
+  Scout sends nothing. To install without running it: `curl -fsSL
+  https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash`.
 
 ### The installer's version check
 
@@ -149,8 +202,47 @@ The install works the same without the check.
 ## This website
 
 Our website (`raven-scout.github.io`) is a static informational site hosted on **GitHub Pages**.
-It does **not** use cookies, analytics, tracking pixels, advertising, or third-party fonts, and
-it makes no third-party network requests — fonts and styles are served from the site itself.
+It does **not** use cookies, tracking pixels, advertising, third-party scripts, or third-party
+fonts — fonts, styles and scripts are served from the site itself. The only thing it saves in
+your browser is your light or dark theme, if you pick one.
+
+To learn how often the site is visited and how people move through it, each page you open sends
+two anonymous events to [PostHog](https://posthog.com/privacy), the analytics service we use: one
+when the page loads and one when you leave it. That is the site's only request to anyone other
+than GitHub. Each event holds:
+
+- the page's address, without any query string or `#` part, and any `utm_` campaign tags in
+  the link you followed;
+- the domain of the site that linked you here, if any (never the full address);
+- the page's title, your screen's width, and your browser's user-agent string (its name and
+  version, as every browser sends to every site).
+- the name of your browser and of your operating system, and whether you're on a computer,
+  phone or tablet, worked out from that string in your browser (names only, no version numbers).
+  Unlike the user-agent string, these three are kept with the counts.
+
+The site stores nothing in your browser for this and sends no identifier of its own. To count
+visitors without one, PostHog's server mixes your IP address, your browser's user-agent string
+and the site's domain with a secret made fresh for each calendar day, and turns them into a
+visitor code and a visit (session) code (a one-way hash). In the same step, before anything is
+stored, it deletes your IP address and user-agent string, so the counts we can see contain
+neither. We also tell PostHog not to look up a location from your IP address. This lets us count
+unique visitors in a day and see which pages one visit went through and for how long, but not
+recognise you when you come back on another day.
+
+PostHog deletes each day's secret a few days later (it keeps it briefly to accept late-arriving
+events). Until then, someone holding that secret together with your IP address and browser could
+in principle work out which code is yours, so data-protection law treats the code as
+**pseudonymous** personal data rather than anonymous data. After the secret is deleted, nobody
+can link the code to you.
+
+For these website counts we (the Raven Scout project) decide what is collected, and PostHog
+processes it for us on its servers in the **United States** (`us.i.posthog.com`). PostHog keeps
+the events for **one year**, the retention period of the plan we use, and then deletes them. Our
+reason for counting is our legitimate interest in knowing how the site is used, kept to the
+minimum above.
+
+It uses no cookie and no fingerprinting script. If your browser sends a **Do Not Track** or
+**Global Privacy Control** signal, the site sends nothing at all.
 
 As with any website, the host (GitHub) may automatically log technical request data such as IP
 addresses to operate and secure the service. That processing is performed by GitHub under
@@ -163,12 +255,18 @@ Privacy laws such as the EU/UK GDPR and the California Consumer Privacy Act give
 your personal data — including the rights to access, correct, delete, port, and object to the
 processing of it.
 
-Because **we do not collect or hold any of your personal data**, there is nothing in our
-possession to access, correct, export, or delete, and:
+**The plugin and apps never send us any of your personal data.** The only personal data the
+project handles is the website's pseudonymous visit counts described under
+["This website"](#this-website). Those hold no name, account, IP address or other detail we could
+use to find your events, so in practice we can't single out your counts to show, correct or
+delete them; you can object to them, and stop them in future, with a Do Not Track or Global
+Privacy Control signal. Beyond that:
 
 - **We do not sell or share your personal information**, and we never have.
 - We do not use your data for advertising or profiling.
-- We do not transfer your data internationally, because we do not receive it.
+- The website counts are processed by PostHog in the United States. If you are in the EU or UK,
+  that is an international transfer, made under PostHog's data-processing terms. Nothing else is
+  transferred, because we receive nothing else.
 
 The data Scout works with lives in *your* files, *your* accounts, and *your* connected services.
 You exercise your rights there directly — by editing or deleting your local files and git
@@ -178,8 +276,8 @@ have a question about this policy, you can [contact us](#contact).
 ## Children's privacy
 
 Scout is a productivity tool intended for adults in a work context. It is not directed to
-children, and we do not knowingly collect personal data from anyone, including children under 16
-(or under 13 where that is the applicable threshold).
+children, and apart from the website's pseudonymous visit counts we do not collect personal data
+from anyone, including children under 16 (or under 13 where that is the applicable threshold).
 
 ## Changes to this policy
 

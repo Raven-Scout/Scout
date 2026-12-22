@@ -2,8 +2,8 @@ import Foundation
 @testable import Scout
 
 /// `Fixtures/sessions-index.fixture.json`: eleven anonymised sessions covering
-/// every state, both PR shapes, a CLI-only session, a sub-agent and one of
-/// Scout's own runs. Every timestamp is relative to `now`.
+/// every state, both PR shapes, a terminal-only session, a session started
+/// by another one and one of Scout's own runs. Every timestamp is relative to `now`.
 enum SessionsFixture {
     /// The fixture's `generated_at`.
     static let now = Date(timeIntervalSince1970: 1_789_473_600)  // 2026-09-15T12:00:00Z
@@ -32,5 +32,14 @@ enum SessionsFixture {
 
     static func session(_ id: String, in index: SessionIndex) -> AgentSession? {
         index.sessions.first { $0.id == id }
+    }
+
+    /// One fixture session as JSON, to copy under another id.
+    static func rawSession(_ id: String) throws -> [String: Any] {
+        let sessions = try object()["sessions"] as? [[String: Any]] ?? []
+        guard let found = sessions.first(where: { $0["id"] as? String == id }) else {
+            throw CocoaError(.keyValueValidation)
+        }
+        return found
     }
 }

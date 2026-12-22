@@ -5,13 +5,13 @@ the run to do."""
 from __future__ import annotations
 
 import io
-import time
 from pathlib import Path
 
 import pytest
 
 from scout.kb.lint import lint_staged, run_hook
 from scout.kb.lint_config import REPORT_UNTIL_NAMED, glob_match, load_lint_config
+from tests.unit.test_kb_lint_config import count_glob_steps
 
 FRONT = "knowledge-base/projects/widgets/widgets.md"
 LOOSE = "knowledge-base/projects/widgets/notes.md"
@@ -124,14 +124,17 @@ def test_a_folder_rule_is_checked_against_the_linted_files(tmp_path: Path) -> No
     assert len(cfg.rules_matching_nothing([LOOSE, NOTE])) == 1
 
 
-def test_a_folder_glob_on_a_long_path_returns_at_once(tmp_path: Path) -> None:
+def test_a_folder_glob_on_a_long_path_returns_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _config(tmp_path, _rule("**a" * 10 + "**/{folder}.md"))
     cfg = load_lint_config(tmp_path)
     deep = "knowledge-base/" + "a" * 60 + "/" + "b" * 60
-    started = time.monotonic()
+    matches = count_glob_steps(monkeypatch)
     assert cfg.mode_for(f"{deep}/{'b' * 60}.md", "size") == "block"
     assert cfg.mode_for(f"{deep}/{'b' * 59}.md", "size") == "report"
-    assert time.monotonic() - started < 1
+    # The {folder} rule is one pass of its glob over the path (the bound is checked as the match runs), not a
+    # retry per place the folder's name could start.
+    assert any(text.startswith(deep) for text, _, _ in matches)
+    assert all(steps <= len(text) for text, steps, _ in matches)
 
 
 # ----- the maintainer's block --------------------------------------------------------
@@ -335,3 +338,10 @@ def test_a_bullet_limit_that_isnt_positive_is_a_bad_setting(kb_repo, limit: int)
 def test_a_folder_glob_keeps_glob_matchs_trailing_newline_tolerance(tmp_path: Path) -> None:
     _config(tmp_path, _rule("knowledge-base/projects/*/{folder}.md"))
     assert load_lint_config(tmp_path).mode_for(FRONT + "\n", "size") == "block"
+
+
+def test_important_and_a_list_repo_lint_clean(kb_repo) -> None:
+    kb_repo.write("scout-config.yaml", FRONT_PAGE_LOCK)
+    extra = "important: true\nrepo: [atlas-api, '~/src/example-org/atlas']\n"
+    kb_repo.stage(FRONT, page().replace("type: project\n", "type: project\n" + extra))
+    assert _hook(kb_repo) == (0, "")

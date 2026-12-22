@@ -26,11 +26,12 @@ from scout import cli
 from scout.cli import app
 from scout.hooks import kb_read_gate as gate
 from scout.kb import privacy
+from scout.kb import read as kb_read
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.privacy import Label, policy_from_config_text, policy_from_overlay, visible_to
 from scout.kb.reader import FAIL_CLOSED_READER, is_scheduled, resolve_reader
 from scout.scripts import pre_session_data as psd
-from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, commit_files
 
 runner = CliRunner()
 NORMAL_ONLY = "delegate:grok-personal"
@@ -80,6 +81,7 @@ def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
     for rel, text in PROVENANCE.items():
         (vault / rel).write_text(text, encoding="utf-8")
+    commit_files(vault, "list the delegates", "scout-config.yaml", *PROVENANCE)
     return vault
 
 
@@ -197,6 +199,35 @@ def test_bad_delegate_entries_are_dropped_with_a_warning(overlay: dict[str, Any]
     assert "privacy-overlay-invalid" in policy.warnings
 
 
+def test_ignore_sync_only_counts_only_written_as_a_plain_true() -> None:
+    """Like include_private: a YAML 1.1 ``yes`` or a quoted ``"true"`` widens nothing, with a warning."""
+    text = (
+        "privacy:\n  delegates:\n"
+        "    duet:\n      ignore_sync_only: true\n"
+        "    yes-flag:\n      ignore_sync_only: yes\n"
+        '    quoted:\n      ignore_sync_only: "true"\n'
+        "    on-flag:\n      ignore_sync_only: on\n"
+        "    one:\n      ignore_sync_only: 1\n"
+        "    plain: {}\n"
+    )
+    policy = policy_from_config_text(text)
+    assert {d.id: d.ignore_sync_only for d in policy.delegates} == {
+        "duet": True,
+        "yes-flag": False,
+        "quoted": False,
+        "on-flag": False,
+        "one": False,
+        "plain": False,
+    }
+    assert {d.id: d.include_private for d in policy.delegates} == dict.fromkeys(
+        ("duet", "yes-flag", "quoted", "on-flag", "one", "plain"), False
+    )
+    assert "privacy-overlay-invalid" in policy.warnings
+    delegates = policy.to_json()["delegates"]
+    assert delegates["duet"] == {"include_private": False, "ignore_sync_only": True}
+    assert delegates["plain"] == {"include_private": False}  # absent when off: other vaults' policy hash stays
+
+
 def test_the_policy_json_names_delegates_only_when_set() -> None:
     assert "delegates" not in policy_from_overlay(None).to_json()
     data = policy_from_overlay({"delegates": {"duet": {"include_private": True}, "grok": {}}}).to_json()
@@ -249,10 +280,12 @@ def test_a_plain_true_widens_and_false_is_quiet() -> None:
     assert policy.warnings == ()
 
 
-def test_a_later_duplicate_key_decides_as_loading_does() -> None:
+def test_a_duplicate_delegate_id_is_dropped_with_a_warning() -> None:
+    """Loading keeps the later key, which could widen silently (review of #888): an id written twice sees nothing."""
     text = "privacy:\n  delegates:\n    duet:\n      include_private: true\n    duet:\n      include_private: yes\n"
-    (duet,) = policy_from_config_text(text).delegates
-    assert duet.include_private is False
+    policy = policy_from_config_text(text)
+    assert policy.delegates == ()
+    assert "privacy-overlay-invalid" in policy.warnings
 
 
 def test_an_id_with_a_trailing_newline_is_dropped() -> None:
@@ -413,12 +446,11 @@ def test_a_delegate_may_not_point_the_graph_elsewhere(vault: Path, flag: str, ta
     assert "aren't available to a delegate reader" in result.output
 
 
-def test_delta_drops_private_paths_and_withholds_mixed_subjects(vault: Path) -> None:
+def test_delta_drops_private_paths_and_shows_a_delegate_no_subject_or_author(vault: Path) -> None:
     commits = kb_json(vault, "delta", "--since", "52w", reader=NORMAL_ONLY)
-    subjects = [c["subject"] for c in commits]
-    assert "normal only" in subjects
-    assert "private only" not in subjects and "private and normal" not in subjects
-    assert "(subject withheld)" in subjects
+    assert commits
+    # A delegate reads through its view: every subject is the generic one and no author, as MCP `changes` shows it.
+    assert {c["subject"] for c in commits} == {"edited"} and {c["author"] for c in commits} == {None}
     seen = {p["path"] for c in commits for p in c["paths"]}
     assert not seen & set(CANARIES)
     owner = [c["subject"] for c in kb_json(vault, "delta", "--since", "52w", reader="owner")]
@@ -535,15 +567,28 @@ def test_no_delegate_sees_provenance_notes_or_the_inbox(vault: Path, reader: str
     assert PROVENANCE_CANARY not in kb(vault, "export", reader=reader).output
 
 
-def test_provenance_stays_hidden_when_labels_come_from_the_index(vault: Path) -> None:
+def test_provenance_stays_hidden_when_labels_come_from_the_index(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     old = time.time() - 86_400
     for path in vault.rglob("*"):
         if path.is_file() and not path.is_symlink():
             os.utime(path, (old, old))
-    for _ in range(2):  # the second run reuses the stored labels
+    kb_json(vault, "files", reader="owner")  # stores the labels; a delegate reads a copy with an index of its own
+    read_head = kb_read.read_head
+    reread: list[str] = []
+
+    def counted(path: Path) -> tuple[str | None, bool]:
+        reread.append(path.relative_to(vault).as_posix())
+        return read_head(path)
+
+    policy = privacy.load_policy(vault)
+    with monkeypatch.context() as patched:
+        patched.setattr(kb_read, "read_head", counted)
+        labels = kb_read.all_labels(vault, policy)
+    assert not {*PROVENANCE, BROKEN} & set(reread)  # from the index
+    assert not {p for p in (*PROVENANCE, INBOX, BROKEN) if visible_to(labels[p], WITH_PRIVATE, policy)}
+    for _ in range(2):  # the second run reuses the labels in the copy's index
         paths = {r["path"] for r in kb_json(vault, "files", reader=WITH_PRIVATE)}
         assert not paths & {*PROVENANCE, INBOX, BROKEN}
-    assert (vault / ".scout-cache" / "privacy-index.json").is_file()
 
 
 def test_shared_source_stays_out_of_published_labels() -> None:
@@ -611,6 +656,7 @@ def test_pre_session_data_for_a_delegate_has_no_private_path(tmp_path: Path, mon
         ["bootstrap", "doctor", "--json"],
         ["hook", "kb-read-gate"],
         ["version"],
+        ["--version"],
         ["--help"],
         ["action-items", "--help"],
         ["action-items", "mark-done", "--help"],
@@ -660,3 +706,16 @@ def test_main_refuses_a_delegate_write_with_exit_3(
         cli.main()
     assert exc.value.code == 3
     assert "delegate" in capsys.readouterr().err
+
+
+def test_main_lets_a_delegate_print_the_version(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scout import __version__
+
+    monkeypatch.setenv("SCOUT_READER", NORMAL_ONLY)
+    monkeypatch.setattr("sys.argv", ["scoutctl", "--version"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code in (0, None)
+    assert capsys.readouterr().out.strip() == __version__

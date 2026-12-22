@@ -10,8 +10,9 @@ call returned, was denied, or returned as private are counts, not paths, so not
 even a private note's slug reaches the log. A row may carry one more key,
 ``event``, for something that isn't a read: ``privacy.check_unavailable``
 marks an owner's commit the privacy check could not look at (the pre-commit
-hook writes it, from Python or from the shell template). A failure to write it never fails
-the read: it costs a warning on stderr.
+hook writes it, from Python or from the shell template). A call a scheduled run's broker ran
+for it (:mod:`scout.sandbox.kb_broker`) also carries ``run``, the run's id. A failure to write
+it never fails the read: it costs a warning on stderr.
 """
 
 from __future__ import annotations
@@ -20,11 +21,22 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scout import safe_write
+
 LOG_NAME = "kb-reads.jsonl"
+ENV_RUN = "SCOUT_KB_BROKER_RUN"  # scout.sandbox.kb_broker.ENV_RUN: the run a broker's kb call is for
+
+
+def brokered(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this ``scoutctl kb`` call is one a run's broker runs (:data:`ENV_RUN` set): its options may not name a
+    file or a vault of the caller's choosing."""
+    return bool((os.environ if env is None else env).get(ENV_RUN))
+
+
 LOG_FIELDS = (
     "ts",
     "reader",
@@ -56,12 +68,14 @@ def log_event(
     private_paths: int,
     blocked: bool,
     event: str | None = None,
+    agent: str | None = None,
 ) -> None:
     """Append one audit line, unless this is an unblocked ``owner`` call with no ``event``.
 
     ``event`` marks a row that records something other than a read, such as
     ``privacy.check_unavailable`` (an owner's commit the privacy check could not
-    look at); it is added to the row as ``event``. ``args=None`` logs a null hash.
+    look at); it is added to the row as ``event``. ``agent``, the agent a ``scoutctl query``
+    call names, is added as ``agent``. ``args=None`` logs a null hash.
     """
     if reader == "owner" and not blocked and event is None:
         return
@@ -79,14 +93,16 @@ def log_event(
     }
     if event is not None:
         row["event"] = event
+    if agent is not None:
+        row["agent"] = agent
+    run = os.environ.get(ENV_RUN)
+    if run:
+        row["run"] = run[:64]
     path = vault / ".scout-logs" / LOG_NAME
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # One write per line, O_APPEND: concurrent runs don't interleave a line.
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, (json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        with safe_write.open_append(path, mode=0o600, binary=True) as fh:
+            fh.write((json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
     except OSError as e:
         print(f"warning: couldn't write the kb audit log {path}: {e.strerror or e}", file=sys.stderr)

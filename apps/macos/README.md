@@ -8,7 +8,8 @@ Scout is an autonomous knowledge-management and daily-briefing system that runs 
 - **Action Items** — today's to-do list rendered from the daily markdown file, with inline comments and deep links to Linear / GitHub PRs / Slack threads.
 - **Agent handoff** — copy one or several action items as full context, concise text, or a Markdown checklist, or launch directly in Claude Code or Claude Desktop.
 - **Schedules** — full CRUD editor for `~/Scout/.scout-state/schedule.yaml`. Master/detail layout with Table + Cards view toggle, type-color palette (briefing/consolidation/dreaming/research/manual), filter chips, live header. Atomic saves via `scoutctl schedule validate --target` with mtime stale-check + header-comment preservation. Click a row to edit its time, weekdays, on-miss policy, cooldown, runner, etc.
-- **Proposals / Wishlist / Research** — review Scout's self-improvement proposals, its feature wishlist, and its research queue, one card per item.
+- **Changes** — every change Scout made to its own instructions or scripts: what changed and why, how its test is going, the diff, and Undo. Governance changes (ones to what Scout may do on its own) wait there for your OK.
+- **Lab** — follow Scout's research threads: each thread's question, what is understood, open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment, and veto or stop an experiment.
 - **Knowledge Base** — browse the `~/Scout/knowledge-base` notes with backlinks and a graph view.
 - **Menu-bar control** — see current status and upcoming runs, fire a run, or open the full Control Center from a compact panel.
 - **Budget + notifications** — edit the daily budget and window from Settings, and get a macOS notification when a scheduled run fails or hits a rate limit.
@@ -83,7 +84,7 @@ Cmd+, opens Settings. A few fields are worth filling in:
 
 ## Updates
 
-From v0.16.0 the app updates itself through [Sparkle](https://sparkle-project.org). Use **Scout → Check for Updates…** at any time; Scout also checks daily and shows a badge when a new version is ready (see **Settings ▸ Updates**). Debug builds never check for updates.
+From v0.16.0 the app updates itself through [Sparkle](https://sparkle-project.org). Use **Scout → Check for Updates…** at any time; Scout also checks every hour, and when a new version is ready it shows a banner at the top of every page, sends one macOS notification, and badges **Settings ▸ Updates**. Click **Update now** on the banner, or the notification, to see what's new and install it. While an update waits for you, Scout doesn't check again until you install, skip or close it. Debug builds never check for updates.
 
 Which mechanism updates what:
 
@@ -104,17 +105,27 @@ The Sparkle signing and appcast steps live in [`scripts/sparkle-release.sh`](scr
 ```
 Scout/                 # main target source
   ActionItems/         # parser, writer, views for daily action-items markdown
+  Assets.xcassets/     # app icon + asset catalog
+  Changes/             # Changes tab: change cards, needs-OK strip, engagement trend, consent
   ControlCenter/       # sessions dashboard, upcoming-runs strip, on-battery banner
+  Engine/              # managed engine install/upgrade, Claude Code sign-in, connectors
+  Health/              # Health page: cards, machinery status, run history
+  Help/                # Doctor, diagnostics export, help commands
   KnowledgeBase/       # KB browser: note view, backlinks, graph
+  Lab/                 # Lab tab: research threads, read and written through `scoutctl lab`
   Models/              # shared types (Run, Slot, UpcomingRun, Schedule, …)
-  PerFileItems/        # Wishlist + Research tabs (one markdown file per item)
-  Proposals/           # dreaming-proposals tab
+  Onboarding/          # first-run setup + engine upgrade sheet
+  Profile/             # display profile model, codec, service
+  Resources/           # bundled fonts + connector/uv snapshots
   Schedules/           # master/detail editor for ~/Scout/.scout-state/schedule.yaml
   Services/            # file watcher, git, launchctl, plist I/O, ScheduleEditService
+  Sessions/            # session index, handoff, resume, formatting
   Shell/               # AppState, sidebar, main window, settings, menu bar
   Utilities/           # DesignSystem (DS namespace) + helpers
-ScoutTests/            # unit + integration tests (~900 @Test funcs / ~140 suites)
-docs/                  # design specs + implementation plans
+ScoutTests/            # unit + integration tests
+changelog.d/           # changelog fragments, assembled at release
+design/                # app icon source
+scripts/               # build, coverage + release scripts
 ```
 
 ## Development
@@ -142,9 +153,18 @@ bundled from the same commit, signs and notarizes it, and publishes one `vX.Y.Z`
 ```bash
 scripts/release.sh prepare            # opens the release PR (auto-picks patch/minor)
 scripts/release.sh finalize v0.16.0   # after the PR merges
+scripts/release.sh finalize v0.16.0 --allow-failed-ci "<reason>"   # only for a known flaky CI failure
 scripts/release.sh rc v0.16.0-rc.1    # a pre-release, cut from release/v0.16.0 after prepare
 SKIP_NOTARIZE=1 SKIP_RELEASE=1 scripts/release.sh rc v0.16.0-rc.1   # dry run on the local release branch; publishes nothing
 ```
+
+`finalize` and `rc` publish only a commit CI passed on: they wait for `plugin-test`, `contract`,
+`plugin-lint` and `app-ci` to finish on it (up to 60 minutes) and refuse if one failed, didn't run
+to the end (cancelled, never started), or GitHub can't be asked. `--allow-failed-ci` covers only
+tests that ran and failed, and its reason goes into the release notes. A dry run (`SKIP_RELEASE=1`)
+doesn't check. Each workflow is judged by its jobs, not its run's conclusion: its required check
+(the aggregate job of the same name) and every other job except the non-blocking ones
+`ADVISORY_JOBS` in `plugin/engine/scout/scripts/release_ci.py` names, such as app-ci's Xcode 27 leg.
 
 The script calls [`scripts/sparkle-release.sh`](scripts/sparkle-release.sh) to sign Sparkle's nested helpers and to generate and sign the appcast ([Raven-Scout/Scout#317](https://github.com/Raven-Scout/Scout/pull/317)). The older app-only `scripts/release-app.sh` refuses any build that embeds Sparkle, so use the root script.
 

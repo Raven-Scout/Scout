@@ -46,7 +46,8 @@ extension View {
 
 // MARK: - Building blocks
 
-/// Recessed paper card holding a stack of settings rows separated by hairlines.
+/// A design-system card (`editorialCard`) holding a stack of settings rows
+/// separated by hairlines.
 struct SettingsCard<Content: View>: View {
     var padding: CGFloat = 0
     @ViewBuilder var content: () -> Content
@@ -57,12 +58,7 @@ struct SettingsCard<Content: View>: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, padding > 0 ? padding : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(DS.Paper.raised)
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.Rule.soft, lineWidth: 0.5))
-        )
+        .editorialCard(padding: 0, cornerRadius: 10)
     }
 }
 
@@ -79,11 +75,12 @@ struct SettingsRow<Trailing: View>: View {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(DS.sans(13, weight: .medium))
+                        .font(DS.font(.body, weight: .medium))
                         .foregroundStyle(DS.Ink.p1)
                         .accessibilityHidden(titleUsedByControl)
-                    Text(help)
-                        .font(DS.sans(11.5))
+                    // Help can be the engine's own words (a run-health finding), with commands in backticks.
+                    Text(SettingsHelp.attributed(help))
+                        .font(DS.font(.caption))
                         .foregroundStyle(DS.Ink.p3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -108,33 +105,30 @@ struct SettingsField<Input: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(label.uppercased())
-                .font(DS.sans(11, weight: .medium))
-                .tracking(0.06 * 11)
+                .font(DS.font(.caption, weight: .medium))
+                .tracking(0.06 * DS.scaled(DS.TextStyle.caption.pointSize))
                 .foregroundStyle(DS.Ink.p4)
                 .accessibilityHidden(true)   // the input below is labelled with it
             input()
                 .environment(\.settingsControlLabel, label)
-            Text(parseHelp(help))
-                .font(DS.sans(11.5))
+            Text(SettingsHelp.attributed(help))
+                .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
         }
         .padding(.vertical, 14)
     }
+}
 
-    /// Light renderer for backtick-wrapped `code` spans in help text.
-    private func parseHelp(_ s: String) -> AttributedString {
-        var out = AttributedString()
-        var rest = s[...]
-        while let openIdx = rest.firstIndex(of: "`"),
-              let closeIdx = rest[rest.index(after: openIdx)...].firstIndex(of: "`") {
-            out.append(AttributedString(rest[rest.startIndex..<openIdx]))
-            var code = AttributedString(rest[rest.index(after: openIdx)..<closeIdx])
-            code.font = DS.mono(11)
-            code.backgroundColor = DS.Paper.sunk
-            out.append(code)
-            rest = rest[rest.index(after: closeIdx)...]
+/// Settings help text: backtick `code` spans in a monospaced caption on a
+/// recessed wash, through `PlainText.codeSpans` (no links, nothing else parsed).
+enum SettingsHelp {
+    static func attributed(_ s: String) -> AttributedString {
+        var out = PlainText.codeSpans(s)
+        let code = out.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }.map(\.range)
+        for range in code {
+            out[range].font = DS.font(.caption, .mono)
+            out[range].backgroundColor = DS.Paper.sunk
         }
-        out.append(AttributedString(rest))
         return out
     }
 }
@@ -151,17 +145,7 @@ struct SettingsInput: View {
         TextField(placeholder, text: $text)
             .accessibilityLabel(accessibilityLabel ?? rowLabel ?? placeholder)
             .preference(key: SettingsRowTitleUsedKey.self, value: accessibilityLabel == nil && rowLabel != nil)
-            .textFieldStyle(.plain)
-            .font(DS.sans(13, weight: .medium))
-            .foregroundStyle(DS.Ink.p1)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(DS.Paper.sunk)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.Rule.soft, lineWidth: 0.5))
-            )
+            .dsField()
     }
 }
 

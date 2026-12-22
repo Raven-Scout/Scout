@@ -1,19 +1,15 @@
 import Testing
 import Foundation
-import CryptoKit
 @testable import Scout
 
 @Suite("Parser contract — Swift side")
 struct ParserContractTests {
     static let bundle = Bundle(for: ActionItemsFixtureAnchor.self)
 
-    /// Must equal the canonical scout-plugin corpus digest (Task M3.3).
-    /// If this fails, the two corpus copies have drifted — re-copy from the
-    /// plugin, do not edit only one side.
-    /// On an intentional corpus change: re-copy the canonical corpus into both
-    /// repos, then update this digest to the output of
-    /// `shasum -a 256 ScoutTests/Fixtures/parser-corpus.json`.
-    static let canonicalSHA256 = "2e8d56c51f448143d3e59d6a10298ad3251efed03b326d0a21be95e518056d7d"
+    // The corpus is the engine's canonical file,
+    // plugin/engine/tests/fixtures/contract/parser-corpus.json: the test target
+    // bundles that folder (its ContractFixtures group), so there is no app copy
+    // to drift and no checksum to pin (#944).
 
     struct Corpus: Decodable {
         let entries: [Entry]
@@ -53,10 +49,16 @@ struct ParserContractTests {
             let fields: Fields?
             let plan: Plan?
             let comment_authors: [String]?
+            let indexed_comments: [IndexedComment]?
+        }
+        struct IndexedComment: Decodable, Equatable {
+            let author: String
+            let index: Int
         }
         let name: String
         let line: String
         let sub_lines: [String]?
+        let task_count: Int?
         let expected: Expected
     }
 
@@ -86,13 +88,6 @@ struct ParserContractTests {
         return url
     }
 
-    @Test func corpusMatchesCanonicalChecksum() throws {
-        let data = try Data(contentsOf: try Self.corpusURL())
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        #expect(digest == Self.canonicalSHA256,
-                "Corpus drift: scout-app copy != scout-plugin canonical. Re-copy, don't edit one side.")
-    }
-
     @Test func parserMatchesContract() throws {
         let data = try Data(contentsOf: try Self.corpusURL())
         let entries = try JSONDecoder().decode(Corpus.self, from: data).entries
@@ -108,8 +103,9 @@ struct ParserContractTests {
                 continue
             }
             let tasks = doc.sections.flatMap { $0.tasks }.filter { $0.indentLevel == 0 }
-            guard let t = tasks.first, tasks.count == 1 else {
-                Issue.record("\(e.name): expected exactly one top-level task, got \(tasks.count)")
+            let expectedCount = e.task_count ?? 1
+            guard let t = tasks.first, tasks.count == expectedCount else {
+                Issue.record("\(e.name): expected \(expectedCount) top-level task(s), got \(tasks.count)")
                 continue
             }
             #expect(t.shortPrefix == e.expected.short_prefix, "\(e.name): short_prefix")
@@ -124,6 +120,12 @@ struct ParserContractTests {
             }
             if let authors = e.expected.comment_authors {
                 #expect(t.comments.map(\.author) == authors, "\(e.name): comment_authors")
+            }
+            if let expected = e.expected.indexed_comments {
+                let indexed = t.comments.compactMap { c in
+                    c.engineIndex.map { Entry.IndexedComment(author: c.author, index: $0) }
+                }
+                #expect(indexed == expected, "\(e.name): indexed_comments")
             }
         }
     }

@@ -22,22 +22,37 @@ file exists), and quiet when there is nothing to do — runner preambles invoke
 it best-effort before every session.
 
 Creating the day's file is also when items untouched for 60+ days leave it
-(``scout.action_items.stale``): once a day, before any session reads it.
+and the backlog (``scout.action_items.stale``), and when ``fit`` keeps it to
+its budget (``scout.action_items.fit``; it only reports unless
+``action_items.fit`` is ``apply``): once a day, before any session reads it.
+
+``archive_old_daily_files`` is the action-items phase's Step 0, which every
+run used to do by hand (#931): daily files dated more than
+``ARCHIVE_AFTER_DAYS`` days before today move into ``action-items/archive/``.
+``scoutctl action-items materialize`` runs it on every call, before the
+carry-forward; ``ARCHIVE_AFTER_DAYS`` equals ``LOOKBACK_DAYS``, so it never
+moves a file the carry-forward could pick.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import filecmp
+import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from scout import paths
+from scout import paths, safe_write
 from scout.action_items.parser import parse_lines
 from scout.config import pinned_eval_day, resolve_timezone
 from scout.errors import ConfigError
 from scout.kb.lint_rules import is_diary_heading
 
 LOOKBACK_DAYS = 7
+ARCHIVE_AFTER_DAYS = 7  # Step 0: "older than 7 days", by the date in the file name
+ARCHIVE_DIR = "archive"
+_DAILY_NAME = re.compile(r"^action-items-(\d{4}-\d{2}-\d{2})\.md$")
 
 _BANNER = (
     "**Mechanical carry-forward** — materialized at {now} from "
@@ -245,13 +260,18 @@ def _archive_stale(data_dir: Path | None, today: _dt.date, body: str) -> tuple[s
         ledger = stale.ActivityLedger.load(vault)
         ledger.catch_up(vault, before=today)
         result = stale.split_stale(body.splitlines(), ledger, today=today)
-        archive = stale.write_archive(vault, today, result.archived) if result.archived else None
+        daily_tags = frozenset(b.tag for b in stale.task_blocks(body.splitlines()))
+        backlog = stale.split_backlog(vault, ledger, today=today, skip=daily_tags)
+        archived = result.archived + (backlog[1].archived if backlog else [])
+        archive = stale.write_archive(vault, today, archived) if archived else None
+        if backlog and backlog[1].archived:
+            stale.write_lines_like(stale.backlog_path(vault), backlog[0], backlog[1].lines)
         ledger.save()
     except Exception:  # noqa: BLE001 — housekeeping must never block the copy
         return body, ""
     if archive is None:
         return body, ""
-    count = len(result.archived)
+    count = len(archived)
     noun = "item" if count == 1 else "items"
     note = f" 🗄️ {count} {noun} untouched for {stale.STALE_AFTER_DAYS}+ days auto-archived → [[archive/{archive.stem}]]."
     trailing = "\n" if body.endswith("\n") else ""
@@ -276,6 +296,148 @@ def _drop_dismissed(data_dir: Path | None, body: str) -> str:
     return "\n".join(kept) + trailing
 
 
+def _record_red_carried(data_dir: Path | None, today: _dt.date, content: str, now: _dt.datetime) -> None:
+    """Note the 🔴 items nobody has touched for 3+ days (changes map noise signal).
+    Best-effort: the day's file is already written, and this must never change the result or raise."""
+    try:
+        from scout.changes import carried
+
+        vault = paths.data_dir() if data_dir is None else data_dir
+        carried.record_red_carried(vault, content.splitlines(), today=today, now=now, env=os.environ)
+    except Exception:  # noqa: BLE001 - housekeeping must never block the copy
+        pass
+
+
+def _fit(data_dir: Path | None, day: _dt.date) -> None:
+    """Keep the new file to its budget (or only report, per ``action_items.fit``).
+    Best-effort, like the archive: the file already exists complete. A failure
+    is said on stderr (the run log) and recorded in the fit report, never swallowed."""
+    import sys
+
+    from scout.action_items import fit as fit_module
+
+    try:
+        fit_module.fit(data_dir=data_dir, date=day)
+    except Exception as e:  # noqa: BLE001 — housekeeping must never block the copy
+        sys.stderr.write(
+            f"materialize: action-items fit failed ({type(e).__name__}: {e}); the day's file is complete\n"
+        )
+        fit_module.write_error_report(data_dir, day=day, error=e)
+
+
+@dataclass
+class DailyArchive:
+    """What :func:`archive_old_daily_files` did: file names moved, and file names it left where they were
+    because ``archive/`` already holds a file of that name (it never overwrites) or the move failed."""
+
+    moved: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+def archive_old_daily_files(data_dir: Path | None, today: _dt.date) -> DailyArchive:
+    """Move each ``action-items/action-items-YYYY-MM-DD.md`` dated more than ``ARCHIVE_AFTER_DAYS`` days
+    before ``today`` into ``action-items/archive/``, creating the folder when it is missing.
+
+    Only regular files whose name is exactly a daily file's are moved; a symlink, a future-dated file and
+    anything else stay. It never overwrites: a name ``archive/`` already holds is kept in place and
+    listed in ``kept``, unless that file is this one (a hard link) or holds the same bytes, the trace of
+    an earlier move cut short: then the copy here is removed. Running it again moves nothing more
+    (idempotent). Never raises: a failure is
+    said in ``error``, and a file it could not move stays where it was.
+    """
+    result = DailyArchive()
+    try:
+        folder = paths.action_items_dir(data_dir)
+        if not folder.is_dir() or folder.is_symlink():
+            return result
+        cutoff = today - _dt.timedelta(days=ARCHIVE_AFTER_DAYS)
+        due: list[Path] = []
+        for path in folder.iterdir():
+            m = _DAILY_NAME.match(path.name)
+            if not m or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                day = _dt.date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+            if day < cutoff:
+                due.append(path)
+        if not due:
+            return result
+        archive = folder / ARCHIVE_DIR
+        if archive.is_symlink() or (archive.exists() and not archive.is_dir()):
+            result.error = f"{archive} is not a folder: nothing moved"
+            result.kept = sorted(p.name for p in due)
+            return result
+        archive.mkdir(exist_ok=True)
+        for path in sorted(due):
+            if _move_no_clobber(path, archive / path.name):
+                result.moved.append(path.name)
+            else:
+                result.kept.append(path.name)
+    except OSError as e:
+        result.error = f"{type(e).__name__}: {e}"
+    return result
+
+
+def _move_no_clobber(src: Path, dst: Path) -> bool:
+    """Move ``src`` to ``dst`` unless ``dst`` exists. A hard link then an unlink, so an existing ``dst``
+    is never replaced, even by a file that appears between a check and the move."""
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        # An earlier move that linked but never unlinked leaves the same file (or the same bytes) in
+        # both places: finish that move instead of warning about it on every run.
+        try:
+            if _same_file(src, dst):
+                os.unlink(src)
+                return True
+        except OSError:
+            pass
+        return False
+    except OSError:
+        # No hard links here (some network or FAT volumes): check, then rename. Never replace.
+        if dst.exists() or dst.is_symlink():
+            return False
+        try:
+            os.rename(src, dst)
+        except OSError:
+            return False
+        return True
+    try:
+        os.unlink(src)
+    except OSError:
+        os.unlink(dst)  # keep one copy, where it was
+        return False
+    return True
+
+
+def _same_file(src: Path, dst: Path) -> bool:
+    """Is ``dst`` a regular file that is ``src`` itself (a hard link) or holds exactly its bytes?"""
+    if dst.is_symlink() or not dst.is_file():
+        return False
+    if os.path.samefile(src, dst):
+        return True
+    if src.stat().st_size != dst.stat().st_size:
+        return False
+    return filecmp.cmp(src, dst, shallow=False)
+
+
+def target_day(data_dir: Path | None, date: _dt.date | None = None) -> tuple[_dt.date, _dt.datetime]:
+    """(the day ``materialize`` works on, now in the vault's zone): ``date``, else the eval's pinned day,
+    else today in the configured timezone."""
+    # resolve_timezone never raises — the backstop must never block a run
+    # over a config problem (fallback lives inside the resolver; #207).
+    tz = resolve_timezone(data_dir)
+    now = _dt.datetime.now(tz)
+    try:
+        pinned = pinned_eval_day()  # EVAL-ONLY pinned day (config.EVAL_TODAY_ENV); None on real vaults
+    except ConfigError:
+        pinned = None  # never block a run over config
+    return date or pinned or now.date(), now
+
+
 def materialize(
     data_dir: Path | None = None,
     date: _dt.date | None = None,
@@ -286,15 +448,7 @@ def materialize(
     Returns the created path, or None when there was nothing to do (the file
     already exists, or no prior daily file exists within LOOKBACK_DAYS).
     """
-    # resolve_timezone never raises — the backstop must never block a run
-    # over a config problem (fallback lives inside the resolver; #207).
-    tz = resolve_timezone(data_dir)
-    now = _dt.datetime.now(tz)
-    try:
-        pinned = pinned_eval_day()  # EVAL-ONLY pinned day (config.EVAL_TODAY_ENV); None on real vaults
-    except ConfigError:
-        pinned = None  # never block a run over config
-    target_date = date or pinned or now.date()
+    target_date, now = target_day(data_dir, date)
     target = paths.action_items_daily_path(data_dir, date=target_date)
 
     if target.exists():
@@ -330,9 +484,9 @@ def materialize(
         if _signature(compacted) == _signature(body):
             body = "\n" + compacted
         content = f"# Action Items — {_human_date(target_date)}\n{banner}{archived_note}\n{body}"
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        tmp.write_text(content, encoding="utf-8")
-        tmp.replace(target)
+        safe_write.atomic_write_text(target, content)
+        _record_red_carried(data_dir, target_date, content, now)
+        _fit(data_dir, target_date)
         return target
 
     return None

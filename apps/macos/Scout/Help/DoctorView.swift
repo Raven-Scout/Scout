@@ -7,6 +7,8 @@ struct DoctorPresentation: Equatable {
         let text: String
         var fix: String? = nil
         var since: String? = nil
+        /// The files a grouped warning stands for, behind a disclosure (UI audit R1).
+        var files: [String] = []
     }
     struct Group: Equatable {
         let title: String
@@ -43,21 +45,25 @@ struct DoctorPresentation: Equatable {
             groups = lastError.map { [Group(title: "Problem", tone: .error, items: [Item(text: $0)])] } ?? []
             return
         }
-        switch doctor.severity {
-        case .green: headline = "Scout's engine is healthy"; tone = .ok
-        case .yellow: headline = "Scout's engine works, with warnings"; tone = .warn
-        case .red: headline = "Scout's engine has problems"; tone = .error
+        // The same headline as Settings, the Health page and the menu bar (UI audit R1, Health groups).
+        let summary = HealthSummary(doctor: doctor)
+        headline = summary.headline
+        switch summary.severity {
+        case .red: tone = .error
+        case .yellow: tone = .warn
+        case .green: tone = .ok
         }
+        func item(_ issue: HealthSummary.Issue) -> Item { Item(text: issue.title, fix: issue.fix, files: issue.items) }
         var groups: [Group] = []
-        if !doctor.errors.isEmpty {
-            groups.append(Group(title: "Problems", tone: .error, items: doctor.errors.map { Item(text: $0) }))
-        }
-        if !doctor.warnings.isEmpty {
-            groups.append(Group(title: "Warnings", tone: .warn, items: doctor.warnings.map { Item(text: $0) }))
-        }
+        let problems = summary.issues(.problem, from: .install)
+        if !problems.isEmpty { groups.append(Group(title: "Problems", tone: .error, items: problems.map(item))) }
+        let warnings = summary.issues(.warning, from: .install)
+        if !warnings.isEmpty { groups.append(Group(title: "Warnings", tone: .warn, items: warnings.map(item))) }
         if let rh = doctor.runHealth {
             let tone: Tone = rh.severity == .green ? .ok : rh.severity == .yellow ? .warn : .error
-            let items = rh.findings.map { Item(text: $0.summary, fix: $0.fix.isEmpty ? nil : $0.fix, since: $0.since) }
+            let items = summary.issues.filter { $0.source == .runs }.map {
+                Item(text: $0.title, fix: $0.fix, since: $0.since)
+            }
             groups.append(Group(title: rh.severity == .green ? "Scheduled runs: healthy" : "Scheduled runs",
                                 tone: tone,
                                 items: items.isEmpty ? [Item(text: "No problems with recent runs.")] : items))
@@ -87,7 +93,7 @@ struct DoctorView: View {
                         groupView(group)
                     }
                     if presentation.groups.isEmpty && !running {
-                        Text("Nothing to report.").font(DS.sans(13)).foregroundStyle(DS.Ink.p3)
+                        Text("Nothing to report.").font(DS.font(.body)).foregroundStyle(DS.Ink.p3)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,14 +112,15 @@ struct DoctorView: View {
             Circle().fill(color(presentation.tone)).frame(width: 10, height: 10).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(running ? "Running doctor…" : presentation.headline)
-                    .font(DS.sans(15, weight: .semibold)).foregroundStyle(DS.Ink.p1)
+                    .font(DS.font(.headline, weight: .semibold)).foregroundStyle(DS.Ink.p1)
                 Text(health.lastChecked.map { "Checked \($0.formatted(date: .omitted, time: .shortened))" } ?? "Not checked yet")
-                    .font(DS.sans(11)).foregroundStyle(DS.Ink.p3)
+                    .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
             }
             .accessibilityElement(children: .combine)
             Spacer()
             if running { ProgressView().controlSize(.small) }
             Button("Run Again") { Task { await run() } }
+                .buttonStyle(.dsSecondary)
                 .disabled(running || !presentation.canRun)
                 .help(presentation.canRun ? "Run the doctor again" : "Set up or repair the engine in Settings first")
         }
@@ -126,19 +133,23 @@ struct DoctorView: View {
             Spacer()
             Button("Export Diagnostics…") { openWindow(id: HelpWindow.diagnostics) }
         }
+        .buttonStyle(.dsSecondary)
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private func groupView(_ group: DoctorPresentation.Group) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(group.title.uppercased())
-                .font(DS.sans(11, weight: .semibold)).foregroundStyle(color(group.tone))
+                .font(DS.font(.caption, weight: .semibold)).foregroundStyle(color(group.tone))
                 .accessibilityAddTraits(.isHeader)
             ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(item.text).font(DS.sans(13)).foregroundStyle(DS.Ink.p1).textSelection(.enabled)
+                    Text(item.text).font(DS.font(.body)).foregroundStyle(DS.Ink.p1).textSelection(.enabled)
                     if let fix = item.fix {
-                        Text("How to fix: \(fix)").font(DS.sans(12)).foregroundStyle(DS.Ink.p2).textSelection(.enabled)
+                        Text("How to fix: \(fix)").font(DS.font(.label)).foregroundStyle(DS.Ink.p2).textSelection(.enabled)
+                    }
+                    if !item.files.isEmpty {
+                        IssueFilesDisclosure(files: item.files)
                     }
                 }
             }

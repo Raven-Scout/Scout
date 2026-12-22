@@ -4,9 +4,9 @@ import Foundation
 
 /// `connector-alerts.json` is written by the engine
 /// (`scout.scripts.connector_health_report.render_alerts_state`) and read by
-/// `ConnectorAlert.parseFile`. `Fixtures/connector-alerts.json` is a byte copy
-/// of the engine's generated `plugin/engine/tests/fixtures/contract/connector-alerts.json`
-/// (`contract.yml` compares them), so these pins break if either side moves.
+/// `ConnectorAlert.parseFile`. The test target bundles the engine's generated
+/// `plugin/engine/tests/fixtures/contract/connector-alerts.json`, so these pins
+/// break if either side moves.
 @Suite("ConnectorAlert contract")
 struct ConnectorAlertContractTests {
     private static func fixtureURL() throws -> URL {
@@ -30,7 +30,7 @@ struct ConnectorAlertContractTests {
         // fingerprint is stable across runs.
         #expect(slack.firstSeen == Self.date("2026-04-27T13:00:00Z"))
         #expect(slack.fingerprint == "mcp:claude_ai_Slack|CRITICAL|2026-04-27T13:00:00Z")
-        #expect(slack.reason.hasPrefix("2 failed call(s) in `morning-briefing` run"))
+        #expect(slack.reason.hasPrefix("2 failed calls in `morning-briefing` run"))
 
         let linear = try #require(alerts.first { $0.connector == "mcp:claude_ai_Linear" })
         #expect(linear.level == .warning)

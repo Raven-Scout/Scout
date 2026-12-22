@@ -16,7 +16,7 @@ app = typer.Typer(help="Day-planning settings and estimate calibration (/scout-p
 
 
 @app.command("show")
-def cli_show(json_out: bool = typer.Option(False, "--json")) -> None:
+def cli_show(json_out: bool = typer.Option(False, "--json", help="Print the settings as JSON.")) -> None:
     """The effective planning: block (packaged defaults merged with the vault file)."""
     from scout.planning.settings import load_settings
 
@@ -29,7 +29,7 @@ def cli_show(json_out: bool = typer.Option(False, "--json")) -> None:
 
 
 @app.command("calibration")
-def cli_calibration(json_out: bool = typer.Option(False, "--json")) -> None:
+def cli_calibration(json_out: bool = typer.Option(False, "--json", help="Print the calibration as JSON.")) -> None:
     """Per-kind estimate factors learned from recorded actuals."""
     from scout.planning.calibration import calibration, load_entries
     from scout.planning.settings import load_settings

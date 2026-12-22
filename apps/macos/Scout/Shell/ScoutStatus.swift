@@ -19,7 +19,13 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         case paused
         case running
         case lastFailed
+        /// A routine skip: over budget, another run or app writing, already done.
         case skipped
+        /// The last run was held back for safety (`RunStatus.isSafetySkip`):
+        /// every run stops the same way until the owner fixes it.
+        case heldForSafety
+        /// The last run's agent isn't allowed to run (`skippedRuntime`).
+        case agentNotAllowed
         case ready
     }
 
@@ -29,10 +35,21 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
     nonisolated enum Fix: Equatable, Sendable {
         /// Finish setup: the main window shows the setup flow.
         case setUp
-        /// Settings ▸ Engine has the details and the repair.
+        /// Settings ▸ Engine has the repair: a broken engine, an unreadable health
+        /// check, an agent that isn't allowed to run.
         case openSettings
+        /// The Health page explains it, with each problem's fix: failing or paused
+        /// runs, a red or warning doctor, a run held back (UI audit T4, as Control
+        /// Center's "Open Health").
+        case openHealth
 
-        var title: String { self == .setUp ? "Set up Scout…" : "Open Settings" }
+        var title: String {
+            switch self {
+            case .setUp: "Set up Scout…"
+            case .openSettings: "Open Settings"
+            case .openHealth: "Open Health"
+            }
+        }
     }
 
     let kind: Kind
@@ -49,13 +66,18 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         }
         if let runs = runHealthStatus(doctor.runHealth, now: now) { return runs }
         var status = runStatus(latestRun, now: now)
-        // Warnings don't stop the runs, but "Ready" in green would hide them.
-        let warnings = doctor.warnings.count + (doctor.runHealth?.findings.filter { $0.severity == "yellow" }.count ?? 0)
-        if status.kind == .ready, doctor.severity == .yellow || warnings > 0 {
-            let n = max(warnings, 1)
-            status = ScoutStatus(kind: .ready, title: "Ready",
-                                 detail: "\(status.detail) · \(n) warning\(n == 1 ? "" : "s") in Settings",
-                                 tone: .warn, fix: .openSettings)
+        // What waits for the owner doesn't stop the runs, but "Ready" in green would hide it. The
+        // groups are the ones Settings, the Doctor window and the Health page show, and the detail
+        // says why (R1). Notes and what Scout's safety checks stopped are never counted here.
+        let summary = HealthSummary(doctor: doctor)
+        if status.kind == .ready {
+            if summary.count(.broken) > 0 {
+                status = ScoutStatus(kind: .needsAttention, title: HealthGroup.broken.title,
+                                     detail: summary.reason ?? status.detail, tone: .err, fix: .openHealth)
+            } else if let title = summary.readyTitle {
+                status = ScoutStatus(kind: .ready, title: title, detail: summary.reason ?? status.detail,
+                                     tone: .warn, fix: .openHealth)
+            }
         }
         return status
     }
@@ -69,7 +91,7 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
                                detail: "No engine found on this Mac", tone: .warn, fix: .setUp)
         case .managed(_, vaultBootstrapped: false):
             return ScoutStatus(kind: .needsSetup, title: "Finish setting up Scout",
-                               detail: "The engine is installed; the vault isn't set up yet", tone: .warn, fix: .setUp)
+                               detail: "The engine is installed; the Scout folder isn't set up yet", tone: .warn, fix: .setUp)
         case .broken:
             return ScoutStatus(kind: .needsAttention, title: "Scout's engine is broken",
                                detail: "Its files are missing or moved", tone: .err,
@@ -81,10 +103,11 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
             return ScoutStatus(kind: .needsAttention, title: "Can't read Scout's engine",
                                detail: "Its health check didn't answer", tone: .err, fix: .openSettings)
         }
-        if let doctor, doctor.severity == .red {
-            let n = max(doctor.errors.count, 1)
+        // An error run health already reports (spec §4.6.1) is said once, by the run-health status.
+        if let doctor, doctor.severity == .red, doctor.openErrors.count > 0 || doctor.errors.isEmpty {
+            let n = max(doctor.openErrors.count, 1)
             return ScoutStatus(kind: .needsAttention, title: "Scout needs attention",
-                               detail: "\(n) problem\(n == 1 ? "" : "s") with the engine", tone: .err, fix: .openSettings)
+                               detail: "\(n) problem\(n == 1 ? "" : "s") with the engine", tone: .err, fix: .openHealth)
         }
         return nil
     }
@@ -94,11 +117,11 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         if finding.id == "runs.paused" {
             let lifts = finding.until.flatMap { ISO8601DateFormatter().date(from: $0) }
             let detail = lifts.map { "Claude usage limit · resumes \(relative($0, now: now))" } ?? "Claude usage limit"
-            return ScoutStatus(kind: .paused, title: "Runs paused", detail: detail, tone: .warn, fix: .openSettings)
+            return ScoutStatus(kind: .paused, title: "Runs paused", detail: detail, tone: .warn, fix: .openHealth)
         }
         guard runHealth.severity == .red else { return nil }
         return ScoutStatus(kind: .needsAttention, title: "Scheduled runs need attention",
-                           detail: finding.summary, tone: .err, fix: .openSettings)
+                           detail: finding.summary, tone: .err, fix: .openHealth)
     }
 
     // MARK: - Latest run
@@ -123,12 +146,21 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         case .skippedBudget, .skippedConcurrency, .skippedGates, .skippedSandbox, .skippedRuntime,
              .skippedLease, .skippedRedundant:
             // Safety skips mean the run couldn't happen safely: that's a
-            // problem to fix. Budget, lock and lease skips are routine.
-            let routine: Set<RunStatus> = [.skippedBudget, .skippedConcurrency, .skippedLease, .skippedRedundant]
+            // problem to fix, and it gets its own icon and words. Budget,
+            // lock and lease skips are routine.
+            let reason = latest.status.skipReason ?? "skipped"
+            if latest.status.isSafetySkip {
+                return ScoutStatus(kind: .heldForSafety, title: "Run held back for safety",
+                                   detail: "\(name) · \(reason)", tone: .err, fix: .openHealth)
+            }
+            // Not routine either: every run on that agent stops until its
+            // permission is changed in Settings ▸ Engine.
+            if latest.status == .skippedRuntime {
+                return ScoutStatus(kind: .agentNotAllowed, title: "Run skipped: agent not allowed",
+                                   detail: "\(name) · \(reason)", tone: .err, fix: .openSettings)
+            }
             return ScoutStatus(kind: .skipped, title: "Last run skipped",
-                               detail: "\(name) · \(latest.status.skipReason ?? "skipped")",
-                               tone: routine.contains(latest.status) ? .warn : .err,
-                               fix: routine.contains(latest.status) ? nil : .openSettings)
+                               detail: "\(name) · \(reason)", tone: .warn)
         case .scheduled, .success:
             let when = latest.endedAt ?? latest.startedAt
             return ScoutStatus(kind: .ready, title: "Ready",
@@ -137,7 +169,8 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
     }
 
     private static func failed(_ name: String, _ what: String) -> ScoutStatus {
-        ScoutStatus(kind: .lastFailed, title: "Last run needs attention", detail: "\(name) \(what)", tone: .err)
+        ScoutStatus(kind: .lastFailed, title: "Last run needs attention", detail: "\(name) \(what)", tone: .err,
+                    fix: .openHealth)
     }
 
     private static func relative(_ date: Date, now: Date) -> String {

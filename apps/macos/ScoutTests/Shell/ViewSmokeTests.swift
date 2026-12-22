@@ -85,8 +85,7 @@ struct SmokeVault {
         self.root = root
 
         let fm = FileManager.default
-        for sub in ["action-items", "dreaming-proposals", "knowledge-base/people",
-                    "knowledge-base/projects", "wishlist", "research-queue",
+        for sub in ["action-items", "knowledge-base/people", "knowledge-base/projects",
                     ".scout-logs", ".scout-state", ".scout-cache"] {
             try fm.createDirectory(at: root.appendingPathComponent(sub),
                                    withIntermediateDirectories: true)
@@ -96,12 +95,6 @@ struct SmokeVault {
         // `action-items/action-items-<YYYY-MM-DD>.md`.
         try Self.write(Self.actionItems, to: root
             .appendingPathComponent("action-items/action-items-2026-06-15.md"))
-        try Self.write(Self.proposal, to: root
-            .appendingPathComponent("dreaming-proposals/2026-06-15-tighten-cadence.md"))
-        try Self.write(Self.wishlistItem, to: root
-            .appendingPathComponent("wishlist/2026-06-15-batch-the-digest.md"))
-        try Self.write(Self.researchItem, to: root
-            .appendingPathComponent("research-queue/2026-06-14-tracing-costs.md"))
         try Self.write("---\ntype: person\n---\n# Alex\nWorks on [[the-demo]].\n",
                        to: root.appendingPathComponent("knowledge-base/people/alex.md"))
         try Self.write("---\ntype: project\n---\n# The demo\nOwned by [[alex]].\n",
@@ -125,9 +118,6 @@ struct SmokeVault {
 
     /// Load the document services synchronously so views render with content.
     func loadDocuments() async {
-        state.proposalsDocumentService.load()
-        state.wishlistDocumentService.load()
-        state.researchDocumentService.load()
         state.knowledgeBaseService.load()
         await state.knowledgeBaseService.reparseAndWait()
     }
@@ -165,47 +155,6 @@ struct SmokeVault {
     - A digest line with a [link](https://github.com/example-org/app/pull/42).
     """
 
-    private static let proposal = """
-    ---
-    date: 2026-06-15
-    title: Tighten the consolidation cadence
-    status: Pending (auto-apply after 2026-06-20)
-    target: SKILL.md
-    ---
-
-    # 2026-06-15 — Tighten the consolidation cadence
-    **Trigger:** the demo kept timing out.
-
-    ```
-    cooldown_minutes: 30
-    ```
-    """
-
-    private static let wishlistItem = """
-    ---
-    title: Batch the digest
-    status: open
-    priority: high
-    date: 2026-06-15
-    ---
-
-    # Batch the digest
-    Group digest lines by source.
-    """
-
-    private static let researchItem = """
-    ---
-    title: Tracing costs
-    status: in-progress
-    priority: medium
-    date: 2026-06-14
-    area: observability
-    ---
-
-    # Tracing costs
-    Compare the two vendors.
-    """
-
     private static let sessionLog = """
     === SCOUT run starting at Mon Jun 15 08:03:01 EDT 2026 ===
     Reading action items…
@@ -224,16 +173,17 @@ struct ShellViewSmokeTests {
         ViewHost.render(
             MainWindowView()
                 .environmentObject(vault.state)
-                .environmentObject(vault.state.proposalsDocumentService)
                 .environmentObject(vault.updates))
     }
 
-    @Test("every sidebar destination has a status label")
-    func sidebarItemsHaveStatusLabels() {
-        let labels = SidebarItem.allCases.map(\.statusLabel)
-        #expect(labels.count == 10)
-        #expect(Set(labels).count == labels.count)
-        #expect(labels.allSatisfy { !$0.isEmpty })
+    @Test("the sidebar draws every page once, in two groups, Today first")
+    func sidebarGroupsCoverEveryPage() {
+        let drawn = SidebarItem.groups.flatMap(\.items)
+        // Eight pages: Settings is the ⌘, window, not a page (UI audit #10).
+        #expect(drawn.count == 8)
+        #expect(Set(drawn) == Set(SidebarItem.allCases))
+        #expect(drawn.first == .controlCenter)
+        #expect(SidebarItem.groups.map(\.title) == [nil, "Scout itself"])
     }
 
     @Test("the sidebar renders for every destination")
@@ -284,10 +234,10 @@ struct ShellViewSmokeTests {
         }
     }
 
-    @Test("gated tabs dim every sidebar row but Settings; ungated dims none")
+    @Test("gated tabs dim every page row; ungated dims none")
     func sidebarDimmingRule() {
         for item in SidebarItem.allCases {
-            #expect(SidebarView.isDimmed(item, tabsGated: true) == (item != .settings))
+            #expect(SidebarView.isDimmed(item, tabsGated: true))
             #expect(!SidebarView.isDimmed(item, tabsGated: false))
         }
     }
@@ -298,7 +248,7 @@ struct ShellViewSmokeTests {
         for status in Self.sampleStatuses {
             vault.state.status = status
             ViewHost.render(
-                StatusBarView(viewLabel: "Control Center").environmentObject(vault.state),
+                StatusBarView().environmentObject(vault.state),
                 size: CGSize(width: 1000, height: 26))
         }
     }
@@ -306,7 +256,7 @@ struct ShellViewSmokeTests {
     /// One status per kind, with and without a fix button.
     static let sampleStatuses: [ScoutStatus] = ScoutStatus.Kind.allCases.map {
         ScoutStatus(kind: $0, title: "Title \($0)", detail: "Detail", tone: .warn,
-                    fix: $0 == .needsSetup ? .setUp : $0 == .needsAttention ? .openSettings : nil)
+                    fix: $0 == .needsSetup ? .setUp : $0 == .needsAttention ? .openSettings : $0 == .lastFailed ? .openHealth : nil)
     }
 
     @Test("the menu bar extra renders for each status")

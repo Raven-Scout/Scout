@@ -75,6 +75,7 @@ nonisolated enum DisplayName {
         "consolidation":   "Consolidation",
         "dreaming":        "Dreaming",
         "research":        "Research",
+        "respond":         "Telegram reply",
         "manual":          "Manual run",
     ]
 
@@ -92,6 +93,82 @@ nonisolated enum DisplayName {
 
     private static let defaultSlotNames = Set(slotKeys.values)
 
+    /// A run's name from its run-ledger row (`scoutctl runs --json`): its
+    /// schedule's name from `slot` (`overnight-research` → "Overnight
+    /// research"), or from `mode` when the slot is missing, `unknown`, or not
+    /// shaped like a key the engine writes. A run started by hand reads
+    /// "Dreaming (manual)" (`dreaming-manual`, or a bare `manual` from the
+    /// dreaming runner). A bare `manual` from run-scout.sh (`/scout-briefing`,
+    /// `/scout-consolidation`) is a briefing or a consolidation by the day and
+    /// hour, as the session itself decides, so it is named from `startedAt`
+    /// the same way the log-name guess does ("Consolidation (manual)"), or
+    /// "Manual run" without one. nil when the row names nothing, so the caller
+    /// falls back to its own guess. Control Center and the Health page both
+    /// name runs with this (card T2).
+    ///
+    /// `schedules` holds the schedule's slot keys: a key in it is named as
+    /// its schedule is everywhere else (`slotKey`), even when the owner gave
+    /// it a hand-run shape (`weekly-manual` reads "Weekly manual", as in the
+    /// Upcoming strip, not "Weekly (manual)").
+    static func ledgerRun(slot: String?, mode: String?, runner: String? = nil, startedAt: Date? = nil,
+                          schedules: Set<String> = []) -> String? {
+        guard let key = ledgerRunKey(slot: slot, mode: mode) else { return nil }
+        if schedules.contains(key) { return slotKey(key) }
+        if key == "manual" {
+            switch runner {
+            case "dreaming": return "Dreaming (manual)"
+            case "research": return "Research (manual)"
+            case nil, "scout":
+                guard let startedAt else { return "Manual run" }
+                return "\(runType(SessionLogService.deriveType(runner: "scout", date: startedAt))) (manual)"
+            default:         return "Manual run"
+            }
+        }
+        if let kind = oneOffKind(key) { return "\(kind.title) (one-off)" }
+        if isHandRunKey(key) {
+            let family = String(key.dropLast("-manual".count))
+            return family.isEmpty ? "Manual run" : "\(humanize(family)) (manual)"
+        }
+        return slotKey(key)
+    }
+
+    /// The kind of a one-off run's key (`briefing-oneoff`, from the
+    /// Schedules page's one-off buttons or `scoutctl schedule run-once`),
+    /// or nil for any other key. Such a run belongs to no schedule.
+    static func oneOffKind(_ key: String) -> OneOffRunKind? {
+        guard key.hasSuffix(oneOffSuffix) else { return nil }
+        return OneOffRunKind(rawValue: String(key.dropLast(oneOffSuffix.count)))
+    }
+
+    static let oneOffSuffix = "-oneoff"
+
+    /// The key a run-ledger row names its run by: `slot`, or `mode` when the
+    /// slot is missing, `unknown`, or not shaped like a key the engine writes;
+    /// nil when neither names anything. `ledgerRun` names the run from it,
+    /// and the run's "Started by you" badge, Type filter and search read the
+    /// same key, so they never disagree about what kind of run it was.
+    static func ledgerRunKey(slot: String?, mode: String?) -> String? {
+        [slot, mode]
+            .compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+            .first { $0 != "unknown" && isLedgerKey($0) }
+    }
+
+    /// A key for a run started by hand outside any schedule (`manual`,
+    /// `dreaming-manual`, `research-manual`, or a one-off such as
+    /// `briefing-oneoff`), whose name already says "(manual)" or "(one-off)".
+    static func isHandRunKey(_ key: String) -> Bool {
+        key == "manual" || key.hasSuffix("-manual") || oneOffKind(key) != nil
+    }
+
+    /// The engine's slot/mode shape, `[A-Za-z0-9][A-Za-z0-9._-]{0,80}`. A
+    /// ledger value outside it is not named from (defence in depth: the
+    /// engine already refuses such keys).
+    static func isLedgerKey(_ s: String) -> Bool {
+        guard let first = s.unicodeScalars.first, s.unicodeScalars.count <= 81 else { return false }
+        let alnum: (Unicode.Scalar) -> Bool = { $0.isASCII && CharacterSet.alphanumerics.contains($0) }
+        return alnum(first) && s.unicodeScalars.allSatisfy { alnum($0) || $0 == "." || $0 == "_" || $0 == "-" }
+    }
+
     private static let slotKeys: [String: String] = [
         "morningbriefing":        "Morning briefing",
         "weekendbriefing":        "Weekend briefing",
@@ -103,6 +180,11 @@ nonisolated enum DisplayName {
         "dreamingnightly":        "Nightly dreaming",
         "dreamingweekendmorning": "Weekend morning dreaming",
         "research":               "Research",
+        // Not schedules: the run-ledger slot of a Telegram reply, started by
+        // the inbound trigger (`scout-respond`, the skill it runs) or by hand
+        // (`respond`). Listed so the run reads "Telegram reply" either way.
+        "respond":                "Telegram reply",
+        "scoutrespond":           "Telegram reply",
     ]
 
     static func slotType(_ type: SlotType) -> String {
@@ -118,9 +200,11 @@ nonisolated enum DisplayName {
     ]
 
     /// What a schedule does when the Mac was asleep at its time. Mirrors
-    /// `_apply_miss_rules` in `plugin/engine/scout/scripts/schedule_tick.py`:
-    /// since #193 `skip` fires late inside the catch-up window exactly like
-    /// `fire`, and `collapse` runs only the latest missed schedule of its kind.
+    /// `_asleep_skips` and `_apply_miss_rules` in
+    /// `plugin/engine/scout/scripts/schedule_tick.py`: `skip` drops a run the
+    /// Mac was asleep or off for (a run that is only late because Scout was
+    /// busy still runs), `fire` runs it late inside the catch-up window, and
+    /// `collapse` runs only the latest missed schedule of its kind.
     static func onMiss(_ policy: OnMissPolicy) -> PlainExplanation {
         switch policy {
         case .fire:
@@ -130,7 +214,7 @@ nonisolated enum DisplayName {
         case .skip:
             return PlainExplanation(
                 title: "Skip",
-                why: "Runs late if the Mac wakes within the catch-up window; otherwise waits for the next time. Today this works the same as Run late.")
+                why: "Runs only on time. If the Mac was asleep or off at its time, that run is skipped and the schedule waits for its next time. If Scout was only busy with another run, it still runs when that one ends.")
         case .collapse:
             return PlainExplanation(
                 title: "Latest only",
@@ -149,6 +233,10 @@ nonisolated enum DisplayName {
     static func runStatus(_ status: RunStatus) -> String {
         runStatus(status.rawValue)
     }
+
+    /// Not a `RunStatus`: a `.running` run still queued for the session lock
+    /// (`Run.isWaitingForLock`) is named and explained under this key.
+    static let waitingForLockKey = "waitingForLock"
 
     /// The reason half of a skip's name, as a phrase that stands alone:
     /// `skippedBudget` → "Over budget" (its name is "Skipped: over budget").
@@ -176,6 +264,7 @@ nonisolated enum DisplayName {
     static let runStatuses: [String: String] = [
         "scheduled":           "Scheduled",
         "running":             "Running",
+        "waitingforlock":      "Waiting for another run",
         "success":             "Finished",
         "ok":                  "Finished",
         "failure":             "Failed",
@@ -194,8 +283,9 @@ nonisolated enum DisplayName {
     ]
 
     private static let runStatusReasons: [String: String] = [
+        "waitingforlock":      "Another Scout run is still going, so this one is waiting its turn. It starts when that run ends, or skips if it is still going after the wait.",
         "timeout":             "The run reached its time limit and Scout stopped it.",
-        "orphaned":            "The run stopped without writing its last line, so Scout can't tell how it ended.",
+        "orphaned":            "The run never wrote its last line, so Scout can't tell how it ended. It stopped showing signs of work, or a later run of the same kind has started since.",
         "ratelimited":         "Your Claude plan's usage limit was reached. Scout tries again after it resets.",
         "skippedbudget":       "Running it would have gone over the budget you set, or the agent's daily usage cap.",
         "skippedconcurrency":  "Another Scout run was still going, so this one waited for the next time.",
@@ -217,10 +307,16 @@ nonisolated enum DisplayName {
     }
 
     private static let failureClasses: [String: PlainExplanation] = [
+        // An expired login is fixed by "Sign in to Claude again", which the run's row and the banner
+        // offer. A login a run couldn't refresh is not: no button, and the words say so (2026-12-08).
         "oauthexpired": PlainExplanation(
-            title: "Signed out of Claude",
-            why: "Scheduled runs can't start until Claude Code is signed in again.",
-            fix: "Open Claude Code in a terminal and sign in."),
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: the sign-in they use has expired or was signed out.",
+            fix: "Choose Sign in to Claude again and approve in your browser."),
+        "authrace": PlainExplanation(
+            title: "Couldn't sign in to Claude",
+            why: "Scheduled runs can't sign in to Claude: your Claude login needed renewing, and a run that starts on its own couldn't renew it.",
+            fix: "Signing in again doesn't fix this one; a fix is coming in a Scout update. Until then, Scout tries again at the next scheduled time."),
         "network": PlainExplanation(
             title: "Network problem",
             why: "The run couldn't reach Claude or a connected service.",
@@ -265,6 +361,65 @@ nonisolated enum DisplayName {
             why: "The run stopped with an error Scout doesn't recognise.",
             fix: "Open the run's log for details."),
     ]
+
+    // MARK: - Projects
+
+    /// Names for a set of projects (folders) that can be told apart: a name
+    /// only one project has reads as written; projects sharing a name
+    /// (two "Scout" lanes for two folders) each get the shortest trailing
+    /// part of their folder path that differs, home written as `~` —
+    /// "Scout (~/Scout)" beside "Scout (code/Scout)". The `(…)` suffix is
+    /// the same shape `slotKey` uses for a clashing schedule name. Names
+    /// compare without case, and paths without trailing slashes. Two keys
+    /// for one folder (`/a/Scout`, `/a/Scout/`) can't be told apart, so
+    /// they show the folder's whole path, home still written as `~`. A key
+    /// that isn't a path is its own suffix.
+    static func projectNames(_ projects: [(key: String, name: String)], home: String) -> [String: String] {
+        var firstName: [String: String] = [:]
+        var keys: [String] = []
+        for project in projects where firstName[project.key] == nil {
+            firstName[project.key] = project.name
+            keys.append(project.key)
+        }
+        let groups = Dictionary(grouping: keys) { (firstName[$0] ?? "").lowercased() }
+        var result: [String: String] = [:]
+        for group in groups.values {
+            guard group.count > 1 else {
+                result[group[0]] = firstName[group[0]]
+                continue
+            }
+            let shown = group.map { abbreviatingHome(trimmingTrailingSlashes($0), home: home) }
+            let parts = shown.map(pathComponents)
+            let deepest = parts.map(\.count).max() ?? 1
+            var depth = 1
+            func trail(_ p: [String]) -> String { p.suffix(depth).joined(separator: "/") }
+            while depth < deepest, Set(parts.map(trail)).count < group.count { depth += 1 }
+            let unique = Set(parts.map(trail)).count == group.count
+            for (i, key) in group.enumerated() {
+                result[key] = "\(firstName[key] ?? key) (\(unique ? trail(parts[i]) : shown[i]))"
+            }
+        }
+        return result
+    }
+
+    private static func trimmingTrailingSlashes(_ path: String) -> String {
+        var trimmed = Substring(path)
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+        return String(trimmed)
+    }
+
+    private static func abbreviatingHome(_ path: String, home: String) -> String {
+        let home = trimmingTrailingSlashes(home)
+        guard !home.isEmpty else { return path }
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
+
+    private static func pathComponents(_ path: String) -> [String] {
+        let parts = path.split(separator: "/").map(String.init)
+        return parts.isEmpty ? [path] : parts
+    }
 
     // MARK: - Connectors, alerts and health
 

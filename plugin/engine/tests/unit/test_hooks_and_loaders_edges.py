@@ -92,7 +92,7 @@ def test_reading_usage_turns_is_empty_for_an_unreadable_transcript(
     def boom(*_a: object, **_k: object):
         raise OSError("permission denied")
 
-    monkeypatch.setattr(Path, "open", boom)
+    monkeypatch.setattr(stok.safe_write, "open_read", boom)
     assert stok._read_usage_turns(transcript) == []
 
 
@@ -187,6 +187,7 @@ def test_main_returns_zero_on_the_happy_path(tmp_path: Path, monkeypatch: pytest
 
     tracker = tmp_path / "session-tokens.jsonl"
     monkeypatch.setenv("SESSION_TOKENS_TRACKER", str(tracker))
+    monkeypatch.setenv("SCOUT_MODE", "manual")  # a session outside every vault and not a run is not counted (#924)
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(
         json.dumps({"message": {"model": "claude-opus-4", "usage": {"input_tokens": 10}}}) + "\n",
@@ -549,7 +550,7 @@ def test_a_backup_write_failure_does_not_mask_a_successful_crontab_apply(
     def boom(*_a: object, **_k: object):
         raise OSError("read-only filesystem")
 
-    monkeypatch.setattr(Path, "write_text", boom)
+    monkeypatch.setattr(install_cron.safe_write, "atomic_write_text", boom)
 
     install_cron.install_cron(home=tmp_path, backup_dir=tmp_path / "backups")
     assert applied, "the crontab apply must still happen"

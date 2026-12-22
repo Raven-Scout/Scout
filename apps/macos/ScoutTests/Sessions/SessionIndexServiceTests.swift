@@ -129,7 +129,9 @@ struct SessionIndexServiceTests {
         let runner = ScriptedSessionsRunner(fast: .ok(try SessionsFixture.data()))
         let h = try harness(runner: runner, prefix: ["scoutctl"])
         defer { h.tearDown() }
+        #expect(!h.service.hasRefreshed)
         await h.service.refreshFast()
+        #expect(h.service.hasRefreshed)
         #expect(h.service.index?.sessions.count == 11)
         #expect(h.service.needsYouCount == 1)
         #expect(h.service.availability == .ok && h.service.lastError == nil)
@@ -229,6 +231,8 @@ struct SessionIndexServiceTests {
         #expect(h.service.availability == .ok)
         let message = h.service.lastError ?? ""
         #expect(message.contains("exited 1") && message.contains("disk full"), "got: \(message)")
+        // It did read the list once this launch; the failure doesn't undo that.
+        #expect(h.service.hasRefreshed)
     }
 
     @Test func aFailedFirstBuildShowsTheIndexOnDisk() async throws {
@@ -239,6 +243,8 @@ struct SessionIndexServiceTests {
         await h.service.refreshFast()
         #expect(h.service.index?.sessions.count == 11)
         #expect(h.service.lastError?.contains("boom") == true)
+        // The list on screen is an earlier launch's: nothing was read now.
+        #expect(!h.service.hasRefreshed)
     }
 
     @Test func anEngineWithoutSessionIndexIsTooOldAndSkipsPRBuilds() async throws {

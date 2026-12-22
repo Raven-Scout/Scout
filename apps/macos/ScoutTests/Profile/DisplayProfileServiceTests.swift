@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Scout
 
@@ -63,6 +64,20 @@ struct DisplayProfileServiceTests {
         #expect(service.currentView == .board)
         service.update { $0.defaultView = .list }
         #expect(service.currentView == .list)
+    }
+
+    @Test func topicsOpensTheListWithoutAWarningAndStaysInTheFile() throws {
+        try Data(#"{"schema":1,"actionItems":{"defaultView":"topics"}}"#.utf8)
+            .write(to: vault.appendingPathComponent("scout-display.json"))
+        let service = makeService()
+        #expect(service.status == .ok(warnings: []))
+        #expect(service.currentView.offered == .list)
+        // Another change leaves the value alone; picking the Board replaces it.
+        service.update { $0.density = .compact }
+        #expect(try onDisk(service) == ["schema": 1, "actionItems": ["defaultView": "topics", "density": "compact"]] as NSDictionary)
+        service.binding(\.defaultView).wrappedValue = .board
+        #expect(service.currentView == .board)
+        #expect(try onDisk(service) == ["schema": 1, "actionItems": ["defaultView": "board", "density": "compact"]] as NSDictionary)
     }
 
     @Test func aHandEditIsPickedUpThroughTheWatcher() async throws {
@@ -135,5 +150,65 @@ struct DisplayProfileServiceTests {
         try FileManager.default.removeItem(at: service.fileURL)
         service.reload()
         #expect(service.profile == DisplayProfile())
+    }
+
+    // MARK: - The Topics board's old Done range (audit #46)
+
+    private func legacyDefaults(_ value: String?) -> UserDefaults {
+        let suite = "r9-done-range-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        if let value { defaults.set(value, forKey: DisplayProfileService.legacyDoneRangeKey) }
+        return defaults
+    }
+
+    @Test func aLegacyDoneRangeMovesIntoTheProfileOnce() throws {
+        let service = makeService()
+        let defaults = legacyDefaults("yesterday")
+        service.migrateLegacyDoneRange(from: defaults)
+        #expect(service.profile.actionItems.topics.doneRange == .yesterday)
+        #expect(try onDisk(service) == ["schema": 1, "actionItems": ["topics": ["doneRange": "yesterday"]]] as NSDictionary)
+        #expect(defaults.object(forKey: DisplayProfileService.legacyDoneRangeKey) == nil)
+    }
+
+    @Test func aRangeChosenInSettingsWinsAndTheOldKeyGoes() throws {
+        try Data(#"{"schema":1,"actionItems":{"topics":{"doneRange":"today"}}}"#.utf8).write(to: vault.appendingPathComponent("scout-display.json"))
+        let service = makeService()
+        let defaults = legacyDefaults("yesterday")
+        service.migrateLegacyDoneRange(from: defaults)
+        #expect(service.profile.actionItems.topics.doneRange == .today)
+        #expect(defaults.object(forKey: DisplayProfileService.legacyDoneRangeKey) == nil)
+    }
+
+    @Test func theDefaultOrAnUnknownLegacyValueWritesNothing() {
+        for value in ["week", "fortnight"] {
+            let service = makeService()
+            let defaults = legacyDefaults(value)
+            service.migrateLegacyDoneRange(from: defaults)
+            #expect(!FileManager.default.fileExists(atPath: service.fileURL.path))
+            #expect(defaults.object(forKey: DisplayProfileService.legacyDoneRangeKey) == nil)
+        }
+    }
+
+    /// A write that fails on I/O (here: a read-only folder) leaves `status`
+    /// .ok and sets `writeError`; the old key must survive for the next try.
+    @Test func aFailedWriteKeepsTheOldKeyForLater() throws {
+        let service = makeService()
+        let folder = service.fileURL.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let defaults = legacyDefaults("yesterday")
+        service.migrateLegacyDoneRange(from: defaults)
+        #expect(service.status.canWrite)
+        #expect(service.writeError != nil)
+        #expect(defaults.string(forKey: DisplayProfileService.legacyDoneRangeKey) == "yesterday")
+    }
+
+    @Test func anUnwritableFileKeepsTheOldKeyForLater() throws {
+        try Data("not json".utf8).write(to: vault.appendingPathComponent("scout-display.json"))
+        let service = makeService()
+        let defaults = legacyDefaults("today")
+        service.migrateLegacyDoneRange(from: defaults)
+        #expect(defaults.string(forKey: DisplayProfileService.legacyDoneRangeKey) == "today")
     }
 }

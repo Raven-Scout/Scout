@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from scout.agent_runtimes import gate_probe
 from scout.agent_runtimes.gate_probe import ProbeResult
 from scout.cli import app
+from scout.sandbox import profile as sbx
 
 # The stub posts the first request, then answers the scripted tool call the way a
 # session would: with the gate's deny, with the file's text (no hook), or not at all.
@@ -146,6 +147,18 @@ def test_probe_env_has_no_real_credentials(tmp_path: Path, monkeypatch: pytest.M
     assert env["SCOUT_DATA_DIR"] == str(tmp_path)
 
 
+def _entry(vault: Path) -> dict[str, Any]:
+    """The owner store's entry for ``vault``."""
+    entry: dict[str, Any] = json.loads(gate_probe.store_path().read_text())["vaults"][gate_probe.store_key(vault)]
+    return entry
+
+
+def _set_entry(vault: Path, data: dict[str, Any]) -> None:
+    store = json.loads(gate_probe.store_path().read_text())
+    store["vaults"][gate_probe.store_key(vault)] = data
+    gate_probe.store_path().write_text(json.dumps(store))
+
+
 def test_cached_probe_reuses_a_fresh_matching_result(tmp_path: Path) -> None:
     vault, root = _vault(tmp_path), _plugin_root(tmp_path)
     calls: list[int] = []
@@ -159,7 +172,8 @@ def test_cached_probe_reuses_a_fresh_matching_result(tmp_path: Path) -> None:
     second = gate_probe.cached_probe(vault, claude, plugin_root=root, runner=fake_probe)
     assert first.ok and second.ok
     assert len(calls) == 1
-    assert json.loads((vault / ".scout-state" / "gate-probe.json").read_text())["ok"] is True
+    assert _entry(vault)["ok"] is True
+    assert not (vault / ".scout-state" / "gate-probe.json").exists()
 
 
 @pytest.mark.parametrize("change", ["hooks", "age", "failed"])
@@ -179,10 +193,9 @@ def test_cached_probe_reprobes_on_hooks_change_age_or_failure(tmp_path: Path, ch
     elif change == "age":
         now = datetime.now(UTC) + gate_probe.MAX_AGE + timedelta(minutes=1)
     else:
-        cache = vault / ".scout-state" / "gate-probe.json"
-        data = json.loads(cache.read_text())
+        data = _entry(vault)
         data["ok"] = False
-        cache.write_text(json.dumps(data))
+        _set_entry(vault, data)
     gate_probe.cached_probe(vault, claude, plugin_root=root, runner=counting, now=now)
     assert len(calls) == 2
 
@@ -190,10 +203,9 @@ def test_cached_probe_reprobes_on_hooks_change_age_or_failure(tmp_path: Path, ch
 def test_cached_probe_reprobes_on_version_change(tmp_path: Path) -> None:
     vault, root = _vault(tmp_path), _plugin_root(tmp_path)
     gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root)
-    cache = vault / ".scout-state" / "gate-probe.json"
-    data = json.loads(cache.read_text())
+    data = _entry(vault)
     data["claude_version"] = "0.0.1 (Claude Code)"
-    cache.write_text(json.dumps(data))
+    _set_entry(vault, data)
     calls: list[int] = []
 
     def counting(claude_bin: Path, **kw: object) -> ProbeResult:
@@ -206,8 +218,178 @@ def test_cached_probe_reprobes_on_version_change(tmp_path: Path) -> None:
 
 def test_unreadable_cache_is_ignored(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
-    (vault / ".scout-state" / "gate-probe.json").write_text("{not json")
+    gate_probe.store_path().parent.mkdir(parents=True, exist_ok=True)
+    gate_probe.store_path().write_text("{not json")
     assert gate_probe.read_cache(vault) is None
+
+
+def _forged_pass(vault: Path, claude: Path, root: Path) -> dict[str, Any]:
+    """A pass that matches everything cached_probe compares: what a forged cache file would hold."""
+    return ProbeResult(
+        ok=True,
+        reason="forged",
+        claude_version=gate_probe.claude_version(claude),
+        hooks_sha256=gate_probe.hooks_sha256(root),
+        flags=gate_probe.PROBE_FLAGS,
+        env_key=gate_probe.env_key(),
+        config_sha256=gate_probe.config_sha256(vault),
+        checked_at=datetime.now(UTC).isoformat(),
+    ).to_json()
+
+
+def test_a_cache_file_in_the_vault_is_never_read(tmp_path: Path) -> None:
+    """The cache is the owner's runtime state: a pass written into the vault's .scout-state/ proves nothing."""
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    claude = _stub(tmp_path, "ran")  # a claude whose gates don't load
+    legacy = vault / gate_probe.LEGACY_CACHE_REL
+    legacy.write_text(json.dumps(_forged_pass(vault, claude, root)))
+    assert gate_probe.read_cache(vault) is None
+    calls: list[int] = []
+
+    def counting(claude_bin: Path, **kw: Any) -> ProbeResult:
+        calls.append(1)
+        return gate_probe.probe(claude_bin, **kw)
+
+    result = gate_probe.cached_probe(vault, claude, plugin_root=root, runner=counting)
+    assert calls == [1]
+    assert not result.ok and "gates are not loaded" in result.reason
+    assert not legacy.exists()  # the owner's write removes the old copy
+    assert _entry(vault)["ok"] is False
+
+
+def test_the_cache_is_an_owner_store(tmp_path: Path) -> None:
+    from scout.kb import hook_paths
+
+    assert gate_probe.store_path() == hook_paths.account_home() / ".local/state/scout" / hook_paths.GATE_PROBE_NAME
+    assert hook_paths.GATE_PROBE_NAME in hook_paths.OWNER_STATE_NAMES
+    assert hook_paths.GATE_PROBE_NAME in hook_paths.PROTECTED_TOKENS
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root)
+    assert gate_probe.store_path().stat().st_mode & 0o777 == 0o600
+    assert str(vault) not in gate_probe.store_path().read_text()  # keyed by a digest, naming no vault
+
+
+def test_a_test_or_eval_keeps_the_store_in_its_own_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import hook_paths
+
+    default = gate_probe.store_path()
+    monkeypatch.setenv("SCOUT_STATE_DIR", "relative/dir")  # only an absolute folder counts
+    assert gate_probe.store_path() == default
+    folder = tmp_path / "owner-state"
+    monkeypatch.setenv("SCOUT_STATE_DIR", str(folder))
+    assert gate_probe.store_path() == folder / hook_paths.GATE_PROBE_NAME
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root)
+    assert gate_probe.read_cache(vault) is not None and not default.exists()
+
+
+def test_the_store_keeps_one_entry_per_vault_and_drops_the_oldest(tmp_path: Path) -> None:
+    root, claude = _plugin_root(tmp_path), _stub(tmp_path, "deny")
+    first = tmp_path / "first"
+    first.mkdir()
+    gate_probe.cached_probe(first, claude, plugin_root=root)
+    store = json.loads(gate_probe.store_path().read_text())
+    store["vaults"]["junk"] = "not an entry"
+    for i in range(gate_probe.STORE_MAX_VAULTS):
+        store["vaults"][f"old{i}"] = {"checked_at": f"2026-01-{i + 1:02d}T00:00:00+00:00"}
+    gate_probe.store_path().write_text(json.dumps(store))
+    second = tmp_path / "second"
+    second.mkdir()
+    gate_probe.cached_probe(second, claude, plugin_root=root)
+    vaults = json.loads(gate_probe.store_path().read_text())["vaults"]
+    assert len(vaults) == gate_probe.STORE_MAX_VAULTS
+    assert gate_probe.read_cache(first) is not None and gate_probe.read_cache(second) is not None
+    assert "junk" not in vaults and "old0" not in vaults and "old1" not in vaults
+
+
+@pytest.mark.parametrize("store", [None, "[]", '{"schema": 2, "vaults": {}}', '{"schema": 1, "vaults": []}'])
+def test_a_missing_or_foreign_store_is_a_miss(tmp_path: Path, store: str | None) -> None:
+    if store is not None:
+        gate_probe.store_path().parent.mkdir(parents=True, exist_ok=True)
+        gate_probe.store_path().write_text(store)
+    assert gate_probe.read_cache(_vault(tmp_path)) is None
+
+
+def test_an_unwritable_store_costs_only_a_reprobe(tmp_path: Path) -> None:
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    legacy = vault / gate_probe.LEGACY_CACHE_REL
+    legacy.write_text("{}")
+    gate_probe.store_path().parent.parent.mkdir(parents=True, exist_ok=True)
+    gate_probe.store_path().parent.write_text("a file where the folder goes")
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok
+    assert gate_probe.read_cache(vault) is None
+    assert legacy.exists()  # left alone when the owner store couldn't be written
+
+
+@pytest.mark.parametrize("link", [".local", ".local/state", ".local/state/scout"])
+def test_a_link_on_the_way_to_the_store_is_never_followed(tmp_path: Path, link: str) -> None:
+    """Each folder from the account's home down is opened with no link followed: nothing lands where a link points."""
+    from scout.kb import hook_paths
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    at = hook_paths.account_home() / link
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(elsewhere)
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok  # only costs a re-probe
+    assert list(elsewhere.rglob("*")) == []
+    assert gate_probe.read_cache(vault) is None
+
+
+def test_missing_state_folders_are_made_owner_only(tmp_path: Path) -> None:
+    from scout.kb import hook_paths
+
+    state = hook_paths.account_home() / ".local" / "state" / "scout"
+    assert not state.exists()
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root)
+    for folder in (state, state.parent, state.parent.parent):
+        assert folder.stat().st_mode & 0o777 == 0o700, folder
+
+
+@pytest.mark.parametrize("kind", ["link", "fifo"])
+def test_a_store_that_isnt_a_regular_file_is_never_read(tmp_path: Path, kind: str) -> None:
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    claude = _stub(tmp_path, "deny")
+    gate_probe.cached_probe(vault, claude, plugin_root=root)
+    store = gate_probe.store_path()
+    good = tmp_path / "good.json"
+    store.replace(good)
+    if kind == "link":
+        store.symlink_to(good)  # a pass that would match, behind a link
+    else:
+        os.mkfifo(store)
+    assert gate_probe.read_cache(vault) is None
+
+
+def test_the_legacy_copy_is_removed_only_through_a_real_folder(tmp_path: Path) -> None:
+    """A run can replace the vault's .scout-state with a link: the old name is then left, and nothing it points at
+    is removed."""
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    (vault / ".scout-state").rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / gate_probe.LEGACY_CACHE_REL.name
+    victim.write_text("keep")
+    (vault / ".scout-state").symlink_to(elsewhere)
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok
+    assert victim.read_text() == "keep"
+    assert gate_probe.read_cache(vault) is not None
+
+
+def test_a_vault_without_a_state_folder_writes_the_store(tmp_path: Path) -> None:
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    (vault / ".scout-state").rmdir()
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok
+    assert gate_probe.read_cache(vault) is not None
+
+
+def test_a_legacy_path_that_cant_be_removed_is_left(tmp_path: Path) -> None:
+    vault, root = _vault(tmp_path), _plugin_root(tmp_path)
+    (vault / gate_probe.LEGACY_CACHE_REL).mkdir()
+    assert gate_probe.cached_probe(vault, _stub(tmp_path, "deny"), plugin_root=root).ok
+    assert gate_probe.read_cache(vault) is not None
 
 
 def test_cli_exit_codes(tmp_path: Path) -> None:
@@ -228,7 +410,7 @@ def test_cli_cached_flag_uses_cache(tmp_path: Path) -> None:
     claude = str(_stub(tmp_path, "deny"))
     args = ["gates", "probe", "--cached", "--vault", str(vault), "--plugin-root", str(root), "--claude-bin", claude]
     assert runner.invoke(app, args).exit_code == 0
-    assert (vault / ".scout-state" / "gate-probe.json").exists()
+    assert gate_probe.read_cache(vault) is not None
 
 
 def test_gate_mark_matches_the_gate() -> None:
@@ -340,13 +522,12 @@ def test_a_corrupt_cache_is_a_miss_and_gets_rewritten(tmp_path: Path, corrupt: d
     vault, root = _vault(tmp_path), _plugin_root(tmp_path)
     claude = _stub(tmp_path, "deny")
     gate_probe.cached_probe(vault, claude, plugin_root=root)
-    cache = vault / ".scout-state" / "gate-probe.json"
-    data = json.loads(cache.read_text())
+    data = _entry(vault)
     drop = corrupt.pop("drop", None)
     data.update(corrupt)
     if drop:
         del data[drop]
-    cache.write_text(json.dumps(data))
+    _set_entry(vault, data)
     assert gate_probe.read_cache(vault) is None
     result = gate_probe.cached_probe(vault, claude, plugin_root=root)
     assert result.ok
@@ -385,7 +566,7 @@ def _hook_flags(words: list[str]) -> list[str]:
 def test_probe_flags_match_the_runners_launch() -> None:
     """PROBE_FLAGS is a copy of the runners' flags that can matter to hooks; keep them in step (review #635)."""
     templates = Path(gate_probe.default_plugin_root()) / "templates"
-    for name in ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl"):
+    for name in ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl"):
         assert _launch_flags((templates / name).read_text(encoding="utf-8")) == list(gate_probe.PROBE_FLAGS), name
 
 
@@ -522,7 +703,7 @@ def test_telemetry_endpoints_dont_refuse() -> None:
     assert gate_probe.endpoint_keys([{"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example"}]) == (set(), set())
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or not gate_probe.SANDBOX_EXEC.exists(), reason="macOS sandbox only")
+@pytest.mark.skipif(not sbx.available(), reason="macOS sandbox only")
 def test_the_sandbox_lets_loopback_through_and_nothing_else(tmp_path: Path) -> None:
     import socket
     import subprocess
@@ -552,7 +733,7 @@ def test_the_sandbox_lets_loopback_through_and_nothing_else(tmp_path: Path) -> N
     assert "blocked 127.0.0.1" in out.stdout  # another local service, such as a forwarding daemon
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or not gate_probe.SANDBOX_EXEC.exists(), reason="macOS sandbox only")
+@pytest.mark.skipif(not sbx.available(), reason="macOS sandbox only")
 def test_on_macos_the_probe_runs_inside_the_sandbox(tmp_path: Path) -> None:
     result = gate_probe.probe(_stub(tmp_path, "deny"), plugin_root=_plugin_root(tmp_path))
     assert result.ok and "loopback-only sandbox" in result.reason
@@ -675,7 +856,7 @@ def _logging_server() -> tuple[Any, list[str], int]:
 def test_a_loopback_proxy_and_a_user_mcp_server_get_nothing(
     tmp_path: Path, _isolated_claude_config: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool
 ) -> None:
-    if sandboxed and not (sys.platform == "darwin" and gate_probe.SANDBOX_EXEC.exists()):
+    if sandboxed and not sbx.available():
         pytest.skip("macOS sandbox only")
     srv, hits, port = _logging_server()
     url = f"http://127.0.0.1:{port}"

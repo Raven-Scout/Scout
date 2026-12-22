@@ -113,6 +113,13 @@ final class KBPrivacyLabelService: ObservableObject {
         self.stamp = stamp
     }
 
+    /// What Scout wrote lately, for the page's "New and changed": read
+    /// through the same engine and for the same Scout folder as the labels.
+    /// Made on first use and kept, so it outlives the page's views as this
+    /// service does.
+    private(set) lazy var changes = KBChangesService(
+        scoutctl: scoutctl, runner: runner, argumentsPrefix: argumentsPrefix, vault: vault)
+
     nonisolated static func classifyArguments(vault: URL, paths: [String]) -> [String] {
         ["kb", "classify", "--reader", "owner", "--json", "--repo", vault.path, "--"] + paths
     }

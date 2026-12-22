@@ -76,6 +76,14 @@ def test_rows_parse_every_phase1_field(tmp_path):
     )
 
 
+def test_an_event_triggered_run_says_so(tmp_path):
+    # Its slot is the trigger's skill, not a schedule; the app keys "Run again" off this.
+    v = _vault(tmp_path, [_row(5, slot="review-pr", trigger="event")])
+    (row,) = health.read_outcomes(v)
+    assert row.trigger == "event"
+    assert run_ledger.run_dict(row)["trigger"] == "event"
+
+
 def test_odd_values_never_reach_a_client(tmp_path):
     v = _vault(
         tmp_path,
@@ -123,7 +131,8 @@ def test_every_key_is_always_present(tmp_path):
     assert set(run) == {
         "slot", "mode", "runner", "trigger", "started_at", "finished_at", "duration_s", "awake_s", "exit_code",
         "outcome", "failure_class", "resets_at", "sandbox", "sandbox_source", "integrity", "agent_runtime",
-        "model", "log", "commits_in_window", "newest_commit",
+        "model", "denied_actions", "sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers", "log",
+        "commits_in_window", "newest_commit",
     }  # fmt: skip
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any, TypeVar
@@ -103,6 +104,24 @@ def _status(screen: DashboardScreen) -> str:
 
 def _detail(screen: DashboardScreen) -> str:
     return _text(screen.query_one("#detail-panel", Static))
+
+
+async def _detail_showing(pilot: Any, screen: DashboardScreen, expected: str) -> str:
+    """The detail panel's text, once it holds `expected`.
+
+    Highlighting a row posts a message that goes from the list up to the screen, which then fills the panel.
+    `pilot.pause()` is no wait for that: it returns once the process has used almost no CPU for 20 ms, and a
+    process kept off the CPU on a busy runner looks just like that with the message still on its way. The
+    panel then read empty (#921). So this waits for the text itself.
+    """
+    deadline = time.monotonic() + 30
+    while True:
+        await pilot.pause()
+        text = _detail(screen)
+        if expected in text:
+            return text
+        assert time.monotonic() < deadline, f"the detail panel never showed {expected!r}: {text!r}"
+        await asyncio.sleep(0.01)
 
 
 def _highlight(screen: DashboardScreen, title: str) -> None:
@@ -359,8 +378,7 @@ def test_detail_panel_shows_details_and_links_for_the_highlighted_item(daily: Pa
             screen = pilot.app.screen
             assert isinstance(screen, DashboardScreen)
             _highlight(screen, "Land the parser fix")
-            await pilot.pause()
-            detail = _detail(screen)
+            detail = await _detail_showing(pilot, screen, "Source: https://example.com/thread")
             assert "Source: https://example.com/thread" in detail
             assert "Links: https://example.com/thread" in detail
             assert "kb://knowledge-base/rollout-plan" in detail
@@ -374,8 +392,7 @@ def test_detail_panel_says_no_details_for_a_bare_item(daily: Path) -> None:
             screen = pilot.app.screen
             assert isinstance(screen, DashboardScreen)
             _highlight(screen, "Reply to Priya")
-            await pilot.pause()
-            assert _detail(screen) == "No details"
+            assert await _detail_showing(pilot, screen, "No details") == "No details"
 
     _run(body)
 
@@ -393,8 +410,7 @@ def test_detail_panel_reports_a_note_count(tmp_path: Path, monkeypatch: pytest.M
             screen = pilot.app.screen
             assert isinstance(screen, DashboardScreen)
             _highlight(screen, "Land the fix")
-            await pilot.pause()
-            assert "Notes: 1" in _detail(screen)
+            assert "Notes: 1" in await _detail_showing(pilot, screen, "Notes: 1")
 
     _run(body)
 
@@ -567,6 +583,7 @@ def test_s_opens_the_spawn_modal_and_launching_is_deferred_to_a_worker(
     from scout.tui.screens.spawn import SpawnConfirmScreen
 
     launched: list[Any] = []
+    monkeypatch.setattr("scout.tui.screens.spawn.can_spawn_terminal", lambda: True)
     monkeypatch.setattr("scout.tui.screens.spawn.spawn_session", lambda item: launched.append(item.title) or "cmd")
 
     async def body() -> None:
@@ -587,6 +604,45 @@ def test_s_opens_the_spawn_modal_and_launching_is_deferred_to_a_worker(
 
     _run(body)
     assert launched == ["Land the parser fix"]
+
+
+def test_s_spawn_modal_on_linux_does_not_launch_or_report_launched(
+    daily: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1130: on non-macOS hosts, confirming spawn skips the worker and does
+    not tell the user that a session launched."""
+    from scout.tui.screens.spawn import SpawnConfirmScreen
+
+    launched: list[Any] = []
+    notices: list[str] = []
+    monkeypatch.setattr("scout.tui.screens.spawn.can_spawn_terminal", lambda: False)
+    monkeypatch.setattr("scout.tui.screens.spawn.spawn_session", lambda item: launched.append(item.title) or "cmd")
+
+    async def body() -> None:
+        async with ScoutApp().run_test() as pilot:
+            screen = pilot.app.screen
+            assert isinstance(screen, DashboardScreen)
+            orig_notify = pilot.app.notify
+            monkeypatch.setattr(
+                pilot.app,
+                "notify",
+                lambda msg, *a, **kw: notices.append(str(msg)) or orig_notify(msg, *a, **kw),
+            )
+            _highlight(screen, "Land the parser fix")
+            await pilot.pause()
+
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(pilot.app.screen, SpawnConfirmScreen)
+
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(pilot.app.screen, DashboardScreen)
+
+    _run(body)
+    assert launched == []
+    assert any("macOS" in msg and "claude --name" in msg for msg in notices)
+    assert not any("Session launched" in msg for msg in notices)
 
 
 def test_escape_cancels_the_spawn_modal(daily: Path, monkeypatch: pytest.MonkeyPatch) -> None:

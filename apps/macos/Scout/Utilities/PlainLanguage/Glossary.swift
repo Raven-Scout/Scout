@@ -6,7 +6,9 @@ import SwiftUI
 /// the engine use, so an owner who meets one of them can find it here.
 nonisolated enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
     case scoutFolder, knowledgeBase, schedule, run, session, engine
-    case briefing, consolidation, dreaming, research, proposal, delegate
+    case briefing, consolidation, dreaming, research, telegramReply, delegate
+    /// What can happen to an action item (audit #51).
+    case done, onHold, parked, archived
 
     var id: String { rawValue }
 
@@ -22,8 +24,12 @@ nonisolated enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
         case .consolidation: return "Consolidation"
         case .dreaming:      return "Dreaming"
         case .research:      return "Research"
-        case .proposal:      return "Proposal"
+        case .telegramReply: return "Telegram reply"
         case .delegate:      return "Agent copy"
+        case .done:          return "Done"
+        case .onHold:        return "On hold"
+        case .parked:        return "Parked"
+        case .archived:      return "Archived"
         }
     }
 
@@ -46,13 +52,21 @@ nonisolated enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
         case .consolidation:
             return "A shorter run during the day that catches up on what changed since the last run."
         case .dreaming:
-            return "A quieter run, every evening and on weekend mornings, that tidies the knowledge base, makes the changes you approved on the Proposals page, and may suggest new ones."
+            return "A quieter run, every evening and on weekend mornings, that tidies the knowledge base and improves how Scout works. Its changes show on the Changes page, where you can undo them; a change to what Scout may do on its own waits there for your OK."
         case .research:
             return "A run that looks outward, on the web and in connected tools, for news about the topics you asked Scout to follow."
-        case .proposal:
-            return "A change Scout suggests to its own instructions. You approve or decline it on the Proposals page."
+        case .telegramReply:
+            return "A short run that starts within minutes of you messaging Scout on Telegram. It does what your messages ask and answers in the same chat."
         case .delegate:
             return "A copy of part of the Scout folder that another agent may read, with private files left out."
+        case .done:
+            return "An action item you finished. It stays on the day's page, under Recently Completed, for about a week, so you can still read it and its comments."
+        case .onHold:
+            return "An action item that isn't asking for anything right now: it is snoozed until a later day, or it sits in Parked. A snoozed item comes back by itself on its date."
+        case .parked:
+            return "A section for action items set aside, by you or by Scout: a run parks a past-due task once it has gone weeks with no news. Parked items stay on the page but don't count as today's work; any new news on one puts it back in the list."
+        case .archived:
+            return "Older lists a Scout run folded away on the day's page, such as an earlier focus list. They sit behind a collapsed row for reference; nothing in them is lost."
         }
     }
 
@@ -69,8 +83,12 @@ nonisolated enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
         case .consolidation: return []
         case .dreaming:      return []
         case .research:      return ["research topic"]
-        case .proposal:      return ["skill change", "SKILL.md proposal"]
+        case .telegramReply: return ["respond", "respond run", "immediate response"]
         case .delegate:      return ["delegate", "delegate mirror"]
+        case .done:          return ["completed", "Recently Completed"]
+        case .onHold:        return ["snoozed", "hold"]
+        case .parked:        return ["🅿️ Parked"]
+        case .archived:      return ["collapsed"]
         }
     }
 
@@ -92,6 +110,12 @@ extension View {
     func glossaryHelp(_ term: GlossaryTerm) -> some View {
         help(term.tooltip)
     }
+
+    /// `glossaryHelp(_:)` when there is a term; the view unchanged otherwise.
+    @ViewBuilder
+    func glossaryHelp(ifAny term: GlossaryTerm?) -> some View {
+        if let term { help(term.tooltip) } else { self }
+    }
 }
 
 /// Help ▸ Scout Glossary.
@@ -102,10 +126,10 @@ struct GlossaryView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Scout Glossary")
-                    .font(DS.serif(22, weight: .semibold))
+                    .dsFont(.hero, .serif, weight: .semibold)
                     .foregroundStyle(DS.Ink.p1)
                 Text("The words Scout uses, in plain language.")
-                    .font(DS.sans(12.5))
+                    .font(DS.font(.label))
                     .foregroundStyle(DS.Ink.p2)
                 TextField("Search", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -119,21 +143,21 @@ struct GlossaryView: View {
                     let terms = GlossaryTerm.matching(query)
                     if terms.isEmpty {
                         Text("No term matches “\(query)”.")
-                            .font(DS.sans(12.5))
+                            .font(DS.font(.label))
                             .foregroundStyle(DS.Ink.p2)
                     }
                     ForEach(terms) { t in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(t.term)
-                                .font(DS.sans(13.5, weight: .semibold))
+                                .font(DS.font(.body, weight: .semibold))
                                 .foregroundStyle(DS.Ink.p1)
                             Text(t.definition)
-                                .font(DS.sans(12.5))
+                                .font(DS.font(.label))
                                 .foregroundStyle(DS.Ink.p1)
                                 .fixedSize(horizontal: false, vertical: true)
                             if !t.alsoCalled.isEmpty {
                                 Text("Also called: \(t.alsoCalled.joined(separator: ", "))")
-                                    .font(DS.sans(11.5))
+                                    .font(DS.font(.caption))
                                     .foregroundStyle(DS.Ink.p2)
                             }
                         }

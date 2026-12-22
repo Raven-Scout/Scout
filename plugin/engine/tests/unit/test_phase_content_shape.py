@@ -34,13 +34,16 @@ def test_action_items_phase_states_the_title_limit_the_check_enforces() -> None:
     assert f"≤ {TITLE_MAX} chars" in text  # the file-format template
     assert f"this run's {LEGACY_PER_RUN} longest carried 🔴 titles" in text
     assert "new or changed since the most recent earlier daily file" in text
-    assert "`check-titles` (*Clean Title, Prose Body, Refs Block*)" in _text(RUN_MODES)
+    assert "`scoutctl action-items precommit` (*Pre-Commit Checks*)" in _text(RUN_MODES)
+    assert "*Clean Title, Prose Body, Refs Block*" in _text(RUN_MODES)
     assert f"over {FOCUS_MAX_BULLETS} bullets" in text and f"over {FOCUS_MAX_CHARS} characters" in text
 
 
 def test_action_items_phase_runs_check_titles_before_commit() -> None:
+    """`precommit` runs `check-titles` (#931); the phase names the check and says what to do with it."""
     text = _text(ACTION_ITEMS)
-    assert "scripts/scoutctl action-items check-titles --data-dir {{SCOUT_DIR}}` until it exits 0" in text
+    assert "scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}" in text
+    assert "The `titles` check (*Pre-Commit Checks*) names each title over 80 characters" in text
     # Carried titles are left alone: a rewording with no news would restart the stale clock.
     assert "A rewording restarts the item's stale clock, so leave other carried titles until a run touches" in text
 
@@ -65,6 +68,35 @@ def test_wishlist_cards_keep_status_and_link_a_progress_note() -> None:
     assert "Never delete a log" in text and "move it verbatim to the note in the same commit" in text
 
 
+def test_wishlist_phase_runs_check_log_move_before_commit() -> None:
+    text = _text(WISHLIST)
+    run = (
+        "`scripts/scoutctl wishlist check-log-move --data-dir {{SCOUT_DIR}} <the paths you will commit>`"
+        " until it exits 0"
+    )
+    assert run in text
+    # The check runs in the commit step, before the commit command.
+    assert text.index("### Step 3e: Commit") < text.index(run) < text.index("git-safe-commit.sh")
+    assert "Exit 2 (it couldn't check)" in text
+    # Bounded: a run can't loop on a line it can't reproduce; it restores the card the way git-setup allows.
+    restore = (
+        "`scripts/scoutctl kb git show <card> > <card>.restore && mv <card>.restore <card> || rm -f <card>.restore`"
+    )
+    assert "at most 3 tries" in text and restore in text
+    # The restore mustn't silently undo the run's status update.
+    assert "redo only this run's frontmatter `status:` and `## Status` edits (leave the log on the card)" in text
+    assert "`log move deferred: <item>`" in text
+    # A moved log keeps its own order, which the check enforces, even under "newest first".
+    assert "a moved log keeps its own order" in text
+
+
+def test_check_log_move_is_a_real_subcommand() -> None:
+    from scout.cli import app as scoutctl
+
+    result = CliRunner().invoke(scoutctl, ["wishlist", "check-log-move", "--help"])
+    assert result.exit_code == 0 and "Exit codes: 0" in result.stdout
+
+
 def test_wishlist_phase_reads_items_but_not_their_progress_notes() -> None:
     assert "`docs/wishlist/` (not its `progress/` folder)" in _text(WISHLIST)
 
@@ -75,10 +107,15 @@ def test_wishlist_phase_no_longer_appends_dated_notes_to_the_card() -> None:
     assert "- [x] Sub-task 1 — completed [date]" not in text
 
 
-def test_scout_status_sets_archives_and_receipts_aside() -> None:
+def test_scout_status_sets_archives_and_paperwork_aside() -> None:
     text = _text(STATUS)
     assert "folder named exactly `archive` or `archived`" in text
     assert "relative to `knowledge-base/`" in text
     assert "not its `progress/` folder" in text
     assert "`receipt`, `receipts`, `invoice` or `invoices`" in text
-    assert "Not counted:    A archived, R receipts" in text
+    # The wider words, only under `personal/` (the app's KBNoteKind agrees).
+    assert "Under a folder named `personal`" in text
+    for word in ("certificate", "estimate", "warranty", "payslip"):
+        assert f"`{word}`" in text
+    assert "`report`" not in text
+    assert "Not counted:    A archived, P paperwork" in text

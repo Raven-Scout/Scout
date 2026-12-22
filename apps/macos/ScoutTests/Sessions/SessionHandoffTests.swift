@@ -35,7 +35,7 @@ struct SessionHandoffTests {
         let text = SessionHandoff.markdown(for: s, projectName: "Example Repo")
         #expect(!text.contains("**PR:**"))
         #expect(!text.contains("### First prompt"))
-        #expect(text.contains("- **State:** stale — dirty worktree, idle 6d"))
+        #expect(text.contains("- **State:** idle — dirty worktree, idle 6d"))
     }
 
     @Test func aMultiLinePromptStaysQuoted() throws {

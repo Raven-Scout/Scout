@@ -5,8 +5,8 @@ import Testing
 /// Settings ▸ Engine ▸ Run protection (card C9): the `scoutctl protection status --json`
 /// contract, its plain-language model, the service's commands, and the owner-only switch.
 ///
-/// `protection-status.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/protection-status.json` (root CLAUDE.md). When it is
+/// `protection-status.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/protection-status.json`, bundled (root CLAUDE.md). When it is
 /// regenerated, update the pins in `decodesTheSharedFixture`.
 @Suite("Run protection")
 @MainActor
@@ -159,6 +159,19 @@ struct RunProtectionTests {
         #expect(model.writeProtection.value == "On, not tested yet")
         #expect(model.writeProtection.help.contains("Check now tests it"))
         #expect(model.offersTurnOff && !model.offersTurnOn)
+    }
+
+    @Test func aChangeStillHeldSaysAnotherSessionsBranchWasLeftAlone() throws {
+        var obj = try #require(try JSONSerialization.jsonObject(with: try Self.sharedFixture()) as? [String: Any])
+        var run = try #require(obj["last_run"] as? [String: Any])
+        run["integrity"] = "unrestored"
+        obj["last_run"] = run
+        let model = RunProtectionModel(status: try #require(RunProtectionStatus.parse(try JSONSerialization.data(withJSONObject: obj))),
+                                       vault: vault, now: now)
+        #expect(model.fileCheck.value == "Change still held")
+        #expect(model.fileCheck.tone == .bad)
+        #expect(model.fileCheck.help.contains("another session has that branch checked out, so Scout left it alone"))
+        #expect(model.fileCheck.help.contains("a tag or the stash"))
     }
 
     @Test func protectionFromTheLastRunSaysWhereItCameFrom() throws {

@@ -51,7 +51,7 @@ nonisolated struct DiagnosticsScrubber: Sendable {
         "mon", "tue", "wed", "thu", "fri", "sat", "sun", "fire", "skip", "collapse", "true", "false", "yes", "no",
         "on", "off", "inbound", "outbound", "lookup", "owner", "autonomous", "claude-code", "anthropic",
         "briefing", "consolidation", "dreaming", "research", "manual", "ok", "failed", "unknown", "timeout",
-        "budget", "oauth_expired", "network", "git_lock", "rate_limited", "enforced", "unavailable", "conflict",
+        "budget", "oauth_expired", "auth_race", "network", "git_lock", "rate_limited", "enforced", "unavailable", "conflict",
         "clean", "restored", "unrestored", "error", "unchecked",
     ]
     /// Report fields built from allowlists by the engine. The app checks their shape instead of scrubbing them.
@@ -68,7 +68,10 @@ nonisolated struct DiagnosticsScrubber: Sendable {
         "runtime", "provider", "gate_probe", "ok", "checked_at", "claude_version", "recent_runs", "slot", "mode",
         "started_at", "exit_code", "integrity", "commits", "redaction", "unavailable",
     ]
-    static let structuralMarkdown: Set<String> = ["CLAUDE.md", "SKILL.md", "DREAMING.md", "RESEARCH.md", "README.md"]
+    /// Scout's own Markdown files, kept by name (diagnostics._STRUCTURAL_MD).
+    static let structuralMarkdown: Set<String> = [
+        "CLAUDE.md", "SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md", "README.md",
+    ]
     /// Scout's own folder names: never hidden, though what is inside them is.
     static let keepWords: Set<String> = [
         "knowledge-base", "action-items", "ontology", "wishlist", "research",

@@ -1,40 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// The 380 pt detail pane (spec §6.4): one scrolling column — header and facts,
-/// actions, reasons, PRs, first prompt, files touched, related sessions.
+/// The detail pane: one scrolling column. Title, project and one line of
+/// state; why the session is on the page; the buttons; its pull requests in
+/// words; the first prompt; the sessions it started or was started by. The
+/// technical record (branch, model, counts, files, resuming in a terminal)
+/// sits under "Details", closed until asked for.
 struct SessionDetailView: View {
-    let session: AgentSession?
-    let index: SessionIndex?
+    let session: AgentSession
+    let index: SessionIndex
     let now: Date
     let onSelect: (String) -> Void
+    let onOpenInClaude: () -> Void
 
-    @AppStorage("claudeCLIPath")       private var claudeCLIPath: String = ""
-    @AppStorage("cliTerminal")         private var cliTerminal: String = CLITerminal.auto.rawValue
-    @AppStorage("customLaunchCommand") private var customLaunchCommand: String = ""
-    @State private var confirmingResume = false
-    @State private var launchError: String?
+    /// "Details" stays as the reader left it while they move between sessions.
+    @State private var showsDetails = false
+    @State private var copiedSummary = false
 
     var body: some View {
-        if let session, let index {
-            content(session, index: index)
-        } else {
-            emptyState
-        }
-    }
-
-    // MARK: Content
-
-    private func content(_ session: AgentSession, index: SessionIndex) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                header(session, index: index)
-                actions(session, index: index)
-                section("Why") {
-                    ForEach(Array(session.stateReasons.enumerated()), id: \.offset) { _, reason in
-                        Text("• \(reason)").font(DS.sans(12.5)).foregroundStyle(DS.Ink.p2)
-                    }
-                }
+                header
+                actions
                 if !session.prs.isEmpty {
                     section(session.prs.count == 1 ? "Pull request" : "Pull requests") {
                         ForEach(session.prs, id: \.self) { prRow($0) }
@@ -43,91 +30,73 @@ struct SessionDetailView: View {
                 if let prompt = session.transcript?.firstPrompt, !prompt.isEmpty {
                     section("First prompt") {
                         Text(prompt)
-                            .font(DS.sans(12.5))
+                            .font(DS.font(.label))
                             .foregroundStyle(DS.Ink.p2)
                             .lineLimit(14)
                             .textSelection(.enabled)
                     }
                 }
-                if let files = session.transcript?.filesTouched, !files.isEmpty {
-                    section("Files touched") {
-                        ForEach(files, id: \.self) { path in
-                            Text(path).font(DS.mono(11)).foregroundStyle(DS.Ink.p2).lineLimit(1).truncationMode(.middle)
-                        }
-                    }
-                }
-                related(session, index: index)
+                related
+                details
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .id(session.id)
-        .confirmationDialog("This session is still open", isPresented: $confirmingResume) {
-            Button("Resume in terminal anyway") { resume(session) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("It is still running in Claude. Resuming it in a terminal starts a second copy on the same conversation.")
-        }
-        .alert("Couldn't resume the session", isPresented: Binding(
-            get: { launchError != nil }, set: { if !$0 { launchError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(launchError ?? "")
-        }
+        // "Copied" belongs to the session it was about.
+        .onChange(of: session.id) { copiedSummary = false }
     }
 
-    private func header(_ session: AgentSession, index: SessionIndex) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text(session.displayTitle)
-                .font(DS.serif(18, weight: .medium))
+                .dsFont(.title, .serif, weight: .medium)
                 .foregroundStyle(DS.Ink.p1)
                 .textSelection(.enabled)
-            HStack(spacing: 8) {
-                Text(SessionsLayout.projectName(for: session.projectKey, in: index))
-                    .font(DS.sans(11.5, weight: .medium))
-                    .foregroundStyle(DS.Ink.p2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(DS.Paper.sunk))
-                SessionStatePill(state: session.state, isOpen: session.isOpen)
-                if session.isOpen {
-                    Label("open", systemImage: "circle.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(DS.sans(11))
-                        .foregroundStyle(DS.Status.ok)
-                }
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                if let branch = session.worktree?.branch { fact("Branch", branch, mono: true) }
-                if let name = session.worktree?.name { fact("Worktree", name + (session.worktree?.dirty == true ? " (dirty)" : ""), mono: true) }
-                if let model = session.model {
-                    fact("Model", [SessionsFormat.shortModel(model), session.effort].compactMap { $0 }.joined(separator: " · "))
-                }
-                if let created = session.createdAt { fact("Created", created.formatted(date: .abbreviated, time: .shortened)) }
-                fact("Last active", SessionsFormat.ago(session.lastActivityAt, now: now))
-                if let turns = session.turns { fact("Turns", "\(turns)") }
-                if let calls = session.transcript?.toolCalls { fact("Tool calls", "\(calls)") }
+            // A project name is free text and a pill doesn't wrap: shortened
+            // in the middle so it can't widen the header past the pane.
+            let project = SessionsLayout.projectName(for: session.projectKey, in: index)
+            DSPill(SessionsHeader.menuTitle(project, limit: 24))
+                .help(project)
+            Text(SessionsWording.stateLine(session, now: now))
+                .font(DS.font(.label))
+                .foregroundStyle(DS.Ink.p3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let why = SessionsWording.why(session, now: now) {
+                Text(why)
+                    .font(DS.font(.label))
+                    .foregroundStyle(DS.Ink.p1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
         }
     }
 
-    private func actions(_ session: AgentSession, index: SessionIndex) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                if session.isOpen { confirmingResume = true } else { resume(session) }
-            } label: {
-                Label("Resume", systemImage: "terminal")
-            }
-            .disabled(session.cliSessionID == nil)
-            .help("Run claude --resume in your terminal")
+    // MARK: Buttons
 
-            Button {
-                if let url = session.pr?.webURL { NSWorkspace.shared.open(url) }
-            } label: {
-                Label("Open PR", systemImage: "arrow.triangle.pull")
+    /// "Open in Claude" first. A session that only ever ran in a terminal
+    /// isn't in Claude's app, so its first button resumes it there instead.
+    private var actions: some View {
+        // Wraps rather than widening the detail pane at the narrow window.
+        FlowLayout(spacing: 8, lineSpacing: 6) {
+            if session.isInClaudeApp {
+                Button("Open in Claude", action: onOpenInClaude)
+                    .buttonStyle(.ds(.primary, size: .small))
+                    .help(SessionOpenInClaude.help)
+            } else {
+                SessionResumeButton(session: session, role: .primary)
             }
-            .disabled(session.pr?.webURL == nil)
+
+            if let url = session.pr?.webURL {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Label("Open pull request", systemImage: "arrow.triangle.pull")
+                }
+                .buttonStyle(.ds(.secondary, size: .small))
+            }
 
             Button {
                 if let path = session.worktree?.path {
@@ -136,58 +105,64 @@ struct SessionDetailView: View {
             } label: {
                 Label("Reveal", systemImage: "folder")
             }
-            .disabled(!worktreeExists(session))
-            .help("Show the worktree in Finder")
+            .buttonStyle(.ds(.secondary, size: .small))
+            .disabled(!folderExists)
+            .help("Show the folder this session worked in, in Finder")
 
             Button {
                 let text = SessionHandoff.markdown(
                     for: session, projectName: SessionsLayout.projectName(for: session.projectKey, in: index))
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
+                copiedSummary = true
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    copiedSummary = false
+                }
             } label: {
-                Label("Copy handoff", systemImage: "doc.on.doc")
+                Label(copiedSummary ? "Copied" : "Copy summary",
+                      systemImage: copiedSummary ? "checkmark" : "doc.on.doc")
             }
+            .buttonStyle(.ds(.secondary, size: .small))
+            .help("Copy a summary of this session to paste into another one")
         }
-        .controlSize(.small)
-        .font(DS.sans(12))
     }
+
+    private var folderExists: Bool {
+        guard let path = session.worktree?.path else { return false }
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    // MARK: Pull requests
 
     private func prRow(_ pr: SessionPR) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text("\(pr.repo)#\(pr.number)").font(DS.mono(11.5, weight: .medium)).foregroundStyle(DS.Ink.p1)
-                if pr.stale {
-                    Text("cached").font(DS.sans(10.5)).foregroundStyle(DS.Status.warn)
-                }
+                Text("\(pr.repo)#\(pr.number)").font(DS.font(.caption, .mono, weight: .medium)).foregroundStyle(DS.Ink.p1)
                 Spacer(minLength: 0)
                 if let url = pr.webURL {
                     Button("Open") { NSWorkspace.shared.open(url) }
-                        .buttonStyle(.plainHit)
-                        .font(DS.sans(11.5))
-                        .foregroundStyle(DS.Accent.ink)
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityLabel("Open pull request \(pr.number)")
                 }
             }
-            Text(prDetail(pr)).font(DS.sans(11.5)).foregroundStyle(DS.Ink.p3)
+            Text(SessionsWording.status(of: pr)).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+            if pr.stale {
+                Text(SessionsWording.outOfDate).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
+            }
         }
     }
 
-    private func prDetail(_ pr: SessionPR) -> String {
-        var parts = [pr.state == "unknown" ? "state unknown" : pr.state.lowercased()]
-        if let review = pr.reviewLabel, review != "merged", review != "closed" { parts.append(review) }
-        if pr.checks != "unknown" && pr.checks != "none" { parts.append("checks \(pr.checks)") }
-        if pr.mergeState == "DIRTY" { parts.append("merge conflict") }
-        if let fetched = pr.fetchedAt { parts.append("fetched \(SessionsFormat.ago(fetched, now: now))") }
-        return parts.joined(separator: " · ")
-    }
+    // MARK: Related sessions
 
     @ViewBuilder
-    private func related(_ session: AgentSession, index: SessionIndex) -> some View {
+    private var related: some View {
         let parent = SessionsLayout.parent(of: session, in: index)
         let children = SessionsLayout.children(of: session, in: index)
         if parent != nil || !children.isEmpty {
             section("Related sessions") {
-                if let parent { relatedRow(parent, prefix: "Spawned by") }
-                ForEach(children) { relatedRow($0, prefix: "Spawned") }
+                if let parent { relatedRow(parent, prefix: "Started by") }
+                ForEach(children) { relatedRow($0, prefix: "Started") }
             }
         }
     }
@@ -195,12 +170,50 @@ struct SessionDetailView: View {
     private func relatedRow(_ other: AgentSession, prefix: String) -> some View {
         Button { onSelect(other.id) } label: {
             HStack(spacing: 6) {
-                Text(prefix).font(DS.sans(11)).foregroundStyle(DS.Ink.p4)
+                Text(prefix).font(DS.font(.caption)).foregroundStyle(DS.Ink.p4)
                 SessionStateDot(state: other.state, isOpen: other.isOpen)
-                Text(other.displayTitle).font(DS.sans(12.5)).foregroundStyle(DS.Ink.p1).lineLimit(1)
+                Text(other.displayTitle).font(DS.font(.label)).foregroundStyle(DS.Ink.p1).lineLimit(1)
             }
         }
         .buttonStyle(.plainHit)
+    }
+
+    // MARK: Details
+
+    private var details: some View {
+        DisclosureGroup(isExpanded: $showsDetails) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let branch = session.worktree?.branch { fact("Branch", branch, mono: true) }
+                    if let name = session.worktree?.name {
+                        fact("Worktree", name + (session.worktree?.dirty == true ? " (uncommitted changes)" : ""), mono: true)
+                    }
+                    if let model = session.model {
+                        fact("Model", [SessionsFormat.shortModel(model), session.effort].compactMap { $0 }.joined(separator: " · "))
+                    }
+                    if let created = session.createdAt { fact("Created", created.formatted(date: .abbreviated, time: .shortened)) }
+                    if let last = session.lastActivityAt { fact("Last active", last.formatted(date: .abbreviated, time: .shortened)) }
+                    if let turns = session.turns { fact("Turns", "\(turns)") }
+                    if let calls = session.transcript?.toolCalls { fact("Tool calls", "\(calls)") }
+                }
+                if let files = session.transcript?.filesTouched, !files.isEmpty {
+                    section("Files touched") {
+                        ForEach(files, id: \.self) { path in
+                            Text(path).font(DS.font(.caption, .mono)).foregroundStyle(DS.Ink.p2).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+                if session.isInClaudeApp {
+                    SessionResumeButton(session: session)
+                }
+            }
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Details")
+                .font(DS.font(.label, weight: .medium))
+                .foregroundStyle(DS.Ink.p2)
+        }
     }
 
     // MARK: Pieces
@@ -208,7 +221,7 @@ struct SessionDetailView: View {
     private func section<Body: View>(_ title: String, @ViewBuilder body: () -> Body) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased())
-                .font(DS.sans(10.5, weight: .medium))
+                .font(DS.font(.caption2, weight: .medium))
                 .tracking(0.6)
                 .foregroundStyle(DS.Ink.p4)
             body()
@@ -217,60 +230,8 @@ struct SessionDetailView: View {
 
     private func fact(_ label: String, _ value: String, mono: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).font(DS.sans(11.5)).foregroundStyle(DS.Ink.p4).frame(width: 78, alignment: .leading)
-            Text(value).font(mono ? DS.mono(11.5) : DS.sans(11.5)).foregroundStyle(DS.Ink.p2).lineLimit(1).truncationMode(.middle)
-        }
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "rectangle.stack.badge.person.crop")
-                .font(DS.sans(36))
-                .foregroundStyle(DS.Ink.p4)
-            Text(index == nil ? "No session index yet" : "Pick a session")
-                .font(DS.serif(18, weight: .medium))
-                .foregroundStyle(DS.Ink.p2)
-            if let index {
-                let counts = SessionsLayout.stateCounts(index: index, filter: SessionsFilter(), now: now)
-                Text(AgentSessionState.allCases.compactMap { state in
-                    counts[state].map { "\($0) \(state.label.lowercased())" }
-                }.joined(separator: " · "))
-                .font(DS.sans(12.5))
-                .foregroundStyle(DS.Ink.p3)
-                if let generated = index.generatedAt {
-                    Text("Index built \(SessionsFormat.ago(generated, now: now))")
-                        .font(DS.sans(11.5))
-                        .foregroundStyle(DS.Ink.p4)
-                }
-            } else {
-                Text("Scout updates this list in the background.")
-                    .font(DS.sans(12.5))
-                    .foregroundStyle(DS.Ink.p3)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
-    }
-
-    // MARK: Actions
-
-    private func worktreeExists(_ session: AgentSession) -> Bool {
-        guard let path = session.worktree?.path else { return false }
-        return FileManager.default.fileExists(atPath: path)
-    }
-
-    private func resume(_ session: AgentSession) {
-        guard let id = session.cliSessionID else { return }
-        let config = CLIConfig(
-            claudePathOverride: claudeCLIPath,
-            terminal: CLITerminal(rawValue: cliTerminal) ?? .auto,
-            customCommand: customLaunchCommand
-        )
-        do {
-            try ClaudeLauncher.resume(cliSessionID: id, cwd: SessionsFormat.resumeDirectory(for: session), config: config)
-        } catch {
-            launchError = error.localizedDescription
+            Text(label).font(DS.font(.caption)).foregroundStyle(DS.Ink.p4).frame(width: 78, alignment: .leading)
+            Text(value).font(mono ? DS.font(.caption, .mono) : DS.font(.caption)).foregroundStyle(DS.Ink.p2).lineLimit(1).truncationMode(.middle)
         }
     }
 }

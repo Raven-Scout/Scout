@@ -6,26 +6,44 @@ import Testing
 
 @Suite("Health panel model")
 struct HealthPanelModelTests {
-    @Test func groupsFindingsWorstFirstAndFoldsNotes() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture(), doctorNotes: ["write protection is on"])
-        #expect(model.severity == .red)
-        #expect(model.headline == "Scheduled runs need fixing")
-        #expect(model.groups.map(\.group) == [.red])
-        #expect(model.groups.first?.findings.map(\.id) == ["gates.probe_unsafe", "run.integrity_restored"])
-        #expect(model.everythingElse.count == 2)
-        #expect(model.everythingElse.last == "write protection is on")
+    @Test func groupsFindingsByWhoActsAndListsNotesAsCards() throws {
+        let doctor = DoctorReport(severity: .green, errors: [], warnings: [], notes: ["write protection is on"])
+        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture(), doctor: doctor)
+        #expect(model.cardGroups.map(\.group) == [.broken, .waiting, .guarded, .fyi])
+        #expect(model.cardGroups[0].cards.map(\.id) == ["finding:gates.probe_unsafe"])
+        #expect(model.cardGroups[1].cards.map(\.id) == ["finding:run.integrity_restored"])
+        #expect(model.cardGroups[2].cards.map(\.id) == ["finding:agent_runtime.denied_calls"])
+        // The run notes, then the doctor's: "Everything else" is gone, its lines are FYI cards.
+        #expect(model.cardGroups[3].cards.map(\.id) == ["finding:lease.held", "finding:runs.failed_today", "issue:note.0"])
+        let note = model.cardGroups[3].cards[2]
+        // The engine's own sentence is never the title (spec §4.2): it is under Technical details.
+        #expect(HealthPlainWords.words(for: note, context: .init(group: .fyi)).title == HealthPlainWords.noteTitle)
+        #expect(HealthCardDetails(card: note).parts.map(\.summary) == ["write protection is on"])
+    }
+
+    /// T4 review: healthy runs beside an engine problem named the runs healthy next to
+    /// Settings' "Needs attention". Now every surface leads with the same headline.
+    @Test func anEngineProblemBesideHealthyRunsIsBroken() {
+        let green = RunHealth(severity: .green, evaluatedAt: "x", lastOkAt: nil, findings: [], slots: [])
+        let problem = HealthPanelModel(ledger: RunLedger(runs: [], health: green),
+                                       doctor: DoctorReport(severity: .red, errors: ["launchd job missing"], warnings: []))
+        #expect(problem.verdict.level == .problem)
+        #expect(problem.verdict.sentence.hasPrefix("Scout isn't working: "))
+        let warning = HealthSummary(doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w"]), runHealth: .some(green))
+        #expect(warning.headline == "1 thing waits for you")
     }
 
     @Test func summarisesTheRuns() throws {
         let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        #expect(model.summary == "14 runs in the last two weeks: 4 finished, 2 failed, 8 skipped.")
+        #expect(model.summary == "17 runs in the last two weeks: 4 finished, 4 failed, 9 skipped.")
         #expect(HealthPanelModel.summary([]) == "No scheduled runs in the last two weeks.")
     }
 
     @Test func linesSpeakPlainly() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        #expect(model.runs.count == 14)
-        let gates = try #require(model.runs.first)
+        // A day's runs are worded when the day is opened, one line each.
+        let runs = try RunLedgerContractTests.fixture().runs.map(HealthPanelModel.line)
+        #expect(runs.count == 17)
+        let gates = try #require(runs.first)
         #expect(gates.title == "Morning briefing")
         #expect(gates.outcome == DisplayName.runStatus("skipped_gates"))
         // C4's advice for this cause (`gates_unsafe_endpoint`), via Problem(failureClass:).
@@ -34,38 +52,35 @@ struct HealthPanelModelTests {
         #expect(gates.length == nil)
         #expect(gates.tone == .warning)
 
-        let off = try #require(model.runs.first { $0.protection != nil && $0.outcome == "Finished" })
+        let off = try #require(runs.first { $0.protection != nil && $0.outcome == "Finished" })
         #expect(off.protection == "Write protection turned off in Settings")
         #expect(off.tone == .warning)
 
-        let restored = try #require(model.runs.first { $0.integrity != nil })
+        let restored = try #require(runs.first { $0.integrity != nil })
         #expect(restored.integrity == "Scout put a protected file back")
 
-        let timeout = try #require(model.runs.first { $0.outcome == "Stopped: took too long" })
+        let timeout = try #require(runs.first { $0.outcome == "Stopped: took too long" })
         #expect(timeout.length == "1 h 30 min")
         #expect(timeout.agent == "Claude Code · opus")
         #expect(timeout.tone == .problem)
         #expect(timeout.reason == "The run reached its time limit and Scout stopped it.")
         #expect(timeout.fix != nil)
 
-        let limited = try #require(model.runs.first { $0.resetsAt != nil })
+        // The sign-in race explains itself, never as "an error Scout doesn't recognise".
+        let race = try #require(runs.first { $0.reason == DisplayName.failureClass("auth_race").why })
+        #expect(race.fix == DisplayName.failureClass("auth_race").fix)
+
+        let limited = try #require(runs.first { $0.resetsAt != nil })
         #expect(limited.outcome == "Paused: usage limit")
 
-        let lock = try #require(model.runs.first { $0.outcome == "Skipped: another run was going" })
+        let lock = try #require(runs.first { $0.outcome == "Skipped: another run was going" })
         #expect(lock.tone == .skipped)
-    }
-
-    @Test func problemsOnlyHidesRoutineRuns() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture(), filter: .problems)
-        // gates, sandbox-off ok, sandbox skip, runtime skip, rate limit, integrity restore, timeout.
-        #expect(model.runs.count == 7)
-        #expect(!model.runs.contains { $0.tone == .ok || $0.tone == .skipped })
     }
 
     @Test func emptyLedger() {
         let model = HealthPanelModel(ledger: nil)
-        #expect(model.headline == "Run health unknown")
-        #expect(model.groups.isEmpty && model.runs.isEmpty && model.everythingElse.isEmpty)
+        #expect(model.verdict.level == .loading)
+        #expect(model.cardGroups.isEmpty)
     }
 
     @Test(arguments: [(nil, nil), (0, nil), (30, "1 min"), (360, "6 min"), (3600, "1 h"), (5400, "1 h 30 min")] as [(Int?, String?)])
@@ -107,7 +122,7 @@ struct RunOutcomeDisplayTests {
     @Test func groupsAndHeadlines() {
         #expect(RunOutcomeDisplay.Group(severity: "red") == .red)
         #expect(RunOutcomeDisplay.Group(severity: "purple") == .note)
-        #expect(RunOutcomeDisplay.Group.allCases.map(\.title) == ["Needs fixing", "Worth a look", "Everything else"])
+        #expect(RunOutcomeDisplay.Group.allCases.map(\.title) == ["Needs attention", "Worth a look", "Everything else"])
         #expect(RunOutcomeDisplay.overall(.green) == "Scheduled runs are healthy")
         #expect(RunOutcomeDisplay.overall(.yellow) == "Scheduled runs need a look")
     }
@@ -127,7 +142,9 @@ struct HealthViewSmokeTests {
         ViewHost.render(
             HealthView(logsDirectory: vault.root.appendingPathComponent(".scout-logs"))
                 .environmentObject(svc)
-                .environmentObject(vault.state.engineHealth),
+                .environmentObject(vault.state.engineHealth)
+                // Connectors, usage and the run list read the app's services.
+                .environmentObject(vault.state),
             size: CGSize(width: width, height: 860))
     }
 
@@ -137,7 +154,7 @@ struct HealthViewSmokeTests {
         let svc = ledgerService(stdout: try RunLedgerContractTests.fixtureData())
         await svc.refresh()
         #expect(svc.ledger != nil)
-        for width in [1100.0, 1280, 1600] { render(svc, vault: vault, width: width) }
+        for width in LayoutSize.windowWidths { render(svc, vault: vault, width: width) }
     }
 
     @Test("the Health page renders loading, unsupported and failed")
@@ -154,15 +171,40 @@ struct HealthViewSmokeTests {
 
     @Test("a run row renders every tone")
     func rendersRows() throws {
-        let model = HealthPanelModel(ledger: try RunLedgerContractTests.fixture())
-        ViewHost.render(VStack { ForEach(model.runs) { RunLedgerRow(line: $0, logsDirectory: nil) } },
+        let lines = try RunLedgerContractTests.fixture().runs.map(HealthPanelModel.line)
+        ViewHost.render(VStack { ForEach(lines) { RunLedgerRow(line: $0, logsDirectory: nil) {} } },
                         size: CGSize(width: 800, height: 1200))
+    }
+
+    @Test("every history row renders, opened and closed")
+    func rendersHistoryRows() throws {
+        let ledger = try RunLedgerContractTests.fixture()
+        let history = RunHistory.build(runs: ledger.runs, since: nil, truncated: false,
+                                       now: try #require(ledger.runs.map(\.finishedAt).max()))
+        #expect(!history.rows.isEmpty)
+        for open in [false, true] {
+            ViewHost.render(VStack {
+                ForEach(history.rows) { row in
+                    RunHistoryRowView(row: row, isOpen: .constant(open), logsDirectory: nil) { _ in }
+                }
+            }, size: CGSize(width: 800, height: 1600))
+        }
+    }
+
+    @Test("Health's every-run view renders, with and without a run to open")
+    func rendersEveryRun() throws {
+        let vault = try SmokeVault(); defer { vault.tearDown() }
+        for focus in [HealthEveryRunView.Focus(), HealthEveryRunView.Focus(day: Date(), log: "missing.log")] {
+            for width in LayoutSize.windowWidths {
+                ViewHost.render(HealthEveryRunView(focus: focus) {}.environmentObject(vault.state),
+                                size: CGSize(width: width, height: 860))
+            }
+        }
     }
 
     @Test("the main window routes the Health row")
     func sidebarHasHealth() {
         #expect(SidebarItem.allCases.contains(.health))
-        #expect(SidebarItem.health.statusLabel == "health")
-        #expect(MainWindowView.showsOnboarding(state: .notInstalled, selection: .health, onboardingActive: false))
+        #expect(MainWindowView.showsOnboarding(state: .notInstalled, onboardingActive: false))
     }
 }

@@ -7,7 +7,7 @@ import Foundation
 /// latest run raised, plus earlier ones on connectors it didn't call), so
 /// Swift does not duplicate the sustained-state alert logic. The
 /// format is documented on `render_alerts_state` in that module, and the
-/// shared fixture `ScoutTests/Fixtures/connector-alerts.json` is a byte copy of
+/// tests decode the engine's generated
 /// `plugin/engine/tests/fixtures/contract/connector-alerts.json`.
 ///
 /// `connector-alerts.log` beside it is the human-readable history; the app
@@ -26,6 +26,10 @@ struct ConnectorAlert: Equatable, Hashable, Sendable {
     let connector: String
     let reason: String
     let firstSeen: Date
+    /// The `connector_key` exactly as the file holds it, before `ConnectorKeyAlias`
+    /// canonicalizes it into `connector`. "Resolve with Claude" passes this one to the
+    /// engine, which matches the file's own key. nil for alerts not read from the file.
+    var connectorKey: String? = nil
 
     /// `connector|level|first_seen_ts` — stable across repeated entries for
     /// the same underlying alert, so acking a CRITICAL doesn't suppress a
@@ -78,7 +82,8 @@ struct ConnectorAlert: Equatable, Hashable, Sendable {
                 ts: ts, level: level,
                 connector: ConnectorKeyAlias.canonical(key),
                 reason: a["reason"] as? String ?? "",
-                firstSeen: firstSeen
+                firstSeen: firstSeen,
+                connectorKey: key
             )
         }
     }

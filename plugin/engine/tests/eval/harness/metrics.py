@@ -24,6 +24,10 @@ from typing import Any
 
 SEARCH_TOOLS = {"Grep", "Glob"}
 _SEARCH_BASH = re.compile(r"^\s*(?:rg|grep|egrep|fgrep|find|ag|fd)\b")
+GRAPH_VERB_RE = re.compile(
+    r"\bscoutctl\s+kb\s+(?:neighbors|paths|path|traverse|related|via|backlinks|link-gaps)\b"
+    r"|\bscoutctl\s+kb\s+search\b[^\n;|&]*--ranked\b"
+)
 FILE_TOOLS = {"Read", "Edit", "Write", "NotebookEdit"}
 # The static instructions a run loads: the brain files, and any slice or deferred
 # block cut from them (spec 2026-10-13-static-instruction-trim §8.1).
@@ -42,6 +46,9 @@ class ToolCall:
     # The Scout PreToolUse gate that denied the call (``kb-read-gate``, ``outbound-gate``), read from
     # the ``[scout:<gate>]`` mark its error result carries; None when it ran. None in an older metrics.json.
     gate: str | None = None
+    # Claude Code's own permission check refused it (the result's ``permission_denials``), not a hook or the
+    # tool. False in an older metrics.json.
+    denied: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,8 +155,17 @@ def parse_stream(lines: Iterable[str]) -> SampleMetrics:
         elif kind == "result":
             result = event
     total = len(uses)
+    denied = {d.get("tool_use_id") for d in result.get("permission_denials") or [] if isinstance(d, dict)}
     calls = tuple(
-        ToolCall(seq=i, name=name, input=inp, is_error=tid in errors, position=_position(i, total), gate=gates.get(tid))
+        ToolCall(
+            seq=i,
+            name=name,
+            input=inp,
+            is_error=tid in errors,
+            position=_position(i, total),
+            gate=gates.get(tid),
+            denied=bool(tid) and tid in denied,
+        )
         for i, (tid, name, inp) in enumerate(uses, start=1)
     )
     usage = result.get("usage") or {}
@@ -259,3 +275,90 @@ def position_buckets(calls: Sequence[ToolCall], name: str) -> dict[str, int]:
         else:
             buckets["late"] += 1
     return buckets
+
+
+def is_graph_verb_call(call: ToolCall) -> bool:
+    """Whether ``call`` invokes a ``scoutctl kb`` graph traversal or ranked-search verb."""
+    if call.name != "Bash" or call.gate is not None:
+        return False
+    return bool(GRAPH_VERB_RE.search(str(call.input.get("command", ""))))
+
+
+def graph_verb_calls(calls: Sequence[ToolCall]) -> int:
+    """Number of ``scoutctl kb`` graph verb invocations in one sample's transcript."""
+    return sum(1 for c in calls if is_graph_verb_call(c))
+
+
+def verb_uptake_rate(samples_calls: Sequence[Sequence[ToolCall]]) -> float:
+    """Share of samples in ``[0.0, 1.0]`` that invoked at least one ``scoutctl kb`` graph verb."""
+    if not samples_calls:
+        return 0.0
+    used = sum(1 for calls in samples_calls if graph_verb_calls(calls) > 0)
+    return used / len(samples_calls)
+
+
+# One name per verb, so a report can tell ranked search (which needs no graph engine) apart
+# from the traversal verbs. ``path`` is the older spelling of ``paths``.
+_VERB_NAME_RE = re.compile(
+    r"\bscoutctl\s+kb\s+(neighbors|paths|path|traverse|related|via|backlinks|link-gaps|search)\b"
+)
+GRAPH_VERB_NAMES = (
+    "search-ranked",
+    "neighbors",
+    "neighbors-ranked",
+    "paths",
+    "traverse",
+    "related",
+    "via",
+    "backlinks",
+    "link-gaps",
+)
+_RANKED_FLAG_RE = re.compile(r"(?<![\w-])--ranked\b")
+_SESSION_CONTEXT = "session-context.json"
+_GRAPH_CONTEXT_KEY = re.compile(r"graph_context")
+
+
+def graph_verb_breakdown(calls: Sequence[ToolCall]) -> dict[str, int]:
+    """Count each graph verb a sample called, keyed by :data:`GRAPH_VERB_NAMES` (gate-denied calls excluded)."""
+    out = dict.fromkeys(GRAPH_VERB_NAMES, 0)
+    for c in calls:
+        if not is_graph_verb_call(c):
+            continue
+        m = _VERB_NAME_RE.search(str(c.input.get("command", "")))
+        if m is None:
+            continue
+        verb = m.group(1)
+        if verb == "search":
+            verb = "search-ranked"
+        elif verb == "path":
+            verb = "paths"
+        elif verb == "neighbors" and _RANKED_FLAG_RE.search(str(c.input.get("command", ""))):
+            verb = "neighbors-ranked"
+        out[verb] += 1
+    return out
+
+
+def traversal_verb_calls(calls: Sequence[ToolCall]) -> int:
+    """Graph verb calls other than ``kb search --ranked``: the ones only a graph answers."""
+    return sum(n for verb, n in graph_verb_breakdown(calls).items() if verb != "search-ranked")
+
+
+def graph_context_reads(calls: Sequence[ToolCall]) -> int:
+    """Calls that opened ``session-context.json`` (a ``Read``, or a Bash command naming it) without being denied.
+
+    A Bash command that names the file only counts when it also names ``graph_context`` or reads
+    the whole file (no key filter), so a ``jq .project_knowledge`` probe isn't credited to Arm C.
+    """
+    n = 0
+    for c in calls:
+        if c.is_error or c.gate is not None or c.denied:
+            continue
+        if c.name == "Read" and str(c.input.get("file_path", "")).endswith(_SESSION_CONTEXT):
+            n += 1
+        elif c.name == "Bash":
+            cmd = str(c.input.get("command", ""))
+            if _SESSION_CONTEXT not in cmd:
+                continue
+            if _GRAPH_CONTEXT_KEY.search(cmd) or not re.search(r"\bjq\b|\[\s*['\"]\w+['\"]\s*\]", cmd):
+                n += 1
+    return n
