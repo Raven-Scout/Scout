@@ -4953,6 +4953,22 @@ def _register_schedule() -> None:
             raise typer.Exit(code=1)
         typer.echo(f"fired: {slot_key}")
 
+    def _run_once_runtime(kind: str) -> str | None:
+        """The agent runtime a one-off run of ``kind`` will use, in words. None for an unknown kind."""
+        from scout import paths as _paths
+        from scout.agent_runtimes.resolve import resolve_runtime as _resolve_runtime
+        from scout.schedule import ONE_OFF_RUNS as _ONE_OFF_RUNS
+
+        run = _ONE_OFF_RUNS.get(kind)
+        if run is None:
+            return None
+        try:
+            chosen = _resolve_runtime(_paths.data_dir(), run.mode)
+        except Exception as e:  # noqa: BLE001 - only words: the runner resolves it again and decides
+            return f"agent runtime: can't tell ({e}); the run's log says what it used"
+        said = {"env": "$SCOUT_AGENT_RUNTIME", "config": "agent_runtimes.default in scout-config.yaml"}
+        return f"agent runtime: {chosen.runtime} ({said.get(chosen.source, 'the default')})"
+
     @schedule_app.command("run-once")
     def cli_schedule_run_once(
         kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
@@ -4964,7 +4980,9 @@ def _register_schedule() -> None:
     ) -> None:
         """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
 
-        Refused, not queued, while a run is going or a usage limit holds the runs.
+        Refused, not queued, while a run is going or a usage limit holds the runs. It belongs to no schedule, so it
+        runs on `agent_runtimes.default`, not on a schedule's own agent runtime; the runtime is printed before
+        the run starts.
 
         With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
         {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
@@ -4975,6 +4993,8 @@ def _register_schedule() -> None:
 
         from scout.scripts.schedule_tick import run_once as _run_once
 
+        if not as_json and (line := _run_once_runtime(kind)):
+            typer.echo(line)
         ev = _run_once(kind)
         payload = ev.payload or {}
         if ev.kind == "oneoff.failed":
