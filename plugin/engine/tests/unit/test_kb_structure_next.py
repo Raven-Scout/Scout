@@ -10,6 +10,8 @@ from typer.testing import CliRunner
 
 from scout import cli
 from scout.config import today
+from scout.kb import structure
+from scout.kb.privacy import load_policy
 from scout.kb.structure import (
     RESUME_DAYS,
     cmd_structure,
@@ -26,8 +28,6 @@ runner = CliRunner()
 def _no_nightly_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests use 16-20 KB pages to exercise the pick's order and resume. Pages over
     ``nightly_max_bytes`` leave the pick (test_kb_structure_linked_and_pick.py), so lift it here."""
-    from scout.kb import structure
-
     monkeypatch.setattr(structure, "NIGHTLY_MAX_BYTES", 10**9)
 
 
@@ -430,6 +430,64 @@ def test_an_exact_file_name_a_rebuild_wont_write_does_not_stop_the_pass(kb_repo,
 def test_a_wildcard_share_on_an_older_month_of_sources_skips(kb_repo, glob: str, federation: bool) -> None:
     config = federated(glob) if federation else f"privacy:\n  shared_files_add: ['{glob}']\n"
     kb_repo.write("scout-config.yaml", config)
+    kb_repo.write(f"{P}/widgets/widgets.md", page("widgets", as_of=None))
+    assert picked(kb_repo.root) is None
+
+
+def _defaults(*entries: tuple[str, str]) -> str:
+    rows = "".join(f"    - {{glob: '{glob}', scope: {scope}}}\n" for glob, scope in entries)
+    return f"privacy:\n  federation: {{enabled: true}}\n  federation_defaults:\n{rows}"
+
+
+ALEX = "['person:alex@example.com']"
+TEAM = "['group:team']"
+
+
+@pytest.mark.parametrize("scope", ["org", TEAM], ids=["org", "group"])
+@pytest.mark.parametrize("glob", ["knowledge-base/sources/*/*-shared.md", "knowledge-base/**/x-*.md"])
+def test_a_wildcard_default_does_not_hide_a_person_default_on_sources(kb_repo, glob: str, scope: str) -> None:
+    """A meeting note's ceiling leaves nothing of the first scope, but the person default is the real match."""
+    kb_repo.write(f"{P}/widgets/widgets.md", page("widgets", as_of=None))
+    kb_repo.write("scout-config.yaml", _defaults((glob, scope)))
+    assert picked(kb_repo.root) == "widgets"
+    kb_repo.write("scout-config.yaml", _defaults((glob, scope), ("knowledge-base/sources/2026-09/**", ALEX)))
+    assert picked(kb_repo.root) is None
+
+
+@pytest.mark.parametrize("first", ["knowledge-base/sources/**", "knowledge-base/**", "**"])
+def test_a_default_on_every_source_note_does_shadow_the_one_behind_it(kb_repo, first: str) -> None:
+    kb_repo.write(f"{P}/widgets/widgets.md", page("widgets", as_of=None))
+    kb_repo.write("scout-config.yaml", _defaults((first, TEAM), ("knowledge-base/sources/2026-09/**", ALEX)))
+    day = today(kb_repo.root)
+    assert not structure._new_sources_shared(load_policy(kb_repo.root), day)
+
+
+def test_a_wildcard_default_does_not_hide_a_wider_one_in_the_project_folder(kb_repo) -> None:
+    folder = f"{P}/widgets/knowledge"
+    note = f"{folder}/widgets-new-note.md"
+    kb_repo.write("scout-config.yaml", _defaults((f"{folder}/x-*.md", TEAM), (f"{folder}/**", ALEX)))
+    policy = load_policy(kb_repo.root)
+    assert structure._probe_wider(policy, note, None, ("group:team",))
+    kb_repo.write("scout-config.yaml", _defaults((f"{folder}/**", TEAM), (f"{folder}/**", ALEX)))
+    policy = load_policy(kb_repo.root)
+    assert not structure._probe_wider(policy, note, None, ("group:team",))
+
+
+@pytest.mark.parametrize(
+    "glob",
+    ["*.md", "*-shared.md", "knowledge-base/*.md", "knowledge-base/*/draft-*.md", "knowledge-base/people/*/*.md"],
+)
+@pytest.mark.parametrize("federation", [False, True], ids=["glob", "default"])
+def test_a_wildcard_of_another_depth_or_folder_does_not_stop_the_pass(kb_repo, glob: str, federation: bool) -> None:
+    config = federated(glob) if federation else f"privacy:\n  shared_files_add: ['{glob}']\n"
+    kb_repo.write("scout-config.yaml", config)
+    kb_repo.write(f"{P}/widgets/widgets.md", page("widgets", as_of=None))
+    assert picked(kb_repo.root) == "widgets"
+
+
+@pytest.mark.parametrize("glob", ["*/*/*/*.md", "knowledge-base/s*/*/*.md", "knowledge-base/sources/*/a-*.md"])
+def test_a_wildcard_at_the_depth_of_a_source_note_stops_the_pass(kb_repo, glob: str) -> None:
+    kb_repo.write("scout-config.yaml", f"privacy:\n  shared_files_add: ['{glob}']\n")
     kb_repo.write(f"{P}/widgets/widgets.md", page("widgets", as_of=None))
     assert picked(kb_repo.root) is None
 

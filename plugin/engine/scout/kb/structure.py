@@ -592,44 +592,62 @@ def _any_file_name(share_glob: str) -> str:
     return f"{head}{sep}{'**' if '**' in last else '*'}"
 
 
-def _probe_policy(policy: Policy) -> Policy:
-    """``policy`` for labelling notes a rebuild would write, whatever it names them.
-
-    Entries that share nothing go, or one opened up here could shadow a real share
-    behind it: ``federation_defaults`` is first match wins."""
-    return dataclasses.replace(
-        policy,
-        shared_files=tuple(_any_file_name(g) for g in policy.shared_files),
-        federation_defaults=tuple(
-            dataclasses.replace(d, glob=_any_file_name(d.glob)) for d in policy.federation_defaults if d.scope != "none"
-        ),
-    )
-
-
-def _sources_wide(probe_glob: str) -> str:
-    """``probe_glob`` as all source notes, if its wildcard name could reach any of them. A
+def _sources_wide(share_glob: str) -> str:
+    """``share_glob`` as all source notes, if its wildcard name could reach any of them. A
     note files under its own date and a rebuild moves old meetings, so no one month stands
-    for the rest."""
+    for the rest. A source note is always ``knowledge-base/sources/<month>/<note>``: without
+    a ``**``, a glob of any other depth can't reach one."""
+    probe_glob = _any_file_name(share_glob)
     sources = f"{KB_PREFIX}sources/"
     literal = re.split(r"[*?]", probe_glob, maxsplit=1)[0]
     reaches = literal != probe_glob and (sources.startswith(literal) or literal.startswith(sources))
+    if "**" not in probe_glob:
+        parts = probe_glob.split("/")
+        reaches = reaches and len(parts) == 4 and glob_match("/".join(parts[:2]), sources.rstrip("/"))
     last = probe_glob.rpartition("/")[2]
     return f"{sources}**" if reaches and ("*" in last or "?" in last) else probe_glob
 
 
-def _new_sources_shared(probes: Policy, day: dt.date, scope: FederationScope = "none") -> bool:
+def _always_first(share_glob: str, probe_glob: str, rel: str) -> bool:
+    """Whether a default on ``share_glob`` takes every note ``rel`` stands for, not only the
+    names ``probe_glob`` opened it up to: no default behind it can apply then."""
+    folder = share_glob.removesuffix("**")
+    whole = folder != share_glob and not re.search(r"[*?]", folder) and (not folder or folder.endswith("/"))
+    return share_glob == probe_glob or (whole and rel.startswith(folder))
+
+
+def _probe_wider(
+    policy: Policy, rel: str, text: str | None, scope: FederationScope, widen: Callable[[str], str] = _any_file_name
+) -> bool:
+    """Whether a note a rebuild writes at ``rel``, whatever it names it, could be shared wider than ``scope``.
+
+    ``widen`` opens up the policy's globs for that. ``federation_defaults`` is first match
+    wins, and one opened up here can match where the owner's own glob wouldn't, so each
+    default that could be the note's first match is tried alone: together, the first
+    would hide the rest."""
+    alone = dataclasses.replace(
+        policy, shared_files=tuple(widen(g) for g in policy.shared_files), federation_defaults=()
+    )
+    if _wider(classify(rel, text, alone), scope):
+        return True
+    for default in policy.federation_defaults:
+        glob = widen(default.glob)
+        if default.scope == "none" or not glob_match(glob, rel):
+            continue
+        probe = dataclasses.replace(alone, federation_defaults=(dataclasses.replace(default, glob=glob),))
+        if _wider(classify(rel, text, probe), scope):
+            return True
+        if _always_first(default.glob, glob, rel):
+            return False
+    return False
+
+
+def _new_sources_shared(policy: Policy, day: dt.date, scope: FederationScope = "none") -> bool:
     """Whether a source note a rebuild writes would be shared wider than ``scope`` (the front
     page's; ``none``: shared at all). They sit outside every project folder, and a folder
     ceiling can depend on the note's ``kind``, so each kind is checked."""
-    wide = dataclasses.replace(
-        probes,
-        shared_files=tuple(_sources_wide(g) for g in probes.shared_files),
-        federation_defaults=tuple(
-            dataclasses.replace(d, glob=_sources_wide(d.glob)) for d in probes.federation_defaults
-        ),
-    )
     rel = f"{KB_PREFIX}sources/{day:%Y-%m}/{day}-new-note.md"
-    return any(_wider(classify(rel, f"---\nkind: {kind}\n---\n", wide), scope) for kind in _SOURCE_KINDS)
+    return any(_probe_wider(policy, rel, f"---\nkind: {kind}\n---\n", scope, _sources_wide) for kind in _SOURCE_KINDS)
 
 
 def _may_declare_a_share(text: str | None) -> bool:
@@ -649,7 +667,7 @@ def _may_declare_a_share(text: str | None) -> bool:
 
 
 def _rebuild_writes_into_a_share(
-    vault: Path, folder: _Folder, cfg: StructureConfig, policy: Policy, probes: Policy, scope: FederationScope = "none"
+    vault: Path, folder: _Folder, cfg: StructureConfig, policy: Policy, scope: FederationScope = "none"
 ) -> bool:
     """Whether a rebuild of this folder could put page facts where someone else reads them.
 
@@ -664,10 +682,10 @@ def _rebuild_writes_into_a_share(
     if a rule matches its path or :func:`_may_declare_a_share`: with neither, nothing
     can make it shared."""
     for sub in sorted(cfg.allowed_dirs | _STEP_DIRS):
-        if _wider(classify(f"{folder.rel}/{sub}/{folder.name}-new-note.md", None, probes), scope):
+        if _probe_wider(policy, f"{folder.rel}/{sub}/{folder.name}-new-note.md", None, scope):
             return True
     # The one note the step names itself, so an exact share on it counts.
-    if _wider(classify(f"{folder.rel}/knowledge/{folder.name}-decisions.md", None, probes), scope):
+    if _probe_wider(policy, f"{folder.rel}/knowledge/{folder.name}-decisions.md", None, scope):
         return True
     front = f"{folder.rel}/{folder.name}.md"
     links: list[str] = []
@@ -1082,8 +1100,7 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
             history.setdefault(path.removeprefix(prefix).split("/", 1)[0], {})[path] = changed
     policy = load_policy(vault)
     edits = _shared_edits(vault, policy)
-    probes = _probe_policy(policy)
-    sources_shared = _new_sources_shared(probes, day)
+    sources_shared = _new_sources_shared(policy, day)
     linked = linked_changes(vault, folders, cfg, _oldest_as_of(vault, folders), day, excluded, policy)
     rows = []
     for folder in folders:
@@ -1104,7 +1121,7 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
             linked=linked.get(folder.name),
         )
         scope = label.federation_scope  # `none` unless an effective share; a page shared otherwise is pinned
-        sources_wider = sources_shared if scope == "none" else _new_sources_shared(probes, day, scope)
+        sources_wider = sources_shared if scope == "none" else _new_sources_shared(policy, day, scope)
         # A page left for an interactive session is checked too: if a rebuild could write wider than its
         # share, a nightly trim is still open to it, and the size limit is for full rebuilds only.
         if (
@@ -1113,7 +1130,7 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
             and (
                 sources_wider
                 or (scope != "none" and _shared_rebuild_unsafe(vault, folder, policy, label, day))
-                or _rebuild_writes_into_a_share(vault, folder, cfg, policy, probes, scope)
+                or _rebuild_writes_into_a_share(vault, folder, cfg, policy, scope)
             )
         ):
             was_target = row["rebuild_target"]
