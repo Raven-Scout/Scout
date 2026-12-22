@@ -1,10 +1,12 @@
 # Scheduled runs: sign in reliably AND keep the claude.ai connectors — design
 
-Status: **draft; approach A chosen by the maintainer (2026-12-08)**, along with three rulings from
-the builder check: upgrades switch automatically (§6.5), runs are pinned to one organization (§6.5),
-and Phase 0 runs on the maintainer's login in a cleared window (§9). Calls the spec author made are
-marked as such. Spec only: no code. Phase 0 (§9) is measurement with no model spend and gates the
-sign-in decision. §7 can ship before it.
+Status: **approach A chosen by the maintainer (2026-12-08); partly built.** The health findings (§7),
+the app's "Sign in to Claude again" (§8) and a stopgap refresh before each run (§6.2, R3) have
+shipped. The sign-in decision itself (`scoutctl auth prepare-run`, §6.1, §6.4, §6.5) and the Phase 0
+measurements (§9) have not. §1.1 is the list, checked against `main` on 2026-12-22. The maintainer
+also ruled that upgrades switch automatically (§6.5), runs are pinned to one organization (§6.5), and
+Phase 0 runs on the maintainer's login in a cleared window (§9). Calls the spec author made are marked
+as such.
 Builds on: #267 and run-health P6 (`scoutctl auth setup-token`), #894 / #901 / #905 (Sign in with
 Claude), the run write sandbox (`2026-11-15-run-write-sandbox-design.md`), connector health
 (`connector_health_report.py`).
@@ -35,17 +37,33 @@ The token was adopted because the interactive login failed runs. On the same vau
 `auth_race` and 2 `oauth_expired` in the seven days before the switch, against almost none before
 that.
 
-### 1.1 Where things stand, and the deadline
+### 1.1 What has shipped, and what hasn't
 
-- **The maintainer's live setup is back on the login as of 2026-12-08.** The stored token was
-  cleared that day with the maintainer's OK, so runs get connectors again, but with no fallback.
-  The `auth_race` risk of §2.2 is live again: any run that needs to refresh the login inside the
-  sandbox can fail until A lands.
-- **Deadline for Phase 1: 2026-12-30.** On that date the live login's `loginExpiresAt` (read
-  2026-12-08 with `claude auth status --json`) ends it. With no token stored, every run then fails
-  `oauth_expired` until someone signs in again in the browser. A's `prepare-run`, the token
-  fallback and `auth.login_ending` must be live before then. Failing that, the owner signs in again
-  ahead of the date, or stores a token as a stopgap (and loses connectors).
+Checked against `main` on 2026-12-22.
+
+| Piece | State | Where |
+|---|---|---|
+| The ledger's `sign_in`, `claude_ai_tools` and `claude_ai_servers`; `connectors.unavailable`, `connectors.off_by_token`; one finding in place of the per-connector alerts (§7) | Shipped (#917) | `scout/claude_ai_offer.py`, `scout/health.py`, `run-outcome.sh.tmpl` |
+| `auth.login_ending`: yellow 5 days ahead, red on the day (§7) | Shipped (#917, #956) | `scout/health.py` |
+| `scoutctl auth login`, the `login` block in `auth status --json`, the login record, "Sign in to Claude again", the app's notice before the login ends (§8) | Shipped (#956) | `scout/claude_login.py`, `scout/claude_auth.py`, the app |
+| R3, the refresh by one small model call before a run (§6.2) | Shipped as a stopgap, on by default (#952); it now runs before the pre-session hooks (#1076) | `scout/run_login_refresh.py`, `scout/run_start.py` |
+| `scoutctl auth prepare-run` (§6.1) and the wrapper acting on its answer (§6.4) | Not built | |
+| Falling back to the stored token when the login fails (§6.4) | Not built: a stored token is used whenever there is one, and the login only when there is none | `claude-with-retry.sh.tmpl` |
+| `scoutctl auth runs login\|token\|status`, the organization pin, `auth.account_changed`, the switch on upgrade (§6.5) | Not built | |
+| R1 or R2, a refresh without a model call or from inside the sandbox (§6.2, §6.3) | Not built; waits for Phase 0 | |
+| Phase 0 (§9) | No results recorded | |
+
+What that means until the rest is built:
+
+- An install with no stored token runs on the login and gets connectors. When the login ends, every
+  run fails until someone signs in again: there is no fallback.
+- An install with a stored token runs on the token, whatever the login's state, and gets no
+  claude.ai connectors.
+- A run that starts with a fresh access token but outlives it can still fail partway (§6.2).
+
+The login has a fixed end date that using Claude Code doesn't move (§2.1), so an install without a
+token needs a person to sign in again before each one. `auth.login_ending` and the app's notice are
+what say so today.
 
 ## 2. What we know
 
@@ -63,7 +81,7 @@ that.
 - **The interactive login has a fixed end date.** `claude auth status --json` reports `authMethod`
   (`claude.ai` for the login, `oauth_token` for a token) and `loginExpiresAt`; the docs say using
   Claude Code doesn't extend it, and the user signs in again in the browser
-  (`claude auth login`). On the measured account it was about three weeks away. The
+  (`claude auth login`). The
   organization or plan sets the length. `claude auth status` makes no model call.
 - **There is no documented refresh-only command.** `claude auth` has `login`, `logout` and `status`.
 - **Refreshes share one lock.** The errors page documents "another Claude Code process is
@@ -132,6 +150,12 @@ while the login is valid. A connector health finding (§7) is part of A either w
 
 ## 5. Design overview
 
+This is the target. Today the box marked NEW is `scoutctl run-start prepare`, which the runners call
+after their gates and before the pre-session hooks: it refreshes the login (R3) but doesn't choose
+between the login and the token. `prepare-run` belongs in that same place (`run_start.sign_in_check`),
+so that a run whose sign-in is hopeless is known before the hooks. The wrapper keeps its own call only
+for a runner or an engine that didn't make the check.
+
 ```
 launchd → run-*.sh → claude-with-retry.sh (unsandboxed)
                        │
@@ -153,8 +177,8 @@ wrapper only acts on it.
 
 ### 6.1 `scoutctl auth prepare-run`
 
-New subcommand on the existing `auth` group. Runs unsandboxed from `claude-with-retry.sh`, with a
-hard timeout (default 30 s; on timeout the answer is `token`, reason `status_timeout`).
+*Not built.* New subcommand on the existing `auth` group. Runs unsandboxed, from the sign-in check in
+`scout/run_start.py` (§5), with a hard timeout (default 30 s; on timeout the answer is `token`, reason `status_timeout`).
 
 1. If `CLAUDE_CODE_OAUTH_TOKEN` is already in the wrapper's environment (the user set it), answer
    `{"use": "environment"}` and do nothing else: today's "environment wins" rule stands.
@@ -185,6 +209,12 @@ generated with `SCOUT_REGEN_CONTRACT=1`) only once the app reads it (§8). Until
 
 ### 6.2 Refreshing outside the sandbox
 
+*R3 shipped first, as a stopgap (#952): `scoutctl auth refresh-login`, one `claude -p` call to the
+cheapest model with no tools, MCP servers or user settings, before every claude-code run on the login.
+It is on by default (`SCOUT_PRERUN_REFRESH=0` turns it off), at the maintainer's request, although the
+text below has it off. It renews only an access token the CLI considers due, so it doesn't cover a run
+longer than the token it starts with. R1 or R2 still replaces it once Phase 0 has measured them.*
+
 The access token inside the login is short-lived and is refreshed by whichever Claude Code process
 needs it first. A run inside the sandbox can't refresh it (§2.2), so a run must start with an access
 token that will last the whole run, **or** be allowed to refresh. Phase 0 (§9) picks one of these by
@@ -214,14 +244,17 @@ If Phase 0 shows R2 is needed:
   from guesses. No directory is opened, and nothing under `~/.claude` beyond the named files.
 - Model them in `profile.decide`, add a kernel test, and run the replay over the last 50 scheduled
   runs, as for every carve-out.
-- **Risk accepted.** A run can already read and send its own credential (it uses it, and the
-  sandbox allows network). What R2 adds is that a run could **replace** the stored login with
+- **Risk to accept.** What R2 adds is that a run could **replace** the stored login with
   another account's. Mitigation: the integrity check after each run compares `claude auth status`'s
   `orgId` and a hash of the account before and after the run. A change is a red finding, and the
   next run uses the token until the owner looks.
 - The KB gates are unaffected: the lock and the Keychain aren't vault paths.
 
 ### 6.4 The wrapper
+
+*Not built. The ledger already reads `login_fallback_reason` (as `sign_in_reason`), but nothing writes
+it. Which failures count as a sign-in failure, and which are worth a retry at all, is #937's shared
+classifier; this section should use its classes, not patterns of its own.*
 
 `claude-with-retry.sh.tmpl`'s headless-login block (#267) changes from "export the stored token
 whenever there is one" to "export it only when `prepare-run` says `token`". If `prepare-run` itself
@@ -241,6 +274,8 @@ capped by the run's budget. Without a stored token, auth failures stay fatal as 
 row's `sign_in` is the one the last attempt used.
 
 ### 6.5 Owner switch
+
+*Not built.*
 
 `scoutctl auth runs login|token|status` (default `login`): `token` pins runs to the token as today, for an
 owner who prefers no connectors to periodic sign-ins.
@@ -268,30 +303,35 @@ meta file is, isn't protected).*
 
 ## 7. Health: make a lost connector set loud
 
+*Shipped in #917, except `auth.account_changed` (§6.5).*
+
 This regression went unnoticed for a day, and the banner blamed one connector. New, whatever sign-in
 is used:
 
 - **The run ledger records how the run signed in** (`sign_in: login|token|environment`,
   `sign_in_reason`) and **how many claude.ai connector tools it was offered**
-  (`claude_ai_tools`, counted from the run's transcript at outcome time, names never stored).
-- **`connectors.unavailable`** (red), when the newest completed run expected connectors and was
-  offered 0. **`connectors.off_by_token`** (yellow), when runs fall back to the token. Its fix is
+  (`claude_ai_tools`, with `claude_ai_servers` beside it; counted from the run's transcript by its Stop
+  hook, names never stored).
+- **`connectors.unavailable`** (red), when the newest completed run signed in with the login and
+  was offered 0, on an install that has claude.ai connectors. **`connectors.off_by_token`** (yellow), when runs fall back to the token. Its fix is
   "Sign in to Claude again so runs get your connectors" and names the end date. The per-connector
   "isn't working" alerts are suppressed while either holds, so one cause gives one message.
 - **`auth.login_ending`** (yellow, 5 days ahead; red on the day): "Your Claude sign-in for runs ends
-  on <date>". It reads one no-secret owner record, `~/.local/state/scout/claude-login.json`
+  on <date>". It reads one no-secret owner record, `~/.local/state/scout/scout-claude-login.json`
   (`{schema_version, checked_at, method, ends_at, source}`, listed in `OWNER_STATE_NAMES`). One
-  engine writer writes it, called by `scoutctl auth status` and by `prepare-run`. Health never runs
-  the CLI itself.
+  engine writer writes it, called by `scoutctl auth status` and `scoutctl auth login` today, and by
+  `prepare-run` once it exists. Health never runs the CLI itself. Until `prepare-run` writes the record
+  too, it is only as fresh as the last time the app or the owner ran one of those commands, and an
+  install where neither has happened gets no warning.
 
 **Who builds what (agreed through the coordinator, 2026-12-08).** Three pieces of work, so nothing is
 built twice:
 
-| Work | Builds | Ships |
+| Work | Builds | State |
 |---|---|---|
-| "Name the token-drops-connectors cause" | §7: the ledger's `sign_in` / `claude_ai_tools` fields, `connectors.unavailable`, `connectors.off_by_token`, suppressing the per-connector alerts, and `auth.login_ending` (reading the login record below) | Ahead of Phase 0 |
-| "Sign back in to Claude" | `scoutctl auth login` (`claude_login.py`), the `login` block in `auth status --json`, the login record `~/.local/state/scout/claude-login.json` and its one writer (`claude_auth.record_login_state`), and the app wiring in §8 | Ahead of Phase 0 |
-| This spec's P1 | `prepare-run`, the wrapper decision (§6.4), the `auth runs` switch and organization pin (§6.5), the refresh R1–R3 (§6.2–6.3), Phase 0 (§9). `prepare-run` calls the same record writer with `source: "prepare-run"` | After Phase 0 |
+| "Name the token-drops-connectors cause" | §7: the ledger's `sign_in` / `claude_ai_tools` fields, `connectors.unavailable`, `connectors.off_by_token`, suppressing the per-connector alerts, and `auth.login_ending` (reading the login record below) | Shipped (#917) |
+| "Sign back in to Claude" | `scoutctl auth login` (`claude_login.py`), the `login` block in `auth status --json`, the login record `~/.local/state/scout/scout-claude-login.json` and its one writer (`claude_auth.record_login_state`), and the app wiring in §8 | Shipped (#956) |
+| This spec's P1 | `prepare-run`, the wrapper decision (§6.4), the `auth runs` switch and organization pin (§6.5), the refresh R1–R3 (§6.2–6.3), Phase 0 (§9). `prepare-run` calls the same record writer with `source: "prepare-run"` | R3 shipped as a stopgap (#952); the rest is not built, and waits for Phase 0 |
 
 This spec keeps the text of §7 and §8. Changes to them go through it.
 - These are run-health findings, so `scoutctl health`, the app's banner and the notifier pick them up
@@ -299,10 +339,13 @@ This spec keeps the text of §7 and §8. Changes to them go through it.
 
 ## 8. The app
 
-- Settings ▸ Claude sign-in shows two rows:
-  - **Runs sign in with:** your Claude login (with connectors) · ends <date>, or the long-lived
-    token (no connectors) · <reason>.
-  - **Fallback:** long-lived token stored · ends <date> (as today, #894).
+*Shipped in #956, except what depends on `prepare-run`: the reason runs are on the token, and its
+contract fixture. The design of what shipped is `2026-12-08-sign-in-to-claude-again-design.md`.*
+
+- Settings shows two rows: **Your Claude login** (when it ends, and "Sign in to Claude again") and
+  **Fallback sign-in for scheduled runs** (the long-lived token, #894). The first says which of the two
+  runs use. Once `prepare-run` exists it also says why.
+- While runs use the login, the app posts one notice a day from 5 days before the login ends.
 - **"Sign in to Claude again"** starts `claude auth login` the way #894 starts `claude setup-token`
   (engine-owned PTY, browser opens, nothing secret crosses to the app), as
   `scoutctl auth login --json` with the same event schema (`scout/claude_login.py`, which pre-fills
@@ -320,6 +363,8 @@ This spec keeps the text of §7 and §8. Changes to them go through it.
   client change (root `CLAUDE.md` rules).
 
 ## 9. Phase 0: measure before building (no model spend, no live-auth changes)
+
+*No results are recorded yet. R3 went out ahead of it as a stopgap.*
 
 All on a test account or with the owner's go; never `scoutctl auth clear|sign-in|setup-token` on the
 live setup.
@@ -355,20 +400,21 @@ and findings ship anyway (they catch this regression on any sign-in), and runs s
 with `connectors.off_by_token` explaining why. The login path waits for a CLI that can refresh from
 a sandbox. The spec is amended to say so.
 
-**What ships before Phase 0's amendment:** only §7 (it doesn't depend on how the refresh works).
+**What shipped before Phase 0's amendment:** §7 and §8, which don't depend on how the refresh works,
+and R3 as a stopgap (§6.2).
 P1's sign-in decision is planned after the amendment.
 
 ## 10. Phases
 
-1. **P0** measurement (§9). Gate: the owner reads the amendment.
+1. **P0** measurement (§9). Not done. Gate: the owner reads the amendment.
 2. **P1 engine:** `scoutctl auth prepare-run`, the wrapper change (§6.4), the owner switch and
    organization pin (§6.5), `auth.account_changed`, and R1 or R2 per Phase 0. §7's other fields and
-   findings ship earlier, from another piece of work (table in §7). Tests: decision table
+   findings have shipped (table in §7). Tests: decision table
    (every reason), fallback when `prepare-run` is missing, the token never reaching argv or logs,
    the sandbox carve-out's `decide` model and kernel test if R2. Changelog fragment
    (`plugin/changelog.d/<slug>.fixed.md` and `.added.md`).
 3. **P2 app:** the "Runs sign in with" row and `prepare-run`'s contract fixture, with its app copy
-   and pins in one commit. "Sign in to Claude again" and the banner wiring ship earlier (§7 table).
+   and pins in one commit. "Sign in to Claude again" and the banner wiring have shipped (§7 table).
 4. **P3 rollout:** the release switches installs on upgrade (§6.5). The maintainer's live setup is
    upgraded by the coordinator only, at a time of its choosing, and watched for a week:
    `connectors.unavailable` silent, no sign-in failure costing a run.
