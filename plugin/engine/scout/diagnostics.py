@@ -152,6 +152,7 @@ _FAILURE_CLASSES = frozenset(
         "provider_not_consented",
         "local_only_unenforced",
         "endpoint_unavailable",
+        "model_not_local",
         "token_ceiling",
         "check_failed",
     }

@@ -28,6 +28,8 @@
   there is nothing to keep back; it still needs the owner's consent (provider ``local``).
 - ``endpoint_unavailable``: a local runtime's settings are wrong, or its model server
   isn't answering (the adapter's ``preflight``). Scheduled runs only.
+- ``model_not_local``: the local server says it runs the model on another machine, or
+  doesn't say where (the adapter's ``preflight``). Scheduled runs only.
 - ``token_ceiling``: the runtime used its daily token ceiling (§8.6). The runner
   records it as ``skipped_budget``, not as a refused runtime.
 - ``check_failed``: anything above couldn't be evaluated (rule 5). Fail closed.
@@ -63,6 +65,7 @@ REFUSAL_CODES = (
     "sandbox_not_enforced",
     "local_only_unenforced",
     "endpoint_unavailable",
+    "model_not_local",
     "token_ceiling",
     "check_failed",
 )
@@ -110,8 +113,13 @@ def evaluate(
     binary: Path | None = None,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    model: str | None = None,
 ) -> CheckReport:
-    """Run the refusal rule and say what it saw. Never raises: an error is ``check_failed``."""
+    """Run the refusal rule and say what it saw. Never raises: an error is ``check_failed``.
+
+    ``model`` is the run's model when the caller has it (``agent-runtime exec``); a local runtime's preflight
+    checks that one instead of the one the slot resolves to.
+    """
     version: str | None = None
     tier: Tier | None = None
     found: Path | None = None
@@ -250,8 +258,8 @@ def evaluate(
 
         if not interactive:
             preflight = getattr(runtime, "preflight", None) if runtime.id in registry.LOCAL_RUNTIMES else None
-            if preflight is not None and (why := preflight(vault)) is not None:
-                return _report(runtime, found, version, tier, "endpoint_unavailable", why)
+            if preflight is not None and (no := preflight(vault, mode, model=model, environ=environ)) is not None:
+                return _report(runtime, found, version, tier, *no)
             lim = limits.limits_for(vault, runtime, mode)
             if (why := limits.over_ceiling(lim, vault, now=now)) is not None:
                 return _report(runtime, found, version, tier, "token_ceiling", why)
@@ -315,10 +323,19 @@ def check(
     binary: Path | None = None,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    model: str | None = None,
 ) -> Refusal | None:
     """The refusal, or None to allow (plan Task 1.4's signature)."""
     return evaluate(
-        vault, runtime, reader=reader, mode=mode, interactive=interactive, binary=binary, env=env, now=now
+        vault,
+        runtime,
+        reader=reader,
+        mode=mode,
+        interactive=interactive,
+        binary=binary,
+        env=env,
+        now=now,
+        model=model,
     ).refusal
 
 

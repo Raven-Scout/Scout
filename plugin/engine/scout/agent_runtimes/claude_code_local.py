@@ -22,7 +22,8 @@ What a run on it doesn't have:
   servers configured on this machine still load.
 
 Scout doesn't start the server. ``preflight`` (called by ``check``) refuses a run when it isn't answering, so a
-stopped server is one skipped run and not a row of failed retries.
+stopped server is one skipped run and not a row of failed retries. It also refuses one when the server doesn't
+say that it runs the model itself (``local_endpoint.why_not_local``): a server here can pass requests on.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import models
-from scout.agent_runtimes import local_endpoint
+from scout.agent_runtimes import gate_probe, local_endpoint
 from scout.agent_runtimes.base import Capability, Launch, ProcessMarkers, RunRequest, RuntimeAuth
 from scout.agent_runtimes.claude_code import DECLARED_CAPABILITIES as CLAUDE_DECLARED
 from scout.agent_runtimes.claude_code import MARKER_ENV, ClaudeCode
@@ -95,6 +96,17 @@ def settings(vault: Path | None) -> LocalSettings:
     return LocalSettings(endpoint, tokens)
 
 
+def _settings_blocks(vault: Path) -> list[Mapping[str, Any]]:
+    """The ``env`` blocks the session's claude would load: the user's, the managed ones and the vault's own."""
+    blocks = gate_probe.settings_env_blocks()
+    for name in gate_probe._SETTINGS_FILES:
+        data = gate_probe._load_settings(vault / ".claude" / name)
+        block = data.get("env") if data is not None else None
+        if isinstance(block, Mapping):
+            blocks.append(block)
+    return blocks
+
+
 class ClaudeCodeLocal(ClaudeCode):
     id = RUNTIME_ID
     display_name = "Claude Code (local model)"
@@ -116,15 +128,31 @@ class ClaudeCodeLocal(ClaudeCode):
         """Claude Code's, proven by the same gate probe (the same binary and flags), minus the spend cap."""
         return super().capabilities(vault, binary, version) - NOT_LOCAL
 
-    def preflight(self, vault: Path) -> str | None:
-        """Why a run can't start here, or None: the settings are wrong, or the server isn't answering."""
+    def preflight(
+        self, vault: Path, slot: str | None, *, model: str | None = None, environ: Mapping[str, str] | None = None
+    ) -> tuple[str, str] | None:
+        """Why a run of *slot* can't start here, as (refusal code, reason), or None.
+
+        ``endpoint_unavailable``: the settings are wrong, or the server isn't answering. ``model_not_local``: the
+        server runs the model on another machine, or doesn't say. ``model`` is the run's (``exec`` has it on its
+        command line); without it, the one ``model resolve`` would give the slot.
+        """
+        from scout.agent_runtimes.resolve import resolve_model_for
+
         try:
             endpoint = settings(vault).endpoint
+            if model is None:
+                model = resolve_model_for(vault, slot, self.id, environ=environ).model
+            else:
+                model = self.validate_model(model, where="the run's model")
         except ConfigError as e:
-            return str(e)
+            return "endpoint_unavailable", str(e)
         status = local_endpoint.ping(endpoint)
         if not status.up:
-            return f"no model server answers at {endpoint} ({status.detail[:120]}); start it, then run again"
+            why = f"no model server answers at {endpoint} ({status.detail[:120]}); start it, then run again"
+            return "endpoint_unavailable", why
+        if (why_not := local_endpoint.why_not_local(endpoint, model)) is not None:
+            return "model_not_local", why_not
         return None
 
     # -- models -------------------------------------------------------------
@@ -136,6 +164,11 @@ class ClaudeCodeLocal(ClaudeCode):
                 raise ConfigError(
                     f"{where}: {value!r} is a Claude model, which the {RUNTIME_ID} runtime can't run; "
                     "name the model your local server serves"
+                )
+            if local_endpoint.names_hosted_model(normalised):
+                raise ConfigError(
+                    f"{where}: {value!r} is the name of a hosted model, which the server would run on another "
+                    f"machine; the {RUNTIME_ID} runtime only uses a model that runs on this one"
                 )
             if _MODEL_RE.match(normalised):
                 return normalised
@@ -163,7 +196,16 @@ class ClaudeCodeLocal(ClaudeCode):
         conf = settings(req.vault)
         tokens = conf.context_tokens or local_endpoint.served_context_tokens(conf.endpoint)
         env = dict(MARKER_ENV)
-        env.update(local_endpoint.session_env(conf.endpoint, model, context_tokens=tokens))
+        blocks = _settings_blocks(req.vault)
+        env.update(
+            local_endpoint.session_env(
+                conf.endpoint,
+                model,
+                context_tokens=tokens,
+                switches=gate_probe.provider_switches(binary, blocks),
+                base_urls=gate_probe.endpoint_keys(blocks)[0],
+            )
+        )
         argv = (str(binary), *RUN_FLAGS, "--model", model, "--name", req.run_name, "-p", req.prompt)
         return Launch(argv=argv, env=env, stdin=None)
 

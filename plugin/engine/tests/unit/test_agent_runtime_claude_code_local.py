@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -25,13 +25,23 @@ C = Capability
 PROMPT = "You are Scout. Step 1: Read SKILL.md"
 
 
+MODELS: object = {"object": "list", "data": [{"id": "inkling-2-mini", "object": "model"}]}
+PROPS = {"default_generation_settings": {"n_ctx": 40960}, "model_path": "/models/inkling-2-mini.gguf"}
+# What llama-server answers. A test swaps in another server's answers, or a redirect ("-> <url>").
+LLAMA_SERVER: dict[str, object] = {"/v1/models": MODELS, "/props": PROPS}
+
+
 class _Server(BaseHTTPRequestHandler):
+    answers: dict[str, object] = LLAMA_SERVER
+
     def do_GET(self) -> None:  # noqa: N802 - http.server's name
-        if self.path == "/v1/models":
-            body = {"object": "list", "data": [{"id": "inkling-2-mini", "object": "model"}]}
-        elif self.path == "/props":
-            body = {"default_generation_settings": {"n_ctx": 40960}}
-        else:
+        body = self.answers.get(self.path.split("?")[0])
+        if isinstance(body, str) and body.startswith("-> "):
+            self.send_response(302)
+            self.send_header("Location", body.removeprefix("-> "))
+            self.end_headers()
+            return
+        if body is None:
             self.send_error(404)
             return
         raw = json.dumps(body).encode()
@@ -59,6 +69,12 @@ def server() -> Iterator[str]:
 
 
 @pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, object]], None]:
+    """Make the stand-in server answer as another server would."""
+    return lambda body: monkeypatch.setattr(_Server, "answers", body)
+
+
+@pytest.fixture
 def closed_port() -> str:
     """A loopback URL nothing listens on."""
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Server)
@@ -82,6 +98,11 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # (#889); test_a_scheduled_run_outside_the_sandbox_is_refused takes it away.
     monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     return v
+
+
+def _consent(vault: Path, endpoint: str, model: str = "inkling-2-mini") -> None:
+    """The owner's consent to a run on *model* at *endpoint*."""
+    consent.consent(vault, "local")
 
 
 def _configure(vault: Path, **block: object) -> None:
@@ -168,6 +189,13 @@ def test_a_local_model_name_is_free_form(name: str) -> None:
     assert ClaudeCodeLocal().validate_model(name, where="x") == name.strip().lower()
 
 
+@pytest.mark.parametrize("name", ["gemma4:cloud", "gpt-oss:120b-cloud", " Kimi-K2:1T-Cloud ", "qwen-cloud"])
+def test_a_hosted_models_name_is_refused(name: str) -> None:
+    with pytest.raises(ConfigError, match="hosted model"):
+        ClaudeCodeLocal().validate_model(name, where="x")
+    assert not local_endpoint.names_hosted_model("cloudy-7b") and not local_endpoint.names_hosted_model("cloud:7b")
+
+
 @pytest.mark.parametrize("name", ["opus", "sonnet", "haiku", "claude-sonnet-5-5", "", "two words", "a/b", None])
 def test_a_claude_model_or_a_non_name_is_refused(name: object) -> None:
     with pytest.raises(ConfigError):
@@ -223,6 +251,23 @@ def test_the_context_window_comes_from_the_server_when_the_config_names_none(vau
 def test_an_unreadable_context_window_is_left_unset(vault: Path, closed_port: str) -> None:
     _configure(vault, endpoint=closed_port)
     assert "CLAUDE_CODE_MAX_CONTEXT_TOKENS" not in ClaudeCodeLocal().headless_argv(_req(vault)).env
+
+
+def test_every_provider_a_settings_file_names_is_switched_off(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beyond the switches Scout knows: a new one in the user's or the vault's settings can't move the run."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(vault.parent / "claude"))
+    for folder, block in (
+        (vault.parent / "claude", {"CLAUDE_CODE_USE_NEWCLOUD": "1", "NEWCLOUD_BASE_URL": "https://api.example.com"}),
+        (vault / ".claude", {"CLAUDE_CODE_USE_OTHERCLOUD": "1"}),
+    ):
+        folder.mkdir()
+        (folder / "settings.json").write_text(json.dumps({"env": block}), encoding="utf-8")
+    _configure(vault, endpoint="http://127.0.0.1:9931")
+    adapter = ClaudeCodeLocal()
+    env = rt_exec.launch_env(adapter, adapter.headless_argv(_req(vault)), _RUNNER_ENV)
+    assert env["CLAUDE_CODE_USE_NEWCLOUD"] == env["CLAUDE_CODE_USE_OTHERCLOUD"] == "0"
+    assert env["NEWCLOUD_BASE_URL"] == "http://127.0.0.1:9931"
+    assert env["CLAUDE_CODE_USE_BEDROCK"] == "0"
 
 
 def test_a_claude_model_never_reaches_the_launch(vault: Path) -> None:
@@ -316,8 +361,8 @@ def test_a_run_needs_the_owners_consent_first(proven: None, vault: Path, server:
 
 
 def test_a_consented_run_with_the_server_up_is_allowed(proven: None, vault: Path, server: str) -> None:
-    _configure(vault, endpoint=server)
-    consent.consent(vault, "local")
+    _configure(vault, endpoint=server, model="inkling-2-mini")
+    _consent(vault, server)
     assert _check(vault, ClaudeCodeLocal()) is None
 
 
@@ -325,8 +370,8 @@ def test_a_scheduled_run_outside_the_sandbox_is_refused(
     proven: None, vault: Path, server: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#889's rule holds for a local runtime too: it is Claude Code, but on a model Anthropic doesn't serve."""
-    _configure(vault, endpoint=server)
-    consent.consent(vault, "local")
+    _configure(vault, endpoint=server, model="inkling-2-mini")
+    _consent(vault, server)
     monkeypatch.delenv("SCOUT_SANDBOX_STATUS")
     r = _check(vault, ClaudeCodeLocal())
     assert r is not None and r.code == "sandbox_not_enforced"
@@ -334,8 +379,8 @@ def test_a_scheduled_run_outside_the_sandbox_is_refused(
 
 
 def test_a_stopped_server_skips_the_run(proven: None, vault: Path, closed_port: str) -> None:
-    _configure(vault, endpoint=closed_port)
-    consent.consent(vault, "local")
+    _configure(vault, endpoint=closed_port, model="inkling-2-mini")
+    _consent(vault, closed_port)
     r = _check(vault, ClaudeCodeLocal())
     assert r is not None and r.code == "endpoint_unavailable" and closed_port in r.reason
     assert r.exit_code == rt_check.EXIT_REFUSE and r.code in rt_check.REFUSAL_CODES
@@ -347,14 +392,43 @@ def test_missing_settings_skip_the_run(proven: None, vault: Path) -> None:
     assert r is not None and r.code == "endpoint_unavailable" and "endpoint is not set" in r.reason
 
 
+def test_a_missing_model_skips_the_run(proven: None, vault: Path, server: str) -> None:
+    _configure(vault, endpoint=server)
+    _consent(vault, server)
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "endpoint_unavailable" and "no default model" in r.reason
+
+
+def test_a_server_that_runs_the_model_elsewhere_is_refused(
+    proven: None, vault: Path, server: str, answers: Callable[[dict[str, object]], None]
+) -> None:
+    """A plain name is no proof: here the server passes it on to another host, and says so."""
+    row = {"name": "inkling-2-mini:latest", "remote_model": "big", "remote_host": "https://models.example.com:443"}
+    answers({"/v1/models": MODELS, "/api/tags": {"models": [row]}})
+    _configure(vault, endpoint=server, model="inkling-2-mini")
+    _consent(vault, server)
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "model_not_local" and "models.example.com" in r.reason
+    assert r.exit_code == rt_check.EXIT_REFUSE and r.code in rt_check.REFUSAL_CODES
+
+
+def test_exec_checks_the_model_on_its_command_line(proven: None, vault: Path, server: str) -> None:
+    """``agent-runtime exec --model`` is what starts, whatever the slot resolves to."""
+    _configure(vault, endpoint=server, model="inkling-2-mini")
+    _consent(vault, server)
+    assert _check(vault, ClaudeCodeLocal(), model="inkling-2-mini") is None
+    r = _check(vault, ClaudeCodeLocal(), model="gemma4:cloud")
+    assert r is not None and "hosted model" in r.reason
+
+
 def test_unproven_hooks_still_refuse(vault: Path, server: str, monkeypatch: pytest.MonkeyPatch) -> None:
     from scout.agent_runtimes.claude_code import DECLARED_CAPABILITIES
 
     monkeypatch.setattr(ClaudeCode, "locate", lambda self, hint: Path("/bin/true"))
     monkeypatch.setattr(ClaudeCode, "version", lambda self, binary: "2.1.333")
     monkeypatch.setattr(ClaudeCode, "capabilities", lambda self, vault, binary, version: DECLARED_CAPABILITIES)
-    _configure(vault, endpoint=server)
-    consent.consent(vault, "local")
+    _configure(vault, endpoint=server, model="inkling-2-mini")
+    _consent(vault, server)
     r = _check(vault, ClaudeCodeLocal())
     assert r is not None and r.code == "tier_too_low"
 
@@ -372,8 +446,8 @@ def test_a_run_that_reads_connectors_stays_on_claude_code(
     proven: None, vault: Path, server: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SCOUT_RUN_TYPE", "dreaming")
-    _configure(vault, endpoint=server)
-    consent.consent(vault, "local")
+    _configure(vault, endpoint=server, model="inkling-2-mini")
+    _consent(vault, server)
     r = _check(vault, ClaudeCodeLocal(), mode="dreaming")
     assert r is not None and r.code == "mode_needs_connectors"
 
@@ -393,6 +467,51 @@ def test_ping_and_context_window(server: str, closed_port: str) -> None:
     assert not down.up and down.models == ()
     assert local_endpoint.served_context_tokens(closed_port, timeout_s=2) is None
     assert not local_endpoint.ping("http://example.com").up  # refused before any request
+
+
+LOCAL_ROW = {"name": "qwen3:30b", "model": "qwen3:30b", "digest": "sha256:0a", "size": 18_000_000_000}
+
+
+@pytest.mark.parametrize(
+    ("body", "model", "why"),
+    [
+        ({"/props": PROPS}, "inkling-2-mini", None),  # llama-server: the file it loaded
+        ({"/api/tags": {"models": [LOCAL_ROW]}}, "qwen3:30b", None),  # Ollama: a model on this disk
+        ({"/api/tags": {"models": [{**LOCAL_ROW, "name": "qwen3:latest"}]}}, "qwen3", None),
+        ({"/api/tags": {"models": [{**LOCAL_ROW, "remote_host": "https://h.example.com"}]}}, "qwen3:30b", "h.example"),
+        ({"/api/tags": {"models": [{**LOCAL_ROW, "remote_model": "x"}]}}, "qwen3:30b", "another machine"),
+        # Can't tell is no: another model's row, a row with no file, a file nobody named, a gateway, nothing at all.
+        ({"/api/tags": {"models": [LOCAL_ROW]}}, "qwen3:8b", "doesn't say"),
+        ({"/api/tags": {"models": [{"name": "qwen3:30b", "digest": "", "size": ""}]}}, "qwen3:30b", "doesn't say"),
+        ({"/api/tags": {"models": ["qwen3:30b", None]}, "/props": {"model_path": " "}}, "qwen3:30b", "doesn't say"),
+        ({"/v1/models": {"data": [{"id": "gw", "owned_by": "openai"}]}}, "gw", "doesn't say"),
+        ({"/props": [1]}, "m", "doesn't say"),
+        ({"/props": PROPS}, "gemma4:cloud", "hosted model"),
+    ],
+)
+def test_the_server_must_say_it_runs_the_model_here(
+    server: str,
+    answers: Callable[[dict[str, object]], None],
+    body: dict[str, object],
+    model: str,
+    why: str | None,
+) -> None:
+    answers(body)
+    got = local_endpoint.why_not_local(server, model)
+    assert got is None if why is None else got is not None and why in got
+
+
+def test_nowhere_but_loopback_is_asked() -> None:
+    assert "plain http on this machine" in (local_endpoint.why_not_local("http://203.0.113.9:1", "m") or "")
+
+
+def test_a_redirect_is_not_followed(server: str, answers: Callable[[dict[str, object]], None]) -> None:
+    """The first request goes to loopback; a redirect could take the next one anywhere."""
+    answers({"/v1/models": f"-> {server}/else", "/props": f"-> {server}/else", "/else": {**PROPS, "data": []}})
+    status = local_endpoint.ping(server)
+    assert not status.up and "302" in status.detail
+    assert local_endpoint.served_context_tokens(server) is None
+    assert "doesn't say" in (local_endpoint.why_not_local(server, "m") or "")
 
 
 def test_auth_status_is_whether_the_server_answers(vault: Path, server: str) -> None:

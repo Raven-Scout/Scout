@@ -111,7 +111,8 @@ def _stub_scoutctl(
         f'echo "$*" >> "{calls}"\n'
         f'if [ "$1 $2" = "agent-runtime resolve" ]; then {answer}; fi\n'
         f'if [ "$1 $2 $3" = "agent-runtime home prepare" ]; then {home}; fi\n'
-        f'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] stub"; exit {check_rc}; fi\n'
+        'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] endpoint_unavailable: stub"; '
+        f"exit {check_rc}; fi\n"
         'if [ "$1 $2" = "model resolve" ]; then echo sonnet; exit 0; fi\n'
         f'if [ "$1 $2" = "sandbox profile" ]; then {sandbox}; fi\n'
         "exit 0\n",
@@ -261,6 +262,7 @@ def test_runner_check_refusal_records_skipped_runtime_and_never_launches(
     assert "refused here (exit 3" in _log(scout_dir)
     rows = _outcomes(scout_dir)
     assert rows and rows[-1]["outcome"] == "skipped_runtime"
+    assert rows[-1]["runtime_refusal"] == "endpoint_unavailable"
 
 
 @pytest.mark.parametrize(("name", "slot_key"), RUNNERS)

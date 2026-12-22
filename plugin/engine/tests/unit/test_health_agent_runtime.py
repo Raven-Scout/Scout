@@ -48,6 +48,21 @@ def test_a_refused_runtime_is_red(tmp_path: Path) -> None:
     assert _findings(tmp_path, rows).get("agent_runtime.refused") == "red"
 
 
+def test_a_refused_runtime_says_why_when_the_row_does(tmp_path: Path) -> None:
+    def summary(name: str, refusal: object) -> str:
+        rows = [_row(NOW - timedelta(hours=1), outcome="skipped_runtime", extra={"runtime_refusal": refusal})]
+        logs = tmp_path / name / ".scout-logs"
+        logs.mkdir(parents=True)
+        (logs / "run-outcomes.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        found = health.evaluate(tmp_path / name, now=NOW).findings
+        return next(f.summary for f in found if f.id == "agent_runtime.refused")
+
+    assert "didn't confirm that it runs the model itself" in summary("a", "model_not_local")
+    # A code without words, or anything else in a hand-edited row, gets the general sentence.
+    assert "its privacy gates aren't proven" in summary("b", "tier_too_low")
+    assert "its privacy gates aren't proven" in summary("c", ["model_not_local"])
+
+
 def test_a_run_after_the_refusal_clears_it(tmp_path: Path) -> None:
     rows = [_row(NOW - timedelta(hours=3), outcome="skipped_runtime"), _row(NOW - timedelta(hours=1))]
     assert "agent_runtime.refused" not in _findings(tmp_path, rows)

@@ -733,6 +733,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/run-outcome.sh.tmpl",),
     ),
     _v(
+        "SCOUT_RUNTIME_REFUSAL",
+        (
+            "The code of the last `[scout:agent-runtime]` refusal in the run log. run-outcome.sh passes it to its"
+            " ledger writer as `runtime_refusal` (`skipped_runtime` rows only)."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_RUN_AWAKE_S",
         (
             "The session's length in awake seconds, computed by the run script and recorded as `awake_s` in the "

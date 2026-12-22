@@ -4,18 +4,21 @@ Used by the ``claude-code-local`` runtime (``claude_code_local.py``) and by the 
 sessions (``tests/eval/harness/claude_shim.py``). The server is anything that speaks Anthropic's Messages API
 on loopback (llama.cpp's ``llama-server`` does: ``/v1/messages``). Scout doesn't start or stop it.
 
-The one rule here is :func:`loopback_endpoint`: plain http to a loopback host. A session on a local model
-carries the vault's text and no credential, and neither may go to another machine.
+Two rules. :func:`loopback_endpoint`: plain http to a loopback host. And :func:`why_not_local`: the server must
+say that it runs the model itself, because a server on this machine can pass a request on to a hosted model.
+A session on a local model carries the vault's text, and that may not go to another machine.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.parse import quote, urlsplit
 
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
 # What a local-model session presents as its key. Not a key: the server on loopback ignores it. Claude Code
@@ -25,6 +28,9 @@ ENDPOINT_VAR = "ANTHROPIC_BASE_URL"
 PING_TIMEOUT_S = 5.0
 # Below this a Scout session can't hold Claude Code's own prompt plus a phase's instructions.
 MIN_CONTEXT_TOKENS = 16_000
+# How Ollama names a model it runs in its cloud (https://docs.ollama.com/cloud/models): ``gemma4:cloud``,
+# ``gpt-oss:120b-cloud``. Only a quick answer with a clear reason: a list of today's spellings, not the protection.
+_HOSTED_NAME_RE = re.compile(r"[:-]cloud$", re.IGNORECASE)
 
 
 def loopback_endpoint(value: object) -> str:
@@ -53,17 +59,34 @@ def is_loopback(value: object) -> bool:
     return True
 
 
-def session_env(endpoint: str, model: str, *, context_tokens: int | None = None) -> dict[str, str]:
+def names_hosted_model(model: str) -> bool:
+    """Whether *model* is spelled like one a local server passes on to a hosted service (``…:cloud``)."""
+    return _HOSTED_NAME_RE.search(model.strip()) is not None
+
+
+def session_env(
+    endpoint: str,
+    model: str,
+    *,
+    context_tokens: int | None = None,
+    switches: Iterable[str] = (),
+    base_urls: Iterable[str] = (),
+) -> dict[str, str]:
     """What points a Claude Code session at the local server and at nothing else.
 
     The gate probe's own recipe (``gate_probe.probe_env``): every provider switch off, no proxy, none of
     claude's side traffic (telemetry, the updater, claude.ai's MCP servers). The small/fast model is the same
     local model, so no request names a model the server doesn't have. ``context_tokens`` is the server's real
     window: Claude Code assumes a far larger one for a model it doesn't know, and would overrun the server.
+
+    ``switches`` and ``base_urls`` are the provider switches and base-URL keys the claude binary and the settings
+    files name beyond the known ones (``gate_probe.provider_switches``, ``endpoint_keys``). Each switch is set to
+    "0" and each base URL to the endpoint, as the probe does, so a settings file can't turn one back on.
     """
     from scout.agent_runtimes import gate_probe
 
-    env = {k: "0" for k in gate_probe._KNOWN_PROVIDER_SWITCHES}
+    env = {k: "0" for k in {*gate_probe._KNOWN_PROVIDER_SWITCHES, *switches}}
+    env.update({k: loopback_endpoint(endpoint) for k in base_urls})
     env.update({k: "" for k in gate_probe._PROXY_VARS})
     env.update(NO_PROXY="*", no_proxy="*")
     env.update(gate_probe._QUIET_ENV)
@@ -105,9 +128,16 @@ class ServerStatus:
     detail: str
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: following one could take the request to another machine."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def _get_json(url: str, timeout_s: float) -> object:
     # No proxy, whatever the environment says: the request is for this machine.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     with opener.open(url, timeout=timeout_s) as resp:  # noqa: S310 - loopback http, checked by the caller
         return json.loads(resp.read(1_000_000).decode("utf-8"))
 
@@ -122,6 +152,51 @@ def ping(endpoint: str, *, timeout_s: float = PING_TIMEOUT_S) -> ServerStatus:
     rows = data.get("data") if isinstance(data, dict) else None
     ids = tuple(str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")) if isinstance(rows, list) else ()
     return ServerStatus(True, ids, "ok")
+
+
+def _ask(url: str, timeout_s: float) -> dict[str, Any]:
+    try:
+        data = _get_json(url, timeout_s)
+    except (OSError, ValueError, urllib.error.URLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def why_not_local(endpoint: str, model: str, *, timeout_s: float = PING_TIMEOUT_S) -> str | None:
+    """None when the server at *endpoint* says it runs *model* itself, else why not. Can't tell is a reason.
+
+    Two servers document an answer; any other (a proxy, a gateway) gives none, and is refused.
+
+    - Ollama, ``GET /api/tags``: a model that runs elsewhere has ``remote_model`` and ``remote_host``. One that runs
+      here has neither, and has the ``digest`` and ``size`` of the file it was loaded from.
+    - llama.cpp's ``llama-server``, ``GET /props``: ``model_path``, the file it loaded. In router mode the model is
+      named in the query and must be loaded already (``autoload=false``: a check loads nothing).
+
+    This is the server's own word. What holds a run to a server the owner chose is the owner's choice of it.
+    """
+    try:
+        base = loopback_endpoint(endpoint)
+    except ValueError as e:
+        return str(e)
+    if names_hosted_model(model):
+        return f"{model} is the name of a hosted model: the server would send the run to another machine"
+    want = model.strip().lower()
+    rows = _ask(f"{base}/api/tags", timeout_s).get("models")
+    for row in rows if isinstance(rows, list) else []:
+        names = {str(row.get(k)).lower() for k in ("name", "model")} if isinstance(row, dict) else set()
+        if not names & {want, f"{want}:latest"}:
+            continue
+        if row.get("remote_host") or row.get("remote_model"):
+            return f"the server at {base} runs {model} on another machine ({str(row.get('remote_host'))[:80]})"
+        if row.get("digest") and row.get("size"):
+            return None
+    path = _ask(f"{base}/props?model={quote(want)}&autoload=false", timeout_s).get("model_path")
+    if isinstance(path, str) and path.strip():
+        return None
+    return (
+        f"the server at {base} doesn't say that it runs {model} on this machine, and Scout doesn't guess "
+        "(llama-server and Ollama say so once the model is there)"
+    )
 
 
 def served_context_tokens(endpoint: str, *, timeout_s: float = PING_TIMEOUT_S) -> int | None:
@@ -145,7 +220,9 @@ __all__ = [
     "check_session_env",
     "is_loopback",
     "loopback_endpoint",
+    "names_hosted_model",
     "ping",
     "served_context_tokens",
     "session_env",
+    "why_not_local",
 ]

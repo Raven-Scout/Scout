@@ -59,7 +59,10 @@ is another vendor's. A local runtime's CLI is Claude Code, so it keeps the runne
 environment as `claude-code` does, with these removed: every `ANTHROPIC_*` variable,
 `CLAUDE_CODE_OAUTH_TOKEN` and every `CLAUDE_CODE_USE_*` provider switch. The adapter then
 adds the loopback endpoint, the dummy key, every provider switch set to `0`, empty proxy
-variables and the gate probe's "no side traffic" settings.
+variables and the gate probe's "no side traffic" settings. "Every provider switch" is the gate
+probe's list: the known ones, plus any `CLAUDE_CODE_USE_*` that the claude binary or a settings
+file (the user's, a managed one or the vault's) names. Every base URL such a file names is
+pointed at the endpoint too.
 
 `exec` then checks the finished environment itself (`local_endpoint.check_session_env`):
 the endpoint must be plain http on loopback, the key must be the dummy, and no Claude token
@@ -78,6 +81,29 @@ be started this way, never another binary passed as `--bin`.
 - **New code `endpoint_unavailable`.** A scheduled run is skipped when the settings are
   wrong or the server doesn't answer `GET /v1/models`. A stopped server is one skipped run,
   not a row of failed retries.
+- **New code `model_not_local`.** An address on this machine doesn't prove a model on this
+  machine: a server here can pass requests on to a hosted model. So the server has to say
+  that it runs the model itself, in the way its own documentation gives, and "can't tell" is
+  a refusal:
+  - Ollama's [`GET /api/tags`](https://docs.ollama.com/api/tags) gives a model that runs
+    elsewhere a `remote_model` and a `remote_host`. A model that runs here has neither, and
+    has the `digest` and `size` of its file.
+  - `llama-server`'s
+    [`GET /props`](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+    gives `model_path`, the file it loaded. In router mode the model must already be loaded.
+  - A name that ends in `:cloud` or `-cloud`
+    ([Ollama's cloud models](https://docs.ollama.com/cloud/models)) is refused before the
+    server is asked. That is a list of today's spellings, not the protection.
+
+  Any other server (a proxy, a gateway) is refused, even one that does run a local model.
+  Scout takes the server's word for it. Setting `OLLAMA_NO_CLOUD=1` for Ollama itself is a
+  second layer the owner can add.
+
+Scout's own requests to the server (these, the ping and the context window) follow no redirect
+and no proxy.
+
+The refusal's code goes into the run's ledger row (`runtime_refusal`), so run health says why
+the run was skipped.
 
 The other rules are unchanged and apply as they do to any runtime that isn't Anthropic's:
 
@@ -91,7 +117,9 @@ The other rules are unchanged and apply as they do to any runtime that isn't Ant
 - **claude.ai connectors.** They come with the owner's Claude sign-in, which this session
   never uses. MCP servers configured on the machine still load. This is why only
   research runs may use it.
-- **A real cost figure.** The usage rows count tokens; any dollar amount is not meaningful.
+- **A cost.** Nobody is billed for it. The run's usage row keeps its tokens and records $0 with
+  `cost_kind: "unpriced"`, whatever price Claude Code put in the transcript, so the budget
+  check, a retry's cap and the usage totals ignore it. The daily token ceiling counts it.
 - **A managed server.** Scout doesn't start, stop or size the model server.
 
 ## Open questions
@@ -111,14 +139,14 @@ The other rules are unchanged and apply as they do to any runtime that isn't Ant
 4. **Default timeout.** 45 minutes (90 for research) of awake time may be too short for a
    local model. The owner can raise it with `scoutctl agent-runtime set-limit`.
 5. **Run templates** still pass `--max-budget-usd` and name `SCOUT_AGENT_BIN` as claude;
-   the adapter ignores the cap. How the retry wrapper's budget bookkeeping treats a run
-   with no price has not been checked.
+   the adapter ignores the cap.
 
 ## Testing
 
 - `tests/unit/test_agent_runtime_claude_code_local.py`: registration, settings, model
   names, the launch line, the environment `exec` builds and refuses, the refusal rule, the
-  server ping, and the commands the runners call.
+  server's answers (from a stand-in on loopback), and the commands the runners call.
+- `tests/unit/test_run_cost.py`: a local run is unpriced and the budget check ignores it.
 - `tests/unit/test_eval_shim.py`: the local eval session's environment, the dummy-key
   guard, and non-loopback endpoints refused.
 - Not yet run: a full eval scenario against a live local model.
