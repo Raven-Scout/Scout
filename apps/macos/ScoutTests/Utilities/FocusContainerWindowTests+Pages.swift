@@ -1847,9 +1847,12 @@ extension FocusContainerWindowTests {
                                                   windowNumber: window.windowNumber, context: nil,
                                                   characters: "k", charactersIgnoringModifiers: "k",
                                                   isARepeat: false, keyCode: 40))
+        let before = window.firstResponder
         _ = window.performKeyEquivalent(with: event)
-        for _ in 0..<50 where !(window.firstResponder is NSText) { try await settle(100) }  // up to 5 s on CI
-        try #require(window.firstResponder is NSText, "Ask did not take the keys")
+        // Ask's own field, not the text box that held the keys before ⌘K (a comment box is an NSText too).
+        func inAsk() -> Bool { window.firstResponder is NSText && window.firstResponder !== before }
+        for _ in 0..<50 where !inAsk() { try await settle(100) }  // up to 5 s on CI
+        try #require(inAsk(), "Ask did not take the keys")
     }
 
     @Test("D types in Ask until Esc gives the action item page its keys back")

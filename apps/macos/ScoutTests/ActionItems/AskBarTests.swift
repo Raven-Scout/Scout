@@ -278,6 +278,8 @@ struct AskBarTests {
             let window = try await BriefingNoteWindow.open(view)
             defer { window.close() }
             let host = try #require(window.contentView)
+            // The page takes the keys once it is laid out: waited for, up to 5 s on CI's runner.
+            for _ in 0..<50 where !(window.firstResponder is DSFocusSinkView) { try await Task.sleep(for: .milliseconds(100)) }
             let page = try #require(window.firstResponder as? DSFocusSinkView)
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                                       timestamp: ProcessInfo.processInfo.systemUptime,
