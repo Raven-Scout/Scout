@@ -470,8 +470,9 @@ extension FocusContainerWindowTests {
             #expect(MeetingFile(text: afterPart).prep[1].body == "- Book the room")
             WindowEvents.type("Sam", in: setup.window)
             WindowEvents.press(Self.escape, in: setup.window)
-            try await settle(200)
-            #expect(setup.window.firstResponder !== notes)
+            // Waited for, not a fixed pause: CI's runner can take longer than 200 ms to move the keys.
+            let left = try await eventually { setup.window.firstResponder !== notes }
+            #expect(left, "Escape left the keys in the Notes")
             await setup.git.open()
             let saved = try await eventually { MeetingFile(text: setup.disk()).notes == "Sam" }
             try #require(saved, "the Notes were not saved:\n\(setup.disk())")
