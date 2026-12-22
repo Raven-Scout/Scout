@@ -78,7 +78,7 @@ Statuses used below: `Open` (not built on `main`), `Partly shipped` (partially o
 | [2026-12-08-sign-in-to-claude-again.md](plans/2026-12-08-sign-in-to-claude-again.md) | Re-authenticate Claude Code from Scout.app via `scoutctl auth login` | `Shipped` | `#956` (initial sign-in flow in `#901`) |
 | [2026-12-12-health-groups-step1.md](plans/2026-12-12-health-groups-step1.md) | Health groups step 1: group engine health findings by what they ask of the owner | `Shipped` | `#1045`; `plugin/engine/scout/health_groups.py` (parent design in open PR `#1038`) |
 
-## Specs (65)
+## Specs
 
 | Spec | Description | Status | Evidence |
 | --- | --- | --- | --- |
@@ -137,6 +137,7 @@ Statuses used below: `Open` (not built on `main`), `Partly shipped` (partially o
 | [2026-10-12-eval-harness-design.md](specs/2026-10-12-eval-harness-design.md) | Agent-behavior eval harness with fixture vault, scripted connectors, and comparison cache | `Shipped` | `#379`, `#382`, `#388`, `#395`, `#408`, `#411`, `#414`, `#415`, `#599` |
 | [2026-10-13-slot-model-selection-design.md](specs/2026-10-13-slot-model-selection-design.md) | Per-slot model selection for scheduled runs and eval model comparison | `Shipped` | `#460`, `#461`, `#462` |
 | [2026-10-27-action-items-plan-chip-design.md](specs/2026-10-27-action-items-plan-chip-design.md) | Separate `/scout-plan` markers from comments into a dedicated plan chip | `Shipped` | `#526` |
+| [2026-10-31-vault-access-for-agents-design.md](specs/2026-10-31-vault-access-for-agents-design.md) | Agents off the laptop: the `delegate:<id>` reader, filtered mirrors, the proposal inbox and its review, and `scoutctl mcp serve` | `Shipped` | `#625`, `#632`, `#633`, `#636`, `#678`, `#718`, `#725`, `#735`, `#738`, `#741`, `#853`, `#1043`, `#1048` (`dismiss` and `rename-topic` proposals not built) |
 | [2026-11-15-run-write-sandbox-design.md](specs/2026-11-15-run-write-sandbox-design.md) | Phase 1c OS-level write sandbox around scheduled runs | `Shipped` | `#642` (backend interface refactored in `#1065`) |
 | [2026-11-16-run-brokers-design.md](specs/2026-11-16-run-brokers-design.md) | Phase 1d commit broker and send-only Telegram broker for scheduled runs | `Shipped` | `#648` |
 | [2026-11-16-runtime-agnostic-phase0-findings.md](specs/2026-11-16-runtime-agnostic-phase0-findings.md) | Phase 0 spike findings evaluating non-Claude agent CLIs for runtime-agnostic Scout | `Shipped` | Completed Phase 0 spike record (not product code; informed `#814`, `#838`, `#898`–`#909`) |
