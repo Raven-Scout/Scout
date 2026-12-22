@@ -3,9 +3,11 @@ from __future__ import annotations
 import io
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from scout.replay.events import ReplayEvent
 from scout.replay.pacing import schedule
-from scout.replay.render import layout, play, to_ansi, to_svg
+from scout.replay.render import layout, lines_of, play, to_ansi, to_svg
 
 EVENTS = [
     ReplayEvent(
@@ -86,13 +88,36 @@ def test_layout_lines() -> None:
 
 
 def test_ansi_no_color_has_no_escapes() -> None:
-    assert "\x1b" not in to_ansi(layout(EVENTS[3]), color=False, width=200)
-    assert "\x1b[38;5;203m" in to_ansi(layout(EVENTS[5]), color=True, width=200)
+    assert "\x1b" not in to_ansi(layout(EVENTS[3]), color=False)
+    assert "\x1b[38;5;203m" in to_ansi(layout(EVENTS[5]), color=True)
 
 
 def test_truncates_to_width() -> None:
-    line = to_ansi(layout(EVENTS[3]), color=False, width=30)
+    (line,) = (to_ansi(spans, color=False) for spans in lines_of(EVENTS[3], 30))
     assert len(line) == 30 and line.endswith("…")
+
+
+@pytest.mark.parametrize("width", [20, 40, 80, 116, 200])
+def test_the_totals_are_never_cut(width: int) -> None:
+    data = {**EVENTS[-1].data, "status": "failed", "unclear": 12, "reads_known": "some", "guess": 1, "left_out": True}
+    end = ReplayEvent(9.0, "end", data)
+    out = io.StringIO()
+    play([end], seconds=0.0, out=out, color=False, width=width, sleep=lambda _: None)
+    drawn = out.getvalue().splitlines()[1:]
+    assert all(len(line) <= width for line in drawn) and (len(drawn) > 1) == (width < 200)
+    if width > 20:  # nothing is left out or broken in the middle
+        assert "".join(line + " " for line in drawn).split() == _text(end).split()
+    if width == 116:
+        rows = ET.fromstring(to_svg([end])).findall("{http://www.w3.org/2000/svg}text")
+        assert ["".join(row.itertext()).rstrip() for row in rows] == drawn and rows[0].get("y") != rows[1].get("y")
+
+
+def test_a_guess_says_how_many() -> None:
+    assert "1 commit (a guess)" in _end(commits=1, guess=1) and "3 commits (2 a guess)" in _end(commits=3, guess=2)
+    head = EVENTS[0]
+    some, every = (_text(ReplayEvent(0.0, "run", {**head.data, "guess": g})) for g in ("some", "all"))
+    assert "· some of its commits are a guess ·" in some and "· its commits are a guess ·" in every
+    assert "guess" not in _text(head) and "guess" not in _end()
 
 
 def test_svg_is_valid_xml_and_escaped() -> None:
@@ -107,7 +132,7 @@ def test_svg_is_valid_xml_and_escaped() -> None:
 
 def test_control_characters_never_reach_output() -> None:
     hostile = ReplayEvent(1.0, "commit", {"sha": "abc\x1b[2J", "subject": "wipe\x00\x0bthe\x1b]0;x\x07screen"})
-    line = to_ansi(layout(hostile), color=False, width=200)
+    line = to_ansi(layout(hostile), color=False)
     assert not any(ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in line)
     ET.fromstring(to_svg([EVENTS[0], hostile, EVENTS[-1]]))  # still well-formed XML
 
@@ -138,6 +163,8 @@ def test_a_failed_call_says_so_in_words() -> None:
     merge = {"connector": "github", "what": "pr merge", "error": "failed"}
     assert _text(ReplayEvent(1.0, "send", merge)) == " +00:01  send   github     failed: pr merge"  # never "sent"
     assert _text(ReplayEvent(1.0, "read", {**merge, "error": "no result"})).endswith("no result: pr merge")
+    left = ReplayEvent(1.0, "send", {"connector": "github", "error": "may not have run or may have failed"})
+    assert _text(left).endswith("github     may not have run or may have failed")  # saved: no target, no colon
     assert _text(ReplayEvent(1.0, "send", {**merge, "error": ""})) == " +00:01  sent   github     pr merge"
     assert _text(ReplayEvent(1.0, "draft", {"connector": "gmail", "what": "x"})) == " +00:01  draft  gmail      x"
 
@@ -147,6 +174,9 @@ def test_the_end_line_leads_with_what_went_wrong() -> None:
         " run timeout · 1 call failed · 2 calls unclear · 2m22s · 2 connectors"
     )
     assert "failed" not in _end() and "ok" not in _end(status="ok")
+    assert _end(status="skipped_lock").startswith(" run skipped lock · 2m22s")
+    assert _end(left_out=True).endswith(" · some left out") and "left out" not in _end()
+    assert "what it read is unknown" in _end(reads_known="some", connectors=0, reads=0)
     why = _end(items="no earlier list to compare")
     assert "no earlier list to compare" in why and " new" not in why
     assert "2 claims (1 contradicted, 1 stale)" in _end(marked={"contradicted": 1, "stale": 1})
@@ -159,7 +189,7 @@ def test_a_source_count_gets_no_tick_and_no_colour() -> None:
 
 
 def test_text_that_hides_or_breaks_is_never_drawn() -> None:
-    bad = "\u202e\u2066\u200b\u2028\ufeff\ufffe\uffff\ud83d\U0001ffff"
+    bad = "\u202e\u2066\u200b\u2028\ufeff\ufffe\uffff\ud83d\U0001ffff\xad\u3164\ufe00\U000e0041\U000e007f\U000e0100"
     event = ReplayEvent(1.0, "claim", {"tag": "cited", "sources": 1, "text": f"a{bad}b 👩\u200d💻", "note": "n"})
     assert "ab 👩\u200d💻" in _text(event)
     ET.fromstring(to_svg([event]).encode("utf-8"))

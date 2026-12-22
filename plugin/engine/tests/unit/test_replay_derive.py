@@ -166,7 +166,11 @@ def test_a_failed_call_is_not_a_read_or_a_write(tmp_path: Path) -> None:
     (gmail,) = [e for e in events if e.data.get("connector") == "gmail"]
     assert gmail.data["error"] == "failed"
     assert {e.t for e in events if e.kind == "claim"} == {40.0}  # not the edit that failed
-    assert [e.data.get("error") for e in events if e.kind == "send"] == ["may have failed", None, "no result"]
+    assert [e.data.get("error") for e in events if e.kind == "send"] == [
+        "may not have run or may have failed",
+        None,
+        "no result",
+    ]
 
 
 @pytest.mark.parametrize("step", ["run", "session"])
@@ -232,6 +236,9 @@ def test_only_a_harness_sample_is_recorded(tmp_path: Path) -> None:
         meta.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(LookupError, match="not a sample from the eval harness"):
             derive_eval_result(result)
+    meta.write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(LookupError, match="not a sample from the eval harness"):
+        derive_eval_result(result)
     meta.write_text(json.dumps(good), encoding="utf-8")
     _git(result / "vault", "checkout", "-q", "--orphan", "own")
     _git(result / "vault", "commit", "-q", "-m", "my vault")

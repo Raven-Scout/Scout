@@ -13,7 +13,9 @@
 #   docs/demo/replay/replay-demo.jsonl   the run's replay events (what the run did, nothing added)
 #   docs/assets/scout-replay.svg         the same events as a looping animated SVG
 # and test_replay_demo.py checks both: the events name no real person or org, and the SVG is
-# exactly what the renderer makes from the events.
+# exactly what the renderer makes from the events. `scoutctl replay play` shows a recording's text only
+# when it is this demo, known by its sha256 (DEMO_SHA256 in plugin/engine/scout/replay/saved.py), so a
+# new recording needs its new hash there: the script prints it.
 #
 # Read the events before committing them: the replay shows whatever the run did, including what
 # it got wrong. Never retake a run just to make the replay look better.
@@ -38,5 +40,7 @@ EVENTS="$REPO/docs/demo/replay/replay-demo.jsonl"
 SVG="$REPO/docs/assets/scout-replay.svg"
 cd "$ENGINE"
 PYTHONPATH="$ENGINE" "$PY" -m scout replay record --eval-result "$RESULT" -o "$EVENTS" --force
-PYTHONPATH="$ENGINE" "$PY" -m scout replay play "$EVENTS" --svg "$SVG" --force
-PYTHONPATH="$ENGINE" "$PY" -m scout replay play "$EVENTS" --seconds 1
+PYTHONPATH="$ENGINE" "$PY" -c 'import sys; from pathlib import Path; from scout.replay.events import read_events
+from scout.replay.render import to_svg
+Path(sys.argv[2]).write_text(to_svg(read_events(Path(sys.argv[1]))), encoding="utf-8")' "$EVENTS" "$SVG"
+echo "DEMO_SHA256 = \"$(shasum -a 256 "$EVENTS" | cut -d" " -f1)\""
