@@ -2,9 +2,10 @@
   (`engine/scout/agent_runtimes/claude_code_local.py`, `local_endpoint.py`). It is Claude Code, with its hooks and
   the same gate probe, pointed at a model server on loopback that speaks Anthropic's Messages API (llama.cpp's
   `llama-server` does). Design: `docs/superpowers/specs/2026-12-12-local-model-runtime-design.md`.
-  - Off unless you opt in: set `agent_runtimes.claude-code-local.endpoint` and `.model` in `scout-config.yaml`, run
-    `scoutctl privacy consent-provider local`, and give a research slot `agent_runtime: claude-code-local` (only run
-    kinds that read no claude.ai connectors may leave Claude Code).
+  - Off unless you opt in: run `scoutctl privacy consent-provider local --endpoint http://127.0.0.1:<port> --model
+    <name>`, and give a research slot `agent_runtime: claude-code-local` (only run kinds that read no claude.ai
+    connectors may leave Claude Code). The server and the model are kept in a record runs can't write, and a run
+    whose settings name another is skipped (`local_target_changed`).
   - The endpoint must be plain http on this machine. The session carries a dummy key and never your Claude sign-in,
     and `agent-runtime exec` refuses to start anything else.
   - A run is skipped when the server isn't answering (`endpoint_unavailable`), or doesn't say that it runs the model

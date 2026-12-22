@@ -33,12 +33,22 @@ Claude Code to drive it through `ANTHROPIC_BASE_URL`. No new agent CLI has to be
 
 ## Settings
 
+The owner names the server and the model when they consent, and both go into the owner-only
+consent record (`~/.local/state/scout/provider-consent.json`), which a run can't write:
+
+```bash
+scoutctl privacy consent-provider local --endpoint http://127.0.0.1:9931 --model inkling-2-mini
+```
+
+Nothing is taken from `scout-config.yaml` for this, since a run can write that file. The
+command to change the server or the model is the same one, and it is a new consent.
+
 ```yaml
 agent_runtimes:
   claude-code-local:
-    endpoint: http://127.0.0.1:9931   # required; plain http on loopback only
-    model: inkling-2-mini             # required here, on the slot, or in SCOUT_MODEL
     context_tokens: 65536             # optional; else the server's /props answer
+    endpoint: http://127.0.0.1:9931   # optional; must be the recorded one
+    model: inkling-2-mini             # optional; must be the recorded one
 ```
 
 A slot opts in with `agent_runtime: claude-code-local` in `.scout-state/schedule.yaml`.
@@ -72,9 +82,13 @@ be started this way, never another binary passed as `--bin`.
 ### 2. The refusal rule (`check.evaluate`)
 
 - **Consent is still required.** The provider id is `local`, so a run is refused
-  (`provider_not_consented`) until the owner runs `scoutctl privacy consent-provider local`.
-  The record lives outside the vault, where a run can't write it, so a run can't switch a
-  later run to a local model on its own.
+  (`provider_not_consented`) until the owner runs `scoutctl privacy consent-provider local`
+  with a server and a model. The record lives outside the vault, where a run can't write it,
+  so a run can't switch a later run to a local model on its own.
+- **New code `local_target_changed`.** The run uses the recorded server and model or doesn't
+  start. When `scout-config.yaml`, the slot's `model:` or `SCOUT_MODEL` names another one, the
+  run is skipped, and run health says so. It is never switched to either. This record is the
+  real protection; the checks on names and on the server's answers below catch mistakes.
 - **`local_only_unenforced` doesn't apply.** That rule exists because local-only paths
   can't yet be kept from another provider. A model on this machine is not another
   provider, so there is nothing to keep back.
@@ -130,10 +144,8 @@ The other rules are unchanged and apply as they do to any runtime that isn't Ant
    usable verdicts is untested. If auto mode is unavailable, `-p` denies anything that
    needs approval, which fails closed. A first live test did not finish (the machine was
    overloaded), so this is unresolved.
-2. **The endpoint is in a file a run can write.** A run could repoint
-   `agent_runtimes.claude-code-local.endpoint` at another loopback port. It can't leave
-   loopback, but a local proxy listening there could forward elsewhere. Moving the endpoint
-   into the owner-only record next to the consent would close this.
+2. **One server and one model per vault.** Two slots can't use two local models. Nothing
+   needs that yet.
 3. **Tool-list size.** A real vault's MCP tool list may not fit a 40–65k-token window.
    Tool search may help; it is untested with an unknown model ID.
 4. **Default timeout.** 45 minutes (90 for research) of awake time may be too short for a

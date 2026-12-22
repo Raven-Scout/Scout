@@ -6,13 +6,23 @@ Code's own, unchanged. What differs is where the model requests go: ``ANTHROPIC_
 loopback (``scout.agent_runtimes.local_endpoint``), the key is a dummy, and the owner's Claude login is never
 handed to the session.
 
+**The owner names the server and the model**, once, in the owner-only consent record
+(``scout.agent_runtimes.consent``)::
+
+    scoutctl privacy consent-provider local --endpoint http://127.0.0.1:9931 --model inkling-2-mini
+
+``scout-config.yaml``, a slot's ``model:`` and ``SCOUT_MODEL`` are all things a run could change, so they decide
+nothing here: each may be left out, and one that names another server or model refuses the run
+(``local_target_changed``). That record is the real protection. The checks on a model's name and on what the
+server says of it (``local_endpoint``) catch a mistake; they can't hold a run to what the owner chose.
+
 Settings, in ``scout-config.yaml``::
 
     agent_runtimes:
       claude-code-local:
-        endpoint: http://127.0.0.1:9931   # required; plain http on loopback only
-        model: inkling-2-mini             # the name the server serves; required (here, a slot, or SCOUT_MODEL)
         context_tokens: 65536             # optional; else the server's own answer (llama-server's /props)
+        endpoint: http://127.0.0.1:9931   # optional; must be the recorded one
+        model: inkling-2-mini             # optional; must be the recorded one
 
 What a run on it doesn't have:
 
@@ -35,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import models
-from scout.agent_runtimes import gate_probe, local_endpoint
+from scout.agent_runtimes import consent, gate_probe, local_endpoint
 from scout.agent_runtimes.base import Capability, Launch, ProcessMarkers, RunRequest, RuntimeAuth
 from scout.agent_runtimes.claude_code import DECLARED_CAPABILITIES as CLAUDE_DECLARED
 from scout.agent_runtimes.claude_code import MARKER_ENV, ClaudeCode
@@ -56,10 +66,15 @@ MARKER_WORDS: tuple[str, ...] = ("--permission-mode", "--name", "-p")
 _MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._:\-]{0,80}$")
 _CLAUDE_RE = re.compile(r"^claude-")
 
-_NO_DEFAULT = (
-    f"the {RUNTIME_ID} runtime has no default model: set agent_runtimes.{RUNTIME_ID}.model in scout-config.yaml "
-    "to the name your local server serves (llama-server's --alias)"
+CONSENT_COMMAND = "scoutctl privacy consent-provider local --endpoint http://127.0.0.1:<port> --model <name>"
+_NO_TARGET = (
+    f"no server and model are recorded for the {RUNTIME_ID} runtime on this vault: {CONSENT_COMMAND} "
+    "(the name your local server serves, llama-server's --alias)"
 )
+
+
+class TargetChanged(ConfigError):
+    """A setting names another server or model than the one the owner consented to."""
 
 
 @dataclass(frozen=True)
@@ -74,17 +89,39 @@ def _block(vault: Path | None) -> Mapping[str, Any]:
     return runtimes_config(vault).get(RUNTIME_ID) or {}
 
 
+def _target(vault: Path | None) -> consent.LocalTarget:
+    from scout import paths
+
+    target = consent.local_target(vault if vault is not None else paths.data_dir())
+    if target is None:
+        raise ConfigError(_NO_TARGET)
+    return target
+
+
+def _changed(what: str, value: str, recorded: str) -> TargetChanged:
+    return TargetChanged(
+        f"{what} names {value}, but you consented to {recorded}. Put it back, or consent to the new one: "
+        f"{CONSENT_COMMAND}"
+    )
+
+
 def settings(vault: Path | None) -> LocalSettings:
-    """``agent_runtimes.claude-code-local`` from scout-config.yaml. ConfigError names what is missing or wrong."""
+    """The recorded endpoint, and ``agent_runtimes.claude-code-local``'s context window. ConfigError names what is
+    missing or wrong; :class:`TargetChanged` when scout-config.yaml names another server."""
     where = f"scout-config.yaml agent_runtimes.{RUNTIME_ID}"
     block = _block(vault)
-    raw = block.get("endpoint")
-    if raw is None:
-        raise ConfigError(f"{where}.endpoint is not set (your local model server, e.g. http://127.0.0.1:9931)")
+    target = _target(vault)
     try:
-        endpoint = local_endpoint.loopback_endpoint(raw)
+        endpoint = local_endpoint.loopback_endpoint(target.endpoint)
     except ValueError as e:
-        raise ConfigError(f"{where}.endpoint: {e}") from e
+        raise ConfigError(f"the recorded server: {e}") from e
+    if (raw := block.get("endpoint")) is not None:
+        try:
+            configured = local_endpoint.loopback_endpoint(raw)
+        except ValueError as e:
+            raise ConfigError(f"{where}.endpoint: {e}") from e
+        if configured != endpoint:
+            raise _changed(f"{where}.endpoint", configured, endpoint)
     tokens = block.get("context_tokens")
     if tokens is not None and (
         isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < local_endpoint.MIN_CONTEXT_TOKENS
@@ -114,6 +151,7 @@ class ClaudeCodeLocal(ClaudeCode):
     declared_capabilities = DECLARED_CAPABILITIES
     # The skills run inside the owner's own Claude Code session, as for claude-code: nothing for check to add.
     interactive_host = True
+    consent_command = CONSENT_COMMAND  # what check tells the owner to run
 
     def auth_status(self, binary: Path) -> RuntimeAuth:
         """No sign-in: "signed in" here means the local server answers."""
@@ -133,6 +171,7 @@ class ClaudeCodeLocal(ClaudeCode):
     ) -> tuple[str, str] | None:
         """Why a run of *slot* can't start here, as (refusal code, reason), or None.
 
+        ``local_target_changed``: a setting names another server or model than the owner consented to.
         ``endpoint_unavailable``: the settings are wrong, or the server isn't answering. ``model_not_local``: the
         server runs the model on another machine, or doesn't say. ``model`` is the run's (``exec`` has it on its
         command line); without it, the one ``model resolve`` would give the slot.
@@ -143,8 +182,9 @@ class ClaudeCodeLocal(ClaudeCode):
             endpoint = settings(vault).endpoint
             if model is None:
                 model = resolve_model_for(vault, slot, self.id, environ=environ).model
-            else:
-                model = self.validate_model(model, where="the run's model")
+            model = self._recorded_model(vault, model)
+        except TargetChanged as e:
+            return "local_target_changed", str(e)
         except ConfigError as e:
             return "endpoint_unavailable", str(e)
         status = local_endpoint.ping(endpoint)
@@ -175,7 +215,16 @@ class ClaudeCodeLocal(ClaudeCode):
         raise ConfigError(f"{where}: model {value!r} isn't a local model name (letters, digits, . _ : -)")
 
     def default_model(self) -> str:
-        raise ConfigError(_NO_DEFAULT)
+        """The recorded model (of the vault the command runs on: the one ``settings(None)`` reads)."""
+        return _target(None).model
+
+    def _recorded_model(self, vault: Path, model: str) -> str:
+        """*model*, normalised, when it is the one the owner consented to; else :class:`TargetChanged`."""
+        name = self.validate_model(model, where="the run's model")
+        recorded = _target(vault).model
+        if name != recorded:
+            raise _changed("the run's model (the slot, SCOUT_MODEL or scout-config.yaml)", name, recorded)
+        return name
 
     def known_models(self) -> tuple[str, ...]:
         return ()
@@ -192,7 +241,7 @@ class ClaudeCodeLocal(ClaudeCode):
         binary = req.binary or self.locate(None)
         if binary is None:
             raise FileNotFoundError("claude not found (pass --bin, or install Claude Code)")
-        model = self.validate_model(req.model, where="the run's model")
+        model = self._recorded_model(req.vault, req.model)
         conf = settings(req.vault)
         tokens = conf.context_tokens or local_endpoint.served_context_tokens(conf.endpoint)
         env = dict(MARKER_ENV)
@@ -219,8 +268,10 @@ __all__ = [
     "NOT_LOCAL",
     "PROVIDER",
     "RUNTIME_ID",
+    "CONSENT_COMMAND",
     "RUN_FLAGS",
     "ClaudeCodeLocal",
     "LocalSettings",
+    "TargetChanged",
     "settings",
 ]

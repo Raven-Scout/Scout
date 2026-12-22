@@ -26,6 +26,8 @@
   can keep local-only paths from it (§8.4; lifted in Phase 2). Not a local runtime
   (``registry.LOCAL_RUNTIMES``, spec 2026-12-12): its model is on this machine, so
   there is nothing to keep back; it still needs the owner's consent (provider ``local``).
+- ``local_target_changed``: a setting names another local server or model than the one the
+  owner consented to (the adapter's ``preflight``). Scheduled runs only.
 - ``endpoint_unavailable``: a local runtime's settings are wrong, or its model server
   isn't answering (the adapter's ``preflight``). Scheduled runs only.
 - ``model_not_local``: the local server says it runs the model on another machine, or
@@ -64,6 +66,7 @@ REFUSAL_CODES = (
     "provider_not_consented",
     "sandbox_not_enforced",
     "local_only_unenforced",
+    "local_target_changed",
     "endpoint_unavailable",
     "model_not_local",
     "token_ceiling",
@@ -228,7 +231,7 @@ def evaluate(
                     tier,
                     "provider_not_consented",
                     f"the owner hasn't consented to sending this vault to {runtime.provider} "
-                    f"(scoutctl privacy consent-provider {runtime.provider})",
+                    f"({getattr(runtime, 'consent_command', f'scoutctl privacy consent-provider {runtime.provider}')})",
                 )
             # Another vendor's CLI runs only inside Scout's run sandbox (#889 review, S4): the runners skip such a run
             # (skipped_sandbox) and exec refuses it too; this is the refusal rule's own line. The runner's check runs

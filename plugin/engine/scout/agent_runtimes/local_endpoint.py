@@ -29,7 +29,8 @@ PING_TIMEOUT_S = 5.0
 # Below this a Scout session can't hold Claude Code's own prompt plus a phase's instructions.
 MIN_CONTEXT_TOKENS = 16_000
 # How Ollama names a model it runs in its cloud (https://docs.ollama.com/cloud/models): ``gemma4:cloud``,
-# ``gpt-oss:120b-cloud``. Only a quick answer with a clear reason: a list of today's spellings, not the protection.
+# ``gpt-oss:120b-cloud``. Only a quick answer with a clear reason: a list of today's spellings.
+# The protection is the owner-only record of the server and model they consented to (``consent.LocalTarget``).
 _HOSTED_NAME_RE = re.compile(r"[:-]cloud$", re.IGNORECASE)
 
 
@@ -172,7 +173,7 @@ def why_not_local(endpoint: str, model: str, *, timeout_s: float = PING_TIMEOUT_
     - llama.cpp's ``llama-server``, ``GET /props``: ``model_path``, the file it loaded. In router mode the model is
       named in the query and must be loaded already (``autoload=false``: a check loads nothing).
 
-    This is the server's own word. What holds a run to a server the owner chose is the owner's choice of it.
+    This is the server's own word. What holds a run to a server the owner chose is ``consent.LocalTarget``.
     """
     try:
         base = loopback_endpoint(endpoint)

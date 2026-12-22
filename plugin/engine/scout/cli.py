@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from scout.agent_runtimes.base import AgentRuntime
+    from scout.agent_runtimes.consent import LocalTarget as _LocalTarget
     from scout.repo_sync import AgnesHost
     from scout.scripts.bootstrap import BootstrapConfig
 
@@ -6000,8 +6001,10 @@ def _register_privacy() -> None:
         if as_json:
             typer.echo(_json.dumps([{"provider": r.provider, "consented_at": r.consented_at} for r in rows]))
             return
+        target = consent.local_target(_paths.data_dir())
         for r in rows:
-            typer.echo(f"{r.provider}\t{r.consented_at or 'default'}")
+            on = f"\t{target.model} at {target.endpoint}" if r.provider == consent.LOCAL and target else ""
+            typer.echo(f"{r.provider}\t{r.consented_at or 'default'}{on}")
 
     def _owner_only(verb: str) -> None:
         from scout.scripts.privacy_migrate import headless_reason
@@ -6011,15 +6014,35 @@ def _register_privacy() -> None:
             typer.echo(f"refused: {why}. Only the owner may {verb} a provider; nothing was changed.", err=True)
             raise typer.Exit(2)
 
+    def _is_local(provider: str) -> bool:
+        from scout.agent_runtimes import consent
+
+        return provider.strip().lower() == consent.LOCAL
+
+    def _local_target(endpoint: str, model: str) -> _LocalTarget:
+        """What the owner typed, checked. Nothing is taken from scout-config.yaml, which a run can write."""
+        from scout.agent_runtimes import consent, local_endpoint
+        from scout.agent_runtimes.claude_code_local import CONSENT_COMMAND, ClaudeCodeLocal
+
+        if not endpoint or not model:
+            raise ValueError(f"name the server and the model: {CONSENT_COMMAND}")
+        name = ClaudeCodeLocal().validate_model(model, where="--model")
+        return consent.LocalTarget(local_endpoint.loopback_endpoint(endpoint), name)
+
     @privacy_app.command("consent-provider")
     def cli_privacy_consent_provider(
-        provider: str = typer.Argument(..., help="The provider id, e.g. openai, google, xai."),
+        provider: str = typer.Argument(..., help="The provider id, e.g. openai, google, xai, or local."),
+        endpoint: str = typer.Option("", "--endpoint", help="For local: your model server, http://127.0.0.1:<port>."),
+        model: str = typer.Option("", "--model", help="For local: the model's name on that server."),
     ) -> None:
         """Let runs on this vault send its content to PROVIDER. The owner only, never a run (exit 2).
 
         Recorded with the time in ~/.local/state/scout/provider-consent.json, which runs can't write.
         A `privacy.providers` list in scout-config.yaml, if you keep one, must name it too.
         Local-only paths never go to a provider other than Anthropic, consent or not.
+
+        `local` (a model on this machine) needs --endpoint and --model, and both are recorded: a run uses that
+        server and that model or doesn't start. To change either, run this again.
         """
         from scout import paths as _paths
         from scout.agent_runtimes import consent
@@ -6027,16 +6050,18 @@ def _register_privacy() -> None:
         _owner_only("consent to")
         vault = _paths.data_dir()
         try:
-            at = consent.consent(vault, provider)
+            target = _local_target(endpoint, model) if endpoint or model or _is_local(provider) else None
+            at = consent.consent(vault, provider, target=target)
             overlay = consent.overlay_providers(vault)
-        except ValueError as e:
+        except (ValueError, ConfigError) as e:
             typer.echo(f"error: {e}", err=True)
             raise typer.Exit(1) from e
         name = provider.strip().lower()
         if not at:
             typer.echo(f"{name}: always allowed (Claude Code's provider)")
             return
-        typer.echo(f"consented: {name} at {at}")
+        on = f" ({target.model} at {target.endpoint})" if target is not None else ""
+        typer.echo(f"consented: {name}{on} at {at}")
         if overlay is not None and name not in overlay:
             typer.echo(f"note: scout-config.yaml privacy.providers doesn't list {name}, so runs still may not use it.")
 
