@@ -110,6 +110,53 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
 enforces it). It says nothing about who may read a note, so :func:`classify`
 never looks at it and no label depends on it. Delegate mirrors keep it too,
 except for a delegate set to ``ignore_sync_only: true``.
+
+Rules this module always keeps. ``tests/unit/test_privacy_properties.py`` checks each one on
+thousands of generated cases seeded from the contract corpus; a change that breaks one is a
+privacy bug, not a reason to reword the rule.
+
+- R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
+  policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
+- R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse, is private
+  (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
+  ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
+- R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
+  effective ``federation_scope`` and ``ceiling`` ``none``.
+- R4 Sharing stays inside its bounds: the effective scope never passes the label's ceiling,
+  never admits anyone the note (or its folder default) didn't ask for, is ``none`` while
+  ``federation.enabled`` is false, and a note's own ``federation_scope: none`` beats every
+  default. :func:`cap_scope` only narrows.
+- R5 Marking a note ``visibility: private`` or ``federation_scope: none``, or the note becoming
+  unreadable, never lets a reader see it who couldn't before and never widens its scope.
+- R6 Narrowing the overlay never exposes more: adding a ``local_only_add`` glob, a
+  ``visibility_defaults`` private entry in front, a ``federation_ceilings`` ``none`` entry in
+  front or a delegate ``never`` glob; turning ``federation.enabled``, ``include_private`` or
+  ``profile: owner`` off; or removing a delegate.
+- R7 No overlay changes these engine limits: ``local_only.always``, ``sync_allow`` and
+  ``visibility_forced_private`` stay the engine's, ``local_only.default`` only grows, no engine
+  shared surface becomes ``owner_only`` (nor does one the overlay lists in both classes), and no
+  folder ceiling rises above the engine's. (``visibility_defaults`` is the owner's to set either
+  way: an entry there may make an engine path default ``normal``.)
+- R8 Readers nest: ``owner`` sees every file; whatever ``elsewhere`` sees, ``autonomous`` sees; a
+  delegate that doesn't see private notes sees no more than ``elsewhere``; ``include_private``
+  and the owner's trust only add. An unlisted delegate, an ``agent:`` reader, any other id and
+  every delegate when no policy is given see nothing.
+- R9 Some files reach no delegate under any grant, nor ``elsewhere``: machine plumbing
+  (``local_only.always`` less ``sync_allow``), the phone inbox (:data:`DELEGATE_NEVER`), agent
+  text (:data:`AGENT_TEXT_PREFIX`; only ``owner`` sees it), shared-in notes, an agent's
+  unpromoted text, and a delegate's own ``never`` globs in any letter case.
+- R10 A file under ``visibility_forced_private`` is private and unshared whatever it says.
+- R11 Order means nothing where the input is a set: frontmatter key order, the overlay's key
+  order, ``local_only_add``, ``shared_files_add``, the ``delegates`` order and each ``never``
+  list change no label and no reader's view. (``visibility_defaults``, ``federation_defaults``
+  and ``federation_ceilings`` are first-match lists, so their order does matter.)
+- R12 A private note (by its own frontmatter, a path default or a forced folder) is seen by no
+  reader but ``owner``, ``autonomous`` and a listed delegate with ``include_private: true`` or
+  that is the owner's own agent (``profile: owner`` and the owner's grant). Never ``elsewhere``.
+- R13 Every file a ``local_only_add`` glob matches is local-only, and a local-only file is seen by
+  no reader but ``owner``, ``autonomous`` and the owner's own agent. Never ``elsewhere``.
+- R14 A note with a ``delegate_scope`` is seen by no delegate it doesn't name, whatever that
+  delegate is granted; an empty or malformed value names none.
 """
 
 from __future__ import annotations
@@ -141,9 +188,10 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 7
+CLASSIFIER_VERSION = 8
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -1094,13 +1142,22 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
 
 
+def _fold_each(text: str) -> str:
+    """``text`` with each character's case folded on its own, so its length never changes and a ``?`` in a glob
+    still stands for one character of the path (:func:`_fold` turns ``ß`` into ``ss``)."""
+    return "".join(next((f for f in (c.casefold(), c.lower()) if len(f) == 1), c) for c in text)
+
+
 def never_matches(rule: DelegateRule, rel: str) -> bool:
-    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded. ``never`` only
-    narrows, so a fold that matches where the disk wouldn't only hides more."""
+    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded, as a whole and
+    character by character. ``never`` only narrows, so a fold that matches where the disk wouldn't only hides
+    more."""
     if not rule.never:
         return False
-    folded = _fold(rel)
-    return any(glob_match(_fold(g), folded) or glob_match(g, rel) for g in rule.never)
+    folded, each = _fold(rel), _fold_each(rel)
+    return any(
+        glob_match(_fold(g), folded) or glob_match(_fold_each(g), each) or glob_match(g, rel) for g in rule.never
+    )
 
 
 class _Unparseable(Exception):
@@ -1297,9 +1354,9 @@ def from_agent(label: Mapping[str, Any] | Label | None) -> str | None:
     if isinstance(label, Label):
         if label.delegate_author is not None:
             return f"[from-agent: delegate-{label.delegate_author}] "
-        return _FROM_AGENT if label.delegate_source or label.path.startswith(FROM_AGENTS) else None
+        return _FROM_AGENT if label.delegate_source or under_from_agents(label.path) else None
     path = label.get("path") if label else None
-    return _FROM_AGENT if isinstance(path, str) and path.startswith(FROM_AGENTS) else None
+    return _FROM_AGENT if isinstance(path, str) and under_from_agents(path) else None
 
 
 def holds_shared(facts: NoteFacts) -> bool:
@@ -1308,9 +1365,10 @@ def holds_shared(facts: NoteFacts) -> bool:
 
 
 def holds_delegate(rel_path: str, facts: NoteFacts) -> bool:
-    """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note not promoted, or unreadable
-    frontmatter (fail closed)."""
-    return facts.state != "ok" or facts.delegate_source or (rel_path.startswith(FROM_AGENTS) and not facts.promoted)
+    """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note (in any letter case, as
+    :func:`under_from_agents` and :func:`holds_unaccepted` read it) not promoted, or unreadable frontmatter (fail
+    closed)."""
+    return facts.state != "ok" or facts.delegate_source or (under_from_agents(rel_path) and not facts.promoted)
 
 
 def under_from_agents(rel_path: str) -> bool:

@@ -2521,6 +2521,35 @@
     "expected_label": {
       "ceiling": "none",
       "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/From-Agents/helper/hand-made.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\ntitle: Hand made\nvisibility: normal\nfederation_scope: org\n---\nBody text.\n",
+    "path": "knowledge-base/From-Agents/helper/hand-made.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
       "federation_scope_declared": "none",
       "federation_source": "ceiling",
       "local_only": false,
