@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -19,6 +20,7 @@ from typer.testing import CliRunner
 from scout import run_login_refresh as rlr
 from scout import run_start
 from scout.cli import app
+from tests._waits import has_text, wait_until
 
 FAKE_SECRET = "sk-ant-oat01-FAKE-NEVER-PRINT-0000000000"
 
@@ -234,6 +236,55 @@ def test_sigterm_while_the_call_starts_is_caught(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(rlr.subprocess, "Popen", popen_then_term)
     result = rlr.refresh_login(claude_bin=str(tmp_path / "unused"), environ=_base_env(tmp_path))
     assert (result.outcome, result.message) == ("timed_out", "it was stopped")
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_while_the_call_is_starting_stops_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    """The call runs already but Popen hasn't returned it: a TERM or Ctrl-C there must not leave it running."""
+    child = tmp_path / "child"
+    claude = _fake_claude(tmp_path, f'echo $$ > "{child}"\nexec sleep 300\n')
+
+    class Popen(subprocess.Popen):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            wait_until(lambda: has_text(child), timeout=60, message="the call never started")
+            os.kill(os.getpid(), sig)
+
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", Popen)
+            if sig == signal.SIGINT:
+                with pytest.raises(KeyboardInterrupt):
+                    rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path))
+            else:
+                result = rlr.refresh_login(claude_bin=str(claude), environ=_base_env(tmp_path))
+                assert (result.outcome, result.message) == ("timed_out", "it was stopped")
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert _wait_gone(_read_pid(child))
+
+
+def test_deferred_stop_signals_reach_their_handlers_in_order_and_every_handler_is_back() -> None:
+    got: list[int] = []
+    previous = {sig: signal.signal(sig, lambda s, _f: got.append(s)) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    ours = {sig: signal.getsignal(sig) for sig in previous}
+    ignored = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        with rlr.stop_signals_deferred():
+            os.kill(os.getpid(), signal.SIGHUP)
+            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGINT)  # ignored stays ignored
+            assert got == []
+        assert got == [signal.SIGHUP, signal.SIGTERM]
+        assert {sig: signal.getsignal(sig) for sig in ours} == ours
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, ignored)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def test_no_sigterm_handler_off_the_main_thread() -> None:
