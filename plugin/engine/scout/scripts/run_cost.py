@@ -399,7 +399,8 @@ def tracker_row(
     if cost.priced or (cost.unpriced and cost.sessions):
         # Only a row measured from the transcripts stands in for the session's own row (a guess at a cost).
         row["cost_source"] = COST_SOURCE_TRANSCRIPT
-        row["measured_attempts"] = cost.measured
+        if cost.priced:  # an unpriced row measured nothing: its $0 isn't a measurement
+            row["measured_attempts"] = cost.measured
         if cost.estimated:
             row["estimated_attempts"] = cost.estimated
     if cost.sessions:
