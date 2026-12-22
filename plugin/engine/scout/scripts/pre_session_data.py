@@ -148,6 +148,9 @@ class SessionContext:
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
+    # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
+    # may not read the notes, nor be told what they are about.
+    unaccepted_research: int = 0
 
 
 # ----- KB date extraction with mtime cache --------------------------------
@@ -552,6 +555,7 @@ def gather(
         graph_context=get_graph_context_section(target, reader, labels, graph, now_dt.date()),
         fact_check_targets=fact_check,
         delegate_changes=delegate_changes,
+        unaccepted_research=get_unaccepted_research(target) if full else 0,
     )
 
 
@@ -659,6 +663,16 @@ def get_telegram_pending(scout_dir: Path, *, now: datetime | None = None) -> lis
         return [m.message_id for m in Ledger(scout_dir).unanswered(now=now, exclude_in_flight=True)]
     except Exception:  # noqa: BLE001 - never block a session
         return []
+
+
+def get_unaccepted_research(scout_dir: Path) -> int:
+    """How many research notes from agents wait for the owner's review; 0 when they can't be counted."""
+    try:
+        from scout.research_review import waiting_paths
+
+        return len(waiting_paths(scout_dir))
+    except Exception:  # noqa: BLE001 - never block a session
+        return 0
 
 
 def get_past_due_tasks(scout_dir: Path, day: date) -> tuple[str, list[dict[str, Any]] | None]:
@@ -779,6 +793,7 @@ __all__ = [
     "get_red_project_channels",
     "get_surface_triggers",
     "get_telegram_pending",
+    "get_unaccepted_research",
     "main",
     "run",
     "write_context",

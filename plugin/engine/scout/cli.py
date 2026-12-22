@@ -9730,13 +9730,13 @@ def _register_inbox() -> None:
         for line in item.text.split("\n"):
             typer.echo(f"  | {line}")
 
-    def _typed(ulid: str, confirm: str | None, what: str) -> str | None:
-        """--confirm, or the ULID typed at a terminal; never a bare flag."""
+    def _typed(ulid: str, confirm: str | None, what: str, name: str = "ULID") -> str | None:
+        """--confirm, or the ULID (or another ``name``) typed at a terminal; never a bare flag."""
         import sys
 
         if confirm is not None or not sys.stdin.isatty():
             return confirm
-        return typer.prompt(f"To {what} it, type its ULID", default="", show_default=False)
+        return typer.prompt(f"To {what} it, type its {name}", default="", show_default=False)
 
     @review_app.callback()
     def cli_inbox_review(
@@ -9750,7 +9750,7 @@ def _register_inbox() -> None:
         """List what waits for your review, with hidden characters shown as \\u{...}."""
         import json as _json
 
-        from scout import delegate_review
+        from scout import delegate_review, research_review
         from scout import paths as _paths
         from scout.repo_sync import RepoSyncError
 
@@ -9773,20 +9773,30 @@ def _register_inbox() -> None:
             return
         try:
             items = delegate_review.review(_paths.data_dir(), delegate=delegate)
+            # The app reads --json: research notes have a list of their own (inbox review research --json).
+            research = [] if as_json or delegate is not None else research_review.waiting(_paths.data_dir())
         except RepoSyncError as e:
             _fail(e, as_json)
         if as_json:
             typer.echo(_json.dumps([i.to_json() for i in items], indent=2, sort_keys=True))
             return
-        if not items:
+        if not items and not research:
             typer.echo("Nothing waits for review.")
             return
         for item in items:
             _show_item(item)
             typer.echo("")
-        typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
+        if items:
+            typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
         if any(i.kind == "observation" for i in items):
             typer.echo(delegate_review.EDITED)
+        if research:
+            if items:
+                typer.echo("")
+            typer.echo("Research from agents:")
+            for found in research:
+                typer.echo(f"  {found.note_id}  {found.title}")
+            typer.echo("Read, accept or reject them: scoutctl inbox review research")
 
     @review_app.command("audit")
     def cli_inbox_review_audit(as_json: bool = json_opt) -> None:
@@ -9946,6 +9956,111 @@ def _register_inbox() -> None:
         except RepoSyncError as e:
             _fail(e, as_json)
         _decided(decision, as_json)
+
+    # ----- research notes from Agnes: the owner reads, accepts and rejects them ----------------------------------
+
+    def _show_research(note: object, command: bool = False) -> None:
+        """A note as the owner reads it, and with ``command`` the one that accepts exactly this text."""
+        from scout.research_review import ResearchItem
+
+        assert isinstance(note, ResearchItem)
+        when = f"saved {note.created_at}" if note.created_at else "no date"
+        typer.echo(f"{note.note_id}  FROM AGENT delegate-agnes  research  ({when})")
+        typer.echo(f"  title: {note.title}")
+        if note.agent_name:
+            typer.echo(f"  agent: {note.agent_name}")
+        if note.agnes_run:
+            typer.echo(f"  run: {note.agnes_run}")
+        if command and note.sha256:
+            typer.echo(f"  accept: scoutctl inbox review research-accept {note.note_id} --previewed {note.sha256}")
+        for line in note.text.split("\n"):
+            typer.echo(f"  | {line}")
+
+    def _research_decided(decision: object, as_json: bool) -> None:
+        import json as _json
+
+        from scout.research_review import ResearchDecision
+
+        assert isinstance(decision, ResearchDecision)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, **decision.to_json()}, indent=2, sort_keys=True))
+            return
+        typer.echo(f"{decision.outcome}: research note {decision.note_id} ({decision.path})")
+        for line in decision.notes:
+            typer.echo(line)
+
+    @review_app.command("research")
+    def cli_inbox_review_research(as_json: bool = json_opt) -> None:
+        """List the research notes agents saved in Agnes that wait for you, newest first, with their text.
+
+        Runs can't read a note until you accept it. One you leave alone stays as it is.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout import research_review
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            notes = research_review.waiting(_paths.data_dir())
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            typer.echo(_json.dumps([n.to_json() for n in notes], indent=2, sort_keys=True))
+            return
+        if not notes:
+            typer.echo("No research notes wait for review.")
+            return
+        for note in notes:
+            _show_research(note, command=True)
+            typer.echo("")
+        typer.echo("Reject a note: scoutctl inbox review research-reject <id>.")
+
+    @review_app.command("research-accept")
+    def cli_inbox_review_research_accept(
+        note_id: str = typer.Argument(..., help="The note's id: the 32 characters in its file name."),
+        confirm: str | None = typer.Option(None, "--confirm", help="The id again, to confirm without a terminal."),
+        previewed: str | None = typer.Option(
+            None, "--previewed", help="The sha256 the list shows: accept only if the note is still exactly that."
+        ),
+        as_json: bool = json_opt,
+    ) -> None:
+        """Mark a research note accepted and name its file after its title. Runs read it from then on.
+
+        Without --confirm it shows the note first, and accepts only the text it showed.
+        """
+        from scout import paths as _paths
+        from scout import research_review
+        from scout.repo_sync import RepoSyncError
+
+        vault = _paths.data_dir()
+        try:
+            if not as_json and confirm is None:
+                note = research_review.preview(vault, note_id)
+                _show_research(note)
+                previewed = previewed or note.sha256
+            decision = research_review.accept(
+                vault, note_id, confirm=_typed(note_id, confirm, "accept", "id"), previewed=previewed
+            )
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        _research_decided(decision, as_json)
+
+    @review_app.command("research-reject")
+    def cli_inbox_review_research_reject(
+        note_id: str = typer.Argument(..., help="The note's id: the 32 characters in its file name."),
+        as_json: bool = json_opt,
+    ) -> None:
+        """Remove a research note from the vault, in a commit. Git history keeps it."""
+        from scout import paths as _paths
+        from scout import research_review
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            decision = research_review.reject(_paths.data_dir(), note_id)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        _research_decided(decision, as_json)
 
 
 _register_inbox()
