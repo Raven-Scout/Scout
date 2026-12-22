@@ -183,9 +183,9 @@ OTLP_CONTENT_OFF = {
     "OTEL_LOG_TOOL_CONTENT": "0",
 }
 
-# Root-level file names that look like trading or brokerage data. Folders are
-# privacy-migrate's job; a root file such as TRADING.md is not proposed there,
-# so link and sync catch it here. A substring of the case-folded name matches,
+# Root-level file names that look like trading or brokerage data. privacy-migrate
+# proposes the plainest ones (TRADING.md); link and sync check all of these,
+# whatever the owner declined there. A substring of the case-folded name matches,
 # which over-matches on purpose (fail closed): the owner keeps a false positive
 # by confirming it once.
 TRADING_NAME_PARTS = (
@@ -1266,13 +1266,14 @@ def _uploads_under(vault: Path, folder: str, rules: LocalOnlyRules) -> bool:
 def trading_candidates(vault: Path, rules: LocalOnlyRules) -> list[str]:
     """Paths that look like trading/brokerage data and would sync: root-level files and folders at any depth.
 
-    Folders come from privacy-migrate's own detector (``trading/**`` style);
+    Folders come from privacy-migrate's own detector (``trading/**`` style), the ones the owner
+    declined to keep home included (``privacy.local_only_declined`` only silences /scout-update's question);
     root-level files (``TRADING.md``) use :data:`TRADING_NAME_PARTS`. Sorted.
     Under an allowlist a folder it keeps home isn't asked about, but one it
     reaches into is: ``trading/x`` is outside ``trading/reports/**``, and
     ``trading/reports/q3.md`` is not.
     """
-    from scout.scripts.privacy_migrate import local_only_proposals
+    from scout.scripts.privacy_migrate import trading_folders
 
     out: list[str] = []
     for child in sorted(vault.iterdir(), key=lambda p: p.name):
@@ -1280,7 +1281,7 @@ def trading_candidates(vault: Path, rules: LocalOnlyRules) -> list[str]:
             continue
         if not rules.refused(child.name):
             out.append(child.name)
-    for glob in local_only_proposals(vault):
+    for glob in trading_folders(vault, load_policy(vault.resolve())):
         folder = glob[:-3] if glob.endswith("/**") else glob
         if not rules.refused(f"{folder}/x") or (rules.sync_only and _uploads_under(vault, folder, rules)):
             out.append(glob)
