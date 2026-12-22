@@ -1582,6 +1582,8 @@ def sweep_stale(parent: Path, *, keep: str = "", now: float | None = None) -> in
 
 def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: Broker | None = None) -> int:
     """Answer requests on ``<broker_dir>/b.sock`` one at a time until SIGTERM or ``parent`` is gone."""
+    from scout.sandbox import note_read_shadow
+
     _check_dir(broker_dir)
     os.environ["SCOUT_DATA_DIR"] = str(vault)  # notify_telegram's duplicate guard finds the vault by it
     broker = broker or Broker.for_vault(vault, run_id=broker_dir.name)
@@ -1613,6 +1615,7 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
     srv.settimeout(PARENT_POLL_S)
     print(f"broker: listening for vault commits and Telegram sends (pid {os.getpid()})", flush=True)
     workers: list[threading.Thread] = []
+    recorder = note_read_shadow.start(vault, broker_dir, broker.env, parent)
     try:
         while not stop:
             if parent is not None and not _alive(parent):
@@ -1638,6 +1641,7 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
         with contextlib.suppress(OSError):
             path.unlink()
         _stop_workers(workers)
+        note_read_shadow.finish(recorder)
     return 0
 
 
@@ -2872,6 +2876,7 @@ def wait_for(sock_path: Path, *, timeout: float = SOCKET_WAIT_S) -> bool:
 def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, str] | None = None) -> str:
     """``base`` (the run's 1c profile) tightened by :func:`scout.sandbox.profile.broker_rules`, once the broker
     answers and the vault's helper has its client mode. Self-tested. :class:`BrokerError` says why not."""
+    from scout.sandbox import note_read_shadow
     from scout.sandbox import profile as sbx
 
     env = os.environ if env is None else env
@@ -2890,7 +2895,7 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
     if err is not None:
         raise BrokerError(f"the tightened profile failed its self-test: {err}")
     save_kb_profile(broker_dir, text)  # the broker's kb calls: the run's profile, less the run-only rules
-    return run_text
+    return note_read_shadow.tighten(vault, broker_dir, run_text, env)
 
 
 def run_only_rules(vault: Path, env: Mapping[str, str]) -> str:
