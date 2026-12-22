@@ -450,3 +450,73 @@ def _assembly_config(plugin_root: Path, connectors: set[str]) -> BootstrapConfig
         connector_inputs={},
         skip_jobs=True,
     )
+
+
+def _marked(name: str, runs_in: str | None) -> str:
+    mark = "" if runs_in is None else f"runs_in: {runs_in}\n"
+    return f"---\nphase: core\nname: {name}\nslot: setup\nmode: []\n{mark}---\n\nBody of {name}.\n"
+
+
+def test_runs_in_defaults_to_the_laptop(tmp_path):
+    p = tmp_path / "x.md"
+    p.write_text(_marked("unmarked", None))
+    (section,) = parse_phase_file(p)
+    assert section.runs_in == ["laptop"]
+    assert select_sections([section], enabled_connectors=set()) == [section]
+    assert select_sections([section], enabled_connectors=set(), target="agnes") == []
+
+
+def test_runs_in_picks_each_target(tmp_path):
+    p = tmp_path / "x.md"
+    p.write_text(_marked("both", "[laptop, agnes]") + _marked("hosted", "[agnes]"))
+    sections = parse_phase_file(p)
+    assert [s.name for s in select_sections(sections, enabled_connectors=set())] == ["both"]
+    assert [s.name for s in select_sections(sections, enabled_connectors=set(), target="laptop")] == ["both"]
+    agnes = select_sections(sections, enabled_connectors=set(), target="agnes")
+    assert [s.name for s in agnes] == ["both", "hosted"]
+
+
+@pytest.mark.parametrize("runs_in", ["[cloud]", "[laptop, cloud]", "agnes", "[]"])
+def test_runs_in_rejects_a_mark_it_cannot_honour(tmp_path, runs_in):
+    p = tmp_path / "bad_runs_in.md"
+    p.write_text(_marked("odd", runs_in))
+    with pytest.raises(ValueError, match=r"bad_runs_in\.md \[odd\]: 'runs_in'"):
+        parse_phase_file(p)
+
+
+def test_assemble_leaves_out_a_section_only_agnes_runs(tmp_path):
+    from scout.scripts.bootstrap import _assemble
+
+    core = tmp_path / "phases" / "core"
+    core.mkdir(parents=True)
+    (core / "x.md").write_text(_marked("here", "[laptop, agnes]") + _marked("hosted", "[agnes]"))
+    cfg = _assembly_config(tmp_path, set())
+    for kind in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
+        text = _assemble(cfg, kind, custom={})
+        assert "Body of here." in text
+        assert "Body of hosted." not in text
+
+
+def test_custom_template_only_agnes_runs_is_not_rendered_for_the_laptop(tmp_path):
+    from scout import custom_connectors
+    from scout.scripts.custom_assembly import render_custom_sections
+
+    custom = tmp_path / "phases" / "custom"
+    custom.mkdir(parents=True)
+    for activity, runs_in in (("inbound", "[agnes]"), ("outbound", "[laptop, agnes]"), ("lookup", "[agnes]")):
+        (custom / f"{activity}.md").write_text(_marked(activity, runs_in))
+    connector, issues = custom_connectors.parse_connector(
+        "suite_mail",
+        {
+            "display_name": "Mail suite",
+            "server": "example_suite",
+            "probe": "mcp__example_suite__list_folders",
+            "inbound": {"tools": ["mcp__example_suite__search_messages"]},
+            "outbound": {"tools": ["mcp__example_suite__search_messages"]},
+        },
+        reserved=set(),
+        presets={},
+    )
+    assert connector is not None, issues
+    out = render_custom_sections(tmp_path, "SKILL", {"suite_mail": connector}, {"suite_mail"}, {}, {})
+    assert [s.activity for s in out] == ["outbound"]

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -22,6 +22,9 @@ from scout.scripts.connector_probes import normalize_connector_keys
 # Connectors whose ``slot: notification`` section carries the run's wrap message.
 # With no ``notify.wrap_channels`` in scout-config.yaml, every enabled one gets it.
 WRAP_CHANNELS = ("slack", "telegram")
+
+# Where a section can run, named by its ``runs_in`` list. No mark means the laptop only.
+RUN_TARGETS = ("laptop", "agnes")
 
 
 def parse_wrap_channels(value: object) -> frozenset[str] | None:
@@ -70,6 +73,7 @@ class PhaseSection:
     mode: list[str]
     requires: str | None
     body: str
+    runs_in: list[str] = field(default_factory=lambda: ["laptop"])
 
 
 _FRONTMATTER_FENCE = "---"
@@ -98,8 +102,8 @@ def parse_phase_file(path: Path) -> list[PhaseSection]:
     """Return all sections in a phase file (single or multi).
 
     Raises ``ValueError`` if the file does not start with a frontmatter fence,
-    if a frontmatter block is malformed, or if ``mode`` / ``requires`` have
-    unexpected types.
+    if a frontmatter block is malformed, if ``mode`` / ``requires`` have
+    unexpected types, or if ``runs_in`` isn't a non-empty list of ``RUN_TARGETS``.
     """
     text = path.read_text(encoding="utf-8")
     if not text.startswith(_FRONTMATTER_FENCE):
@@ -151,6 +155,16 @@ def parse_phase_file(path: Path) -> list[PhaseSection]:
                 f"{path} [{section_id}]: 'requires' must be a string or null, got {type(raw_requires).__name__}"
             )
 
+        # Validate ``runs_in``: a mistake here must not move a section between targets.
+        runs_in = fm.get("runs_in")
+        if runs_in is None:
+            runs_in = ["laptop"]
+        elif not isinstance(runs_in, list) or not runs_in or any(t not in RUN_TARGETS for t in runs_in):
+            raise ValueError(
+                f"{path} [{section_id}]: 'runs_in' must be a non-empty YAML list of "
+                f"{', '.join(RUN_TARGETS)}; got {runs_in!r}"
+            )
+
         # Validate ``phase``: must be present and non-empty.
         phase_val = str(fm.get("phase", "")).strip()
         if not phase_val:
@@ -164,6 +178,7 @@ def parse_phase_file(path: Path) -> list[PhaseSection]:
                 mode=mode,
                 requires=requires,
                 body=_strip_backport_marker(body.strip("\n")),
+                runs_in=runs_in,
             )
         )
     return sections
@@ -176,10 +191,12 @@ def select_sections(
     slot: str | None = None,
     modes: set[str] | None = None,
     wrap_channels: Collection[str] | None = None,
+    target: str = "laptop",
 ) -> list[PhaseSection]:
-    """Filter sections by connector, slot, and mode.
+    """Filter sections by target, connector, slot, and mode.
 
     Kept when ALL of the following hold:
+      - ``target`` is in the section's ``runs_in``
       - ``requires`` is null OR is an enabled connector. The match is exact:
         ``BootstrapConfig`` normalizes legacy and roster spellings
         (``CONNECTOR_KEY_ALIASES``) before any caller gets here
@@ -197,6 +214,8 @@ def select_sections(
     """
     out: list[PhaseSection] = []
     for s in sections:
+        if target not in s.runs_in:
+            continue
         if s.requires is not None and s.requires not in enabled_connectors:
             continue
         if (
