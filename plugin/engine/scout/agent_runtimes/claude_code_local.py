@@ -4,7 +4,10 @@ Spec: ``docs/superpowers/specs/2026-12-12-local-model-runtime-design.md``. The C
 ``claude-code`` runtime starts, so the hooks, the gate probe, the skills and the session store are Claude
 Code's own, unchanged. What differs is where the model requests go: ``ANTHROPIC_BASE_URL`` names a server on
 loopback (``scout.agent_runtimes.local_endpoint``), the key is a dummy, and the owner's Claude login is never
-handed to the session.
+handed to the session. Every model Claude Code can pick (a subagent's, the small/fast one's) is the run's own.
+A settings file comes before the environment a session inherits, so the same variables go in through ``--settings``
+too, and a file that names another model, provider or endpoint refuses the run (``local_settings_conflict``,
+``scout.agent_runtimes.local_settings``).
 
 **The owner names the server and the model**, once, in the owner-only consent record
 (``scout.agent_runtimes.consent``)::
@@ -44,11 +47,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import scout.agent_runtimes.base as rt
 from scout import models
 from scout.agent_runtimes import consent, gate_probe, local_endpoint
 from scout.agent_runtimes.base import Capability, Launch, ProcessMarkers, RunRequest, RuntimeAuth
 from scout.agent_runtimes.claude_code import DECLARED_CAPABILITIES as CLAUDE_DECLARED
 from scout.agent_runtimes.claude_code import MARKER_ENV, ClaudeCode
+from scout.agent_runtimes.local_settings import SettingsConflict, session_settings
+from scout.agent_runtimes.local_settings import conflict as settings_conflict
 from scout.errors import ConfigError
 
 RUNTIME_ID = "claude-code-local"
@@ -60,6 +66,8 @@ DECLARED_CAPABILITIES: frozenset[Capability] = CLAUDE_DECLARED - NOT_LOCAL
 RUN_FLAGS: tuple[str, ...] = ("--permission-mode", "auto")
 # A run's argv has no --max-budget-usd, so live_run tells it by these (with the vault's path in the prompt).
 MARKER_WORDS: tuple[str, ...] = ("--permission-mode", "--name", "-p")
+# The first Claude Code that can hold every subagent to one model (CLAUDE_CODE_SUBAGENT_MODEL_FORCE).
+MIN_VERSION = (2, 1, 257)
 
 # The name the local server serves the model under (llama-server's --alias): free-form, since Scout keeps no
 # catalogue. A Claude alias or id is refused: it would be a slot or SCOUT_MODEL meant for claude-code.
@@ -133,15 +141,10 @@ def settings(vault: Path | None) -> LocalSettings:
     return LocalSettings(endpoint, tokens)
 
 
-def _settings_blocks(vault: Path) -> list[Mapping[str, Any]]:
-    """The ``env`` blocks the session's claude would load: the user's, the managed ones and the vault's own."""
-    blocks = gate_probe.settings_env_blocks()
-    for name in gate_probe._SETTINGS_FILES:
-        data = gate_probe._load_settings(vault / ".claude" / name)
-        block = data.get("env") if data is not None else None
-        if isinstance(block, Mapping):
-            blocks.append(block)
-    return blocks
+def _older_than_min(version: str) -> bool:
+    """Whether *version* (``2.1.333 (Claude Code)``) is before :data:`MIN_VERSION`. One that can't be read is."""
+    m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", version)
+    return m is None or tuple(int(part) for part in m.groups()) < MIN_VERSION
 
 
 class ClaudeCodeLocal(ClaudeCode):
@@ -167,7 +170,13 @@ class ClaudeCodeLocal(ClaudeCode):
         return super().capabilities(vault, binary, version) - NOT_LOCAL
 
     def preflight(
-        self, vault: Path, slot: str | None, *, model: str | None = None, environ: Mapping[str, str] | None = None
+        self,
+        vault: Path,
+        slot: str | None,
+        *,
+        model: str | None = None,
+        environ: Mapping[str, str] | None = None,
+        version: str | None = None,
     ) -> tuple[str, str] | None:
         """Why a run of *slot* can't start here, as (refusal code, reason), or None.
 
@@ -175,6 +184,8 @@ class ClaudeCodeLocal(ClaudeCode):
         ``endpoint_unavailable``: the settings are wrong, or the server isn't answering. ``model_not_local``: the
         server runs the model on another machine, or doesn't say. ``model`` is the run's (``exec`` has it on its
         command line); without it, the one ``model resolve`` would give the slot.
+        ``local_settings_conflict``: a Claude Code settings file names another model, provider or endpoint.
+        ``version_unverified``: this *version* of Claude Code can't hold its subagents to one model.
         """
         from scout.agent_runtimes.resolve import resolve_model_for
 
@@ -187,6 +198,14 @@ class ClaudeCodeLocal(ClaudeCode):
             return "local_target_changed", str(e)
         except ConfigError as e:
             return "endpoint_unavailable", str(e)
+        if (clash := settings_conflict(vault, endpoint, model, env=environ)) is not None:
+            return "local_settings_conflict", clash
+        if version is not None and _older_than_min(version):
+            need = ".".join(str(part) for part in MIN_VERSION)
+            return "version_unverified", (
+                f"Claude Code {version} can't hold its subagents to the one model you consented to; "
+                f"{need} or later can. Update Claude Code"
+            )
         status = local_endpoint.ping(endpoint)
         if not status.up:
             why = f"no model server answers at {endpoint} ({status.detail[:120]}); start it, then run again"
@@ -232,11 +251,12 @@ class ClaudeCodeLocal(ClaudeCode):
     # -- a run ----------------------------------------------------------------
 
     def headless_argv(self, req: RunRequest) -> Launch:
-        """``claude --permission-mode auto --model M --name R -p PROMPT``, pointed at the local server.
+        """``claude --permission-mode auto --settings S --model M --name R -p PROMPT``, pointed at the local server.
 
         ``budget_cap`` is ignored (see the module docstring). The environment names the endpoint, the dummy
-        key and the server's context window; ``exec.launch_env`` checks it and keeps the owner's Claude
-        credentials out.
+        key, the model and the server's context window; ``exec.launch_env`` checks it and keeps the owner's Claude
+        credentials out. ``--settings`` says the same again, since a settings file replaces what the session inherits.
+        :class:`SettingsConflict` when one of those files could still move the run.
         """
         binary = req.binary or self.locate(None)
         if binary is None:
@@ -244,19 +264,24 @@ class ClaudeCodeLocal(ClaudeCode):
         model = self._recorded_model(req.vault, req.model)
         conf = settings(req.vault)
         tokens = conf.context_tokens or local_endpoint.served_context_tokens(conf.endpoint)
-        env = dict(MARKER_ENV)
-        blocks = _settings_blocks(req.vault)
-        env.update(
-            local_endpoint.session_env(
-                conf.endpoint,
-                model,
-                context_tokens=tokens,
-                switches=gate_probe.provider_switches(binary, blocks),
-                base_urls=gate_probe.endpoint_keys(blocks)[0],
-            )
-        )
-        argv = (str(binary), *RUN_FLAGS, "--model", model, "--name", req.run_name, "-p", req.prompt)
+        if (clash := settings_conflict(req.vault, conf.endpoint, model)) is not None:
+            raise SettingsConflict(clash)
+        switches = gate_probe.provider_switches(binary, ())
+        env = {
+            **MARKER_ENV,
+            **local_endpoint.session_env(conf.endpoint, model, context_tokens=tokens, switches=switches),
+        }
+        held = ("--settings", session_settings(model, env))
+        argv = (str(binary), *RUN_FLAGS, *held, "--model", model, "--name", req.run_name, "-p", req.prompt)
         return Launch(argv=argv, env=env, stdin=None)
+
+    def classify_failure(self, log_tail: str, exit_code: int) -> rt.Failure:
+        """Claude Code's own, except that a 401 or a limit here is the local server's: neither the Claude login's
+        nor the plan's, so it holds back no other run."""
+        failure = super().classify_failure(log_tail, exit_code)
+        if failure.kind in (rt.FailureKind.AUTH, rt.FailureKind.USAGE_LIMIT):
+            return rt.Failure(rt.FailureKind.OTHER, None, failure.detail)
+        return failure
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env=dict(MARKER_ENV))
@@ -265,6 +290,7 @@ class ClaudeCodeLocal(ClaudeCode):
 __all__ = [
     "DECLARED_CAPABILITIES",
     "MARKER_WORDS",
+    "MIN_VERSION",
     "NOT_LOCAL",
     "PROVIDER",
     "RUNTIME_ID",

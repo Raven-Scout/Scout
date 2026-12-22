@@ -133,14 +133,26 @@ def is_local(runtime: AgentRuntime) -> bool:
     return runtime.id in registry.LOCAL_RUNTIMES
 
 
-# What a local runtime never gets of the runner's environment: every Anthropic setting (a credential, an
-# endpoint, a model override), the Claude token and every provider switch. Its adapter's ``Launch.env`` sets
-# the ones a local session needs.
-LOCAL_ENV_DROP: tuple[str, ...] = ("ANTHROPIC_*", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_*")
+# What a local runtime gets of the runner's environment: what another vendor's CLI gets, and the few names a Claude
+# Code session on this machine needs besides (its settings and sessions folder, ssh for git, the git brokers' switch).
+# Everything else is left out, so a variable that names a model, an endpoint or a credential, known today or not,
+# never reaches the session. Its adapter's ``Launch.env`` sets the ones it needs.
+LOCAL_ENV_ALLOW: tuple[str, ...] = (
+    *NON_ANTHROPIC_ENV_ALLOW,
+    "CLAUDE_CONFIG_DIR",
+    "GIT_OPTIONAL_LOCKS",
+    "SSH_AUTH_SOCK",
+)
 
 
 def _matches(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
+
+
+def _model_of(launch: Launch) -> str:
+    """The value of the argv's ``--model`` ("" when it has none, which no check accepts)."""
+    argv = launch.argv
+    return argv[argv.index("--model") + 1] if "--model" in argv[:-1] else ""
 
 
 def launch_env(runtime: AgentRuntime, launch: Launch, base: Mapping[str, str]) -> dict[str, str]:
@@ -150,19 +162,19 @@ def launch_env(runtime: AgentRuntime, launch: Launch, base: Mapping[str, str]) -
     runtime gets only :data:`base.NON_ANTHROPIC_ENV_ALLOW` of the runner's, minus its ``env_unset``, plus its
     ``env`` minus every :data:`base.ANTHROPIC_ENV` name: no adapter can hand it the Claude token.
 
-    A local runtime (spec 2026-12-12) is Claude Code itself, so it keeps the runner's environment as Claude
-    Code does, minus :data:`LOCAL_ENV_DROP`, plus the adapter's ``env``. The result must send the session to
-    loopback with the dummy key (``local_endpoint.check_session_env``), else ``ConfigError``: nothing starts.
+    A local runtime (spec 2026-12-12) gets only :data:`LOCAL_ENV_ALLOW` of the runner's, minus its ``env_unset``,
+    plus its ``env``. The result must send the session to loopback, to the run's one model, with the dummy key
+    (``local_endpoint.check_session_env``), else ``ConfigError``: nothing starts.
     """
     if is_anthropic(runtime):
         env = {k: v for k, v in base.items() if not _matches(k, launch.env_unset)}
         env.update(launch.env)
         return env
     if is_local(runtime):
-        env = {k: v for k, v in base.items() if not _matches(k, (*LOCAL_ENV_DROP, *launch.env_unset))}
+        env = {k: v for k, v in base.items() if _matches(k, LOCAL_ENV_ALLOW) and not _matches(k, launch.env_unset)}
         env.update(launch.env)
         try:
-            local_endpoint.check_session_env(env)
+            local_endpoint.check_session_env(env, _model_of(launch))
         except ValueError as e:
             raise ConfigError(f"{runtime.display_name}'s session isn't held to this machine: {e}") from e
         return env
@@ -539,7 +551,7 @@ def run(
 __all__ = [
     "DEFAULT_START_TIMEOUT_S",
     "KILL_GRACE_S",
-    "LOCAL_ENV_DROP",
+    "LOCAL_ENV_ALLOW",
     "START_ACTION_ENV",
     "START_CONFIG_KEY",
     "START_RETRIED_ENV",

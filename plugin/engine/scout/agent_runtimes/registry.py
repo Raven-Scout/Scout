@@ -10,7 +10,7 @@ so Claude Code's own gate probe is its probe.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from scout.agent_runtimes.base import HOOK_CAPABILITIES, AgentRuntime
 
@@ -24,6 +24,11 @@ ANTHROPIC_RUNTIMES: frozenset[str] = frozenset({BUILTIN_DEFAULT})
 # ``exec`` holds their environment to a loopback endpoint (``local_endpoint.check_session_env``).
 LOCAL = "claude-code-local"
 LOCAL_RUNTIMES: frozenset[str] = frozenset({LOCAL})
+
+
+def is_local_run(env: Mapping[str, str]) -> bool:
+    """Whether ``env`` is that of a run whose model is on this machine (the runners export ``$SCOUT_AGENT_RUNTIME``)."""
+    return env.get(ENV_VAR, "").strip() in LOCAL_RUNTIMES
 
 
 def check_adapter(adapter: AgentRuntime) -> None:

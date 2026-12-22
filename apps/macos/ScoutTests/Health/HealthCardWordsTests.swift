@@ -401,6 +401,7 @@ struct HealthCardWordsTests {
         ("endpoint_unavailable", "Scout couldn't reach the model on this Mac", "Nothing was sent to another model."),
         ("model_not_local", "the model set for them may not run on this Mac", "Scout didn't send it your notes"),
         ("local_target_changed", "names another local model or server than the one you agreed to", "weren't sent to it"),
+        ("local_settings_conflict", "Claude Code's own settings name another model or server", "Scout didn't start"),
         ("provider_not_consented", "you haven't agreed to let the AI tool set for them read your notes", "weren't sent to it"),
         ("local_unresolved", "Scout couldn't tell which AI model is set for them", "Scout didn't use Claude Code instead"),
         ("sandbox_not_enforced", "write protection wasn't on", "only runs with it"),

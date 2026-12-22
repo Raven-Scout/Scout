@@ -37,7 +37,8 @@ _HOSTED_NAME_RE = re.compile(r"[:-]cloud$", re.IGNORECASE)
 def loopback_endpoint(value: object) -> str:
     """``value`` as a local model server's base URL: plain http to a loopback host, no userinfo, no query.
 
-    Returns it normalised (no trailing slash). Raises ValueError otherwise.
+    Returns it normalised (no trailing slash; ``localhost`` as ``127.0.0.1``, so no name is looked up). Raises
+    ValueError otherwise.
     """
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"endpoint {value!r} is not a URL")
@@ -48,8 +49,10 @@ def loopback_endpoint(value: object) -> str:
         raise ValueError(f"endpoint {value!r} is not a URL") from exc
     if url.scheme != "http" or host not in LOOPBACK_HOSTS or url.username or url.password or url.query or url.fragment:
         raise ValueError(f"endpoint {value!r} is not plain http on this machine (http://127.0.0.1:<port>)")
-    netloc = f"[{host}]" if ":" in host else host
-    return f"http://{netloc}{f':{port}' if port else ''}{url.path.rstrip('/')}"
+    if port == 0:
+        raise ValueError(f"endpoint {value!r} names port 0, which no server listens on")
+    netloc = "[::1]" if host == "::1" else "127.0.0.1"
+    return f"http://{netloc}{f':{port}' if port is not None else ''}{url.path.rstrip('/')}"
 
 
 def is_loopback(value: object) -> bool:
@@ -65,29 +68,53 @@ def names_hosted_model(model: str) -> bool:
     return _HOSTED_NAME_RE.search(model.strip()) is not None
 
 
+# Every variable Claude Code picks a model from (https://code.claude.com/docs/en/model-config): the session's, the
+# aliases', a subagent's, the small/fast one's, auto mode's classifier's and web search's. A local session sets them all
+# to the run's model, so no request names one the owner didn't consent to.
+MODEL_VARS: tuple[str, ...] = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "CLAUDE_CODE_AUTO_MODE_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_WEB_SEARCH_MODEL",
+)
+# What keeps Claude Code on them: subagents take the model above whatever their file or their caller names, a settings
+# file's provider, endpoint and credential variables are ignored, and nothing picks another model by itself.
+HOLD_ENV: Mapping[str, str] = {
+    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+    "CLAUDE_CODE_DISABLE_FAST_MODE": "1",
+    "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",
+    "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+    "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "0",
+}
+
+
 def session_env(
-    endpoint: str,
-    model: str,
-    *,
-    context_tokens: int | None = None,
-    switches: Iterable[str] = (),
-    base_urls: Iterable[str] = (),
+    endpoint: str, model: str, *, context_tokens: int | None = None, switches: Iterable[str] = ()
 ) -> dict[str, str]:
-    """What points a Claude Code session at the local server and at nothing else.
+    """What points a Claude Code session at the local server and the one model on it.
 
     The gate probe's own recipe (``gate_probe.probe_env``): every provider switch off, no proxy, none of
-    claude's side traffic (telemetry, the updater, claude.ai's MCP servers). The small/fast model is the same
-    local model, so no request names a model the server doesn't have. ``context_tokens`` is the server's real
+    claude's side traffic (telemetry, the updater, claude.ai's MCP servers). Every model variable names the same
+    local model (:data:`MODEL_VARS`, :data:`HOLD_ENV`). ``context_tokens`` is the server's real
     window: Claude Code assumes a far larger one for a model it doesn't know, and would overrun the server.
+    ``switches`` are the provider switches the claude binary names beyond the known ones
+    (``gate_probe.provider_switches``), each set to "0".
 
-    ``switches`` and ``base_urls`` are the provider switches and base-URL keys the claude binary and the settings
-    files name beyond the known ones (``gate_probe.provider_switches``, ``endpoint_keys``). Each switch is set to
-    "0" and each base URL to the endpoint, as the probe does, so a settings file can't turn one back on.
+    A settings file's ``env`` replaces what a session inherits, so the runtime passes these through ``--settings``
+    too and refuses a file that names another target (``scout.agent_runtimes.local_settings``).
     """
     from scout.agent_runtimes import gate_probe
 
     env = {k: "0" for k in {*gate_probe._KNOWN_PROVIDER_SWITCHES, *switches}}
-    env.update({k: loopback_endpoint(endpoint) for k in base_urls})
     env.update({k: "" for k in gate_probe._PROXY_VARS})
     env.update(NO_PROXY="*", no_proxy="*")
     env.update(gate_probe._QUIET_ENV)
@@ -95,30 +122,43 @@ def session_env(
         {
             ENDPOINT_VAR: loopback_endpoint(endpoint),
             "ANTHROPIC_API_KEY": LOCAL_KEY,
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
-            "ANTHROPIC_SMALL_FAST_MODEL": model,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "ENABLE_BETA_TRACING_DETAILED": "0",
             # Tools load up front. Loading one on demand answers with a ``tool_reference`` content part,
             # which a local server's chat template has no rendering for (llama.cpp: HTTP 500).
             "ENABLE_TOOL_SEARCH": "false",
         }
     )
+    env.update({k: model for k in MODEL_VARS})
+    env.update(HOLD_ENV)
     if context_tokens is not None:
         env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(context_tokens)
     return env
 
 
-def check_session_env(env: Mapping[str, str]) -> None:
-    """ValueError unless *env* sends a session to loopback with the dummy key and no real credential.
+# A variable that picks a model or an endpoint for claude.
+_PICKS_RE = re.compile(r"^(ANTHROPIC|CLAUDE)_.*(MODEL|URL)$")
+
+
+def check_session_env(env: Mapping[str, str], model: str) -> None:
+    """ValueError unless *env* sends a session to loopback, to *model*, with the dummy key and no real credential.
 
     ``exec.launch_env`` runs this on the finished environment of a local runtime, so the rule holds whatever
     an adapter put in its ``Launch.env``.
     """
     loopback_endpoint(env.get(ENDPOINT_VAR, ""))
+    if not model:
+        raise ValueError("a local-model session must name its model")
     if env.get("ANTHROPIC_API_KEY") != LOCAL_KEY:
         raise ValueError("a local-model session must carry the dummy key, never a real one")
     for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"):
         if env.get(name):
+            raise ValueError(f"a local-model session must not carry {name}")
+    for name, value in {**dict.fromkeys(MODEL_VARS, model), **HOLD_ENV}.items():
+        if env.get(name) != value:
+            raise ValueError(f"a local-model session must set {name} to {value}")
+    for name, value in env.items():
+        if _PICKS_RE.match(name) and value and name != ENDPOINT_VAR and name not in MODEL_VARS:
             raise ValueError(f"a local-model session must not carry {name}")
 
 
@@ -213,9 +253,11 @@ def served_context_tokens(endpoint: str, *, timeout_s: float = PING_TIMEOUT_S) -
 
 __all__ = [
     "ENDPOINT_VAR",
+    "HOLD_ENV",
     "LOCAL_KEY",
     "LOOPBACK_HOSTS",
     "MIN_CONTEXT_TOKENS",
+    "MODEL_VARS",
     "PING_TIMEOUT_S",
     "ServerStatus",
     "check_session_env",

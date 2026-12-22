@@ -6,7 +6,8 @@
   connectors or of a kind that can't be told (:data:`scout.agent_runtimes.limits.RUN_KINDS`). Only Claude Code has
   those connectors, so such a slot stays on it.
 - ``version_unverified``: the binary is missing, or its version can't be read (rule 4); or, for a runtime whose
-  runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b).
+  runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b); or,
+  for a local runtime, the version is too old to hold its subagents to one model (the adapter's ``preflight``).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
 - ``vault_agent_config``: a runtime whose CLI would load a hook or settings file from the vault beside its run
@@ -30,6 +31,9 @@
   owner consented to (the adapter's ``preflight``). Scheduled runs only.
 - ``endpoint_unavailable``: a local runtime's settings are wrong, or its model server
   isn't answering (the adapter's ``preflight``). Scheduled runs only.
+- ``local_settings_conflict``: a Claude Code settings file (the user's, the vault's or a managed
+  one) names another model, provider or endpoint, or can't be read (the adapter's ``preflight``).
+  Scheduled runs only.
 - ``model_not_local``: the local server says it runs the model on another machine, or
   doesn't say where (the adapter's ``preflight``). Scheduled runs only.
 - ``token_ceiling``: the runtime used its daily token ceiling (§8.6). The runner
@@ -68,6 +72,7 @@ REFUSAL_CODES = (
     "local_only_unenforced",
     "local_target_changed",
     "endpoint_unavailable",
+    "local_settings_conflict",
     "model_not_local",
     "token_ceiling",
     "check_failed",
@@ -261,8 +266,9 @@ def evaluate(
 
         if not interactive:
             preflight = getattr(runtime, "preflight", None) if runtime.id in registry.LOCAL_RUNTIMES else None
-            if preflight is not None and (no := preflight(vault, mode, model=model, environ=environ)) is not None:
-                return _report(runtime, found, version, tier, *no)
+            if preflight is not None:
+                if (no := preflight(vault, mode, model=model, environ=environ, version=version)) is not None:
+                    return _report(runtime, found, version, tier, *no)
             lim = limits.limits_for(vault, runtime, mode)
             if (why := limits.over_ceiling(lim, vault, now=now)) is not None:
                 return _report(runtime, found, version, tier, "token_ceiling", why)

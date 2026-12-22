@@ -429,6 +429,7 @@ _RUNTIME_FALLBACKS = ("resolve_failed",)
 # finding's general sentence.
 _REFUSAL_WHY = {
     "endpoint_unavailable": "the model server on this machine wasn't answering, or its settings are wrong",
+    "local_settings_conflict": "a Claude Code settings file names another model or server, or couldn't be read",
     "model_not_local": "the model server on this machine didn't confirm that it runs the model itself",
     "local_target_changed": "a setting names another local model or server than the one you agreed to",
     "provider_not_consented": "you haven't agreed to its model provider for this vault",

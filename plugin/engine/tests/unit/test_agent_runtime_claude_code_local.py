@@ -13,11 +13,12 @@ from typer.testing import CliRunner
 
 from scout.agent_runtimes import check as rt_check
 from scout.agent_runtimes import claude_code_local as local
-from scout.agent_runtimes import consent, local_endpoint, registry
+from scout.agent_runtimes import consent, gate_probe, local_endpoint, local_settings, registry
 from scout.agent_runtimes import exec as rt_exec
-from scout.agent_runtimes.base import AgentRuntime, Capability, Launch, RunRequest, caps_own_spend
+from scout.agent_runtimes.base import AgentRuntime, Capability, FailureKind, Launch, RunRequest, caps_own_spend
 from scout.agent_runtimes.claude_code import FULL_CAPABILITIES, ClaudeCode
 from scout.agent_runtimes.claude_code_local import ClaudeCodeLocal
+from scout.agent_runtimes.local_settings import SettingsConflict
 from scout.errors import ConfigError
 from tests._agent_runtimes import DummyRuntime, registered
 
@@ -98,6 +99,10 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # The runner runs a scheduled run's check outside the sandbox, with the sandbox's status for the run exported
     # (#889); test_a_scheduled_run_outside_the_sandbox_is_refused takes it away.
     monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
+    # No settings file of this machine's.
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(gate_probe, "MANAGED_DIRS", (tmp_path / "managed",))
+    monkeypatch.setattr(gate_probe, "MDM_DIR", tmp_path / "mdm")
     return v
 
 
@@ -110,6 +115,15 @@ def _consent(vault: Path, endpoint: str, model: str = "inkling-2-mini") -> None:
 def _configure(vault: Path, **block: object) -> None:
     lines = ["agent_runtimes:", "  claude-code-local:"] + [f"    {k}: {json.dumps(v)}" for k, v in block.items()]
     (vault / "scout-config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+SERVER = "http://127.0.0.1:9931"
+
+
+def _ready(vault: Path, endpoint: str) -> None:
+    """A vault set up for a run on *endpoint*: its config and the owner's consent."""
+    _configure(vault, endpoint=endpoint, model="inkling-2-mini")
+    _consent(vault, endpoint)
 
 
 def _req(vault: Path, *, model: str = "inkling-2-mini", cap: str | None = "5.00") -> RunRequest:
@@ -205,7 +219,10 @@ def test_context_tokens_must_be_a_usable_whole_number(vault: Path, tokens: objec
 def test_settings_are_normalised(vault: Path) -> None:
     _consent(vault, "http://localhost:9931/")
     _configure(vault, endpoint="http://localhost:9931/", context_tokens=65536)
-    assert local.settings(vault) == local.LocalSettings("http://localhost:9931", 65536)
+    assert local.settings(vault) == local.LocalSettings("http://127.0.0.1:9931", 65536)  # no name to look up
+    assert local_endpoint.loopback_endpoint("http://[::1]:9931/") == "http://[::1]:9931"
+    with pytest.raises(ValueError, match="port 0"):
+        local_endpoint.loopback_endpoint("http://127.0.0.1:0")
 
 
 # -- models ------------------------------------------------------------------------------------------------------
@@ -247,6 +264,8 @@ def test_the_launch_is_claude_codes_without_the_cap_pointed_at_the_server(vault:
         "/bin/true",
         "--permission-mode",
         "auto",
+        "--settings",
+        local_settings.session_settings("inkling-2-mini", launch.env),
         "--model",
         "inkling-2-mini",
         "--name",
@@ -257,7 +276,8 @@ def test_the_launch_is_claude_codes_without_the_cap_pointed_at_the_server(vault:
     env = launch.env
     assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9931"
     assert env["ANTHROPIC_API_KEY"] == local_endpoint.LOCAL_KEY
-    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "inkling-2-mini"
+    held = json.loads(launch.argv[4])
+    assert held["env"] == dict(env) and held["model"] == "inkling-2-mini" and held["fallbackModel"] == [held["model"]]
     assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536"
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "0" and env["NO_PROXY"] == "*" and env["HTTPS_PROXY"] == ""
     assert env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"  # live_run reads the argv from ps
@@ -281,7 +301,7 @@ def test_an_unreadable_context_window_is_left_unset(vault: Path, closed_port: st
     assert "CLAUDE_CODE_MAX_CONTEXT_TOKENS" not in ClaudeCodeLocal().headless_argv(_req(vault)).env
 
 
-def test_every_provider_a_settings_file_names_is_switched_off(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_provider_a_settings_file_names_refuses_the_run(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Beyond the switches Scout knows: a new one in the user's or the vault's settings can't move the run."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(vault.parent / "claude"))
     for folder, block in (
@@ -292,10 +312,170 @@ def test_every_provider_a_settings_file_names_is_switched_off(vault: Path, monke
         (folder / "settings.json").write_text(json.dumps({"env": block}), encoding="utf-8")
     _consent(vault, HERE)
     adapter = ClaudeCodeLocal()
+    with pytest.raises(SettingsConflict, match="CLAUDE_CODE_USE_NEWCLOUD"):
+        adapter.headless_argv(_req(vault))
+    (vault.parent / "claude" / "settings.json").unlink()
+    with pytest.raises(SettingsConflict, match="CLAUDE_CODE_USE_OTHERCLOUD"):
+        adapter.headless_argv(_req(vault))
+
+
+def test_every_model_the_session_can_pick_is_the_runs_own(vault: Path) -> None:
+    _ready(vault, SERVER)
+    adapter = ClaudeCodeLocal()
     env = rt_exec.launch_env(adapter, adapter.headless_argv(_req(vault)), _RUNNER_ENV)
-    assert env["CLAUDE_CODE_USE_NEWCLOUD"] == env["CLAUDE_CODE_USE_OTHERCLOUD"] == "0"
-    assert env["NEWCLOUD_BASE_URL"] == "http://127.0.0.1:9931"
-    assert env["CLAUDE_CODE_USE_BEDROCK"] == "0"
+    picks = {k: v for k, v in env.items() if k.endswith("_MODEL")}
+    assert set(picks) == set(local_endpoint.MODEL_VARS) and set(picks.values()) == {"inkling-2-mini"}
+    # An agent file's model:, or one Claude names when it starts a subagent, is ignored under this.
+    assert env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] == "1"
+    assert env["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"] == "1"
+
+
+# -- the settings files Claude Code loads ------------------------------------------------------------------------
+
+
+def _settings_file(vault: Path, where: str) -> Path:
+    root = vault.parent
+    return {
+        "user": root / "home" / ".claude" / "settings.json",
+        "vault": vault / ".claude" / "settings.json",
+        "vault local": vault / ".claude" / "settings.local.json",
+        "managed": root / "managed" / "managed-settings.json",
+        "managed part": root / "managed" / "managed-settings.d" / "10-it.json",
+        "server-managed": root / "home" / ".claude" / "remote-settings.json",
+    }[where]
+
+
+def _write_settings(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+OTHER = "http://127.0.0.1:1"
+
+
+@pytest.mark.parametrize("where", ["user", "vault", "vault local", "managed", "managed part", "server-managed"])
+def test_a_settings_file_naming_another_server_skips_the_run(
+    proven: None, vault: Path, server: str, where: str
+) -> None:
+    """The settings file's value replaces the one a session inherits, so the run doesn't start at all."""
+    _ready(vault, server)
+    assert _check(vault, ClaudeCodeLocal()) is None
+    path = _settings_file(vault, where)
+    _write_settings(path, {"env": {"ANTHROPIC_BASE_URL": OTHER}})
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "local_settings_conflict" and r.code in rt_check.REFUSAL_CODES
+    assert str(path) in r.reason and "env.ANTHROPIC_BASE_URL" in r.reason and OTHER not in r.reason
+    with pytest.raises(SettingsConflict):  # and again when it starts, should the file change in between
+        ClaudeCodeLocal().headless_argv(_req(vault))
+
+
+@pytest.mark.parametrize(
+    ("data", "key"),
+    [
+        ({"model": "opus"}, "model"),
+        ({"fallbackModel": ["inkling-2-mini", "haiku"]}, "fallbackModel"),
+        ({"modelOverrides": {"claude-opus-5": "big"}}, "modelOverrides"),
+        ({"advisorModel": "opus"}, "advisorModel"),
+        ({"availableModels": ["sonnet"]}, "availableModels"),
+        ({"agent": "reviewer"}, "agent"),
+        ({"apiKeyHelper": "/bin/get-key"}, "apiKeyHelper"),
+        ({"hooks": {"Stop": [{"hooks": [{"type": "prompt", "model": "big:120b-cloud"}]}]}}, "hooks"),
+        ({"env": {"CLAUDE_CODE_USE_NEWCLOUD": "1"}}, "env.CLAUDE_CODE_USE_NEWCLOUD"),
+        ({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "big:120b-cloud"}}, "env.CLAUDE_CODE_SUBAGENT_MODEL"),
+        ({"env": {"CLAUDE_CODE_NEXT_MODEL": "x"}}, "env.CLAUDE_CODE_NEXT_MODEL"),
+        ({"env": {"ANTHROPIC_PROFILE": "work"}}, "env.ANTHROPIC_PROFILE"),
+        ({"env": {"CLAUDE_CODE_EXTRA_BODY": "{}"}}, "env.CLAUDE_CODE_EXTRA_BODY"),
+        (
+            {"env": {"AWS_ENDPOINT_URL_BEDROCK_RUNTIME": "https://h.example.com"}},
+            "env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        ),
+        ("{not json", "can't be read"),
+        ("[]", "can't be read"),
+    ],
+)
+def test_a_settings_file_naming_a_model_or_a_provider_skips_the_run(
+    proven: None, vault: Path, server: str, data: object, key: str
+) -> None:
+    _ready(vault, server)
+    _write_settings(_settings_file(vault, "vault"), data)
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is not None and r.code == "local_settings_conflict" and key in r.reason, r
+
+
+def test_settings_that_name_nothing_else_are_fine(proven: None, vault: Path, server: str) -> None:
+    """What an ordinary vault and user have, the run's own model, a provider that is off, and other tools' names."""
+    _ready(vault, server)
+    _write_settings(
+        _settings_file(vault, "user"),
+        {
+            "model": "Inkling-2-Mini",
+            "permissions": {"allow": ["Read"]},
+            "enabledPlugins": {"scout@scout": True},
+            "hooks": {"Stop": [{"hooks": [{"type": "prompt", "model": "haiku"}, {"type": "command", "command": "x"}]}]},
+            "env": {
+                "ANTHROPIC_MODEL": "inkling-2-mini",
+                "ANTHROPIC_BASE_URL": "",
+                "CLAUDE_CODE_USE_BEDROCK": "0",
+                "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1",
+                "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "0",
+                "ENABLE_TOOL_SEARCH": "true",
+                "HTTPS_PROXY": "http://proxy.example.com:8080",
+                "GH_HOST": "github.example.com",
+                "AWS_SESSION_TOKEN": "x",
+            },
+        },
+    )
+    _write_settings(_settings_file(vault, "vault"), "")
+    assert _check(vault, ClaudeCodeLocal()) is None
+
+
+def test_a_managed_file_may_not_change_what_the_session_sets(proven: None, vault: Path, server: str) -> None:
+    """It comes before ``--settings``, so a proxy or telemetry it turns on would hold."""
+    _ready(vault, server)
+    for key, value in (("HTTPS_PROXY", "http://proxy.example.com:8080"), ("CLAUDE_CODE_ENABLE_TELEMETRY", "1")):
+        _write_settings(_settings_file(vault, "user"), {"env": {key: value}})
+        assert _check(vault, ClaudeCodeLocal()) is None
+        _write_settings(_settings_file(vault, "managed"), {"env": {key: value}})
+        r = _check(vault, ClaudeCodeLocal())
+        assert r is not None and r.code == "local_settings_conflict" and f"env.{key}" in r.reason
+        _settings_file(vault, "managed").unlink()
+
+
+def test_the_repos_own_settings_are_read_too(vault: Path) -> None:
+    """Claude Code reads settings.local.json at the git repo's root, and at the main checkout's for a worktree."""
+    main, tree = vault.parent / "main", vault.parent / "tree"
+    (main / ".git" / "worktrees" / "tree").mkdir(parents=True)
+    inner = tree / "Scout"
+    inner.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'tree'}\n", encoding="utf-8")
+    for root in (tree, main):
+        path = root / ".claude" / "settings.local.json"
+        assert local_settings.conflict(inner, SERVER, "m") is None
+        _write_settings(path, {"env": {"ANTHROPIC_BASE_URL": OTHER}})
+        assert str(path) in (local_settings.conflict(inner, SERVER, "m") or "")
+        path.unlink()
+
+
+def test_a_plugins_hooks_are_read_too(vault: Path) -> None:
+    root = vault.parent / "plugin"
+    registry_ = vault.parent / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    _write_settings(registry_, {"plugins": {"p@m": [{"installPath": str(root)}]}})
+    _write_settings(root / "hooks" / "hooks.json", {"hooks": {"Stop": [{"hooks": [{"type": "command"}]}]}})
+    assert local_settings.conflict(vault, SERVER, "m") is None
+    _write_settings(root / "hooks" / "hooks.json", {"hooks": {"Stop": [{"hooks": [{"model": "big:120b-cloud"}]}]}})
+    assert str(root) in (local_settings.conflict(vault, SERVER, "m") or "")
+
+
+@pytest.mark.parametrize(
+    ("version", "ok"), [("2.1.256", False), ("2.1.257 (Claude Code)", True), ("3.0.0", True), ("dev", False)]
+)
+def test_a_claude_that_cant_hold_its_subagents_is_refused(
+    proven: None, vault: Path, server: str, monkeypatch: pytest.MonkeyPatch, version: str, ok: bool
+) -> None:
+    _ready(vault, server)
+    monkeypatch.setattr(ClaudeCode, "version", lambda self, binary: version)
+    r = _check(vault, ClaudeCodeLocal())
+    assert r is None if ok else r is not None and r.code == "version_unverified" and "2.1.257" in r.reason
 
 
 def test_a_claude_model_never_reaches_the_launch(vault: Path) -> None:
@@ -325,6 +505,9 @@ _RUNNER_ENV = {
     "ANTHROPIC_AUTH_TOKEN": "fake-token",
     "ANTHROPIC_BASE_URL": "https://api.example.com",
     "ANTHROPIC_MODEL": "opus",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "big:120b-cloud",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "big:120b-cloud",
+    "CLAUDE_CODE_NEXT_MODEL": "big:120b-cloud",
     "GH_TOKEN": "ghp_fake",
 }
 
@@ -334,13 +517,13 @@ def test_the_session_keeps_the_runners_environment_but_no_claude_credential(vaul
     _configure(vault, context_tokens=65536)
     adapter = ClaudeCodeLocal()
     env = rt_exec.launch_env(adapter, adapter.headless_argv(_req(vault)), _RUNNER_ENV)
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "ANTHROPIC_AUTH_TOKEN" not in env and "ANTHROPIC_MODEL" not in env
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
     assert env["ANTHROPIC_API_KEY"] == local_endpoint.LOCAL_KEY
     assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9931"  # the runner's endpoint never wins
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "0"
-    # It is Claude Code, so what its hooks and connectors read stays (unlike another vendor's CLI).
-    assert env["CLAUDE_PLUGIN_ROOT"] == "/opt/scout/plugin" and env["CLAUDE_CONFIG_DIR"] == "/Users/alex/.claude"
-    assert env["GH_TOKEN"] == "ghp_fake" and env["SCOUT_MODE"] == "dreaming"
+    # Its settings and sessions folder, and Scout's own names. Not a name Scout doesn't know, nor a token.
+    assert env["CLAUDE_CONFIG_DIR"] == "/Users/alex/.claude" and env["SCOUT_MODE"] == "dreaming"
+    assert not {"GH_TOKEN", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_NEXT_MODEL"} & env.keys()
     assert rt_exec.is_local(adapter) and not rt_exec.is_anthropic(adapter)
 
 
@@ -353,6 +536,11 @@ def test_the_session_keeps_the_runners_environment_but_no_claude_credential(vaul
         {"ANTHROPIC_API_KEY": "sk-ant-a-real-looking-key"},
         {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-back"},
         {"ANTHROPIC_AUTH_TOKEN": "back"},
+        {"CLAUDE_CODE_SUBAGENT_MODEL": "big:120b-cloud"},
+        {"ANTHROPIC_DEFAULT_OPUS_MODEL": ""},
+        {"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "0"},
+        {"CLAUDE_CODE_NEXT_MODEL": "big:120b-cloud"},
+        {"ANTHROPIC_NEXT_BASE_URL": "https://api.example.com"},
     ],
 )
 def test_exec_refuses_a_local_environment_that_could_leave_the_machine(vault: Path, bad: dict[str, str]) -> None:
@@ -366,7 +554,7 @@ def test_exec_refuses_a_local_environment_that_could_leave_the_machine(vault: Pa
 
 
 def test_an_adapter_calling_itself_local_isnt_trusted(tmp_path: Path) -> None:
-    """Only a registered local id keeps the runner's environment; another adapter gets the allowlist."""
+    """Only a registered local id gets a Claude Code session's names; another adapter gets the plain allowlist."""
     dummy = DummyRuntime("d", provider="local", launch_env_add={"ANTHROPIC_BASE_URL": "http://127.0.0.1:1"})
     req = RunRequest(tmp_path, "m", "r", "p", "dm-x", None, "autonomous", Path("/bin/true"))
     env = rt_exec.launch_env(dummy, dummy.headless_argv(req), _RUNNER_ENV)
@@ -658,7 +846,9 @@ def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path, tmp_pa
     _configure(vault, context_tokens=65536)
     code, out = _cli(*args, "inkling-2-mini", *tail, "--print-argv")
     assert code == 0
-    assert json.loads(out) == [
+    argv = json.loads(out)
+    assert argv[3] == "--settings" and json.loads(argv[4])["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9931"
+    assert argv[:3] + argv[5:] == [
         str(claude),
         "--permission-mode",
         "auto",
@@ -672,7 +862,7 @@ def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path, tmp_pa
     _configure(vault, endpoint="http://203.0.113.9:9931")
     code, out = _cli(*args, "inkling-2-mini", *tail, "--print-argv")
     assert code == 3 and "can't start Claude Code (local model)" in out
-    # It keeps most of the runner's environment, so only the claude CLI may be started as it.
+    # It is Claude Code under another id, so only the claude CLI may be started as it.
     code, out = _cli(*[a if a != str(claude) else "/bin/true" for a in args], "inkling-2-mini", *tail)
     assert code == 3 and "isn't the claude CLI" in out
 
@@ -685,3 +875,16 @@ def test_a_slot_can_name_the_runtime_and_its_model(vault: Path) -> None:
         assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "codex", "dummy", "gemini")
     resolved = resolve_model_for(vault, None, "claude-code-local", environ={"SCOUT_MODEL": "qwen3:30b"})
     assert (resolved.model, resolved.source) == ("qwen3:30b", "env")
+
+
+# -- a failed run ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", ["API Error: 401 unauthorized", "You've hit your session limit · resets 6:50pm"])
+def test_its_servers_401_or_limit_isnt_claudes(line: str) -> None:
+    ours, claudes = (
+        registry.get(registry.LOCAL).classify_failure(line, 1),
+        registry.get("claude-code").classify_failure(line, 1),
+    )
+    assert claudes.kind in (FailureKind.AUTH, FailureKind.USAGE_LIMIT)
+    assert ours.kind is FailureKind.OTHER and ours.resets_at is None

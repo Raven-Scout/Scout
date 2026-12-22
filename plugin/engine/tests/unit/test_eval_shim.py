@@ -485,7 +485,7 @@ def test_an_endpoint_that_isnt_loopback_http_is_refused(tmp_path: Path, endpoint
     ("given", "want"),
     [
         ("http://127.0.0.1:9931", "http://127.0.0.1:9931"),
-        ("http://localhost:11434/", "http://localhost:11434"),
+        ("http://localhost:11434/", "http://127.0.0.1:11434"),
         ("http://[::1]:8080", "http://[::1]:8080"),
         (" http://127.0.0.1:9931/v1/ ", "http://127.0.0.1:9931/v1"),
     ],
