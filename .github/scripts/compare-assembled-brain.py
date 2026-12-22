@@ -3,15 +3,16 @@
 
   compare-assembled-brain.py <base ref> <head ref>
 
-Checks each ref out into a temporary worktree and assembles SKILL, DREAMING and
-RESEARCH there, with that ref's own code and the configuration of its
-test_brain_size_budget.py, and with SCOUTCTL_BIN and CLAUDE_BIN fixed. It does so
-with every connector on, with none, and with each one alone, so a section that
-lost its connector gate shows. Both refs are assembled for the base ref's
-connector keys; keys only the head has are named. Prints both commit ids, then
-"same" or the differing configurations and the first differing line for each
-file. Exits 0 when all are the same, 1 on any difference, 2 when a ref can't be
-assembled.
+Checks each ref out into a temporary worktree and assembles SKILL, DREAMING,
+RESEARCH and RESPOND there, with that ref's own code and the configuration of its
+test_brain_size_budget.py, with SCOUTCTL_BIN and CLAUDE_BIN fixed, and with a
+made-up value for each connector setting, so a misspelled {{NAME}} shows. It does
+so with every connector on, the same with the wrap sent to Slack only, with none,
+and with each one alone, so a section that lost its connector gate shows. Both
+refs are assembled for the base ref's connector keys; keys only the head has are
+named, and so is what isn't compared. Prints both commit ids, then "same" or the
+differing configurations and the first differing line for each file. Exits 0 when
+all are the same, 1 on any difference, 2 when a ref can't be assembled.
 
 Run it with the engine's interpreter (plugin/engine/.venv/bin/python): the one
 it is started with does the assembling.
@@ -27,7 +28,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-KINDS = ("SKILL", "DREAMING", "RESEARCH")
+KINDS = ("SKILL", "DREAMING", "RESEARCH", "RESPOND")
 
 ASSEMBLE = """
 import dataclasses
@@ -49,10 +50,18 @@ bootstrap._template_vars = lambda cfg: {**template_vars(cfg), "SCOUTCTL_BIN": "/
 own = sorted(budget._shipped_connectors())
 (out / "keys.json").write_text(json.dumps(own))
 keys = json.loads(base_keys.read_text()) if base_keys.exists() else own
-configurations = {"every connector on": keys, "no connector": [], **{f"only {key}": [key] for key in keys}}
+inputs = {"user_slack_id": "U0MARKER", "github_username": "marker-login", "github_repos": "marker-org/marker-repo"}
+configurations = {
+    "every connector on": (keys, None),
+    "every connector on, wrap to slack": (keys, frozenset({"slack"})),
+    "no connector": ([], None),
+    **{f"only {key}": ([key], None) for key in keys},
+}
 assembled = {}
-for label, enabled in configurations.items():
-    cfg = dataclasses.replace(budget._config(), enabled_connectors=set(enabled))
+for label, (enabled, wrap) in configurations.items():
+    cfg = dataclasses.replace(
+        budget._config(), enabled_connectors=set(enabled), connector_inputs=inputs, wrap_channels=wrap
+    )
     assembled[label] = {kind: bootstrap._assemble(cfg, kind, custom={}) for kind in sys.argv[4:]}
 (out / "assembled.json").write_text(json.dumps(assembled))
 """
@@ -118,7 +127,11 @@ def main(argv: list[str]) -> int:
         print(f"could not assemble: {Path(error.cmd[0]).name} exited {error.returncode}", file=sys.stderr)
         return 2
     print(f"base {base_commit}\nhead {head_commit}")
-    print(f"{len(base)} configurations: every connector on, none, and each of {len(base_keys)} alone")
+    print(
+        f"{len(base)} configurations: every connector on, the same with the wrap to Slack only, none, "
+        f"and each of {len(base_keys)} alone"
+    )
+    print("not compared: custom-connector sections, an owner's phases.local/")
     if added := sorted(set(head_keys) - set(base_keys)):
         print(f"connector keys only the head has, not compared alone: {', '.join(added)}")
     status = 0
