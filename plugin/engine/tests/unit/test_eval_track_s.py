@@ -442,7 +442,8 @@ def test_track_s_cli_builds_and_runs_end_to_end(tmp_path: Path, capsys: pytest.C
     assert prep["recall"] == 0.5 and prep["nontrivial_recall"] == pytest.approx(2 / 3, abs=1e-3)
     links = next(r for r in report["items_by_arm"]["a"] if r["family"] == "link_recovery")
     assert links["recall"] == 1.0 and links["aborted"] is None
-    assert not list((Path(report["run_dir"]) / "_worktrees").glob("wt-*"))
+    assert not (Path(report["run_dir"]) / "_worktrees").exists()
+    assert "at most about $" in out
 
 
 # ----- fixes after the first build on a real vault ------------------------------------

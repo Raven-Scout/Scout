@@ -242,6 +242,11 @@ class OutcomeRow:
     hook_timeouts: tuple[str, ...] = ()
     # The run's id (SCOUT_RUN_ID, #941), which its events in run-events.jsonl carry too. None for older runners.
     run_id: str | None = None
+    # The brain file the session was given, as it was just before it started: its SHA-256 and size in bytes; and the
+    # plugin version (#930; scout.run_start.brain_stamp). None when no session started, and for older runners.
+    brain_sha256: str | None = None
+    brain_bytes: int | None = None
+    plugin_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -399,6 +404,9 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
         skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
         hook_timeouts=_hook_names(obj.get("hook_timeouts")),
+        brain_sha256=_opt_token(obj.get("brain_sha256"), _SHA256_RE),
+        brain_bytes=_opt_nonneg(obj.get("brain_bytes")),
+        plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
     )
 
 
@@ -431,6 +439,8 @@ BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", 
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
 _COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]{0,40}")
 
 
 # A failure class that isn't a code (a forged or hand-edited row): never free text, and never a class the code acts
@@ -2432,7 +2442,7 @@ def config_findings(vault: Path) -> list[Finding]:
     """Red while scout-config.yaml doesn't load: runs fall back to the defaults, and their commits may be refused."""
     problem = config_load_problem(vault)
     if problem is None:
-        return []
+        return _privacy_config_findings(vault)
     return [
         Finding(
             id="config.unreadable",
@@ -2440,6 +2450,26 @@ def config_findings(vault: Path) -> list[Finding]:
             since=None,
             summary=f"scout-config.yaml doesn't load ({problem}), so runs use the default settings "
             "and their commits may be refused",
+            fix="Fix that line in scout-config.yaml, then check it with: scoutctl bootstrap doctor",
+            source="config",
+        )
+    ]
+
+
+def _privacy_config_findings(vault: Path) -> list[Finding]:
+    """The same finding while the file loads but its ``privacy:`` settings can't be used in full (a YAML merge key)."""
+    from scout.kb.privacy import privacy_config_problem
+
+    problem = privacy_config_problem(vault)
+    if problem is None:
+        return []
+    return [
+        Finding(
+            id="config.unreadable",
+            severity="red",
+            since=None,
+            summary=f"scout-config.yaml's privacy settings can't be read in full ({problem}), so scheduled runs' "
+            "commits, sync and sharing are refused",
             fix="Fix that line in scout-config.yaml, then check it with: scoutctl bootstrap doctor",
             source="config",
         )

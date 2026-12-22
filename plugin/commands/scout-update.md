@@ -140,13 +140,14 @@ NEW_ROOT="${NEW_ROOT%/}"
 [ -n "$NEW_ROOT" ] || { echo "PLUGIN_ROOT_NOT_FOUND"; exit 1; }
 echo "Upgrading vault against plugin root: $NEW_ROOT"
 # Builds the venv when it is missing; when it is there, installs in place any dependency the engine
-# declares that it lacks (an editable venv never picks one up from a `git pull`), keeping the rest.
+# declares that it lacks or holds in a version the engine no longer accepts (an editable venv never
+# picks one up from a `git pull`), keeping the rest.
 /bin/bash "$NEW_ROOT/scripts/install-venv.sh" --if-stale \
-  || echo "ENGINE_PACKAGES_NOT_UPDATED: couldn't update the engine's packages (offline?); continuing with the existing venv. Delegate note edits stay refused until \`/bin/bash $NEW_ROOT/scripts/install-venv.sh --if-stale\` succeeds."
+  || echo "ENGINE_PACKAGES_NOT_UPDATED: couldn't update the engine's packages (offline?); continuing with the existing venv. Delegate note edits may stay refused until \`/bin/bash $NEW_ROOT/scripts/install-venv.sh --if-stale\` succeeds."
 SCOUTCTL="$NEW_ROOT/.venv/bin/scoutctl"
 ```
 
-If the output contains `ENGINE_PACKAGES_NOT_UPDATED`, tell the user that line in plain words (the engine's packages couldn't be updated, so agents' note edits stay refused until that command succeeds), then continue: Step 0 still refuses if the venv is missing.
+If the output contains `ENGINE_PACKAGES_NOT_UPDATED`, tell the user that line in plain words (the engine's packages couldn't be updated, so agents' note edits may stay refused until that command succeeds), then continue: Step 0 still refuses if the venv is missing.
 
 ---
 

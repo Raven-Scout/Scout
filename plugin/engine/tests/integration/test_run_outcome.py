@@ -296,6 +296,22 @@ def test_a_run_stopped_at_its_timeout_is_class_timeout(vault: Path, outcome: Pat
     assert [r["failure_class"] for r in _ledger(vault)] == ["timeout", "unknown", "unknown"]
 
 
+def test_the_row_records_which_brain_the_run_was_given(vault: Path, outcome: Path) -> None:
+    """#930: the stamp scout_prepare_session exported; anything not in its shape is left out."""
+    sha = "ab" * 32
+    good = {"SCOUT_BRAIN_SHA256": sha, "SCOUT_BRAIN_BYTES": "189996", "SCOUT_PLUGIN_VERSION": "0.18.39-rc.1"}
+    _record(outcome, "morning-briefing", 0, _log(vault, ""), **good)
+    _record(outcome, "morning-briefing", 0, _log(vault, ""), **{**good, "SCOUT_BRAIN_BYTES": "many"})
+    _record(outcome, "morning-briefing", 0, _log(vault, ""), SCOUT_BRAIN_SHA256="x", SCOUT_PLUGIN_VERSION="v 1")
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    first, second, *rest = _ledger(vault)
+    assert (first["brain_sha256"], first["brain_bytes"], first["plugin_version"]) == (sha, 189996, "0.18.39-rc.1")
+    assert "brain_sha256" not in second and "brain_bytes" not in second
+    assert second["plugin_version"] == "0.18.39-rc.1"
+    for row in rest:
+        assert not {"brain_sha256", "brain_bytes", "plugin_version"} & set(row)
+
+
 def test_a_row_without_a_model_leaves_it_out(vault: Path, outcome: Path) -> None:
     env = {k: v for k, v in os.environ.items() if k != "SCOUT_MODEL"}
     subprocess.run(

@@ -1919,7 +1919,7 @@ def test_a_run_rewriting_an_unparseable_config_is_refused(vault: Path) -> None:
     stage(vault, "scout-config.yaml", "privacy: [one\n")
     commit(vault, "broken config")
     stage(vault, "scout-config.yaml", "privacy: [two\n")
-    with pytest.raises(Exception, match="doesn't parse"):
+    with pytest.raises(Exception, match="can't be read in full"):
         privacy_staged(vault, env=RUN)  # the commit policy itself is unreadable: refused (minor f)
     assert ("scout-config.yaml", "privacy-overlay-unreadable", False, None) in checks(vault)
 
