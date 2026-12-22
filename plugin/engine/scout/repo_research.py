@@ -203,6 +203,10 @@ def pull(
     state = rs.load_state(vault)
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+    from scout import research_review
+
+    with contextlib.suppress(RepoSyncError), da._session(vault, "the research pull"):
+        research_review.repair(vault)
     result = PullResult()
     refusal = _hidden(vault)
     if refusal is not None:

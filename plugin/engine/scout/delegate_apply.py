@@ -296,8 +296,9 @@ def _head(vault: Path) -> str | None:
     return out.stdout.strip() or None if out.returncode == 0 else None
 
 
-def _plain(vault: Path, rel: str) -> bool:
-    """Whether ``rel`` is a regular, singly linked file in a real folder: no symlink at any step."""
+def _plain(vault: Path, rel: str, *, links: int = 1) -> bool:
+    """Whether ``rel`` is a regular file of ``links`` names, singly linked by default, in a real folder: no symlink
+    at any step."""
     here = vault
     for part in rel.split("/")[:-1]:
         here = here / part
@@ -310,7 +311,7 @@ def _plain(vault: Path, rel: str) -> bool:
         st = (vault / rel).lstat()
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == links
 
 
 def _clean(vault: Path, rel: str) -> bool:
@@ -333,9 +334,9 @@ def _write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def _read_plain(vault: Path, rel: str) -> bytes | None:
+def _read_plain(vault: Path, rel: str, *, links: int = 1) -> bytes | None:
     """``rel``'s bytes when it is a plain file (:func:`_plain`), else None: never read through a link."""
-    return (vault / rel).read_bytes() if _plain(vault, rel) else None
+    return (vault / rel).read_bytes() if _plain(vault, rel, links=links) else None
 
 
 def _snapshot(vault: Path, rels: list[str]) -> dict[Path, bytes | None]:

@@ -25,14 +25,14 @@ from scout.cli import app
 from scout.health import research_pull_findings
 from scout.kb import agent_git
 from scout.repo_research import FOLDER, SUBJECT, due, load, mark_started, pull, record
-from scout.research_review import reject
+from scout.research_review import reject, waiting_paths
 
 from .privacy_vault_helpers import git, git_env
 from .test_repo_sync import PERSONAL, _bare_git, _commit, _commit_on_mirror, mirror_history_paths
 from .test_repo_sync import host as host  # noqa: F401  (fixture)
 from .test_repo_sync import vault as vault  # noqa: F401  (fixture)
 from .test_repo_sync_only import _linked
-from .test_research_review import accept, commit
+from .test_research_review import accept, commit, killed
 
 
 def note(**fm: str) -> str:
@@ -310,6 +310,32 @@ def test_a_pull_during_an_accept_waits_and_loses_nothing(pulling: SimpleNamespac
     assert len(pull(pulling.vault, pulling.host).pulled) == 1
     assert (pulling.vault / done.path).exists() and (pulling.vault / NAME("b")).exists()
     assert not (pulling.vault / NAME("a")).exists()
+
+
+@pytest.mark.parametrize("how", ["aside", "both", "deleted"])
+def test_a_pull_puts_back_a_note_a_kill_left_under_a_hidden_name(pulling: SimpleNamespace, how: str) -> None:
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    pull(pulling.vault, pulling.host)
+    killed(pulling.vault, "both" if how == "both" else "aside", NAME("a"))
+    if how == "deleted":
+        git(pulling.vault, "rm", "-q", "--cached", NAME("a"))
+        git(pulling.vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "a run's commit")
+    pull(pulling.vault, pulling.host)
+    assert os.listdir(pulling.vault / FOLDER) == [Path(NAME("a")).name] and waiting_paths(pulling.vault) == [NAME("a")]
+    assert (pulling.vault / NAME("a")).read_text() == note() and (pulling.vault / NAME("a")).stat().st_nlink == 1
+    status = git(pulling.vault, "status", "--porcelain", "-uall", "--", FOLDER)
+    assert status == (f"?? {NAME('a')}\n" if how == "deleted" else "")
+
+
+def test_a_pull_leaves_a_hidden_name_alone_while_a_run_is_live(pulling: SimpleNamespace) -> None:
+    from scout.action_items import retitle
+
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    pull(pulling.vault, pulling.host)
+    aside = killed(pulling.vault, "aside", NAME("a"))
+    with retitle.session_lock(pulling.vault):
+        pull(pulling.vault, pulling.host)
+    assert aside.exists() and not os.path.lexists(pulling.vault / NAME("a"))
 
 
 def test_a_held_lease_makes_the_pull_wait(pulling: SimpleNamespace) -> None:

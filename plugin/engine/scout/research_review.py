@@ -105,14 +105,40 @@ def _note_id(rel: str) -> str:
     return rel.removesuffix(".md")[-32:]
 
 
-def _unaccepted(vault: Path) -> list[str]:
-    return sorted(rel for rel in unaccepted_paths(vault, "autonomous") if research._NAME.fullmatch(rel))
+_ASIDE = re.compile(r"\.(.+)\.[0-9a-f]{8}\.md")
+
+
+def _unaccepted(vault: Path) -> dict[str, list[str]]:
+    """Every waiting note's path, with the hidden names beside it (:func:`_take_away`) that an accept or reject
+    stopped part-way may have left: the note can be under one of them alone."""
+    found: dict[str, list[str]] = {}
+    for rel in sorted(unaccepted_paths(vault, "autonomous")):
+        folder, _, name = rel.rpartition("/")
+        aside = _ASIDE.fullmatch(name)
+        note = f"{folder}/{aside.group(1)}.md" if aside else rel
+        if research._NAME.fullmatch(note):
+            found.setdefault(note, []).extend([rel] if aside else [])
+    return dict(sorted(found.items()))
+
+
+def _source(vault: Path, note: str, asides: list[str]) -> tuple[str, int] | None:
+    """The file a note is read from without the session lock, with its number of names: the note, whose only other
+    names are hidden ones beside it, or its one hidden name while the note's own name is free. None when that isn't
+    a plain file (:func:`delegate_apply._plain`)."""
+    try:
+        if not os.path.lexists(vault / note):
+            return (asides[0], 1) if len(asides) == 1 and da._plain(vault, asides[0]) else None
+        st = os.lstat(vault / note)
+        links = 1 + sum(os.path.samestat(os.lstat(vault / aside), st) for aside in asides)
+    except OSError:
+        return None
+    return (note, links) if da._plain(vault, note, links=links) else None
 
 
 def waiting_paths(vault: Path) -> list[str]:
     """The research notes that wait for the owner, by path alone: what a run's count is made from."""
     vault = vault.resolve()
-    return [rel for rel in _unaccepted(vault) if da._plain(vault, rel)]
+    return [note for note, asides in _unaccepted(vault).items() if _source(vault, note, asides)]
 
 
 def _line(value: object) -> str:
@@ -158,9 +184,12 @@ def waiting(vault: Path, *, env: Mapping[str, str] | None = None) -> list[Resear
     headless_gate(os.environ if env is None else env, "Reviewing the research an agent saved")
     vault = vault.resolve()
     items = []
-    for rel in waiting_paths(vault):
+    for rel, asides in _unaccepted(vault).items():
+        source = _source(vault, rel, asides)
+        if source is None:
+            continue
         try:
-            data = da._read_plain(vault, rel)
+            data = da._read_plain(vault, source[0], links=source[1])
         except OSError:
             items.append(ResearchItem(_note_id(rel), rel, Path(rel).name, text=UNREADABLE))
             continue
@@ -437,13 +466,18 @@ def _asides(note: Path) -> list[Path]:
 
 
 def _tidy(vault: Path, rel: str) -> None:
-    """Remove a second name of the note that an accept or reject stopped part-way left beside it. Another file left
-    there may hold an edit of the note: it stays, and that is refused."""
+    """Undo what an accept or reject stopped part-way left beside the note: its one hidden name gives the note its
+    name back when that is free, and a second name of the note is removed. Another file left there may hold an edit
+    of the note: it stays, and that is refused. The caller holds the session lock."""
     note = vault / rel
     try:
+        asides = _asides(note)
+        if not os.path.lexists(note) and len(asides) == 1 and da._plain(vault, _rel(vault, asides[0])):
+            _name_back(asides[0], note)
+            asides = _asides(note)
         others = []
-        for aside in _asides(note):
-            if os.path.samestat(os.lstat(aside), os.lstat(note)):
+        for aside in asides:
+            if os.path.lexists(note) and os.path.samestat(os.lstat(aside), os.lstat(note)):
                 aside.unlink()
             else:
                 others.append(_rel(vault, aside))
@@ -457,6 +491,26 @@ def _tidy(vault: Path, rel: str) -> None:
             f"refused: {', '.join(others)} is left beside {rel} by an accept or reject that stopped part-way and may "
             "hold an edit of it, so nothing was changed; keep what you need from it, remove it, then try again",
         )
+
+
+def repair(vault: Path) -> None:
+    """What :func:`_tidy` does, for every waiting note; one it would refuse stays as it is, for the owner. The caller
+    holds the session lock."""
+    for rel in _unaccepted(vault):
+        with contextlib.suppress(RepoSyncError):
+            _tidy(vault, rel)
+
+
+def _name_back(aside: Path, note: Path) -> None:
+    """Give ``note`` a name back from ``aside``, never over a file saved there since: a second name, or ``aside``'s
+    own on a filesystem without hard links."""
+    try:
+        os.link(aside, note, follow_symlinks=False)  # unlike a rename, it fails when the name is taken
+    except FileExistsError:
+        pass
+    except OSError:
+        if not os.path.lexists(note):
+            os.rename(aside, note)
 
 
 def _take_away(vault: Path, note: Path, data: bytes) -> None:
@@ -484,14 +538,9 @@ def _move_back(vault: Path, aside: Path, note: Path, data: bytes) -> None:
     only holds ``data``, which git has; an edit in it is kept, and the refusal names it."""
     kept: bytes | None = None
     try:
-        try:
-            os.link(aside, note, follow_symlinks=False)  # unlike a rename, it fails when the name is taken
-        except FileExistsError:
-            pass
-        except OSError:
-            if not os.path.lexists(note):  # a filesystem without hard links
-                os.rename(aside, note)
-                return
+        _name_back(aside, note)
+        if not os.path.lexists(aside):
+            return
         if os.path.samestat(os.lstat(aside), os.lstat(note)):
             aside.unlink()
             return

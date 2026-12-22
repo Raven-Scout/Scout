@@ -739,7 +739,7 @@ def test_the_note_is_hidden_from_runs_while_it_is_moved_aside(
         rel = aside.relative_to(research_vault).as_posix()
         policy = load_policy(research_vault)
         assert not visible_to(label_file(research_vault, rel, policy), "autonomous", policy)
-        assert rel in unaccepted_paths(research_vault, "autonomous") and rr.waiting_paths(research_vault) == []
+        assert rel in unaccepted_paths(research_vault, "autonomous") and rr.waiting_paths(research_vault) == [NAME("a")]
         seen.append(rel)
 
     moved_aside(monkeypatch, lambda: None, look)
@@ -831,6 +831,61 @@ def test_another_file_left_beside_the_note_is_named_and_kept(
     assert e.value.code == "dirty" and left.name in e.value.message and "nothing was changed" in e.value.message
     assert left.read_text(encoding="utf-8") == "The owner's edit.\n" and note.exists()
     assert git(research_vault, "rev-parse", "HEAD") == head
+
+
+def killed(vault: Path, how: str, rel: str = NAME("a")) -> Path:
+    """Lay the note out as a kill during an accept or reject leaves it: only under its hidden name (``aside``), or
+    under both names (``both``). The hidden name."""
+    note = vault / rel
+    aside = note.with_name(f".{note.stem}.0123abcd.md")
+    (os.rename if how == "aside" else os.link)(note, aside)
+    return aside
+
+
+KILLS = ["aside", "both"]
+
+
+@pytest.mark.parametrize("how", KILLS)
+def test_a_note_a_kill_left_under_a_hidden_name_is_listed_and_counted(research_vault: Path, how: str) -> None:
+    before = waiting(research_vault)
+    aside = killed(research_vault, how)
+    assert waiting(research_vault) == before and rr.waiting_paths(research_vault) == [NAME("a")]
+    assert before[0].sha256 == hashlib.sha256(aside.read_bytes()).hexdigest()
+    policy = load_policy(research_vault)
+    rel = aside.relative_to(research_vault).as_posix()
+    assert not visible_to(label_file(research_vault, rel, policy), "autonomous", policy)
+
+
+DECIDE = {
+    "preview": lambda v, data: rr.preview(v, A),
+    "accept": lambda v, data: accept(v, A, confirm=A, now=T, previewed=hashlib.sha256(data).hexdigest()),
+    "reject": lambda v, data: reject(v, A),
+}
+
+
+@pytest.mark.parametrize("step", DECIDE)
+@pytest.mark.parametrize("how", KILLS)
+def test_preview_accept_and_reject_put_back_what_a_kill_left(research_vault: Path, how: str, step: str) -> None:
+    note = research_vault / NAME("a")
+    data = note.read_bytes()
+    killed(research_vault, how)
+    DECIDE[step](research_vault, data)
+    left = {"preview": [note.name], "accept": [Path(ACCEPTED).name], "reject": []}[step]
+    assert sorted(os.listdir(research_vault / FOLDER)) == left and git(research_vault, "status", "--porcelain") == ""
+    if step == "preview":
+        assert note.read_bytes() == data and note.stat().st_nlink == 1
+
+
+@pytest.mark.parametrize("name", STEPS)
+def test_two_hidden_copies_of_a_missing_note_are_named_and_kept(research_vault: Path, name: str) -> None:
+    note = research_vault / NAME("a")
+    first = killed(research_vault, "aside")
+    second = note.with_name(f".{note.stem}.4567cdef.md")
+    second.write_bytes(first.read_bytes())
+    with pytest.raises(RepoSyncError) as e:
+        STEPS[name](research_vault)
+    assert e.value.code == "dirty" and first.name in e.value.message and second.name in e.value.message
+    assert sorted(os.listdir(research_vault / FOLDER)) == sorted([first.name, second.name])
 
 
 def test_a_change_that_stays_staged_is_reported(research_vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
