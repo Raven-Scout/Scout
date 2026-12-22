@@ -1249,6 +1249,21 @@ def test_only_this_commands_own_temporary_files_are_removed(research_vault: Path
     assert sorted(os.listdir(folder)) == before
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod-000 folder anyway")
+def test_a_folder_that_can_not_be_read_never_stops_the_cleanup(research_vault: Path) -> None:
+    folder, head = research_vault / FOLDER, git(research_vault, "rev-parse", "HEAD")
+    (research_vault / TMP).write_bytes(b"")
+    before = sorted(os.listdir(folder))
+    folder.chmod(0)
+    try:
+        rr.repair(research_vault)
+        assert waiting(research_vault) == []
+        assert refusal(lambda: reject(research_vault, A)) == "not_waiting"
+    finally:
+        folder.chmod(0o755)
+    assert sorted(os.listdir(folder)) == before and git(research_vault, "rev-parse", "HEAD") == head
+
+
 @pytest.mark.parametrize("edited", [False, True])
 def test_a_hidden_copy_of_an_accepted_note_never_brings_it_back(research_vault: Path, edited: bool) -> None:
     note = research_vault / NAME("a")

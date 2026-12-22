@@ -684,7 +684,10 @@ def _remove_temporary(vault: Path) -> None:
     holds the session lock, so no accept is writing one."""
     if not _real_folder(vault):
         return
-    for name in filter(_TMP.fullmatch, os.listdir(vault / FOLDER)):
+    names: list[str] = []
+    with contextlib.suppress(OSError):  # a folder that can't be read never stops the caller
+        names = os.listdir(vault / FOLDER)
+    for name in filter(_TMP.fullmatch, names):
         rel = f"{FOLDER}{name}"
         with contextlib.suppress(OSError):
             data = da._read_plain(vault, rel, links=os.lstat(vault / rel).st_nlink)
