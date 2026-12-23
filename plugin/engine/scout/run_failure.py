@@ -234,7 +234,8 @@ RETRY_BANNER = "=== Claude retry attempt "
 # is written once the last session has exited, so no session's output comes after it.
 _ENDING_RE = re.compile(
     r"^=== (?:(?P<why>Authentication failure \(HTTP 401/403\)|Claude usage limit|Budget spent|Engine gave no answer"
-    r"|Failure not classified as transient) \u2014 no retry \(exit (?P<code>\d+)\)"
+    r"|Failure not classified as transient|Resumed once already|No resume prompt)"
+    r" \u2014 no retry \(exit (?P<code>\d+)\)"
     r"|Retry exhausted: \d+ attempts, last exit (?P<last>\d+)) ===$"
 )
 

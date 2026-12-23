@@ -5479,6 +5479,62 @@ def cli_run_failure_class(
     )
 
 
+@run_failure_app.command("resume")
+def cli_run_failure_resume(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for: its commits are counted."),
+    started: int = typer.Option(..., "--started", help="When the run's agent call started, epoch seconds."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
+    failure_class: str = typer.Option(..., "--class", help="`run-failure judge`'s class for the attempt."),
+    why: str = typer.Option(..., "--why", help="`run-failure judge`'s why for the attempt."),
+    retry: int = typer.Option(0, "--retry", help="`run-failure judge`'s retry (1 or 0)."),
+    attempt: int = typer.Option(1, "--attempt", help="The failed attempt's number, for the run's events."),
+    max_attempts: int = typer.Option(..., "--max-attempts", help="The wrapper's cap on attempts."),
+    resumed: int = typer.Option(0, "--resumed", help="How often the run was resumed already."),
+    off: bool = typer.Option(False, "--off", help="Resuming is off (SCOUT_RETRY_RESUME=0)."),
+) -> None:
+    """Whether a failed attempt's run is resumed from its commits (#937); see scout/run_resume.py.
+
+    claude-with-retry.sh calls this after `run-failure judge`; never by hand. Prints `action=` (resume, stop or none),
+    `reason=`, `commits=` (empty when they couldn't be counted) and `why=` lines. A resume or a stop is also recorded
+    in run-events.jsonl.
+    """
+    from scout import run_resume
+    from scout.run_failure import Verdict
+
+    verdict = Verdict(failure_class, retry == 1, why)
+    rows = run_resume.commits_since(vault, started)
+    commits = None if rows is None else len(rows)
+    d = run_resume.decide(
+        verdict, exit_code=exit_code, commits=commits, resumed=resumed, max_attempts=max_attempts, enabled=not off
+    )
+    if d.action is not run_resume.Action.NONE:
+        run_resume.record(vault, verdict, d, attempt=attempt, commits=commits)
+    typer.echo(f"action={d.action}")
+    typer.echo(f"reason={d.reason}")
+    typer.echo(f"commits={'' if commits is None else commits}")
+    typer.echo(f"why={d.why}")
+
+
+@run_failure_app.command("resume-prompt")
+def cli_run_failure_resume_prompt(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    started: int = typer.Option(..., "--started", help="When the run's agent call started, epoch seconds."),
+    prompt_file: Path = typer.Option(..., "--prompt-file", help="A file holding the run's own prompt."),
+    cause: str = typer.Option("unknown", "--cause", help="Why the attempt stopped (its class), for the note."),
+) -> None:
+    """Print the run's prompt with the resume note that lists its commits. Exit 1 with none, or no prompt file."""
+    from scout import run_resume
+
+    rows = run_resume.commits_since(vault, started)
+    try:
+        prompt = prompt_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise typer.Exit(1) from None
+    if not rows:
+        raise typer.Exit(1)
+    typer.echo(run_resume.resume_prompt(prompt, rows, cause), nl=False)
+
+
 def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 

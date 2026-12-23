@@ -250,6 +250,10 @@ class OutcomeRow:
     brain_sha256: str | None = None
     brain_bytes: int | None = None
     plugin_version: str | None = None
+    # Whether the retry wrapper resumed the run from its commits after an attempt died midway (#937), and how many
+    # commits that attempt had made. False / None when it wasn't resumed, and for rows from older runners.
+    resumed: bool = False
+    resume_commits: int | None = None
 
 
 @dataclass(frozen=True)
@@ -410,6 +414,8 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         brain_sha256=_opt_token(obj.get("brain_sha256"), _SHA256_RE),
         brain_bytes=_opt_nonneg(obj.get("brain_bytes")),
         plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
+        resumed=obj.get("resumed") is True,
+        resume_commits=_opt_nonneg(obj.get("resume_commits")) if obj.get("resumed") is True else None,
     )
 
 

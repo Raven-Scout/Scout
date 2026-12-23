@@ -108,9 +108,11 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_REF` | deploy | `stable` | Engine branch or tag the Mac MCP setup script installs into its own venv. | `engine/deploy/mcp/mac-setup.sh` |
 | `SCOUT_RELEASE_MANIFEST_URL` | test | the latest GitHub release's `scout-release.json` | The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub. | `install.sh` |
 | `SCOUT_REPO_SYNC_TEST_VAULT` | test | unset | Resolved path of a test vault that may skip repo sync's privacy widening-guard gate; never applies to the live vault. | `engine/scout/repo_sync.py` |
+| `SCOUT_RESUME_COMMITS` | runner | — | How many commits the run had when the retry wrapper resumed it, parsed from the run log. run-outcome.sh passes it to its ledger writer as `resumed` and `resume_commits`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RETRY_BACKOFF_S` | user | `60` | Base backoff in seconds between Claude attempts in the retry wrapper; scales linearly per attempt. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_DISABLE` | user | `0` | `1` makes the retry wrapper run a single attempt with no retries. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_MAX` | user | `2` | Total Claude attempts the retry wrapper makes per run. | `templates/scripts/claude-with-retry.sh.tmpl` |
+| `SCOUT_RETRY_RESUME` | user | `1` | `0` stops the retry wrapper resuming a run that failed after its first commit (#937; scout/run_resume.py): the verdict of `scoutctl run-failure judge` then decides alone. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RUNNER_KIND` | runner | — | The runner's kind (scout, respond, dreaming, research), exported by the run script and recorded as `runner` in the run-outcome ledger. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_AWAKE_S` | runner | — | The session's length in awake seconds, computed by the run script and recorded as `awake_s` in the run-outcome row. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_AWAKE_STARTED` | runner | — | Awake-clock reading at session start, exported by the run script; agent-runtime exec measures the run timeout in awake time from it across retries. | `engine/scout/agent_runtimes/exec.py` |
