@@ -247,6 +247,16 @@ def test_every_heading_of_a_stock_brain_file_gets_its_own_shipped_name(file: str
     assert not any("Test User" in str(n) for n in got.where)
 
 
+def test_only_sections_of_a_run_on_this_computer_are_named(phases: Path) -> None:
+    """A section for a run on Agnes only can carry the same heading as the one a run here gets (#1209)."""
+    before = [h.name for h in brain_reads.shipped_headings(phases)]
+    for name, runs_in, body in (("aa", "[agnes]", "## Slack\n\n### Elsewhere"), ("zz", "[laptop, agnes]", "## Both")):
+        text = f"---\nphase: {name}\nslot: rules\nruns_in: {runs_in}\n---\n\n{body}\n"
+        (phases / "connectors" / f"{name}.md").write_text(text, encoding="utf-8")
+    after = [h.name for h in brain_reads.shipped_headings(phases)]
+    assert set(after) - set(before) == {"connectors/zz › Both"} and len(after) == len(before) + 1
+
+
 def test_headings_skip_code_fences_and_deeper_levels() -> None:
     text = ["# A", "````md", "```", "# no", "````", "## B ", "#### deep", "#no space", "~~~", "# no", "~~~", "### C"]
     assert list(brain_reads.headings(text)) == [(1, 1, "A"), (6, 2, "B"), (12, 3, "C")]

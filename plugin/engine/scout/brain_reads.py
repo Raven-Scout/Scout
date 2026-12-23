@@ -138,7 +138,8 @@ def _shipped(where: str, part: tuple[str, str], level: int, text: str) -> Shippe
 
 
 def shipped_headings(root: Path | None = None) -> list[Shipped]:
-    """Every heading Scout ships, in assembly order; empty when this engine has no ``phases/`` beside it."""
+    """Every heading Scout ships in a brain file of this computer's runs, in assembly order; empty when this engine
+    has no ``phases/`` beside it."""
     from scout.scripts.brain_overlay import OVERLAY_DIR
     from scout.scripts.phase_assembly import parse_phase_file
 
@@ -147,7 +148,7 @@ def shipped_headings(root: Path | None = None) -> list[Shipped]:
     for folder in _PHASE_DIRS:
         for path in sorted((root / folder).glob("*.md")):
             try:
-                sections = parse_phase_file(path)
+                sections = [s for s in parse_phase_file(path) if "laptop" in s.runs_in]
             except (OSError, ValueError, yaml.YAMLError):  # assembly skips such a file too
                 continue
             source = f"{folder}/{path.stem}"
