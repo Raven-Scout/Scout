@@ -21,8 +21,8 @@ linear: CreateIssue  # served as save_issue
 linear: DescribeEntityTypes  # no older name: it describes the current tools' fields
 linear: GetCurrentUser  # no older name in the phase: it gives the ID the current tools ask for
 linear: ListIssues  # served as list_issues
-linear: ListProjectUpdates  # served as get_status_updates
 linear: PostComment  # served as save_comment
+linear: QueryProjectActivity  # served as get_status_updates and list_comments
 linear: RetrieveEntities  # served as get_issue
 linear: UpdateIssue  # served as save_issue
 

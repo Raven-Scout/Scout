@@ -143,8 +143,8 @@ CreateIssue
 DescribeEntityTypes
 GetCurrentUser
 ListIssues
-ListProjectUpdates
 PostComment
+QueryProjectActivity
 RetrieveEntities
 UpdateIssue
 

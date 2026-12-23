@@ -10,9 +10,9 @@ requires: linear
 
 Check for changes to {{USER_NAME}}'s assigned issues and any newly created or assigned issues.
 
-**Linear's tools have two sets of names; use the one you have.** Current (older): `ListIssues` (`list_issues`), `RetrieveEntities` (`get_issue`), `ListProjectUpdates` (`get_status_updates`), `CreateIssue` or `UpdateIssue` (`save_issue`), `PostComment` (`save_comment`). With the current ones:
+**Linear's tools have two sets of names; use the one you have.** Current (older): `ListIssues` (`list_issues`), `RetrieveEntities` (`get_issue`), `QueryProjectActivity` (`get_status_updates`, `list_comments`), `CreateIssue` or `UpdateIssue` (`save_issue`), `PostComment` (`save_comment`). With the current ones:
 - `ListIssues` needs a `view`: `{"type": "User", "userId": "<UUID>", "facet": "assigned"}` for {{USER_NAME}}'s issues (`GetCurrentUser` gives the UUID), or `{"type": "MyActivity"}`. Its `filter` takes `{"updatedAt": {"$after": "<ISO time>"}}` and `{"title": {"$contains": "<text>"}}`: no `gte`, and nothing on an issue's identifier.
-- `ListProjectUpdates` needs a `parent`, `{"type": "Project", "id": "<UUID>"}`; its dates are `{"updatedAt": {"after": "<ISO time>"}}` in `filters`, with no `$`.
+- `QueryProjectActivity` takes `projects: [{"id": "<UUID>"}]` (up to 10), `include: ["comments", "updates"]` and `dateRange: {"from": "<ISO time ending in Z>"}`.
 - `UpdateIssue` and `PostComment` take a UUID, not PROJ-123: fetch the issue with `RetrieveEntities` first and use its `id`.
 - For any other field, call `DescribeEntityTypes` instead of guessing.
 
@@ -28,7 +28,7 @@ Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER
 
 ### Project-Update Polling for {{USER_NAME}}-Led Projects (leadership pings)
 
-The issue list + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, list its status updates (`ListProjectUpdates` or `get_status_updates`) and the project's comments (`RetrieveEntities` or `list_comments`) since the last run.
+The issue list + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, list its status updates and the comments on them since the last run (`QueryProjectActivity`, or `get_status_updates` and `list_comments`).
 
 **Leadership-ping headline rule:** if a project-update comment on {{USER_NAME}}'s own project comes from someone with a managerial/leadership relationship to {{USER_NAME}} (`.scout-cache/session-context.json` → `people_context.owner_managers` lists them, from the ontology's `manages`/`managed_by`/`reports_to` relations, when its `generated_at` is today; for someone not listed, or with no file from today, check `people.md` or `scripts/scoutctl kb related <person>`), auto-promote it to the run summary's 🔴 headline — a manager's ask on {{USER_NAME}}'s project is the highest-priority inbound signal and must not be buried.
 
