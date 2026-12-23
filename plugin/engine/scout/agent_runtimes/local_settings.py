@@ -5,10 +5,12 @@ provider or an endpoint (https://code.claude.com/docs/en/env-vars, https://code.
 environment Scout starts the session with doesn't decide where the vault's text goes on its own. Two things do:
 
 - :func:`session_settings`: the session's variables and its model again, for ``--settings``, which comes before
-  every settings file but a managed one.
+  every settings file but a managed one, and that model as the only one the session may pick.
 - :func:`conflict`: a file that names another model, a provider or an endpoint refuses the run, and says which file
   and which key. A managed file comes before ``--settings``, so it may not set any variable the session sets to
-  something else. A file that is there and can't be read refuses too: Scout can't tell what it says.
+  something else. A file that is there and can't be read refuses too: Scout can't tell what it says. The one key
+  that may differ is ``model`` outside a managed file: ``/model`` saves the owner's default there, and the run's
+  ``--model`` and ``--settings`` come before it.
 
 The reason quotes the key, never the value: a value can be a credential.
 """
@@ -32,7 +34,8 @@ class SettingsConflict(ConfigError):
     refusal_code = "local_settings_conflict"
 
 
-# Keys that name a model. One that names only the run's own model says nothing new, and passes.
+# Keys that name a model. One that names only the run's own model says nothing new, and passes. ``model`` counts in a
+# managed file only.
 MODEL_KEYS: tuple[str, ...] = (
     "model",
     "fallbackModel",
@@ -64,7 +67,20 @@ _NAMES_TARGET_RE = re.compile(
 )
 # ... and claude's own switches that such a word is only part of: they turn something off, or are the IDE's.
 _HARMLESS_PREFIXES = ("CLAUDE_CODE_DISABLE_", "CLAUDE_CODE_IDE_")
+PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
 _OFF = frozenset({"", "0", "false", "no", "off"})
+# ANTHROPIC_* variables that change neither the endpoint, a credential, a header nor the model: how much is logged, and
+# how a model is described in the /model picker. Any other one refuses, one Scout doesn't know included.
+_HARMLESS_ANTHROPIC = frozenset(
+    {
+        "ANTHROPIC_LOG",
+        *(
+            f"ANTHROPIC_{what}_{part}"
+            for what in ("CUSTOM_MODEL_OPTION", *(f"DEFAULT_{alias.upper()}_MODEL" for alias in _PINNED_ALIASES))
+            for part in ("DESCRIPTION", "NAME", "SUPPORTED_CAPABILITIES")
+        ),
+    }
+)
 # What a session sets that doesn't decide where a request goes: a managed file may differ.
 _NOT_ROUTING = frozenset({"DISABLE_AUTOUPDATER", "ENABLE_TOOL_SEARCH"})
 
@@ -89,15 +105,26 @@ def _git_root(vault: Path) -> Iterator[Path]:
             return
 
 
+def _hook_files(root: Path) -> list[Path]:
+    """The hook files a plugin's manifest points to: ``hooks`` is a path, hooks written out, or a list of either."""
+    try:
+        hooks = json.loads((root / PLUGIN_MANIFEST).read_text(encoding="utf-8")).get("hooks")
+    except (OSError, ValueError, AttributeError):
+        return []  # no manifest, or one that conflict() refuses because it can't be read
+    return [root / h for h in (hooks if isinstance(hooks, list) else [hooks]) if isinstance(h, str)]
+
+
 def _plugin_files(config: Path) -> list[Path]:
-    """Each installed plugin's own hooks and settings (it can name an ``agent``), which load beside the user's."""
+    """Each installed plugin's own hooks and settings (it can name an ``agent``), which load beside the user's. The
+    hooks are in ``hooks/hooks.json``, in the manifest, and in the files the manifest points to."""
     try:
         plugins = json.loads((config / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
         entries = [e for v in plugins.values() for e in (v if isinstance(v, list) else [v])]
         roots = dict.fromkeys(Path(str(e["installPath"])) for e in entries)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []  # no plugin Claude Code could load from it either
-    return [root / rel for root in roots for rel in ("hooks/hooks.json", "settings.json")]
+    fixed = ("hooks/hooks.json", "settings.json", PLUGIN_MANIFEST)
+    return [path for root in roots for path in (*(root / rel for rel in fixed), *_hook_files(root))]
 
 
 def settings_files(vault: Path, env: Mapping[str, str] | None = None) -> list[tuple[Path, bool]]:
@@ -158,7 +185,7 @@ def _env_key(block: Mapping[Any, Any], ours: Mapping[str, str], *, managed: bool
             if managed:
                 return key
         if text and (
-            key.startswith("ANTHROPIC_")
+            (key.startswith("ANTHROPIC_") and key not in _HARMLESS_ANTHROPIC)
             or (
                 key.startswith(_CLAUDE_PREFIXES)
                 and not key.startswith(_HARMLESS_PREFIXES)
@@ -170,7 +197,11 @@ def _env_key(block: Mapping[Any, Any], ours: Mapping[str, str], *, managed: bool
 
 
 def _conflicting_key(data: Mapping[str, Any], model: str, ours: Mapping[str, str], *, managed: bool) -> str | None:
+    if managed and data.get("availableModels") == []:
+        return "availableModels"  # it allows no model by name, the run's own included
     for key in MODEL_KEYS:
+        if key == "model" and not managed:
+            continue
         if data.get(key) and not (key != "agent" and _names_only(data[key], model)):
             return key
     for key in PROVIDER_KEYS:
@@ -209,8 +240,14 @@ def conflict(vault: Path, endpoint: str, model: str, *, env: Mapping[str, str] |
 
 
 def session_settings(model: str, env: Mapping[str, str]) -> str:
-    """The value for ``--settings``: the session's variables and its model, as JSON."""
-    return json.dumps({"env": dict(sorted(env.items())), "fallbackModel": [model], "model": model})
+    """The value for ``--settings``: the session's variables and its model, as JSON.
+
+    ``availableModels`` holds what the environment can't: a model that a skill, a command or a ``/model`` names. By
+    Claude Code's docs (https://code.claude.com/docs/en/model-config#restrict-model-selection) such a choice is
+    ignored and the session's model is used, and ``enforceAvailableModels`` says the same for the word ``default``.
+    """
+    held = {"availableModels": [model], "enforceAvailableModels": True, "fallbackModel": [model], "model": model}
+    return json.dumps({**held, "env": dict(sorted(env.items()))})
 
 
 __all__ = ["MODEL_KEYS", "PROVIDER_KEYS", "SettingsConflict", "conflict", "session_settings", "settings_files"]

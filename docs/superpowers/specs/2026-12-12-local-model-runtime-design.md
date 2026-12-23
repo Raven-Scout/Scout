@@ -113,15 +113,24 @@ inherited ([environment variables](https://code.claude.com/docs/en/env-vars)), a
 name models and providers ([settings](https://code.claude.com/docs/en/settings)). So:
 
 - the launch passes the same variables, `model` and `fallbackModel` through `--settings`, which
-  comes before every settings file but a managed one;
+  comes before every settings file but a managed one. It also passes `availableModels` with only
+  the run's model, and `enforceAvailableModels`. By the
+  [docs](https://code.claude.com/docs/en/model-config#restrict-model-selection), a skill, a
+  command or a `/model` that names another model is then ignored and the session's model is used.
+  An entry there also allows a longer name that starts with it and a dash. This is read from the
+  docs, not tried with a real `claude`;
 - a run is refused (`local_settings_conflict`) when any settings file that Claude Code reads
   for this vault names another endpoint, provider or model: the user's, the vault's, the git
   repo's, an installed plugin's or a managed one. The reason names the file and the key, never
   the value. A managed file may not set any of the session's own variables to something else,
-  and a file that can't be read refuses too.
+  and a file that can't be read refuses too. For a plugin, that is its `settings.json`, its
+  `hooks/hooks.json`, its `plugin.json` and the hook files that names.
 
-The refusal includes `model` in `~/.claude/settings.json`, which Claude Code's `/model` writes.
-An owner who has one saved takes it out to use a local model.
+Two things in those files don't refuse. The top-level `model` key outside a managed file is where
+Claude Code's `/model` saves the owner's default, and the run's own `--model` and `--settings`
+come before it. And a few `ANTHROPIC_*` variables only set how much is logged or how a model is
+described (`_HARMLESS_ANTHROPIC`); any other `ANTHROPIC_*` variable refuses, one Scout doesn't
+know included.
 
 **The Claude sign-in.** The retry wrapper looks up no stored Claude token for a local run and
 drops one it inherited, so nothing the run starts has it. A Lab experiment's metered call

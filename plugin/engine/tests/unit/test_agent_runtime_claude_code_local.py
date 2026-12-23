@@ -372,7 +372,6 @@ def test_a_settings_file_naming_another_server_skips_the_run(
 @pytest.mark.parametrize(
     ("data", "key"),
     [
-        ({"model": "opus"}, "model"),
         ({"fallbackModel": ["inkling-2-mini", "haiku"]}, "fallbackModel"),
         ({"modelOverrides": {"claude-opus-5": "big"}}, "modelOverrides"),
         ({"advisorModel": "opus"}, "advisorModel"),
@@ -384,6 +383,10 @@ def test_a_settings_file_naming_another_server_skips_the_run(
         ({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "big:120b-cloud"}}, "env.CLAUDE_CODE_SUBAGENT_MODEL"),
         ({"env": {"CLAUDE_CODE_NEXT_MODEL": "x"}}, "env.CLAUDE_CODE_NEXT_MODEL"),
         ({"env": {"ANTHROPIC_PROFILE": "work"}}, "env.ANTHROPIC_PROFILE"),
+        ({"env": {"ANTHROPIC_CUSTOM_HEADERS": "X-Team: a"}}, "env.ANTHROPIC_CUSTOM_HEADERS"),
+        ({"env": {"ANTHROPIC_BETAS": "a-beta"}}, "env.ANTHROPIC_BETAS"),
+        ({"env": {"ANTHROPIC_CUSTOM_MODEL_OPTION": "big"}}, "env.ANTHROPIC_CUSTOM_MODEL_OPTION"),
+        ({"env": {"ANTHROPIC_NOT_KNOWN_YET": "1"}}, "env.ANTHROPIC_NOT_KNOWN_YET"),
         ({"env": {"CLAUDE_CODE_EXTRA_BODY": "{}"}}, "env.CLAUDE_CODE_EXTRA_BODY"),
         (
             {"env": {"AWS_ENDPOINT_URL_BEDROCK_RUNTIME": "https://h.example.com"}},
@@ -408,13 +411,16 @@ def test_settings_that_name_nothing_else_are_fine(proven: None, vault: Path, ser
     _write_settings(
         _settings_file(vault, "user"),
         {
-            "model": "Inkling-2-Mini",
+            "fallbackModel": ["Inkling-2-Mini"],
             "permissions": {"allow": ["Read"]},
             "enabledPlugins": {"scout@scout": True},
             "hooks": {"Stop": [{"hooks": [{"type": "prompt", "model": "haiku"}, {"type": "command", "command": "x"}]}]},
             "env": {
                 "ANTHROPIC_MODEL": "inkling-2-mini",
                 "ANTHROPIC_BASE_URL": "",
+                "ANTHROPIC_LOG": "debug",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME": "Big one",
+                "API_TIMEOUT_MS": "1200000",
                 "CLAUDE_CODE_USE_BEDROCK": "0",
                 "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1",
                 "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "0",
@@ -427,6 +433,42 @@ def test_settings_that_name_nothing_else_are_fine(proven: None, vault: Path, ser
     )
     _write_settings(_settings_file(vault, "vault"), "")
     assert _check(vault, ClaudeCodeLocal()) is None
+
+
+@pytest.mark.parametrize("where", ["user", "vault", "vault local", "managed", "managed part", "server-managed"])
+def test_a_saved_default_model_refuses_only_from_a_managed_file(
+    proven: None, vault: Path, server: str, where: str
+) -> None:
+    """``/model`` saves it in the user's file, and the run's own ``--model`` and ``--settings`` come before that."""
+    _ready(vault, server)
+    _write_settings(_settings_file(vault, where), {"model": "opus"})
+    r = _check(vault, ClaudeCodeLocal())
+    if "managed" in where:
+        assert r is not None and r.code == "local_settings_conflict" and "sets model," in r.reason
+        return
+    assert r is None
+    argv = list(ClaudeCodeLocal().headless_argv(_req(vault)).argv)
+    assert argv[argv.index("--model") + 1] == "inkling-2-mini"
+    assert json.loads(argv[argv.index("--settings") + 1])["model"] == "inkling-2-mini"
+
+
+def test_the_session_may_pick_no_model_but_its_own(vault: Path) -> None:
+    _ready(vault, SERVER)
+    argv = list(ClaudeCodeLocal().headless_argv(_req(vault)).argv)
+    held = json.loads(argv[argv.index("--settings") + 1])
+    assert held["availableModels"] == held["fallbackModel"] == [held["model"]] == ["inkling-2-mini"]
+    assert held["enforceAvailableModels"] is True
+
+
+@pytest.mark.parametrize(("where", "refused"), [("managed", True), ("user", False)])
+def test_an_empty_model_list_refuses_only_from_a_managed_file(
+    proven: None, vault: Path, server: str, where: str, refused: bool
+) -> None:
+    """A managed list applies alone, and an empty one would block the run's own model too."""
+    _ready(vault, server)
+    _write_settings(_settings_file(vault, where), {"availableModels": []})
+    r = _check(vault, ClaudeCodeLocal())
+    assert (r is not None and "availableModels" in r.reason) is refused
 
 
 def test_a_managed_file_may_not_change_what_the_session_sets(proven: None, vault: Path, server: str) -> None:
@@ -464,6 +506,45 @@ def test_a_plugins_hooks_are_read_too(vault: Path) -> None:
     assert local_settings.conflict(vault, SERVER, "m") is None
     _write_settings(root / "hooks" / "hooks.json", {"hooks": {"Stop": [{"hooks": [{"model": "big:120b-cloud"}]}]}})
     assert str(root) in (local_settings.conflict(vault, SERVER, "m") or "")
+
+
+_ASKS_ANOTHER = {"Stop": [{"hooks": [{"type": "prompt", "prompt": "ok?", "model": "big:120b-cloud"}]}]}
+
+
+@pytest.mark.parametrize("model", ["big:120b-cloud", "m"])
+@pytest.mark.parametrize(
+    ("declared", "named"),
+    [
+        (_ASKS_ANOTHER, "plugin.json"),
+        (["./config/none.json", _ASKS_ANOTHER], "plugin.json"),
+        ("./config/extra.json", "extra.json"),
+        ([{"Stop": []}, "./config/extra.json"], "extra.json"),
+    ],
+    ids=["inline", "inline-in-a-list", "a-file", "a-file-in-a-list"],
+)
+def test_the_hooks_a_plugins_manifest_declares_are_read(vault: Path, declared: object, named: str, model: str) -> None:
+    def with_model(data: object) -> object:
+        return json.loads(json.dumps(data).replace("big:120b-cloud", model))
+
+    root = vault.parent / "plugin"
+    registry_ = vault.parent / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    _write_settings(registry_, {"plugins": {"p@m": [{"installPath": str(root)}]}})
+    _write_settings(root / ".claude-plugin" / "plugin.json", {"name": "p", "hooks": with_model(declared)})
+    _write_settings(root / "config" / "extra.json", {"hooks": with_model(_ASKS_ANOTHER)})
+    why = local_settings.conflict(vault, SERVER, "m")
+    if model == "m":
+        assert why is None
+    else:
+        assert why is not None and named in why and "a hook's model" in why and model not in why
+
+
+def test_a_plugin_manifest_that_cant_be_read_refuses(vault: Path) -> None:
+    root = vault.parent / "plugin"
+    registry_ = vault.parent / "home" / ".claude" / "plugins" / "installed_plugins.json"
+    _write_settings(registry_, {"plugins": {"p@m": [{"installPath": str(root)}]}})
+    assert local_settings.conflict(vault, SERVER, "m") is None  # a plugin needs no manifest
+    _write_settings(root / ".claude-plugin" / "plugin.json", "{not json")
+    assert "plugin.json can't be read" in (local_settings.conflict(vault, SERVER, "m") or "")
 
 
 @pytest.mark.parametrize(

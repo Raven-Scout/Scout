@@ -13,7 +13,7 @@
     any other run. Scout takes the server's word for where the model runs.
   - **It has not been tried with a real model yet**, only with stand-in servers.
   - A run is skipped when a Claude Code settings file names another server, provider or model
-    (`local_settings_conflict`). That includes a default model you saved with `/model`: take it out to use a local one.
+    (`local_settings_conflict`). A default model you saved with `/model` is fine: the run's own model comes before it.
   - A run is skipped when the server isn't answering (`endpoint_unavailable`), or doesn't say that it runs the model
     on this machine (`model_not_local`): Ollama's cloud models, a proxy and a gateway are refused. Run health says
     why. Scout doesn't start the server.
