@@ -8,6 +8,7 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | --- | --- |
 | [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
 | [MCP server](mcp-server.md) | Server setup and tools. |
+| [Hosting for several people](hosting.md) | One MCP server for several people's vaults: setup, health, backups, rollback and cost. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
 | [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
 | [Environment reference](reference/environment.md) | Configuration and environment variables. |

@@ -6,7 +6,11 @@
 #   SCOUT_MIRROR_TOKEN  a GitHub token that can only read that one repository
 #   SCOUT_MCP_TOKENS    the `<agent> <sha256>` lines `scoutctl mcp token` printed
 # Optional: SCOUT_MIRROR_REFRESH (seconds between pulls, default 600), PORT (default 8080).
+#
+# `accounts` as the first argument serves several people's mirrors instead, and needs none of these (docs/hosting.md).
 set -eu
+
+[ "${1:-}" != accounts ] || exec scout-mcp-accounts serve
 
 : "${SCOUT_MIRROR_REPO:?set SCOUT_MIRROR_REPO to owner/name of the mirror}"
 : "${SCOUT_MIRROR_TOKEN:?set SCOUT_MIRROR_TOKEN to a read-only GitHub token for the mirror}"
