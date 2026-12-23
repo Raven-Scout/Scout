@@ -159,6 +159,10 @@ privacy bug, not a reason to reword the rule.
   no reader but ``owner``, ``autonomous`` and the owner's own agent. Never ``elsewhere``.
 - R14 A note with a ``delegate_scope`` is seen by no delegate it doesn't name, whatever that
   delegate is granted; an empty or malformed value names none.
+- R15 Respelling a path (another letter case, an accent composed or decomposed) never exposes a note: no
+  reader sees it, and no scope reaches it, that wouldn't under the spelling the rules name. Whatever keeps
+  a file in matches every spelling (:func:`~scout.kb.lint_config.covers`); whatever lets one out (a
+  ``sync_allow`` path, a ``normal`` default, a ceiling, a folder's scope) matches only its own.
 """
 
 from __future__ import annotations
@@ -166,7 +170,6 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -179,7 +182,7 @@ import yaml
 
 from scout import paths
 from scout.kb.frontmatter import FENCE, frontmatter_block
-from scout.kb.lint_config import glob_match
+from scout.kb.lint_config import any_covers, any_match, covers, fold_path, glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
 from scout.yaml_safe import _KEY_TAGS, MergeKeyError, NoMergeLoader, load_yaml, load_yaml_key, merge_key, yaml_problem
 
@@ -190,11 +193,12 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 10: a rule that keeps a file in matches its path in any letter case and Unicode form (R15);
 # 9: a header holding a YAML merge key is unparseable, so private;
 # 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 9
+CLASSIFIER_VERSION = 10
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -312,10 +316,11 @@ class CeilingRule:
     ceiling: CeilingLevel
     kinds: tuple[str, ...] | None = None
 
-    def matches(self, rel: str, kind: str | None) -> bool:
-        if not glob_match(self.glob, rel):
-            return False
+    def takes(self, kind: str | None) -> bool:
         return self.kinds is None or (kind is not None and kind in self.kinds)
+
+    def matches(self, rel: str, kind: str | None) -> bool:
+        return glob_match(self.glob, rel) and self.takes(kind)
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"glob": self.glob, "ceiling": self.ceiling}
@@ -1210,32 +1215,9 @@ def policy_from_overlay(
 # ----- classifier -------------------------------------------------------------
 
 
-def _any(globs: tuple[str, ...], rel: str) -> bool:
-    return any(glob_match(g, rel) for g in globs)
-
-
-def _fold(text: str) -> str:
-    """``text`` as a case-insensitive disk compares a name (NFKC, full case folding, NFKC), as
-    :func:`scout.kb.raw_read.fold` does: ``Finance/`` and ``finance/`` are one folder on APFS."""
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-
-
-def _fold_each(text: str) -> str:
-    """``text`` with each character's case folded on its own, so its length never changes and a ``?`` in a glob
-    still stands for one character of the path (:func:`_fold` turns ``ß`` into ``ss``)."""
-    return "".join(next((f for f in (c.casefold(), c.lower()) if len(f) == 1), c) for c in text)
-
-
 def never_matches(rule: DelegateRule, rel: str) -> bool:
-    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded, as a whole and
-    character by character. ``never`` only narrows, so a fold that matches where the disk wouldn't only hides
-    more."""
-    if not rule.never:
-        return False
-    folded, each = _fold(rel), _fold_each(rel)
-    return any(
-        glob_match(_fold(g), folded) or glob_match(_fold_each(g), each) or glob_match(g, rel) for g in rule.never
-    )
+    """Whether ``rel`` is under one of the delegate's ``never`` globs, in any letter case or Unicode form."""
+    return any_covers(rule.never, rel)
 
 
 class _Unparseable(Exception):
@@ -1480,19 +1462,29 @@ def _level(level: CeilingLevel) -> int:
     return CEILING_LEVELS.index(level)
 
 
+def _first_ceiling(rules: tuple[CeilingRule, ...], rel: str, kind: str | None) -> tuple[bool, CeilingLevel]:
+    """Whether an entry matches ``rel`` as spelled, and the lowest ceiling among the first that does and the
+    entries before it that name ``rel`` in another spelling (R15)."""
+    lowest: CeilingLevel = CEILING_LEVELS[-1]
+    for rule in rules:
+        if rule.takes(kind) and covers(rule.glob, rel):
+            lowest = min(lowest, rule.ceiling, key=_level)
+            if rule.matches(rel, kind):
+                return True, lowest
+    return False, lowest
+
+
 def folder_ceiling(policy: Policy, rel: str, kind: str | None) -> CeilingLevel:
     """The widest scope a note at ``rel`` with frontmatter ``kind`` may have, before private/local-only.
 
     The engine's first matching entry (``none`` when none matches), lowered to
-    the overlay's first matching entry when there is one.
+    the overlay's first matching entry when there is one. An entry that names
+    ``rel`` only in another spelling can lower the ceiling, never set it.
     """
-    engine = next((r for r in policy.federation_ceilings if r.matches(rel, kind)), None)
-    if engine is None:
+    matched, engine = _first_ceiling(policy.federation_ceilings, rel, kind)
+    if not matched:
         return "none"
-    narrowed = next((r for r in policy.federation_ceilings_overlay if r.matches(rel, kind)), None)
-    if narrowed is not None and _level(narrowed.ceiling) < _level(engine.ceiling):
-        return narrowed.ceiling
-    return engine.ceiling
+    return min(engine, _first_ceiling(policy.federation_ceilings_overlay, rel, kind)[1], key=_level)
 
 
 def cap_scope(scope: FederationScope, ceiling: CeilingLevel) -> FederationScope:
@@ -1512,7 +1504,22 @@ def scope_admits(scope: FederationScope, principal: str) -> bool:
 
 
 def first_default(policy: Policy, rel: str) -> ScopeDefault | None:
-    return next((d for d in policy.federation_defaults if glob_match(d.glob, rel)), None)
+    """The ``federation_defaults`` entry that decides ``rel``: the first that names it, if it does so as spelled.
+    One that names it only in another spelling gives it no scope, and no later, wider entry does either (R15)."""
+    first = next((d for d in policy.federation_defaults if covers(d.glob, rel)), None)
+    return first if first is not None and glob_match(first.glob, rel) else None
+
+
+def path_visibility(policy: Policy, rel: str) -> Visibility | None:
+    """What ``visibility_defaults`` gives ``rel``: the first entry that matches, a private one in any spelling and
+    a ``normal`` one only as spelled (R15). None when none does."""
+    for glob, value in policy.visibility_defaults:
+        if value == "normal":
+            if glob_match(glob, rel):
+                return "normal"
+        elif covers(glob, rel):  # fail closed for a hand-built Policy carrying an odd value
+            return "private"
+    return None
 
 
 def _federation(
@@ -1535,10 +1542,8 @@ def _federation(
 def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
     """The policy half of :func:`classify`. Pure."""
     rel = rel_path
-    local_only = (_any(policy.local_only_always, rel) and not _any(policy.sync_allow, rel)) or _any(
-        policy.local_only, rel
-    )
-    shared_by_path = _any(policy.shared_files, rel)
+    local_only = _plumbing(policy, rel) or any_covers(policy.local_only, rel)
+    shared_by_path = any_covers(policy.shared_files, rel)
 
     if facts.state != "ok":
         return Label(
@@ -1556,19 +1561,14 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
 
     visibility: Visibility
     source: VisibilitySource
-    if _any(policy.visibility_forced_private, rel):
+    if any_covers(policy.visibility_forced_private, rel):
         # Before the frontmatter: a file here can't label itself normal (a lab experiment's outputs).
         visibility, source = "private", "forced"
     elif facts.visibility is not None:
         visibility, source = facts.visibility, "frontmatter"
     else:
-        match = next((v for g, v in policy.visibility_defaults if glob_match(g, rel)), None)
-        if match is None:
-            visibility, source = "normal", "default"
-        else:
-            # Fail-closed for a hand-built Policy carrying an odd value.
-            visibility = "normal" if match == "normal" else "private"
-            source = "path_default"
+        by_path = path_visibility(policy, rel)
+        visibility, source = ("normal", "default") if by_path is None else (by_path, "path_default")
 
     warnings = list(facts.warnings)
     declared = facts.declared
@@ -1667,9 +1667,9 @@ def label_file(vault: Path, rel: str, policy: Policy) -> Label:
 def _on_disk_case(root: Path, parts: tuple[str, ...]) -> tuple[str, ...]:
     """``parts`` with each existing component spelled as its directory entry.
 
-    An exact entry name wins; otherwise a unique case-insensitive match is
-    taken (a case-insensitive disk opens it under either spelling). From the
-    first component that doesn't exist on, the rest stays as typed.
+    An exact entry name wins; otherwise a unique match in another letter case
+    or Unicode form is taken (such a disk opens it under either spelling). From
+    the first component that doesn't exist on, the rest stays as typed.
     """
     out: list[str] = []
     cur = root
@@ -1682,7 +1682,7 @@ def _on_disk_case(root: Path, parts: tuple[str, ...]) -> tuple[str, ...]:
         if part in names:
             real = part
         else:
-            folded = [n for n in names if n.casefold() == part.casefold()]
+            folded = [n for n in names if fold_path(n) == fold_path(part)]
             if len(folded) != 1:
                 return (*out, *parts[i:])
             real = folded[0]
@@ -1703,8 +1703,8 @@ def normalize_rel(vault: Path, path: str | Path) -> str:
     even when the symlink is absent. Raises ``ValueError`` for a path outside
     the vault or the vault root itself.
 
-    Glob matching (``classify``) is case-sensitive, so whether a file such as
-    ``.ENV`` matches ``.env*`` depends on its canonical on-disk name.
+    A rule that lets a file out matches only this spelling; one that keeps it
+    in matches any (R15).
     """
     p = Path(path)
     if str(path) == "":
@@ -1779,11 +1779,11 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     if label.delegate_source:
         return False
     if reader == ELSEWHERE_READER:
-        return not (label.local_only or label.shared_source or _any(DELEGATE_NEVER, label.path)) and (
+        return not (label.local_only or label.shared_source or any_covers(DELEGATE_NEVER, label.path)) and (
             label.visibility == "normal"
         )
     rule = policy.delegate(reader) if policy is not None else None
-    if rule is None or label.shared_source or _any(DELEGATE_NEVER, label.path) or never_matches(rule, label.path):
+    if rule is None or label.shared_source or any_covers(DELEGATE_NEVER, label.path) or never_matches(rule, label.path):
         return False
     if label.local_only and not (rule.owner and not _plumbing(policy, label.path)):
         return False
@@ -1797,7 +1797,7 @@ def _plumbing(policy: Policy | None, rel: str) -> bool:
     even the owner's own agent never sees; a path the owner's overlay keeps home (``local_only_add``) isn't."""
     if policy is None:
         return True
-    return _any(policy.local_only_always, rel) and not _any(policy.sync_allow, rel)
+    return any_covers(policy.local_only_always, rel) and not any_match(policy.sync_allow, rel)
 
 
 def surface_class(policy: Policy, surface: str) -> SurfaceClass:

@@ -86,7 +86,7 @@ from scout.errors import KBError
 from scout.kb.file_walk import Scope, notes_under, walk
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.git_io import head_text_lossy, index_text_lossy
-from scout.kb.lint_config import CONFIG_FILE, any_match, glob_match, load_lint_config
+from scout.kb.lint_config import CONFIG_FILE, any_covers, any_match, glob_match, load_lint_config
 from scout.kb.privacy import (
     FULL_READERS,
     FederationScope,
@@ -716,7 +716,7 @@ def _rebuild_writes_into_a_share(
         if rel == front:
             continue
         text, unreadable = read_head(vault / rel)
-        by_path = any(glob_match(g, rel) for g in policy.shared_files) or (
+        by_path = any_covers(policy.shared_files, rel) or (
             policy.federation_enabled and first_default(policy, rel) is not None
         )
         if (by_path or _may_declare_a_share(text)) and _wider(
