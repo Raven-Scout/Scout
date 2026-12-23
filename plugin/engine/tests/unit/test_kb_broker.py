@@ -691,6 +691,55 @@ def test_killing_falls_back_to_the_process_when_its_group_is_gone(monkeypatch: p
     assert proc.returncode is not None
 
 
+def _waiting() -> bool:
+    return False  # somebody still waits for the answer
+
+
+def test_a_long_draft_is_checked_whole_while_the_caller_waits(vault: Path, tmp_path: Path) -> None:
+    """More than a pipe holds, to a command that takes longer than one look at the caller to start reading."""
+    from scout.kb.outbound import cmd_check_outbound
+
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    draft = tmp_path / "draft.md"
+    for end in ("All good.\n", "See [[sam]].\n"):  # what is held back is at the very end
+        text = "Nothing to see here.\n" * 20_000 + end
+        draft.write_text(text)
+        req = _req(["check-outbound"], ["--surface", "slack", "--json", "--", "-"], stdin=text)
+        got = kb_broker.run_verb(vault, env, req, "run-1", profile=None, timeout=60, gone=_waiting)
+        here = cmd_check_outbound(vault, "autonomous", str(draft), "slack")
+        assert got.exit == here.code and json.loads(got.stdout) == here.data, got.stderr
+    assert got.exit != 0
+
+
+def test_every_byte_of_the_input_reaches_a_command_that_reads_it_late(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", "sleep 0.8; wc -c"])
+    for size in (0, 1_000, 60_000, 300_000, kb_broker.MAX_STDIN_BYTES):
+        req = _req(["check-outbound"], ["--surface", "slack", "--", "-"], stdin="x" * size)
+        got = kb_broker.run_verb(vault, {}, req, None, profile=None, timeout=20, gone=_waiting)
+        assert (got.exit, got.stdout.strip()) == (0, str(size).encode()), got.stderr
+
+
+def test_a_long_drafts_check_is_stopped_when_its_caller_goes_away(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", "sleep 60"])  # reads nothing
+    req = _req(["check-outbound"], ["--surface", "slack", "--", "-"], stdin="x" * 300_000)
+    began = time.monotonic()
+    got = kb_broker.run_verb(
+        vault, {}, req, None, profile=None, timeout=50, gone=lambda: time.monotonic() > began + 0.6
+    )
+    assert got.exit == 1 and b"nobody waits" in got.stderr and time.monotonic() - began < 20
+
+
+def test_a_large_edit_finishes_though_its_caller_is_gone(vault: Path) -> None:
+    ops = json.dumps([{"op": "append", "text": "A line of the large edit.\n" * 12_000 + "The last line.\n"}])
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    req = _req(["edit"], ["--ops", "-", "--", PRIYA], stdin=ops)
+    got = kb_broker.run_verb(vault, env, req, "run-1", profile=None, timeout=60, gone=lambda: True)
+    assert got.exit == 0, got.stderr
+    assert "The last line." in (vault / PRIYA).read_text()
+
+
 def test_check_outbound_through_the_broker_answers_as_in_session(vault: Path, tmp_path: Path) -> None:
     from scout.kb.outbound import cmd_check_outbound
 

@@ -347,13 +347,16 @@ def run_verb(
         except backend.SandboxUnavailable as e:
             why = f"{verb_name(path)} refused by the run broker: it can't run it in the run's sandbox ({e})\n"
             return Result(2, stderr=why.encode())
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        if isinstance(stdin, str):  # a file, as the outputs are: no pipe to keep filling while the command runs
+            given.write(stdin.encode())
+            given.seek(0)
         try:
             proc = subprocess.Popen(
                 cmd,
                 cwd=vault,
                 env=command_env(env, vault, run_id),
-                stdin=subprocess.PIPE if isinstance(stdin, str) else subprocess.DEVNULL,
+                stdin=given if isinstance(stdin, str) else subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
                 start_new_session=True,  # its own process group: a timeout kills git children too
@@ -361,8 +364,7 @@ def run_verb(
         except OSError as e:
             return Result(1, stderr=f"kb {' '.join(path)}: the broker couldn't run it ({e.strerror or e})\n".encode())
         try:
-            data = stdin.encode() if isinstance(stdin, str) else None
-            if not _finished(proc, data, timeout, None if verb.writes else gone):
+            if not _finished(proc, timeout, None if verb.writes else gone):
                 _kill_group(proc)
                 return Result(1, stderr=f"kb {' '.join(path)}: stopped, nobody waits for its answer\n".encode())
         except subprocess.TimeoutExpired:
@@ -381,23 +383,20 @@ def run_verb(
         return Result(proc.returncode if proc.returncode >= 0 else 1, out.read(), err.read())  # a signal: 1
 
 
-def _finished(
-    proc: subprocess.Popen[bytes], data: bytes | None, timeout: float, gone: Callable[[], bool] | None
-) -> bool:
+def _finished(proc: subprocess.Popen[bytes], timeout: float, gone: Callable[[], bool] | None) -> bool:
     """Wait for ``proc``: True once it has ended, False when ``gone`` says to stop it. Raises
     :class:`subprocess.TimeoutExpired` after ``timeout`` seconds."""
     end = time.monotonic() + timeout
     while True:
         left = max(end - time.monotonic(), 0.0)
         try:
-            proc.communicate(data, timeout=left if gone is None else min(left, GONE_POLL_S))
+            proc.wait(timeout=left if gone is None else min(left, GONE_POLL_S))
             return True
         except subprocess.TimeoutExpired:
             if gone is None or time.monotonic() >= end:
                 raise
             if gone():
                 return False
-            data = None  # communicate() keeps what it hasn't sent yet, and takes it only once
 
 
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
