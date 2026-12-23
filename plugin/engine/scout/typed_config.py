@@ -10,9 +10,11 @@ otherwise.
 What is checked, and what happens:
 
 * A key the schema doesn't know, or a value of the wrong type or out of range, is a :class:`Problem` naming the
-  key and the file. It is printed once per process to stderr (``scout-config: <file>: <key>: ...``), which a
-  scheduled run's log keeps, and the default is used. Nothing here fails: an existing vault keeps working, and a
-  hand edit never stops a run.
+  key and the file, and the default is used. Nothing here fails: an existing vault keeps working, and a hand edit
+  never stops a run. Nothing is printed either: ``scoutctl doctor`` shows the problems. (A run's log is searched
+  for rate-limit words after a failure, and setting names such as ``thresholds.rate_limit_warn_pct`` contain them.)
+  A problem names the value's type, never the value, and shows a key with credentials masked.
+* Keys older templates wrote that nothing reads any more (:data:`RETIRED`) are ignored without a problem.
 * The file doubles as bootstrap state (version stamps, connectors, the schedule, the plan). Those sections are
   declared as open mappings: they must be mappings, and what is inside them is their writers' business.
 
@@ -29,8 +31,8 @@ schema disagree.
 from __future__ import annotations
 
 import copy
+import math
 import os
-import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,9 +60,10 @@ class Setting:
     """``None`` is a value of its own (``models.default`` unset), not "use the default"."""
     aliases: tuple[str, ...] = ()
     """Older spellings still honoured, in order of preference; the canonical key wins over all of them."""
-    moved: bool = False
-    """Its readers take it from this schema: :class:`ScoutConfig`, or a line scanner that applies the same checks.
-    Until then its reader keeps its own fallback for a bad value, so a problem doesn't say which value applies."""
+    typed_reader: bool = False
+    """Every reader takes it from :func:`load`, so a problem can say which value applies. A key still read by a line
+    scanner or the raw dict keeps that reader's own handling of a bad value, which may differ: its problem says only
+    what is wrong."""
 
     def describe(self) -> str:
         """What a good value is, for a problem's message."""
@@ -100,9 +103,9 @@ def _s(
     choices: tuple[str, ...] = (),
     nullable: bool = False,
     aliases: tuple[str, ...] = (),
-    moved: bool = False,
+    typed_reader: bool = False,
 ) -> Setting:
-    return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, moved)
+    return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, typed_reader)
 
 
 # ----- the schema ---------------------------------------------------------------------------------------------
@@ -209,7 +212,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "USD a day the scheduled runs may spend; 0 spends nothing",
         low=0,
         aliases=("plan.daily_budget_estimate_usd", "daily_budget_estimate_usd"),
-        moved=True,
     ),
     _s(
         "budget.window_hours",
@@ -218,7 +220,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "hours in the rolling window the budget is counted over",
         low=1,
         aliases=("plan.rate_limit_window_hours", "rate_limit_window_hours"),
-        moved=True,
     ),
     _s(
         "budget.skip_at_pct",
@@ -228,7 +229,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         low=0,
         high=100,
         aliases=("thresholds.skip_threshold_pct", "skip_threshold_pct"),
-        moved=True,
     ),
     _s(
         "budget.failure_backoff_minutes",
@@ -237,14 +237,13 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "minutes runs wait after a failed run (twice that after a rate limit)",
         low=0,
         aliases=("thresholds.failure_backoff_minutes", "failure_backoff_minutes"),
-        moved=True,
     ),
     _s(
         "budget.per_runtime",
         "mapping",
         {},
         "per agent runtime id: run_timeout_minutes, max_tokens_per_day, session_start_seconds (agent_runtimes.limits)",
-        moved=True,
+        typed_reader=True,
     ),
     # --- documented, read by no code yet
     _s("thresholds.rate_limit_warn_pct", "int", 80, "documented only: no code reads it", low=0, high=100),
@@ -262,7 +261,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         low=0,
         high=10080,
         aliases=("min_gap_minutes",),
-        moved=True,
     ),
     _s(
         "heartbeat.off_peak_min_gap_minutes",
@@ -272,7 +270,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         low=0,
         high=10080,
         aliases=("off_peak_min_gap_minutes",),
-        moved=True,
     ),
     _s(
         "heartbeat.dreaming_signal_hours",
@@ -282,7 +279,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         low=1,
         high=720,
         aliases=("dreaming_signal_hours",),
-        moved=True,
     ),
     _s(
         "heartbeat.research_min_gap_hours",
@@ -292,7 +288,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         low=0,
         high=720,
         aliases=("research_min_gap_hours",),
-        moved=True,
     ),
     _s(
         "heartbeat.dirty_tree_triggers",
@@ -300,7 +295,6 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         True,
         "whether uncommitted vault edits count as work",
         aliases=("dirty_tree_triggers",),
-        moved=True,
     ),
     _s(
         "off_peak.start",
@@ -310,11 +304,8 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         low=0,
         high=24,
         aliases=("off_peak_start",),
-        moved=True,
     ),
-    _s(
-        "off_peak.end", "int", 6, "hour the off-peak window ends", low=0, high=24, aliases=("off_peak_end",), moved=True
-    ),
+    _s("off_peak.end", "int", 6, "hour the off-peak window ends", low=0, high=24, aliases=("off_peak_end",)),
     # --- updates and upkeep
     _s("auto_update.enabled", "bool", False, "install stable releases on their own (scout.scripts.self_update_run)"),
     _s("auto_update.channel", "str", "stable", "the release channel; only stable is installed"),
@@ -322,7 +313,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
     _s("vault_maintenance.enabled", "bool", True, "weekly `git gc --auto` of the vault (scout.vault_maintenance)"),
     _s("vault_maintenance.interval_days", "int", 7, "days between good maintenance runs", low=1, high=365),
     # --- Scout's own logs (scout.log_retention, a line scanner)
-    _s("logs.max_mb", "int", 4, "MB each capped log under .scout-logs may reach", low=1, high=7, moved=True),
+    _s("logs.max_mb", "int", 4, "MB each capped log under .scout-logs may reach", low=1, high=7),
     # --- which model and agent CLI runs use (scout.models, scout.agent_runtimes.resolve); unset means built in
     _s(
         "models.default",
@@ -346,7 +337,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "seconds the KB pre-filter hook may take",
         low=1,
         high=3600,
-        moved=True,
+        typed_reader=True,
     ),
     _s(
         "run_start.hook_timeouts_s.pre_session_data",
@@ -355,7 +346,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "seconds the pre-session data hook may take",
         low=1,
         high=3600,
-        moved=True,
+        typed_reader=True,
     ),
     _s(
         "run_start.hook_timeouts_s.cc_session_cache",
@@ -364,7 +355,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "seconds the session-cache hook may take",
         low=1,
         high=3600,
-        moved=True,
+        typed_reader=True,
     ),
     _s(
         "run_start.hook_timeouts_s.materialize_daily_file",
@@ -373,7 +364,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "seconds making today's action-items file may take",
         low=1,
         high=3600,
-        moved=True,
+        typed_reader=True,
     ),
     # --- /scout-plan's day planning (scout.planning.settings, which also checks times and the grid)
     _s("planning.work_start", "str", "09:00", "when the working day starts, HH:MM"),
@@ -525,6 +516,12 @@ OPEN_SECTIONS: Final[frozenset[str]] = frozenset(
     {"plan", "thresholds", "connectors", "privacy", "kb", "agent_runtimes"}
 )
 
+# Keys older config templates wrote (up to plugin/v0.14.0) that nothing reads any more. A vault made then still has
+# them; they're no problem of the owner's, so they're ignored without a word, with everything under them.
+RETIRED: Final[frozenset[str]] = frozenset(
+    {"user.slack_id", "scout_dir", "github_repos", "sessions", "connector_policy"}
+)
+
 BY_KEY: Final[dict[str, Setting]] = {s.key: s for s in SCHEMA}
 _BY_ANY_KEY: Final[dict[str, Setting]] = {k: s for s in SCHEMA for k in (s.key, *s.aliases)}
 SECTIONS: Final[frozenset[str]] = frozenset(
@@ -567,12 +564,15 @@ class Problem:
 
 
 def _type_name(value: object) -> str:
+    """What ``value`` is, never what it says: a number in the file can be a phone number or an id."""
     if value is None:
         return "nothing"
     if isinstance(value, bool):
-        return f"{str(value).lower()} (a boolean)"
-    if isinstance(value, int | float):
-        return f"{_num(value)} (a number)"
+        return "true or false"
+    if isinstance(value, int):
+        return "a whole number"
+    if isinstance(value, float):
+        return "a number"
     if isinstance(value, str):
         return "text"
     if isinstance(value, list):
@@ -595,13 +595,25 @@ def _shown_default(setting: Setting) -> str:
     return "the default"
 
 
+_MAX_KEY_SHOWN: Final = 80
+
+
+def _shown_key(key: str) -> str:
+    """``key`` as a problem may show it: credentials masked, control characters escaped (a newline in a key can't
+    start a line of its own), and at most :data:`_MAX_KEY_SHOWN` characters."""
+    from scout.redact import redact_secrets
+
+    shown = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in redact_secrets(key))
+    return shown if len(shown) <= _MAX_KEY_SHOWN else shown[: _MAX_KEY_SHOWN - 1] + "…"
+
+
 def check_value(setting: Setting, value: object) -> tuple[object, str]:
     """``(value, "")`` when ``value`` is good for ``setting`` (ints widened to float for a float key), else
-    ``(None, why)``. ``None`` is good only for a nullable key."""
+    ``(None, why)``. ``None`` is good only for a nullable key. ``why`` names the value's type, never the value."""
     if value is None:
         return (None, "") if setting.nullable else (None, "is empty")
     kind = setting.kind
-    good: object
+    good: int | float
     if kind == "bool":
         if not isinstance(value, bool):
             return None, f"want {setting.describe()}, got {_type_name(value)}"
@@ -613,10 +625,17 @@ def check_value(setting: Setting, value: object) -> tuple[object, str]:
             or (kind == "int" and isinstance(value, float))
         ):
             return None, f"want {setting.describe()}, got {_type_name(value)}"
-        good = float(value) if kind == "float" else value
-        number = float(value)
-        if (setting.low is not None and number < setting.low) or (setting.high is not None and number > setting.high):
-            return None, f"want {setting.describe()}, got {_num(number)}"
+        if kind == "float":
+            try:
+                good = float(value)
+            except OverflowError:  # a whole number of hundreds of digits
+                return None, f"want {setting.describe()}, got a number too large to use"
+            if not math.isfinite(good):
+                return None, f"want {setting.describe()}, got a number that isn't finite"
+        else:
+            good = value  # compared with the bounds as a whole number: int and float compare exactly, at any size
+        if (setting.low is not None and good < setting.low) or (setting.high is not None and good > setting.high):
+            return None, f"want {setting.describe()}, got a number outside that range"
         return good, ""
     if kind == "str":
         if not isinstance(value, str):
@@ -651,12 +670,14 @@ class ScoutConfig:
         self._set = frozenset(set_by_vault)
         self.problems: tuple[Problem, ...] = tuple(problems)
 
-    def _get(self, key: str, *kinds: Kind) -> object:
+    def _get(self, key: str, kind: Kind, *, optional: bool = False) -> object:
         setting = BY_KEY.get(key)
         if setting is None:
             raise UnknownSettingError(key)
-        if setting.kind not in kinds:
-            raise TypeError(f"{key} is a {setting.kind} setting, not {' or '.join(kinds)}")
+        if setting.kind != kind:
+            raise TypeError(f"{key} is a {setting.kind} setting, not {kind}")
+        if setting.nullable and not optional:
+            raise TypeError(f"{key} can be unset: read it with get_optional_{kind}")
         return self._values[key]
 
     def from_vault(self, key: str) -> bool:
@@ -671,7 +692,7 @@ class ScoutConfig:
         return value
 
     def get_optional_int(self, key: str) -> int | None:
-        value = self._get(key, "int")
+        value = self._get(key, "int", optional=True)
         assert value is None or isinstance(value, int)
         return value
 
@@ -691,7 +712,7 @@ class ScoutConfig:
         return value
 
     def get_optional_str(self, key: str) -> str | None:
-        value = self._get(key, "str")
+        value = self._get(key, "str", optional=True)
         assert value is None or isinstance(value, str)
         return value
 
@@ -700,33 +721,61 @@ class ScoutConfig:
         assert isinstance(value, list)
         return copy.deepcopy(value)
 
+    def get_optional_list(self, key: str) -> list[object] | None:
+        value = self._get(key, "list", optional=True)
+        assert value is None or isinstance(value, list)
+        return copy.deepcopy(value)
+
     def get_mapping(self, key: str) -> dict[str, object]:
         value = self._get(key, "mapping")
         assert isinstance(value, dict)
         return copy.deepcopy(value)
 
 
-def build(layer: Mapping[str, object], file: str) -> ScoutConfig:
-    """Check ``layer`` (the vault's file as a mapping) against the schema; every key gets a typed value."""
-    problems: list[Problem] = []
+# A file of thousands of bad keys gives this many problems, then one saying how many more there were.
+MAX_PROBLEMS: Final = 50
+
+
+def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Problem] = ()) -> ScoutConfig:
+    """Check ``layer`` (the vault's file as a mapping) against the schema; every key gets a typed value.
+
+    Never raises: a value that can't be checked is a problem of its own key, and every other key keeps its value.
+    ``read_problems``: what went wrong reading the file, listed first.
+    """
+    problems: list[Problem] = list(read_problems)
     found: dict[str, object] = {}  # canonical or alias key -> the good value written there
 
+    def problem(key: str, message: str) -> None:
+        problems.append(Problem(file, _shown_key(key), message))
+
     def walk(node: Mapping[str, object], prefix: str) -> None:
+        parent = prefix.rstrip(".")
         for raw_key, value in node.items():
             if not isinstance(raw_key, str):  # YAML allows `1: x` or `true: x`; the typing doesn't say so
-                problems.append(Problem(file, f"{prefix}{raw_key!r}", "a key must be text; ignored"))
+                problem(f"{prefix}{raw_key!r}", "a key must be text; ignored")
                 continue
             key = f"{prefix}{raw_key}"
+            if key in RETIRED:
+                continue
+            if "." in raw_key:  # `a.b: 1` at the top is a key named "a.b", never the nested a: {b: 1}
+                if parent not in OPEN_SECTIONS:
+                    problem(key, "unknown key (a key can't contain a dot); ignored")
+                continue
             setting = _BY_ANY_KEY.get(key)
             if setting is not None:
                 if value is None and not setting.nullable:
                     continue  # `key:` with nothing after it: unset
-                good, why = check_value(setting, value)
+                try:
+                    good, why = check_value(setting, value)
+                except Exception as e:  # noqa: BLE001 - one odd value must never cost the other keys theirs
+                    good, why = None, f"couldn't check this value ({type(e).__name__})"
                 if why:
                     applies = (
-                        f"using {_shown_default(setting)}" if setting.moved else "its reader applies its own fallback"
+                        f"using {_shown_default(setting)}"
+                        if setting.typed_reader
+                        else "its reader applies its own fallback"
                     )
-                    problems.append(Problem(file, key, f"{why}; {applies}"))
+                    problem(key, f"{why}; {applies}")
                 else:
                     found[key] = good
             elif key in SECTIONS:
@@ -735,11 +784,14 @@ def build(layer: Mapping[str, object], file: str) -> ScoutConfig:
                 if isinstance(value, dict):
                     walk(value, f"{key}.")
                 else:
-                    problems.append(Problem(file, key, f"want a mapping, got {_type_name(value)}; using the defaults"))
-            elif prefix.rstrip(".") not in OPEN_SECTIONS:
-                problems.append(Problem(file, key, "unknown key; ignored"))
+                    problem(key, f"want a mapping, got {_type_name(value)}; using the defaults")
+            elif parent not in OPEN_SECTIONS:
+                problem(key, "unknown key; ignored")
 
     walk(layer, "")
+    if len(problems) > MAX_PROBLEMS:
+        more = len(problems) - MAX_PROBLEMS + 1
+        problems[MAX_PROBLEMS - 1 :] = [Problem(file, "…", f"and {more} more problems not listed")]
     values: dict[str, object] = {}
     set_by_vault: list[str] = []
     for setting in SCHEMA:
@@ -756,41 +808,38 @@ def build(layer: Mapping[str, object], file: str) -> ScoutConfig:
 # ----- one per process ------------------------------------------------------------------------------------------
 
 # Keyed by the file's path, its stat key and the SCOUT_USER_* overrides; a file changed within the last two seconds
-# isn't cached (scout.config's racy-clean rule), so a rewrite in a long-lived process is always seen.
+# isn't cached (scout.config's racy-clean rule), so a rewrite in a long-lived process is always seen. Nor is a file
+# that couldn't be read: the next load tries again.
 _CACHE: dict[tuple[str, object, tuple[str, str]], ScoutConfig] = {}
 _CACHE_MAX: Final = 16
-# Each problem is printed once per process, however often the file is built (a racily new file is built each time).
-_WARNED: set[str] = set()
 
 
 def clear_cache() -> None:
-    """Forget every built config and every warning given (tests). A changed file never needs this."""
+    """Forget every built config (tests). A changed file never needs this."""
     _CACHE.clear()
-    _WARNED.clear()
 
 
-def load(data_dir: Path | None = None, *, warn: bool = True) -> ScoutConfig:
-    """The vault's settings, built once per process (per version of the file). Never raises.
-
-    ``warn``: print each problem to stderr the first time this version of the file is built. A caller that shows
-    the problems itself (the doctor) passes False.
-    """
+def load(data_dir: Path | None = None) -> ScoutConfig:
+    """The vault's settings, built once per process (per version of the file). Never raises, and prints nothing:
+    the problems are on the result, for the doctor to show. (A run's log is read for rate-limit words, and some
+    setting names contain them.)"""
     from scout import config as raw_config
     from scout import paths
 
     path = paths.config_path(data_dir)
     env = (os.environ.get("SCOUT_USER_EMAIL", ""), os.environ.get("SCOUT_USER_TIMEZONE", ""))
-    stat = raw_config.stable_stat_key(path)
+    stat = raw_config.stable_stat_key(path)  # before the read: a write after it is a new stat key next time
     cache_key = (str(path), stat, env)
     if stat is not None and (hit := _CACHE.get(cache_key)) is not None:
         return hit
-    cfg = build(raw_config.vault_layer(data_dir), str(path))
-    if warn:
-        for problem in cfg.problems:
-            if (line := f"scout-config: {problem}") not in _WARNED:
-                _WARNED.add(line)
-                print(line, file=sys.stderr)
-    if stat is not None:
+    errors: list[str] = []
+    try:
+        layer = raw_config.vault_layer(data_dir, errors=errors)
+    except Exception as e:  # noqa: BLE001 - never raises
+        layer, errors = {}, [type(e).__name__]
+    read_problems = [Problem(str(path), "(the file)", f"can't be read ({why}); using the defaults") for why in errors]
+    cfg = build(layer, str(path), read_problems=read_problems)
+    if stat is not None and not errors:
         _CACHE[cache_key] = cfg
         for oldest in list(_CACHE)[:-_CACHE_MAX]:
             _CACHE.pop(oldest, None)

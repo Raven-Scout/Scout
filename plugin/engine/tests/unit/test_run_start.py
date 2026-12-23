@@ -170,7 +170,7 @@ def test_timeouts_ignore_a_section_that_isnt_a_mapping(tmp_path: Path) -> None:
 def test_timeouts_keep_the_defaults_when_the_loaded_budgets_arent_a_mapping(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: object
 ) -> None:
-    monkeypatch.setattr("scout.config.vault_layer", lambda _d=None: {"run_start": section})
+    monkeypatch.setattr("scout.config.vault_layer", lambda _d=None, **_kw: {"run_start": section})
     assert run_start.timeouts(tmp_path) == {h.name: h.timeout_s for h in run_start.HOOKS}
 
 
@@ -191,7 +191,7 @@ def test_signals_are_left_alone_off_the_main_thread() -> None:
 
 
 def test_timeouts_survive_a_config_that_cant_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(_d: Path | None = None) -> dict:
+    def boom(_d: Path | None = None, **_kw: object) -> dict:
         raise RuntimeError("broken")
 
     monkeypatch.setattr("scout.config.vault_layer", boom)

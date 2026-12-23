@@ -139,14 +139,18 @@ def _warn(msg: str) -> None:
 def timeouts(vault: Path | None) -> dict[str, int]:
     """Each hook's budget in seconds: scout-config.yaml's ``run_start.hook_timeouts_s.<hook>``, else its default.
 
-    Read through :mod:`scout.typed_config`, which reports (to the run log) a value that isn't a whole number from 1
-    to :data:`MAX_TIMEOUT_S`, or a hook that doesn't exist, and uses the default: a typo never takes a budget away,
-    and never makes one so long it stops meaning anything.
+    Read through :mod:`scout.typed_config`, which uses the default for a value that isn't a whole number from 1 to
+    :data:`MAX_TIMEOUT_S` and ignores a hook that doesn't exist: a typo never takes a budget away, and never makes one
+    so long it stops meaning anything. Each one is named in the run log, as before #943; the rest of the file's
+    problems are the doctor's to show (other setting names contain the words the rate-limit check looks for).
     """
     try:
         from scout import typed_config
 
         cfg = typed_config.load(vault)
+        for problem in cfg.problems:
+            if problem.key.startswith(f"{CONFIG_SECTION}."):
+                _warn(f"scout-config.yaml: {problem.key}: {problem.message}")
         return {h.name: cfg.get_int(f"run_start.hook_timeouts_s.{h.name}") for h in HOOKS}
     except Exception as e:  # noqa: BLE001 - the defaults stand; a run never stops over its budgets
         _warn(f"couldn't read the hook budgets ({type(e).__name__}); using the defaults")

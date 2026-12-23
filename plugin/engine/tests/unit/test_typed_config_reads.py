@@ -31,6 +31,7 @@ _GETTERS = frozenset(
         "get_str",
         "get_optional_str",
         "get_list",
+        "get_optional_list",
         "get_mapping",
         "from_vault",
     }
@@ -93,10 +94,32 @@ def _is_raw_call(node: ast.AST, funcs: set[str], modules: set[str]) -> str | Non
     f = node.func
     if isinstance(f, ast.Name) and f.id in funcs:
         return f.id
-    if isinstance(f, ast.Attribute) and f.attr in _RAW_READERS and isinstance(f.value, ast.Name):
-        if f.value.id in modules:
+    if isinstance(f, ast.Attribute) and f.attr in _RAW_READERS:
+        if isinstance(f.value, ast.Name) and f.value.id in modules:
+            return f.attr
+        v = f.value  # scout.config.load_config(...) after a plain `import scout.config`
+        if (
+            isinstance(v, ast.Attribute)
+            and v.attr == "config"
+            and isinstance(v.value, ast.Name)
+            and v.value.id == "scout"
+        ):
             return f.attr
     return None
+
+
+def _key_arg(node: ast.Call) -> ast.expr | None:
+    """The key a getter or schema lookup is given: its first argument, or ``key=``."""
+    if node.args:
+        return node.args[0]
+    return next((k.value for k in node.keywords if k.arg == "key"), None)
+
+
+def _is_by_key(node: ast.expr) -> bool:
+    """``BY_KEY``, or ``<module>.BY_KEY``."""
+    return (isinstance(node, ast.Name) and node.id == "BY_KEY") or (
+        isinstance(node, ast.Attribute) and node.attr == "BY_KEY"
+    )
 
 
 def _literal_head(node: ast.expr) -> str | None:
@@ -104,6 +127,15 @@ def _literal_head(node: ast.expr) -> str | None:
         head = node.values[0].value
         return head if isinstance(head, str) else None
     return None
+
+
+def _record(result: Scan, rel: str, key: ast.expr | None, line: int) -> None:
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        result.typed.append((rel, line, key.value))
+    elif key is not None and (head := _literal_head(key)) is not None:
+        result.typed_prefixes.append((rel, line, head))
+    else:
+        result.unresolved.append((rel, line))
 
 
 def scan(root: Path = SCOUT) -> Scan:
@@ -127,27 +159,19 @@ def scan(root: Path = SCOUT) -> Scan:
                     result.raw.append((rel, node.lineno, str(node.args[0].value)))
             if not isinstance(node, ast.Call | ast.Subscript):
                 continue
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _SCHEMA_LOOKUPS:
-                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    result.typed.append((rel, node.lineno, node.args[0].value))
-                elif node.args and (head := _literal_head(node.args[0])) is not None:
-                    result.typed_prefixes.append((rel, node.lineno, head))
-                else:
-                    result.unresolved.append((rel, node.lineno))
-            elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "BY_KEY":
-                if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
-                    result.typed.append((rel, node.lineno, node.slice.value))
-                else:
-                    result.unresolved.append((rel, node.lineno))
+
+            f = node.func if isinstance(node, ast.Call) else None
+            if isinstance(f, ast.Name) and f.id in _SCHEMA_LOOKUPS:
+                assert isinstance(node, ast.Call)
+                _record(result, rel, _key_arg(node), node.lineno)
+            elif isinstance(node, ast.Subscript) and _is_by_key(node.value):
+                _record(result, rel, node.slice, node.lineno)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 attr, receiver, args = node.func.attr, node.func.value, node.args
-                if attr in _GETTERS and args:
-                    if isinstance(args[0], ast.Constant) and isinstance(args[0].value, str):
-                        result.typed.append((rel, node.lineno, args[0].value))
-                    elif (head := _literal_head(args[0])) is not None:
-                        result.typed_prefixes.append((rel, node.lineno, head))
-                    else:
-                        result.unresolved.append((rel, node.lineno))
+                if attr in _GETTERS | _SCHEMA_LOOKUPS:
+                    _record(result, rel, _key_arg(node), node.lineno)
+                elif attr == "get" and _is_by_key(receiver):
+                    _record(result, rel, _key_arg(node), node.lineno)
                 elif attr == "get" and args and isinstance(args[0], ast.Constant):
                     if _is_raw_call(receiver, funcs, modules) == "load_config" or (
                         isinstance(receiver, ast.Name) and receiver.id in bound
@@ -238,6 +262,24 @@ def test_the_scan_reads_typed_keys_and_their_built_heads(tmp_path: Path) -> None
     got = _scan_text(tmp_path, "def f(cfg, n):\n    cfg.get_int('a.b')\n    cfg.get_int(f'a.c.{n}')\n")
     assert [k for _f, _l, k in got.typed] == ["a.b"]
     assert [h for _f, _l, h in got.typed_prefixes] == ["a.c."]
+
+
+def test_the_scan_reads_keyword_keys_schema_lookups_and_a_plain_import(tmp_path: Path) -> None:
+    got = _scan_text(
+        tmp_path,
+        "import scout.config\n"
+        "from scout import typed_config as tc\n"
+        "def f(cfg, v):\n"
+        "    cfg.get_int(key='a.b')\n"
+        "    tc.BY_KEY.get('c.d')\n"
+        "    tc.BY_KEY['e.f']\n"
+        "    tc.int_default('g.h')\n"
+        "    cfg.get_int()\n"
+        "    scout.config.load_config(v).get('top')\n",
+    )
+    assert sorted(k for _f, _l, k in got.typed) == ["a.b", "c.d", "e.f", "g.h"]
+    assert len(got.unresolved) == 1
+    assert [k for _f, _l, k in got.raw] == ["top"] and got.raw_modules == {"m.py"}
 
 
 def test_another_modules_load_config_is_not_the_raw_dict(tmp_path: Path) -> None:

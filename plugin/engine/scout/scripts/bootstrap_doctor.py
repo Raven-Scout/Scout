@@ -1391,6 +1391,22 @@ def _check_heartbeat_config(*, vault: Path) -> list[str]:
     return load_config_with_issues(vault / "scout-config.yaml")[1]
 
 
+def _check_config_settings(*, vault: Path) -> list[str]:
+    """One warning per problem scout.typed_config finds in scout-config.yaml: an unknown key, a value of the wrong
+    type or out of range (#943). Runs never print these (setting names hold the words the rate-limit check reads in
+    a run's log), so the doctor is where they show. The heartbeat's own keys are left to
+    :func:`_check_heartbeat_config`, which names them already."""
+    from scout import typed_config
+    from scout.scripts.heartbeat import _SETTINGS as heartbeat_settings
+
+    theirs = {k for s in heartbeat_settings.values() for k in (s.key, *s.aliases)}
+    return [
+        f"scout-config.yaml: {p.key}: {p.message}"
+        for p in typed_config.load(vault).problems
+        if p.key not in theirs and not p.key.startswith("heartbeat.")
+    ]
+
+
 PRIVACY_WINDOW = timedelta(days=7)
 
 
@@ -2116,6 +2132,10 @@ def run_doctor(
     warnings.extend(_check_custom_connectors(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
+    try:
+        warnings.extend(_check_config_settings(vault=vault))
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        warnings.append(f"could not check scout-config.yaml's settings: {type(e).__name__}")
     warnings.extend(_check_action_items_size(vault=vault))
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))

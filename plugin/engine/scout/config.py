@@ -248,15 +248,19 @@ def load_config(data_dir: Path | None = None) -> dict[str, Any]:
     return merged
 
 
-def vault_layer(data_dir: Path | None = None) -> dict[str, Any]:
+def vault_layer(data_dir: Path | None = None, *, errors: list[str] | None = None) -> dict[str, Any]:
     """Layers 2 and 3 without the packaged defaults: the vault's own file, its legacy spellings normalized, with
     the ``SCOUT_USER_*`` overrides on top. What :mod:`scout.typed_config` checks against its schema, which holds
-    the defaults itself. Never raises: an unreadable file warns as :func:`load_config` does and reads as {}."""
+    the defaults itself. An unreadable file reads as {}: its error's type goes on ``errors`` when given (never its
+    text, which can quote the file), else it warns as :func:`load_config` does."""
     user_path = paths.config_path(data_dir)
     try:
         user_overrides = _read_yaml(user_path)
     except (ConfigError, OSError, UnicodeDecodeError) as e:
-        _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
+        if errors is None:
+            _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
+        else:
+            errors.append("not valid YAML" if isinstance(e, ConfigError) else type(e).__name__)
         user_overrides = {}
     return _deep_merge(_normalize_legacy_keys(user_overrides), _env_overrides())
 

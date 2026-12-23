@@ -105,8 +105,7 @@ def test_an_unknown_key_is_named_with_its_file_and_ignored(tmp_path: Path, capsy
     }
     assert all("unknown key" in p.message for p in cfg.problems)
     assert cfg.get_int("budget.window_hours") == 3
-    err = capsys.readouterr().err
-    assert f"scout-config: {file}: budget.windw_hours: unknown key; ignored" in err
+    assert capsys.readouterr().err == ""  # nothing printed: the doctor shows them
 
 
 @pytest.mark.parametrize(
@@ -132,9 +131,11 @@ def test_a_wrong_type_is_named_with_its_file_and_the_default_used(
     cfg = tc.load(vault)
     (problem,) = cfg.problems
     assert problem.file == str(vault / "scout-config.yaml") and problem.key == key
-    assert "want " in problem.message and "using" in problem.message
+    assert "want " in problem.message
+    # "using N" only where every reader takes the value from load(); a line scanner may read it otherwise (#943)
+    assert ("; using " in problem.message) == tc.BY_KEY[key].typed_reader, problem.message
     assert cfg._values[key] == default and not cfg.from_vault(key)
-    assert f"{problem.file}: {key}: want " in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
 
 
 def test_a_scalar_where_a_section_belongs_keeps_the_sections_defaults(tmp_path: Path) -> None:
@@ -158,7 +159,46 @@ def test_bootstrap_state_sections_must_be_mappings_but_their_contents_are_their_
 def test_unreadable_yaml_degrades_to_the_defaults(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg = tc.load(_vault(tmp_path, "budget: [unclosed\n"))
     assert cfg.get_int("budget.window_hours") == 5
-    assert "ignoring unreadable scout-config.yaml" in capsys.readouterr().err
+    assert [(p.key, p.message) for p in cfg.problems] == [
+        ("(the file)", "can't be read (not valid YAML); using the defaults")
+    ]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_file_that_isnt_utf8_degrades_to_the_defaults(tmp_path: Path) -> None:
+    (tmp_path / "scout-config.yaml").write_bytes(b"budget:\n  window_hours: \xff\xfe\n")
+    cfg = tc.load(tmp_path)
+    assert cfg.get_int("budget.window_hours") == 5
+    assert [p.message for p in cfg.problems] == ["can't be read (UnicodeDecodeError); using the defaults"]
+
+
+def test_a_read_error_isnt_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(raw_config, "_RACY_WINDOW_NS", -(10**12))
+    vault = _vault(tmp_path, "budget:\n  window_hours: 3\n")
+    real = raw_config.vault_layer
+    calls: list[int] = []
+
+    def flaky(data_dir: Path | None = None, *, errors: list[str] | None = None) -> dict[str, Any]:
+        calls.append(1)
+        if len(calls) == 1:
+            assert errors is not None
+            errors.append("PermissionError")
+            return {}
+        return real(data_dir, errors=errors)
+
+    monkeypatch.setattr(raw_config, "vault_layer", flaky)
+    assert tc.load(vault).get_int("budget.window_hours") == 5  # a passing read error: the defaults, this once
+    assert tc.load(vault).get_int("budget.window_hours") == 3  # read again, though the file didn't change
+
+
+def test_a_layer_that_raises_still_gives_the_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(_d: Path | None = None, **_kw: object) -> dict[str, Any]:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(raw_config, "vault_layer", boom)
+    cfg = tc.load(tmp_path)
+    assert cfg.get_int("budget.window_hours") == 5
+    assert [p.message for p in cfg.problems] == ["can't be read (RuntimeError); using the defaults"]
 
 
 def test_a_top_level_list_degrades_to_the_defaults(tmp_path: Path) -> None:
@@ -198,17 +238,39 @@ def test_it_is_built_once_per_version_of_the_file(tmp_path: Path, monkeypatch: p
     assert second is not first and second.get_int("budget.window_hours") == 4
 
 
-def test_a_problem_is_printed_once_per_process(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    vault = _vault(tmp_path, "budget:\n  window_hours: 0\n")
-    tc.load(vault)
-    tc.load(vault)  # a racily new file is built again, but says nothing new
-    assert capsys.readouterr().err.count("budget.window_hours") == 1
+def test_two_vaults_are_two_configs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache is keyed by the file's path: two vaults whose files stat alike still get their own values."""
+    monkeypatch.setattr(raw_config, "_RACY_WINDOW_NS", -(10**12))
+    monkeypatch.setattr(raw_config, "stable_stat_key", lambda _p: (1, 1, 1, 1))  # identical stat keys
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    assert tc.load(_vault(a, "budget:\n  window_hours: 2\n")).get_int("budget.window_hours") == 2
+    assert tc.load(_vault(b, "budget:\n  window_hours: 3\n")).get_int("budget.window_hours") == 3
 
 
-def test_warn_false_keeps_quiet_and_still_reports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg = tc.load(_vault(tmp_path, "budget:\n  window_hours: 0\n"), warn=False)
-    assert [p.key for p in cfg.problems] == ["budget.window_hours"]
-    assert capsys.readouterr().err == ""
+def test_the_user_environment_is_part_of_the_cache_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(raw_config, "_RACY_WINDOW_NS", -(10**12))
+    vault = _vault(tmp_path, "user:\n  timezone: Europe/Prague\n")
+    assert tc.load(vault).get_str("user.timezone") == "Europe/Prague"
+    monkeypatch.setenv("SCOUT_USER_TIMEZONE", "Asia/Tokyo")
+    assert tc.load(vault).get_str("user.timezone") == "Asia/Tokyo"
+
+
+def test_a_file_changed_in_the_last_two_seconds_isnt_cached(tmp_path: Path) -> None:
+    """scout.config's racy-clean rule: a write in the same tick as the stat could look unchanged afterwards."""
+    vault = _vault(tmp_path, "budget:\n  window_hours: 3\n")
+    first = tc.load(vault)
+    assert tc.load(vault) is not first and tc._CACHE == {}
+
+
+def test_loading_prints_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A failed run's log is searched for rate-limit words, and setting names hold some (`rate_limit_window_hours`,
+    `capacity_pct`): problems are on the result for the doctor, never on stderr (#943 review)."""
+    cfg = tc.load(_vault(tmp_path, "planning:\n  capacity_pct: 65%\nthresholds:\n  rate_limit_warn_pct: 80%\n"))
+    assert {p.key for p in cfg.problems} == {"planning.capacity_pct", "thresholds.rate_limit_warn_pct"}
+    captured = capsys.readouterr()
+    assert captured.err == "" and captured.out == ""
 
 
 # ----- the getters ------------------------------------------------------------------------------------------------
@@ -233,6 +295,18 @@ def test_containers_come_back_as_copies(tmp_path: Path) -> None:
     assert cfg.get_mapping("budget.per_runtime") == {}
     cfg.get_list("kb_lint.path_modes").append("x")
     assert cfg.get_list("kb_lint.path_modes") == []
+    nested = tc.load(_vault(tmp_path, "budget:\n  per_runtime:\n    codex:\n      run_timeout_minutes: 9\n"))
+    block = nested.get_mapping("budget.per_runtime")["codex"]
+    assert isinstance(block, dict)
+    block["run_timeout_minutes"] = 99
+    assert nested.get_mapping("budget.per_runtime") == {"codex": {"run_timeout_minutes": 9}}
+
+
+def test_a_nullable_key_needs_its_optional_getter(tmp_path: Path) -> None:
+    cfg = tc.load(tmp_path)
+    with pytest.raises(TypeError, match="get_optional_list"):
+        cfg.get_list("notify.wrap_channels")
+    assert cfg.get_optional_list("notify.wrap_channels") is None
 
 
 def test_the_optional_getters_give_none_for_an_unset_nullable_key(tmp_path: Path) -> None:
@@ -245,18 +319,26 @@ def test_the_optional_getters_give_none_for_an_unset_nullable_key(tmp_path: Path
 @pytest.mark.parametrize(
     ("text", "key", "want"),
     [
-        ("models:\n  default: 3\n", "models.default", "want text, got 3 (a number)"),
+        ("models:\n  default: 3\n", "models.default", "want text, got a whole number"),
         ("kb_lint:\n  mode: loud\n", "kb_lint.mode", "want one of report, block, got another value"),
         ("auto_update:\n  channel: [a]\n", "auto_update.channel", "want text, got a list"),
         ("kb_lint:\n  path_modes: {a: 1}\n", "kb_lint.path_modes", "want a list, got a mapping"),
         ("budget:\n  per_runtime: [1]\n", "budget.per_runtime", "want a mapping, got a list; using the default"),
         ("budget:\n  window_hours: null\n", "budget.window_hours", None),
-        ("auto_update:\n  soak_hours: -1\n", "auto_update.soak_hours", "want a number of at least 0"),
+        (
+            "auto_update:\n  soak_hours: -1\n",
+            "auto_update.soak_hours",
+            "of at least 0, got a number outside that range",
+        ),
+        ("auto_update:\n  soak_hours: .inf\n", "auto_update.soak_hours", "got a number that isn't finite"),
+        ("auto_update:\n  soak_hours: .nan\n", "auto_update.soak_hours", "got a number that isn't finite"),
+        ("user:\n  slack_user_id: 4915112345678\n", "user.slack_user_id", "want text, got a whole number"),
     ],
 )
 def test_each_kind_names_what_it_wants(tmp_path: Path, text: str, key: str, want: str | None) -> None:
-    cfg = tc.load(_vault(tmp_path, text), warn=False)
+    cfg = tc.load(_vault(tmp_path, text))
     found = [p.message for p in cfg.problems if p.key == key]
+    assert "4915112345678" not in str(cfg.problems)
     if want is None:
         assert found == []
     else:
@@ -281,6 +363,88 @@ def test_type_names_never_quote_text() -> None:
     assert tc._type_name("secret") == "text"
     assert tc._type_name({}) == "a mapping"
     assert tc._type_name(object()) == "object"
+    assert tc._type_name(4915112345678) == "a whole number" and tc._type_name(2.5) == "a number"
+    assert tc._type_name(True) == "true or false"
+
+
+def test_a_huge_whole_number_costs_only_its_own_key(tmp_path: Path) -> None:
+    """float() overflows past ~309 digits; the other keys, and the per-runtime limits, keep their values."""
+    huge = "9" * 400
+    cfg = tc.load(
+        _vault(
+            tmp_path,
+            f"auto_update:\n  soak_hours: {huge}\n"
+            f"run_start:\n  hook_timeouts_s:\n    kb_pre_filter: {huge}\n    cc_session_cache: 7\n"
+            "budget:\n  per_runtime:\n    codex:\n      run_timeout_minutes: 9\n",
+        )
+    )
+    assert {(p.key, p.message.split(";")[0]) for p in cfg.problems} == {
+        ("auto_update.soak_hours", "want a number of at least 0, got a number too large to use"),
+        (
+            "run_start.hook_timeouts_s.kb_pre_filter",
+            "want a whole number from 1 to 3600, got a number outside that range",
+        ),
+    }
+    assert cfg.get_int("run_start.hook_timeouts_s.cc_session_cache") == 7
+    assert cfg.get_mapping("budget.per_runtime") == {"codex": {"run_timeout_minutes": 9}}
+
+
+def test_a_value_that_cant_be_checked_costs_only_its_own_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = tc.check_value
+
+    def picky(setting: tc.Setting, value: object) -> tuple[object, str]:
+        if setting.key == "budget.window_hours":
+            raise ValueError("odd")
+        return real(setting, value)
+
+    monkeypatch.setattr(tc, "check_value", picky)
+    cfg = tc.build({"budget": {"window_hours": 3, "failure_backoff_minutes": 9}}, "f")
+    assert [(p.key, p.message) for p in cfg.problems] == [
+        ("budget.window_hours", "couldn't check this value (ValueError); its reader applies its own fallback")
+    ]
+    assert cfg.get_int("budget.window_hours") == 5 and cfg.get_int("budget.failure_backoff_minutes") == 9
+
+
+def test_a_dotted_key_is_its_own_unknown_key(tmp_path: Path) -> None:
+    """`run_start.hook_timeouts_s.kb_pre_filter: 9` at the top is one key with dots in it; on main it was ignored."""
+    cfg = tc.load(
+        _vault(
+            tmp_path,
+            "run_start.hook_timeouts_s.kb_pre_filter: 9\n"
+            "run_start:\n  hook_timeouts_s:\n    kb_pre_filter: 30\n"
+            "privacy:\n  people/*.md: private\n",  # an open section's own keys may hold dots
+        )
+    )
+    assert [(p.key, p.message) for p in cfg.problems] == [
+        ("run_start.hook_timeouts_s.kb_pre_filter", "unknown key (a key can't contain a dot); ignored")
+    ]
+    assert cfg.get_int("run_start.hook_timeouts_s.kb_pre_filter") == 30
+
+
+def test_keys_older_templates_wrote_say_nothing(tmp_path: Path) -> None:
+    cfg = tc.load(
+        _vault(
+            tmp_path,
+            "scout_dir: /somewhere\ngithub_repos: [a/b]\nsessions:\n  x: 1\nconnector_policy: {}\n"
+            "user:\n  slack_id: U0123\n",
+        )
+    )
+    assert cfg.problems == ()
+
+
+def test_a_problem_shows_a_key_safely(tmp_path: Path) -> None:
+    token = "xoxb-" + "1" * 12 + "-abcdefghijkl"
+    cfg = tc.build({f"{token}": 1, "bad\nkey": 2, "k" * 500: 3}, "f")
+    shown = [p.key for p in cfg.problems]
+    assert shown[0] == "xox-<redacted>"
+    assert shown[1] == "bad\\nkey" and "\n" not in "".join(shown)
+    assert len(shown[2]) == tc._MAX_KEY_SHOWN and shown[2].endswith("…")
+
+
+def test_a_file_of_many_bad_keys_gives_a_bounded_list(tmp_path: Path) -> None:
+    cfg = tc.build({f"junk{i}": i for i in range(80_000)}, "f")
+    assert len(cfg.problems) == tc.MAX_PROBLEMS
+    assert cfg.problems[-1].message == f"and {80_000 - tc.MAX_PROBLEMS + 1} more problems not listed"
 
 
 def test_a_problem_shows_each_kind_of_default() -> None:
@@ -299,7 +463,7 @@ def test_a_problem_shows_each_kind_of_default() -> None:
 
 
 def test_a_key_that_isnt_text_is_named_and_ignored(tmp_path: Path) -> None:
-    cfg = tc.load(_vault(tmp_path, "1: x\nbudget:\n  true: 2\n"), warn=False)
+    cfg = tc.load(_vault(tmp_path, "1: x\nbudget:\n  true: 2\n"))
     assert {(p.key, p.message) for p in cfg.problems} == {
         ("1", "a key must be text; ignored"),
         ("budget.True", "a key must be text; ignored"),
@@ -439,3 +603,24 @@ def test_a_problem_on_a_key_still_read_elsewhere_doesnt_claim_which_value_applie
     """vault_maintenance reads a non-boolean `enabled` as off: the typed view mustn't say "using true"."""
     (problem,) = tc.load(_vault(tmp_path, 'vault_maintenance:\n  enabled: "false"\n')).problems
     assert "using" not in problem.message and "its own fallback" in problem.message
+
+
+# ----- the callers on the run path never fail over the config ----------------------------------------------------
+
+
+def test_the_runtime_limits_survive_a_load_that_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.agent_runtimes import limits
+
+    def boom(_d: Path | None = None) -> tc.ScoutConfig:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(tc, "load", boom)
+    assert limits._block(tmp_path, "codex") == {}
+
+
+def test_the_runtime_limits_read_their_block(tmp_path: Path) -> None:
+    from scout.agent_runtimes import limits
+
+    _vault(tmp_path, "budget:\n  per_runtime:\n    codex:\n      run_timeout_minutes: 9\n    gemini: 3\n")
+    assert limits._block(tmp_path, "codex") == {"run_timeout_minutes": 9}
+    assert limits._block(tmp_path, "gemini") == {} and limits._block(tmp_path, "agy") == {}
