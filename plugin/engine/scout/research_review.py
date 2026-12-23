@@ -41,7 +41,7 @@ from scout import delegate_markup as markup
 from scout import repo_research as research
 from scout.delegate_review import _sha, _split, shown
 from scout.kb.agent_git import FOLDER
-from scout.kb.privacy import HEAD_BYTES, classifier_block, decode_head, holds_unaccepted, note_facts
+from scout.kb.privacy import FROM_AGENTS, HEAD_BYTES, classifier_block, decode_head, holds_unaccepted, note_facts
 from scout.kb.unaccepted import Unlistable, unaccepted_paths
 from scout.repo_sync import RepoSyncError, cat_blob, headless_gate
 
@@ -119,9 +119,17 @@ _ASIDE = re.compile(r"\.(.+)\.[0-9a-f]{8}\.md")
 def _unaccepted(vault: Path) -> dict[str, list[str]]:
     """Every waiting note's path, with the hidden names beside it (:func:`_take_away`) that an accept or reject
     stopped part-way may have left: the note can be under one of them alone. Not one that git has only as an accepted
-    note: a hidden name turning up beside that doesn't make the note wait again."""
+    note: a hidden name turning up beside that doesn't make the note wait again. Refused where a folder can't be
+    listed: which notes wait is unknown then."""
     found: dict[str, list[str]] = {}
-    unaccepted = unaccepted_paths(vault, "autonomous")
+    try:
+        unaccepted = unaccepted_paths(vault, "autonomous")
+    except Unlistable as e:
+        raise RepoSyncError(
+            "notes_unlistable",
+            f"refused: the agents' folder {FROM_AGENTS} can't be listed, or a folder in it; check the permissions, "
+            "then try again",
+        ) from e
     for rel in sorted(unaccepted):
         folder, _, name = rel.rpartition("/")
         aside = _ASIDE.fullmatch(name)
@@ -700,15 +708,15 @@ def _remove_temporary(vault: Path) -> None:
 
 def repair(vault: Path) -> None:
     """What :func:`_remove_temporary` does, and :func:`_tidy` for every waiting note; one it would refuse stays as it
-    is, for the owner. Nothing when the folder is a link to another place or can't be listed. The caller holds the
-    session lock."""
+    is, for the owner. Nothing when the folder is a link to another place, or the notes can't be listed. The caller
+    holds the session lock."""
     if not _real_folder(vault):
         return
-    _remove_temporary(vault)
     try:
         notes = _unaccepted(vault)
-    except Unlistable:  # a list or a decision says so; the cleanup never stops its caller
+    except RepoSyncError:  # the owner's own commands say so; the clean-up never stops its caller
         return
+    _remove_temporary(vault)
     for rel in notes:
         with contextlib.suppress(RepoSyncError):
             _tidy(vault, rel)
