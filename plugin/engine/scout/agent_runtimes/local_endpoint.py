@@ -70,7 +70,8 @@ def names_hosted_model(model: str) -> bool:
 
 # Every variable Claude Code picks a model from (https://code.claude.com/docs/en/model-config): the session's, the
 # aliases', a subagent's, the small/fast one's, auto mode's classifier's and web search's. A local session sets them all
-# to the run's model, so no request names one the owner didn't consent to.
+# to the run's model. A model named somewhere else, such as in a skill or a hook, isn't held by these: see
+# ``local_settings`` and the design doc for what is and isn't covered.
 MODEL_VARS: tuple[str, ...] = (
     "ANTHROPIC_MODEL",
     "ANTHROPIC_DEFAULT_MODEL",
