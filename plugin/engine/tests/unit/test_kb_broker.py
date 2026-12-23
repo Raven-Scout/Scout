@@ -782,11 +782,11 @@ def test_check_outbound_through_the_broker_answers_as_in_session(vault: Path, tm
     from scout.kb.outbound import cmd_check_outbound
 
     env = {**os.environ, "SCOUT_READER": "autonomous"}
-    title = "Sam C"  # sam.md (private) is titled after a person: a draft naming them is held back
-    for text in ("Weekly update: all good.\n", f"Lunch with {title} went well.\n"):
+    for text, code in (("Weekly update: all good.\n", 0), ("Lunch with [[sam]] went well.\n", 1)):  # sam.md is private
         draft = tmp_path / "draft.md"
         draft.write_text(text)
         here = cmd_check_outbound(vault, "autonomous", str(draft), "slack")
+        assert here.code == code
         req = _req(["check-outbound"], ["--surface", "slack", "--json", "--", "-"], stdin=text)
         result = kb_broker.run_verb(vault, env, req, "run-1", profile=None)
         assert result.exit == here.code and json.loads(result.stdout) == here.data, result.stderr
