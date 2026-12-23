@@ -347,6 +347,38 @@ def test_a_local_runs_errors_are_never_claudes(tmp_path: Path, home: Path, line:
     assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "API Error: Connection closed mid-response.",
+        "Claude Code couldn't verify your sign-in with Anthropic yet: the sign-in token was still being refreshed.",
+    ],
+    ids=["dropped", "sign-in-race"],
+)
+def test_a_local_runs_retry_never_refreshes_the_claude_login(tmp_path: Path, home: Path, line: str) -> None:
+    script, log, fake_bin, record = _setup(tmp_path)
+    claude, _ = _claude(tmp_path / "Scout", output=line, exit_code=1)
+    calls = tmp_path / "calls"
+    engine = engine_scoutctl(tmp_path / "engine" / "scoutctl", f'echo "$1 $2" >> "{calls}"\n')
+    env = {"SCOUTCTL_BIN": str(engine), "SCOUT_RETRY_MAX": "2"}
+    assert _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL, **env).returncode == 1
+    assert "retry attempt 2/2" in _read(log)
+    assert "auth refresh-login" not in _read(calls)
+    assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
+    # The same run on Claude does ask for one, so the check above can fail.
+    _run(script, claude, log, fake_bin, **env)
+    assert "auth refresh-login" in _read(calls)
+
+
+def test_without_an_engine_a_local_runs_401_raises_no_alert(tmp_path: Path, home: Path) -> None:
+    script, log, fake_bin, record = _setup(tmp_path)
+    claude, _ = _claude(tmp_path / "Scout", output=AUTH_ERROR, exit_code=1)
+    result = _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL, SCOUTCTL_BIN=str(tmp_path / "none"))
+    assert result.returncode == 1
+    assert "Authentication failure" not in _read(log)
+    assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
+
+
 def test_a_local_success_leaves_the_claude_alerts_marker(tmp_path: Path, home: Path) -> None:
     script, log, fake_bin, _ = _setup(tmp_path)
     marker = log.parent / ".auth-alert-sent"

@@ -1083,6 +1083,7 @@ def test_events_are_read_only_for_a_named_run_on_another_runtime(vault: Path, ca
         (AUTH_RACE_LINE, "auth_race"),
         (ORG_SETTINGS_LINE, "org_settings"),
         ("API Error: 429 too many requests", "rate_limited"),
+        ("API Error: Connection closed mid-response.", "network"),
     ],
 )
 def test_a_local_servers_errors_arent_the_claude_logins_or_plans(
@@ -1148,6 +1149,17 @@ def test_without_an_engine_a_rejected_login_is_still_named(
     _record(script, "morning-briefing", 1, _log(vault, text), **_env(notifier[0]))
 
     assert _ledger(vault)[-1]["failure_class"] == klass
+
+
+def test_without_an_engine_a_local_servers_401_isnt_a_rejected_login(
+    vault: Path, tmp_path: Path, notifier: tuple[Path, Path]
+) -> None:
+    script = _install(vault, scoutctl=_script(tmp_path / "broken" / "scoutctl", "#!/bin/bash\nexit 1\n"))
+    log = _log(vault, "Failed to authenticate. API Error: 401\n")
+
+    _record(script, "research", 1, log, **{**_env(notifier[0]), "SCOUT_AGENT_RUNTIME": "claude-code-local"})
+
+    assert _ledger(vault)[-1]["failure_class"] == "engine_unreachable"
 
 
 def test_a_hanging_engine_is_stopped_and_the_row_is_still_written(

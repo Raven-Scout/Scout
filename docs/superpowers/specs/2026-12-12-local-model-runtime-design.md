@@ -129,9 +129,11 @@ drops one it inherited, so nothing the run starts has it. A Lab experiment's met
 billed. An experiment started by a local run, attached or detached, gets a refusal for each
 such call (exit 3) and can do everything else.
 
-A 401, a 403 or a limit that a local run meets comes from its own server. The retry wrapper, the
-run's ledger row and the rate-limit check don't read one as an expired Claude login or a Claude
-usage limit, so it raises no sign-in alert and holds back no other run.
+A 401, a 403, a limit or a dropped connection that a local run meets comes from its own server.
+`scout/run_failure.py` records it as `unknown`, never as an expired Claude login, a Claude usage
+limit or a network problem, so it raises no sign-in alert, starts no login refresh and holds back
+no other run. A dropped connection is still retried once, on the same server. Scout's own stops
+(the time limit, the budget, a session that never started) keep their names.
 
 ### 2. The refusal rule (`check.evaluate`)
 
