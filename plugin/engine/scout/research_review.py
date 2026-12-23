@@ -42,7 +42,7 @@ from scout import repo_research as research
 from scout.delegate_review import _sha, _split, shown
 from scout.kb.agent_git import FOLDER
 from scout.kb.privacy import HEAD_BYTES, classifier_block, decode_head, holds_unaccepted, note_facts
-from scout.kb.unaccepted import unaccepted_paths
+from scout.kb.unaccepted import Unlistable, unaccepted_paths
 from scout.repo_sync import RepoSyncError, cat_blob, headless_gate
 
 MAX_SLUG = 60
@@ -700,11 +700,16 @@ def _remove_temporary(vault: Path) -> None:
 
 def repair(vault: Path) -> None:
     """What :func:`_remove_temporary` does, and :func:`_tidy` for every waiting note; one it would refuse stays as it
-    is, for the owner. Nothing when the folder is a link to another place. The caller holds the session lock."""
+    is, for the owner. Nothing when the folder is a link to another place or can't be listed. The caller holds the
+    session lock."""
     if not _real_folder(vault):
         return
     _remove_temporary(vault)
-    for rel in _unaccepted(vault):
+    try:
+        notes = _unaccepted(vault)
+    except Unlistable:  # a list or a decision says so; the cleanup never stops its caller
+        return
+    for rel in notes:
         with contextlib.suppress(RepoSyncError):
             _tidy(vault, rel)
 

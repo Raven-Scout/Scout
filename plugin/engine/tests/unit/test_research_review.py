@@ -30,7 +30,7 @@ from scout.cli import app
 from scout.kb.agent_git import FOLDER
 from scout.kb.hook import install_hook
 from scout.kb.privacy import label_file, load_policy, visible_to
-from scout.kb.unaccepted import unaccepted_paths
+from scout.kb.unaccepted import Unlistable, unaccepted_paths
 from scout.repo_sync import RepoSyncError
 from scout.research_review import reject, waiting
 
@@ -1258,8 +1258,9 @@ def test_a_folder_that_can_not_be_read_never_stops_the_cleanup(research_vault: P
     folder.chmod(0)
     try:
         rr.repair(research_vault)
-        assert waiting(research_vault) == []
-        assert refusal(lambda: reject(research_vault, A)) == "not_waiting"
+        for ask in (waiting, lambda vault: reject(vault, A)):
+            with pytest.raises(Unlistable):
+                ask(research_vault)
     finally:
         folder.chmod(0o755)
     assert sorted(os.listdir(folder)) == before and git(research_vault, "rev-parse", "HEAD") == head
