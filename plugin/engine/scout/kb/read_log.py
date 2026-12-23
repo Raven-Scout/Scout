@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scout import safe_write
+from scout.kb import hosted
 
 LOG_NAME = "kb-reads.jsonl"
 ENV_RUN = "SCOUT_KB_BROKER_RUN"  # scout.sandbox.kb_broker.ENV_RUN: the run a broker's kb call is for
@@ -99,10 +100,18 @@ def log_event(
     if run:
         row["run"] = run[:64]
     path = vault / ".scout-logs" / LOG_NAME
+    line = json.dumps(row, sort_keys=True) + "\n"
     try:
+        if hosted.is_hosted(vault):
+            with (
+                hosted.folder(vault, (".scout-logs",)) as fd,
+                safe_write.open_append_at(fd, LOG_NAME, mode=0o600) as log,
+            ):
+                log.write(line)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         # One write per line, O_APPEND: concurrent runs don't interleave a line.
         with safe_write.open_append(path, mode=0o600, binary=True) as fh:
-            fh.write((json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
+            fh.write(line.encode("utf-8"))
     except OSError as e:
         print(f"warning: couldn't write the kb audit log {path}: {e.strerror or e}", file=sys.stderr)

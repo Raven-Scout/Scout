@@ -121,6 +121,7 @@ def build_vault(root: Path, account: str) -> Path:
         f"---\nname: pricing\ntype: topic\n---\n\n# Pricing\n\nPricing rollout notes for {s.project}: {s.canary}.\n",
     )
     git(vault, "init", "-q", "-b", "main")
+    git(vault, "config", "core.symlinks", "false")
     _commit(vault, f"seed {account}")
     return vault
 
@@ -609,6 +610,7 @@ def plain(tmp_path: Path) -> dict[str, Path]:
     out["nested"] = nested
     for name in ("nested", "one", "two", "other", "whole"):  # a mirror's manifest is the one its HEAD commits
         git(out[name], "init", "-q", "-b", "main")
+        git(out[name], "config", "core.symlinks", "false")
         _commit(out[name], "mirror")
     (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
     out["alias"] = tmp_path / "alias"
@@ -744,6 +746,15 @@ def test_only_the_manifest_head_commits_makes_a_mirror(plain: dict[str, Path]) -
     git(plain["one"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "untrack the manifest")
     with pytest.raises(ma.AccountsError, match="HEAD commits no"):
         ma.parse_accounts(text, "f", {})
+
+
+def test_check_accounts_refuses_a_clone_that_checks_out_links(plain: dict[str, Path], tmp_path: Path) -> None:
+    file = tmp_path / "accounts.yaml"
+    write_accounts(file, _doc(plain))
+    assert runner.invoke(app, ["mcp", "check-accounts", str(file)]).exit_code == 0
+    git(plain["two"], "config", "--unset", "core.symlinks")
+    result = runner.invoke(app, ["mcp", "check-accounts", str(file)])
+    assert result.exit_code == 2 and "account two: git may check out links in its vault" in result.stderr
 
 
 def test_a_whole_vault_is_never_served_even_with_no_reader_set(world: World, tmp_path: Path) -> None:
