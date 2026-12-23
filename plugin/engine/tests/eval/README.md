@@ -82,6 +82,22 @@ plugin/scripts/eval.sh build busy-weekday /tmp/eval-vault --brain-file SKILL.md=
 it. The flag repeats. The file's `BASE_DIR` vault path is rewritten to the fixture vault's, and the results are
 labelled `brain` instead of `head`. A brain file from a real vault is read in place and never copied into the repo.
 
+## Keeping sessions apart
+
+`track-r-run` and `track-s-run` ask questions about a real vault, so each session gets its own copy to read, and the
+answers stay out of its reach:
+
+- The copy sits in a private temporary folder, away from the results and the question file. Its git history is one
+  commit, made after an item's notes were removed or masked.
+- The file tools and Bash can read the copy, the session's own temp and config folders, and the engine `scoutctl` runs.
+  The settings are `permissions.blockReadsOutsideWorkingDirectories` (Claude Code 2.1.257 or
+  later) and `sandbox.filesystem.denyRead`.
+- After each session, `harness/isolation.py` reads its transcript. If a call returned something from another sample, git
+  history or anywhere outside those folders, the sample is marked `left_own_copy` and doesn't count. Scenario runs get
+  this check too. It reads the text of commands, so it can miss a path a script builds.
+
+Both commands print an estimate of the total spend with their plan, and stop at the account's usage limit (exit 3).
+
 ## Release baselines
 
 `compare` answers "did this change regress?" against a base ref. A baseline answers "how does this release behave

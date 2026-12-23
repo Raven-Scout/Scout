@@ -16,7 +16,8 @@ eval needs:
   stay off; with no tool hook, every hook is off;
 - Claude Code's Bash sandbox (spec §12 R2a′): a Bash command writes only
   inside the sample's result dir and reaches no network host, and nothing
-  runs outside it. Temp files go to ``<result>/tmp``;
+  runs outside it. Temp files go to ``<result>/tmp``. A Track R or Track S session
+  also reads only its own folders (``SCOUT_EVAL_READ_LIMITS``, see ``isolation``);
 - ``--strict-mcp-config`` with the stub servers. Without it the account's
   live claude.ai connectors load (verified, spec §4.3);
 - ``dontAsk`` with the eval allowlist;
@@ -94,18 +95,27 @@ def settings(
     result_dir: str,
     hooks: dict[str, list[dict[str, Any]]] | None = None,
     extra_allow_write: list[str] | None = None,
+    read_limits: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The ``--settings`` JSON. Under ``--setting-sources ""`` it is the only settings source."""
     hook_settings: dict[str, Any] = {"hooks": hooks} if hooks else {"disableAllHooks": True}
     allow_write = [result_dir, *[p for p in (extra_allow_write or []) if p]]
+    filesystem = {"allowWrite": allow_write, "denyWrite": _SHARED_TMP_DENY}
+    permissions: dict[str, Any] = {}
+    if read_limits:
+        # Both documented (code.claude.com/docs/en/settings-reference): the first holds Read, Grep and Glob to the
+        # working directories (claude 2.1.257+), the second holds what a Bash command can read.
+        permissions = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
+        filesystem |= {"denyRead": read_limits["deny"], "allowRead": read_limits["allow"]}
     return {
         **hook_settings,
+        **permissions,
         "sandbox": {
             "enabled": True,
             "failIfUnavailable": True,  # an unsandboxed eval session must not start
             "autoAllowBashIfSandboxed": False,  # the eval allowlist still decides what runs
             "allowUnsandboxedCommands": False,  # dangerouslyDisableSandbox is ignored
-            "filesystem": {"allowWrite": allow_write, "denyWrite": _SHARED_TMP_DENY},
+            "filesystem": filesystem,
             "network": {"allowedDomains": [], "strictAllowlist": True},
         },
     }
@@ -121,6 +131,7 @@ def build_command(
     result_dir: str,
     hooks: dict[str, list[dict[str, Any]]] | None = None,
     extra_allow_write: list[str] | None = None,
+    read_limits: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], str]:
     """The isolated claude argv for these runner flags, and the prompt to send on stdin."""
     kept: list[str] = []
@@ -145,7 +156,7 @@ def build_command(
         "--setting-sources",
         "",
         "--settings",
-        json.dumps(settings(result_dir, hooks, extra_allow_write)),
+        json.dumps(settings(result_dir, hooks, extra_allow_write, read_limits)),
         "--strict-mcp-config",
         "--mcp-config",
         mcp_config,
@@ -156,6 +167,8 @@ def build_command(
         "--disable-slash-commands",
         *kept,
     ]
+    for folder in (read_limits or {}).get("own", ()):
+        cmd += ["--add-dir", folder]
     return cmd, prompt
 
 
@@ -253,6 +266,9 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
     extra_write = [
         str(Path(p).resolve()) for p in (env.get("SCOUT_EVAL_EXTRA_ALLOW_WRITE") or "").split(os.pathsep) if p.strip()
     ]
+    limits = json.loads(env["SCOUT_EVAL_READ_LIMITS"]) if env.get("SCOUT_EVAL_READ_LIMITS") else None
+    for folder in (limits or {}).get("own", ()):
+        Path(folder).mkdir(parents=True, exist_ok=True)  # --add-dir takes folders that exist
     cmd, prompt = build_command(
         runner_argv,
         real_claude=env["SCOUT_EVAL_REAL_CLAUDE"],
@@ -262,6 +278,7 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
         result_dir=str(result_dir),
         hooks=tool_hooks(session_plugin_root(env)),
         extra_allow_write=extra_write,
+        read_limits=limits,
     )
     child_env = {k: v for k, v in env.items() if k not in SECRETS and k != "PYTHONPATH"}
     if env.get("SCOUT_EVAL_SESSION_PYTHONPATH"):  # a base arm: the session's scoutctl is the base's

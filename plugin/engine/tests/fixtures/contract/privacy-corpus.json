@@ -2521,6 +2521,35 @@
     "expected_label": {
       "ceiling": "none",
       "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/From-Agents/helper/hand-made.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\ntitle: Hand made\nvisibility: normal\nfederation_scope: org\n---\nBody text.\n",
+    "path": "knowledge-base/From-Agents/helper/hand-made.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
       "federation_scope_declared": "none",
       "federation_source": "ceiling",
       "local_only": false,
@@ -2532,6 +2561,223 @@
     },
     "frontmatter_text": "---\nname: Widget note from an agent\nvisibility: normal\nsource: delegate:helper\n---\n# Note\n\nBody text.\n",
     "path": "knowledge-base/projects/widget/from-an-agent.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-top.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {type: topic}\n<<: *base\nname: Widget\nvisibility: normal\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-top.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-nested.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\ndetails:\n  inner:\n    <<: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-nested.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-in-list.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\nitems:\n- one\n- <<: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-in-list.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-in-complex-key.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\nmap:\n  ? {<<: *base}\n  : value\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-in-complex-key.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-tagged.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\n!!merge <<: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-tagged.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-tagged-other-text.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\n!!merge extra: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-tagged-other-text.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-twice-private-first.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\n<<: {visibility: private}\n<<: {type: topic}\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-twice-private-first.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-inline-visibility-normal.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\n<<: {visibility: normal}\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-inline-visibility-normal.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/quoted-double-angle-key.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n\"<<\": plain text\n'other': 1\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/quoted-double-angle-key.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/anchors-without-merge.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nbase: &base {a: 1}\nagain: *base\nitems: [*base, *base]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/anchors-without-merge.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-in-shared-folder.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {type: topic}\n<<: *base\nname: Widget\nvisibility: normal\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-in-shared-folder.md",
     "policy_overlay": {
       "federation": {
         "enabled": true

@@ -32,6 +32,12 @@ The hooks are the vault's own scripts (rendered from ``templates/``), run with t
 environment, their output going to the run log through this process's stderr. Which hooks a runner
 has, and what it passes them, is :data:`RUNNER_HOOKS` and :func:`hook_argv`.
 
+Last, once the hooks are done, it stamps **which brain the session is about to read**
+(:func:`brain_stamp`, #930): the SHA-256 and size of the runner's brain file, and the plugin version.
+The runner puts them in the ledger row (``brain_sha256``, ``brain_bytes``, ``plugin_version``), so a
+run's cost or behaviour can be set against the instructions it was given. Taken here and not after
+the run, because a dreaming run may edit its own brain file.
+
 Its stdout is a few ``key=value`` lines for the runner (:meth:`Prepared.lines`). The runner falls
 back to running the hooks itself, untimed, only on exit 2 with no ``hooks=`` line (an engine from
 before #922: click's "no such command"); a run stopped by signal N exits 128 + N, and the runner
@@ -41,6 +47,7 @@ ends there (``scout_prepare_session`` in ``scripts/scout-lock.sh``).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import signal
 import subprocess
@@ -51,7 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from scout import claude_auth, run_login_refresh, run_steps
+from scout import __version__, claude_auth, run_login_refresh, run_steps, safe_write
 from scout.typed_config import int_default
 
 CLAUDE_CODE = "claude-code"
@@ -102,6 +109,15 @@ RUNNER_HOOKS: dict[str, tuple[str, ...]] = {
     # Research reads no session caches; it only needs today's action-items file.
     "research": ("materialize_daily_file",),
 }
+# The brain file each runner's prompt tells the session to read in full.
+BRAIN_FILES: dict[str, str] = {
+    "scout": "SKILL.md",
+    "dreaming": "DREAMING.md",
+    "research": "RESEARCH.md",
+    "respond": "RESPOND.md",
+}
+# A brain file over this is not hashed: a run can write the name, and the largest real one is a few hundred KB.
+BRAIN_MAX_BYTES = 4 * 1024 * 1024
 # The hooks every run that holds the lock runs, even one that goes no further (the daily-file invariant).
 ALWAYS: tuple[str, ...] = ("materialize_daily_file",)
 
@@ -203,7 +219,7 @@ def _seconds(raw: str, default: float) -> float:
 
 
 # What stops a run: the lock reaper and launchd send TERM, a closed terminal HUP, Ctrl-C INT.
-_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+_STOP_SIGNALS = run_login_refresh.STOP_SIGNALS
 
 
 class Stopped(BaseException):
@@ -329,20 +345,52 @@ def run_hook(
     group is stopped and the status is ``timed_out``.
     """
     started = clock()
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out_fd, stderr=out_fd, process_group=0)
-    except OSError as e:
-        print(f"scout: run-start: couldn't start {argv[0]}: {e.strerror or e}", file=sys.stderr)
-        return "failed", None, clock() - started
-    try:
+        with run_login_refresh.stop_signals_deferred():  # a stop now is raised once `proc` is set, not before
+            try:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out_fd, stderr=out_fd, process_group=0)
+            except OSError as e:
+                print(f"scout: run-start: couldn't start {argv[0]}: {e.strerror or e}", file=sys.stderr)
+                return "failed", None, clock() - started
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        assert proc is not None  # only its wait times out
         _stop_group(proc, grace)
         return "timed_out", None, clock() - started
     except BaseException:
-        _stop_group(proc, grace)
+        if proc is not None:
+            _stop_group(proc, grace)
         raise
     return ("ok" if rc == 0 else "failed"), rc, clock() - started
+
+
+@dataclass(frozen=True)
+class BrainStamp:
+    sha256: str
+    size: int
+    """In bytes."""
+
+
+def brain_stamp(vault: Path, runner: str) -> BrainStamp | None:
+    """The runner's brain file as it is on disk now, or None (said in the run log) when it can't be read.
+
+    A link or anything else that isn't a plain file is not read, and never more than :data:`BRAIN_MAX_BYTES`
+    (and a byte, to tell): this runs outside the write sandbox, on a name a run can write. The session starts
+    either way.
+    """
+    name = BRAIN_FILES[runner]
+    unsaid = "so this run's ledger row won't say which brain it read"
+    try:
+        with safe_write.open_read(vault / name) as fh:
+            data: bytes = fh.read(BRAIN_MAX_BYTES + 1)
+    except OSError as e:
+        _warn(f"couldn't read {name} ({e.strerror or e}), {unsaid}")
+        return None
+    if len(data) > BRAIN_MAX_BYTES:
+        _warn(f"{name} is over {BRAIN_MAX_BYTES} bytes, {unsaid}")
+        return None
+    return BrainStamp(hashlib.sha256(data).hexdigest(), len(data))
 
 
 @dataclass
@@ -351,13 +399,22 @@ class Prepared:
     hooks: str
     """ran | skipped_sign_in"""
     results: list[HookResult] = field(default_factory=list)
+    brain: BrainStamp | None = None
+    """None for ``materialize``, whose run starts no session, and when the brain file couldn't be read."""
 
     @property
     def timed_out(self) -> list[str]:
         return [r.name for r in self.results if r.status == "timed_out"]
 
     def lines(self) -> list[str]:
-        return [f"login={self.login}", f"hooks={self.hooks}", f"hook_timeouts={','.join(self.timed_out)}"]
+        out = [f"login={self.login}", f"hooks={self.hooks}", f"hook_timeouts={','.join(self.timed_out)}"]
+        if self.brain is not None:
+            out += [
+                f"brain_sha256={self.brain.sha256}",
+                f"brain_bytes={self.brain.size}",
+                f"plugin_version={__version__}",
+            ]
+        return out
 
 
 def _event(vault: Path, event: str, name: str, at_ms: int, **extra: object) -> None:
@@ -430,7 +487,7 @@ def prepare(
     sign_in: Callable[..., tuple[str, str]] = sign_in_check,
     hooks: Callable[..., list[HookResult]] = run_hooks,
 ) -> Prepared:
-    """The sign-in check, then the hooks; after a rejected login, only :data:`ALWAYS`."""
+    """The sign-in check, then the hooks (after a rejected login, only :data:`ALWAYS`), then the brain's stamp."""
     with _stop_on_signals():
         t0 = run_steps.now_ms()
         _event(vault, run_steps.EVENT_START, "sign_in_check", t0, runner=runner or None, mode=mode or None)
@@ -453,8 +510,10 @@ def prepare(
                 "action-items file: the session below will fail on it too and say how to sign in again ===",
                 file=sys.stderr,
             )
-            return Prepared(login, "skipped_sign_in", hooks(vault, runner=runner, mode=mode, only=ALWAYS))
-        return Prepared(login, "ran", hooks(vault, runner=runner, mode=mode))
+            ran, results = "skipped_sign_in", hooks(vault, runner=runner, mode=mode, only=ALWAYS)
+        else:
+            ran, results = "ran", hooks(vault, runner=runner, mode=mode)
+        return Prepared(login, ran, results, brain_stamp(vault, runner))
 
 
 def materialize_today(
@@ -471,6 +530,8 @@ def materialize_today(
 
 __all__ = [
     "ALWAYS",
+    "BRAIN_FILES",
+    "BRAIN_MAX_BYTES",
     "CONFIG_KEY",
     "CONFIG_SECTION",
     "HOOKS",
@@ -478,10 +539,12 @@ __all__ = [
     "MAX_TIMEOUT_S",
     "REFRESHED",
     "RUNNER_HOOKS",
+    "BrainStamp",
     "Stopped",
     "Hook",
     "HookResult",
     "Prepared",
+    "brain_stamp",
     "hook_argv",
     "hook_mode",
     "materialize_today",

@@ -116,7 +116,8 @@ C4Dynamic
     and may append a `rate_limit` row, with `resets_at` when the log names the
     reset (`scoutctl budget resets-at`). `run-outcome.sh` records how the run
     ended in `run-outcomes.jsonl` (with a failure class read from the log, and
-    the same reset as `resets_at` for a `rate_limited` run) and
+    the same reset as `resets_at` for a `rate_limited` run; and which brain file
+    the session was given: its SHA-256, its size and the plugin version) and
     sends a Telegram notice at the first and second consecutive failure. The
     runner calls `scoutctl connector-health-report`, so `connector-health.md`
     refreshes even after a run that died before its phases. The runner then
