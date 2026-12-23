@@ -138,6 +138,15 @@ Glob
 Grep
 SKILL
 
+# --- Linear's current tool names (stubs/unserved.txt) ---
+CreateIssue
+DescribeEntityTypes
+ListIssues
+ListProjectUpdates
+PostComment
+RetrieveEntities
+UpdateIssue
+
 # --- Hosts of connectors Scout supports ---
 github.com
 linear.app
