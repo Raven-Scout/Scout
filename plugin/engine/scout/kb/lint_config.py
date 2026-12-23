@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -206,6 +207,39 @@ def any_match(globs: tuple[str, ...], rel: str) -> bool:
     return any(glob_match(g, rel) for g in globs)
 
 
+def fold_path(text: str) -> str:
+    """``text`` as a case-insensitive disk compares a name (NFKC, full case folding, NFKC), as
+    :func:`scout.kb.raw_read.fold` does: ``Finance/`` and ``finance/`` are one folder on APFS."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+def fold_each(text: str) -> str:
+    """``text`` composed (NFC), with each character's case folded on its own, so a ``?`` in a glob still stands
+    for one character of the path (:func:`fold_path` turns ``ß`` into ``ss``)."""
+    composed = unicodedata.normalize("NFC", text)
+    return "".join(next((f for f in (c.casefold(), c.lower()) if len(f) == 1), c) for c in composed)
+
+
+_folded = lru_cache(maxsize=4096)(fold_path)
+
+
+def covers(glob: str, rel: str) -> bool:
+    """:func:`glob_match` in any letter case and Unicode form (``é`` as one character or two): as written, folded
+    as a whole and, for a ``?``, folded character by character.
+
+    For a rule that keeps something in: a fold that matches where the disk wouldn't only hides more. A rule that
+    lets something out uses :func:`glob_match`, which matches the spelling it names and no other.
+    """
+    if glob_match(glob, rel) or glob_match(_folded(glob), _folded(rel)):
+        return True
+    return "?" in glob and glob_match(fold_each(glob), fold_each(rel))
+
+
+def any_covers(globs: tuple[str, ...], rel: str) -> bool:
+    """Whether any of ``globs`` :func:`covers` ``rel``."""
+    return any(covers(g, rel) for g in globs)
+
+
 FOLDER_TOKEN = "{folder}"
 
 
@@ -252,13 +286,14 @@ def in_privacy_scope(rel: str, shared_files: tuple[str, ...]) -> bool:
     and ``action-items/`` (exclude globs don't apply: they are size-lint
     tuning), every file matching a ``shared_files`` glob whatever its suffix,
     and ``scout-config.yaml`` (the widening guard watches its ``privacy:``
-    block).
+    block). Folders are compared in any letter case (:func:`covers`).
     """
     if rel == CONFIG_FILE:
         return True
-    if rel.lower().endswith(".md") and rel.startswith(_SCOPE_PREFIXES):  # `.MD` too: git and macOS keep the case
+    folded = fold_path(rel)
+    if folded.endswith(".md") and folded.startswith(_SCOPE_PREFIXES):  # `.MD` too: git and macOS keep the case
         return True
-    return any_match(shared_files, rel)
+    return any_covers(shared_files, rel)
 
 
 @dataclass(frozen=True)

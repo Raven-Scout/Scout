@@ -48,6 +48,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -1266,6 +1267,8 @@ class Broker:
     kb_slots: threading.BoundedSemaphore = field(
         default_factory=lambda: threading.BoundedSemaphore(_kb_slot_count()), repr=False, compare=False
     )
+    # Set by `serve` as it ends: a kb command still running is stopped (it is a process of its own, so it would go on).
+    stopping: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
 
     def _send(self, fields: Mapping[str, Any]) -> Reply:
         return self.sender(fields) if self.sender is not None else send_telegram(fields, vault=self.vault)
@@ -1275,7 +1278,8 @@ class Broker:
         env = dict(os.environ if env is None else env)
         return cls(vault=vault, env=env, limits=load_limits(env), lab_limits=load_lab_limits(env), **kw)
 
-    def handle(self, req: Any) -> Reply:
+    def handle(self, req: Any, gone: Callable[[], bool] | None = None) -> Reply:
+        """Answer ``req``. ``gone``, for a kb call: whether nobody waits for the answer any more."""
         if not isinstance(req, dict) or req.get("v") != PROTOCOL:
             return Reply(EXIT_REFUSED, "broker: not a request this broker speaks\n", kind=REFUSED)
         verb = req.get("verb")
@@ -1294,10 +1298,10 @@ class Broker:
         if verb == "engine_clone":
             return self.engine_clone(req)
         if verb == "kb":
-            return self.kb(req)
+            return self.kb(req, gone)
         return Reply(EXIT_REFUSED, "broker: unknown verb\n", kind=REFUSED)
 
-    def kb(self, req: Mapping[str, Any]) -> Reply:
+    def kb(self, req: Mapping[str, Any], gone: Callable[[], bool] | None = None) -> Reply:
         """A sandboxed run's ``scoutctl kb`` call, run by the broker under the run's own profile
         (:mod:`scout.sandbox.kb_broker`). Never queued: a read has no use after the session."""
         from scout.sandbox import kb_broker
@@ -1306,7 +1310,7 @@ class Broker:
             name = kb_broker.verb_name(req.get("path"))
             why = f"{name} refused by the run broker: it has no profile to run it under\n"
             return Reply(EXIT_REFUSED, why, kind=REFUSED)
-        result = kb_broker.run_verb(self.vault, self.env, req, self.run_id, profile=self.kb_profile)
+        result = kb_broker.run_verb(self.vault, self.env, req, self.run_id, profile=self.kb_profile, gone=gone)
         return Reply(result.exit, out_bytes=result.stdout, err_bytes=result.stderr)
 
     def experiment_status(self, req: Mapping[str, Any]) -> Reply:
@@ -1640,14 +1644,16 @@ def serve(vault: Path, broker_dir: Path, *, parent: int | None = None, broker: B
         srv.close()
         with contextlib.suppress(OSError):
             path.unlink()
+        broker.stopping.set()
         _stop_workers(workers)
         note_read_shadow.finish(recorder)
     return 0
 
 
 def _stop_workers(workers: Sequence[threading.Thread]) -> None:
-    """The run is over: stop the git of a clone or push still running (the wrapper waits for this process), give
-    its worker a moment to clean up its staging folder, then let new git calls run again in this process."""
+    """The run is over: stop the git of a clone or push still running (the wrapper waits for this process), give its
+    worker a moment to clean up its staging folder, then let new git calls run again in this process. A kb command
+    is stopped by its own worker, which sees ``Broker.stopping``."""
     from scout.sandbox import engine_push
 
     alive = [t for t in workers if t.is_alive()]
@@ -1660,7 +1666,7 @@ def _stop_workers(workers: Sequence[threading.Thread]) -> None:
             t.join(max(0.0, deadline - time.monotonic()))
     finally:
         engine_push.resume_git()
-    print(f"broker: stopped {plural.count(len(alive), 'engine clone or push', 'engine clones or pushes')}", flush=True)
+    print(f"broker: stopped {plural.count(len(alive), 'request')} still running", flush=True)
 
 
 def _prune_in_background(env: Mapping[str, str]) -> threading.Thread:
@@ -1742,12 +1748,13 @@ def _start_worker(
     workers: list[threading.Thread],
     slot: threading.BoundedSemaphore,
 ) -> bool:
-    """Answer a kb call on ``conn`` in a worker thread, which owns ``conn`` and releases ``slot`` when done."""
+    """Answer a kb call on ``conn`` in a worker thread, which owns ``conn`` and releases ``slot`` when done: also
+    soon after the client is gone, or a command killed in the session would hold its slot until its limit."""
 
     def work() -> None:
         try:
             with conn:
-                _reply(conn, req, _handle(broker, req))
+                _reply(conn, req, _handle(broker, req, lambda: broker.stopping.is_set() or _closed(conn)))
         finally:
             slot.release()
 
@@ -1772,9 +1779,19 @@ def _busy(verb: str) -> Reply:
     )
 
 
-def _handle(broker: Broker, req: Any) -> Reply:
+def _closed(conn: socket.socket) -> bool:
+    """Whether the client has closed its end (it was killed, or stopped waiting). A client keeps it open until it has
+    its reply, and sends nothing after its request."""
     try:
-        return broker.handle(req)
+        ready, _, _ = select.select([conn], [], [], 0)
+        return bool(ready) and conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
+
+
+def _handle(broker: Broker, req: Any, gone: Callable[[], bool] | None = None) -> Reply:
+    try:
+        return broker.handle(req) if gone is None else broker.handle(req, gone)
     except Exception as e:  # noqa: BLE001 - a bug answers as a failure, it doesn't stop the broker
         return Reply(1, f"broker: internal error ({type(e).__name__})\n")
 
@@ -1804,24 +1821,30 @@ def _reply(conn: socket.socket, req: Any, reply: Reply) -> None:
 # -- the client ----------------------------------------------------------------------------------------------------
 
 
-def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0) -> Reply:
+def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0, total: bool = False) -> Reply:
     """Send ``req``, return the broker's reply. :class:`Unreachable` when there is no answer.
 
+    ``timeout``: the seconds each wait on the broker may take, or with ``total`` the whole call, connecting included.
     ``cap``: the most bytes of output a kb reply may carry after its line (``kb_broker.MAX_REPLY_BYTES``); 0 for
     every other verb, whose reply is its line."""
     if not sock_path:
         raise Unreachable("no broker")
+    end = time.monotonic() + timeout
+
+    def left() -> float:  # never 0, which means "don't wait" to a socket
+        return max(end - time.monotonic(), 0.001) if total else timeout
+
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        s.settimeout(CONNECT_TIMEOUT_S)
+        s.settimeout(min(CONNECT_TIMEOUT_S, left()) if total else CONNECT_TIMEOUT_S)
         try:
             s.connect(sock_path)
         except OSError as e:
             raise Unreachable(str(e)) from None
-        s.settimeout(timeout)
+        s.settimeout(left())
         try:
             s.sendall((json.dumps(req) + "\n").encode())
-            line, rest = _read_reply_line(s, MAX_REPLY_BYTES)
+            line, rest = _read_reply_line(s, MAX_REPLY_BYTES, left)
             if not line:
                 raise Unreachable("the broker closed the connection without a reply")
             try:
@@ -1836,7 +1859,7 @@ def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0
                 n_out, n_err = int(sizes[0]), int(sizes[1])
                 if n_out + n_err > cap:
                     raise Unreachable(f"the broker's reply is over the {cap} bytes this reads")
-                body = _read_exact(s, rest, n_out + n_err)
+                body = _read_exact(s, rest, n_out + n_err, left)
                 reply = replace(reply, out_bytes=body[:n_out], err_bytes=body[n_out:])
         except (OSError, ValueError) as e:
             raise Unreachable(str(e)) from None
@@ -1845,10 +1868,11 @@ def call(sock_path: str, req: Mapping[str, Any], *, timeout: float, cap: int = 0
     return reply
 
 
-def _read_reply_line(conn: socket.socket, cap: int) -> tuple[bytes, bytes]:
+def _read_reply_line(conn: socket.socket, cap: int, left: Callable[[], float]) -> tuple[bytes, bytes]:
     """The reply's line and whatever followed it in the last read."""
     buf = bytearray()
     while b"\n" not in buf:
+        conn.settimeout(left())
         chunk = conn.recv(65536)
         if not chunk:
             break
@@ -1859,9 +1883,10 @@ def _read_reply_line(conn: socket.socket, cap: int) -> tuple[bytes, bytes]:
     return line, rest
 
 
-def _read_exact(conn: socket.socket, have: bytes, n: int) -> bytes:
+def _read_exact(conn: socket.socket, have: bytes, n: int, left: Callable[[], float]) -> bytes:
     buf = bytearray(have[:n])
     while len(buf) < n:
+        conn.settimeout(left())
         chunk = conn.recv(min(1 << 20, n - len(buf)))
         if not chunk:
             raise ValueError("the broker's reply ended early")

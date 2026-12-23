@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from scout import safe_write
 from scout.kb import read as kb_read
 from scout.kb.ontology import clear_frontmatter_cache
 
@@ -98,14 +99,19 @@ def test_warm_kb_files_and_query_within_budget(tmp_path: Path, monkeypatch: pyte
     assert len(cold) >= FILES
 
     opened: list[str] = []
-    real_open = Path.open
 
-    def spy(self: Path, *a: Any, **k: Any) -> Any:
-        if self.suffix == ".md":
-            opened.append(str(self))
-        return real_open(self, *a, **k)
+    def watch(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
-    monkeypatch.setattr(Path, "open", spy)
+        def spy(path: Path, *a: Any, **k: Any) -> Any:
+            if path.suffix == ".md":
+                opened.append(str(path))
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    watch(Path, "open")
+    watch(safe_write, "open_read")
     assert kb_read.visible_files(vault, "owner") == cold
     monkeypatch.undo()
     assert opened == [], "a warm listing must not open any note"

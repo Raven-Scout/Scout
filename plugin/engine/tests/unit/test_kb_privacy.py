@@ -13,7 +13,17 @@ import pytest
 import yaml
 
 from scout.kb import privacy
-from scout.kb.privacy import Label, Policy, classify, load_policy, normalize_rel, surface_class, visible_to
+from scout.kb.lint_config import in_privacy_scope
+from scout.kb.privacy import (
+    Label,
+    Policy,
+    classify,
+    load_policy,
+    normalize_rel,
+    policy_from_overlay,
+    surface_class,
+    visible_to,
+)
 
 
 def _fm(body: str) -> str:
@@ -1001,3 +1011,21 @@ def test_unaccepted_does_not_take_part_in_equality_and_other_readers_are_unchang
     assert privacy.holds_unaccepted(FROM, privacy.note_facts(text))
     assert not privacy.holds_unaccepted(FROM, privacy.note_facts("---\naccepted_at: 2026-12-15\n---\nB\n"))
     assert not privacy.holds_unaccepted("knowledge-base/topics/x.md", privacy.note_facts(text))
+
+
+def test_normalize_rel_takes_the_spelling_on_disk_of_an_accented_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk that opens a name under either Unicode form lists it under one; a label must not depend on the other."""
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    folder = tmp_path / "notes" / decomposed
+    folder.mkdir(parents=True)
+    assert privacy._on_disk_case(tmp_path, ("notes", composed)) == ("notes", decomposed)
+    assert privacy._on_disk_case(tmp_path, ("Notes", composed.upper())) == ("notes", decomposed)
+
+
+def test_the_commit_check_covers_the_folders_in_any_letter_case() -> None:
+    shared = policy_from_overlay({"shared_files_add": ["out/**"]}).shared_files
+    for rel in ("Knowledge-Base/topics/x.md", "ACTION-ITEMS/x.MD", "Drafts/x.txt", "OUT/x.txt"):
+        assert in_privacy_scope(rel, shared), rel
+    assert not in_privacy_scope("other/x.txt", shared)

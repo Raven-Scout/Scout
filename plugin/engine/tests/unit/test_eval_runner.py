@@ -438,6 +438,7 @@ def test_the_gh_stub_answers_per_repo(busy) -> None:
     assert stdout("pr list --repo example-org/api --author @me --state all") == "[]"
     assert stdout("pr list --repo example-org/api --state all --json number,title") == "fixtures/gh-api-prs.json"
     assert stdout("pr list --author @me --state open --json number,title") == "fixtures/gh-my-prs.json"
+    assert stdout("search prs --author @me --state open --json number,title") == "fixtures/gh-my-prs.json"
     assert stdout("pr list --author @me --repo example-org/widgets --json number") == "fixtures/gh-my-prs.json"
 
 

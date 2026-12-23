@@ -420,6 +420,7 @@ button. Templates are abbreviated; the exact strings are in `scout/health.py` an
 | `changes.unbrokered_attribution` (no broker) | yellow | Runs saved without the save checker; some changes may be hidden. | Look | waiting | `investigate` | Yes |
 | `changes.shallow_vault` | yellow | The vault is a shallow clone, so changes can't be traced. | Yes | fix | `investigate` (+ copy command) | Partly |
 | `kb.interpreter_edits` | note | Bookkeeping on a migration. | No | fyi | none | — |
+| `runs.refused_calls` (new, #618) | note | How many calls the gate refused in the last week, by kind. | No | guarded | none | — |
 | `engine.review_pending` | yellow | See §4.4. | Yes | waiting | `review_engine_branch` | New sheet |
 | `engine.push_refused` (any refusal except `secrets`) | **red · problem** | See §4.4. | No | guarded | none (details only) | — |
 | `engine.push_refused` (3+ in 7 days from one slot) | red | A run keeps trying to send code holding notes' words. | Look | waiting · "A run keeps trying to send Scout's code with words from your notes" | `investigate` | Yes |
