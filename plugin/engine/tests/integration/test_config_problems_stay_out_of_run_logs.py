@@ -89,6 +89,12 @@ def test_a_failed_run_with_bad_settings_is_not_a_rate_limit(tmp_path: Path) -> N
     tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
     assert not tracker.exists() or "rate_limit" not in tracker.read_text(encoding="utf-8")
 
+    # The retry wrapper's judge reads the same lines: an ordinary failure, not a rate limit.
+    from scout import run_failure
+
+    verdict = run_failure.judge(log.read_text(encoding="utf-8").splitlines(), 1)
+    assert verdict.failure_class != "rate_limited", verdict
+
 
 def test_the_doctor_names_those_settings(tmp_path: Path) -> None:
     """Where the problems do show: the doctor."""
