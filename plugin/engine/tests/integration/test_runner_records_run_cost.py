@@ -118,12 +118,13 @@ def test_runner_records_its_brain_reads_last_and_never_fails_for_it(
     tmp_path: Path, name: str, slot_key: str, run_type: str, fails: bool
 ):
     """`brain-reads record` (#930) looks the session up by the name claude was given; its failure changes nothing."""
-    _scout_dir, script, calls, _argv, _fallback = _setup(tmp_path, name, record_run_ok=True)
+    scout_dir, script, calls, _argv, _fallback = _setup(tmp_path, name, record_run_ok=True)
     scoutctl = tmp_path / "bin" / "scoutctl"
     stub = scoutctl.read_text(encoding="utf-8")
     prepared = "printf 'hooks=ran\\nbrain_sha256=%s\\nbrain_bytes=9\\nplugin_version=1.2.3\\n' " + "a" * 64
     extra = f'if [ "$1" = run-start ] && [ "$2" = prepare ]; then {prepared}; exit 0; fi\n'
-    extra += 'if [ "$1" = brain-reads ]; then echo broken >&2; exit 7; fi\n' if fails else ""
+    # as an engine older than the runner answers
+    extra += 'if [ "$1" = brain-reads ]; then echo "No such command" >&2; exit 2; fi\n' if fails else ""
     scoutctl.write_text(stub.removesuffix("exit 0\n") + extra + "exit 0\n", encoding="utf-8")
 
     done = _run(script, slot_key)
@@ -140,7 +141,9 @@ def test_runner_records_its_brain_reads_last_and_never_fails_for_it(
     # after the run's outcome is judged and recorded, and nothing after it
     text = (TEMPLATES / name).read_text(encoding="utf-8")
     assert text.index("scout_step outcome") < text.index("scout_step delegate_sync") < text.index("brain-reads record")
-    assert text.endswith('--brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >> "$LOG_FILE" 2>&1 || true\nfi\n')
+    assert text.endswith('--brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >/dev/null 2>&1 || true\nfi\n')
+    (log,) = (scout_dir / ".scout-logs").glob(f"{given['--runner']}-*.log")
+    assert "No such command" not in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(("name", "slot_key", "run_type"), RUNNERS)

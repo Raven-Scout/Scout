@@ -533,9 +533,11 @@ fi
 
 # Which sections of its brain file the session read (#930), from its transcript, for `scoutctl brain-reads
 # summary`: counts and the names of headings Scout ships, never the file's text. Last, so nothing waits on
-# it; it stops itself after 10 seconds, always exits 0, and says "unknown" in its row when it can't tell.
+# it; it stops reading after 10 seconds and says "unknown" in its row when it can't tell. Its exit code is
+# ignored. Silent: an engine older than this runner has no such command, and its usage error has no place in
+# the run log.
 if [ -x "$SCOUTCTL_BIN" ]; then
     scout_step brain_reads "$SCOUTCTL_BIN" brain-reads record --vault "$SCOUT_DIR" --runner scout --mode "$MODE" \
         --name "$RUN_NAME" --started "$START_TIME" --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" \
-        --brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >> "$LOG_FILE" 2>&1 || true
+        --brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >/dev/null 2>&1 || true
 fi

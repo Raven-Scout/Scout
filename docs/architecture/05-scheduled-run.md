@@ -130,8 +130,9 @@ C4Dynamic
     which is what the next tick and the heartbeat read. Last, `scoutctl brain-reads
     record` reads the session's transcript for which sections of its brain file
     it opened, and appends counts and shipped section names to
-    `brain-reads.jsonl` under the run's id. It stops itself after 10 seconds,
-    writes `unknown` when it can't tell, and never changes the run's exit code.
+    `brain-reads.jsonl` under the run's id. It stops reading after 10
+    seconds, writes `unknown` when it can't tell, and the runner ignores its exit
+    code.
     `scoutctl brain-reads summary` shows the last runs by mode.
 
 ## The weekly vault maintenance

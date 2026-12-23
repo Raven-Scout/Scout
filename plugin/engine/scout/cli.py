@@ -4218,8 +4218,8 @@ def cli_brain_reads_record(
     """Record which sections of its brain file the run that just ended read, from its transcript.
 
     The runner's last step, after the session has exited, never by hand. Keyed by SCOUT_RUN_ID in
-    .scout-logs/brain-reads.jsonl: counts and the names of shipped headings only. Stops after 10 seconds and
-    records "unknown" when it can't tell. Always exits 0.
+    .scout-logs/brain-reads.jsonl: counts and the names of shipped headings only. Stops reading after 10 seconds
+    and records "unknown" when it can't tell. The runner ignores its exit code.
     """
     from datetime import UTC, datetime
     from pathlib import Path as _Path

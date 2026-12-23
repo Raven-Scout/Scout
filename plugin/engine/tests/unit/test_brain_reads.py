@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from scout import brain_reads, cli, health, jsonl_log, run_failure
+from scout import brain_reads, cli, jsonl_log
 from scout.scripts.bootstrap import BootstrapConfig, _assemble
 from scout.scripts.phase_assembly import parse_phase_file
 
@@ -252,6 +252,27 @@ def test_headings_skip_code_fences_and_deeper_levels() -> None:
     assert list(brain_reads.headings(text)) == [(1, 1, "A"), (6, 2, "B"), (12, 3, "C")]
 
 
+def _named(text: str, phases: Path) -> tuple[list[str], int]:
+    got = brain_reads.outline(text, brain_reads.shipped_headings(phases))
+    return [str(n).split(" › ")[-1] for n in dict.fromkeys(got.where) if n], got.others
+
+
+def test_a_heading_under_the_owners_own_is_the_owners_too(phases: Path) -> None:
+    """Review of #1207: an owner's "### Rules" was counted as the shipped "Rules"."""
+    mine = "# SKILL\n## Mine\n### Rules\na\n#### b\n### Rules\n"
+    assert _named(mine, phases) == (["SKILL"], 3)
+    assert _named(mine + "## Slack\n### Rules\n", phases) == (["SKILL", "Slack", "Rules"], 3)
+    # one inside a shipped section ends at the next heading of its level
+    assert _named("# SKILL\n## Slack\n### Mine\n### Rules\n", phases) == (["SKILL", "Slack", "Rules"], 1)
+    # a renamed title doesn't make the file the owner's
+    assert _named("# My Scout\n## Slack\n", phases) == (["Slack"], 1)
+
+
+def test_everything_after_the_vaults_own_rules_is_the_owners(phases: Path) -> None:
+    text = "# SKILL\n## Local Rules (phases.local/SKILL/)\nx\n### Rules\n## Slack\n# SKILL\n"
+    assert _named(text, phases) == (["SKILL", "Local Rules (phases.local/SKILL/)"], 3)
+
+
 def test_a_placeholder_alone_is_never_a_name(tmp_path: Path) -> None:
     (tmp_path / "core").mkdir()
     (tmp_path / "core" / "x.md").write_text(
@@ -305,6 +326,19 @@ def test_partial_reads_are_placed_by_the_lines_they_returned(session: Session, p
     assert sections["core/rules › {{USER_NAME}}'s Move"][1] == 0
 
 
+def test_a_read_from_the_middle_to_the_end_is_partial(session: Session, phases: Path) -> None:
+    session.read(20)
+    (file,) = _record(session, phases)["files"]
+    assert (file["session"]["full_reads"], file["session"]["partial_reads"]) == (0, 1)
+
+
+def test_lines_past_the_end_are_not_lines_read(session: Session, phases: Path) -> None:
+    text = "\n".join(f"{n}\tx" for n in range(20, len(LINES) + 6))
+    session.use("Read", {"file_path": str(session.brain)}, text)
+    (file,) = _record(session, phases)["files"]
+    assert file["lines_read"] == len(LINES) - 19
+
+
 def test_a_read_of_everything_but_the_last_blank_line_is_full(session: Session, phases: Path) -> None:
     session.brain.write_text(BRAIN + "\n\n", encoding="utf-8")
     session.read()
@@ -326,7 +360,7 @@ def test_the_lines_come_from_the_result(session: Session, phases: Path, result: 
     session.use("Read", {"file_path": str(session.brain)}, result, detail=detail)
     (file,) = _record(session, phases)["files"]
     assert {k for k, v in file["session"].items() if v} == {counted}
-    assert file["lines_read"] == (2 if counted == "partial_reads" else 0)
+    assert (file["lines_read"], file["reason"]) == ((2, None) if counted == "partial_reads" else (None, "unplaced"))
 
 
 def test_a_read_that_failed_or_never_finished_is_not_a_read(session: Session, phases: Path) -> None:
@@ -357,10 +391,37 @@ def test_other_files_of_the_same_name_are_not_the_brain(session: Session, phases
         ("git diff SKILL.md", 0, 1),
         ("sed -i '' s/a/b/ SKILL.md", 0, 1),
         ("cat notes.md > SKILL.md", 0, 1),
-        ('cat "$SCOUT_DIR/SKILL.md"', 0, 1),
+        ('cat "$SCOUT_DIR/SKILL.md"', 1, 0),
         ("echo 'unclosed SKILL.md", 0, 1),
         ("cat OLD-SKILL.md SKILL.md.bak /elsewhere/SKILL.md", 0, 0),
         ("ls", 0, 0),
+        # one variable and the name: taken for the vault's, so the run is left out rather than said to skip it
+        ("cat ${SCOUT_DATA_DIR}/SKILL.md", 1, 0),
+        ('cd "$SCOUT_DATA_DIR" && cat SKILL.md', 1, 0),
+        ("cat $ROOT/skills/x/SKILL.md", 0, 1),
+        ("for i in 1 2; do time cat SKILL.md; done", 1, 0),
+        ("tr a b < SKILL.md", 1, 0),
+        ("cat notes.md &> SKILL.md", 0, 1),
+        # the name as a pattern or a script
+        ('grep -rn "SKILL.md" knowledge-base/', 0, 1),
+        ("git log | grep SKILL.md", 0, 1),
+        ("rg 'SKILL.md' .", 0, 1),
+        ("grep -A 5 SKILL.md notes.md", 0, 1),
+        ("grep -nA5 --include '*.md' SKILL.md .", 0, 1),
+        ("grep --max-count=2 -- SKILL.md .", 0, 1),
+        ("sed SKILL.md notes.md", 0, 1),
+        ("awk -F : SKILL.md notes.md", 0, 1),
+        ("grep -f SKILL.md notes.md", 0, 1),
+        # the name as the file
+        ("grep -rnA 5 Rules SKILL.md", 1, 0),
+        ("grep -ne Rules SKILL.md", 1, 0),
+        ("grep -eRules SKILL.md", 1, 0),
+        ("grep --regexp=Rules SKILL.md", 1, 0),
+        ("rg --glob '*.md' --regexp Rules SKILL.md", 1, 0),
+        ("sed -n -e 1,5p SKILL.md", 1, 0),
+        ("awk -v n=3 'NR<n' SKILL.md", 1, 0),
+        ("grep SKILL.md SKILL.md", 1, 0),
+        ("head -n 40 -- SKILL.md", 1, 0),
     ],
 )
 def test_shell_reads_are_counted_apart_and_never_placed(
@@ -369,12 +430,46 @@ def test_shell_reads_are_counted_apart_and_never_placed(
     session.bash(command)
     (file,) = _record(session, phases)["files"]
     assert (file["session"]["shell_reads"], file["session"]["shell_mentions"]) == (reads, mentions)
-    assert file["lines_read"] == 0
+    assert (file["lines_read"], file["reason"]) == ((None, "unplaced") if reads else (0, None))
+
+
+@pytest.mark.parametrize("how", ["shell", "search", "no lines", "subagent"])
+def test_a_run_that_read_lines_we_cannot_name_is_not_said_to_have_read_none(
+    session: Session, phases: Path, how: str
+) -> None:
+    """Review of #1207: after only ``cat SKILL.md`` the summary listed every section as unread."""
+    session.read(5, 8)
+    if how == "search":
+        session.use("Grep", {"pattern": "x", "path": "SKILL.md"})
+    elif how == "no lines":
+        session.use("Read", {"file_path": str(session.brain)}, "File unchanged since last read.")
+    else:
+        session.bash("cat SKILL.md", path=session.subagent() if how == "subagent" else None)
+    (file,) = _record(session, phases)["files"]
+    assert file["reason"] == "unplaced" and file["session"]["partial_reads"] == 1
+    assert file["lines"] is file["lines_read"] is file["sections"] is file["other"] is None
+    (ledger,) = brain_reads.for_ledger(session.vault, since=STARTED)[RUN_ID]["files"]
+    assert ledger["lines_read"] is None and ledger["reason"] == "unplaced"
+
+    doc = brain_reads.summary(session.vault, phases=phases)
+    (summed,) = doc["modes"][0]["files"]
+    assert (summed["runs_opened"], summed["runs_left_out"], summed["sections"]) == (1, {"unplaced": 1}, [])
+    text = brain_reads.describe(doc)
+    assert "SKILL.md: opened in 1 of 1, lines read not known" in text
+    assert "1 run left out of the line and section figures: read it through a shell command" in text
+    assert "0/1" not in text
+
+
+def test_a_full_read_settles_every_section_whatever_else_the_run_did(session: Session, phases: Path) -> None:
+    session.read()
+    session.bash("cat SKILL.md")
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"]) == (None, len(LINES)) and file["session"]["shell_reads"] == 1
 
 
 def test_a_search_of_the_file_counts_as_a_shell_read(session: Session, phases: Path) -> None:
     session.use("Grep", {"pattern": "x", "path": "SKILL.md"})
-    session.use("Grep", {"pattern": "SKILL.md"})
+    session.use("Grep", {"pattern": "SKILL.md", "path": "notes"})
     assert _record(session, phases)["files"][0]["session"]["shell_reads"] == 1
 
 
@@ -390,10 +485,26 @@ def test_a_subagents_reads_count_under_the_run_and_are_marked(session: Session, 
     assert row["subagents_unread"] == 0
 
 
+def test_a_tool_call_counts_once_and_as_the_sessions(session: Session, phases: Path) -> None:
+    """A subagent's transcript can repeat its parent's rows, and a transcript its own."""
+    session.read(5, 6, isSidechain=True)
+    session.read(7, 8)
+    rows = session.path.read_text(encoding="utf-8").replace(', "isSidechain": true', "")
+    session.subagent().write_text(rows, encoding="utf-8")
+    with session.path.open("a", encoding="utf-8") as f:
+        f.write(rows)
+    os.utime(session.path, (STARTED.timestamp() + 600,) * 2)
+    (file,) = _record(session, phases)["files"]
+    assert file["session"]["partial_reads"] == 2 and not any(file["subagents"].values())
+    assert (file["lines_read"], file["lines_read_by_subagents_only"]) == (4, 0)
+
+
 def test_a_subagent_transcript_that_cannot_be_read_is_counted(session: Session, phases: Path, tmp_path: Path) -> None:
     session.subagent().symlink_to(tmp_path / "elsewhere")
     row = _record(session, phases)
     assert row["status"] == "ok" and row["subagents_unread"] == 1
+    text = brain_reads.describe(brain_reads.summary(session.vault, phases=phases))
+    assert "1 run with a subagent whose reads aren't known" in text and "retried" not in text
 
 
 def test_the_last_attempt_counts_and_the_attempts_are_counted(session: Session, phases: Path) -> None:
@@ -404,6 +515,8 @@ def test_the_last_attempt_counts_and_the_attempts_are_counted(session: Session, 
     os.utime(session.path, (STARTED.timestamp() + 900,) * 2)
     row = _record(session, phases)
     assert row["attempts"] == 2 and row["files"][0]["lines_read"] == 1
+    text = brain_reads.describe(brain_reads.summary(session.vault, phases=phases))
+    assert "1 run retried: only the last attempt counts" in text and "subagent whose" not in text
 
 
 def test_another_brain_file_the_run_opened_is_listed(session: Session, phases: Path) -> None:
@@ -477,6 +590,19 @@ def test_another_sessions_broken_transcript_is_not_this_runs(session: Session, p
     assert (row["status"], row["attempts"], row["files"][0]["lines_read"]) == ("ok", 1, 1)
 
 
+def test_a_transcript_that_is_a_link_or_a_pipe_is_not_read(session: Session, phases: Path, tmp_path: Path) -> None:
+    session.read()
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    session.path.rename(elsewhere)
+    session.path.symlink_to(elsewhere)
+    os.utime(session.path, (STARTED.timestamp() + 600,) * 2, follow_symlinks=False)
+    _unknown(_record(session, phases), "unreadable")
+    session.path.unlink()
+    os.mkfifo(session.path)
+    os.utime(session.path, (STARTED.timestamp() + 600,) * 2)
+    _unknown(_record(session, phases, limit_s=5), "unreadable")
+
+
 def test_a_last_line_cut_short_and_odd_rows_are_skipped(session: Session, phases: Path) -> None:
     session.read(5, 5)
     session.add(["custom-title"])  # type: ignore[arg-type]
@@ -511,7 +637,22 @@ def test_it_stops_at_its_time_limit(session: Session, phases: Path, monkeypatch:
     assert time.monotonic() - before < 10
 
 
-def test_it_never_raises(session: Session, phases: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_time_limit_is_ten_seconds(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    limits: list[float] = []
+
+    def noted(seconds: float) -> Any:
+        limits.append(seconds)
+        raise RuntimeError
+
+    monkeypatch.setattr(brain_reads, "_time_limit", noted)
+    args = ["brain-reads", "record", "--vault", str(session.vault), "--runner", "scout", "--mode", "m"]
+    done = CliRunner().invoke(cli.app, [*args, "--name", NAME, "--started", "1"])
+    assert done.output == "brain reads: unknown (error)\n" and limits == [10.0]
+
+
+def test_an_error_makes_the_run_unknown_or_leaves_it_out(
+    session: Session, phases: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     kw: dict[str, Any] = {"name": NAME, "started": STARTED, "mode": "m", "runner": "scout"}
     _unknown(_record(session, phases, runner="nobody"), "error")
     # no signal handler can be set off the main thread
@@ -553,10 +694,52 @@ def test_a_row_something_else_wrote_shows_no_text_of_its_own(session: Session, p
     text = json.dumps(doc) + brain_reads.describe(doc)
     assert not any(word in text for word in ("Secret", "leak", "passwd", "\\u001b", "\x1b"))
     (mode,) = doc["modes"]
-    assert (mode["mode"], mode["runs"], mode["unknown"]) == ("unknown", 2, {"error": 1})
+    assert (mode["mode"], mode["runs"], mode["unknown"]) == ("other", 2, {"error": 1})
     (file,) = mode["files"]
     assert file["other"] == {"sections": 1, "lines": 5, "read": 2}
     assert file["session"]["full_reads"] == 0 and file["sections"] == []
+
+
+def test_forged_figures_are_held_to_what_a_run_can_do(session: Session, phases: Path) -> None:
+    huge, name = 10**400, "core/rules › Weekend Scope"
+    file = {"file": "SKILL.md", "given": True, "lines": 9, "lines_read": huge, "lines_read_by_subagents_only": huge}
+    file |= {"session": {"full_reads": huge}, "sections": [[name, 2, 200, 300], [name, 5, 5, 5], ["x", 1, huge, 0]]}
+    row = {"run_id": RUN_ID, "mode": "Falcon-acquisition", "status": "ok", "attempts": huge}
+    _write(session.vault, {**row, "files": [file, {**file, "lines": 1}, {"file": ["x"]}]})
+    _write(session.vault, {**row, "run_id": "run-0002-x", "files": [{**file, "lines": huge}]})
+    doc = brain_reads.summary(session.vault, phases=phases)
+    text = json.dumps(doc) + brain_reads.describe(doc)
+    assert "Falcon" not in text and "0" * 20 not in text
+    (mode,) = doc["modes"]
+    (summed,) = mode["files"]
+    assert mode["mode"] == "other" and summed["runs"] == 2
+    (section,) = summed["sections"]
+    assert (section["lines"], section["median_share_read"], section["runs_read_by_subagents_only"]) == (2, 1.0, 2)
+    assert summed["other"] == {"sections": 1, "lines": 1, "read": 1}
+    (ledger,) = brain_reads.for_ledger(session.vault, since=STARTED)[RUN_ID]["files"]
+    assert (ledger["lines"], ledger["lines_read"], ledger["lines_read_by_subagents_only"]) == (9, 9, 9)
+
+
+def test_a_row_too_long_to_be_ours_is_skipped(session: Session, phases: Path) -> None:
+    session.read()
+    _record(session, phases)
+    entry = {"file": "SKILL.md"}
+    _write(session.vault, {"run_id": "run-0002-x", "mode": "research", "status": "ok", "files": [entry] * 20_000})
+    assert list(brain_reads.for_ledger(session.vault, since=STARTED)) == [RUN_ID]
+    assert [m["mode"] for m in brain_reads.summary(session.vault, phases=phases)["modes"]] == ["morning-briefing"]
+
+
+def test_the_modes_are_the_ones_a_run_can_have(session: Session) -> None:
+    shipped = brain_reads.known_modes(session.vault)
+    assert {"morning-briefing", "research", "respond", "manual", "briefing-oneoff", "dreaming-manual"} <= shipped
+    state = session.vault / ".scout-state"
+    state.mkdir()
+    slot = "{type: briefing, runner: run-scout.sh, fires_at_local: '08:00', weekdays: [Mon], missed_window_hours: 4,"
+    slot += " on_miss: fire, cooldown_minutes: 0}"
+    (state / "schedule.yaml").write_text(f"slots:\n  my-slot: {slot}\n  'odd one': {slot}\n", encoding="utf-8")
+    assert brain_reads.known_modes(session.vault) - shipped == {"my-slot"}
+    (state / "schedule.yaml").write_text("slots: [", encoding="utf-8")
+    assert brain_reads.known_modes(session.vault) == shipped
 
 
 def test_the_summary_counts_the_newest_runs_of_each_mode(
@@ -583,7 +766,7 @@ def test_the_summary_counts_the_newest_runs_of_each_mode(
     assert (evening["mode"], evening["runs"]) == ("evening-consolidation", 1)
     assert (morning["runs"], morning["unknown"], morning["retried"]) == (4, {"other_runtime": 1}, 0)
     (file,) = morning["files"]
-    assert (file["runs"], file["runs_opened"], file["runs_not_placed"]) == (3, 3, 1)
+    assert (file["runs"], file["runs_opened"], file["runs_left_out"]) == (3, 3, {"changed": 1})
     assert file["median_lines"] == len(LINES) and file["median_lines_read"] == round((13 + len(LINES)) / 2)
     by_name = {s["name"]: s for s in file["sections"]}
     weekend, rules = by_name["core/rules › Weekend Scope"], by_name["connectors/slack (outbound-scan) › Rules"]
@@ -592,7 +775,7 @@ def test_the_summary_counts_the_newest_runs_of_each_mode(
 
     text = brain_reads.describe(doc)
     assert "morning-briefing: 4 runs, unknown: 1 other_runtime" in text
-    assert "1 run not placed" in text and "by subagents:" in text
+    assert "1 run left out of the line and section figures: the file changed since" in text and "by subagents:" in text
     assert all(line in text for line in brain_reads.NOT_SEEN)
     # evening's one run read lines 1 to 13 only, so the sections after them are listed
     assert "0/1 runs, 3 lines: connectors/slack (outbound-scan) › Rules" in text
@@ -632,37 +815,6 @@ def test_for_ledger_has_no_sections(session: Session, phases: Path) -> None:
     assert list(got) == [RUN_ID]
     (file,) = got[RUN_ID]["files"]
     assert file["lines_read"] == len(LINES) and "sections" not in file and "other" not in file
-
-
-def test_what_the_step_prints_never_reads_as_a_failure(
-    session: Session, phases: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """It prints into the run log, which run health and `run-failure` read for why a run failed."""
-    rows: list[dict[str, Any] | None] = [None]
-    for lines in (401, 403, 429, 500, 529):
-        file = {"file": "SKILL.md", "reason": None, "lines_read": lines, "lines": lines}
-        rows.append({"status": "ok", "files": [file, {**file, "reason": "changed"}]})
-    rows += [{"status": "unknown", "reason": reason} for reason in brain_reads.REASONS]
-    args = [
-        "brain-reads",
-        "record",
-        "--vault",
-        "v",
-        "--runner",
-        "scout",
-        "--mode",
-        "m",
-        "--name",
-        "n",
-        "--started",
-        "1",
-    ]
-    for row in rows:
-        monkeypatch.setattr(brain_reads, "record", lambda *_a, _row=row, **_k: _row)
-        printed = CliRunner().invoke(cli.app, args).output.splitlines()
-        assert printed and all(line.startswith("brain reads: ") for line in printed)
-        assert run_failure._first(run_failure.claude_rules(), printed, 1) is None
-        assert not health._AUTH_FAILURE_RE.search("\n".join(printed))
 
 
 # ----- the commands -----------------------------------------------------------------------------------------------
