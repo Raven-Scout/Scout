@@ -1043,6 +1043,9 @@ class ScoutMCP:
         return aq.envelope(name, agent, who, result), 0
 
 
+_VERBS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
 def _handler(app: ScoutMCP, log: Callable[[str], None]) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "scout-mcp"
@@ -1079,11 +1082,21 @@ def _handler(app: ScoutMCP, log: Callable[[str], None]) -> type[BaseHTTPRequestH
             if self.command != "HEAD":
                 self.wfile.write(data)
 
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+            # The log shows this server's own routes and the usual methods; any other is `/…` or `?`.
+            route = getattr(self, "path", "").split("?", 1)[0]
+            if route.startswith(ENDPOINT + "/"):
+                shown = ENDPOINT + "/…"
+            else:
+                shown = route if route in (ENDPOINT, HEALTH) else "/…"
+            verb = self.command if self.command in _VERBS else "?"
+            log(f"{self.address_string()} {verb} {shown} {int(code)}")
+
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # Never the path: a connector's URL carries its token there.
-            route = self.path.split("?", 1)[0]
-            shown = ENDPOINT + "/…" if route.startswith(ENDPOINT + "/") else route
-            log(f"{self.address_string()} {self.command} {shown} {args[1] if len(args) > 1 else ''}".rstrip())
+            pass  # log_request writes the one line each request gets
+
+        def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+            super().send_error(code)  # with the code's standard phrase
 
     return Handler
 
