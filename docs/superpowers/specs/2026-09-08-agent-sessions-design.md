@@ -4,7 +4,7 @@
 **Status:** Proposed (for review)
 **Surfaces:** scout-plugin engine (`scoutctl session …`), scout-plugin phases
 (`phases/connectors/claude-sessions.md`), Scout.app (new **Sessions** sidebar page)
-**Supersedes:** `docs/feature-roadmap.md` F-2 (Sessions page). Closes sub-tasks (3) and
+**Supersedes:** [`docs/feature-roadmap.md`](https://github.com/Raven-Scout/Scout/blob/f9c8486143f682b323f886e07e4b12dfcc75b95a/docs/feature-roadmap.md) F-2 (Sessions page). Closes sub-tasks (3) and
 (4) of the vault wishlist item *Scout-on-Scout development work must be visible*
 (2026-05-07).
 

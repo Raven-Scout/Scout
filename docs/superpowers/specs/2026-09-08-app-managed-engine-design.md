@@ -633,7 +633,7 @@ marketplace restores today's world. The vault is never moved.
 
 ## 13. References
 
-- [scout-app-legacy#51](https://github.com/Raven-Scout/scout-app-legacy/issues/51) — the tracking issue; `docs/ROADMAP.md` Phase 5.
+- [scout-app-legacy#51](https://github.com/Raven-Scout/scout-app-legacy/issues/51) — the tracking issue; [`docs/ROADMAP.md`](https://github.com/Raven-Scout/Scout/blob/f9c8486143f682b323f886e07e4b12dfcc75b95a/docs/ROADMAP.md) Phase 5 at the time.
 - [scout-app-legacy#74](https://github.com/Raven-Scout/scout-app-legacy/pull/74) — in-app updates; `docs/superpowers/specs/2026-07-07-in-app-updates-design.md` on `feat/in-app-updates`.
 - [scout-app-legacy#99](https://github.com/Raven-Scout/scout-app-legacy/pull/99) — monorepo; `docs/superpowers/specs/2026-09-03-monorepo-consolidation-design.md` on `docs/monorepo-consolidation`.
 - [scout-plugin#26](https://github.com/Raven-Scout/scout-plugin/issues/26) + `docs/specs/scoutctl-bootstrap-auto.md` — the `auto` dispatcher this design makes E3.

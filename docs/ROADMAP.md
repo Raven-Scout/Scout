@@ -1,76 +1,94 @@
-# Scout.app — Roadmap
+# Roadmap
 
-Forward plan from the **2026-06-22 app audit** (feature/UX, code-health, and architecture/robustness passes). Ordered to the project priority: **correctness / data-layer first, polish second.** Each item links to its tracking issue.
+What is being worked on in Scout and what comes next, for the engine, the plugin and the Mac app.
+Checked against `main` and the open issues on 2026-12-22, after v0.18.39.
 
-State of the app: Control Center, Action Items, Schedules, and Proposals are solid; the Wishlist/Research tabs (shipped in v0.8.1) work but are thin. The highest-leverage work is data-layer correctness (the app and the scout-plugin both write `~/Scout` concurrently) and finishing the new tabs.
+The [open issues](https://github.com/Raven-Scout/Scout/issues) hold the detail, and they win where this page
+differs. There are no dates here, and the order within a section isn't a ranking.
 
----
+## In progress
 
-## Phase 1 — Data-layer & correctness hardening (do first)
+- **Runs that recover by themselves.** One judgement of why a run failed, a retry only where it can help, and
+  picking up a run that died midway ([#937](https://github.com/Raven-Scout/Scout/issues/937),
+  [#1181](https://github.com/Raven-Scout/Scout/issues/1181)). A Claude sign-in that holds up unattended
+  ([#893](https://github.com/Raven-Scout/Scout/issues/893), partly shipped:
+  [design](superpowers/specs/2026-12-08-run-login-connectors-design.md)).
+- **Runs that carry less.** Each run now records which instructions it was given. Next is measuring how much of them
+  a run uses, then giving it only that part ([#930](https://github.com/Raven-Scout/Scout/issues/930)), and keeping the
+  rules from only ever growing ([#931](https://github.com/Raven-Scout/Scout/issues/931)).
+- **The run sandbox as the main guard on notes.** The work moves from judging shell commands to the sandbox and the
+  run broker ([decision in #932](https://github.com/Raven-Scout/Scout/issues/932)). A design for a Linux sandbox is
+  in review ([#1205](https://github.com/Raven-Scout/Scout/pull/1205)).
+- **Other agent CLIs.** Antigravity, Codex and Gemini CLI have adapters, and every run on them is refused until its
+  checks pass ([what was checked](runtimes.md)). A model server on your own machine is a draft
+  ([#1032](https://github.com/Raven-Scout/Scout/pull/1032)).
+- **Agents you connect.** Accepting or rejecting their research in the app
+  ([#1178](https://github.com/Raven-Scout/Scout/pull/1178)), then managing the agents themselves in Settings
+  ([#897](https://github.com/Raven-Scout/Scout/issues/897)).
+- **A new vault layout and an app redesign**, on the `de-scout-next` branch and not on `main` yet: the layout
+  ([#832](https://github.com/Raven-Scout/Scout/pull/832)), a Daily Briefing page and Meetings
+  ([#1072](https://github.com/Raven-Scout/Scout/pull/1072)), and questions a run can ask you
+  ([#1086](https://github.com/Raven-Scout/Scout/pull/1086)).
 
-Real bugs, mostly small. Recommended as a single "correctness hardening" PR for the S-effort items.
+## Next
 
-| Issue | Severity | What |
-|---|---|---|
-| [#44](https://github.com/Raven-Scout/scout-app-legacy/issues/44) | **Critical** | `ActionItemsWriter` commits with `git add -A` (`commitAll`) — can sweep an in-flight plugin session's uncommitted vault changes into an app commit. Scope it to the file written (`commitPaths`), like the other writers. |
-| [#45](https://github.com/Raven-Scout/scout-app-legacy/issues/45) | High | `fireNow` hardcodes `"scoutctl"` argv[0] instead of the resolved path prefix (wrong invocation when scoutctl is absolute) and swallows the failure with `try?`. |
-| [#46](https://github.com/Raven-Scout/scout-app-legacy/issues/46) | High | Action Items hardcodes `America/New_York` — non-ET users open the wrong daily file. |
-| [#47](https://github.com/Raven-Scout/scout-app-legacy/issues/47) | High | Action Items load/reparse errors are swallowed by `try?` → the view sticks on `.loading`. Surface the existing `.failed` state. |
-| [#48](https://github.com/Raven-Scout/scout-app-legacy/issues/48) | High | Concurrent app↔plugin git writes: handle `.git/index.lock` collisions (retry + surface). (The per-file read-modify-write race half is gone: `PerFileItemWriter` was deleted in #812.) |
+- **Setup without a terminal** ([#296](https://github.com/Raven-Scout/Scout/issues/296)). A test on a clean macOS
+  account ([#357](https://github.com/Raven-Scout/Scout/issues/357)), then custom connectors in app setup
+  ([#321](https://github.com/Raven-Scout/Scout/issues/321)). Also: look up the Slack member ID, link to claude.ai's
+  connector settings, offer the wake schedule, and say which Claude plan is needed.
+- **Budget in the app.** Show today's spend against the daily budget again, and offer to raise the budget when a run
+  is skipped for it ([#291](https://github.com/Raven-Scout/Scout/issues/291)).
+- **Ask from any page.** A prompt field that starts Claude in the Scout folder
+  ([#293](https://github.com/Raven-Scout/Scout/issues/293)).
+- **Meetings.** A template for a meeting's home file, a link from the knowledge base index, and a rule for meetings
+  that have stopped ([#169](https://github.com/Raven-Scout/Scout/issues/169)).
+- **Evals.** Cover `scout-ask` and the interactive commands, knowledge questions, and how a run reports its own
+  health ([#196](https://github.com/Raven-Scout/Scout/issues/196)).
+- **Engine upkeep** from the [December audit](https://github.com/Raven-Scout/Scout/issues/948). Split `cli.py` once
+  the vault layout lands ([#942](https://github.com/Raven-Scout/Scout/issues/942)), one driver for every kind of run
+  ([#935](https://github.com/Raven-Scout/Scout/issues/935)), typed config
+  ([#943](https://github.com/Raven-Scout/Scout/issues/943)), and shorter CI
+  ([#933](https://github.com/Raven-Scout/Scout/issues/933)).
+- **Smaller items.** The test suite out of `plugin/` ([#858](https://github.com/Raven-Scout/Scout/issues/858)),
+  refused calls shown in Health ([#618](https://github.com/Raven-Scout/Scout/issues/618)), hosted vaults
+  ([#1156](https://github.com/Raven-Scout/Scout/issues/1156)), and notarizing a release with the screen locked
+  ([#441](https://github.com/Raven-Scout/Scout/issues/441)).
 
-## Phase 2 — Performance & robustness *(roadmap-tracked; file issues when scheduled)*
+## Needs a decision
 
-- **Offload file I/O off the main thread.** `ActionItemsDocumentService.reparse`, and `UsageTrackerService` read/parse synchronously on `@MainActor` per FSEvent → beachball on large vaults. `SessionLogService` already uses `Task.detached` — match it.
-- **Cache regexes & date formatters.** `ActionItemsParser` recompiles ~7 `NSRegularExpression` + allocates `DateFormatter` per parse, on every FSEvent. Make them `static let`.
-- **Verify/pin CI action versions.** The audit flagged `actions/checkout@v6` / `upload-artifact@v7` as suspect; CI has been passing, so confirm + pin, and consider gating release tags on tests (`scripts/release.sh` tags without a test gate).
-- **Configurable vault root.** `~/Scout` is hardcoded (`AppState.swift:50`) while sub-paths are overridable; folded into onboarding ([#51](https://github.com/Raven-Scout/scout-app-legacy/issues/51)).
+- **Claude inside the app.** An assistant for all of Scout ([#283](https://github.com/Raven-Scout/Scout/issues/283)),
+  an embedded terminal, and watching a run live should share one design, which isn't written yet
+  ([#284](https://github.com/Raven-Scout/Scout/issues/284)).
+- **Topics in Action Items.** Whether a topic view should return, and live pull request status
+  ([#340](https://github.com/Raven-Scout/Scout/issues/340)).
+- **The terminal UI.** Whether it stays supported ([#947](https://github.com/Raven-Scout/Scout/issues/947)). Opening
+  a session from it on Linux ([#1134](https://github.com/Raven-Scout/Scout/issues/1134)) assumes it does.
+- **Claude Code's own install and sign-in.** Whether app setup may hand these to Terminal
+  ([#296](https://github.com/Raven-Scout/Scout/issues/296)).
 
-## Phase 3 — Wishlist / Research v2 (finish the new tabs)
+## Later
 
-The tabs are currently write-once. Make them workable:
+- Run research in its own worktree, if measuring shows it holds up other runs
+  ([#1180](https://github.com/Raven-Scout/Scout/issues/1180)).
+- Mark one line of an action item for Scout ([#186](https://github.com/Raven-Scout/Scout/issues/186)).
+- Two app clean-ups with no issue yet: read the usage log off the main thread (`UsageTrackerService`), and split up
+  what `AppState` sets up at launch.
 
-| Issue | What |
-|---|---|
-| [#41](https://github.com/Raven-Scout/scout-app-legacy/issues/41) | User-changeable **priority** (and mark **in-progress**) from the card. Infra ~80% ready. |
-| [#42](https://github.com/Raven-Scout/scout-app-legacy/issues/42) | **"Do now"** — launch a focused dreaming/research session on a specific item (the biggest gap vs Action Items' "Launch Claude"; cross-repo). |
-| [#43](https://github.com/Raven-Scout/scout-app-legacy/issues/43) | **Resolved-item outcomes** — track a resolved item to the run that did it; what changed. |
-| — | **Reopen** resolved items (today the resolved closure is a no-op); **search + priority/status filter** (Action Items' `FilterChipsView` is the template); distinct status-vs-priority pill colors; clearer missing-dir onboarding. |
+## Not planned
 
-## Phase 4 — Proposals depth & upstreaming
+- Starting a run on one Wishlist or Research item ([#285](https://github.com/Raven-Scout/Scout/issues/285)). The
+  Changes tab and the Lab replaced those tabs.
+- An app button that sends a local change upstream ([#287](https://github.com/Raven-Scout/Scout/issues/287)).
+  `scoutctl engine promote` does it.
+- Grouping in Action Items ([#290](https://github.com/Raven-Scout/Scout/issues/290)).
 
-| Issue | What |
-|---|---|
-| [#50](https://github.com/Raven-Scout/scout-app-legacy/issues/50) | Rich detail for **implemented** proposals — diff/commits, files changed, plain-language explanation, link to the run. (Pairs with #43.) |
-| [#49](https://github.com/Raven-Scout/scout-app-legacy/issues/49) | **"Auto-apply"** a locally-proven change *upstream* into the engine (`scout-plugin`) — for Proposals + Wishlist. Cross-repo; design the promotion unit + gating. |
+## Elsewhere
 
-## Phase 5 — Onboarding & distribution (1-click install)
-
-Umbrella: [#115](https://github.com/Raven-Scout/scout-app-legacy/issues/115). The goal is DMG → open → sign in to Claude → toggle connectors → first briefing, with no Terminal.
-
-| Issue | What |
-|---|---|
-| scout-plugin [#252](https://github.com/Raven-Scout/scout-plugin/issues/252)–[#257](https://github.com/Raven-Scout/scout-plugin/issues/257) | **Quick fixes to today's install path (ship first).** Python via uv (no Homebrew), no false ✅ from `install.sh`, detect `CLAUDE_BIN`, `/scout-setup` step 3b crash, claude.ai Linear probe, stale landing-page links. The app-managed install reuses this path, so these are prerequisites for #51. |
-| [#104](https://github.com/Raven-Scout/scout-app-legacy/pull/104) → [#51](https://github.com/Raven-Scout/scout-app-legacy/issues/51) | **App-managed engine + new-user onboarding (large).** Hermes-style (Nous Research): install the Mac app first; the app bundles and installs the engine, hands off Claude Code install + login, and verifies. Detect engine presence, native setup wizard in place of `/scout-setup`, configurable vault root, route empty states into onboarding instead of silent blanks. Part B (EngineLocator, EngineHealthService, Settings ▸ Engine) merged as [#312](https://github.com/Raven-Scout/Scout/pull/312); Part C (installer, upgrader, onboarding) is [#319](https://github.com/Raven-Scout/Scout/pull/319). **Spec + plan:** [superpowers/specs/2026-09-08-app-managed-engine-design.md](./superpowers/specs/2026-09-08-app-managed-engine-design.md) / [superpowers/plans/2026-09-08-app-managed-engine.md](./superpowers/plans/2026-09-08-app-managed-engine.md). Folded into the one-version, one-download unified release in [#317](https://github.com/Raven-Scout/Scout/pull/317). |
-| [#99](https://github.com/Raven-Scout/scout-app-legacy/pull/99) | **Monorepo consolidation.** One repo, one version, one release for app + engine, so the bundled engine can't drift from the app. |
-
-## Phase 6 — Tech debt / maintainability
-
-- ~~**Extract a shared `FrontmatterParser`**~~ — moot since 2026-11-30: the Changes tab ([#812](https://github.com/Raven-Scout/Scout/pull/812)) removed `Proposals/` and the Lab removed the last `PerFileItems/` tab, so neither copy is left.
-- **Give `ActionItemsWriter` a `GitServiceProtocol` seam** (last writer without one → untestable git path).
-- **Stale UI placeholders showing wrong/fake data:** hardcoded `$8.00` budget + "Quota: TBD" (`NowStripView`/`UsageRailCard`), static `repo ~/Scout` / `branch main` / "Daemon: healthy" labels, and the retry slot-key `TODO(plan-6)` that fires the wrong slot for custom keys.
-- **`AppState`** isn't a god-object yet but `init` grows per feature + has zero tests; a `ServiceContainer` is the eventual refactor.
-- **Action Items rendering** ([#52](https://github.com/Raven-Scout/scout-app-legacy/issues/52)) — fix rendering rough edges (orphaned comment-composer styling, board card missing Launch-Claude, no comments on done tasks) + add customization (density/layout/fields/sort). Relates to [#15](https://github.com/Raven-Scout/scout-app-legacy/issues/15) (Kanban board).
-
----
-
-## Related existing issues
-- [#15](https://github.com/Raven-Scout/scout-app-legacy/issues/15) Kanban board view for Action Items
-- [#18](https://github.com/Raven-Scout/scout-app-legacy/issues/18) In-app conversational assistant scoped to all of Scout
-- [#30](https://github.com/Raven-Scout/scout-app-legacy/issues/30) Spec: embedding architecture for live Claude sessions
-- [#31](https://github.com/Raven-Scout/scout-app-legacy/issues/31) Concurrency-skip logs parse as phantom `.running` sessions
-
-## Recommended sequencing
-1. **Phase 1 hardening PR** (#44–48) — highest value, lowest risk, matches the correctness-first priority. Start with #44 (the one real data-loss path).
-2. **Wishlist/Research v2** (#41, #42, #43 + reopen/search) — make the new tabs actually workable.
-3. **Onboarding** (#115) — the path to new users. Plugin quick fixes (scout-plugin #252–#257) first, then #104 → #51 (its own spec→plan→build), then #99.
-4. Performance (Phase 2), Proposals depth (#50/#49), and tech debt as they fit.
+- **To help:** issues labelled
+  [help wanted](https://github.com/Raven-Scout/Scout/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), and
+  [CONTRIBUTING.md](../CONTRIBUTING.md).
+- **Designs and plans**, with what shipped of each: [superpowers/README.md](superpowers/README.md).
+- **Older app ideas**, not checked for this page: [the macOS backlog](../apps/macos/BACKLOG.md).
+- **What this page replaced:** the
+  [June app plan](https://github.com/Raven-Scout/Scout/blob/f9c8486143f682b323f886e07e4b12dfcc75b95a/docs/ROADMAP.md) and the
+  [May feature list](https://github.com/Raven-Scout/Scout/blob/f9c8486143f682b323f886e07e4b12dfcc75b95a/docs/feature-roadmap.md) (F-1 to F-4).
