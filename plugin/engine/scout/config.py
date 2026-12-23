@@ -9,7 +9,8 @@ Precedence (low → high, later overrides earlier):
 The vault file doubles as bootstrap state (version stamps, connectors,
 schedule, plan) and predates the canonical schema, so layer 2 is read
 tolerantly: legacy key shapes are normalized on read (never rewritten on
-disk), unreadable YAML degrades to defaults with a stderr warning, and a
+disk), a byte that isn't valid UTF-8 costs only the value it is in,
+unreadable YAML degrades to defaults with a stderr warning, and a
 scalar where the defaults define a mapping is ignored with a warning instead
 of clobbering the subtree. This layer was silently dead for every existing
 vault until #207 — tolerance keeps switching it on from turning a stale or
@@ -32,6 +33,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from scout import paths
+from scout.config_text import read_config_text
 from scout.errors import ConfigError
 from scout.yaml_safe import load_yaml, yaml_problem
 
@@ -123,7 +125,7 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     hit = _cached(path, key)
     if hit is not None:
         return copy.deepcopy(hit)
-    text = path.read_text(encoding="utf-8")
+    text = read_config_text(path)
     try:
         raw = load_yaml(text)
     except yaml.YAMLError as e:
@@ -237,8 +239,7 @@ def load_config(data_dir: Path | None = None) -> dict[str, Any]:
     user_path = paths.config_path(data_dir)
     try:
         user_overrides = _read_yaml(user_path)
-    except (ConfigError, OSError, UnicodeDecodeError) as e:
-        # OSError: permissions/races; UnicodeDecodeError: binary corruption.
+    except (ConfigError, OSError) as e:  # OSError: permissions/races
         _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
         user_overrides = {}
     env_overrides = _env_overrides()
@@ -251,6 +252,8 @@ def load_config(data_dir: Path | None = None) -> dict[str, Any]:
 def config_load_problem(data_dir: Path | None = None) -> str | None:
     """Why the vault's scout-config.yaml doesn't load, or None when it does (or isn't there).
 
+    A file that loads but isn't valid UTF-8 is None here, as :func:`load_config` uses it;
+    ``scout.kb.privacy.privacy_config_problem`` reports it, since commits need all of it.
     The cause and line only, never the file's text: this reaches the doctor and
     run-health pushes, and YAML errors can quote what they choked on.
     """
@@ -259,10 +262,10 @@ def config_load_problem(data_dir: Path | None = None) -> str | None:
     if _cached(path, key) is not None:
         return None  # only a file that loaded as a mapping, or was empty, is in the parse cache
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_config_text(path)
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as e:
+    except OSError as e:
         return type(e).__name__
     try:
         data = load_yaml(text)
@@ -280,7 +283,7 @@ def user_value(key: str, data_dir: Path | None = None) -> Any:
     For telling a person what they wrote, which the merge can hide."""
     try:
         return _read_yaml(paths.config_path(data_dir)).get(key)
-    except (ConfigError, OSError, UnicodeDecodeError):
+    except (ConfigError, OSError):
         return None
 
 

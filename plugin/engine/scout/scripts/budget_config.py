@@ -73,7 +73,7 @@ def warn_if_legacy_dotfile(data_dir: Path | None = None) -> str | None:
     """
     dotted = (data_dir or paths.data_dir()) / ".scout-config.yaml"
     try:
-        text = dotted.read_text(encoding="utf-8")
+        text = dotted.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     if not any(marker in text for marker in _DOTFILE_BUDGET_MARKERS):
@@ -242,6 +242,8 @@ def write_budget(
             text = ""
         except OSError as e:
             raise BudgetWriteError(f"cannot read {config_path}: {e}") from e
+        except UnicodeDecodeError as e:  # writing it back would lose the bytes that can't be read
+            raise BudgetWriteError(f"{config_path} isn't valid UTF-8; save it as UTF-8 first") from e
         mtime_at_read = _mtime_ns(config_path)
 
         updated = apply_updates(text, updates)

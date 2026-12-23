@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -229,6 +230,28 @@ def test_a_run_that_was_not_skipped_records_no_skip(vault: Path, runner: str) ->
     (row,) = _ledger(vault)
     assert row["outcome"] == "ok"
     assert row["runner"] == {"run-scout.sh.tmpl": "scout", "run-dreaming.sh.tmpl": "dreaming"}.get(runner, "research")
+
+
+@pytest.mark.parametrize("runner", (*RUNNERS, "run-respond.sh.tmpl"))
+@pytest.mark.parametrize("bad", [b"# caf\xe9\n", b"user:\n  name: Ren\xe9e\n"], ids=["comment", "name"])
+def test_a_config_that_isnt_valid_utf8_does_not_skip_the_run(vault: Path, runner: str, bad: bytes) -> None:
+    """The real budget check: it reads the settings it can, and one line in the run's log says the file is damaged."""
+    (vault / "scout-config.yaml").write_bytes(bad + b"budget:\n  daily_usd: 10\n")
+    _script(
+        vault / "bin" / "scoutctl",
+        f'#!/bin/bash\n[ "${{1:-}}" = budget ] && [ "${{2:-}}" = check ] && exec "{sys.executable}" -m scout.cli "$@"\n'
+        "exit 0\n",
+    )
+    _render(TEMPLATES / "scripts" / "budget-check.sh.tmpl", vault / "scripts" / "budget-check.sh", vault)
+
+    result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT)
+
+    assert result.returncode == 0, result.stderr
+    assert (vault / "session-ran").exists()
+    assert "skipped_budget" not in [row["outcome"] for row in _ledger(vault)]
+    log = "".join(p.read_text(encoding="utf-8") for p in (vault / ".scout-logs").glob("*.log"))
+    assert "daily: $10.00" in log
+    assert log.count("isn't valid UTF-8") == 1
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from scout.config_text import read_config_text
 from scout.errors import ConfigError
 from scout.triggers.sources.base import ConnectorEvent
 from scout.yaml_safe import load_yaml
@@ -64,8 +65,8 @@ def _user_id_from_config(vault: Path) -> str | None:
     if not cfg_path.exists():
         return None
     try:
-        cfg = load_yaml(cfg_path.read_text(encoding="utf-8")) or {}
-    except (yaml.YAMLError, UnicodeDecodeError, OSError):
+        cfg = load_yaml(read_config_text(cfg_path)) or {}
+    except (yaml.YAMLError, OSError):
         return None
     value = ((cfg.get("connectors") or {}).get("inputs") or {}).get("user_slack_id")
     return value or None
