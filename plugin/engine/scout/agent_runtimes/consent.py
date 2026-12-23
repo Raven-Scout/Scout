@@ -146,8 +146,11 @@ def recorded(vault: Path, *, env: Mapping[str, str] | None = None) -> dict[str, 
 def overlay_providers(vault: Path) -> tuple[str, ...] | None:
     """``privacy.providers`` from scout-config.yaml, or None when absent. Raises ValueError on a wrong shape."""
     from scout.config import load_config
+    from scout.kb.privacy import privacy_config_problem
 
     privacy = load_config(vault).get("privacy")
+    if problem := privacy_config_problem(vault):  # so the list there may be missing, or not all of it
+        raise ValueError(f"scout-config.yaml: the privacy settings can't be read in full ({problem})")
     if not isinstance(privacy, dict) or privacy.get("providers") is None:
         return None
     value = privacy["providers"]

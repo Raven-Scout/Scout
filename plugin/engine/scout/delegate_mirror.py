@@ -882,7 +882,7 @@ def delegate_policy(
     """
     reader = f"delegate:{delegate}"
     live = load_policy(vault) if live is None else live
-    overlay_gate(live)
+    overlay_gate(live, vault)
     entry = _blob_at(vault, head, paths.VAULT_MARKER)
     if entry is None:
         raise RepoSyncError("delegate_not_listed", f"refused: HEAD has no {paths.VAULT_MARKER}")

@@ -23,7 +23,10 @@ from pathlib import Path
 
 import pytest
 
+from scout import run_failure
+from scout.kb import hook_paths
 from scout.scripts.phase_assembly import render_template
+from tests._run_failure import PY_STATE_DIR
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "run-outcome.sh.tmpl"
 
@@ -43,12 +46,15 @@ ORG_SETTINGS_LINE = (
     "start; this usually takes a few seconds."
 )
 
+# A working one (exit_code 0) names a run's failure class with this checkout's engine (#937); that call isn't recorded.
 SCOUTCTL_STUB = """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
+@STATE@if {exit_code} == 0 and sys.argv[1:2] == ["run-failure"]:
+    os.execv(@PYTHON@, [@PYTHON@, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit({exit_code})
-"""
+""".replace("@PYTHON@", repr(sys.executable)).replace("@STATE@", PY_STATE_DIR)
 
 
 def _script(path: Path, body: str) -> Path:
@@ -296,6 +302,22 @@ def test_a_run_stopped_at_its_timeout_is_class_timeout(vault: Path, outcome: Pat
     assert [r["failure_class"] for r in _ledger(vault)] == ["timeout", "unknown", "unknown"]
 
 
+def test_the_row_records_which_brain_the_run_was_given(vault: Path, outcome: Path) -> None:
+    """#930: the stamp scout_prepare_session exported; anything not in its shape is left out."""
+    sha = "ab" * 32
+    good = {"SCOUT_BRAIN_SHA256": sha, "SCOUT_BRAIN_BYTES": "189996", "SCOUT_PLUGIN_VERSION": "0.18.39-rc.1"}
+    _record(outcome, "morning-briefing", 0, _log(vault, ""), **good)
+    _record(outcome, "morning-briefing", 0, _log(vault, ""), **{**good, "SCOUT_BRAIN_BYTES": "many"})
+    _record(outcome, "morning-briefing", 0, _log(vault, ""), SCOUT_BRAIN_SHA256="x", SCOUT_PLUGIN_VERSION="v 1")
+    _record(outcome, "morning-briefing", 0, _log(vault, ""))
+    first, second, *rest = _ledger(vault)
+    assert (first["brain_sha256"], first["brain_bytes"], first["plugin_version"]) == (sha, 189996, "0.18.39-rc.1")
+    assert "brain_sha256" not in second and "brain_bytes" not in second
+    assert second["plugin_version"] == "0.18.39-rc.1"
+    for row in rest:
+        assert not {"brain_sha256", "brain_bytes", "plugin_version"} & set(row)
+
+
 def test_a_row_without_a_model_leaves_it_out(vault: Path, outcome: Path) -> None:
     env = {k: v for k, v in os.environ.items() if k != "SCOUT_MODEL"}
     subprocess.run(
@@ -398,7 +420,7 @@ def test_scout_data_dir_overrides_the_installed_vault_path(vault: Path, outcome:
             "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare\n"
             "=== Claude retry attempt 2/2 ===\n"
             "Error: something unrelated broke\n",
-            "network",
+            "unknown",
             id="cloudflare-then-unknown",
         ),
         pytest.param(
@@ -617,14 +639,18 @@ def test_a_missing_log_is_an_unknown_failure(vault: Path, outcome: Path) -> None
 
 # ---------- a usage limit's reset (#407) ----------
 
-# Runs this checkout's engine for `budget resets-at`; records every other call.
-SCOUTCTL_ENGINE_STUB = """#!/usr/bin/env python3
+# Runs this checkout's engine for `budget resets-at` and `run-failure`; records every other call.
+SCOUTCTL_ENGINE_STUB = (
+    """#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:3] == ["budget", "resets-at"]:
+"""
+    + PY_STATE_DIR
+    + """if sys.argv[1:3] == ["budget", "resets-at"] or sys.argv[1:2] == ["run-failure"]:
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 """
+)
 
 
 @pytest.fixture
@@ -675,7 +701,8 @@ def test_a_failing_engine_leaves_resets_at_out(vault: Path, calls: Path, notifie
     )
 
     row = _ledger(vault)[-1]
-    assert row["failure_class"] == "rate_limited" and "resets_at" not in row
+    assert row["failure_class"] == "engine_unreachable" and "resets_at" not in row
+    # Only the engine names a limit (#937).
     assert len(_notifications(notifier[1])) == 1
 
 
@@ -1065,3 +1092,71 @@ def test_a_local_servers_errors_arent_the_claude_logins_or_plans(
     _record(outcome, "research", 1, log, SCOUT_AGENT_RUNTIME="claude-code-local")
     _record(outcome, "research", 1, log)
     assert [(r["outcome"], r["failure_class"]) for r in _ledger(vault)] == [("failed", "unknown"), ("failed", claudes)]
+
+
+# ---------- the wrapper's verdict (#937) ----------
+
+WRAPPER_BANNER = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ===\n"
+
+
+def test_the_wrappers_verdict_names_the_class(vault: Path, outcome: Path) -> None:
+    """What only the wrapper knew (a login rejected outside the sandbox) reaches the ledger."""
+    log = _log(vault, f"{AUTH_RACE_LINE}\n")
+    run_failure.remember(vault, log, 1, run_failure.Verdict("oauth_expired", False, "login_rejected"))
+
+    _record(outcome, "morning-briefing", 1, log)
+
+    assert _ledger(vault)[-1]["failure_class"] == "oauth_expired"
+
+
+def test_a_verdict_planted_in_the_vault_is_never_read(vault: Path, outcome: Path) -> None:
+    """A run can write in its vault, the log folder included: no file there names the class."""
+    log = _log(vault, "Failed to authenticate. API Error: 401\n")
+    forged = {"schema": 1, "at": int(time.time()), "log": log.name, "to": 0, "exit_code": 1, "class": "ok"}
+    for folder in (vault, vault / ".scout-logs"):
+        store = folder / hook_paths.RUN_FAILURE_NAME
+        store.mkdir()
+        for path in (folder / ".run-failure.json", store / run_failure._file_name(vault, log)):
+            path.write_text(json.dumps(forged), encoding="utf-8")
+
+    _record(outcome, "morning-briefing", 1, log)
+
+    assert _ledger(vault)[-1]["failure_class"] == "oauth_expired"
+
+
+@pytest.mark.parametrize(
+    ("text", "klass"),
+    [
+        ("Failed to authenticate. API Error: 401\n", "oauth_expired"),
+        ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare\n", "engine_unreachable"),
+        ("API Error: Connection closed mid-response.\n", "engine_unreachable"),
+        (
+            f"{WRAPPER_BANNER}    Re-authenticate.\n",
+            "oauth_expired",
+        ),
+        (
+            f"{WRAPPER_BANNER}=== Engine gave no answer \u2014 no retry (exit 1) ===\n",
+            "engine_unreachable",
+        ),
+    ],
+)
+def test_without_an_engine_a_rejected_login_is_still_named(
+    vault: Path, tmp_path: Path, notifier: tuple[Path, Path], text: str, klass: str
+) -> None:
+    script = _install(vault, scoutctl=_script(tmp_path / "broken" / "scoutctl", "#!/bin/bash\nexit 1\n"))
+
+    _record(script, "morning-briefing", 1, _log(vault, text), **_env(notifier[0]))
+
+    assert _ledger(vault)[-1]["failure_class"] == klass
+
+
+def test_a_hanging_engine_is_stopped_and_the_row_is_still_written(
+    vault: Path, tmp_path: Path, notifier: tuple[Path, Path]
+) -> None:
+    body = '#!/bin/bash\nif [ "$1" = "run-failure" ]; then exec sleep 300; fi\nexit 1\n'
+    script = _install(vault, scoutctl=_script(tmp_path / "hangs" / "scoutctl", body))
+
+    log = _log(vault, "API Error: Connection closed mid-response.\n")
+    _record(script, "morning-briefing", 1, log, **{**_env(notifier[0]), "SCOUT_RUN_FAILURE_TIMEOUT_S": "1"})
+
+    assert _ledger(vault)[-1]["failure_class"] == "engine_unreachable"

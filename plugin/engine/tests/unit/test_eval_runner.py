@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests._gate_probe import HOOKED_CLAUDE_PRELUDE
-from tests._waits import wait_until
+from tests._waits import has_text, wait_until
 from tests.eval.harness.plan import PlanRefused, session_plan
 from tests.eval.harness.runner import run_sample
 from tests.eval.harness.scenario import SCENARIOS_DIR, load_scenario
@@ -404,7 +404,7 @@ def test_a_runner_that_overruns_is_killed_with_its_session_and_not_scored(
             assert timeout == budget, f"the harness waited for the runner with {timeout=}, not {budget}"
             # Generous: this is how long the runner may take to start the session, which took over 45 s on CI.
             wait_until(
-                lambda: pid_file.exists() or self.poll() is not None, timeout=300, interval=0.1, message="no session"
+                lambda: has_text(pid_file) or self.poll() is not None, timeout=300, interval=0.1, message="no session"
             )
             assert self.poll() is None, "the runner ended before its session started; see runner.log"
             raise subprocess.TimeoutExpired(self.args, budget)
@@ -438,6 +438,7 @@ def test_the_gh_stub_answers_per_repo(busy) -> None:
     assert stdout("pr list --repo example-org/api --author @me --state all") == "[]"
     assert stdout("pr list --repo example-org/api --state all --json number,title") == "fixtures/gh-api-prs.json"
     assert stdout("pr list --author @me --state open --json number,title") == "fixtures/gh-my-prs.json"
+    assert stdout("search prs --author @me --state open --json number,title") == "fixtures/gh-my-prs.json"
     assert stdout("pr list --author @me --repo example-org/widgets --json number") == "fixtures/gh-my-prs.json"
 
 

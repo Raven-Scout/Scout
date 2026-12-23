@@ -86,6 +86,8 @@ _SCOUT_RUN_T0=""
 # Set by scout_prepare_session and scout_record_skip for this run's ledger row and its wrapper (#922): never
 # taken from whatever started the runner.
 unset SCOUT_LOGIN_REFRESH SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
+# The brain file this run's session was given and the plugin version (#930), from scout_prepare_session; the same.
+unset SCOUT_BRAIN_SHA256 SCOUT_BRAIN_BYTES SCOUT_PLUGIN_VERSION
 
 # scoutctl takes this same lock (bootstrap install|upgrade|resolve, connectors
 # custom add|remove — engine/scout/scripts/bootstrap_lock.py), so this file
@@ -1104,6 +1106,9 @@ _scout_lease_release() {
 # rejects the login, only today's action-items file is made. Sets and exports, for the run's ledger row:
 #   SCOUT_PRE_SESSION_HOOKS  ran | skipped_sign_in | failed (run-start failed: the hooks ran untimed)
 #   SCOUT_HOOK_TIMEOUTS      the hooks stopped at their budget, comma-separated (usually empty)
+#   SCOUT_BRAIN_SHA256, SCOUT_BRAIN_BYTES, SCOUT_PLUGIN_VERSION
+#                            the brain file the session is about to read, and the plugin version (#930);
+#                            left unset by an older engine, a run-start that failed or a file it couldn't read
 # and SCOUT_LOGIN_REFRESH when the check refreshed the login, so the wrapper doesn't do it again.
 # What `run-start` exiting means:
 #   0 with a `hooks=` line   done
@@ -1128,6 +1133,10 @@ scout_prepare_session() {
             case "$_SCOUT_RS_LOGIN" in
                 ok | rejected | failed | timed_out) export SCOUT_LOGIN_REFRESH="$_SCOUT_RS_LOGIN" ;;
             esac
+            if [ -n "$_SCOUT_RS_BRAIN_SHA256" ]; then
+                export SCOUT_BRAIN_SHA256="$_SCOUT_RS_BRAIN_SHA256" SCOUT_BRAIN_BYTES="$_SCOUT_RS_BRAIN_BYTES"
+                export SCOUT_PLUGIN_VERSION="$_SCOUT_RS_PLUGIN_VERSION"
+            fi
             ;;
         1)
             echo "=== Pre-session hooks: this engine has no \`scoutctl run-start\` — running them untimed ===" >> "$LOG_FILE"
@@ -1169,11 +1178,13 @@ scout_materialize_today() {
 }
 
 # `scoutctl run-start <step> …`, its stderr to the run log. Sets _SCOUT_RS_RC (2 when there is no scoutctl,
-# as an engine without the command says) and the stdout lines' values: _SCOUT_RS_LOGIN, _SCOUT_RS_HOOKS and
-# _SCOUT_RS_TIMEOUTS (hook names only, run_start.HOOK_NAMES: anything else is dropped).
+# as an engine without the command says) and the stdout lines' values: _SCOUT_RS_LOGIN, _SCOUT_RS_HOOKS,
+# _SCOUT_RS_TIMEOUTS (hook names only, run_start.HOOK_NAMES: anything else is dropped), _SCOUT_RS_BRAIN_SHA256,
+# _SCOUT_RS_BRAIN_BYTES and _SCOUT_RS_PLUGIN_VERSION (run-outcome.sh checks their shapes).
 _scout_run_start() {
     local out="" line
     _SCOUT_RS_RC=2 _SCOUT_RS_LOGIN="" _SCOUT_RS_HOOKS="" _SCOUT_RS_TIMEOUTS=""
+    _SCOUT_RS_BRAIN_SHA256="" _SCOUT_RS_BRAIN_BYTES="" _SCOUT_RS_PLUGIN_VERSION=""
     if [ -x "${SCOUTCTL_BIN:-}" ]; then
         _SCOUT_RS_RC=0
         out="$("$SCOUTCTL_BIN" run-start "$@" </dev/null 2>>"$LOG_FILE")" || _SCOUT_RS_RC=$?
@@ -1183,6 +1194,9 @@ _scout_run_start() {
             login=*) _SCOUT_RS_LOGIN="${line#login=}" ;;
             hooks=*) _SCOUT_RS_HOOKS="${line#hooks=}" ;;
             hook_timeouts=*) _SCOUT_RS_TIMEOUTS="${line#hook_timeouts=}" ;;
+            brain_sha256=*) _SCOUT_RS_BRAIN_SHA256="${line#brain_sha256=}" ;;
+            brain_bytes=*) _SCOUT_RS_BRAIN_BYTES="${line#brain_bytes=}" ;;
+            plugin_version=*) _SCOUT_RS_PLUGIN_VERSION="${line#plugin_version=}" ;;
         esac
     done <<<"$out"
     case "$_SCOUT_RS_TIMEOUTS" in *[!a-z_,]*) _SCOUT_RS_TIMEOUTS="" ;; esac

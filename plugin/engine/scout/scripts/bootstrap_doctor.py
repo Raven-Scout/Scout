@@ -1440,6 +1440,19 @@ def privacy_blocked_count(vault: Path, *, now: datetime) -> int:
     return sum(privacy_audit_counts(vault, now=now))
 
 
+def _check_privacy_config(*, vault: Path) -> list[str]:
+    """A scout-config.yaml that loads but whose ``privacy:`` settings can't be used in full (a YAML merge key):
+    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own."""
+    from scout.kb.privacy import privacy_config_problem
+
+    if config_load_problem(vault) is not None or (problem := privacy_config_problem(vault)) is None:
+        return []
+    return [
+        f"scout-config.yaml's privacy settings can't be read in full ({problem}). Until then scheduled runs' "
+        "commits, sync and sharing are refused"
+    ]
+
+
 def _check_kb_lint_config(*, vault: Path) -> list[str]:
     """A lint config mistake falls back to report, which enforces nothing and fails
     nothing: this is where the owner hears about it, since runs commit unattended."""
@@ -2132,6 +2145,7 @@ def run_doctor(
         meta.update(dict.fromkeys(found, PROTECTION))
         return found
 
+    warnings.extend(protection(_check_privacy_config(vault=vault)))
     warnings.extend(protection(_check_privacy_audit(vault=vault, now=now)))
     for line in _check_kb_lint_config(vault=vault):
         # A lint config that can't be read blocks nothing: a run could break it on purpose (#717 review).

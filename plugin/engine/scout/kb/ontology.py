@@ -75,7 +75,6 @@ from scout.kb.file_walk import notes_under
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.lint_config import glob_match
 from scout.kb.privacy import (
-    FROM_AGENTS,
     FULL_READERS,
     Label,
     NoteFacts,
@@ -91,6 +90,7 @@ from scout.kb.privacy import (
     note_facts,
     read_head,
     reads_any,
+    under_from_agents,
     visible_to,
 )
 from scout.kb.unaccepted import names_one, unaccepted_keys
@@ -432,7 +432,7 @@ class KnowledgeGraph:
                 text, unreadable = read_head(md_file)
                 facts = note_facts(text, unreadable=unreadable)
             label = labeller.label_obj(rel_path, facts)
-            if label.delegate_source and (facts.state == "ok" or label.path.startswith(FROM_AGENTS)):
+            if label.delegate_source and (facts.state == "ok" or under_from_agents(label.path)):
                 # An agent's text the owner hasn't promoted is never an entity, for any reader: its name could
                 # stand in for a real one (#550 V4b2). It stays readable as a note. (Unreadable frontmatter
                 # elsewhere counts as one only for delegates, who never see it: it stays an entity.)

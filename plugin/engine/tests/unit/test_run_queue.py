@@ -22,6 +22,7 @@ from scout import run_queue
 from scout.health import OutcomeRow
 from scout.schedule import SlotType, load_default_schedule
 from scout.scripts import schedule_tick
+from tests._waits import has_text, wait_until
 
 NOW = dt.datetime(2026, 12, 9, 15, 0, tzinfo=dt.UTC)
 T0 = int(NOW.timestamp())
@@ -814,10 +815,7 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
         may_start=True,
     )
 
-    deadline = time.monotonic() + 10
-    while not calls.exists():
-        assert time.monotonic() < deadline, "the ledger writer was never run"
-        time.sleep(0.05)
+    wait_until(lambda: has_text(calls), timeout=60, message="the ledger writer was never run")
     args, slot, since, finished, run_id = calls.read_text(encoding="utf-8").strip().split("|")
     assert args.split() == [
         "record",

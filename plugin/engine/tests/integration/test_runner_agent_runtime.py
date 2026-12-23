@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests._gate_probe import runner_state_env
+from tests._retry_wrapper import write_retry_wrapper
 
 PLUGIN = Path(__file__).resolve().parents[2].parent
 TEMPLATES = PLUGIN / "templates"
@@ -581,9 +582,7 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     claude = _stub_claude(tmp_path)
     scoutctl = _engine_scoutctl(tmp_path, scout_dir, claude)
     script = _render(TEMPLATES / name, scout_dir, str(scoutctl), str(claude))
-    wrapper = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text(encoding="utf-8")
-    (scout_dir / "scripts" / "claude-with-retry.sh").write_text(wrapper.replace("{{INSTANCE_NAME}}", "Scout"))
-    (scout_dir / "scripts" / "claude-with-retry.sh").chmod(0o755)
+    write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     home = tmp_path / "home"
     home.mkdir()
 

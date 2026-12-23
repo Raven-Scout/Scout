@@ -63,7 +63,7 @@ def run_dict(row: OutcomeRow) -> dict:
         # ok | failed | skipped_* (health.SKIP_OUTCOMES); a client treats an unknown value as "failed".
         "outcome": row.outcome,
         # Why: "ok", a failure class (timeout, rate_limited, oauth_expired, auth_race, org_settings,
-        # start_timeout, network, budget, git_lock, unknown)
+        # start_timeout, engine_unreachable, network, budget, git_lock, unknown)
         # or a skip's cause (gates_unsafe_*, lease_held, lease_unavailable).
         "failure_class": _match(row.failure_class, _CLASS_RE),
         "resets_at": iso_z(row.resets_at) if row.resets_at else None,
@@ -74,6 +74,11 @@ def run_dict(row: OutcomeRow) -> dict:
         # Tool calls the runtime denied in the run (plan 2F.1); null when none, and for Claude Code.
         "denied_actions": row.denied_actions,
         "model": row.model,
+        # Which brain file the session was given (its SHA-256 and size in bytes) and the plugin version (#930);
+        # null when no session started, and for rows from older runners.
+        "brain_sha256": row.brain_sha256,
+        "brain_bytes": row.brain_bytes,
+        "plugin_version": row.plugin_version,
         # How the run signed in to Claude (login | token | environment), why it isn't the login when the runner
         # says, and how many claude.ai connector tools and servers it was offered; null for rows from older runners.
         "sign_in": row.sign_in,

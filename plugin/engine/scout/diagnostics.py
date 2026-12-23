@@ -128,6 +128,7 @@ _FAILURE_CLASSES = frozenset(
         "auth_race",
         "org_settings",
         "start_timeout",
+        "engine_unreachable",
         "network",
         "git_lock",
         "rate_limited",

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from scout.agent_runtimes.gate_probe import DUMMY_KEY, PROBE_MODE
-from tests._waits import wait_until
+from tests._waits import has_text, wait_until
 from tests.eval.harness.claude_shim import SHIM, build_command, session_plugin_root, settings, tool_hooks
 from tests.eval.harness.runner_env import build_env
 
@@ -125,6 +125,21 @@ def test_bash_is_sandboxed_to_the_result_dir_with_no_network(tmp_path: Path) -> 
     assert box["filesystem"]["allowWrite"] == [str(result.resolve())]
     assert box["network"] == {"allowedDomains": [], "strictAllowlist": True}
     assert seen["tmpdir"] == str(result.resolve() / "tmp") and (result / "tmp").is_dir()
+
+
+def test_the_read_limits_reach_claude_and_its_folders_exist(tmp_path: Path) -> None:
+    result = tmp_path / "result"
+    limits = {"deny": ["/x/home"], "allow": ["/x/copy"], "own": [str(result / "tmp"), str(result / "claude-config")]}
+    env = {"SCOUT_EVAL_READ_LIMITS": json.dumps(limits)}
+    proc, _ = _run(tmp_path, [_init(["claude_ai_Slack"]), RESULT], extra_env=env)
+    assert proc.returncode == 0, proc.stderr
+    argv = json.loads((tmp_path / "argv.json").read_text())["argv"]
+    passed = json.loads(argv[argv.index("--settings") + 1])
+    assert passed["permissions"] == {"blockReadsOutsideWorkingDirectories": True}
+    assert passed["sandbox"]["filesystem"]["denyRead"] == ["/x/home"]
+    assert passed["sandbox"]["filesystem"]["allowRead"] == ["/x/copy"]
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"] == limits["own"]
+    assert all(Path(p).is_dir() for p in limits["own"])
 
 
 def test_a_non_stub_mcp_server_kills_the_session(tmp_path: Path) -> None:
@@ -345,7 +360,7 @@ def test_terminating_the_shim_takes_its_claude_session_down(tmp_path: Path) -> N
     pgid_file, started = tmp_path / "result" / "claude.pgid", tmp_path / "argv.json"
     # the fake writes argv.json once it is running and has read its prompt
     wait_until(
-        lambda: pgid_file.exists() and started.exists(),
+        lambda: has_text(pgid_file) and started.exists(),
         timeout=30,
         interval=0.05,
         message="the shim never started its claude session",
