@@ -252,6 +252,7 @@ class Recorder:
         self.counting = threading.Lock()
         self.closed = False  # the row is being written: a late report isn't counted
         self.second, self.in_second = 0, 0
+        self.opening = threading.Lock()  # held to start `log`, and to say the run is over: never one after the other
         self.stream: subprocess.Popen[str] | None = None
         self.worker: threading.Thread | None = None
         self.follower: threading.Thread | None = None
@@ -295,14 +296,17 @@ class Recorder:
         # Only the sandbox's own lines count, not another program's that quotes the tag. The recorder relies on a run
         # having no access to the system log service: with_reports refuses a profile that leaves it open.
         predicate = f'eventMessage CONTAINS "{self.tag}" AND senderImagePath ENDSWITH "/Sandbox"'
-        self.stream = subprocess.Popen(
-            ["/bin/sh", "-c", script, "sh", LOG, "stream", "--style", "ndjson", "--timeout", STREAM_MAX,
-             "--predicate", predicate],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
-            start_new_session=True,  # a signal to the wrapper's group doesn't end it before the last test read
-        )  # fmt: skip
-        self.follower = threading.Thread(target=self._follow, name="note-reads-follow", daemon=True)
-        self.follower.start()
+        with self.opening:
+            if self.stop.is_set():
+                return  # `finish` may be done waiting for this thread, and would never end a `log` started now
+            self.stream = subprocess.Popen(
+                ["/bin/sh", "-c", script, "sh", LOG, "stream", "--style", "ndjson", "--timeout", STREAM_MAX,
+                 "--predicate", predicate],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
+                start_new_session=True,  # a signal to the wrapper's group doesn't end it before the last test read
+            )  # fmt: skip
+            self.follower = threading.Thread(target=self._follow, name="note-reads-follow", daemon=True)
+            self.follower.start()
 
     def _follow(self) -> None:
         assert self.stream is not None and self.stream.stdout is not None
@@ -384,7 +388,8 @@ class Recorder:
 
     def finish(self) -> None:
         limit = Limit(END_LIMIT_S)
-        self.stop.set()
+        with self.opening:
+            self.stop.set()
         with self.changed:
             self.changed.notify_all()
         if self.worker is not None:
