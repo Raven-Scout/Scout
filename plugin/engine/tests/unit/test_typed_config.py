@@ -231,6 +231,87 @@ def test_containers_come_back_as_copies(tmp_path: Path) -> None:
     cfg = tc.load(tmp_path)
     cfg.get_mapping("budget.per_runtime")["x"] = 1
     assert cfg.get_mapping("budget.per_runtime") == {}
+    cfg.get_list("kb_lint.path_modes").append("x")
+    assert cfg.get_list("kb_lint.path_modes") == []
+
+
+def test_the_optional_getters_give_none_for_an_unset_nullable_key(tmp_path: Path) -> None:
+    cfg = tc.load(_vault(tmp_path, "agent_runtimes:\n  default: codex\n"))
+    assert cfg.get_optional_str("agent_runtimes.default") == "codex"
+    assert cfg.get_optional_str("models.default") is None
+    assert cfg.get_optional_int("budget.window_hours") == 5
+
+
+@pytest.mark.parametrize(
+    ("text", "key", "want"),
+    [
+        ("models:\n  default: 3\n", "models.default", "want text, got 3 (a number)"),
+        ("kb_lint:\n  mode: loud\n", "kb_lint.mode", "want one of report, block, got another value"),
+        ("auto_update:\n  channel: [a]\n", "auto_update.channel", "want text, got a list"),
+        ("kb_lint:\n  path_modes: {a: 1}\n", "kb_lint.path_modes", "want a list, got a mapping"),
+        ("budget:\n  per_runtime: [1]\n", "budget.per_runtime", "want a mapping, got a list; using the default"),
+        ("budget:\n  window_hours: null\n", "budget.window_hours", None),
+        ("auto_update:\n  soak_hours: -1\n", "auto_update.soak_hours", "want a number of at least 0"),
+    ],
+)
+def test_each_kind_names_what_it_wants(tmp_path: Path, text: str, key: str, want: str | None) -> None:
+    cfg = tc.load(_vault(tmp_path, text), warn=False)
+    found = [p.message for p in cfg.problems if p.key == key]
+    if want is None:
+        assert found == []
+    else:
+        assert len(found) == 1 and want in found[0], found
+
+
+def test_describe_covers_every_kind_and_bound() -> None:
+    def s(kind: tc.Kind, low: float | None = None, high: float | None = None) -> tc.Setting:
+        return tc.Setting("k", kind, None, "", low, high)
+
+    assert s("int", 1, 7).describe() == "a whole number from 1 to 7"
+    assert s("float", 0).describe() == "a number of at least 0"
+    assert s("int", None, 9).describe() == "a whole number of at most 9"
+    assert s("bool").describe() == "true or false"
+    assert s("str").describe() == "text"
+    assert s("list").describe() == "a list"
+    assert s("mapping").describe() == "a mapping"
+
+
+def test_type_names_never_quote_text() -> None:
+    assert tc._type_name(None) == "nothing"
+    assert tc._type_name("secret") == "text"
+    assert tc._type_name({}) == "a mapping"
+    assert tc._type_name(object()) == "object"
+
+
+def test_a_problem_shows_each_kind_of_default() -> None:
+    def s(default: object) -> tc.Setting:
+        return tc.Setting("k", "str", default, "")
+
+    defaults: tuple[object, ...] = (None, "", "x", True, 2.5, [])
+    assert [tc._shown_default(s(d)) for d in defaults] == [
+        "unset",
+        "empty",
+        '"x"',
+        "true",
+        "2.5",
+        "the default",
+    ]
+
+
+def test_a_key_that_isnt_text_is_named_and_ignored(tmp_path: Path) -> None:
+    cfg = tc.load(_vault(tmp_path, "1: x\nbudget:\n  true: 2\n"), warn=False)
+    assert {(p.key, p.message) for p in cfg.problems} == {
+        ("1", "a key must be text; ignored"),
+        ("budget.True", "a key must be text; ignored"),
+    }
+
+
+def test_the_cache_keeps_only_the_newest_versions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(raw_config, "_RACY_WINDOW_NS", -(10**12))
+    for i in range(tc._CACHE_MAX + 3):
+        (vault := tmp_path / str(i)).mkdir()
+        tc.load(_vault(vault, "budget:\n  window_hours: 2\n"))
+    assert len(tc._CACHE) == tc._CACHE_MAX
 
 
 # ----- the schema -------------------------------------------------------------------------------------------------

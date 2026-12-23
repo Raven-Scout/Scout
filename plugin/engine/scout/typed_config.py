@@ -105,8 +105,6 @@ def _s(
     return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, moved)
 
 
-_INF = float("inf")
-
 # ----- the schema ---------------------------------------------------------------------------------------------
 #
 # One entry per key the engine reads. Keep it in file order of scout/defaults/scout-config.yaml where the key is
@@ -633,34 +631,6 @@ def check_value(setting: Setting, value: object) -> tuple[object, str]:
     if not isinstance(value, dict):
         return None, f"want a mapping, got {_type_name(value)}"
     return value, ""
-
-
-_TRUE_WORDS: Final = frozenset({"true", "yes", "on"})
-_FALSE_WORDS: Final = frozenset({"false", "no", "off"})
-
-
-def parse_text(setting: Setting, raw: str) -> tuple[object, str]:
-    """:func:`check_value` for a value scanned off a line as text (the budget gate's and the heartbeat's
-    scanners): a number or a true/false word, then the same checks."""
-    word = raw.strip()
-    if setting.kind == "bool":
-        if word.lower() in _TRUE_WORDS | _FALSE_WORDS:
-            return word.lower() in _TRUE_WORDS, ""
-        return None, f"want {setting.describe()}"
-    if setting.kind == "int":
-        try:
-            return check_value(setting, int(word))
-        except ValueError:
-            return None, f"want {setting.describe()}"
-    if setting.kind == "float":
-        try:
-            number = float(word)
-        except ValueError:
-            return None, f"want {setting.describe()}"
-        if number != number or number in (_INF, -_INF):  # nan and inf are not settings
-            return None, f"want {setting.describe()}"
-        return check_value(setting, number)
-    return check_value(setting, word)
 
 
 # ----- the typed view -----------------------------------------------------------------------------------------
