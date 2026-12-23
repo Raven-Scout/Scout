@@ -353,6 +353,67 @@ def test_a_vault_root_file_named_with_an_ordinary_word_matches_by_its_file_name(
     assert outbound.find_mentions("\n".join(lines), terms, allow_markers=False) == [2, 4]
 
 
+@pytest.mark.parametrize(
+    ("rel", "text", "hits"),
+    [
+        ("knowledge-base/people/sam.md", "name: Sam\ntype: person\n", ["people/sam", "knowledge-base/people/sam.md"]),
+        ("knowledge-base/projects/kai/kai.md", "name: kai\n", ["kai/kai.md", "(projects/kai/kai)", "PROJECTS/KAI/KAI"]),
+        ("private/x/data/hr.csv", None, ["data/hr.csv", "q=x%2Fdata%2Fhr"]),
+        ("knowledge-base/from-agents/helper/sam.md", "name: Sam\n", ["from-agents/helper/sam", "helper/sam.md"]),
+        ("sam.md", "name: Sam\n", ["See sam.md"]),
+        ("hr.csv", None, ["hr.csv attached"]),
+    ],
+)  # fmt: skip
+def test_a_file_with_a_short_name_matches_by_its_path(rel: str, text: str | None, hits: list[str]) -> None:
+    """A slug under four characters is no term, so its path is, from its last two segments up (its file name at the
+    vault root), as for a note named with an ordinary word."""
+    terms = outbound.terms_of([outbound.note_from_text(rel, text and f"---\n{text}---\n")])
+    for hit in hits:
+        assert outbound.find_mentions(f"{CLEAN}\n{hit}", terms, allow_markers=False) == [2], hit
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Ask Sam about it, or HR.",
+        "sam, kai and hr",
+        "people/samson.md and people/samantha",
+        "mypeople/sam",
+        "projects/kaizen and akai/kai",
+        "other/sam.md",
+        "metadata/hr",
+        "hr.pdf",
+    ],
+)
+def test_a_short_name_alone_or_inside_a_longer_word_is_no_hit(line: str) -> None:
+    rels = ("knowledge-base/people/sam.md", "knowledge-base/projects/kai/kai.md", "private/x/data/hr.csv", "hr.csv")
+    notes = [outbound.note_from_text(rel, "---\ntype: person\n---\n" if rel.endswith(".md") else None) for rel in rels]
+    assert outbound.find_mentions(line, outbound.terms_of(notes), allow_markers=False) == []
+
+
+@pytest.mark.parametrize("rel", ["knowledge-base/people/sam.md", "sam.md", "private/x/data/hr.csv", "a/b.md"])
+def test_a_short_name_adds_only_paths_of_two_segments_or_its_file_name(rel: str) -> None:
+    text = "---\nname: Sam\naliases: [Sam, SL]\ntitle: Sam\n---\n" if rel.endswith(".md") else None
+    terms = outbound.note_from_text(rel, text).terms
+    assert all("/" in t or t == rel for t in terms)
+    assert all(len(t) >= outbound.MIN_TERM_CHARS for t in terms)
+
+
+def test_a_note_named_by_its_day_does_not_make_the_date_a_term() -> None:
+    terms = outbound.terms_of([outbound.note_from_text("journal/2026/12/23.md", "---\nvisibility: private\n---\n")])
+    lines = ["Due 12/23.", "On 2026/12/23 we ship.", "See journal/2026/12/23.md", "/vault/journal/2026/12/23"]
+    assert outbound.find_mentions("\n".join(lines), terms, allow_markers=False) == [3, 4]
+
+
+def test_a_short_name_keeps_the_notes_longer_names(tmp_path: Path) -> None:
+    own = build_privacy_vault(tmp_path)
+    outbound.clear_cache()
+    _private(own, "knowledge-base/people/sam.md", "name: Sam Zorblax\naliases: [Sammykins, Sam]\ntype: person\n")
+    terms = outbound.private_terms(own, load_policy(own))
+    text = "Sam is in.\nSam Zorblax is in.\nSammykins is in.\nSee [[sam]].\nSee people/sam."
+    assert outbound.find_mentions(text, terms, allow_markers=False) == [2, 3, 4, 5]
+
+
 def test_an_alias_is_a_term_even_when_it_is_an_ordinary_word(tmp_path: Path) -> None:
     own = build_privacy_vault(tmp_path)
     outbound.clear_cache()
