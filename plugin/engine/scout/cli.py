@@ -8917,6 +8917,40 @@ def _register_repo() -> None:
 _register_repo()
 
 
+def _register_hosted() -> None:
+    hosted_app = typer.Typer(help="A briefing run by an agent on Agnes, from a clone of the notes.")
+    app.add_typer(hosted_app, name="hosted")
+
+    @hosted_app.callback()
+    def _hosted() -> None:
+        # Keeps `prepare` a subcommand while it is the group's only one.
+        pass
+
+    @hosted_app.command("prepare")
+    def cli_hosted_prepare(
+        step: str = typer.Option("", "--step", help="check, context, kb-filter or assemble: run them in this order."),
+        vault: str = typer.Option("", "--vault", help="The folder with the clone of the notes."),
+        out: str = typer.Option("", "--out", help="The folder to write to, outside the notes."),
+        trial: bool = typer.Option(False, "--trial", help="A run that changes nothing. The only kind so far."),
+        plugin_root: str = typer.Option("", "--plugin-root", help="The folder that holds Scout's phases/."),
+    ) -> None:
+        """Prepare a briefing on Agnes, one step per call; prints one JSON line: ok, step, next, message.
+
+        Changes nothing in the notes except their git-ignored .scout-cache/. Exits 2 when a step is refused.
+        """
+        import json as _json
+
+        from scout.hosted.prepare import prepare
+
+        answer = prepare(step, vault=vault, out=out, trial=trial, plugin_root=plugin_root)
+        typer.echo(_json.dumps(answer, ensure_ascii=False))
+        if not answer["ok"]:
+            raise typer.Exit(2)
+
+
+_register_hosted()
+
+
 def _register_delegate() -> None:
     delegate_app = typer.Typer(
         help="Mirrors for your own agents off this computer (#550): each delegate:<id> gets a filtered copy of "

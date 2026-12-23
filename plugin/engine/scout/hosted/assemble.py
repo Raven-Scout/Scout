@@ -55,6 +55,8 @@ _PATHS = {
     "scoutctl": "{{SCOUTCTL}}",
 }
 
+UNQUOTABLE = re.compile(r'["$`\\\r\n]')  # what a path between double quotes in a shell command can't hold
+
 _VAR = re.compile(r"\{\{(\w+)\}\}")
 _CALL = r"(?:\([^`\n]*\))?"
 # A tool by its first word. The words in the second group also start field names (`read_at`, `label_ids`), so a last
@@ -215,7 +217,7 @@ def assemble_briefing(
     for a shell. The agent runs them from the notes folder, so ``out_dir`` must be absolute."""
     if not out_dir.is_absolute():
         raise ConfigError(f"the output folder must be an absolute path, not {out_dir}")
-    if re.search(r'["$`\\\r\n]', str(out_dir)):
+    if UNQUOTABLE.search(str(out_dir)):
         raise ConfigError(f"the output folder's path can't be put in a shell command: {str(out_dir)!r}")
     if not scoutctl.strip() or re.search(r"[`\r\n]", scoutctl):
         raise ConfigError(f"the scoutctl command must be one line without backticks, not {scoutctl!r}")

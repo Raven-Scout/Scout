@@ -99,7 +99,7 @@ This run has a limit on its calls, and a run that reaches it posts nothing. Make
    - a comment by {{USER_NAME}};
    - a deadline that came near;
    - a wait of 2 working days: look for the reply first, and if you can't look, leave the item where it is;
-   - its issue, pull request or review request is missing from today's list of open ones, and you read that list to its end. Read the missing one once: it was probably merged, closed or withdrawn.
+   - its issue, pull request or review request was {{USER_NAME}}'s to do or review, it is missing from today's list of open ones, and you read that list to its end. Read the missing one once: it was probably merged, closed or withdrawn.
 5. At about 170 calls, stop checking and finish. Say in one line under *Please check* what you didn't get to.
 
 ## How to read the rules below

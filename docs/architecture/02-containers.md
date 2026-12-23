@@ -115,7 +115,10 @@ use it; with no `runs_in:` it runs on the laptop only:
 A briefing hosted on Agnes gets one text of its own, built by `scout/hosted/assemble.py` from the sections of
 `phases/core` and `phases/connectors` marked `agnes`, plus `phases/agnes/`. It is put in the order the agent works, and
 the laptop's tool names become the names in `phases/agnes/connectors.yaml`. A laptop tool name left in a shared section
-is an error. No command calls it yet.
+is an error. The agent runs `scoutctl hosted prepare` (`scout/hosted/prepare.py`) on a clone of the vault, one step per
+call: `check` refuses what a run can't work with, `context` and `kb-filter` write shorter forms of the two files the
+laptop's runner leaves in `.scout-cache/`, and `assemble` writes the text and `run.json`. All of it goes to an output
+folder; the clone changes only in its git-ignored `.scout-cache/`.
 
 A snapshot of each assembled file is kept in `.scout-state/last-assembled/` so
 that an upgrade can three-way merge the freshly assembled text against the

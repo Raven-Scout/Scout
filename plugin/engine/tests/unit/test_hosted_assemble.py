@@ -149,7 +149,7 @@ def test_the_shared_rules_are_there_once(full: AssembledBriefing, rule: str) -> 
         "Then write a first version of all three files",
         "Carry every other item over without a search",
         "a comment by Alex Example;",
-        "missing from today's list of open ones",
+        "was Alex Example's to do or review, it is missing from today's list of open ones",
         "At about 170 calls, stop checking and finish",
         "Past due: what *Past-Due Tasks Step Down* says.",
         "under 3 days: 🔴. 3 to 6 days: 🟡",
