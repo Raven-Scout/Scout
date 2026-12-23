@@ -3665,12 +3665,14 @@ def mcp_serve(
     """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
 
     A client authenticates with `Authorization: Bearer <token>`, or with the token as the URL's last part
-    (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
+    (`https://<host>/mcp/<token>`) where it can't set a header.
     Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it. A delegate's
     agent with an inbox clone here (--inbox) can also propose changes, which the owner reviews.
 
     With --accounts, one server serves one vault per account: each token belongs to one account and reads
-    only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md).
+    only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md). With a
+    `sign_in` block in that file, people sign in with a hosted provider instead of holding a token, and a token
+    in the URL is no longer taken (docs/superpowers/specs/2026-12-22-hosted-sign-in-design.md).
     """
     import os
 
@@ -3724,6 +3726,8 @@ def mcp_serve(
         grants, vaults = app_.grants, [("", vault)]
     for grant in grants.grants():
         print(f"scoutctl mcp serve: {grant.who} {_mcp_view_line(grant)}", file=sys.stderr)
+    if isinstance(grants, ma.AccountsFile) and grants.sign_in() is not None:
+        print(f"scoutctl mcp serve: {_mcp_sign_in_line(grants)}; a token in the URL isn't taken", file=sys.stderr)
     server = ms.make_server(app_, host, port)
     bound_host, bound_port = server.server_address[:2]
     where = str(vaults[0][1]) if accounts_file is None else f"{len(vaults)} account vaults"
@@ -3777,6 +3781,15 @@ def _mcp_new_grants(grants: list[Any]) -> None:
         _mcp_log(f"{account}: {mcp_handshake.handshake(vault).summary()}")
 
 
+def _mcp_sign_in_line(accounts: Any) -> str:
+    """Where people sign in to an accounts server, and how many are linked: for the startup report and the check."""
+    sign_in = accounts.sign_in()
+    people = accounts.people()
+    revoked = sum(row[3] for row in people)
+    gone = f", {revoked} of them revoked" if revoked else ""
+    return f"sign-in: {sign_in.issuer} for {sign_in.resource}; {len(people)} people linked{gone}"
+
+
 def _mcp_view_line(grant: Any) -> str:
     """What one grant's tokens read, for the startup report and ``mcp check-accounts``."""
     from scout.kb import agent_query as aq
@@ -3818,7 +3831,12 @@ def mcp_check_accounts(
     if problem is not None:  # whoever checks a file may not be the user who serves it: a warning, not a refusal
         print(f"scoutctl mcp check-accounts: warning: {problem}; a server run as you would refuse it", file=sys.stderr)
     grants = store.grants()
-    print(f"{file}: {len({g.account for g in grants})} accounts with tokens, {len(grants)} agents")
+    held = "tokens" if store.sign_in() is None else "tokens or people"
+    print(f"{file}: {len({g.account for g in grants})} accounts with {held}, {len(grants)} agents")
+    if store.sign_in() is not None:
+        print(f"  {_mcp_sign_in_line(store)}")
+    for account, tag, subject, gone in store.people():  # the logs name a person only by their tag
+        print(f"  {account}: person={tag} is {subject}{' (revoked)' if gone else ''}")
     for grant in grants:
         print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
 
