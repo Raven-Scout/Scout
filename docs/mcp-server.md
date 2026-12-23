@@ -191,7 +191,7 @@ sign_in:
   resource: https://scout.example.com/mcp             # this server's URL, exactly as people enter it
   jwks_uri: https://example-beta.authkit.app/oauth2/jwks
   algorithms: [RS256]                                 # optional: this is the default
-  name: Raven Scout                                   # optional: what clients call the server
+  name: My Scout                                      # optional: what clients call the server
 accounts:
   - id: alex
     vault: /srv/vaults/alex

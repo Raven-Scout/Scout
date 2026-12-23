@@ -5,11 +5,10 @@ Status: design, 2026-12-22. Builds on one vault per account
 
 ## Goal
 
-An invited beta tester adds the server's plain URL (`https://<host>/mcp`) to Claude, is sent to a sign-in page, signs
-in with GitHub, and reads only their own account's vault. No token to copy, nothing secret in a URL.
+A person the operator invited adds the server's plain URL (`https://<host>/mcp`) to Claude, is sent to a sign-in page,
+signs in, and reads only their own account's vault. No token to copy, nothing secret in a URL.
 
-Decided by the owner: GitHub login through a hosted sign-in provider; free, invited testers, personal notes only; the
-listing is called "Raven Scout". Still open: the domain and the publisher, so every address is configuration.
+Every address, the provider and the login methods are configuration. The examples use WorkOS AuthKit with GitHub login.
 
 A server without the new configuration behaves exactly as before.
 
@@ -50,7 +49,7 @@ Read on 2026-12-22.
 | AuthKit joins sign-in methods into one user by verified email address | WorkOS, "Identity linking" |
 | An AuthKit invitation without an organization can be accepted with any email address; with sign-up off, only an invitation opens registration | WorkOS, "Invitations" |
 
-Not confirmed, because no provider account exists yet:
+Not confirmed, because this hasn't been run against a real provider:
 
 - a real token from AuthKit: its signing algorithm (RS256 is assumed, and is configurable) and its `kid`;
 - whether Claude shows a person the text of a 403. The linking steps below don't depend on it;
@@ -68,7 +67,7 @@ sign_in:
   resource: https://scout.example.com/mcp              # this server's public URL, exactly as people enter it
   jwks_uri: https://example-beta.authkit.app/oauth2/jwks
   algorithms: [RS256]                                  # optional; this is the default
-  name: Raven Scout                                    # optional; shown by clients; default "Scout"
+  name: My Scout                                       # optional; shown by clients; default "Scout"
 accounts:
   - id: alex
     vault: /srv/vaults/alex
@@ -233,31 +232,30 @@ it gets its own scope and the 403 step-up the specification describes.
 It is an optional extra, `scout-engine[sign-in]`: an engine without it runs as before, and nothing imports it until an
 accounts file has `sign_in`. Its version (2.15 or later) is checked when the file loads, not at someone's first sign-in.
 
-## What the owner does by hand
+## Setting up a server
 
-1. Choose the domain. The connector's URL will be `https://<domain>/mcp`, and changing it later means everyone signs in
-   again.
-2. Create a WorkOS account and use its staging environment first. Read its terms and prices yourself.
-3. Authentication: turn on GitHub only, and turn every other method off. For production, register a GitHub OAuth app and
-   enter its id and secret in WorkOS yourself.
-4. Turn sign-up off, so that only an invitation opens registration.
-5. Connect > Configuration: turn on CIMD, and DCR for clients without it. Add `https://<domain>/mcp` as a Resource
+With WorkOS AuthKit as the example; another provider's settings have other names.
+
+1. Put the server behind HTTPS at its public address. The connector's URL is `https://<host>/mcp`; if it changes,
+   everyone signs in again. Let `/.well-known/oauth-protected-resource` and everything under it through.
+2. Install the engine with the `sign-in` extra.
+3. In the provider's staging environment, turn on only the login methods you mean, and turn sign-up off so that only an
+   invitation opens registration. A GitHub login in production needs a GitHub OAuth app of your own.
+4. Connect > Configuration: turn on CIMD, and DCR for clients without it. Add `https://<host>/mcp` as a Resource
    Indicator and make it the default.
-6. Open `https://<authkit domain>/.well-known/oauth-authorization-server` and copy `issuer` and `jwks_uri` into
+5. Open `https://<authkit domain>/.well-known/oauth-authorization-server` and copy `issuer` and `jwks_uri` into
    `sign_in`. Open the `jwks_uri` and check that `alg` is in `algorithms`.
-7. Install the engine with the `sign-in` extra. Put the server behind HTTPS at that domain, and let
-   `/.well-known/oauth-protected-resource` and everything under it through.
-8. Check that `curl -i -X POST https://<domain>/mcp` gives a 401 whose `resource_metadata` address answers.
-9. Sign in from Claude yourself, link yourself, and read a note. Sign in with a second GitHub account and see it
-   refused. Set `revoked: true` on your link and see the next call refused.
-10. Repeat 3 to 9 in the production environment, then invite people one at a time.
+6. Check that `curl -i -X POST https://<host>/mcp` gives a 401 whose `resource_metadata` address answers.
+7. Sign in from Claude yourself, link yourself, and read a note. Sign in as someone who isn't linked and see it refused.
+   Set `revoked: true` on your link and see the next call refused.
+8. Repeat 3 to 7 in the production environment, then invite people one at a time.
 
 Leave WorkOS's Cross App Access (Claude- or OpenAI-issued sign-in) off: it matches people by email.
 
 ## Out of scope
 
-Getting a tester's notes to the server (vault upload), an accounts database, self-service sign-up, quotas, billing, the
-deployment itself, the directory listing, and a sign-in for single-vault mode.
+Getting a person's notes to the server (vault upload), an accounts database, self-service sign-up, quotas, billing, the
+deployment itself, and a sign-in for single-vault mode.
 
 ## Tests
 
