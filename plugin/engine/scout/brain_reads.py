@@ -73,7 +73,7 @@ NOT_SEEN = (
     "Which lines a shell command or a search returned. A run that read the file that way, and not in full as well, "
     "is left out of the section figures.",
     "A command that reaches the file without naming it (a wildcard, a folder search, a script), or that names it "
-    "but can't be shown to read it (counted as a mention).",
+    "but has no program known to print files (counted as a mention).",
     "Reads by an attempt that failed and was retried: only the last attempt counts.",
     "Whether the session used what it read, or still had it in context later.",
 )
@@ -185,7 +185,9 @@ class Outline:
 
 def outline(text: str, shipped: Sequence[Shipped]) -> Outline:
     """Each line's section. An owner's own heading takes the deeper ones under it along ("Rules" there is not a
-    shipped "Rules"), and the heading over the vault's own rules, which assembly puts last, everything after it."""
+    shipped "Rules"), but one of level 1 only up to the next shipped heading of level 2: nearly every section Scout
+    ships has that level, so a "# My notes" near the top would take the whole file. The heading over the vault's own
+    rules, which assembly puts last, takes everything after it."""
     lines = text.split("\n")
     if lines and not lines[-1]:
         lines.pop()
@@ -196,7 +198,8 @@ def outline(text: str, shipped: Sequence[Shipped]) -> Outline:
     own_level: int | None = None  # the owner's heading we are under; 0 once in the vault's own rules
     for i, (start, level, title) in enumerate(at):
         end = at[i + 1][0] if i + 1 < len(at) else len(lines) + 1
-        hit = None if own_level is not None and level > own_level else _match(shipped, level, title, part)
+        under = own_level is not None and level > own_level and (own_level, level) != (1, 2)
+        hit = None if under else _match(shipped, level, title, part)
         if hit is None:
             others += 1
             if (own_level is None or level <= own_level) and not (i == 0 and level == 1):  # not a renamed title
@@ -238,24 +241,23 @@ def _time_limit(seconds: float) -> Iterator[None]:
 _READERS = frozenset(
     "awk bat cat cut egrep fgrep fold gawk grep head less more nl rg sed strings tac tail tr ugrep".split()
 )
+_READER_RE = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(_READERS)) + r")(?![\w.-])")
 # Of those, the ones whose first operand is a pattern or a script, unless an option gave it: the letters of the
-# options that give it, of the others that take a value, and the long options that take one.
-_CONTEXT = ("after-context", "before-context", "context", "max-count")
-_GREP = ("ef", "ABCDdgmt", (*_CONTEXT, "include", "exclude", "exclude-dir", "directories", "devices", "binary-files"))
-_SED = ("ef", "l", ("line-length",))
-_AWK = ("fe", "Fvi", ("field-separator", "assign", "include"))
-_SCRIPT_FIRST: dict[str, tuple[str, str, tuple[str, ...]]] = {
+# options that give it, of the others that take a value, and the long options that take one. An option left out
+# here can only make a search look like a read, never a read like a search.
+_GREP = ("ef", "ABCDdgmt", ("after-context", "before-context", "max-count", "include", "exclude", "exclude-dir"))
+_AWK = ("Eef", "Fvi", ("field-separator", "assign", "include"))
+_SEARCHERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     **dict.fromkeys(("grep", "egrep", "fgrep", "ugrep"), _GREP),
-    "rg": ("ef", "ABCEMTdgjmrt", (*_CONTEXT, "glob", "iglob", "type", "type-not", "replace", "max-depth", "threads")),
-    "sed": _SED,
+    "rg": ("ef", "ABCEMTdgjmrt", ("after-context", "before-context", "max-count", "glob", "iglob", "type", "type-not")),
+    "sed": ("ef", "", ()),
     **dict.fromkeys(("awk", "gawk"), _AWK),
 }
-_SCRIPT_OPTIONS = ("regexp", "file", "expression")
-# Words that can stand before the program in a command.
-_PREFIXES = frozenset("! { builtin command do elif else env exec if nohup then time until while".split())
+_PATTERN_OPTIONS = ("regexp", "file", "expression", "source", "exec")
+_READS_FROM_SCRIPT_RE = re.compile(r"getline|\br\s")  # an awk or a sed script that prints a file it names
 _SEPARATOR_RE = re.compile(r"[();|&]+")
-_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=")
-_VARIABLE_FOLDER_RE = re.compile(r"\$(?:\w+|\{\w+\})/([A-Z]+\.md)")
+_CD_RE = re.compile(r"(?<![\w.-])cd\s")
+_RELATIVE_RE = re.compile(r"(?:[^/~].*/)?")
 _NAMED_RE = re.compile(r"""([^\s'"=<>|;&()]*?)\b(""" + "|".join(map(re.escape, FILES)) + r")(?!\.?[\w-])")
 READ, MENTION = "read", "mention"
 
@@ -278,76 +280,81 @@ class Vault:
         return name if name in FILES and folder in self.roots else None
 
 
-def _files_given(program: str, args: Sequence[str]) -> set[int]:
-    """Which of ``args`` may be files the program prints: not its options' values, nor its pattern or script."""
-    gives, takes, long = _SCRIPT_FIRST.get(program, ("", "", ()))
-    waiting = program in _SCRIPT_FIRST  # for the pattern or script
-    files: set[int] = set()
-    options, skip = True, False
-    for i, arg in enumerate(args):
-        if skip:
-            skip = False
-        elif set(arg) <= set("<>&|") and arg not in ("", "<"):  # to a file, or a here-document
-            skip = True
-        elif arg == "<":
-            files.add(i + 1)
-            skip = True
-        elif options and arg == "--":
+def _patterns(program: str, args: Sequence[str]) -> list[str]:
+    """Those of a search program's ``args`` that are its pattern or script, not a file it prints."""
+    gives, takes, long = _SEARCHERS[program]
+    found: list[str] = []
+    waiting = True  # for the first operand, which is the pattern unless an option gave one
+    options = True
+    left = iter(args)
+    for arg in left:
+        if options and arg == "--":
             options = False
-        elif options and gives and arg.startswith("--"):
+        elif options and arg.startswith("--"):
             name, eq, _ = arg[2:].partition("=")
-            waiting = waiting and name not in _SCRIPT_OPTIONS
-            skip = not eq and name in (*_SCRIPT_OPTIONS, *long)
-        elif options and gives and arg.startswith("-") and len(arg) > 1:
-            for at, letter in enumerate(arg[1:], 1):
-                if letter in gives or letter in takes:
-                    waiting = waiting and letter not in gives
-                    skip = at == len(arg) - 1
-                    break
+            if any(o.startswith(name) for o in _PATTERN_OPTIONS):  # grep and sed take one cut short
+                waiting = False
+                found.append(arg if eq else next(left, ""))
+            elif not eq and name in long:
+                next(left, "")
+        elif options and arg.startswith("-") and len(arg) > 1:
+            at = next((i for i, letter in enumerate(arg) if i and letter in gives + takes), 0)
+            if at:
+                value = arg if arg[at + 1 :] else next(left, "")
+                if arg[at] in gives:
+                    waiting = False
+                    found.append(value)
         elif waiting:
             waiting = False
-        else:
-            files.add(i)
-    return files
+            found.append(arg)
+    return found
 
 
 def shell_files(command: str, cwd: str, vault: Vault) -> dict[str, str]:
-    """The brain files a shell command names: ``read`` when a program that prints files is given one, else
-    ``mention`` (git, a script, an edit, a pattern to search for). A path that is one variable and the file's name
-    (``$SCOUT_DIR/SKILL.md``) is taken for the vault's: better a run left out than one said to have read nothing."""
+    """The brain files a shell command names, each as ``read`` or ``mention``.
+
+    It is a ``read`` when the command also has a program that prints files, or can't be split into words, unless the
+    name is only what a search looks for (``grep -rn SKILL.md notes/``). That takes some commands for reads that
+    aren't, like ``git diff SKILL.md | head``: better a run left out of the figures than one said to have read
+    nothing. For the same reason a path that starts with a variable is taken for the vault's."""
     if not any(name in command for name in FILES):
         return {}
-    found: dict[str, str] = {}
-    for m in _NAMED_RE.finditer(command):
-        if "$" in m.group(1) or vault.brain(m.group(0), cwd):
-            found[m.group(2)] = MENTION
+
+    def named(text: str) -> Counter[str]:
+        hits = _NAMED_RE.finditer(text)
+        return Counter(m.group(2) for m in hits if "$" in m.group(1) or vault.brain(m.group(0), cwd))
+
+    found = named(command)
     lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars="();<>|&")
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
         tokens = list(lexer)
-    except ValueError:  # an unclosed quote
-        return found
+    except ValueError:  # an unclosed quote, or an apostrophe in a comment
+        if _CD_RE.search(command):  # then any relative path may be the vault's
+            found.update(m.group(2) for m in _NAMED_RE.finditer(command) if _RELATIVE_RE.fullmatch(m.group(1)))
+        return dict.fromkeys(found, READ)
+    searched: Counter[str] = Counter()
+    here = cwd
     words: list[str] = []
     for token in [*tokens, ";"]:
         if not _SEPARATOR_RE.fullmatch(token):
             words.append(token)
             continue
-        while words and (words[0] in _PREFIXES or _ASSIGNMENT_RE.match(words[0])):
-            words.pop(0)
-        if words:
-            program, args = os.path.basename(words[0]), words[1:]
-            if program == "cd" and args and "$" not in args[-1] and args[-1] != "-":  # else: where, isn't known
-                cwd = os.path.join(cwd, expand(args[-1]))
-            edits = program == "sed" and any(a.startswith(("-i", "--in-place")) for a in args)
-            files = _files_given(program, args) if program in _READERS and not edits else set()
-            for i, arg in enumerate(args):
-                named = _VARIABLE_FOLDER_RE.fullmatch(arg)
-                name = named.group(1) if named and named.group(1) in FILES else vault.brain(arg, cwd)
-                if name:
-                    found[name] = READ if i in files else found.get(name, MENTION)
+        if len(words) > 1 and words[0] == "cd" and "$" not in words[-1]:  # else: where, isn't known
+            here = os.path.join(here, expand(words[-1]))
+        for word in words:  # a name that is the vault's only from the folder the command went to
+            if (name := vault.brain(word, here)) and not vault.brain(word, cwd):
+                found[name] += 1
+        programs = [os.path.basename(word) for word in words]
+        first = next((i for i, program in enumerate(programs) if program in _READERS), None)
+        if first is not None and programs[first] in _SEARCHERS:
+            for pattern in _patterns(programs[first], words[first + 1 :]):
+                if not _READS_FROM_SCRIPT_RE.search(pattern):
+                    searched += named(pattern)
         words = []
-    return found
+    reader = _READER_RE.search(command)
+    return {name: READ if reader and n > searched[name] else MENTION for name, n in found.items()}
 
 
 @dataclass
@@ -834,7 +841,9 @@ def _file_summary(file: str, runs: Sequence[Mapping[str, Any]]) -> dict[str, Any
         else None,
         **totals,
         "sections": sections,
-        "other": {k: round(_median(f["other"][k] for f in placed) or 0) for k in ("sections", "lines", "read")},
+        # Under headings Scout doesn't ship, or above the first one. The most lines too: a median can hide a run's.
+        "other": {k: round(_median(f["other"][k] for f in placed) or 0) for k in ("sections", "lines", "read")}
+        | {"most_lines": max((f["other"]["lines"] for f in placed), default=0)},
     }
 
 
@@ -878,7 +887,7 @@ def _counts_text(counts: Mapping[str, int]) -> str:
 
 
 _LEFT_OUT = {
-    UNPLACED: "read it through a shell command, a search or a read that names no lines",
+    UNPLACED: "read it, or may have, through a shell command, a search or a read that names no lines",
     "changed": "the file changed since",
     "unreadable": "the file can't be read now",
 }
@@ -908,6 +917,11 @@ def describe(doc: Mapping[str, Any]) -> str:
                 out.append(f"    by subagents: {_counts_text(f['subagents'])}")
             for reason, n in f["runs_left_out"].items():
                 out.append(f"    {count(n, 'run')} left out of the line and section figures: {_LEFT_OUT[reason]}")
+            if (other := f["other"])["most_lines"]:
+                out.append(
+                    f"    in no section Scout ships: median {other['read']} of {other['lines']} lines read, "
+                    f"at most {count(other['most_lines'], 'line')} in a run"
+                )
             if f["given"]:
                 rare = [s for s in f["sections"] if s["runs_read"] * 2 < s["runs"]]
                 out += [f"    {s['runs_read']}/{s['runs']} runs, {s['lines']} lines: {s['name']}" for s in rare]

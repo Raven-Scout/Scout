@@ -278,6 +278,23 @@ def test_a_heading_under_the_owners_own_is_the_owners_too(phases: Path) -> None:
     assert _named("# My Scout\n## Slack\n", phases) == (["Slack"], 1)
 
 
+def test_an_owners_level_one_heading_ends_at_a_shipped_section(phases: Path) -> None:
+    """Second review of #1207: "# My notes" near the top hid 2,225 of a file's 2,230 lines."""
+    text = "# SKILL\n# My notes\nx\n## Mine\n### Rules\n## Slack\n### Rules\n"
+    got = brain_reads.outline(text, brain_reads.shipped_headings(phases))
+    slack = ["connectors/slack (query) › Rules" if "Rules" in str(n) else n for n in got.where[5:]]
+    assert got.where[1:5] == (None,) * 4 and got.others == 3
+    assert slack == ["connectors/slack › Slack", "connectors/slack (query) › Rules"]
+
+
+def test_an_owners_level_one_heading_anywhere_hides_little_of_a_stock_file() -> None:
+    lines = _assemble(_config(), "SKILL", custom={}).split("\n")
+    shipped = brain_reads.shipped_headings()
+    for at, _, _ in list(brain_reads.headings(lines))[1::8]:
+        got = brain_reads.outline("\n".join([*lines[: at - 1], "# My notes", *lines[at - 1 :]]), shipped)
+        assert got.where.count(None) < got.lines / 4, lines[at - 1]
+
+
 def test_everything_after_the_vaults_own_rules_is_the_owners(phases: Path) -> None:
     text = "# SKILL\n## Local Rules (phases.local/SKILL/)\nx\n### Rules\n## Slack\n# SKILL\n"
     assert _named(text, phases) == (["SKILL", "Local Rules (phases.local/SKILL/)"], 3)
@@ -395,23 +412,34 @@ def test_other_files_of_the_same_name_are_not_the_brain(session: Session, phases
         ("sed -n '1,40p' SKILL.md", 1, 0),
         ("cat ./SKILL.md | head -5", 1, 0),
         ("LC_ALL=C grep -n Rules -- SKILL.md", 1, 0),
-        ("cd /tmp && head SKILL.md", 0, 1),  # not the vault's, but not worth telling apart: a mention, never a read
+        ("cd /tmp && head SKILL.md", 1, 0),  # not the vault's, but not worth telling apart
         ("cd knowledge-base; /usr/bin/tail ../SKILL.md", 1, 0),
         ("git log\nwc -l x; cat 'SKILL.md'", 1, 0),
         ("git diff SKILL.md", 0, 1),
-        ("sed -i '' s/a/b/ SKILL.md", 0, 1),
-        ("cat notes.md > SKILL.md", 0, 1),
+        ("git diff SKILL.md | head -50", 1, 0),
+        ("git add SKILL.md; sort -o x x", 0, 1),
+        ("sed -i '' s/a/b/ SKILL.md", 1, 0),
+        ("cat notes.md > SKILL.md", 1, 0),
         ('cat "$SCOUT_DIR/SKILL.md"', 1, 0),
-        ("echo 'unclosed SKILL.md", 0, 1),
+        ("echo 'unclosed SKILL.md", 1, 0),
+        # what the words can't settle
+        ("awk -F '|' '{print $2}' SKILL.md", 1, 0),
+        ("grep -n '|' SKILL.md", 1, 0),
+        ("grep -c ';' SKILL.md", 1, 0),
+        ("cat SKILL.md # it's here", 1, 0),
+        ("timeout 5 cat SKILL.md", 1, 0),
+        ("bash -c 'cat SKILL.md'", 1, 0),
+        ('echo "$(cat SKILL.md)"', 1, 0),
+        ("xargs cat < SKILL.md", 1, 0),
+        ("find . -name SKILL.md -exec cat {} +", 1, 0),
         ("cat OLD-SKILL.md SKILL.md.bak /elsewhere/SKILL.md", 0, 0),
         ("ls", 0, 0),
         # one variable and the name: taken for the vault's, so the run is left out rather than said to skip it
         ("cat ${SCOUT_DATA_DIR}/SKILL.md", 1, 0),
         ('cd "$SCOUT_DATA_DIR" && cat SKILL.md', 1, 0),
-        ("cat $ROOT/skills/x/SKILL.md", 0, 1),
+        ("cat $HOME/vault/SKILL.md", 1, 0),
         ("for i in 1 2; do time cat SKILL.md; done", 1, 0),
         ("tr a b < SKILL.md", 1, 0),
-        ("cat notes.md &> SKILL.md", 0, 1),
         # the name as a pattern or a script
         ('grep -rn "SKILL.md" knowledge-base/', 0, 1),
         ("git log | grep SKILL.md", 0, 1),
@@ -422,6 +450,12 @@ def test_other_files_of_the_same_name_are_not_the_brain(session: Session, phases
         ("sed SKILL.md notes.md", 0, 1),
         ("awk -F : SKILL.md notes.md", 0, 1),
         ("grep -f SKILL.md notes.md", 0, 1),
+        ("grep -ne SKILL.md notes.md", 0, 1),
+        ("grep --regexp=SKILL.md notes.md", 0, 1),
+        ("grep -rl 'SKILL.md' . | head -5", 0, 1),
+        ("find . -name '*.md' | xargs grep -l SKILL.md", 0, 1),
+        ("git grep -n SKILL.md", 0, 1),
+        ("awk '$2 == \"SKILL.md\"' notes.md", 0, 1),
         # the name as the file
         ("grep -rnA 5 Rules SKILL.md", 1, 0),
         ("grep -ne Rules SKILL.md", 1, 0),
@@ -431,6 +465,14 @@ def test_other_files_of_the_same_name_are_not_the_brain(session: Session, phases
         ("sed -n -e 1,5p SKILL.md", 1, 0),
         ("awk -v n=3 'NR<n' SKILL.md", 1, 0),
         ("grep SKILL.md SKILL.md", 1, 0),
+        ("grep SKILL.md notes.md; cat SKILL.md", 1, 0),
+        ("grep SKILL.md notes.md; cd knowledge-base && cat ../SKILL.md", 1, 0),
+        ("cd knowledge-base; cat ../SKILL.md # it's here", 1, 0),
+        ("cd knowledge-base; cat /elsewhere/SKILL.md # it's here", 0, 0),
+        ("grep --regex=Rules SKILL.md", 1, 0),
+        ("grep -r Rules --include SKILL.md .", 1, 0),
+        ("sed -l p SKILL.md", 1, 0),
+        ("awk 'BEGIN{while((getline l < \"SKILL.md\")>0) print l}'", 1, 0),
         ("head -n 40 -- SKILL.md", 1, 0),
     ],
 )
@@ -466,7 +508,7 @@ def test_a_run_that_read_lines_we_cannot_name_is_not_said_to_have_read_none(
     assert (summed["runs_opened"], summed["runs_left_out"], summed["sections"]) == (1, {"unplaced": 1}, [])
     text = brain_reads.describe(doc)
     assert "SKILL.md: opened in 1 of 1, lines read not known" in text
-    assert "1 run left out of the line and section figures: read it through a shell command" in text
+    assert "1 run left out of the line and section figures: read it, or may have, through a shell command" in text
     assert "0/1" not in text
 
 
@@ -706,7 +748,8 @@ def test_a_row_something_else_wrote_shows_no_text_of_its_own(session: Session, p
     (mode,) = doc["modes"]
     assert (mode["mode"], mode["runs"], mode["unknown"]) == ("other", 2, {"error": 1})
     (file,) = mode["files"]
-    assert file["other"] == {"sections": 1, "lines": 5, "read": 2}
+    assert file["other"] == {"sections": 1, "lines": 5, "read": 2, "most_lines": 5}
+    assert "in no section Scout ships: median 2 of 5 lines read, at most 5 lines in a run" in text
     assert file["session"]["full_reads"] == 0 and file["sections"] == []
 
 
@@ -725,7 +768,7 @@ def test_forged_figures_are_held_to_what_a_run_can_do(session: Session, phases: 
     assert mode["mode"] == "other" and summed["runs"] == 2
     (section,) = summed["sections"]
     assert (section["lines"], section["median_share_read"], section["runs_read_by_subagents_only"]) == (2, 1.0, 2)
-    assert summed["other"] == {"sections": 1, "lines": 1, "read": 1}
+    assert summed["other"] == {"sections": 1, "lines": 1, "read": 1, "most_lines": 1}
     (ledger,) = brain_reads.for_ledger(session.vault, since=STARTED)[RUN_ID]["files"]
     assert (ledger["lines"], ledger["lines_read"], ledger["lines_read_by_subagents_only"]) == (9, 9, 9)
 
