@@ -65,7 +65,7 @@ def run_dict(row: OutcomeRow, reads: dict | None = None) -> dict:
         # ok | failed | skipped_* (health.SKIP_OUTCOMES); a client treats an unknown value as "failed".
         "outcome": row.outcome,
         # Why: "ok", a failure class (timeout, rate_limited, oauth_expired, auth_race, org_settings,
-        # start_timeout, network, budget, git_lock, unknown)
+        # start_timeout, engine_unreachable, network, budget, git_lock, unknown)
         # or a skip's cause (gates_unsafe_*, lease_held, lease_unavailable).
         "failure_class": _match(row.failure_class, _CLASS_RE),
         "resets_at": iso_z(row.resets_at) if row.resets_at else None,

@@ -15,6 +15,8 @@ local_only:
     - ".scout-inbox/agents/**"    # what the owner's agents proposed (#550): untrusted, never synced
   default:           # no user content by default (D6). The overlay adds paths with
                      # `local_only_add:`; the link step adds trading/brokerage paths there.
+                     # A path the owner declined goes to `local_only_declined:`, which only
+                     # stops the question: it keeps nothing home and confirms no sync.
     - ".scout-inbox/agents/**"    # also here (it is in `always` too): `default` is what Agnes is told and
                                   # enforces for every clone (host_local_only_paths); `always` keeps it plumbing
   sync_allow:        # carve-outs from .scout-state/

@@ -133,6 +133,7 @@ def test_every_signal_is_in_a_connector_fixture(scenario) -> None:
         ("gh", "*", {"argv": "pr list --repo example-org/api --state merged --json number"}, '"number": 57'),
         ("gh", "*", {"argv": "search prs --author @me --merged --json number,url"}, '"number": 57'),
         ("gh", "*", {"argv": "pr list --author @me --json number"}, "[]"),  # nothing open
+        ("gh", "*", {"argv": "search prs --author @me --state open --json number"}, "[]"),
         ("linear", "get_issue", {"id": "PROJ-1240"}, '"name": "Done"'),
         ("linear", "list_comments", {"issueId": "PROJ-1240"}, "Turned off the nightly PDF job"),
         ("calendar", "gcal_list_events", {"timeMin": "x"}, "Report builder weekly sync"),

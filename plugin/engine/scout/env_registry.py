@@ -803,6 +803,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/run-outcome.sh.tmpl",),
     ),
     _v(
+        "SCOUT_RUN_FAILURE_TIMEOUT_S",
+        "Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it.",
+        default="`60`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl", "templates/scripts/run-outcome.sh.tmpl"),
+    ),
+    _v(
         "SCOUT_RUN_ID",
         (
             "The run's id, written on its run-ledger, run-events, connector-call, session-token and error-log rows. "

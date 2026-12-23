@@ -11,12 +11,15 @@ Three things an existing vault needs once ``visibility`` means something:
 (b) **Private links in shared files.** Lines of files classed ``shared``
     (``drafts/**``, a declared ``federation_scope``) that link or name a private
     note, reported as file + line numbers only (:func:`private_links_in_shared`).
-(c) **The link step.** Trading/brokerage folders, which stay on the laptop
-    (D6), proposed by :func:`local_only_proposals` and written to
-    ``scout-config.yaml → privacy.local_only_add`` by :func:`add_local_only`
-    with the owner present.
+(c) **The link step.** Trading/brokerage folders and root-level files, which
+    stay on the laptop (D6), proposed by :func:`report` and
+    written to ``scout-config.yaml → privacy.local_only_add`` by
+    :func:`add_local_only` with the owner present. A "no" goes to
+    ``privacy.local_only_declined`` (:func:`decline_local_only`, #508), so the
+    same path isn't proposed again. That list only silences the question: it
+    grants nothing, and the consent marker and the sync checks still count the path.
 
-:func:`report` is read-only. The two writers refuse a headless caller
+:func:`report` is read-only. The writers refuse a headless caller
 (:func:`headless_reason`); ``/scout-update`` asks the owner per note and per
 path and then calls them through ``scoutctl bootstrap privacy-migrate``. The
 upgrade pipeline only prints the report (``bootstrap._stage_privacy_report``).
@@ -52,6 +55,7 @@ from scout.kb.lint_config import glob_match
 from scout.kb.outbound import PrivateTerms, find_mentions, private_terms
 from scout.kb.privacy import (
     VISIBILITIES,
+    Policy,
     classifier_block,
     load_config_yaml,
     load_frontmatter_yaml,
@@ -65,7 +69,7 @@ from scout.yaml_safe import load_yaml, yaml_problem
 
 Outcome = Literal["rewritten", "unchanged", "refused"]
 
-# Folder-name words that mark trading/brokerage data (D6). A folder matches when
+# Name words that mark trading/brokerage data (D6). A folder or root-level file matches when
 # one of its name's words (split on `-`, `_`, `.`, spaces) is one of these.
 TRADING_WORDS = frozenset(
     {
@@ -81,6 +85,8 @@ TRADING_WORDS = frozenset(
         "portfolios",
     }
 )
+ADD_KEY = "local_only_add"
+DECLINED_KEY = "local_only_declined"
 _WORD_SPLIT = re.compile(r"[-_.\s]+")
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 _VISIBILITY_LINE = re.compile(r"^(visibility[ \t]*:[ \t]*)(.*?)(\r?\n)?$", re.DOTALL)
@@ -253,15 +259,14 @@ def _trading_name(name: str) -> bool:
     return any(w in TRADING_WORDS for w in _WORD_SPLIT.split(name.casefold()) if w)
 
 
-def local_only_proposals(vault: Path) -> list[str]:
-    """``<folder>/**`` globs for trading/brokerage folders not already local-only. Sorted.
+def trading_folders(vault: Path, policy: Policy) -> list[str]:
+    """``<folder>/**`` globs for trading/brokerage folders that aren't local-only, declined or not. Sorted.
 
     Hidden folders (machine plumbing, already local-only or deliberately synced)
-    and symlinks aren't walked; a matching folder's subfolders aren't proposed
+    and symlinks aren't walked; a matching folder's subfolders aren't listed
     on their own.
     """
     root = vault.resolve()
-    policy = load_policy(root)
     covered = (*policy.local_only, *policy.local_only_always)
     out: list[str] = []
     for dirpath, dirnames, _files in os.walk(root, followlinks=False):
@@ -278,6 +283,51 @@ def local_only_proposals(vault: Path) -> list[str]:
             keep.append(d)
         dirnames[:] = keep
     return sorted(out)
+
+
+def _trading_root_files(vault: Path, policy: Policy) -> list[str]:
+    """Files at the vault's root named like trading/brokerage data (``TRADING.md``) that aren't local-only.
+
+    Only the root: a run writes notes deeper down all the time, and one about a
+    portfolio of projects isn't a question for the owner.
+    """
+    root = vault.resolve()
+    covered = (*policy.local_only, *policy.local_only_always)
+    return sorted(
+        p.name
+        for p in root.iterdir()
+        if not p.name.startswith(".")
+        and _trading_name(p.name)
+        and p.is_file()
+        and not any(glob_match(g, p.name) for g in covered)
+    )
+
+
+def declined_globs(vault: Path) -> list[str]:
+    """``scout-config.yaml → privacy.local_only_declined``. Anything but a list of globs counts as empty: ask."""
+    config = paths.config_path(vault.resolve())
+    try:
+        data = load_yaml(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return []
+    privacy = data.get("privacy") if isinstance(data, dict) else None
+    declined = privacy.get(DECLINED_KEY) if isinstance(privacy, dict) else None
+    if not isinstance(declined, list) or not all(isinstance(g, str) for g in declined):
+        return []
+    return list(declined)
+
+
+def _local_only_answers(vault: Path) -> tuple[list[str], list[str]]:
+    """Trading/brokerage folders and root files that aren't local-only: ``(not answered yet, declined)``."""
+    policy = load_policy(vault.resolve())
+    declined = declined_globs(vault)
+    asked: list[str] = []
+    refused: list[str] = []
+    for found in sorted([*trading_folders(vault, policy), *_trading_root_files(vault, policy)]):
+        inside = f"{found[:-2]}x" if found.endswith("/**") else found
+        hit = any(g == found or glob_match(g, inside) for g in declined)
+        (refused if hit else asked).append(found)
+    return asked, refused
 
 
 def _check_glob(glob: str) -> str:
@@ -301,8 +351,8 @@ def _filler(line: str) -> bool:
     return not line.strip() or line.lstrip().startswith("#")
 
 
-def _insert_globs(text: str, new: list[str]) -> str | None:
-    """``text`` with ``new`` appended to ``privacy.local_only_add``, edited in place; None when the
+def _insert_globs(text: str, new: list[str], name: str = ADD_KEY) -> str | None:
+    """``text`` with ``new`` appended to the ``privacy:`` list ``name``, edited in place; None when the
     layout isn't one this handles (the caller then falls back to a block re-dump)."""
     eol = _eol(text)
     lines = text.splitlines(keepends=True)
@@ -313,7 +363,7 @@ def _insert_globs(text: str, new: list[str]) -> str | None:
             return None  # `privacy: {...}` and friends
         head = text if not text or text.endswith(("\n", "\r")) else text + eol
         items = "".join(f"    - {json.dumps(g)}{eol}" for g in new)
-        return f"{head}privacy:{eol}  local_only_add:{eol}{items}"
+        return f"{head}privacy:{eol}  {name}:{eol}{items}"
     end = p + 1
     while end < len(lines) and (_filler(lines[end]) or _indent(lines[end]) > 0):
         end += 1
@@ -321,8 +371,8 @@ def _insert_globs(text: str, new: list[str]) -> str | None:
     if not body:
         return None
     child = _indent(lines[body[0]])
-    any_key = re.compile(" " * child + r"local_only_add[ \t]*:")
-    key = re.compile(" " * child + r"local_only_add[ \t]*:[ \t]*(#.*)?\r?\n?$")
+    any_key = re.compile(" " * child + name + r"[ \t]*:")
+    key = re.compile(" " * child + name + r"[ \t]*:[ \t]*(#.*)?\r?\n?$")
     found = [i for i in body if any_key.match(lines[i])]
     if len(found) > 1 or (found and not key.match(lines[found[0]])):
         return None  # an inline value (`[]`, `~`, a flow list) or a duplicate: re-dump the block
@@ -332,7 +382,7 @@ def _insert_globs(text: str, new: list[str]) -> str | None:
         if not lines[last].endswith(("\n", "\r")):
             lines[last] += eol
         items = "".join(f"{' ' * (child + 2)}- {json.dumps(g)}{eol}" for g in new)
-        lines.insert(last + 1, f"{' ' * child}local_only_add:{eol}{items}")
+        lines.insert(last + 1, f"{' ' * child}{name}:{eol}{items}")
         return "".join(lines)
     # The key's own lines: the run right after it that is deeper, or a `- ` item at its indent.
     run: list[int] = []
@@ -360,6 +410,25 @@ def add_local_only(vault: Path, globs: Iterable[str]) -> list[str]:
     re-dump the bootstrap uses for odd layouts. ``ValueError`` for a bad glob or
     a ``scout-config.yaml`` / ``privacy:`` block that isn't a mapping.
     """
+    return _append_globs(vault, globs, ADD_KEY)
+
+
+def decline_local_only(vault: Path, globs: Iterable[str]) -> list[str]:
+    """Record the owner's "no" to ``globs`` in ``privacy.local_only_declined``; return the ones added.
+
+    Only what the link step proposes now can be declined (one already declined is
+    skipped), so a typo or a broad glob can't silence a question nobody was
+    asked. ``ValueError`` otherwise, and as :func:`add_local_only`.
+    """
+    wanted = list(dict.fromkeys(_check_glob(g) for g in globs))
+    asked, refused = _local_only_answers(vault)
+    if unknown := [g for g in wanted if g not in asked and g not in refused]:
+        raise ValueError(f"not a current local-only proposal: {', '.join(map(repr, unknown))}")
+    return _append_globs(vault, [g for g in wanted if g in asked], DECLINED_KEY)
+
+
+def _append_globs(vault: Path, globs: Iterable[str], name: str) -> list[str]:
+    """:func:`add_local_only` for the ``privacy:`` list ``name``."""
     from scout.scripts.bootstrap import _dump_keeping_comments  # bootstrap imports this module
 
     wanted = list(dict.fromkeys(_check_glob(g) for g in globs))
@@ -379,27 +448,27 @@ def add_local_only(vault: Path, globs: Iterable[str]) -> list[str]:
         privacy = {}
     if not isinstance(privacy, dict):
         raise ValueError("scout-config.yaml → privacy isn't a mapping; fix it by hand first")
-    existing = privacy.get("local_only_add")
+    existing = privacy.get(name)
     if existing is None:
         existing = []
     if not isinstance(existing, list) or not all(isinstance(g, str) for g in existing):
-        raise ValueError("scout-config.yaml → privacy.local_only_add isn't a list of globs; fix it by hand first")
+        raise ValueError(f"scout-config.yaml → privacy.{name} isn't a list of globs; fix it by hand first")
     new = [g for g in wanted if g not in existing]
     if not new:
         return []
     want = dict(data)
-    want["privacy"] = {**privacy, "local_only_add": [*existing, *new]}
+    want["privacy"] = {**privacy, name: [*existing, *new]}
 
-    result = _insert_globs(text, new)
+    result = _insert_globs(text, new, name)
     if result is None or _load(result) != want:
         print(
-            "warning: scout-config.yaml → privacy.local_only_add couldn't be edited in place; "
+            f"warning: scout-config.yaml → privacy.{name} couldn't be edited in place; "
             "the privacy: block was rewritten and comments inside it may be lost",
             file=sys.stderr,
         )
         result = _dump_keeping_comments(text, want)
     if _load(result) != want:
-        raise RuntimeError("could not write scout-config.yaml → privacy.local_only_add")
+        raise RuntimeError(f"could not write scout-config.yaml → privacy.{name}")
     _atomic_write_bytes(config, result.encode("utf-8"))  # a symlink there, dangling or not, is replaced
     return new
 
@@ -437,6 +506,8 @@ class MigrationReport:
     visibility_values: list[str] = field(default_factory=list)
     private_links: list[tuple[str, list[int]]] = field(default_factory=list)
     local_only_proposals: list[str] = field(default_factory=list)
+    # Declined earlier and still not local-only: never asked about again, but still what the owner decided on.
+    local_only_declined: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.visibility_values or self.private_links or self.local_only_proposals)
@@ -447,6 +518,8 @@ class MigrationReport:
             self,
             visibility_values=[p for p in self.visibility_values if p not in hidden],
             private_links=[(p, lines) for p, lines in self.private_links if p not in hidden],
+            local_only_proposals=[p for p in self.local_only_proposals if p not in hidden],
+            local_only_declined=[p for p in self.local_only_declined if p not in hidden],
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -454,6 +527,7 @@ class MigrationReport:
             "visibility_values": list(self.visibility_values),
             "private_links": [{"path": p, "lines": list(ls)} for p, ls in self.private_links],
             "local_only_proposals": list(self.local_only_proposals),
+            "local_only_declined": list(self.local_only_declined),
         }
 
     def lines(self) -> list[str]:
@@ -479,9 +553,12 @@ class MigrationReport:
                 out.append(f"  {p}: line{'s' if len(ls) > 1 else ''} {', '.join(str(n) for n in ls)}")
             out.append("  remove the reference, or allow one with %%privacy:allow <slug>%% on that line")
         if self.local_only_proposals:
-            out.append("local-only: trading/brokerage folders that would stay on this computer (not written):")
+            out.append(
+                "local-only: trading/brokerage folders and files that would stay on this computer (not written):"
+            )
             out += [f"  {g}" for g in self.local_only_proposals]
-            out.append("  with the owner's OK: scoutctl bootstrap privacy-migrate --local-only '<glob>'")
+            out.append("  with the owner's OK: scoutctl bootstrap privacy-migrate --local-only '<path>'")
+            out.append("  if the owner says no: scoutctl bootstrap privacy-migrate --decline-local-only '<path>'")
         return out
 
 
@@ -491,10 +568,12 @@ def report(vault: Path, *, persist: bool = True) -> MigrationReport:
     ``persist=False`` also leaves the privacy index (``.scout-cache/``) alone,
     so the pass changes no file at all (the upgrade stage passes it).
     """
+    asked, declined = _local_only_answers(vault)
     return MigrationReport(
         visibility_values=odd_visibility_notes(vault, persist=persist),
         private_links=private_links_in_shared(vault, persist=persist),
-        local_only_proposals=local_only_proposals(vault),
+        local_only_proposals=asked,
+        local_only_declined=declined,
     )
 
 
@@ -518,10 +597,14 @@ def decision_sha256(rep: MigrationReport) -> str:
     list sorted. ``private_links`` is left out on purpose: it is informational
     (nothing to approve), and it changes whenever a draft is edited, which must
     not invalidate the owner's consent. A new legacy-visibility note or a new
-    trading folder changes the hash, so the owner is asked again.
+    trading folder changes the hash, so the owner is asked again. A declined
+    folder still counts, so recording the "no" changes nothing here. Root-level
+    files are left out: repo link and sync check those themselves
+    (``repo_sync.trading_gate``), so finding one mustn't stop a linked vault's sync.
     """
+    folders = [g for g in (*rep.local_only_proposals, *rep.local_only_declined) if g.endswith("/**")]
     decided = {
-        "local_only_proposals": sorted(rep.local_only_proposals),
+        "local_only_proposals": sorted(folders),
         "visibility_values": sorted(rep.visibility_values),
     }
     canonical = json.dumps(decided, sort_keys=True, separators=(",", ":"))
@@ -551,8 +634,8 @@ def accept(vault: Path) -> dict[str, Any]:
 
     A declined proposal is the owner's decision, so accepting after a "no" is
     valid. The decline is recorded rather than silent: ``declined_local_only``
-    lists the local-only proposals still outstanding at acceptance (the ones the
-    owner said no to). A host (e.g. Agnes R1) may require
+    lists the trading/brokerage paths still not local-only at acceptance (the ones
+    the owner said no to, now or before). A host (e.g. Agnes R1) may require
     ``declined_local_only == []`` before linking the vault.
     """
     from scout import __version__
@@ -563,7 +646,7 @@ def accept(vault: Path) -> dict[str, Any]:
         "engine_version": __version__,
         "accepted_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "report_sha256": decision_sha256(rep),
-        "declined_local_only": sorted(rep.local_only_proposals),
+        "declined_local_only": sorted([*rep.local_only_proposals, *rep.local_only_declined]),
     }
     _write_private(marker_path(vault), (json.dumps(marker, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     return marker
@@ -591,7 +674,7 @@ def acceptance(vault: Path, rep: MigrationReport) -> dict[str, Any] | None:
     ``current`` is true only when the marker's hash equals :func:`decision_sha256`
     of ``rep`` (the report as it is now). False means the owner must be asked again.
     ``declined_local_only`` is what the owner declined at acceptance;
-    ``outstanding_local_only`` is the live proposal list. A host may require
+    ``outstanding_local_only`` is the live list, declined ones included: what would sync now. A host may require
     ``declined_local_only == []`` before linking.
     """
     marker = read_marker(vault)
@@ -600,7 +683,7 @@ def acceptance(vault: Path, rep: MigrationReport) -> dict[str, Any] | None:
     out: dict[str, Any] = {k: marker[k] for k in _MARKER_STRINGS}
     out["current"] = marker["report_sha256"] == decision_sha256(rep)
     out["declined_local_only"] = list(marker["declined_local_only"])
-    out["outstanding_local_only"] = list(rep.local_only_proposals)
+    out["outstanding_local_only"] = sorted([*rep.local_only_proposals, *rep.local_only_declined])
     return out
 
 
