@@ -92,7 +92,7 @@ def test_the_day_of_action_items_parses_and_passes_its_checks(built: tuple[Path,
     html = render(path)
     assert "Send the gateway capacity numbers" in html
     row = re.search(r"<tr><td>15:00</td>.*?</tr>", html)
-    assert row is not None and row.group().count("<td>") == 4 and f"platform-sync/{day}" in row.group()
+    assert row is not None and row.group().count("<td>") == 4 and f">{day}<" in row.group()
 
 
 def test_every_meeting_in_the_list_has_its_notes(built: tuple[Path, date]) -> None:
