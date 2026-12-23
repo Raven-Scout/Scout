@@ -9904,7 +9904,7 @@ def _register_inbox() -> None:
     inbox_app.add_typer(review_app, name="review")
 
     def _show_item(item: object) -> None:
-        from scout.delegate_review import Item
+        from scout.delegate_review import Item, shown
 
         assert isinstance(item, Item)
         what = item.kind if item.op is None else f"{item.kind} {item.op} [#{item.tag}] {item.date}"
@@ -9920,7 +9920,7 @@ def _register_inbox() -> None:
 
             typer.echo(f"  who reads the note now: {readers_text(item.audience)}")
         if item.look_alikes:
-            typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(item.look_alikes)}")
+            typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(map(shown, item.look_alikes))}")
         for line in item.text.split("\n"):
             typer.echo(f"  | {line}")
 

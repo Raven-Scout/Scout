@@ -191,3 +191,11 @@ def test_a_kb_root_spelled_through_the_alias_still_walks(linked: Path) -> None:
     for entity in via_alias.entities.values():
         assert entity["_label"]["path"].startswith("knowledge-base/")
         assert not _through_link(entity["_label"]["path"])
+
+
+def test_a_listing_leaves_out_plumbing_in_any_letter_case(plain: Path) -> None:
+    scope = Scope(load_policy(plain))
+    assert scope.skip_dir(".Scout-Cache") and scope.skip_dir(".SCOUT-LOGS/2026")
+    assert scope.skip_file(".ENV.local") and scope.skip_file(".Scout-State/other.json")
+    assert not scope.skip_file(".scout-state/schedule.yaml")
+    assert scope.skip_file(".scout-state/Schedule.yaml")  # the carve-out is for that spelling only
