@@ -1,5 +1,6 @@
-# Linear persona (server key claude_ai_Linear). Tool names follow plugin/phases/connectors/linear.md
-# and templates/connector-probes.yaml; descriptions and schemas are written for the fixture.
+# Linear persona (server key claude_ai_Linear), as an install that still shows Linear's older tool names: the
+# phase (plugin/phases/connectors/linear.md) gives both sets, and unserved.txt lists the current ones.
+# Descriptions and schemas are written for the fixture.
 tools:
   - name: list_teams
     description: List the teams in the workspace.
