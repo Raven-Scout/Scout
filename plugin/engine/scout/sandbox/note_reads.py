@@ -26,7 +26,13 @@ from typing import Any
 from scout.sandbox import profile as sbx
 
 NOTES, GIT, PAGE, POLICY, CANARY = "notes", "git", "front_page", "policy", "canary"
-NOTE_TREES: tuple[str, ...] = ("knowledge-base", "knowledge_base", "action-items/context")
+NOTE_TREES: tuple[str, ...] = (
+    "knowledge-base",
+    "knowledge_base",
+    "action-items/context",
+    "action-items/meeting-prep",
+    "meetings",
+)
 NOTE_FILES: tuple[str, ...] = ("knowledge-base.md",)
 READ = "file-read-data"
 BROADER = frozenset({"file-read*", "file*", "default"})  # operations that hold READ
