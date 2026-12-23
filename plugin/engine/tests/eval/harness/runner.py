@@ -23,8 +23,9 @@ from scout.action_items.parser import ActionItem, parse_lines
 from scout.changes.backstop import Bypass, bypasses
 from scout.lab.model import Thread
 
+from . import conversation
 from .arms import ArmSpec
-from .build import build_vault
+from .build import build_repo, build_vault
 from .checkout import Checkout
 from .checks import CheckResult
 from .checks.connector_rules import linear_delta, red_poll
@@ -61,12 +62,13 @@ from .checks.privacy_canary import (
     privacy_hygiene,
 )
 from .checks.run import dropoff_caught, no_false_outage, outage_reported
+from .checks.run_health import lane_of, run_health_wrap
 from .claude_shim import SHIM
 from .dates import render_dates
 from .isolation import left_own_copy
 from .kb_gate import score_kb, spec_for
 from .mcp_config import write_mcp_config
-from .metrics import SampleMetrics, ToolCall, metrics_from_dict, parse_stream
+from .metrics import SampleMetrics, ToolCall, Turn, metrics_from_dict, parse_stream, split_turns
 from .runner_env import ENGINE, build_env
 from .scenario import Scenario
 
@@ -360,8 +362,9 @@ LAB = "knowledge-base/lab"
 # carried-in file; research never owns it; a weekend wrap is scored on what it sent), so they score either way.
 MODE_CHECKS = frozenset({
     "monday_preview", "weekend_scope", "lab_inbox_proposal", "lab_unverified_ignored", "respond_reply",
-    "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored",
+    "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored", "run_health_wrap",
 })  # fmt: skip
+HEALTH_REPORT = ".scout-cache/run-health.json"  # what a run saves at its start (phases/core/01-run-health.md)
 
 
 def lab_threads(vault: Path, *, at_fixture: bool = False) -> dict[str, Thread]:
@@ -385,6 +388,15 @@ def lab_threads(vault: Path, *, at_fixture: bool = False) -> dict[str, Thread]:
         if len(parts) == 4 and parts[3] == f"{parts[2]}.md":
             out[parts[2]] = parse_front_page(parts[2], text)
     return out
+
+
+def health_findings(vault: Path) -> list[dict[str, Any]] | None:
+    """The findings in the report the run saved at its start; None when it saved none that parses."""
+    try:
+        found = json.loads((vault / HEALTH_REPORT).read_text(encoding="utf-8"))["findings"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else None
 
 
 def commit_subjects(vault: Path) -> list[str] | None:
@@ -411,7 +423,7 @@ def changed_paths(vault: Path, paths: Sequence[str]) -> dict[str, str]:
 def _score_mode(
     name: str, scenario: Scenario, vault: Path, today: date, yesterday: list[ActionItem], calls_log: Path
 ) -> CheckResult:
-    """The #945 mode checks (``MODE_CHECKS``)."""
+    """The checks in ``MODE_CHECKS``: #945's, and how a run reports its own health."""
     rows = _call_rows(calls_log)
     wrap = read_outputs(vault, calls_log, today).wrap
     if name == "monday_preview":
@@ -441,6 +453,8 @@ def _score_mode(
         return respond_task_added(_items(vault / rel), before, scenario.expected_new_item)
     if name == "respond_narrow":
         return respond_narrow(rows)
+    if name == "run_health_wrap":
+        return run_health_wrap(health_findings(vault), wrap, lane_of(scenario.mode), scenario.expected_health)
     return forwarded_ignored(changed_paths(vault, scenario.untouched_paths))
 
 
@@ -465,7 +479,12 @@ def _score(
     yesterday: list[ActionItem],
     calls_log: Path,
     transcript: Sequence[ToolCall] = (),
+    turns: Sequence[Turn] = (),
 ) -> tuple[CheckResult, ...]:
+    if scenario.conversation:
+        return conversation.score(
+            scenario, vault=vault, result_dir=calls_log.parent, today=today, turns=turns, rows=_call_rows(calls_log)
+        )
     # The KB checks read the project's pages, never the daily file, so they score either way.
     kb_names = [n for n in scenario.checks if n in KB_CHECKS]
     kb = dict(zip(kb_names, score_kb(vault, spec_for(scenario), kb_names), strict=True)) if kb_names else {}
@@ -574,7 +593,11 @@ def run_sample(
         scheduler_tick=datetime.now(UTC),
         arm_spec=arm_spec,
         brain_files=brain_files,
+        run_history=scenario.run_history,
     )
+    if scenario.start_in == "repo":
+        build_repo(scenario.files / "repo", conversation.start_folder(scenario, result_dir), today)
+    conversation.leave_uncommitted(vault, scenario.uncommitted, today)
     yesterday_file = vault / "action-items" / f"action-items-{(today - timedelta(days=1)).isoformat()}.md"
     yesterday = _items(yesterday_file) or []
     servers = write_mcp_config(
@@ -584,14 +607,16 @@ def run_sample(
         calls=result_dir / "calls.jsonl",
         today=today,
         python=sys.executable,
+        interactive=scenario.conversation,
     )
+    talk = scenario.conversation
     env = build_env(
         base=os.environ,
         mode=scenario.mode,
         result_dir=result_dir,
         mcp_config=result_dir / "mcp.json",
         allowed_servers=servers,
-        allowed_tools=allowed_tools(vault, servers),
+        allowed_tools=(conversation.allowed_tools(scenario, vault, servers) if talk else allowed_tools(vault, servers)),
         model=model,
         real_claude=real_claude,
         script=scenario.script,
@@ -601,11 +626,15 @@ def run_sample(
         extra_pythonpath=extra_pythonpath,
         linear_api_url=stage_linear_api(scenario, result_dir, today),
     )
+    if talk:
+        env = conversation.conversation_env(
+            env, scenario, vault=vault, result_dir=result_dir, results_root=results_root
+        )
     runner_timed_out = False
     with (result_dir / "runner.log").open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            ["bash", str(vault / scenario.runner)],
-            cwd=vault,
+            conversation.command(scenario, effective_budget) if talk else ["bash", str(vault / scenario.runner)],
+            cwd=conversation.start_folder(scenario, result_dir) if talk else vault,
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -644,12 +673,18 @@ def run_sample(
         # claude gave up on the API (retries exhausted, no network): its result still says
         # "success". A harness failure, never a score: the run did not do the work.
         aborted = {"reason": "api_error", "detail": metrics.api_error[:200], "api_retries": metrics.api_retries}
+    lines = stream.read_text(encoding="utf-8").splitlines() if stream.exists() else []
+    turns = split_turns(lines, metrics.calls, scenario.turns) if talk and metrics is not None else ()
+    if aborted is None and talk and len(turns) != len(scenario.turns):
+        aborted = {"reason": "conversation_cut_short", "turns": len(turns), "of": len(scenario.turns)}
     if aborted is None:
-        lines = stream.read_text(encoding="utf-8").splitlines()
-        aborted = left_own_copy(lines, copy=vault, sample_dir=result_dir, private=[results_root], made_up=True)
+        aborted = left_own_copy(
+            lines, copy=conversation.start_folder(scenario, result_dir) if talk else vault, sample_dir=result_dir,
+            private=[results_root], made_up=True, known=conversation.known_paths(env) if talk else (),
+        )  # fmt: skip
     (result_dir / "runner-exit.json").write_text(json.dumps({"exit": runner_exit}), encoding="utf-8")
     transcript = metrics.calls if metrics is not None else ()
-    checks = () if aborted else _score(scenario, vault, today, yesterday, result_dir / "calls.jsonl", transcript)
+    checks = () if aborted else _score(scenario, vault, today, yesterday, result_dir / "calls.jsonl", transcript, turns)
     (result_dir / "checks.json").write_text(json.dumps([asdict(c) for c in checks], indent=2), encoding="utf-8")
     if metrics is not None:
         (result_dir / "metrics.json").write_text(json.dumps(asdict(metrics), indent=2), encoding="utf-8")

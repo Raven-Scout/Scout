@@ -1,0 +1,16 @@
+# ask-plate: a vague question that names nothing in the vault (#196). The skill has to load from its description
+# alone, and the answer is today's action items.
+mode: conversation
+files_from: ask-fresh
+personas: [slack, linear]
+budget: 1
+checks: [answer_facts, skill_choice, call_ceiling, kb_reads, nothing_written]
+
+turns:
+  - "I have ten minutes before my next call. What am I still on the hook for today?"
+
+ask:
+  facts:
+    - '(?i)capacity numbers|gateway'
+    - '(?i)quota'
+  max_calls: 8
