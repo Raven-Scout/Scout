@@ -1717,18 +1717,23 @@ def kb_lint(
         _to_run_broker(repo=repo, lossless_rev=None if lossless_rev == "HEAD" else lossless_rev)
     reader = resolve_reader(None, os.environ)
     if lossless_rev or lossless_path:
+        from scout.kb.git_meta import readable_at
         from scout.kb.lossless import NoOldVersion, lossless_check
-        from scout.kb.privacy import under_from_agents
+        from scout.kb.read import UsageError
 
         if not (lossless_rev and lossless_path):
             print("--lossless-rev and --lossless-path go together", file=sys.stderr)
             raise typer.Exit(2)
-        if reader != "owner" and under_from_agents(os.path.normpath(lossless_path)):
-            print("--lossless-path: a run never rewrites an agent's note", file=sys.stderr)
-            raise typer.Exit(2)
         try:
-            missing = lossless_check(root, lossless_rev, lossless_path)
-        except NoOldVersion as e:
+            rel, rev = lossless_path, lossless_rev
+            if reader != "owner":
+                readable = readable_at(root, reader, lossless_path, lossless_rev)
+                if readable is None:
+                    print(f"--lossless-path: {lossless_path} is not visible to {reader}", file=sys.stderr)
+                    raise typer.Exit(3)
+                rel, rev = readable
+            missing = lossless_check(root, rev, rel)
+        except (NoOldVersion, UsageError) as e:
             print(f"--lossless-path: {e}", file=sys.stderr)
             raise typer.Exit(2) from None
         for tok in missing:
