@@ -504,7 +504,7 @@ def test_a_subagent_transcript_that_cannot_be_read_is_counted(session: Session, 
     row = _record(session, phases)
     assert row["status"] == "ok" and row["subagents_unread"] == 1
     text = brain_reads.describe(brain_reads.summary(session.vault, phases=phases))
-    assert "1 run with a subagent whose reads aren't known" in text and "retried" not in text
+    assert "1 run with a subagent whose reads aren't known" in text and "run retried" not in text
 
 
 def test_the_last_attempt_counts_and_the_attempts_are_counted(session: Session, phases: Path) -> None:

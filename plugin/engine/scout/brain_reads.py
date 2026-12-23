@@ -239,12 +239,13 @@ _READERS = frozenset(
 )
 # Of those, the ones whose first operand is a pattern or a script, unless an option gave it: the letters of the
 # options that give it, of the others that take a value, and the long options that take one.
-_GREP = ("ef", "ABCDdgmt", ("after-context", "before-context", "context", "max-count", "directories", "devices"))
+_CONTEXT = ("after-context", "before-context", "context", "max-count")
+_GREP = ("ef", "ABCDdgmt", (*_CONTEXT, "include", "exclude", "exclude-dir", "directories", "devices", "binary-files"))
 _SED = ("ef", "l", ("line-length",))
 _AWK = ("fe", "Fvi", ("field-separator", "assign", "include"))
 _SCRIPT_FIRST: dict[str, tuple[str, str, tuple[str, ...]]] = {
     **dict.fromkeys(("grep", "egrep", "fgrep", "ugrep"), _GREP),
-    "rg": ("ef", "ABCEMTdgjmrt", (*_GREP[2], "glob", "iglob", "type", "type-not", "replace", "max-depth", "threads")),
+    "rg": ("ef", "ABCEMTdgjmrt", (*_CONTEXT, "glob", "iglob", "type", "type-not", "replace", "max-depth", "threads")),
     "sed": _SED,
     **dict.fromkeys(("awk", "gawk"), _AWK),
 }
