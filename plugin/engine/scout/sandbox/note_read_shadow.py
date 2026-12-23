@@ -5,8 +5,11 @@ kernel's log under a tag of the run's own (:func:`scout.sandbox.note_reads.with_
 sandbox, follows that log for the run and counts: by program, kind of store, and file or listing. :class:`Recorder` is
 the broker's side; :func:`tighten` is ``broker profile``'s.
 
-One JSON row per run, in the brokers' owner folder, which a run can't write. It holds counts, program names and reasons:
-never a path, a note's name or a command.
+One JSON row per run, in the brokers' owner folder, which a run can't write. For each run it saves how many reads there
+were, by kind of store and by file or listing, along with the run's id and times, a status and fixed reasons, and the
+names of programs installed in the Mac's usual program folders (anything else is ``other``, and any Python is
+``python``). A reason can include an error's type, such as ``OSError``, never its text. The row also counts the
+recorder's own test reads. It never saves a path, a note's name or a command.
 
 **The counts are a minimum.** The kernel doesn't report every read. Measured on one Mac (macOS 26.5.2): some programs
 that Apple doesn't ship go unreported for their first read or first few, a Homebrew tool for 2 of 100 reads and a
