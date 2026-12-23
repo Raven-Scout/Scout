@@ -50,7 +50,7 @@ def folder(vault: Path, parts: Sequence[str]) -> Iterator[int]:
         yield fd
 
 
-def write_text(vault: Path, parts: Sequence[str], name: str, text: str, *, fsync: bool = True) -> None:
+def atomic_write_text(vault: Path, parts: Sequence[str], name: str, text: str, *, fsync: bool = True) -> None:
     """Replace the owner-only file ``name`` in ``vault/parts…`` atomically, no link followed."""
     with folder(vault, parts) as fd:
         safe_write.atomic_write_bytes_at(fd, name, text.encode("utf-8"), mode=0o600, fsync=fsync)
@@ -66,4 +66,4 @@ def read_text(vault: Path, parts: Sequence[str], name: str) -> str:
             return text
 
 
-__all__ = ["add", "folder", "is_hosted", "read_text", "write_text"]
+__all__ = ["add", "atomic_write_text", "folder", "is_hosted", "read_text"]

@@ -342,7 +342,7 @@ def _write_index(path: Path, policy: str, files: dict[str, Any]) -> None:
         text = json.dumps({**_index_header(policy), "files": files})
         vault = path.parent.parent
         if hosted.is_hosted(vault):
-            hosted.write_text(vault, (path.parent.name,), path.name, text)
+            hosted.atomic_write_text(vault, (path.parent.name,), path.name, text)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         # Owner-only: entries hold private notes' frontmatter. A fresh temp name, never through a symlink.

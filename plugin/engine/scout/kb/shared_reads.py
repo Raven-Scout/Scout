@@ -452,7 +452,7 @@ def _write(vault: Path, record: SharedRecord) -> None:
     directory = vault / LEDGER_DIR
     target = directory / f"{_digest(record.key)}-{_digest(body)}.json"
     if hosted.is_hosted(vault):
-        hosted.write_text(vault, LEDGER_DIR.split("/"), target.name, body, fsync=False)
+        hosted.atomic_write_text(vault, LEDGER_DIR.split("/"), target.name, body, fsync=False)
         return
     if target.exists():
         return
