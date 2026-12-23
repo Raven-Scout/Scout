@@ -137,6 +137,10 @@ def test_runner_records_its_brain_reads_last_and_never_fails_for_it(
     assert given["--started"] == cost[cost.index("--started") + 1]
     assert given["--runner"] == name.removeprefix("run-").removesuffix(".sh.tmpl")
     assert (given["--mode"], given["--runtime"], given["--brain-sha256"]) == (slot_key, "claude-code", "a" * 64)
+    # after the run's outcome is judged and recorded, and nothing after it
+    text = (TEMPLATES / name).read_text(encoding="utf-8")
+    assert text.index("scout_step outcome") < text.index("scout_step delegate_sync") < text.index("brain-reads record")
+    assert text.endswith('--brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >> "$LOG_FILE" 2>&1 || true\nfi\n')
 
 
 @pytest.mark.parametrize(("name", "slot_key", "run_type"), RUNNERS)

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from scout import brain_reads, cli, jsonl_log
+from scout import brain_reads, cli, health, jsonl_log, run_failure
 from scout.scripts.bootstrap import BootstrapConfig, _assemble
 from scout.scripts.phase_assembly import parse_phase_file
 
@@ -632,6 +632,37 @@ def test_for_ledger_has_no_sections(session: Session, phases: Path) -> None:
     assert list(got) == [RUN_ID]
     (file,) = got[RUN_ID]["files"]
     assert file["lines_read"] == len(LINES) and "sections" not in file and "other" not in file
+
+
+def test_what_the_step_prints_never_reads_as_a_failure(
+    session: Session, phases: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It prints into the run log, which run health and `run-failure` read for why a run failed."""
+    rows: list[dict[str, Any] | None] = [None]
+    for lines in (401, 403, 429, 500, 529):
+        file = {"file": "SKILL.md", "reason": None, "lines_read": lines, "lines": lines}
+        rows.append({"status": "ok", "files": [file, {**file, "reason": "changed"}]})
+    rows += [{"status": "unknown", "reason": reason} for reason in brain_reads.REASONS]
+    args = [
+        "brain-reads",
+        "record",
+        "--vault",
+        "v",
+        "--runner",
+        "scout",
+        "--mode",
+        "m",
+        "--name",
+        "n",
+        "--started",
+        "1",
+    ]
+    for row in rows:
+        monkeypatch.setattr(brain_reads, "record", lambda *_a, _row=row, **_k: _row)
+        printed = CliRunner().invoke(cli.app, args).output.splitlines()
+        assert printed and all(line.startswith("brain reads: ") for line in printed)
+        assert run_failure._first(run_failure.claude_rules(), printed, 1) is None
+        assert not health._AUTH_FAILURE_RE.search("\n".join(printed))
 
 
 # ----- the commands -----------------------------------------------------------------------------------------------
