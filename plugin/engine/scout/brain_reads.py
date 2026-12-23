@@ -8,7 +8,7 @@ runner's last step, ``scoutctl brain-reads record``, reads the session's transcr
     {"ts": "…", "run_id": "…", "mode": "morning-briefing", "runner": "scout", "status": "ok", "reason": null,
      "attempts": 1, "subagents_unread": 0, "files": [{"file": "SKILL.md", "given": true, "reason": null,
        "lines": 2228, "lines_read": 1160, "lines_read_by_subagents_only": 0,
-       "session": {"full_reads": 0, "partial_reads": 3, "unplaced_reads": 0, "shell_reads": 1, "shell_mentions": 0},
+       "session": {"full_reads": 0, "partial_reads": 3, "unplaced_reads": 0, "shell_reads": 0, "shell_mentions": 1},
        "subagents": {…the same counts…},
        "sections": [["core/run-modes › Weekend Scope", 9, 9, 0], …], "other": {"sections": 2, "lines": 30, "read": 0}}]}
 

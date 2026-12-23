@@ -132,8 +132,7 @@ C4Dynamic
     it opened, and appends counts and shipped section names to
     `brain-reads.jsonl` under the run's id. It stops reading after 10
     seconds, writes `unknown` when it can't tell, and the runner ignores its exit
-    code.
-    `scoutctl brain-reads summary` shows the last runs by mode.
+    code. `scoutctl brain-reads summary` shows the last runs by mode.
 
 ## The weekly vault maintenance
 
