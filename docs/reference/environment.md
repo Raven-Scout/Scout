@@ -190,6 +190,8 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `GIT_CONFIG_COUNT` | How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the count a host's git environment already sets, so it can add the fetch's stall limit after them. |
 | `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GIT_CONFIG_SYSTEM` | git's system config file: the run gates protect the file it names, and refuse a run's command that sets it. |
+| `GIT_DIR` | A repository named to git. With it set, as in a git hook, `kb lint` runs where it is. |
+| `GIT_INDEX_FILE` | The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is. |
 | `GNUPGHOME` | GnuPG's folder of keys: the run gates protect it. |
 | `HF_HOME` | Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it. |
 | `HF_TOKEN_PATH` | Hugging Face's token file: the run gates protect the file it names. |

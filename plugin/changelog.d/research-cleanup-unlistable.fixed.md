@@ -1,0 +1,1 @@
+- **Reviewing research notes says when the agents' folder can't be listed** (`scoutctl inbox review`), and what to check, with exit code 2.
