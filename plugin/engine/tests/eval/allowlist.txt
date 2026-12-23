@@ -141,6 +141,7 @@ SKILL
 # --- Linear's current tool names (stubs/unserved.txt) ---
 CreateIssue
 DescribeEntityTypes
+GetCurrentUser
 ListIssues
 ListProjectUpdates
 PostComment

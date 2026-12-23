@@ -19,6 +19,7 @@ gh: pr create  # a scheduled run's engine fix, never vault work
 # names beside each of these; the scenarios' recorded answers are keyed by those
 linear: CreateIssue  # served as save_issue
 linear: DescribeEntityTypes  # no older name: it describes the current tools' fields
+linear: GetCurrentUser  # no older name in the phase: it gives the ID the current tools ask for
 linear: ListIssues  # served as list_issues
 linear: ListProjectUpdates  # served as get_status_updates
 linear: PostComment  # served as save_comment

@@ -10,7 +10,11 @@ requires: linear
 
 Check for changes to {{USER_NAME}}'s assigned issues and any newly created or assigned issues.
 
-**Linear's tools have two sets of names; use the one you have.** Current (older): `ListIssues` (`list_issues`), `RetrieveEntities` (`get_issue`), `ListProjectUpdates` (`get_status_updates`), `CreateIssue` or `UpdateIssue` (`save_issue`), `PostComment` (`save_comment`). With the current ones, `ListIssues` filters look like `{"updatedAt": {"$after": "<ISO time>"}}` and `{"title": {"$contains": "<text>"}}`; there is no `gte`, and no filter on an issue's identifier (fetch PROJ-123 with `RetrieveEntities`). For any other field, call `DescribeEntityTypes` first instead of guessing.
+**Linear's tools have two sets of names; use the one you have.** Current (older): `ListIssues` (`list_issues`), `RetrieveEntities` (`get_issue`), `ListProjectUpdates` (`get_status_updates`), `CreateIssue` or `UpdateIssue` (`save_issue`), `PostComment` (`save_comment`). With the current ones:
+- `ListIssues` needs a `view`: `{"type": "User", "userId": "<UUID>", "facet": "assigned"}` for {{USER_NAME}}'s issues (`GetCurrentUser` gives the UUID), or `{"type": "MyActivity"}`. Its `filter` takes `{"updatedAt": {"$after": "<ISO time>"}}` and `{"title": {"$contains": "<text>"}}`: no `gte`, and nothing on an issue's identifier.
+- `ListProjectUpdates` needs a `parent`, `{"type": "Project", "id": "<UUID>"}`; its dates are `{"updatedAt": {"after": "<ISO time>"}}` in `filters`, with no `$`.
+- `UpdateIssue` and `PostComment` take a UUID, not PROJ-123: fetch the issue with `RetrieveEntities` first and use its `id`.
+- For any other field, call `DescribeEntityTypes` instead of guessing.
 
 ### {{USER_NAME}}'s Own Linear Activity Since Last Run (delta-scan — surface this first)
 
@@ -24,7 +28,7 @@ Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER
 
 ### Project-Update Polling for {{USER_NAME}}-Led Projects (leadership pings)
 
-The issue list + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, list its status updates (`ListProjectUpdates` or `get_status_updates`) and the project's comments since the last run.
+The issue list + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, list its status updates (`ListProjectUpdates` or `get_status_updates`) and the project's comments (`RetrieveEntities` or `list_comments`) since the last run.
 
 **Leadership-ping headline rule:** if a project-update comment on {{USER_NAME}}'s own project comes from someone with a managerial/leadership relationship to {{USER_NAME}} (`.scout-cache/session-context.json` → `people_context.owner_managers` lists them, from the ontology's `manages`/`managed_by`/`reports_to` relations, when its `generated_at` is today; for someone not listed, or with no file from today, check `people.md` or `scripts/scoutctl kb related <person>`), auto-promote it to the run summary's 🔴 headline — a manager's ask on {{USER_NAME}}'s project is the highest-priority inbound signal and must not be buried.
 
@@ -154,7 +158,7 @@ requires: linear
 
 ## Linear Write-Back — Attempt the Write When Directed
 
-When {{USER_NAME}} issues a directive that maps to a Linear write — move an issue to Done, (re)assign, add a comment, set a label, change priority — **attempt the write via the Linear MCP first** rather than only flagging it for {{USER_NAME}} to do manually. Use `UpdateIssue` or `save_issue` (state/assignee/labels/priority), or `PostComment` or `save_comment`, whichever your connector has.
+When {{USER_NAME}} issues a directive that maps to a Linear write — move an issue to Done, (re)assign, add a comment, set a label, change priority — **attempt the write via the Linear MCP first** rather than only flagging it for {{USER_NAME}} to do manually. Use `UpdateIssue` or `save_issue` (state/assignee/labels/priority), or `PostComment` or `save_comment`, whichever your connector has. The first of each pair needs the issue's UUID from `RetrieveEntities`.
 
 Handle the three outcomes explicitly:
 

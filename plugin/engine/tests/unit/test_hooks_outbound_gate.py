@@ -274,8 +274,11 @@ READS = """
     ListIssues ListTeams RetrieveEntities SearchEntities DescribeEntityTypes ListProjectUpdates GetProjectUpdateDraft
     ListCreatedIssues ListIssueLabels QueryIssueActivity ViewImage AggregateProjects ReadFile ListReleaseNotes
     listFolders getMessage searchJiraIssuesUsingJql getURL GETIssue SlackReadChannel
-    list-issues get-saved-filter list-saved-filters notion-search notion-get-comments List-Issues List_Issues
+    list-issues get-issue-statuses notion-search notion-get-users List-Issues List_Issues
     LIST_ISSUES GMAIL_FETCH_EMAILS _get_thread
+    asana_get_task asana-search-tasks hubspot-list-objects clickup_get_task ClickupGetTask
+    retrieve_page retrieve-page aggregate_projects BrowseFolders RetrieveComments
+    related links info
 """.split()
 
 CHECKED = """
@@ -292,6 +295,11 @@ CHECKED = """
     get_or_create_channel GetOrCreateChannel find_and_modify search_and_replace fetch_and_frobnicate
     get_thread_and_reply GetThreadAndArchive list_item_add ListAddItem list_update ViewUpdate view_update_history
     query_execute get_issues_mark_read
+    list_item_remove list_item_replace list_rename get_file_and_upload search_and_label find_or_assign
+    get-issue-set-status list-x-archive get-issue_set getIssue_set_status _get_draft
+    get-saved-filter list-saved-filters notion-get-comments google_calendar_list_reviews asana_list_comments
+    retrieve_post retrieve-and-share RetrievePost AggregateThenShare browse_page_comment BrowsePageComment
+    issue_read conversations_history tavily_search open_issue OpenIssue related_add add_links information my_links
     frobnicate Frobnicate frobnicate_issue wrap_up getaway_plan listen_channel Listissues reader_sync readable
     lister counter_reset searchlight purge_search_history knowledge_search run_query mark_read
     get_ get- get__issue foo__get_issue _ - 9 ge-t
@@ -302,7 +310,6 @@ SERVERS = (
     "plugin_linear_linear",
     "2eb6c542-9e1f-4711-be6b-bc177724ca18",
     "Create_App",
-    "My_Server_",
 )
 
 
@@ -340,14 +347,14 @@ def test_the_matcher_the_shell_filter_and_the_python_rule_agree(tmp_path):
     assert wrong == []
 
 
-def test_the_shell_and_python_go_by_the_same_two_patterns():
+def test_the_shell_and_python_go_by_the_same_patterns():
     res = subprocess.run(
         ["/bin/sh", str(PLUGIN / "hooks" / "prefilter.sh"), "print-outbound-patterns"],
         capture_output=True,
         text=True,
         check=True,
     )
-    assert res.stdout.splitlines() == [gate.CLEAR_READ, gate.DOUBT]
+    assert res.stdout.splitlines() == [gate.CLEAR_READ, gate.DOUBT, gate.PLAIN, gate.HINT]
 
 
 @pytest.mark.parametrize("shell", [s for s in ("/bin/bash", "/bin/dash") if Path(s).exists()])
@@ -368,6 +375,15 @@ def test_a_servers_own_name_makes_no_tool_a_read(tmp_path, server):
     assert gate.surface_for(tool) is not None and _started(tool, tmp_path)
 
 
+def test_a_server_name_that_ends_in_an_underscore(tmp_path):
+    # `Notes (Search)` is `Notes__Search_`, and `Notes!` is `Notes_`: the tool's name then seems to start with `_`,
+    # which isn't the usual form of a read, so a part that starts like a write word means it is checked.
+    names = {"list_issues": False, "links": False, "ListIssues": False, "get_status_updates": True, "send_note": True}
+    for name, checked in names.items():
+        tool = f"mcp__Notes___{name}"
+        assert (gate.surface_for(tool) is not None, _started(tool, tmp_path)) == (checked, checked), name
+
+
 READ = '"tool_name":"mcp__s__list_issues"'
 WRITE = '"tool_name":"mcp__s__create_issue"'
 
@@ -384,6 +400,10 @@ WRITE = '"tool_name":"mcp__s__create_issue"'
         '{"tool_name":"a clear read"}',
         '{"tool_name":"mcp__s__list_\\u0069ssues"}',
         '{"tool_name":"mcp__s__list_issues\\n"}',
+        "{" + READ + r',"tool\u005fname":"mcp__s__create_issue"}',
+        r'{"tool\u005Fname":"mcp__s__create_issue",' + READ + "}",
+        "{" + READ + r',"\u0074ool_name":"mcp__s__create_issue"}',
+        r'{"tool\u005fname":"mcp__s__list_issues"}',
         '{"tool_name":"mcp__s__list_issués"}',
         '{"tool_name":"list_issues"}',
         '{"tool_input":{}}',
@@ -402,41 +422,133 @@ def test_a_name_inside_the_calls_own_text_changes_nothing(tmp_path):
         assert _started("", tmp_path, payload=call) is checked
 
 
-# A reference for snake_case names: a read verb first, or a write verb anywhere. The rule decides every such name as
-# the reference does, but for the names in STRICTER; a name that has neither verb is checked.
-_REFERENCE_READ = re.compile(
+# The usual form of a read (one service name at most, a read verb, then `_` or nothing), and a part that starts like
+# a write word. Written out here, not taken from the gate.
+_PLAIN_READ = re.compile(
     r"^(?:(?:slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence)_)?"
     r"(?:get|list|search|read|find|fetch|query|lookup|view|describe|count)(?:_|$)",
     re.IGNORECASE,
 )
-_REFERENCE_WRITE = re.compile(
+_WRITE_PART = re.compile(
     r"(?:^|[_\s-])(?:send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|"
     r"edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite)",
     re.IGNORECASE,
 )
-# Names that start like a read and also say they write, or end in a separator.
-STRICTER = {
-    "get_or_create_channel", "find_and_modify", "search_and_replace", "fetch_and_frobnicate", "get_thread_and_reply",
-    "list_item_add", "list_update", "view_update_history", "query_execute", "get_issues_mark_read",
-    "get_", "get__issue",
-}  # fmt: skip
 
 
-def test_snake_case_names_are_decided_as_the_reference_does():
-    stricter, neither = set(), set()
-    for name in (*READS, *CHECKED):
-        if re.fullmatch(r"[a-z0-9_]+", name) is None:
-            continue
-        now = gate.surface_for(f"mcp__s__{name}") is not None
-        read, write = bool(_REFERENCE_READ.search(name)), bool(_REFERENCE_WRITE.search(name))
-        if read and now:
-            stricter.add(name)
-        elif not read and write:
-            assert now, name
-        elif not read and now:
-            neither.add(name)
-    assert stricter == STRICTER
-    assert {"frobnicate_issue", "knowledge_search", "run_query", "mark_read"} <= neither
+def _checked(name: str) -> bool:
+    return gate.surface_for(f"mcp__s__{name}") is not None
+
+
+def test_a_name_with_a_write_part_is_checked_unless_it_has_the_usual_form_of_a_read():
+    first = (
+        "get list search retrieve aggregate browse Get getIssue asana_get google_calendar_list notion-get _get".split()
+    )
+    second = "send create update saved posts add delete remove schedule comments reply draft upload edit merge".split()
+    second += (
+        "close reopen set archive review forward complete write publish share invite SEND Set issue status".split()
+    )
+    names = [
+        f"{a}{x}{b}{y}{c}"
+        for a in first
+        for x in "_-"
+        for b in ("issue", "x", "Issue", "and", *second)
+        for y in ("_", "-", "")
+        for c in ("status", "Status", *second)
+    ]
+    must = [n for n in names if _WRITE_PART.search(n) and not _PLAIN_READ.search(n)]
+    assert len(must) > 20_000
+    assert [n for n in must if not _checked(n)] == []
+
+
+WRITE_WORDS = {
+    "list_item_{}": (
+        "create add delete remove send save edit write insert append upsert replace modify destroy publish mark"
+    ),
+    "get_item_and_{}": (
+        "update set post reply comment share upload schedule merge close reopen archive forward move apply run "
+        "label assign invite notify trash submit respond pin"
+    ),
+    "list_{}": "update set move rename reset clear execute",
+    "Retrieve.{}": (
+        "send create update save post add delete remove schedule comment reply draft upload share invite label"
+    ),
+}
+
+
+@pytest.mark.parametrize("form", WRITE_WORDS)
+def test_each_write_word_takes_a_read_back(form):
+    camel = form.replace("_", ".").title().replace(".", "")
+    for word in WRITE_WORDS[form].split():
+        for name in (form.replace(".", "_").format(word), form.replace(".", "-").format(word)):
+            assert _checked(name), name
+        assert _checked(camel.format(word.title())), (camel, word)
+
+
+def test_only_these_verbs_start_a_read():
+    verbs = "get list search read find fetch query lookup view describe count retrieve aggregate browse".split()
+    others = "open run load show check watch pull sync download export call ask execute generate analyze whoami".split()
+    assert [v for v in (*verbs, *others) if not _checked(f"{v}_issue")] == verbs
+
+
+def test_a_name_that_only_looks_like_a_read_to_python_is_checked():
+    # The Kelvin sign lower-cases to `k`, and `$` matches before a last newline.
+    for name in ("list_\u212aeys", "\u017fearch_issues", "list_issues\n", "list_issues "):
+        assert _checked(name), ascii(name)
+
+
+@pytest.mark.parametrize("program", ["grep", "sed"])
+@pytest.mark.parametrize("fails", ["/usr/bin/false", "/nonexistent/program"])
+def test_a_failing_grep_or_sed_makes_no_call_a_read(tmp_path, program, fails):
+    source = (PLUGIN / "hooks" / "prefilter.sh").read_text(encoding="utf-8")
+    start = source.index("names_a_clear_read() {")
+    body = source[start : source.index("\n}\n", start)]
+    assert body.count(f"    tool {program}\n") == 1
+    script = tmp_path / "prefilter.sh"
+    script.write_text(source.replace(body, body.replace(f"    tool {program}\n", f"    t={fails}\n")), encoding="utf-8")
+    note = tmp_path / "started"
+    for tool in ("mcp__s__list_issues", "mcp__s__create_issue"):
+        note.unlink(missing_ok=True)
+        res = subprocess.run(
+            ["/bin/sh", str(script), "outbound-gate", "/usr/bin/touch", str(note)],
+            env={"PATH": "/usr/bin:/bin", "SCOUT_MODE": "research"},
+            input=json.dumps({"cwd": str(tmp_path), "tool_name": tool, "tool_input": {}}),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert res.returncode == 200 and note.exists(), (tool, res)
+
+
+# --- tools that stay on this screen: the owner isn't warned, a run is checked --------------------
+
+
+def test_the_owner_is_not_warned_about_a_tool_that_stays_on_this_screen(vault):
+    text = {"text": PRIVATE}
+    for tool in ("mcp__ccd_turn__wrap_up", "mcp__visualize__show_widget", "mcp__ccd_sidebar__create_group"):
+        assert _decide(vault, tool, text, env={}) is None
+        _reason(_decide(vault, tool, text))
+        _reason(_decide(vault, tool, text, env={"SCOUT_READER": "agent:group:ops"}))
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__claude-in-chrome__computer",
+        "mcp__Claude_Browser__computer",
+        "mcp__computer-use__app_type",
+        "mcp__terminal__run_in_terminal",
+        "mcp__ccd_session__start_session",
+        "mcp__ccd_session_mgmt__send_message",
+        "mcp__ccd_pr__bind_pr",
+        "mcp__my_visualize__show_widget",
+        "mcp__Visualize__show_widget",
+        "mcp__crm__visualize__show_widget",
+    ],
+)
+def test_the_owner_is_still_warned_about_any_other_server(vault, tool):
+    out = _decide(vault, tool, {"text": PRIVATE}, env={})
+    assert out is not None and "Privacy warning" in out["systemMessage"]
 
 
 def test_a_run_is_denied_a_private_name_in_a_camel_case_write(vault):

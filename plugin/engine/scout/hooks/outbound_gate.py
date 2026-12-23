@@ -24,7 +24,8 @@ check can't be skipped:
   - **The owner's interactive sessions get a warning, not a block**: a hit
     shows a warning to the owner and to the session and lets the call go on
     (normal permission prompts still apply), with an audit row
-    (``event: privacy.outbound_warned``).
+    (``event: privacy.outbound_warned``). Tools that only act inside the desktop
+    app or draw on this screen (:data:`ON_THIS_SCREEN`) are left out.
 
 Telegram groups are checked at the source (``notify telegram`` refuses a shared
 chat with private content), not here. hooks.json finds the vault in the shell
@@ -49,29 +50,51 @@ GATE = "outbound-gate"
 MARK = f"[scout:{GATE}]"
 DEADLINE_S = 10.0  # hooks.json gives the hook 15 s; a timed-out hook lets the call through
 
-# Which names are reads. Both patterns are matched against the whole tool name with its words split and in lower
-# case (``ListIssues`` → ``list_issues``). hooks/prefilter.sh's ``outbound_patterns`` builds the same two, character
-# for character, and skips a clear read before Python starts; its comment says what each part is for.
+# Which names are reads: ``is_clear_read`` says how the four patterns are used. hooks/prefilter.sh's
+# ``outbound_patterns`` builds the same four, character for character, and skips a clear read before Python starts;
+# its comment says what each is for.
 _SERVER = r"^mcp__([a-z0-9-]|_[a-z0-9-])+__"
 _SERVICE = "slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence"
-_VERB = "get|list|search|read|find|fetch|query|lookup|view|describe|count|retrieve|aggregate|browse"
+_MORE_SERVICES = "asana|hubspot|clickup"
+_VERB = "get|list|search|read|find|fetch|query|lookup|view|describe|count"
+_MORE_VERBS = "retrieve|aggregate|browse"
 _WRITES = "create|add|delete|remove|send|save|edit|write|insert|append|upsert|replace|modify|destroy|publish|mark"
-_AFTER_AND = "update|set|post|reply|comment|share|upload|schedule|merge|close|reopen|archive|forward|move|apply|run"
-_AFTER_NOUN = "update|set|move|rename|reset|clear|execute"
-CLEAR_READ = rf"{_SERVER}_?(({_SERVICE})[_-])*({_VERB})([_-][a-z0-9]+)*$"
-DOUBT = (
-    rf"{_SERVER}(.*[_-])?(({_WRITES})|({_VERB})[_-](and|or|then)|(and|or|then)[_-]({_AFTER_AND})"
-    rf"|(list|view|query|search|count)[_-]({_AFTER_NOUN}))([_-]|$)"
+_AFTER_AND = (
+    "update|set|post|reply|comment|share|upload|schedule|merge|close|reopen|archive|forward|move|apply|run"
+    "|label|assign|invite|notify|trash|submit|respond|pin"
 )
-_CLEAR_READ, _DOUBT = re.compile(CLEAR_READ), re.compile(DOUBT)
+_AFTER_NOUN = "update|set|move|rename|reset|clear|execute"
+_HINTS = (
+    "send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload"
+    "|edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite"
+)
+CLEAR_READ = (
+    rf"{_SERVER}_?((({_SERVICE}|{_MORE_SERVICES})[_-])*({_VERB}|{_MORE_VERBS})([_-][a-z0-9]+)*|related|links|info)$"
+)
+DOUBT = (
+    rf"{_SERVER}(.*[_-])?(({_WRITES})|({_VERB}|{_MORE_VERBS})[_-](and|or|then)|(and|or|then)[_-]({_AFTER_AND})"
+    rf"|(list|view|query|search|count)[_-]({_AFTER_NOUN})"
+    rf"|({_MORE_VERBS})[_-](.*[_-])?({_HINTS}|{_AFTER_AND}))([_-]|$)"
+)
+PLAIN = rf"{_SERVER}(({_SERVICE})_)?({_VERB})(_|$)"
+HINT = rf"{_SERVER}.*[_-]({_HINTS})"
+_CLEAR_READ, _DOUBT, _PLAIN, _HINT = (re.compile(p) for p in (CLEAR_READ, DOUBT, PLAIN, HINT))
+
+# Servers whose tools only act inside the desktop app or draw on this screen, by exact name. The owner isn't warned
+# about them; a run's call is checked like any other. A server that can type into a website, start or message a
+# session, or run a command doesn't belong here.
+ON_THIS_SCREEN = frozenset({"ccd_sidebar", "ccd_turn", "ccd_view", "ccd_window", "visualize"})
 
 
 def is_clear_read(tool_name: str) -> bool:
     """Whether an MCP tool's name says that it only reads, however it is spelled (``list_issues``, ``ListIssues``,
     ``list-issues``). A name nobody has seen is not a clear read, so its input is checked."""
+    name = tool_name.lower()
+    if not tool_name.isascii() or (_HINT.search(name) and not _PLAIN.search(name)):
+        return False
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", tool_name)
     words = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", words).lower()
-    return tool_name.isascii() and bool(_CLEAR_READ.fullmatch(words)) and not _DOUBT.search(words)
+    return bool(_CLEAR_READ.fullmatch(words)) and not _DOUBT.search(words)
 
 
 def surface_for(tool_name: str) -> str | None:
@@ -192,6 +215,8 @@ def decide(payload: Mapping[str, Any], *, scheduled: bool, reader: str) -> dict[
     surface = surface_for(tool) if isinstance(tool, str) else "unknown"
     if surface is None:
         return None  # a clear read, or not an MCP tool: nothing leaves through it
+    if not scheduled and isinstance(tool, str) and tool.split("__", 2)[1] in ON_THIS_SCREEN:
+        return None  # the owner's own app or screen: nothing leaves through it
     try:
         tool_input = payload.get("tool_input")
         if not isinstance(tool, str) or not isinstance(tool_input, Mapping):
