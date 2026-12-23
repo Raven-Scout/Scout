@@ -11,10 +11,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
+
+# The wrapper asks the engine what follows a failed attempt (`scoutctl run-failure decide`, #937): every stand-in
+# scoutctl here runs this checkout's engine for that.
+ENGINE_FORWARD = f'if [ "$1" = "run-failure" ]; then exec "{sys.executable}" -m scout.cli "$@"; fi\n'
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
@@ -66,7 +71,7 @@ class Rig:
         hang_body = "exec sleep 60\n" if hang else ""  # exec: nothing is left behind once it's stopped
         return _script(
             self.root / "bin" / "scoutctl",
-            'if [ "$1 $2" = "auth refresh-login" ]; then\n'
+            ENGINE_FORWARD + 'if [ "$1 $2" = "auth refresh-login" ]; then\n'
             f'  echo "refresh $*" >> "{self.order}"\n'
             '  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then echo "refresh-saw-token" >> "'
             + str(self.order)

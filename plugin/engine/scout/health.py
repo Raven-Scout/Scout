@@ -28,6 +28,7 @@ from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.health_groups import check_of, classify
 from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
+from scout.run_failure import AUTH_PATTERN
 from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
@@ -90,17 +91,11 @@ _RUN_LOG_GLOBS = ("scout-*.log", "dreaming-*.log", "research-*.log", "respond-*.
 
 # The Claude CLI's own auth-error phrasing, anchored at the start of a line, so a
 # session that merely *writes about* a 401 or quotes one of these errors can't
-# trip a detector. One definition shared verbatim, as a POSIX ERE, by
-# templates/scripts/claude-with-retry.sh.tmpl (AUTH_PATTERNS) and
-# templates/scripts/run-outcome.sh.tmpl (AUTH_RE); a test keeps the three equal.
-# Written so Python's re (with MULTILINE) reads it the same way grep -E does.
-CLI_AUTH_FAILURE_ERE = (
-    "^(Failed to authenticate([.:]|$)"
-    "|Invalid authentication credentials"
-    "|API Error: 40[13]"
-    "|OAuth (session|token)( has)? expired"
-    "|Not logged in)"
-)
+# trip a detector. Defined once, in scout.run_failure (the one failure classifier
+# the retry wrapper and the outcome recorder ask, #937); re-exported here for the
+# doctor and the sign-in check. A POSIX ERE that Python's re (with MULTILINE)
+# reads the same way grep -E does.
+CLI_AUTH_FAILURE_ERE = AUTH_PATTERN
 
 # Rejected-Claude-credential signatures: the retry wrapper's own banner, or the
 # CLI's raw error (pre-0.8.0 runners never wrote the banner).
@@ -242,6 +237,10 @@ class OutcomeRow:
     hook_timeouts: tuple[str, ...] = ()
     # The run's id (SCOUT_RUN_ID, #941), which its events in run-events.jsonl carry too. None for older runners.
     run_id: str | None = None
+    # Whether the retry wrapper resumed the run from its commits after an attempt died midway (#937), and how many
+    # commits that attempt had made. False / None when it wasn't resumed, and for rows from older runners.
+    resumed: bool = False
+    resume_commits: int | None = None
 
 
 @dataclass(frozen=True)
@@ -399,6 +398,8 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
         skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
         hook_timeouts=_hook_names(obj.get("hook_timeouts")),
+        resumed=obj.get("resumed") is True,
+        resume_commits=_opt_nonneg(obj.get("resume_commits")) if obj.get("resumed") is True else None,
     )
 
 

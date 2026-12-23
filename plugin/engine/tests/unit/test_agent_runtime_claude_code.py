@@ -13,7 +13,6 @@ from scout.agent_runtimes.base import HOOK_CAPABILITIES, FailureKind, RunRequest
 from scout.agent_runtimes.claude_code import ClaudeCode
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
-WRAPPER = TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl"
 RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl", "run-respond.sh.tmpl")
 
 
@@ -110,16 +109,12 @@ def test_missing_binary_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
         ClaudeCode().headless_argv(_req(binary=None))
 
 
-def _template_value(name: str) -> str:
-    m = re.search(rf"^{name}='(.*)'$", WRAPPER.read_text(encoding="utf-8"), re.MULTILINE)
-    assert m, name
-    return m.group(1)
-
-
-def test_patterns_are_the_wrappers_own() -> None:
-    assert claude_code.TRANSIENT_PATTERNS == _template_value("TRANSIENT_PATTERNS")
-    assert claude_code.AUTH_PATTERNS == _template_value("AUTH_PATTERNS")
-    assert claude_code.USAGE_LIMIT_PATTERN == _template_value("USAGE_LIMIT_PATTERN")
+def test_the_wrapper_keeps_no_pattern_list_of_its_own() -> None:
+    """One classifier (#937): the retry wrapper asks `scoutctl run-failure`, never its own regexes."""
+    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text(encoding="utf-8")
+    for name in ("TRANSIENT_PATTERNS", "AUTH_PATTERNS", "USAGE_LIMIT_PATTERN", "START_TIMEOUT_PATTERN"):
+        assert not re.search(rf"^{name}=", text, re.MULTILINE), name
+    assert "run-failure decide" in text
 
 
 @pytest.mark.parametrize(
@@ -179,9 +174,10 @@ def test_classify_failure_patterns(tail: str, kind: FailureKind) -> None:
     assert ClaudeCode().classify_failure(tail, 1).kind is kind
 
 
-def test_transient_wins_over_auth_as_in_the_wrapper() -> None:
+def test_auth_wins_over_transient() -> None:
+    """A rejected login fails again however the connection behaves, so it is never retried (#937)."""
     tail = "API Error: 401\nAPI Error: 529 Overloaded"
-    assert ClaudeCode().classify_failure(tail, 1).kind is FailureKind.TRANSIENT
+    assert ClaudeCode().classify_failure(tail, 1).kind is FailureKind.AUTH
 
 
 def test_usage_limit_parses_its_reset() -> None:
@@ -251,7 +247,3 @@ def test_the_session_start_stop_is_transient_only_with_its_exit_code() -> None:
 
     assert adapter.classify_failure(banner, 75).kind is FailureKind.TRANSIENT
     assert adapter.classify_failure(banner, 1).kind is FailureKind.OTHER
-    assert claude_code.START_TIMEOUT_PATTERN == _template_value("START_TIMEOUT_PATTERN")
-    assert str(claude_code.START_TIMEOUT_EXIT) == re.search(
-        r"^START_TIMEOUT_EXIT=(\d+)$", WRAPPER.read_text(encoding="utf-8"), re.MULTILINE
-    ).group(1)

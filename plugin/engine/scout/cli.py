@@ -5972,6 +5972,129 @@ def _register_agent_runtime() -> None:
 _register_agent_runtime()
 
 
+def _register_run_failure() -> None:
+    """scoutctl run-failure {classify,decide,resume-prompt}: why a run failed and what follows (#937).
+
+    The one failure classifier (scout.run_failure). The retry wrapper asks `decide` after every failed attempt;
+    the outcome recorder asks `classify --run` for the ledger row's failure_class.
+    """
+
+    run_failure_app = typer.Typer(help="Why a scheduled run failed, and whether it is retried or resumed (#937).")
+    app.add_typer(run_failure_app, name="run-failure")
+
+    def _runtime(value: str | None) -> str:
+        import os
+
+        from scout.run_failure import CLAUDE_CODE
+
+        return value or os.environ.get("SCOUT_AGENT_RUNTIME") or CLAUDE_CODE
+
+    @run_failure_app.command("classify")
+    def cli_run_failure_classify(
+        log: Path = typer.Argument(..., help="The run log."),
+        exit_code: int = typer.Option(..., "--exit-code", help="The exit code of the attempt or run."),
+        run: bool = typer.Option(False, "--run", help="Classify the whole run (the ledger's view), not one attempt."),
+        from_byte: int = typer.Option(0, "--from-byte", help="Where the attempt's output starts in the log."),
+        runtime: str | None = typer.Option(None, "--runtime", help="The run's runtime (default: SCOUT_AGENT_RUNTIME)."),
+        as_json: bool = typer.Option(False, "--json", help='Emit {"cause", "failure_class", "detail", "resets_at"}.'),
+    ) -> None:
+        """Print the failure_class the run ledger records. Exit 2 when the log or the runtime can't be read."""
+        from scout import run_failure as rf
+
+        text = rf.read_run_tail(log) if run else rf.read_attempt(log, from_byte)
+        if text is None:
+            typer.echo(f"error: can't read {log}", err=True)
+            raise typer.Exit(2)
+        try:
+            c = (rf.classify_run if run else rf.classify)(text, exit_code, runtime=_runtime(runtime))
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(2) from e
+        if as_json:
+            import json as _json
+
+            resets = c.resets_at.isoformat() if c.resets_at else None
+            typer.echo(
+                _json.dumps(
+                    {"cause": str(c.cause), "failure_class": c.failure_class, "detail": c.detail, "resets_at": resets}
+                )
+            )
+        else:
+            typer.echo(c.failure_class)
+
+    @run_failure_app.command("decide")
+    def cli_run_failure_decide(
+        log: Path = typer.Argument(..., help="The run log."),
+        exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
+        attempt: int = typer.Option(..., "--attempt", help="The failed attempt's number, from 1."),
+        max_attempts: int = typer.Option(..., "--max-attempts", help="The wrapper's SCOUT_RETRY_MAX."),
+        from_byte: int = typer.Option(0, "--from-byte", help="Where the attempt's output starts in the log."),
+        runtime: str | None = typer.Option(None, "--runtime", help="The run's runtime (default: SCOUT_AGENT_RUNTIME)."),
+        vault: Path | None = typer.Option(
+            None, "--vault", help="The vault whose commits count (default: the data dir)."
+        ),
+        started: int = typer.Option(0, "--started", help="The run's start, epoch seconds; 0: commits aren't counted."),
+        resumed: int = typer.Option(0, "--resumed", help="How many times this run was resumed already."),
+        no_resume: bool = typer.Option(False, "--no-resume", help="Never resume (SCOUT_RETRY_RESUME=0)."),
+        record: bool = typer.Option(False, "--record", help="Record the decision in run-events.jsonl."),
+    ) -> None:
+        """Print what follows a failed attempt as `key=value` lines: action (retry | resume | stop), reason,
+        cause, failure_class, backoff, refresh_login, commits, resets_at, why, detail.
+
+        A run with commits in its window is resumed (once), never started again from the top. Exit 2 when
+        the log or the runtime can't be read: the wrapper then makes no further attempt.
+        """
+        from scout import paths as _paths
+        from scout import run_failure as rf
+
+        text = rf.read_attempt(log, from_byte)
+        if text is None:
+            typer.echo(f"error: can't read {log}", err=True)
+            raise typer.Exit(2)
+        try:
+            c = rf.classify(text, exit_code, runtime=_runtime(runtime))
+        except KeyError as e:
+            typer.echo(f"error: {e.args[0]}", err=True)
+            raise typer.Exit(2) from e
+        where = vault or _paths.data_dir()
+        found = rf.commits_since(where, started) if started else None
+        commits = len(found) if found is not None else None
+        d = rf.decide(
+            c,
+            attempt=attempt,
+            max_attempts=max_attempts,
+            commits=commits,
+            resumed=resumed,
+            resume_allowed=not no_resume,
+        )
+        if record:
+            rf.record_decision(where, c, d, attempt=attempt, commits=commits)
+        for line in rf.decision_lines(c, d, commits=commits):
+            typer.echo(line)
+
+    @run_failure_app.command("resume-prompt")
+    def cli_run_failure_resume_prompt(
+        started: int = typer.Option(..., "--started", help="The run's start, epoch seconds."),
+        cause: str = typer.Option("crash", "--cause", help="Why the attempt stopped (decide's cause)."),
+        vault: Path | None = typer.Option(None, "--vault", help="The vault (default: the data dir)."),
+    ) -> None:
+        """Read the run's prompt on stdin; print it with a note listing the run's commits, not to redo them.
+
+        Exit 3 when the run has no commits it can list: there is nothing to resume from.
+        """
+        from scout import paths as _paths
+        from scout import run_failure as rf
+
+        found = rf.commits_since(vault or _paths.data_dir(), started)
+        if not found:
+            typer.echo("error: no commits in this run's window to resume from", err=True)
+            raise typer.Exit(3)
+        sys.stdout.write(rf.resume_prompt(sys.stdin.read(), found, cause))
+
+
+_register_run_failure()
+
+
 def _register_privacy() -> None:
     """scoutctl privacy {providers,consent-provider,revoke-provider} — model-provider consent (spec 2026-11-13 §8.4)."""
     import json as _json

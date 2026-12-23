@@ -28,10 +28,18 @@ CAP = "25"
 
 SCOUTCTL_STUB = """#!/usr/bin/env python3
 import os, sys
-if sys.argv[1:2] == ["budget"]:
+if sys.argv[1:2] in (["budget"], ["run-failure"]):
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 sys.exit(0)
 """
+
+# A scoutctl whose `run-failure` is this checkout's engine and whose every other command runs {rest}.
+ENGINE_FOR_RUN_FAILURE = """#!/bin/bash
+if [ "$1" = run-failure ]; then exec {python!r} -m scout.cli "$@"; fi
+{rest}
+"""
+NOISY = 'for i in $(seq 1 60); do echo "engine line $i" >&2; done; exit 1'
+NO_SUCH = 'echo "No such command" >&2; exit 2'
 
 # Attempt n: write transcript a<n> priced at the n-th cost, snapshot the tracker as
 # it was when the attempt started, then print the n-th output and exit with the n-th code.
@@ -214,10 +222,7 @@ def test_a_retry_that_hit_its_reduced_cap_is_a_budget_failure(tmp_path: Path) ->
 def test_engine_output_cannot_push_the_attempts_error_out_of_its_tail(tmp_path: Path) -> None:
     """The attempt is classified before record-attempt writes to the log."""
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
-    noisy = _exe(
-        tmp_path / "bin" / "noisy-scoutctl",
-        '#!/bin/bash\nfor i in $(seq 1 60); do echo "engine line $i" >&2; done\nexit 1\n',
-    )
+    noisy = _exe(tmp_path / "bin" / "noisy-scoutctl", ENGINE_FOR_RUN_FAILURE.format(python=sys.executable, rest=NOISY))
 
     result = rig.run(scoutctl=noisy)
 
@@ -225,19 +230,20 @@ def test_engine_output_cannot_push_the_attempts_error_out_of_its_tail(tmp_path: 
     assert rig.attempts() == 2 and rig.cap_of(2) == CAP
 
 
-def test_without_scoutctl_the_retry_runs_as_before(tmp_path: Path) -> None:
+def test_without_scoutctl_a_failed_attempt_is_the_last(tmp_path: Path) -> None:
+    """The engine classifies every failure (#937): with none to ask, the wrapper stops rather than guess."""
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
 
     result = rig.run(scoutctl=None)
 
-    assert result.returncode == 0, rig.log.read_text()
-    assert rig.attempts() == 2 and rig.cap_of(2) == CAP
+    assert result.returncode == 1 and rig.attempts() == 1
+    assert "(no_engine, exit 1) ===" in rig.log.read_text()
     assert rig.rows() == []
 
 
 def test_an_engine_without_record_attempt_still_retries_with_the_full_cap(tmp_path: Path) -> None:
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
-    old = _exe(tmp_path / "bin" / "old-scoutctl", '#!/bin/bash\necho "No such command" >&2\nexit 2\n')
+    old = _exe(tmp_path / "bin" / "old-scoutctl", ENGINE_FOR_RUN_FAILURE.format(python=sys.executable, rest=NO_SUCH))
 
     result = rig.run(scoutctl=old)
 

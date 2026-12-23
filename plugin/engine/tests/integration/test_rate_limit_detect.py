@@ -4,9 +4,10 @@ After a failed session the runner calls ``scripts/rate-limit-detect.sh <log>
 --write-tracker``: exit 0 means the log shows a rate limit, and the
 ``rate_limit`` row it appends to ``usage-tracker.jsonl`` makes the budget gate
 hold later slots (until ``resets_at`` when the log names the reset, #407); exit
-1 means it doesn't. (The in-run retry wrapper keeps its own transient list.) Its
-pattern list must agree with ``RATE_LIMIT_RE`` in ``run-outcome.sh``, which only
-labels the failure; the parity test below runs both real scripts on the same logs.
+1 means it doesn't. Its pattern list must agree with the run classifier
+(``scout.run_failure``), which ``run-outcome.sh`` asks through ``scoutctl run-failure``
+to label the failure (#937); the parity test below runs both real scripts on the same
+logs, with a ``scoutctl`` that runs this checkout's engine.
 
 The templates are rendered into a temporary vault and run by the real shell.
 """
@@ -23,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from scout.scripts.phase_assembly import render_template
+from tests.integration.test_claude_with_retry import SCOUTCTL_SHIM
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "templates" / "scripts"
 
@@ -81,10 +83,10 @@ def test_an_ordinary_failure_is_not_a_rate_limit(vault: Path) -> None:
 
 @pytest.mark.parametrize("log_text", RATE_LIMITED)
 def test_run_outcome_labels_what_the_detector_retries(vault: Path, tmp_path: Path, log_text: str) -> None:
-    """The two pattern lists stay in sync: every log the retry detector treats as a
+    """The detector and the classifier stay in sync: every log the detector treats as a
     rate limit, run-outcome labels `rate_limited` (and not `unknown`)."""
     stub = tmp_path / "scoutctl"
-    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    stub.write_text(SCOUTCTL_SHIM.format(python=sys.executable), encoding="utf-8")
     stub.chmod(0o755)
     outcome = _install(vault, "run-outcome.sh", SCOUTCTL_BIN=str(stub), INSTANCE_NAME="Scout")
     detect = _install(vault, "rate-limit-detect.sh")

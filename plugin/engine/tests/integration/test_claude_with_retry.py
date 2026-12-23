@@ -40,6 +40,26 @@ def _silence_desktop_notifier(tmp_path_factory: pytest.TempPathFactory, monkeypa
     monkeypatch.setenv("PATH", f"{quiet}{os.pathsep}{os.environ['PATH']}")
 
 
+# The wrapper asks the engine what follows a failed attempt (`scoutctl run-failure decide`, #937). This
+# stand-in runs this checkout's engine for that and refuses everything else (exit 2): the pre-run login
+# refresh then reads "unavailable" and never calls the fake claude.
+SCOUTCTL_SHIM = """#!{python}
+import os, sys
+if sys.argv[1:2] == ["run-failure"]:
+    os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
+sys.exit(2)
+"""
+
+
+@pytest.fixture(autouse=True)
+def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    shim = tmp_path_factory.mktemp("engine") / "scoutctl"
+    shim.write_text(SCOUTCTL_SHIM.format(python=sys.executable), encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("SCOUTCTL_BIN", str(shim))
+    return shim
+
+
 def _render(tmpl: Path, scout_dir: Path) -> Path:
     text = tmpl.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
     out = scout_dir / "scripts" / "claude-with-retry.sh"
@@ -82,6 +102,9 @@ def _run(script: Path, fake_claude: Path, log_file: Path) -> subprocess.Complete
         capture_output=True,
         text=True,
     )
+
+
+TRANSIENT_LINE = "API Error: Connection closed mid-response. The response above may be incomplete."
 
 
 def _attempts(scout_dir: Path) -> int:
@@ -605,6 +628,66 @@ def test_auth_failure_emits_remediation(tmp_path: Path) -> None:
     assert "Authentication failure" in log, "auth failure must be classified distinctly"
 
 
+def _fake_claude_lines(scout_dir: Path, lines: list[str]) -> Path:
+    """Like _fake_claude, but attempt 1 prints several lines (each its own `echo`) and exits 1."""
+    counter = scout_dir / "attempts.count"
+    bin_path = scout_dir / "claude-fake.sh"
+    echoes = "".join(f"  echo {line!r}\n" for line in lines)
+    bin_path.write_text(
+        "#!/bin/bash\n"
+        f'COUNTER="{counter}"\n'
+        'n=$(cat "$COUNTER" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNTER"\n'
+        'if [ "$n" -eq 1 ]; then\n'
+        f"{echoes}"
+        "  exit 1\n"
+        "fi\n"
+        'echo "session complete"\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    bin_path.chmod(0o755)
+    return bin_path
+
+
+def test_a_bare_sign_in_failure_during_a_connection_error_is_retried(tmp_path: Path) -> None:
+    """ "Failed to authenticate." beside the CLI's own connection error proves no bad login: a network blip
+    during sign-in prints both. It gets the bounded retry, not the auth stop (#937 review)."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude_lines(
+        scout_dir, ["Failed to authenticate.", "API Error: Unable to connect to API (ECONNRESET)"]
+    )
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 0, log_file.read_text()
+    assert _attempts(scout_dir) == 2
+    assert "Authentication failure" not in log_file.read_text()
+
+
+def test_a_refused_login_is_not_retried_even_during_a_connection_error(tmp_path: Path) -> None:
+    """A 401 is the API's own answer, so the connection worked: the login is bad, and a retry fails again."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude_lines(
+        scout_dir,
+        [
+            "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+            "API Error: Unable to connect to API (ECONNRESET)",
+        ],
+    )
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1
+    assert "Authentication failure" in log_file.read_text()
+
+
 def test_non_auth_non_transient_keeps_generic_message(tmp_path: Path) -> None:
     """A non-auth, non-transient failure keeps the generic 'not classified' message
     and does NOT get the auth remediation block."""
@@ -860,21 +943,32 @@ def test_auth_text_mid_line_is_not_an_auth_failure(tmp_path: Path) -> None:
     assert _notifications(record) == []
 
 
-def _shell_assignment(path: Path, name: str) -> str:
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith(f"{name}='"):
-            return line[len(name) + 2 : -1]
-    raise AssertionError(f"{name}= not found in {path}")
-
-
 def test_auth_patterns_agree_across_wrapper_run_outcome_and_doctor() -> None:
     """One definition of "Claude rejected the login", so the banner, the
-    desktop alert, the Telegram class and the doctor never disagree."""
+    desktop alert, the Telegram class and the doctor never disagree: the engine's
+    (#937), which both shell scripts ask instead of keeping a copy."""
+    from scout.run_failure import AUTH_PATTERN
     from scout.scripts.bootstrap_doctor import CLI_AUTH_FAILURE_ERE
 
-    assert _shell_assignment(TEMPLATE, "AUTH_PATTERNS") == CLI_AUTH_FAILURE_ERE
+    assert AUTH_PATTERN == CLI_AUTH_FAILURE_ERE
     run_outcome = REPO_ROOT / "templates" / "scripts" / "run-outcome.sh.tmpl"
-    assert _shell_assignment(run_outcome, "AUTH_RE") == CLI_AUTH_FAILURE_ERE
+    for script, name in ((TEMPLATE, "AUTH_PATTERNS"), (run_outcome, "AUTH_RE")):
+        assert not re.search(rf"^{name}=", script.read_text(encoding="utf-8"), re.MULTILINE), script
+
+
+def test_without_an_engine_a_failed_attempt_is_the_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No scoutctl, no classifier: the wrapper never retries on a guess, and says why."""
+    monkeypatch.delenv("SCOUTCTL_BIN")
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    fake = _fake_claude(scout_dir, first_attempt_output=TRANSIENT_LINE, first_attempt_exit=1)
+    log_file = scout_dir / "run.log"
+
+    result = _run(script, fake, log_file)
+
+    assert result.returncode == 1 and _attempts(scout_dir) == 1
+    assert "no scoutctl to classify the failure" in log_file.read_text()
 
 
 # --- Rate-limiter hardening -----------------------------------------------------

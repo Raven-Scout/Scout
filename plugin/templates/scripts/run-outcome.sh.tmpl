@@ -64,85 +64,37 @@ ENGINE_ALERT_MARKER="$LOG_DIR/.engine-alert-sent"
 ENGINE_ALERT_INTERVAL_S="${SCOUT_ENGINE_ALERT_INTERVAL_S:-86400}"
 case "$ENGINE_ALERT_INTERVAL_S" in ''|*[!0-9]*) ENGINE_ALERT_INTERVAL_S=86400 ;; esac
 
-# Log patterns per failure class, matched case-insensitively against the tail of
-# the run's log. Kept narrow on purpose: the log also holds the pre-session
-# steps' output, and the budget check's preamble names the budget on every run.
-# AUTH_RE is the Claude CLI's own phrasing at the start of a line, matched
-# case-sensitively; it is the same string as the retry wrapper's AUTH_PATTERNS and
-# bootstrap_doctor.CLI_AUTH_FAILURE_ERE (a test keeps them equal), so the ledger
-# class, the desktop alert and the doctor agree on what a rejected login is.
-AUTH_RE='^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API Error: 40[13]|OAuth (session|token)( has)? expired|Not logged in)'
-# Cloudflare's bot-challenge page in front of the API ("403 Attention Required! |
-# Cloudflare"). The CLI prints it as "Failed to authenticate. API Error: 403 …", so
-# AUTH_RE matches it too, but the credentials were never rejected: the edge refused
-# the request. Checked on the LAST attempt only, before AUTH_RE, so a retry that then
-# dies on a real 401 is still oauth_expired. The retry wrapper's TRANSIENT_PATTERNS
-# carries the same string.
-EDGE_CHALLENGE_RE='API Error: 403 Attention Required! \| Cloudflare'
-# The sign-in race: the run started while another Claude Code process was refreshing
-# the shared login's token. Nothing is wrong with the login, so it is not
-# oauth_expired; the retry wrapper's TRANSIENT_PATTERNS carries the same two strings
-# and retries it. Anchored to the line start, like AUTH_RE, so the session's own output
-# quoting it doesn't count. Judged on the LAST attempt only, after AUTH_RE: a race the
-# retry got past says nothing about why the run then failed.
-AUTH_RACE_RE='^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed'
-# Claude Code's managed-settings gate: the account's organization publishes settings, and
-# the CLI hadn't loaded them when the run started, so no session began. Nothing is wrong
-# with the login or the vault. The same four strings as the retry wrapper's
-# TRANSIENT_PATTERNS (which says where each comes from), anchored and judged like
-# AUTH_RACE_RE: on the LAST attempt only.
-ORG_SETTINGS_RE='^(Error: )?Claude Code is still loading your organization.{1,3}s settings|^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings'
-# `scoutctl agent-runtime exec` stopped the last attempt because it started no session
-# within SCOUT_SESSION_START_TIMEOUT_S (its banner, and its exit code 75). Off by default:
-# without SCOUT_SESSION_START_ACTION=stop exec only records, in the two lines below.
-START_TIMEOUT_RE='^=== Scout session start timeout: '
+# The failure class comes from the engine's one failure classifier (`scoutctl run-failure classify --run`,
+# scout/run_failure.py, #937), which the retry wrapper and the agent runtimes use too, so the ledger, the
+# retry decision and the runtime agree. It reads the log's last 20 000 bytes: the last attempt (after the
+# wrapper's last `=== Claude retry attempt` banner) decides, and earlier attempts only when the last one
+# says nothing. The classes are the ones this row has always carried: ok, timeout, budget, oauth_expired,
+# auth_race, org_settings, start_timeout, network, git_lock, rate_limited, unknown. Without an engine the
+# class is unknown.
+#
 # exec's record-only lines: how long the last attempt took to write its first transcript,
 # and that it would have been stopped for writing none in time. Both go into the ledger
 # row (session_start_s, session_start_late), so a week of rows says whether the stop
 # would ever have ended a working session.
 START_SEEN_RE='^=== Scout session start: .* within [0-9]+ s of awake time'
 START_LATE_RE='^=== Scout session start watch: .* would have stopped this attempt'
-NETWORK_RE='ENOTFOUND|ECONNRESET|ECONNREFUSED|ConnectionRefused|ETIMEDOUT|socket hang up|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response|FailedToOpenSocket'
-GIT_LOCK_RE='index\.lock|HEAD\.lock'
-# Keep in sync with PATTERNS in scripts/rate-limit-detect.sh: that one decides whether to
-# retry, this one labels the failure. Claude Code's own quota message ("You've hit your
-# session limit · resets <time>") matched neither, so those runs were never retried and
-# were labelled `unknown`. `limit.{0,20}resets` keys on the self-declared reset rather than
-# the wording, so a rewording ("weekly limit", "5-hour limit") still matches.
-RATE_LIMIT_RE='rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit|limit.{0,20}resets'
-# claude's own cap message, and the line `scoutctl budget record-attempt` writes when
-# claude-with-retry.sh withholds a retry because the run's budget is spent (#561).
-BUDGET_RE='Exceeded USD budget|budget spent.{0,8}no retry'
+# The retry wrapper's line when it resumes a run from its commits (#937): the row says so.
+RESUME_RE='^=== Scout resume: attempt [0-9]+ continues the run from its [0-9]+ commit'
 
 # classify_failure <log_file> <exit_code> — name the failure class, so a streak
 # of failures reads as "three auth expiries and a network blip" rather than
 # "four runs produced nothing".
-#
-# Budget is judged first, on the last attempt's output only (after the retry
-# wrapper's last `=== Claude retry attempt` banner): a retry that hit the reduced
-# cap it was given, or was withheld for budget, still has the first attempt's
-# network error in the tail, but the budget is what ended the run.
 classify_failure() {
-    local log="$1" code="$2" tail_txt last_txt auth_txt
+    local log="$1" code="$2" klass=""
     [ "$code" -eq 0 ] && { echo "ok"; return; }
     [ -f "$log" ] || { echo "unknown"; return; }
-    tail_txt="$(tail -c 20000 "$log" 2>/dev/null || true)"
-    # `agent-runtime exec` stopped the run at its timeout (exit 124 and its own banner, spec 2026-11-13 §8.6).
-    if [ "$code" -eq 124 ] && grep -q '^=== Scout run timeout: ' <<<"$tail_txt"; then echo "timeout"; return; fi
-    last_txt="$(awk '/^=== Claude retry attempt /{buf=""; next} {buf=buf $0 "\n"} END{printf "%s", buf}' <<<"$tail_txt" 2>/dev/null || true)"
-    # The CLI's challenge line also starts "Failed to authenticate.", so it is taken out
-    # before AUTH_RE looks: a real 401/403 on any attempt is still oauth_expired.
-    auth_txt="$(grep -vE "$EDGE_CHALLENGE_RE" <<<"$tail_txt" || true)"
-    if grep -qiE "$BUDGET_RE" <<<"$last_txt"; then echo "budget"
-    elif grep -qE "$AUTH_RE" <<<"$auth_txt"; then echo "oauth_expired"
-    elif grep -qE "$AUTH_RACE_RE" <<<"$last_txt"; then echo "auth_race"
-    elif grep -qE "$ORG_SETTINGS_RE" <<<"$last_txt"; then echo "org_settings"
-    elif [ "$code" -eq 75 ] && grep -qE "$START_TIMEOUT_RE" <<<"$last_txt"; then echo "start_timeout"
-    elif grep -qiE "$NETWORK_RE" <<<"$tail_txt" || grep -qE "$EDGE_CHALLENGE_RE" <<<"$tail_txt"; then echo "network"
-    elif grep -qiE "$GIT_LOCK_RE" <<<"$tail_txt"; then echo "git_lock"
-    elif grep -qiE "$RATE_LIMIT_RE" <<<"$tail_txt"; then echo "rate_limited"
-    else echo "unknown"
+    if [ -n "$SCOUTCTL" ] && [ -x "$SCOUTCTL" ]; then
+        klass="$("$SCOUTCTL" run-failure classify --run --exit-code "$code" "$log" 2>/dev/null < /dev/null || true)"
     fi
+    case "$klass" in
+        '' | *[!a-z0-9_]*) echo "unknown" ;;
+        *) echo "$klass" ;;
+    esac
 }
 
 # notify_engine_unreachable — scoutctl could not run, so nothing can report run
@@ -252,6 +204,12 @@ cmd_record() {
         case "$start_s" in ''|*[!0-9]*) start_s="" ;; esac
         grep -qE "$START_LATE_RE" <<<"$start_txt" && start_late=1
     fi
+    # Whether the retry wrapper resumed the run, and from how many commits (its last resume line).
+    local resume_commits=""
+    if [ -n "$log" ] && [ -f "$log" ]; then
+        resume_commits="$(grep -E "$RESUME_RE" "$log" 2>/dev/null | tail -n 1 | sed -E 's/.* from its ([0-9]+) commit.*/\1/' || true)"
+        case "$resume_commits" in ''|*[!0-9]*) resume_commits="" ;; esac
+    fi
 
     read -r commits newest <<<"$(measure_commits "$started" "$finished")" || true
     [ "$newest" = "-" ] && newest=""
@@ -266,6 +224,7 @@ cmd_record() {
 
     mkdir -p "$LOG_DIR"
     SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" SCOUT_RUN_EVENTS="$run_events" \
+    SCOUT_RESUME_COMMITS="$resume_commits" \
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
 import json, os, re, sys
@@ -303,6 +262,12 @@ if start_s.isdigit():
     row["session_start_s"] = int(start_s)
 if os.environ.get("SCOUT_SESSION_START_LATE", "") == "1":
     row["session_start_late"] = True
+# The retry wrapper resumed the run from its commits after an attempt died midway (#937): how many commits that
+# attempt had made. Left out when it wasn't resumed.
+resume_commits = os.environ.get("SCOUT_RESUME_COMMITS", "")
+if resume_commits.isdigit():
+    row["resumed"] = True
+    row["resume_commits"] = int(resume_commits)
 agent_runtime = os.environ.get("SCOUT_AGENT_RUNTIME", "")
 if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", agent_runtime):
     row["agent_runtime"] = agent_runtime

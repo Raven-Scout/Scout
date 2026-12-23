@@ -43,8 +43,11 @@ ORG_SETTINGS_LINE = (
     "start; this usually takes a few seconds."
 )
 
+# Runs this checkout's engine for `run-failure` (the ledger's failure class, #937); records every other call.
 SCOUTCTL_STUB = """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
+if sys.argv[1:2] == ["run-failure"]:
+    os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit({exit_code})
@@ -81,7 +84,9 @@ def calls(vault: Path) -> Path:
 
 @pytest.fixture
 def outcome(vault: Path, calls: Path) -> Path:
-    stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(calls=str(calls), exit_code=0))
+    stub = _script(
+        vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable, calls=str(calls), exit_code=0)
+    )
     return _install(vault, scoutctl=stub)
 
 
@@ -512,6 +517,28 @@ def test_the_failure_class_is_named_from_the_log(vault: Path, outcome: Path, log
     assert _ledger(vault)[-1]["failure_class"] == klass
 
 
+def test_a_resumed_run_says_so_and_from_how_many_commits(vault: Path, outcome: Path) -> None:
+    """The retry wrapper resumed the run after an attempt died with commits (#937): the row says so."""
+    log = _log(
+        vault,
+        "Error: something else went wrong\n"
+        "=== Scout resume: attempt 2 continues the run from its 2 commit(s); attempt 1 stopped (crash, exit 1) ===\n"
+        "=== Claude retry attempt 2/2 at Mon Dec 22 08:20:00 CET 2026 ===\nsession complete\n",
+    )
+
+    _record(outcome, "morning-briefing", 0, log)
+
+    row = _ledger(vault)[-1]
+    assert (row["outcome"], row["resumed"], row["resume_commits"]) == ("ok", True, 2)
+
+
+def test_a_run_that_was_not_resumed_has_neither_key(vault: Path, outcome: Path) -> None:
+    _record(outcome, "morning-briefing", 0, _log(vault, "session complete\n"))
+
+    row = _ledger(vault)[-1]
+    assert "resumed" not in row and "resume_commits" not in row
+
+
 def test_an_attempt_stopped_for_starting_no_session_is_a_start_timeout(vault: Path, outcome: Path) -> None:
     """`agent-runtime exec` stops an attempt that starts no session with exit 75 and its own banner."""
     banner = (
@@ -620,7 +647,7 @@ def test_a_missing_log_is_an_unknown_failure(vault: Path, outcome: Path) -> None
 # Runs this checkout's engine for `budget resets-at`; records every other call.
 SCOUTCTL_ENGINE_STUB = """#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:3] == ["budget", "resets-at"]:
+if sys.argv[1:3] == ["budget", "resets-at"] or sys.argv[1:2] == ["run-failure"]:
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -665,7 +692,9 @@ def test_a_row_without_a_readable_reset_has_no_resets_at(
 
 
 def test_a_failing_engine_leaves_resets_at_out(vault: Path, calls: Path, notifier: tuple[Path, Path]) -> None:
-    stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(calls=str(calls), exit_code=1))
+    stub = _script(
+        vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable, calls=str(calls), exit_code=1)
+    )
     script = _install(vault, scoutctl=stub)
 
     # The failing engine fails `health notify` too, so the desktop floor fires:
@@ -719,7 +748,9 @@ def test_the_notifier_output_lands_in_the_run_log(vault: Path, calls: Path, noti
 
 
 def _floor(vault: Path, calls: Path, exit_code: int = 1) -> Path:
-    stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(calls=str(calls), exit_code=exit_code))
+    stub = _script(
+        vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable, calls=str(calls), exit_code=exit_code)
+    )
     return _install(vault, scoutctl=stub)
 
 
@@ -809,14 +840,17 @@ def test_a_broken_scoutctl_never_fails_the_record(
     if scoutctl == "missing":
         stub = vault / "bin" / "no-such-scoutctl"
     else:
-        stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(calls=str(calls), exit_code=1))
+        stub = _script(
+            vault / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable, calls=str(calls), exit_code=1)
+        )
     script = _install(vault, scoutctl=stub)
     log = _log(vault, "Failed to authenticate\n")
 
     result = _record(script, "morning-briefing", 1, log, PATH=_path_without_scoutctl(notifier[0]))
 
     assert result.returncode == 0, result.stderr
-    assert _ledger(vault)[-1]["failure_class"] == "oauth_expired"
+    # The class comes from the engine (#937): with none to ask the row still lands, as "unknown".
+    assert _ledger(vault)[-1]["failure_class"] == ("unknown" if scoutctl == "missing" else "oauth_expired")
 
 
 # ---------- clear-stale-locks ----------
@@ -989,7 +1023,9 @@ def test_a_row_names_its_runner_kind_when_the_runner_says(
 
 # Answers `agent-runtime events` with the summary it was given; records every call.
 SCOUTCTL_EVENTS_STUB = """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
+if sys.argv[1:2] == ["run-failure"]:
+    os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["agent-runtime", "events"]:
@@ -998,7 +1034,10 @@ if sys.argv[1:3] == ["agent-runtime", "events"]:
 
 
 def _events_outcome(vault: Path, calls: Path, summary: str) -> Path:
-    stub = _script(vault / "bin" / "scoutctl", SCOUTCTL_EVENTS_STUB.format(calls=str(calls), summary=summary))
+    stub = _script(
+        vault / "bin" / "scoutctl",
+        SCOUTCTL_EVENTS_STUB.format(python=sys.executable, calls=str(calls), summary=summary),
+    )
     return _install(vault, scoutctl=stub)
 
 

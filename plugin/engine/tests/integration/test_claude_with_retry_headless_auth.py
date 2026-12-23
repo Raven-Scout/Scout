@@ -15,6 +15,9 @@ from pathlib import Path
 
 import pytest
 
+# The wrapper asks the engine what follows a failed attempt (#937): this stand-in scoutctl runs it.
+from tests.integration.test_claude_with_retry import _engine as _engine  # noqa: F401  (autouse fixture)
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
 FAKE = "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000"

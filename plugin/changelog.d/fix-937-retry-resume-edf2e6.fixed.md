@@ -1,0 +1,2 @@
+- A scheduled run no longer retries a failure that can't pass on a second try. An expired sign-in stops at once, even when the log also shows a connection error. A usage or rate limit stops and waits for the next run after the reset. A run stopped by a signal is not restarted (#937).
+- The retry wrapper, the run ledger and each agent runtime now classify a failure the same way. They all ask one classifier, `scoutctl run-failure`, instead of three pattern lists that could disagree (#937).

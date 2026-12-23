@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from scout import health
+from scout import health, run_failure
 
 NOW = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
-TEMPLATE = Path(health.__file__).resolve().parents[2] / "templates" / "scripts" / "run-outcome.sh.tmpl"
 
 # The sign-in race, as a synthetic line: the CLI's real one names the account's email.
 AUTH_RACE_LINE = (
@@ -262,10 +260,9 @@ def test_to_dict_emits_the_new_keys(tmp_path):
     ],
 )
 def test_a_detail_line_also_matches_the_runner_class_pattern(tmp_path, klass, var, line):
-    """failure_line only picks lines the runner's own class pattern matches too, so the detail never
-    names a different failure than the class beside it."""
-    shell = re.search(rf"^{var}='([^']*)'", TEMPLATE.read_text(encoding="utf-8"), re.MULTILINE)
-    assert shell is not None and re.search(shell.group(1), line, re.IGNORECASE)
+    """failure_line only picks lines the runner's own classifier (`scoutctl run-failure`, #937) puts in
+    the same class, so the detail never names a different failure than the class beside it."""
+    assert run_failure.classify_run(line, 1).failure_class == klass, var
 
     assert health.failure_line(_log(_vault(tmp_path), f"{line}\n"), klass) == line
 
