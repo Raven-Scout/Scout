@@ -655,6 +655,8 @@ def test_a_server_that_stops_before_the_session_is_a_skip_with_its_reason(
     [
         ("claude-code-local", "the session failed", 3),  # no refusal line
         ("claude-code-local", STOPPED, 1),  # a session's own exit
+        # A session that did its work, printed such a line itself and exited 3.
+        ("claude-code-local", f"=== Scout agent start: Claude Code (local model) ===\nDone.\n{STOPPED}", 3),
         ("claude-code-local", f"=== Claude retry attempt 2/3 at noon ===\n{STOPPED}", 3),  # an attempt had started
         ("claude-code", STOPPED, 3),
     ],

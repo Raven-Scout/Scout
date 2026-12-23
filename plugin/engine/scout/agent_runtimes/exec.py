@@ -80,6 +80,9 @@ START_WATCH_BANNER = "=== Scout session start watch: "
 START_SEEN_BANNER = "=== Scout session start: "
 # After a record-only "would have stopped", how many waits in all the watch goes on looking for a late start.
 LATE_WATCH_FACTOR = 3
+# Written just before a CLI other than Claude Code's own starts, so after every refusal of ours. scout-lock.sh's
+# scout_session_refused counts a run as refused only when the log has no such line.
+AGENT_START_BANNER = "=== Scout agent start: "
 # How far before the launch a transcript's mtime may be and still count as this attempt's (clock granularity).
 START_SLACK_S = 2.0
 
@@ -529,6 +532,8 @@ def run(
     # getattr: an adapter written before 2F has no keeps_events, and keeps none (#909 review).
     keeps = bool(getattr(runtime, "keeps_events", False)) and not is_anthropic(runtime)
     events_to = run_events.events_path(req.vault, req.run_name) if keeps else None
+    if not is_anthropic(runtime):
+        _say(f"{AGENT_START_BANNER}{runtime.display_name} ===")
     if probe is None:
         if req.timeout_s is None and events_to is None:
             exec_launch(launch, full_env)
@@ -549,6 +554,7 @@ def run(
 
 
 __all__ = [
+    "AGENT_START_BANNER",
     "DEFAULT_START_TIMEOUT_S",
     "KILL_GRACE_S",
     "LOCAL_ENV_ALLOW",

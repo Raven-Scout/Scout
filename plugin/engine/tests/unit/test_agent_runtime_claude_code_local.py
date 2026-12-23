@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 from collections.abc import Callable, Iterator
@@ -998,3 +999,29 @@ def test_a_launch_refused_after_the_check_names_its_code(
         "--model", "inkling-2-mini", "--name", "r", "-p", "hi",
     )  # fmt: skip
     assert rc == 3 and f"[scout:agent-runtime] {code}: {raised}" in out
+
+
+@pytest.mark.parametrize("timeout_s", [None, 60], ids=["replaces-itself", "stays-the-parent"])
+def test_the_start_line_comes_after_the_last_refusal_and_before_the_cli(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], timeout_s: int | None
+) -> None:
+    """scout_session_refused reads a log with this line as one that had a session."""
+    said: list[str] = []
+
+    def start(*_a: object, **_k: object) -> int:
+        said.append(capsys.readouterr().err)
+        return 3
+
+    monkeypatch.setattr(rt_exec, "exec_launch", start)
+    monkeypatch.setattr(rt_exec, "run_with_timeout", start)
+    req = dataclasses.replace(_req(vault), timeout_s=timeout_s)
+    with pytest.raises(ConfigError):  # nothing consented to: refused, so no line
+        rt_exec.run(ClaudeCodeLocal(), req, env=_RUNNER_ENV)
+    assert rt_exec.AGENT_START_BANNER not in capsys.readouterr().err and not said
+    _ready(vault, SERVER)
+    if timeout_s is None:
+        with pytest.raises(AssertionError, match="unreachable"):
+            rt_exec.run(ClaudeCodeLocal(), req, env={**_RUNNER_ENV, "SCOUT_SESSION_START_TIMEOUT_S": "off"})
+    else:
+        assert rt_exec.run(ClaudeCodeLocal(), req, env=_RUNNER_ENV) == 3
+    assert said == [f"{rt_exec.AGENT_START_BANNER}Claude Code (local model) ===\n"]
