@@ -108,6 +108,7 @@ _TABLE: dict[str, _Rule] = {
     "runs.broker_unavailable": (FIX, UPDATE_SCOUT),
     "broker.queue_unsafe": (BROKEN, INVESTIGATE),
     "broker.queue_failed": (WAITING, INVESTIGATE),
+    "runs.refused_calls": (GUARDED, None),
     "config.unreadable": (BROKEN, INVESTIGATE),
     # The changes map and the KB.
     "changes.unbrokered_attribution": (FIX, UPDATE_SCOUT),
