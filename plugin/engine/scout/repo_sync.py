@@ -78,6 +78,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -243,8 +244,20 @@ def fold(path: str) -> str:
     return "/".join(segment.rstrip(". ") or segment for segment in cleaned.split("/"))
 
 
+_folded = lru_cache(maxsize=4096)(fold)
+
+
+@lru_cache(maxsize=1 << 16)
+def _named(globs: tuple[str, ...], rel: str) -> bool:
+    """Whether a Local-Only glob takes in ``rel``: as the label reads it (:func:`covers`), or in the host's form.
+
+    Cached: a sync asks twice about every file of every mirror commit it builds."""
+    folded_path = _folded(rel)
+    return any(covers(g, rel) or glob_match(_folded(g), folded_path) for g in globs)
+
+
 def _host_matches(folded_path: str, entry: str) -> bool:
-    entry = fold(entry)
+    entry = _folded(entry)
     if entry.endswith("*"):
         return folded_path.startswith(entry[:-1])
     if entry.endswith("/"):
@@ -357,8 +370,8 @@ class LocalOnlyRules:
             always += p.local_only_always
             sync_allow += p.sync_allow
         return cls(
-            globs=tuple(dict.fromkeys(fold(g) for g in globs)),
-            always=tuple(dict.fromkeys(fold(g) for g in always)),
+            globs=tuple(dict.fromkeys(globs)),
+            always=tuple(dict.fromkeys(always)),
             sync_allow=tuple(dict.fromkeys(sync_allow)),
             host_entries=tuple(dict.fromkeys(host_entries)),
             sync_only=_sync_lists([pinned, *(p.sync_only for p in policies)]),
@@ -367,8 +380,8 @@ class LocalOnlyRules:
     def with_policy(self, policy: Policy) -> LocalOnlyRules:
         """These rules for one commit: its Local-Only paths are added, and its allowlist can only narrow."""
         return LocalOnlyRules(
-            globs=tuple(dict.fromkeys((*self.globs, *(fold(g) for g in policy.local_only)))),
-            always=tuple(dict.fromkeys((*self.always, *(fold(g) for g in policy.local_only_always)))),
+            globs=tuple(dict.fromkeys((*self.globs, *policy.local_only))),
+            always=tuple(dict.fromkeys((*self.always, *policy.local_only_always))),
             sync_allow=self.sync_allow,
             host_entries=self.host_entries,
             sync_only=_sync_lists([*self.sync_only, policy.sync_only]),
@@ -416,13 +429,13 @@ class LocalOnlyRules:
             return True  # only the generated file may carry that name; a lookalike would carry laptop content
         if self.outside_sync_only(rel):
             return True
-        if any(glob_match(g, f) for g in self.globs):
+        if _named(self.globs, rel):
             return True
         if any(_host_matches(f, e) for e in self.host_entries):
             return True
         if rel in HOST_SYNCED_STATE or any(glob_match(g, rel) for g in self.sync_allow):  # only as spelled
             return False
-        if any(glob_match(g, f) for g in self.always):
+        if _named(self.always, rel):
             return True
         return any(_host_matches(f, e) for e in HOST_ALWAYS_LOCAL)
 

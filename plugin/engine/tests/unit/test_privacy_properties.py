@@ -47,6 +47,7 @@ from scout.kb.privacy import (
     surface_class,
     visible_to,
 )
+from scout.repo_sync import LocalOnlyRules
 
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "contract" / "privacy-corpus.json"
 _CASES: list[dict[str, Any]] = json.loads(CORPUS.read_text(encoding="utf-8"))
@@ -889,6 +890,15 @@ def test_r13_a_local_only_note_reaches_only_the_owners_own_readers() -> None:
             seen = seen_by(label, policy)
             assert seen <= {"owner", "autonomous"} | _trusted(c), fail(c, "R13", f"seen by {sorted(seen)}")
     assert added > N // 100, added
+
+
+def test_r13_the_sync_keeps_home_every_file_the_label_calls_local_only() -> None:
+    kept = 0
+    for c in cases(13):
+        if c.label().local_only:
+            assert LocalOnlyRules.build([c.policy], ()).refused(c.rel), fail(c, "R13", "the sync would upload it")
+            kept += 1
+    assert kept > N // 100, kept
 
 
 def test_r14_a_delegate_scope_keeps_out_every_delegate_it_does_not_name() -> None:

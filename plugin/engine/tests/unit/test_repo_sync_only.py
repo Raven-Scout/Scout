@@ -915,10 +915,15 @@ def test_repo_sync_labels_an_uppercase_md_note_by_its_frontmatter() -> None:
         ("Trading/plan.md", True),
         ("notes/cafe\u0301/menu.md", True),
         ("notes/other/menu.md", False),
+        ("notes/dra\u00dft.md", True),  # "?" stands for one character of the name on disk
+        ("notes/dra\ufb01t.md", True),
+        ("notes/DRA\u00dfT.md", True),
+        ("notes/draft.md", True),
+        ("notes/drat.md", False),
     ],
 )
 def test_the_label_and_the_sync_agree_on_another_spelling(rel: str, stays: bool) -> None:
-    policy = policy_from_overlay({"local_only_add": ["trading/**", "notes/caf\u00e9/**"]})
+    policy = policy_from_overlay({"local_only_add": ["trading/**", "notes/caf\u00e9/**", "notes/dra?t.md"]})
     assert classify(rel, None, policy).local_only is stays
     assert rs.LocalOnlyRules.build([policy], ()).local_only(rel) is stays
 
