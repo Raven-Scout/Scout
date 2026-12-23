@@ -124,10 +124,45 @@ def test_every_tool_the_text_names_is_listed(full: AssembledBriefing) -> None:
         "## How much to check",
         "### Before You Run Finish",
         "## Privacy: owner-only and shared surfaces",
+        "## Calendar Query",
+        "## Email Query",
+        "### Cold Outreach Filter",
+        "## GitHub Query",
+        "## Linear Query",
+        "## Slack Query",
     ],
 )
 def test_the_shared_rules_are_there_once(full: AssembledBriefing, rule: str) -> None:
     assert full.text.count(rule) == 1
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "**Change nothing.** Don't add, edit or delete a file in the notes.",
+        "never send, post, comment, create, update or delete",
+        "after a weekend without a list",
+        "give the script today's date",
+        "for the next page until the results are older than the start",
+        "read all its pages, however old the results are",
+        "at most 200 calls in all",
+        "Then write a first version of all three files",
+        "Carry every other item over without a search",
+        "a comment by Alex Example;",
+        "missing from today's list of open ones",
+        "At about 170 calls, stop checking and finish",
+        "Past due: what *Past-Due Tasks Step Down* says.",
+        "under 3 days: 🔴. 3 to 6 days: 🟡",
+        "Your list holds every open item of the previous list",
+        "`Backlog: N more open tasks`",
+        "`Not connected, so not checked: calendar, mail.`",
+        "With no previous list, skip this check.",
+        "`surface_triggers` lists as `muted`",
+        "the briefing makes no claim about today",
+    ],
+)
+def test_the_rules_of_a_hosted_run_are_in_the_text(full: AssembledBriefing, rule: str) -> None:
+    assert rule in full.text
 
 
 def test_no_heading_appears_twice(full: AssembledBriefing) -> None:
@@ -209,9 +244,14 @@ def test_the_commands_name_the_real_folder_and_command(tmp_path: Path, full: Ass
         (Path("out"), SCOUTCTL),
         (Path('/a "b'), SCOUTCTL),
         (Path("/a$b"), SCOUTCTL),
+        (Path("/a`b"), SCOUTCTL),
+        (Path("/a\\b"), SCOUTCTL),
+        (Path("/a\nb"), SCOUTCTL),
+        (Path("/a\rb"), SCOUTCTL),
         (OUT, ""),
         (OUT, "  "),
         (OUT, "scoutctl\nrm x"),
+        (OUT, "scoutctl\rrm x"),
         (OUT, "`scoutctl`"),
     ],
 )
@@ -220,14 +260,11 @@ def test_a_folder_or_command_the_text_cannot_use_is_an_error(tmp_path: Path, out
         assemble_briefing(_cfg(tmp_path, set()), plugin_root=PLUGIN_ROOT, out_dir=out, scoutctl=command)
 
 
-def test_an_unknown_placeholder_is_an_error(plugin_copy: Path, tmp_path: Path) -> None:
-    _append(plugin_copy, "agnes/briefing.md", _SECTION.replace("action-items", "write") + "In {{OUTPUT_FOLDER}}.\n")
-    with pytest.raises(ConfigError, match="OUTPUT_FOLDER"):
+@pytest.mark.parametrize("placeholder", ["{{OUTPUT_FOLDER}}", "{{ OUT_DIR }}", "{{OUT-DIR}}", "{{OUT_DIR"])
+def test_a_placeholder_nothing_fills_is_an_error(plugin_copy: Path, tmp_path: Path, placeholder: str) -> None:
+    _append(plugin_copy, "agnes/briefing.md", _SECTION.replace("action-items", "write") + f"In {placeholder}.\n")
+    with pytest.raises(ConfigError, match=re.escape(placeholder.strip("{}"))):
         _assemble(tmp_path, set(), plugin_root=plugin_copy)
-
-
-def test_the_limit_leaves_room_to_finish(full: AssembledBriefing) -> None:
-    assert "at most 200 calls" in full.text and "At about 170 calls, stop checking and finish" in full.text
 
 
 def test_the_parts_that_only_repeat_a_rule_stay_on_the_laptop(full: AssembledBriefing) -> None:
@@ -243,18 +280,31 @@ def _block(text: str, heading: str) -> str:
     return text.split(heading, 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
 
 
-@pytest.mark.parametrize(("days", "back"), [(0, 1), (1, None), (3, None), (30, 7)])
+@pytest.mark.parametrize(
+    ("days", "back"),
+    [
+        pytest.param(0, 1, id="today's list, or none"),
+        pytest.param(1, None, id="yesterday"),
+        pytest.param(3, None, id="Friday, on a Monday"),
+        pytest.param(30, 7, id="a month ago"),
+    ],
+)
 def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing, days: int, back: int | None) -> None:
-    """24 hours at least, 7 days at most, and in between the start of the previous list's day."""
-    now = datetime.now(ZoneInfo("Europe/Prague"))
-    listed = (now - timedelta(days=days)).date()
-    command = _block(full.text, "## The time this run covers").replace("YYYY-MM-DD", str(listed), 1)
+    """24 hours at least, 7 days at most, and in between midnight in the owner's zone on the previous list's day."""
+    zone = ZoneInfo("Europe/Prague")
+    now = datetime.now(zone)
+    listed = datetime.combine((now - timedelta(days=days)).date(), datetime.min.time(), zone)
+    command = _block(full.text, "## The time this run covers").replace("YYYY-MM-DD", str(listed.date()), 1)
     done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True)
-    start = datetime.fromisoformat(done.stdout.split()[-2])
+    day, moment, unix = done.stdout.strip().rsplit(" ", 2)
+    start = datetime.fromisoformat(moment)
     if back is None:
-        assert (start.date(), start.hour, start.minute) == (listed, 0, 0)
+        assert start == listed
     else:
         assert abs(now - timedelta(days=back) - start) < timedelta(minutes=5)
+    in_zone = start.astimezone(zone)
+    assert (day, moment) == (in_zone.strftime("%A %Y-%m-%d %H:%M"), in_zone.isoformat())
+    assert int(unix) == int(start.timestamp())
 
 
 @pytest.mark.parametrize(
@@ -263,6 +313,10 @@ def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing,
         (
             "- [ ] [#KEPT] **One**\n- [ ] [#LOST] **Two**\n- [ ] [#DONE] **Three**\n- [x] [#OLD] **Four**\n",
             "3 open tags before, missing now: [#LOST]",
+        ),
+        (
+            "- [ ] [#UPPER] **Five**\n  - [ ] [#SUB] **Six**\n  - [ ] [#GONE] **Seven**\n",
+            "3 open tags before, missing now: [#GONE]",
         ),
         ("- [ ] [#KEPT] **One**\n", "1 open tags before, missing now: none"),
         ("", "0 open tags before, missing now: none"),
@@ -273,7 +327,9 @@ def test_the_check_before_finish_names_a_dropped_item(tmp_path: Path, previous: 
     out = tmp_path / "my out"
     out.mkdir()
     (out / "actions.md").write_text(
-        "- [ ] [#KEPT] **One**\n  - Refs: [#LOST]\n- [x] [#DONE] **Three**\n", encoding="utf-8"
+        "- [ ] [#KEPT] **One**\n  - Refs: [#LOST]\n- [x] [#DONE] **Three**\n- [X] [#UPPER] **Five**\n"
+        "  - [ ] [#SUB] **Six**\n",
+        encoding="utf-8",
     )
     (tmp_path / "action-items").mkdir()
     (tmp_path / "action-items/action-items-YYYY-MM-DD.md").write_text(previous, encoding="utf-8")

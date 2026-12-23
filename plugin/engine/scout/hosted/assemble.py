@@ -215,9 +215,9 @@ def assemble_briefing(
     for a shell. The agent runs them from the notes folder, so ``out_dir`` must be absolute."""
     if not out_dir.is_absolute():
         raise ConfigError(f"the output folder must be an absolute path, not {out_dir}")
-    if re.search(r'["$`\\\n]', str(out_dir)):
+    if re.search(r'["$`\\\r\n]', str(out_dir)):
         raise ConfigError(f"the output folder's path can't be put in a shell command: {str(out_dir)!r}")
-    if not scoutctl.strip() or "\n" in scoutctl or "`" in scoutctl:
+    if not scoutctl.strip() or re.search(r"[`\r\n]", scoutctl):
         raise ConfigError(f"the scoutctl command must be one line without backticks, not {scoutctl!r}")
     phases = plugin_root / "phases"
     tools = _load_tools(phases / "agnes" / "connectors.yaml")
@@ -231,6 +231,9 @@ def assemble_briefing(
             raise ConfigError(f"{file} is missing, and {c.key} is on")
     placed = _sections(phases, {c.key for c in active}, tools.connectors.keys())
     vars_ = {**_template_vars(cfg), "OUT_DIR": str(out_dir), "SCOUTCTL": scoutctl}
+    for _, s in placed:
+        if broken := re.search(r"\{\{[^\n]{0,40}", _VAR.sub("", s.body)):
+            raise ConfigError(f"phases: the {s.name} section ({s.slot}) has a placeholder nothing fills: {broken[0]}")
     used = {name for _, s in placed for name in _VAR.findall(s.body)}
     if unknown := sorted(used - vars_.keys()):
         raise ConfigError(f"the Agnes briefing uses {', '.join(unknown)}, which no setting fills")
