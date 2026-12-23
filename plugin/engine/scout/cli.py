@@ -9610,6 +9610,153 @@ def _register_delegate() -> None:
 _register_delegate()
 
 
+def _register_memory() -> None:
+    memory_app = typer.Typer(
+        help="A copy of the notes one of your agents may read, kept as files in a folder of its own. One way: nothing "
+        "an agent writes there comes back into the vault."
+    )
+    app.add_typer(memory_app, name="memory")
+
+    def _fail(e: Exception, as_json: bool) -> NoReturn:
+        import json as _json
+
+        from scout.repo_sync import RepoSyncError
+
+        assert isinstance(e, RepoSyncError)
+        if as_json:
+            typer.echo(_json.dumps({"ok": False, "code": e.code, "message": e.message}, indent=2))
+        else:
+            typer.echo(e.message, err=True)
+        raise typer.Exit(2) from e
+
+    def _print(doc: dict[str, object]) -> None:
+        import json as _json
+
+        typer.echo(_json.dumps({"ok": True, **doc}, indent=2, sort_keys=True))
+
+    @memory_app.command("bind")
+    def cli_memory_bind(
+        name: str = typer.Argument(..., help="A name for this store (a-z, 0-9 and -)."),
+        delegate: str = typer.Option(..., "--delegate", help="Whose view it holds, as listed under privacy.delegates."),
+        folder: str = typer.Option(..., "--folder", help="The agent's folder, by its full path. It must exist."),
+        replace: bool = typer.Option(False, "--replace", help="Start this store over: clear what Scout keeps there."),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Tie a folder to one delegate. Scout writes only in its scout/ folder; the first sync fills it."""
+        import dataclasses as _dataclasses
+
+        from scout import paths as _paths
+        from scout.memory_stores.sync import bind
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            binding = bind(_paths.data_dir(), name, delegate, folder, replace=replace)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            _print(_dataclasses.asdict(binding))
+            return
+        typer.echo(f"{binding.name}: {binding.folder}/scout is for {binding.delegate}")
+        typer.echo(f"See what it would hold with: scoutctl memory sync {binding.name} --dry-run")
+
+    @memory_app.command("sync")
+    def cli_memory_sync(
+        name: str = typer.Argument(..., help="The store's name."),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Say what would change and write nothing."),
+        add_ids: bool = typer.Option(
+            False, "--add-ids", help="Give notes that have none a scout_id line, committed to the vault. Needed once."
+        ),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Make the store hold what its delegate may read of the vault's last commit.
+
+        A note needs a scout_id in its frontmatter, so it stays the same note when
+        it is renamed. Notes without one are counted and left out until --add-ids.
+        """
+        from scout import paths as _paths
+        from scout.memory_stores.sync import sync
+        from scout.repo_sync import RepoSyncError
+
+        if dry_run and add_ids:
+            typer.echo("scoutctl memory sync: --dry-run writes nothing, so it can't take --add-ids", err=True)
+            raise typer.Exit(2)
+        try:
+            r = sync(_paths.data_dir(), name, dry_run=dry_run, add_ids=add_ids)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            _print(r.to_json())
+            return
+        if r.delegate_removed:
+            typer.echo(f"{r.delegate} is no longer listed under privacy.delegates, so {r.name} holds nothing for it")
+        typer.echo(
+            f"{r.name}: {'would hold' if dry_run else 'holds'} {count(r.notes, 'note')} and "
+            f"{count(r.entities, 'entity', 'entities')} ({r.added} added, {r.updated} updated, {r.deleted} deleted)"
+        )
+        if r.ids_added:
+            typer.echo(f"Gave {count(r.ids_added, 'note')} a scout_id in the vault")
+        if r.needs_id:
+            typer.echo(f"{count(len(r.needs_id), 'note')} left out: no scout_id yet. Add them with --add-ids")
+        for rel, why in r.skipped.items():
+            typer.echo(f"Left out {rel}: {why}")
+        for ref in r.changed_there:
+            typer.echo(f"{'Would put back' if dry_run else 'Put back'} {ref}: it was changed in the store")
+        if r.kept_in:
+            typer.echo(f"What those files said is kept in {r.kept_in}")
+
+    @memory_app.command("status")
+    def cli_memory_status(as_json: bool = typer.Option(False, "--json", help="Print JSON.")) -> None:
+        """List the stores, what each holds and whether the vault has moved on since."""
+        from scout import paths as _paths
+        from scout.memory_stores.sync import status
+
+        stores = status(_paths.data_dir())
+        if as_json:
+            _print({"stores": stores})
+            return
+        if not stores:
+            typer.echo("No memory stores. Make one with: scoutctl memory bind")
+        for s in stores:
+            if "error" in s:
+                typer.echo(f"{s['name']}: {s['message']}")
+                continue
+            if s["last_sync"] is None:
+                state = "never synced"
+            else:
+                state = f"synced {s['last_sync']}" + (", behind the vault" if s["behind"] else "")
+            if s["unfinished"]:
+                state += ", the last sync didn't finish"
+            typer.echo(
+                f"{s['name']}: {s['delegate']} in {s['folder']}, {count(s['notes'], 'note')}, "
+                f"{count(s['entities'], 'entity', 'entities')}, {state}"
+            )
+
+    @memory_app.command("unbind")
+    def cli_memory_unbind(
+        name: str = typer.Argument(..., help="The store's name."),
+        keep_files: bool = typer.Option(False, "--keep-files", help="Forget the store and leave its files there."),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Delete what Scout put in the store and forget it."""
+        from scout import paths as _paths
+        from scout.memory_stores.sync import unbind
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            r = unbind(_paths.data_dir(), name, keep_files=keep_files)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            _print(r.to_json())
+            return
+        typer.echo(f"{r.name}: unbound" + ("; its files are still there" if keep_files else f", {r.deleted} deleted"))
+        if r.kept_in:
+            typer.echo(f"Files somebody had changed there are kept in {r.kept_in}")
+
+
+_register_memory()
+
+
 def _say_inbox(result: object, as_json: bool) -> None:
     import json as _json
 

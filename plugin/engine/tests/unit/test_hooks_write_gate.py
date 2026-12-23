@@ -1594,6 +1594,7 @@ def test_a_run_cant_change_scouts_secrets_from_the_shell(vault: Path, home: Path
         ".scout-state/delegate-inbox/state.json",
         ".scout-state/delegate-inbox/.state.json.123.tmp",
         ".scout-state/delegate-inbox/fetch-x/inbox.git/HEAD",
+        ".scout-state/memory-stores/helper.json",
         ".scout-state/research-pull.json",
     ],
 )

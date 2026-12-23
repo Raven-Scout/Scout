@@ -156,6 +156,9 @@ is pinned there. `--as` can't name another agent or widen it, and the call is re
 pinned agent that `privacy.delegates` doesn't list sees nothing (`info` reports its view as `"kind": "none"`).
 For an agent on another machine, a delegate checkout (`scoutctl delegate init`) is the boundary.
 
+An agent that can only read files can have a copy of what it may see in a folder: see
+[Memory stores](memory-stores.md).
+
 ## Telling your agent about it
 
 Put something like this in the agent's instructions (`AGENTS.md` for Codex, `GEMINI.md` for Gemini CLI):
