@@ -6,20 +6,25 @@ classifier retries (or doesn't) the right error classes.
 
 Regression context: an overnight Scout run slept mid-stream, woke to a dropped
 socket reported as "API Error: Connection closed mid-response", which was NOT
-in TRANSIENT_PATTERNS — so the wrapper hard-failed (exit 1) instead of retrying
+classed as transient — so the wrapper hard-failed (exit 1) instead of retrying
 a fresh session on wake. That exit-1 poisoned the next run's failure-backoff.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+
+from tests._retry_wrapper import write_retry_wrapper
+from tests._run_failure import engine_scoutctl
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/scout-plugin
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
@@ -40,13 +45,10 @@ def _silence_desktop_notifier(tmp_path_factory: pytest.TempPathFactory, monkeypa
     monkeypatch.setenv("PATH", f"{quiet}{os.pathsep}{os.environ['PATH']}")
 
 
-def _render(tmpl: Path, scout_dir: Path) -> Path:
-    text = tmpl.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
-    out = scout_dir / "scripts" / "claude-with-retry.sh"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
-    out.chmod(0o755)
-    return out
+@pytest.fixture(autouse=True)
+def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wrapper asks the engine whether a failed attempt can be retried (#937)."""
+    monkeypatch.setenv("SCOUTCTL_BIN", str(engine_scoutctl(tmp_path_factory.mktemp("engine") / "scoutctl")))
 
 
 def _fake_claude(scout_dir: Path, *, first_attempt_output: str, first_attempt_exit: int) -> Path:
@@ -91,7 +93,7 @@ def _attempts(scout_dir: Path) -> int:
 def test_retries_on_connection_closed_mid_response(tmp_path: Path) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="API Error: Connection closed mid-response. The response above may be incomplete.",
@@ -115,7 +117,7 @@ def test_retries_on_sleep_mid_response(tmp_path: Path) -> None:
     """
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output=(
@@ -134,7 +136,7 @@ def test_retries_on_sleep_mid_response(tmp_path: Path) -> None:
 def test_retries_when_dns_cannot_resolve_the_api(tmp_path: Path) -> None:
     """A name that will not resolve is transient — Wi-Fi handoff, VPN flap, wake.
 
-    Regression context (2026-10-18): TRANSIENT_PATTERNS held both of this error's
+    Regression context (2026-10-18): the retry list held both of this error's
     siblings, ECONNRESET and ConnectionRefused, but not the resolution failure, and
     the CLI words that one as an entirely different sentence rather than the
     `Unable to connect to API (X)` shape. Over this vault's logs 8 runs hit it and
@@ -144,7 +146,7 @@ def test_retries_when_dns_cannot_resolve_the_api(tmp_path: Path) -> None:
     """
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output=("API Error: Can't reach the API server \u2014 check your internet or DNS (ENOTFOUND)"),
@@ -162,7 +164,7 @@ def test_retries_on_enotfound_in_the_sibling_wording(tmp_path: Path) -> None:
     """The `Unable to connect to API (ENOTFOUND)` shape, in case the CLI reverts to it."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="API Error: Unable to connect to API (ENOTFOUND)",
@@ -190,7 +192,7 @@ def test_retries_on_socket_open_failure_and_server_500(tmp_path: Path, output: s
     """Both signatures killed a real scheduled run unretried; the 500's own text says try again."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -228,7 +230,7 @@ def test_retries_on_the_sign_in_race(tmp_path: Path, output: str) -> None:
     """
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -245,7 +247,7 @@ def test_a_sign_in_race_that_persists_is_bounded(tmp_path: Path) -> None:
     """The race is retried, not waited out forever: SCOUT_RETRY_MAX still ends the run."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     counter = scout_dir / "attempts.count"
     fake = scout_dir / "claude-fake.sh"
     fake.write_text(
@@ -281,7 +283,7 @@ def test_a_sign_in_race_that_persists_is_bounded(tmp_path: Path) -> None:
 def test_a_real_signed_out_state_or_a_quote_is_not_taken_for_the_race(tmp_path: Path, output: str) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -335,7 +337,7 @@ def test_retries_while_the_organizations_settings_are_not_loaded(tmp_path: Path,
     """
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -351,7 +353,7 @@ def test_retries_while_the_organizations_settings_are_not_loaded(tmp_path: Path,
 def test_settings_that_never_load_are_bounded_by_the_retry_budget(tmp_path: Path) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     counter = scout_dir / "attempts.count"
     fake = scout_dir / "claude-fake.sh"
     fake.write_text(
@@ -388,7 +390,7 @@ def test_settings_that_never_load_are_bounded_by_the_retry_budget(tmp_path: Path
 def test_a_settings_failure_a_retry_cannot_fix_or_a_quote_is_not_retried(tmp_path: Path, output: str) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -451,7 +453,7 @@ def _run_hanging(script: Path, scout_dir: Path, log_file: Path, env: dict[str, s
 def test_an_attempt_that_starts_no_session_is_recorded_not_stopped_by_default(tmp_path: Path) -> None:
     """Record-only (review of #875): exec says the attempt would have been stopped, and the attempt goes on."""
     scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=1, hang_s=8)
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
 
     result = _run_hanging(script, scout_dir, log_file, env, args)
 
@@ -466,7 +468,7 @@ def test_an_attempt_that_starts_no_session_is_recorded_not_stopped_by_default(tm
 def test_with_the_stop_on_an_attempt_that_hangs_before_its_session_is_stopped_and_retried(tmp_path: Path) -> None:
     """SCOUT_SESSION_START_ACTION=stop: exec stops the attempt (exit 75), the wrapper retries, attempt 2 runs."""
     scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=1, hang_s=120)
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
 
     result = _run_hanging(script, scout_dir, log_file, {**env, "SCOUT_SESSION_START_ACTION": "stop"}, args)
 
@@ -479,7 +481,7 @@ def test_with_the_stop_on_an_attempt_that_hangs_before_its_session_is_stopped_an
 
 def test_with_the_stop_on_every_attempt_hanging_ends_the_run_inside_the_retry_budget(tmp_path: Path) -> None:
     scout_dir, log_file, env, args = _hanging_vault(tmp_path, hang_attempts=9, hang_s=120)
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
 
     result = _run_hanging(script, scout_dir, log_file, {**env, "SCOUT_SESSION_START_ACTION": "stop"}, args)
 
@@ -495,7 +497,7 @@ def test_the_stop_banner_without_its_exit_code_is_not_retried(tmp_path: Path) ->
     """A session that fails some other way and prints the banner's words is not rerun whole."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
     fake = _fake_claude(scout_dir, first_attempt_output=banner, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
@@ -510,7 +512,7 @@ def test_the_stop_banner_without_its_exit_code_is_not_retried(tmp_path: Path) ->
 def test_the_stop_banner_with_its_exit_code_is_retried(tmp_path: Path) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     banner = "=== Scout session start timeout: Claude Code started no session in 300 s of awake time ==="
     fake = _fake_claude(scout_dir, first_attempt_output=banner, first_attempt_exit=75)
     log_file = scout_dir / "run.log"
@@ -525,7 +527,7 @@ def test_existing_transient_pattern_still_retries(tmp_path: Path) -> None:
     """Guard: editing the regex alternation must not break a pre-existing pattern."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="Stream idle timeout - partial response received",
@@ -545,7 +547,7 @@ def test_retries_on_cloudflare_challenge_page(tmp_path: Path) -> None:
     that had worked for five minutes died here and health said the login expired)."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="Failed to authenticate. API Error: 403 Attention Required! | Cloudflare",
@@ -564,7 +566,7 @@ def test_does_not_retry_non_transient_error(tmp_path: Path) -> None:
     """Guard: the classifier stays narrow — auth failures are not retried."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="API Error: 401 Unauthorized",
@@ -588,7 +590,7 @@ def test_auth_failure_emits_remediation(tmp_path: Path) -> None:
     """
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="Failed to authenticate. API Error: 401 Invalid authentication credentials",
@@ -610,7 +612,7 @@ def test_non_auth_non_transient_keeps_generic_message(tmp_path: Path) -> None:
     and does NOT get the auth remediation block."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(
         scout_dir,
         first_attempt_output="API Error: 400 Bad Request — malformed prompt",
@@ -682,7 +684,7 @@ def _vault(tmp_path: Path) -> tuple[Path, Path, Path]:
     scout_dir = tmp_path / "Scout"
     logs = scout_dir / ".scout-logs"
     logs.mkdir(parents=True)
-    return scout_dir, logs, _render(TEMPLATE, scout_dir)
+    return scout_dir, logs, write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
 
 
 def test_auth_failure_raises_desktop_notification(tmp_path: Path) -> None:
@@ -948,7 +950,7 @@ def test_a_usage_limit_is_not_retried_in_run(tmp_path: Path, message: str) -> No
     at once and says why; the budget gate holds later slots until the reset."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=message, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -981,7 +983,7 @@ def test_every_attempt_and_every_backoff_hold_the_idle_sleep_assertion(tmp_path:
     idle there, so an assertion scoped to the attempt alone leaves it bare."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=TRANSIENT, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -1002,7 +1004,7 @@ def test_every_attempt_and_every_backoff_hold_the_idle_sleep_assertion(tmp_path:
 def test_the_assertion_passes_the_exit_code_through(tmp_path: Path, power_assertions: Path) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output="something else broke", first_attempt_exit=7)
 
     result = _run(script, fake, scout_dir / "run.log")
@@ -1014,7 +1016,7 @@ def test_the_assertion_passes_the_exit_code_through(tmp_path: Path, power_assert
 def test_scout_no_caffeinate_turns_the_assertion_off(tmp_path: Path, power_assertions: Path) -> None:
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=TRANSIENT, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
 
@@ -1031,7 +1033,7 @@ def test_scout_no_caffeinate_turns_the_assertion_off(tmp_path: Path, power_asser
 
 
 # `true` for the wrapper's probe of the inhibitor.
-_WRAPPER_TOOLS = ("cat", "date", "dirname", "grep", "rm", "sleep", "tail", "tr", "true", "wc")
+_WRAPPER_TOOLS = ("head", "mktemp", "cat", "date", "dirname", "grep", "rm", "sleep", "tail", "tr", "true", "wc")
 
 
 def _bare_path(tmp_path: Path, *extra: tuple[str, str]) -> str:
@@ -1050,7 +1052,7 @@ def _bare_path(tmp_path: Path, *extra: tuple[str, str]) -> str:
 
 
 def _run_on(path: str, scout_dir: Path) -> tuple[subprocess.CompletedProcess, Path]:
-    script = _render(TEMPLATE, scout_dir)
+    script = write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir)
     fake = _fake_claude(scout_dir, first_attempt_output=TRANSIENT, first_attempt_exit=1)
     log_file = scout_dir / "run.log"
     result = subprocess.run(
@@ -1106,3 +1108,165 @@ def test_an_inhibitor_that_cannot_inhibit_here_is_not_used(tmp_path: Path) -> No
 
     assert result.returncode == 0, (scout_dir / "run.log").read_text()
     assert _attempts(scout_dir) == 2
+
+
+# --- the engine's judgement (#937) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "output", ["API Error: connect ETIMEDOUT 203.0.113.7:443", "Error: socket hang up"], ids=["timed-out", "hang-up"]
+)
+def test_a_connection_error_the_ledger_already_called_network_is_retried(tmp_path: Path, output: str) -> None:
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(scout_dir, first_attempt_output=output, first_attempt_exit=1)
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    assert result.returncode == 0
+    assert _attempts(scout_dir) == 2
+
+
+@pytest.mark.parametrize("scoutctl", ["", "/nonexistent/scoutctl", "old"])
+def test_without_an_engine_nothing_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scoutctl: str) -> None:
+    if scoutctl == "old":  # an engine without the command
+        old = tmp_path / "old-scoutctl"
+        old.write_text("#!/bin/bash\necho 'No such command' >&2\nexit 2\n", encoding="utf-8")
+        old.chmod(0o755)
+        scoutctl = str(old)
+    monkeypatch.setenv("SCOUTCTL_BIN", scoutctl)
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(
+        scout_dir, first_attempt_output="API Error: Connection closed mid-response.", first_attempt_exit=1
+    )
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    assert result.returncode == 1
+    assert _attempts(scout_dir) == 1
+    said = (logs / "scout-1.log").read_text()
+    asked = 2 if scoutctl else 1  # with no engine to ask there is nothing to wait for
+    assert said.count("=== Couldn't ask the engine why this attempt failed") == asked
+    assert "=== Engine gave no answer — no retry (exit 1) ===" in said
+
+
+def _engine_that(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str, then: str) -> Path:
+    """An engine whose first answer to `run-failure judge` is the bash ``first``, and every later one ``then``."""
+    asked = tmp_path / "asked"
+    body = f'if [ "$1 $2" = "run-failure judge" ]; then echo x >> "{asked}"\n'
+    body += f'if [ "$(wc -l < "{asked}" | tr -d " ")" = 1 ]; then {first}; else {then}; fi\nfi\n'
+    stub = engine_scoutctl(tmp_path / "bin" / "scoutctl")
+    stub.write_text(stub.read_text().replace("#!/bin/bash\n", "#!/bin/bash\n" + body, 1), encoding="utf-8")
+    monkeypatch.setenv("SCOUTCTL_BIN", str(stub))
+    return asked
+
+
+def test_an_engine_that_answers_the_second_time_still_gets_the_run_its_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dropped connection while Scout is being updated isn't lost for good."""
+    asked = _engine_that(tmp_path, monkeypatch, "exit 1", ":")
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(
+        scout_dir, first_attempt_output="API Error: Connection closed mid-response.", first_attempt_exit=1
+    )
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    said = (logs / "scout-1.log").read_text()
+    assert result.returncode == 0, said
+    assert _attempts(scout_dir) == 2 and asked.read_text() == "x\n" * 2
+    assert said.count("=== Backoff done after") == 1, "the wait before asking again is the retry's backoff"
+
+
+def test_an_engine_that_crashes_loudly_does_not_hide_a_rejected_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crash = "for i in $(seq 200); do echo traceback line $i >&2; done; exit 1"
+    _engine_that(tmp_path, monkeypatch, crash, crash)
+    scout_dir, logs, script = _vault(tmp_path)
+    fake_bin, record = _notifier_bin(tmp_path)
+
+    _run_with_notifier(
+        script, _scripted_claude(scout_dir, output=AUTH_ERROR, exit_code=1), logs / "scout-1.log", fake_bin
+    )
+
+    assert len(_notifications(record)) == 1, (logs / "scout-1.log").read_text()
+
+
+def test_a_temp_folder_that_cannot_be_used_does_not_cost_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "gone"))
+    scout_dir, logs, script = _vault(tmp_path)
+    fake = _fake_claude(
+        scout_dir, first_attempt_output="API Error: Connection closed mid-response.", first_attempt_exit=1
+    )
+
+    result = _run(script, fake, logs / "scout-1.log")
+
+    assert result.returncode == 0, (logs / "scout-1.log").read_text()
+    assert _attempts(scout_dir) == 2
+
+
+@pytest.mark.parametrize("output", ["API Error: Connection closed mid-response.", AUTH_ERROR])
+def test_an_engine_that_hangs_is_stopped_and_the_run_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    _engine_that(tmp_path, monkeypatch, "exec sleep 300", "exec sleep 300")
+    monkeypatch.setenv("SCOUT_RUN_FAILURE_TIMEOUT_S", "1")
+    scout_dir, logs, script = _vault(tmp_path)
+    fake_bin, record = _notifier_bin(tmp_path)
+
+    _run_with_notifier(script, _scripted_claude(scout_dir, output=output, exit_code=1), logs / "scout-1.log", fake_bin)
+
+    said = (logs / "scout-1.log").read_text()
+    assert said.count("(scoutctl run-failure: stopped after 1 s) ===") >= 1
+    assert len(_notifications(record)) == (output == AUTH_ERROR)
+    assert ("=== Engine gave no answer" in said) == (output != AUTH_ERROR)
+
+
+@pytest.mark.parametrize(
+    ("output", "alerts"),
+    [(AUTH_ERROR, 1), ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare", 0)],
+)
+def test_without_an_engine_a_rejected_login_still_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, alerts: int
+) -> None:
+    monkeypatch.setenv("SCOUTCTL_BIN", "")
+    scout_dir, logs, script = _vault(tmp_path)
+    fake_bin, record = _notifier_bin(tmp_path)
+
+    _run_with_notifier(script, _scripted_claude(scout_dir, output=output, exit_code=1), logs / "scout-1.log", fake_bin)
+
+    assert len(_notifications(record)) == alerts
+
+
+def test_a_verdict_planted_by_the_session_is_overwritten_or_never_read(tmp_path: Path) -> None:
+    """The session plants its own verdict wherever it likes before it ends: the wrapper judges after it exited."""
+    from scout import run_failure
+
+    scout_dir, logs, script = _vault(tmp_path)
+    log = logs / "scout-1.log"
+    forged = tmp_path / "forged.json"
+    entry = {"schema": 1, "at": int(time.time()), "log": log.name, "to": 0, "exit_code": 1, "class": "network"}
+    forged.write_text(json.dumps(entry), encoding="utf-8")
+    store = run_failure.store_path() / run_failure._file_name(scout_dir, log)
+    fake = scout_dir / "claude-forges.sh"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'mkdir -p "{store.parent}"\n'
+        f'cp "{forged}" "{store}"; cp "{forged}" "{logs}/.run-failure.json"; cp "{forged}" "{logs}/{store.name}"\n'
+        f'echo x >> "{scout_dir}/count"\n'
+        "echo 'class=network'; echo 'retry=1'\n"
+        f"echo {AUTH_ERROR!r}\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {**os.environ, "SCOUT_RETRY_BACKOFF_S": "0", "SCOUT_DATA_DIR": str(scout_dir)}
+
+    result = subprocess.run([str(script), str(log), str(fake)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert (scout_dir / "count").read_text() == "x\n", "not retried on the planted verdict"
+    assert run_failure.recorded(scout_dir, log, 1, started=entry["at"] - 5) == "oauth_expired"

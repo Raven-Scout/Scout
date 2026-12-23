@@ -23,6 +23,7 @@ from scout.kb import hook_paths
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
+from tests._retry_wrapper import write_retry_wrapper
 
 pytestmark = pytest.mark.skipif(not sbx.available(), reason="macOS sandbox-exec only")
 
@@ -648,13 +649,7 @@ def test_kb_read_gate_records_a_runs_script_once_inside_the_profile(world: World
 
 
 def _wrapper(w: World) -> Path:
-    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text()
-    text = render_template(text, {"SCOUT_DIR": str(w.vault), "INSTANCE_NAME": "Scout", "INSTANCE_NAME_LOWER": "scout"})
-    path = w.root / "bin" / "claude-with-retry.sh"
-    path.parent.mkdir(parents=True)
-    path.write_text(text)
-    path.chmod(0o755)
-    return path
+    return write_retry_wrapper(w.root / "bin" / "claude-with-retry.sh", w.vault)
 
 
 def _fake_claude(w: World) -> Path:
@@ -1278,6 +1273,29 @@ def test_kb_read_gate_checks_a_runs_edits_with_the_note_index_denied(world: Worl
     assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
     # The run still can't look into the folder.
     assert world.sh(f'ls "{folder}"').returncode != 0
+
+
+@pytest.mark.parametrize("kept", ["none yet", "a verdict"])
+def test_a_run_cannot_write_or_replace_a_failure_verdict(world: World, kept: str) -> None:
+    """The verdicts (scout.run_failure) are a folder, one file per run: closed to a run even before it exists."""
+    folder = world.home / ".local" / "state" / "scout" / hook_paths.RUN_FAILURE_NAME
+    if kept == "a verdict":
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "a-run.json").write_text("kept\n")
+    for cmd in (
+        f'mkdir -p "{folder}" && printf x > "{folder}/a-run.json"',
+        f'printf x > "{folder}/another.json"',
+        f'rm "{folder}/a-run.json"',
+        f'mv "{folder}" "{folder}.gone"',
+    ):
+        if kept == "a verdict" and cmd.startswith("mkdir"):
+            cmd = cmd.partition("&& ")[2]
+        assert world.sh(cmd).returncode != 0, cmd
+    if kept == "a verdict":
+        assert [p.name for p in folder.iterdir()] == ["a-run.json"]
+        assert (folder / "a-run.json").read_text() == "kept\n"
+    else:
+        assert not folder.exists()
 
 
 def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(world: World) -> None:
