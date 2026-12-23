@@ -635,6 +635,7 @@ def test_whatever_stops_a_decision_the_files_go_back(
 
 STEPS = {"accept": lambda v, **kw: accept(v, A, confirm=A, now=T, **kw), "reject": lambda v, **kw: reject(v, A, **kw)}
 ACCEPTED = f"{FOLDER}2026-12-15-how-solar-tariffs-work.md"
+GONE = "isn't in git any more; it may have been accepted or rejected already"
 
 
 def unclear(step: Callable[[], object]) -> str:
@@ -1005,7 +1006,7 @@ def test_a_note_that_is_not_in_git_is_never_said_to_be_discardable(
         git(research_vault, "add", "--", NAME("a"))
     with pytest.raises(RepoSyncError) as e:
         STEPS[name](research_vault)
-    assert e.value.code == "dirty" and "isn't in git any more" in e.value.message and "discard" not in e.value.message
+    assert e.value.code == "dirty" and GONE in e.value.message and "discard" not in e.value.message
     assert (research_vault / NAME("a")).exists()
 
 
@@ -1305,6 +1306,37 @@ def test_a_note_that_waits_again_after_it_was_accepted_can_be_rejected(
     assert waiting(research_vault) == []
 
 
+KILLED_REJECT = """
+import os, sys
+from pathlib import Path
+from scout import research_review as rr
+real = os.rename
+def rename(old, new):
+    real(old, new)
+    if Path(old).name == Path(sys.argv[2]).name:
+        os._exit(9)
+os.rename = rename
+rr.reject(Path(sys.argv[1]), sys.argv[3], env={})
+"""
+
+
+def test_a_reject_killed_beside_an_earlier_accepted_note_is_finished_later(research_vault: Path) -> None:
+    note, accepted = research_vault / NAME("a"), research_vault / ACCEPTED
+    data = note.read_bytes()
+    assert STEPS["accept"](research_vault).commit
+    add_note(research_vault, NAME("a"), data.decode())
+    text = accepted.read_bytes()
+    args = [sys.executable, "-c", KILLED_REJECT, str(research_vault), NAME("a"), A]
+    assert subprocess.run(args, check=False).returncode == 9
+    assert not note.exists() and len(os.listdir(research_vault / FOLDER)) == 2
+    assert [i.note_id for i in waiting(research_vault)] == [A] and rr.waiting_paths(research_vault) == [NAME("a")]
+    rr.repair(research_vault)
+    assert note.read_bytes() == data
+    assert reject(research_vault, A).commit
+    assert os.listdir(research_vault / FOLDER) == [accepted.name] and accepted.read_bytes() == text
+    assert waiting(research_vault) == [] and git(research_vault, "status", "--porcelain") == ""
+
+
 @pytest.mark.parametrize("step", DECIDE)
 def test_a_note_accepted_and_moved_is_never_said_to_need_a_commit(research_vault: Path, step: str) -> None:
     note = research_vault / NAME("a")
@@ -1317,7 +1349,7 @@ def test_a_note_accepted_and_moved_is_never_said_to_need_a_commit(research_vault
     note.with_name(f".{note.stem}.0123abcd.md").write_bytes(data)
     with pytest.raises(RepoSyncError) as e:
         DECIDE[step](research_vault, data)
-    assert e.value.code == "dirty" and "may have been accepted already" in e.value.message
+    assert e.value.code == "dirty" and GONE in e.value.message
     assert "commit it" not in e.value.message and note.read_bytes() == data
     _save(research_vault / NAME("b"), research_note("Never in git", "b"))
     with pytest.raises(RepoSyncError) as e:

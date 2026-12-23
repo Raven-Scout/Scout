@@ -118,8 +118,8 @@ _ASIDE = re.compile(r"\.(.+)\.[0-9a-f]{8}\.md")
 
 def _unaccepted(vault: Path) -> dict[str, list[str]]:
     """Every waiting note's path, with the hidden names beside it (:func:`_take_away`) that an accept or reject
-    stopped part-way may have left: the note can be under one of them alone. Not one whose accepted note is in git: a
-    hidden name turning up beside that doesn't make the note wait again."""
+    stopped part-way may have left: the note can be under one of them alone. Not one that git has only as an accepted
+    note: a hidden name turning up beside that doesn't make the note wait again."""
     found: dict[str, list[str]] = {}
     unaccepted = unaccepted_paths(vault, "autonomous")
     for rel in sorted(unaccepted):
@@ -131,7 +131,8 @@ def _unaccepted(vault: Path) -> dict[str, list[str]]:
         if research._NAME.fullmatch(note):
             found.setdefault(note, []).extend([rel] if aside else [])
     gone = [note for note in found if note not in unaccepted]
-    return {note: found[note] for note in sorted(found) if note not in gone or not _accepted_in_git(vault, note)}
+    decided = {note for note in gone if not _in_head(vault, note) and _accepted_in_git(vault, note)}
+    return {note: found[note] for note in sorted(found) if note not in decided}
 
 
 def _notes_beside(vault: Path, note: str, *, hidden: bool = False) -> Iterator[tuple[str, bytes]]:
@@ -298,7 +299,7 @@ def _find(vault: Path, note_id: str) -> tuple[str, bytes]:
         if da.git(vault, "log", "-1", "--format=%H", "HEAD", "--", f":(literal){rel}", check=False).stdout:
             raise RepoSyncError(
                 "dirty",
-                f"refused: {rel} isn't in git any more, and the note may have been accepted already and moved since; "
+                f"refused: {rel} isn't in git any more; it may have been accepted or rejected already, so "
                 "check that before you delete this file. Scout leaves it where it is",
             )
         raise RepoSyncError("dirty", f"refused: {rel} isn't in git yet; commit it first, then try again")
