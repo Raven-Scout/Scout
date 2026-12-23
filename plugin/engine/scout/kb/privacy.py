@@ -180,7 +180,7 @@ from typing import Any, Literal
 
 import yaml
 
-from scout import paths
+from scout import paths, safe_write
 from scout.kb.frontmatter import FENCE, frontmatter_block
 from scout.kb.lint_config import any_covers, any_match, covers, fold_path, glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
@@ -1638,7 +1638,8 @@ def read_head(path: Path) -> tuple[str | None, bool]:
 
     Text is :func:`decode_head` of a markdown (``.md``) file. A non-markdown or
     missing file gives ``(None, False)`` (path defaults only); any other
-    failure on an existing ``.md`` (permission, a directory named ``x.md``)
+    failure on an existing ``.md`` (permission, anything but a regular file,
+    such as a directory named ``x.md``)
     gives ``(None, True)``, which ``classify`` treats as private. Every reader
     of vault files labels through this (or :func:`decode_head` on bytes it
     already read), so they all label a file the same way.
@@ -1646,7 +1647,7 @@ def read_head(path: Path) -> tuple[str | None, bool]:
     if path.suffix.lower() != ".md":
         return None, False
     try:
-        with path.open("rb") as fh:
+        with safe_write.open_read(path, follow_symlinks=True) as fh:
             data = fh.read(HEAD_BYTES)
     except FileNotFoundError:
         return None, False
