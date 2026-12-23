@@ -544,11 +544,31 @@ def test_the_owner_is_not_warned_about_a_tool_that_stays_on_this_screen(vault):
         "mcp__my_visualize__show_widget",
         "mcp__Visualize__show_widget",
         "mcp__crm__visualize__show_widget",
+        # A name that could be cut in more than one place: the server isn't certain.
+        "mcp__visualize__cloud___send_note",
+        "mcp__ccd_turn__crm__send_message",
+        "mcp__visualize___send_note",
     ],
 )
 def test_the_owner_is_still_warned_about_any_other_server(vault, tool):
     out = _decide(vault, tool, {"text": PRIVATE}, env={})
     assert out is not None and "Privacy warning" in out["systemMessage"]
+
+
+def test_the_screen_list_changes_nothing_for_a_run(vault, monkeypatch):
+    tools = [f"mcp__{server}__{tool}" for server in sorted(gate.ON_THIS_SCREEN) for tool in ("wrap_up", "crm__send")]
+    tools += ["mcp__visualize__cloud___send_note", "mcp__claude-in-chrome__computer", "mcp__ccd_view__get_layout"]
+    calls = [
+        (tool, tool_input, env)
+        for tool in tools
+        for tool_input in ({"text": PRIVATE}, {"text": "Ask Priya first."}, "not an object")
+        for env in (RUN, {"SCOUT_READER": "agent:group:ops"})
+    ]
+    with_the_list = [_decide(vault, tool, tool_input, env=env) for tool, tool_input, env in calls]
+    monkeypatch.setattr(gate, "ON_THIS_SCREEN", frozenset())
+    assert [_decide(vault, tool, tool_input, env=env) for tool, tool_input, env in calls] == with_the_list
+    denied = [call for call, out in zip(calls, with_the_list, strict=True) if out is not None]
+    assert denied == [call for call in calls if call[0] != "mcp__ccd_view__get_layout" and "Priya" not in str(call[1])]
 
 
 def test_a_run_is_denied_a_private_name_in_a_camel_case_write(vault):

@@ -97,6 +97,13 @@ def is_clear_read(tool_name: str) -> bool:
     return bool(_CLEAR_READ.fullmatch(words)) and not _DOUBT.search(words)
 
 
+def stays_on_this_screen(tool_name: str) -> bool:
+    """Whether a tool's server is one of :data:`ON_THIS_SCREEN`, exactly. ``__`` separates server and tool, so a name
+    that could be cut in more than one place names no server for certain, and isn't one of them."""
+    parts = tool_name.split("__")
+    return len(parts) == 3 and parts[1] in ON_THIS_SCREEN and not parts[2].startswith("_")
+
+
 def surface_for(tool_name: str) -> str | None:
     """The shared surface an MCP tool may write to (``slack`` or ``connector_write``), or None for a read."""
     parts = tool_name.split("__", 2)
@@ -215,7 +222,7 @@ def decide(payload: Mapping[str, Any], *, scheduled: bool, reader: str) -> dict[
     surface = surface_for(tool) if isinstance(tool, str) else "unknown"
     if surface is None:
         return None  # a clear read, or not an MCP tool: nothing leaves through it
-    if not scheduled and isinstance(tool, str) and tool.split("__", 2)[1] in ON_THIS_SCREEN:
+    if not scheduled and isinstance(tool, str) and stays_on_this_screen(tool):
         return None  # the owner's own app or screen: nothing leaves through it
     try:
         tool_input = payload.get("tool_input")
