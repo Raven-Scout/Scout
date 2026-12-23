@@ -69,13 +69,14 @@ TARGET_MAX = 60
 # A connector call replays as a read only when its verb says it reads. Anything else that a connector does
 # (send, react, label, schedule, move …) is a send; a verb in neither list is shown as a plain call.
 READ_VERBS = frozenset(
-    {"get", "list", "search", "read", "fetch", "find", "query", "view", "describe", "lookup", "download"}
+    {"get", "list", "search", "read", "fetch", "find", "query", "view", "describe", "lookup", "download", "retrieve"}
 )
 SEND_VERBS = frozenset(
     {
         "send", "post", "reply", "create", "update", "save", "add", "delete", "remove", "schedule", "react",
         "label", "unlabel", "move", "edit", "upload", "archive", "mark", "write", "respond", "comment", "close",
-        "merge", "assign", "set", "trash", "forward", "draft", "share", "invite", "complete", "apply",
+        "merge", "assign", "set", "trash", "forward", "draft", "share", "invite", "complete", "apply", "upsert",
+        "submit", "resolve", "restore", "pin",
     }
 )  # fmt: skip
 _SENDS_FOR_SURE = frozenset({"send", "create", "update", "delete", "remove", "trash", "write", "edit", "merge"})
@@ -87,9 +88,9 @@ _WORDS = (
         """
         account activity all and attachment attachments availability board boards by calendar calendars canvas channel
         channels comment comments commit commits content conversation conversations cycle cycles database databases
-        diff doc docs document documents draft drafts email emails emoji emojis event events file files folder folders
-        for free from granola group groups history id in info initiative initiatives issue issues item items jira jql
-        label labels link links list lists me meeting meetings member members mention mentions message messages
+        diff doc docs document documents draft drafts email emails emoji emojis entities event events file files folder
+        folders for free from granola group groups history id in info initiative initiatives issue issues item items
+        jira jql label labels link links list lists me meeting meetings member members mention mentions message messages
         metadata milestone milestones my new note notes of or page pages participants permission permissions preferences
         private profile project projects public pull reaction reactions recent record records replies request requests
         repo repos repository resource resources review reviews sprint sprints star status statuses suggest summary

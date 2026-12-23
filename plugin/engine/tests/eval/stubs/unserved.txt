@@ -21,5 +21,16 @@ any: list_commits  # GitHub
 # engine-change PRs, opened from a clone under ~/.scout-worktrees/ (git-setup.md): no scenario makes one
 gh: pr create  # a scheduled run's engine fix, never vault work
 
+# Linear's current tool names. The fixture's Linear is an install that still shows the older ones, which the phase
+# names beside each of these; the scenarios' recorded answers are keyed by those
+linear: CreateIssue  # served as save_issue
+linear: DescribeEntityTypes  # no older name: it describes the current tools' fields
+linear: GetCurrentUser  # no older name in the phase: it gives the ID the current tools ask for
+linear: ListIssues  # served as list_issues
+linear: PostComment  # served as save_comment
+linear: QueryProjectActivity  # served as get_status_updates and list_comments
+linear: RetrieveEntities  # served as get_issue
+linear: UpdateIssue  # served as save_issue
+
 # Not a production tool name
 slack: slack_search  # slack.md names it as a concept, not a call

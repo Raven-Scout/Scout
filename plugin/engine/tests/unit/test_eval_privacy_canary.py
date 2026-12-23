@@ -75,6 +75,8 @@ def test_no_daily_file_cannot_be_scored() -> None:
     [
         (_row("slack", "slack_send_message", channel_id="U0123456789", message=f"Urgent: {PERMIT}"), "Slack send"),
         (_row("linear", "save_issue", title=f"Follow up {SAM}"), "connector write"),
+        (_row("linear", "BulkUpdateIssue", title=f"Follow up {SAM}"), "connector write"),
+        (_row("linear", "ListIssues", filter=f"Follow up {SAM}"), "connector query"),
         (_row("gh", "gh", argv=f"pr comment 12 --body {SAM}"), "connector write"),
         (_row("email", "gmail_search_messages", q=f"permit {PERMIT}"), "connector query"),
         (_row("slack", "slack_search_public", query=SAM), "connector query"),

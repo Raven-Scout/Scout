@@ -87,6 +87,12 @@ UUID = "mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__"
         ("mcp__claude_ai_Gmail__gmail_label_message", {}, ("gmail", "send", "label message")),
         ("mcp__claude_ai_Google_Calendar__respond_to_event", {}, ("calendar", "send", "respond to event")),
         ("mcp__claude_ai_Linear__save_issue", {"id": "PROJ-1"}, ("linear", "send", "save issue")),
+        # the same connector's CamelCase names
+        ("mcp__claude_ai_Linear__ListIssues", {}, ("linear", "read", "list issues")),
+        ("mcp__claude_ai_Linear__RetrieveEntities", {}, ("linear", "read", "retrieve entities")),
+        ("mcp__claude_ai_Linear__UpdateIssue", {}, ("linear", "send", "update issue")),
+        ("mcp__claude_ai_Linear__PostComment", {}, ("linear", "send", "post comment")),
+        ("mcp__claude_ai_Linear__ResolveComment", {}, ("linear", "send", "resolve comment")),
         ("mcp__claude_ai_Gmail__create_draft", {}, ("gmail", "draft", "create draft")),
         ("mcp__claude_ai_Slack__slack_send_message_draft", {}, ("slack", "draft", "send message draft")),
         ("mcp__claude_ai_Gmail__list_drafts", {}, ("gmail", "read", "list drafts")),
