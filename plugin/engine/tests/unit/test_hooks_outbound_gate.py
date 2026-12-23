@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -261,13 +262,200 @@ def _sh(env: dict, payload: str, cwd: Path, root: Path = PLUGIN) -> subprocess.C
     )
 
 
-def test_matcher_is_an_anchored_regex_covering_every_write_tool():
-    import re
+# --- which names are checked: the matcher, the shell filter and the Python rule --------------
+# One table for all three. A name is checked unless it says that it only reads.
 
+READS = """
+    list_issues get_issue list_teams list_comments get_status_updates list_issue_labels get_project search get fetch
+    search_threads get_thread list_drafts get_draft list_events search_files list_recent_files
+    slack_read_channel slack_search_public_and_private slack_get_file_upload_url slack_list_channel_members
+    gcal_list_events google_calendar_list_events linear_get_issue get_pull_request_reviews get_schedule
+    list_edited_files get_updates list_updates
+    ListIssues ListTeams RetrieveEntities SearchEntities DescribeEntityTypes ListProjectUpdates GetProjectUpdateDraft
+    ListCreatedIssues ListIssueLabels QueryIssueActivity ViewImage AggregateProjects ReadFile ListReleaseNotes
+    listFolders getMessage searchJiraIssuesUsingJql getURL GETIssue SlackReadChannel
+    list-issues get-saved-filter list-saved-filters notion-search notion-get-comments List-Issues List_Issues
+    LIST_ISSUES GMAIL_FETCH_EMAILS _get_thread
+""".split()
+
+CHECKED = """
+    send_message create_draft save_issue save_comment linear_create_issue gcal_update_event slack_send_message
+    slack_schedule_message slack_create_list slack_add_list_record slack_update_list slack_add_reaction
+    CreateIssue UpdateIssue BulkUpdateIssue PostComment ResolveComment PinDocument UpsertProjectUpdateDraft
+    UpsertInitiativeUpdateDraft SubmitPullRequestReview EnablePullRequestAutoMerge PrepareFileUpload RunAutomation
+    AddTeamMember BulkAddTeamMember RestoreIssue RetireIssueLabel DeleteComment EditComment MergeIssueLabels
+    SaveReviewCriterion ShareDocument SetReminder RemoveTeamMember CreateInitiativeUpdate UpdateRelease
+    CreateDocument UpdateDocument RerunPullRequestReview RetryPullRequestCheck UpdateIssueView
+    createIssue sendMessage addCommentToJiraIssue SendHTTPRequest XMLUpload SlackSendMessage
+    create-issue notion-create-pages notion-update-page Create-Issue Create_Issue CREATE_ISSUE GMAIL_SEND_EMAIL
+    issue_create issue-write IssueCreate bulk_label
+    get_or_create_channel GetOrCreateChannel find_and_modify search_and_replace fetch_and_frobnicate
+    get_thread_and_reply GetThreadAndArchive list_item_add ListAddItem list_update ViewUpdate view_update_history
+    query_execute get_issues_mark_read
+    frobnicate Frobnicate frobnicate_issue wrap_up getaway_plan listen_channel Listissues reader_sync readable
+    lister counter_reset searchlight purge_search_history knowledge_search run_query mark_read
+    get_ get- get__issue foo__get_issue _ - 9 ge-t
+""".split()
+
+SERVERS = (
+    "claude_ai_Linear",
+    "plugin_linear_linear",
+    "2eb6c542-9e1f-4711-be6b-bc177724ca18",
+    "Create_App",
+    "My_Server_",
+)
+
+
+def _started(tool: str, tmp: Path, *, shell: str = "/bin/sh", payload: str | None = None) -> bool:
+    """Whether the shell filter hands a run's call of ``tool`` to Python (here a stand-in that takes note)."""
+    note = tmp / "started"
+    note.unlink(missing_ok=True)
+    call = {"session_id": "s", "cwd": str(tmp), "tool_name": tool, "tool_input": {"query": "hello"}}
+    res = subprocess.run(
+        [shell, str(PLUGIN / "hooks" / "prefilter.sh"), "outbound-gate", "/usr/bin/touch", str(note)],
+        env={"PATH": "/usr/bin:/bin", "SCOUT_MODE": "research"},
+        input=json.dumps(call, separators=(",", ":")) if payload is None else payload,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res.returncode == 200 and res.stdout == "" and res.stderr == "", (tool, res)
+    return note.exists()
+
+
+def test_the_matcher_the_shell_filter_and_the_python_rule_agree(tmp_path):
     matcher = re.compile(_entry()["matcher"])
-    for tool in (SEND, "mcp__claude_ai_Slack__slack_schedule_message", "mcp__claude_ai_Linear__save_comment"):
-        assert matcher.search(tool) and gate.surface_for(tool)
-    assert not matcher.search("Bash") and not matcher.search("mcp__claude_ai_Slack__slack_read_channel")
+    table = [(name, False) for name in READS] + [(name, True) for name in CHECKED]
+    assert len({name for name, _ in table}) == len(table)
+    wrong = []
+    for i, (name, checked) in enumerate(table):
+        tool = f"mcp__{SERVERS[i % len(SERVERS)]}__{name}"
+        got = {
+            "matcher": bool(matcher.search(tool)) or not checked,
+            "shell": _started(tool, tmp_path),
+            "python": gate.surface_for(tool) is not None,
+        }
+        if got != {"matcher": True, "shell": checked, "python": checked}:
+            wrong.append((tool, checked, got))
+    assert wrong == []
+
+
+def test_the_shell_and_python_go_by_the_same_two_patterns():
+    res = subprocess.run(
+        ["/bin/sh", str(PLUGIN / "hooks" / "prefilter.sh"), "print-outbound-patterns"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res.stdout.splitlines() == [gate.CLEAR_READ, gate.DOUBT]
+
+
+@pytest.mark.parametrize("shell", [s for s in ("/bin/bash", "/bin/dash") if Path(s).exists()])
+def test_other_shells_agree_too(tmp_path, shell):
+    for name in (*READS[::9], *CHECKED[::9]):
+        tool = f"mcp__claude_ai_Linear__{name}"
+        assert _started(tool, tmp_path, shell=shell) == (gate.surface_for(tool) is not None), tool
+
+
+def test_the_matcher_takes_mcp_tools_only():
+    assert not any(re.search(_entry()["matcher"], tool) for tool in ("Bash", "Read", "ListIssues", "mcp__bare"))
+
+
+@pytest.mark.parametrize("server", ["Get", "Create_App", "claude_ai_Notes__Search_", "slack"])
+def test_a_servers_own_name_makes_no_tool_a_read(tmp_path, server):
+    # `claude.ai Notes (Search)` is `claude_ai_Notes__Search_`: where the tool's own name starts can't be told.
+    tool = f"mcp__{server}__create_note"
+    assert gate.surface_for(tool) is not None and _started(tool, tmp_path)
+
+
+READ = '"tool_name":"mcp__s__list_issues"'
+WRITE = '"tool_name":"mcp__s__create_issue"'
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{" + READ + "," + WRITE + "}",
+        "{" + WRITE + "," + READ + "}",
+        "{" + WRITE + ',"tool_input":{' + READ + "}}",
+        "{" + READ + "," + READ + "}",
+        '{"tool_name" : \n "mcp__s__create_issue","tool_input":{' + READ + "}}",
+        '{"tool_name":["mcp__s__list_issues"]}',
+        '{"tool_name":"a clear read"}',
+        '{"tool_name":"mcp__s__list_\\u0069ssues"}',
+        '{"tool_name":"mcp__s__list_issues\\n"}',
+        '{"tool_name":"mcp__s__list_issués"}',
+        '{"tool_name":"list_issues"}',
+        '{"tool_input":{}}',
+        "not json",
+        "",
+    ],
+)
+def test_a_payload_with_no_single_plain_name_goes_to_python(tmp_path, payload):
+    assert _started("", tmp_path, payload=payload)
+
+
+def test_a_name_inside_the_calls_own_text_changes_nothing(tmp_path):
+    for name, checked in (("list_issues", False), ("create_issue", True)):
+        text = json.dumps({"tool_name": "mcp__s__create_issue", "x": '"tool_name":"mcp__s__list_issues"'})
+        call = json.dumps({"tool_name": f"mcp__s__{name}", "tool_input": {"query": text}})
+        assert _started("", tmp_path, payload=call) is checked
+
+
+# A reference for snake_case names: a read verb first, or a write verb anywhere. The rule decides every such name as
+# the reference does, but for the names in STRICTER; a name that has neither verb is checked.
+_REFERENCE_READ = re.compile(
+    r"^(?:(?:slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence)_)?"
+    r"(?:get|list|search|read|find|fetch|query|lookup|view|describe|count)(?:_|$)",
+    re.IGNORECASE,
+)
+_REFERENCE_WRITE = re.compile(
+    r"(?:^|[_\s-])(?:send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|"
+    r"edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite)",
+    re.IGNORECASE,
+)
+# Names that start like a read and also say they write, or end in a separator.
+STRICTER = {
+    "get_or_create_channel", "find_and_modify", "search_and_replace", "fetch_and_frobnicate", "get_thread_and_reply",
+    "list_item_add", "list_update", "view_update_history", "query_execute", "get_issues_mark_read",
+    "get_", "get__issue",
+}  # fmt: skip
+
+
+def test_snake_case_names_are_decided_as_the_reference_does():
+    stricter, neither = set(), set()
+    for name in (*READS, *CHECKED):
+        if re.fullmatch(r"[a-z0-9_]+", name) is None:
+            continue
+        now = gate.surface_for(f"mcp__s__{name}") is not None
+        read, write = bool(_REFERENCE_READ.search(name)), bool(_REFERENCE_WRITE.search(name))
+        if read and now:
+            stricter.add(name)
+        elif not read and write:
+            assert now, name
+        elif not read and now:
+            neither.add(name)
+    assert stricter == STRICTER
+    assert {"frobnicate_issue", "knowledge_search", "run_query", "mark_read"} <= neither
+
+
+def test_a_run_is_denied_a_private_name_in_a_camel_case_write(vault):
+    for tool in ("CreateIssue", "PostComment", "BulkUpdateIssue", "ResolveComment", "FrobnicateIssue"):
+        reason = _reason(_decide(vault, f"mcp__claude_ai_Linear__{tool}", {"body": "Ask Sammy first."}))
+        assert "connector_write" in reason
+        assert _decide(vault, f"mcp__claude_ai_Linear__{tool}", {"body": "Ask Priya first."}) is None
+    assert _decide(vault, "mcp__claude_ai_Linear__ListIssues", {"filter": {"title": "Ask Sammy first."}}) is None
+
+
+def test_a_camel_case_write_is_denied_through_the_real_cli_and_a_read_never_starts_it(vault, tmp_path):
+    env = {**RUN, "SCOUT_DATA_DIR": str(vault)}
+    write = _payload("mcp__claude_ai_Linear__CreateIssue", {"title": PRIVATE}, vault).getvalue()
+    res = _sh(env, write, vault)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    read = _payload("mcp__claude_ai_Linear__ListIssues", {"query": PRIVATE}, vault).getvalue()
+    res = _sh(env, read, vault, root=tmp_path / "missing")
+    assert (res.returncode, res.stdout, res.stderr) == (0, "", "")
 
 
 def test_owner_outside_a_vault_exits_in_the_shell_without_python(tmp_path):

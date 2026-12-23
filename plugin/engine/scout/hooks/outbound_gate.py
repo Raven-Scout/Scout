@@ -7,8 +7,10 @@ audit 2026-10, row 2b). This gate runs the same matcher
 (:func:`scout.kb.outbound.check_outbound`) on the tool call's own input, so the
 check can't be skipped:
 
-  - **Which tools**: an MCP tool whose action writes (send, create, update,
-    post, comment, draft, schedule …; never get/list/search/read …). A Slack
+  - **Which tools**: every MCP tool except one whose name says it only reads
+    (:func:`is_clear_read`: its first word is get, list, search, read …, in any
+    spelling, and no other word writes). A tool with any other name is checked,
+    known or not; being checked only means its input is looked at. A Slack
     tool is checked as surface ``slack``, any other as ``connector_write``.
     Both are shared in the default policy. Every string in the input is
     checked, field by field. Queries (``connector_query``) are not gated here.
@@ -47,29 +49,37 @@ GATE = "outbound-gate"
 MARK = f"[scout:{GATE}]"
 DEADLINE_S = 10.0  # hooks.json gives the hook 15 s; a timed-out hook lets the call through
 
-# A service prefix (`slack_read_channel`), then a read verb. Only known prefixes are skipped, so
-# `create_list` and `add_list_record` stay writes.
-_READ_ACTION = re.compile(
-    r"^(?:(?:slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence)_)?"
-    r"(?:get|list|search|read|find|fetch|query|lookup|view|describe|count)(?:_|$)",
-    re.IGNORECASE,
+# Which names are reads. Both patterns are matched against the whole tool name with its words split and in lower
+# case (``ListIssues`` → ``list_issues``). hooks/prefilter.sh's ``outbound_patterns`` builds the same two, character
+# for character, and skips a clear read before Python starts; its comment says what each part is for.
+_SERVER = r"^mcp__([a-z0-9-]|_[a-z0-9-])+__"
+_SERVICE = "slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence"
+_VERB = "get|list|search|read|find|fetch|query|lookup|view|describe|count|retrieve|aggregate|browse"
+_WRITES = "create|add|delete|remove|send|save|edit|write|insert|append|upsert|replace|modify|destroy|publish|mark"
+_AFTER_AND = "update|set|post|reply|comment|share|upload|schedule|merge|close|reopen|archive|forward|move|apply|run"
+_AFTER_NOUN = "update|set|move|rename|reset|clear|execute"
+CLEAR_READ = rf"{_SERVER}_?(({_SERVICE})[_-])*({_VERB})([_-][a-z0-9]+)*$"
+DOUBT = (
+    rf"{_SERVER}(.*[_-])?(({_WRITES})|({_VERB})[_-](and|or|then)|(and|or|then)[_-]({_AFTER_AND})"
+    rf"|(list|view|query|search|count)[_-]({_AFTER_NOUN}))([_-]|$)"
 )
-_WRITE_ACTION = re.compile(
-    r"(?:^|[_\s-])(?:send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|"
-    r"edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite)",
-    re.IGNORECASE,
-)
+_CLEAR_READ, _DOUBT = re.compile(CLEAR_READ), re.compile(DOUBT)
+
+
+def is_clear_read(tool_name: str) -> bool:
+    """Whether an MCP tool's name says that it only reads, however it is spelled (``list_issues``, ``ListIssues``,
+    ``list-issues``). A name nobody has seen is not a clear read, so its input is checked."""
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", tool_name)
+    words = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", words).lower()
+    return tool_name.isascii() and bool(_CLEAR_READ.fullmatch(words)) and not _DOUBT.search(words)
 
 
 def surface_for(tool_name: str) -> str | None:
-    """The shared surface an MCP tool writes to (``slack`` or ``connector_write``), or None for a read."""
+    """The shared surface an MCP tool may write to (``slack`` or ``connector_write``), or None for a read."""
     parts = tool_name.split("__", 2)
-    if len(parts) < 3 or parts[0] != "mcp" or not parts[2]:
+    if len(parts) < 3 or parts[0] != "mcp" or not parts[2] or is_clear_read(tool_name):
         return None
-    server, action = parts[1], parts[2]
-    if _READ_ACTION.search(action) or not _WRITE_ACTION.search(action):
-        return None
-    return "slack" if "slack" in f"{server}__{action}".casefold() else "connector_write"
+    return "slack" if "slack" in tool_name.casefold() else "connector_write"
 
 
 def _strings(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
@@ -181,7 +191,7 @@ def decide(payload: Mapping[str, Any], *, scheduled: bool, reader: str) -> dict[
     tool = payload.get("tool_name")
     surface = surface_for(tool) if isinstance(tool, str) else "unknown"
     if surface is None:
-        return None  # not an MCP write: nothing leaves through it
+        return None  # a clear read, or not an MCP tool: nothing leaves through it
     try:
         tool_input = payload.get("tool_input")
         if not isinstance(tool, str) or not isinstance(tool_input, Mapping):
