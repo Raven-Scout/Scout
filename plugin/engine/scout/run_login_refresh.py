@@ -45,6 +45,8 @@ LOCK_WAIT_SECONDS = 20.0
 _LOCK_POLL_SECONDS = 0.2
 # How long the lock may be held with no live refresh's mark in it before a refresh goes ahead without it.
 _UNMARKED_WAIT_SECONDS = 1.0
+# How far ahead a mark can end. A longer refresh (its timeout is the owner's to set) is covered up to here only.
+_LONGEST_MARK_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -219,10 +221,15 @@ def _write_mark(fh: IO[bytes], mark: bytes) -> None:
 
 
 def _live(mark: bytes) -> bool:
-    """Whether ``mark`` (``<pid> <until, epoch seconds> <nonce>``) is that of a refresh that is still running."""
+    """Whether ``mark`` (``<pid> <until> <nonce>``) is that of a refresh that is still running.
+
+    ``until`` is in :func:`time.monotonic` seconds, which every process on the machine shares and no clock change
+    moves. They start again when the machine does, so a mark that ends further ahead than one can is an old one.
+    """
+    now = time.monotonic()
     try:
         pid, until, _nonce = mark.split()
-        if not (0 < int(pid) < 1 << 31 and time.time() < int(until)):
+        if not (0 < int(pid) < 1 << 31 and now < int(until) <= now + _LONGEST_MARK_SECONDS + 1):
             return False
         os.kill(int(pid), 0)
     except (ValueError, ProcessLookupError):
@@ -236,13 +243,14 @@ def _live(mark: bytes) -> bool:
 def _only_refresh(
     deadline: float, clock: Callable[[], float], *, lasts: float = DEFAULT_TIMEOUT_SECONDS
 ) -> Iterator[str | None]:
-    """None when this refresh may go ahead, or ``busy``: another one was still running at ``deadline``. Never two at
-    once: they would race for one login.
+    """None when this refresh may go ahead, or ``busy``: another one was still running at ``deadline``. Two at once
+    would race for one login.
 
     A refresh holds the lock file and writes its mark in it (its pid, and when it is over at the latest: ``lasts``
     seconds from now). Only a live mark keeps another refresh out. The lock held with no live mark is no refresh, so it
     only delays this one, by :data:`_UNMARKED_WAIT_SECONDS`; and a lock file that can't be made or opened doesn't stop
-    it at all: a run must not lose its refresh over the lock.
+    it at all: a run must not lose its refresh over the lock. So two can still overlap when the lock file can't be made
+    or the mark can't be written, as on a full disk.
     """
     from scout import safe_write
     from scout.kb import hook_paths
@@ -254,7 +262,9 @@ def _only_refresh(
     except OSError:
         yield None
         return
-    mark = f"{os.getpid()} {int(time.time() + lasts) + 1} {os.urandom(8).hex()}".encode()
+    mark = (
+        f"{os.getpid()} {int(time.monotonic() + min(lasts, _LONGEST_MARK_SECONDS)) + 1} {os.urandom(8).hex()}".encode()
+    )
     with fh:
         held, unmarked_since = False, None
         while True:

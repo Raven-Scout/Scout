@@ -475,20 +475,34 @@ back_off() {
     echo "=== Backoff done after $(( $(date +%s) - slept_from ))s ===" >> "$LOG_FILE"
     BACKED_OFF=1
 }
+temp_file() {  # name; /tmp too: a TMPDIR nothing can be written in must not cost the answer.
+    mktemp "${TMPDIR:-/tmp}/$1.XXXXXX" 2>/dev/null || mktemp "/tmp/$1.XXXXXX" 2>/dev/null
+}
+# engine_said <file> — the end of what the engine printed on stderr after an attempt goes to the log, and the file
+# goes. Not all of it: rate-limit-detect.sh reads the log's last 100 lines, and a crash or two would push the
+# attempt's own lines out of its reach.
+engine_said() {
+    local text
+    if [ -z "$1" ]; then return 0; fi
+    text="$(tail -c 2000 "$1" 2>/dev/null | tail -n 20 | tr -d '\000' || true)"
+    rm -f "$1" 2>/dev/null || true
+    if [ -n "$text" ]; then printf '%s\n' "$text" >> "$LOG_FILE"; fi
+}
 # One question; 1 when there was no answer. $1 is what a login refresh made after this attempt said, or empty.
 ask_engine() {
-    local out_file key value why="it can't be run"
+    local out_file err_file key value why="it can't be run"
     F_CLASS=""; F_RETRY=0; F_WHY=""; F_LINE=""
-    # /tmp too: a TMPDIR nothing can be written in must not cost the answer.
-    out_file="$(mktemp "${TMPDIR:-/tmp}/scout-run-failure.XXXXXX" 2>/dev/null || mktemp /tmp/scout-run-failure.XXXXXX 2>/dev/null)" || out_file=""
+    out_file="$(temp_file scout-run-failure)" || out_file=""
     if [ -z "$out_file" ]; then
         why="no temp file could be made"
     elif [ -n "${SCOUTCTL_BIN:-}" ] && [ -x "$SCOUTCTL_BIN" ]; then
+        err_file="$(temp_file scout-engine-said)" || err_file=""
         bounded "$JUDGE_TIMEOUT_S" "$out_file" \
             "$SCOUTCTL_BIN" run-failure judge --vault "$BROKER_VAULT" --log "$LOG_FILE" --exit-code "$exit_code" \
             --from "$attempt_start" --to "$attempt_end" --name "$RUN_NAME" --started "$RUN_STARTED" \
             --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" --login-refresh "$1" \
-            ${BUDGET_SPENT[@]+"${BUDGET_SPENT[@]}"} 2>> "$LOG_FILE"
+            ${BUDGET_SPENT[@]+"${BUDGET_SPENT[@]}"} 2> "${err_file:-/dev/null}"
+        engine_said "$err_file"
         why="exit $BOUNDED_RC"
         if [ "$BOUNDED_STOPPED" -eq 1 ]; then why="stopped after $BOUNDED_S s"; fi
         if [ "$BOUNDED_RC" -eq 0 ]; then
@@ -561,8 +575,12 @@ record_attempt() {
     if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ] || [ -z "$RUN_NAME" ]; then
         return 0
     fi
+    local err_file rc=0
+    err_file="$(temp_file scout-engine-said)" || err_file=""
     "$SCOUTCTL_BIN" budget record-attempt "${SCOUT_RUN_TYPE:-unknown}" --name "$RUN_NAME" \
-        --started "$RUN_STARTED" --cap "${RUN_CAP:-0}" --exit-code "$exit_code" 2>>"$LOG_FILE"
+        --started "$RUN_STARTED" --cap "${RUN_CAP:-0}" --exit-code "$exit_code" 2> "${err_file:-/dev/null}" || rc=$?
+    engine_said "$err_file"
+    return "$rc"
 }
 
 # Byte size of the run log, so each attempt is classified on its own output only.
@@ -659,8 +677,8 @@ while :; do
         back_off
     fi
     # A sign-in race inside the sandbox comes back on the retry unless the login is refreshed
-    # out here first (see PRE-RUN LOGIN REFRESH). Once a run: one bounded call, and never while
-    # another refresh is running (the engine holds a lock). Claude rejecting the login out here,
+    # out here first (see PRE-RUN LOGIN REFRESH). Once a run: one bounded call, which waits for
+    # another refresh that is running (the engine keeps a lock). Claude rejecting the login out here,
     # where it can be refreshed, means it has ended: a retry would only meet the same race, so
     # the run stops and says so. Anything else it says, unclear failures too, leaves the retry.
     if [ "$F_CLASS" = "auth_race" ] && [ "$RACE_REFRESH_TAKEN" -eq 0 ]; then

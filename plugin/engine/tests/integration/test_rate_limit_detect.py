@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from scout.scripts.phase_assembly import render_template
+from tests._retry_wrapper import write_retry_wrapper
 from tests._run_failure import engine_scoutctl
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "templates" / "scripts"
@@ -68,6 +69,33 @@ def test_a_rate_limited_log_is_detected(vault: Path, log_text: str) -> None:
     result = subprocess.run([str(detect), str(_log(vault, log_text))], capture_output=True, text=True, check=False)
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("line", ["Traceback line {}: something went wrong in the engine", "{}"])
+def test_an_engine_that_crashes_does_not_hide_a_usage_limit(vault: Path, line: str) -> None:
+    """The retry wrapper logs only the end of what the engine printed: the detector reads the log's last 100 lines."""
+    detect = _install(vault, "rate-limit-detect.sh")
+    wrapper = write_retry_wrapper(vault / "scripts" / "claude-with-retry.sh", vault)
+    log = _log(vault, "")
+    claude = vault / "claude"
+    claude.write_text("#!/bin/bash\necho 'API Error: 429 Too Many Requests'\nexit 1\n", encoding="utf-8")
+    crash = vault / "bin" / "scoutctl"
+    crash.parent.mkdir()
+    crash.write_text(
+        '#!/bin/bash\nfor i in $(seq 300); do echo "' + line.format("$i") + '" >&2; done\necho -n last >&2\nexit 1\n',
+        encoding="utf-8",
+    )
+    for script in (claude, crash):
+        script.chmod(0o755)
+    env = {**os.environ, "SCOUT_RETRY_BACKOFF_S": "0", "SCOUTCTL_BIN": str(crash)}
+
+    ran = subprocess.run([str(wrapper), str(log), str(claude), "--name", "a run"], env=env, check=False)
+    found = subprocess.run([str(detect), str(log)], capture_output=True, text=True, check=False)
+
+    said = log.read_text(encoding="utf-8")
+    assert ran.returncode == 1
+    assert found.returncode == 0, said
+    assert "\nlast\n=== Couldn't ask the engine why this attempt failed" in said, "the end of the crash is kept"
 
 
 def test_an_ordinary_failure_is_not_a_rate_limit(vault: Path) -> None:

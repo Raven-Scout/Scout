@@ -431,6 +431,40 @@ def test_one_refresh_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert after.outcome == "ok", "the lock is let go when the refresh ends"
 
 
+def test_a_clock_that_jumps_during_a_refresh_does_not_let_a_second_one_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As after a sleep, forward, or when the clock is set back."""
+    now = time.time()
+    with rlr._only_refresh(0.0, time.monotonic) as first:
+        for jump in (3600.0, -3600.0):
+            with monkeypatch.context() as clock:
+                clock.setattr(time, "time", lambda jump=jump: now + jump)
+                with rlr._only_refresh(0.0, time.monotonic) as second:
+                    assert (first, second) == (None, "busy")
+
+
+def test_a_refresh_in_another_process_keeps_this_one_out() -> None:
+    """The mark's clock is the machine's, not the process's."""
+    code = "import sys, time\nfrom scout import run_login_refresh as rlr\n"
+    code += "with rlr._only_refresh(0.0, time.monotonic) as got:\n    print(got, flush=True); sys.stdin.read()\n"
+    other = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert other.stdout is not None and other.stdout.readline() == b"None\n"
+        with rlr._only_refresh(0.0, time.monotonic) as here:
+            assert here == "busy"
+    finally:
+        other.communicate(timeout=30)
+    with rlr._only_refresh(0.0, time.monotonic) as after:
+        assert after is None
+
+
+def test_a_very_long_refresh_still_leaves_a_mark_that_counts() -> None:
+    with (
+        rlr._only_refresh(0.0, time.monotonic, lasts=99999.0) as first,
+        rlr._only_refresh(0.0, time.monotonic) as second,
+    ):
+        assert (first, second) == (None, "busy")
+
+
 def _hold(how: int) -> subprocess.Popen[bytes]:
     """Another process that holds the lock file open ``how`` and locked, as no refresh does: without a mark."""
     from scout.kb import hook_paths
@@ -480,20 +514,27 @@ def test_a_refresh_that_went_ahead_past_such_a_lock_keeps_the_next_one_out(
 @pytest.mark.parametrize(
     "left",
     [
-        b"",
-        b"not a mark",
-        b"999999999999999999999 99999999999 x",
-        b"%d 1 x" % os.getpid(),  # over long ago
-        b"0 99999999999 x",
+        "",
+        "not a mark",
+        "999999999999999999999 {soon} x",
+        "0 {soon} x",
+        "{pid} {past} x",
+        "{pid} {far} x",  # left before a restart, or by a clock that isn't this one
+        "{pid} {epoch} x",
     ],
-    ids=["empty", "not-a-mark", "huge-pid", "over", "pid-0"],  # fixed: a pid in a name breaks xdist
 )
-def test_a_mark_that_is_no_running_refreshs_is_ignored(left: bytes) -> None:
+def test_a_mark_that_is_no_running_refreshs_is_ignored(left: str) -> None:
     from scout.kb import hook_paths
 
     path = hook_paths.login_refresh_lock_path(os.environ)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(left)
+    now = int(time.monotonic())
+    far = now + int(rlr._LONGEST_MARK_SECONDS) + 60
+    # Filled in here: a pid or a time in a test's name would differ between xdist's workers.
+    path.write_text(
+        left.format(pid=os.getpid(), soon=now + 60, past=now - 1, far=far, epoch=int(time.time()) + 60),
+        encoding="utf-8",
+    )
 
     with rlr._only_refresh(0.0, time.monotonic) as blocked:
         assert blocked is None
@@ -502,8 +543,8 @@ def test_a_mark_that_is_no_running_refreshs_is_ignored(left: bytes) -> None:
 def test_a_mark_of_a_process_that_is_gone_is_ignored() -> None:
     gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait()
-    assert not rlr._live(f"{gone.pid} {int(time.time()) + 60} x".encode())
-    assert rlr._live(f"{os.getpid()} {int(time.time()) + 60} x".encode())
+    assert not rlr._live(f"{gone.pid} {int(time.monotonic()) + 60} x".encode())
+    assert rlr._live(f"{os.getpid()} {int(time.monotonic()) + 60} x".encode())
 
 
 def test_a_lock_that_cannot_be_made_does_not_stop_the_refresh(tmp_path: Path) -> None:

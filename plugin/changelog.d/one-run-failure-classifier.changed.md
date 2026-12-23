@@ -12,5 +12,5 @@
     retried (before, the wrapper retried on its own patterns) and is recorded as the new class `engine_unreachable`,
     which run health explains; before, the script named it from its own patterns. A rejected login still raises its
     alert. An engine that hangs is stopped after 60 s (`SCOUT_RUN_FAILURE_TIMEOUT_S`).
-  - Two runs never refresh the Claude login at the same time. A 403 during that refresh no longer counts as a rejected
-    login; a 401 and Claude's own sign-in messages do.
+  - A run waits for another run's refresh of the Claude login instead of refreshing at the same time. A 403 during that
+    refresh no longer counts as a rejected login; a 401 and Claude's own sign-in messages do.
