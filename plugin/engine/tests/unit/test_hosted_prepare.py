@@ -20,10 +20,12 @@ import pytest
 from typer.testing import CliRunner
 
 import scout
+from scout import repo_sync
 from scout.cli import app
 from scout.hooks import kb_pre_filter
 from scout.hosted import prepare as hosted_prepare
 from scout.kb import read as kb_read
+from scout.kb.privacy import load_policy
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 STEPS = ("check", "context", "kb-filter", "assemble")
@@ -216,19 +218,82 @@ def test_a_time_zone_scout_tz_sh_cannot_find_is_refused(
     assert "Europe/Prague" in _refused("check", vault, tmp_path / "out")
 
 
-@pytest.mark.parametrize("step", STEPS)
-def test_a_local_only_note_in_the_clone_stops_every_step(vault: Path, tmp_path: Path, step: str) -> None:
-    """The labels show such a note to a scheduled run, so the files and the agent's own commands would hold it."""
-    folder = vault / "knowledge-base" / "Health"
-    folder.mkdir()
-    for name in ("knee.md", "shoulder.md"):
-        (folder / name).write_text("# x\n", encoding="utf-8")
-    _config("instance:", 'privacy: {local_only_add: ["knowledge-base/health/**"]}\ninstance:')(vault)
-    _prepare("check", vault, tmp_path / "out")
+def _privacy(vault: Path, **keys: list[str]) -> None:
+    _config("instance:", f"privacy: {json.dumps(keys)}\ninstance:")(vault)
     _commit(vault)
-    message = _refused(step, vault, tmp_path / "out")
-    assert "2 files" in message and "knowledge-base/health" in message and "scoutctl repo sync" in message
-    assert "knee" not in message and "shoulder" not in message
+
+
+def _synced(vault: Path, copy: Path) -> Path:
+    """The copy of ``vault`` that a sync makes for Agnes, cloned to ``copy``."""
+    policy = load_policy(vault)
+    entries = repo_sync._host_entries_for(policy, repo_sync.LocalOnlyRules.build([policy], ()))
+    builder = repo_sync.MirrorBuilder(vault, repo_sync.LocalOnlyRules.build([policy], entries), entries)
+    try:
+        tree, _ = builder.tree("HEAD", policy)
+    finally:
+        builder.close()
+    _git(vault, "branch", "-f", "copy", _git(vault, "commit-tree", "-m", "sync", tree).strip())
+    subprocess.run(["git", "clone", "-q", "-b", "copy", str(vault), str(copy)], check=True)
+    return copy
+
+
+HEALTH = "knowledge-base/health"
+# What the owner writes in privacy.local_only_add, a file left in the copy, and the folder the message names.
+LOCAL_ONLY: dict[str, tuple[str, str | None, str]] = {
+    "a pattern": (f"{HEALTH}/**", f"{HEALTH}/knee.md", HEALTH),
+    "in other letters": (f"{HEALTH}/**", "knowledge-base/Health/knee.md", HEALTH),
+    "a folder": (HEALTH, f"{HEALTH}/knee.md", HEALTH),
+    "a folder with a slash": (f"{HEALTH}/", f"{HEALTH}/knee.md", HEALTH),
+    "from here": (f"./{HEALTH}/**", f"{HEALTH}/knee.md", HEALTH),
+    "a file": (f"{HEALTH}/knee.md", f"{HEALTH}/knee.md", ""),
+    "a pattern without a folder": ("**/knee*", f"{HEALTH}/knee.md", ""),
+    "Scout's own folder": (".scout-state/**", ".scout-state/knee.md", ".scout-state"),
+    "every JSON file": ("**/*.json", f"{HEALTH}/knee.json", ""),
+    "the sync's own file": ("**/privacy*", None, ""),
+    "a file only Scout keeps home": ("old/**", None, ""),
+}
+
+
+@pytest.mark.parametrize("name", LOCAL_ONLY)
+def test_only_what_a_sync_would_take_out_stops_every_step(vault: Path, tmp_path: Path, name: str) -> None:
+    """The labels show such a note to a scheduled run, so the files and the agent's own commands would hold it."""
+    pattern, left, folder = LOCAL_ONLY[name]
+    for rel in (f"{HEALTH}/knee.md", f"{HEALTH}/shoulder.md"):
+        (vault / rel).parent.mkdir(exist_ok=True)
+        (vault / rel).write_text("# x\n", encoding="utf-8")
+    _privacy(vault, local_only_add=[pattern])
+    copy = _synced(vault, tmp_path / "copy")
+    assert (copy / repo_sync.POLICY_PATH).is_file()
+    if name == "a file only Scout keeps home":
+        (copy / ".claude").mkdir()
+        (copy / ".claude" / "notes.md").write_text("x", encoding="utf-8")
+        _git(copy, "add", "-f", ".claude/notes.md")
+        _git(copy, "commit", "-qm", "more")
+    _all(copy, tmp_path / "out")
+    if left is None:
+        return
+    (copy / left).parent.mkdir(exist_ok=True)
+    (copy / left).write_text("# x\n", encoding="utf-8")
+    _git(copy, "add", "-f", left)
+    _git(copy, "commit", "-qm", "left")
+    for step in STEPS:
+        message = _refused(step, copy, tmp_path / "out")
+        assert "1 file " in message and "scoutctl repo sync" in message and "knee" not in message
+        assert f"such as those in {folder}:" in message if folder else "such as" not in message
+
+
+@pytest.mark.parametrize("where_it_says_so", ["scout-config.yaml", "the sync's own file"])
+def test_a_copy_of_part_of_the_notes_is_a_warning(vault: Path, tmp_path: Path, where_it_says_so: str) -> None:
+    _privacy(vault, sync_only=["scout-config.yaml", ".gitignore", "scripts/**", "knowledge-base/projects/**"])
+    copy = _synced(vault, tmp_path / "copy")
+    assert not (copy / "action-items").exists()
+    (copy / "outside.md").write_text("# x\n", encoding="utf-8")
+    if where_it_says_so != "scout-config.yaml":
+        (copy / "scout-config.yaml").write_text(CONFIG.format(version=scout.__version__), encoding="utf-8")
+    _commit(copy)
+    _all(copy, tmp_path / "out")
+    [warning] = [w for w in _json(tmp_path / "out" / "run.json")["warnings"] if "privacy.sync_only" in w]
+    assert "part of the notes" in warning
 
 
 @pytest.mark.parametrize("where", ["knowledge-base", "new/folder", ".git/hooks", "a link"])
@@ -269,6 +334,53 @@ def test_a_signed_commit_is_read_without_checking_the_signature(vault: Path, tmp
     _git(vault, "commit", "-S", "--allow-empty", "-qm", "signed")
     assert _prepare("check", vault, tmp_path / "out")["ok"]
     assert not (tmp_path / "ran").exists()
+
+
+OUTPUTS = ("session-context.json", ".context.json", "kb-filter.md", ".kb-filter.json", "instructions.md", "run.json")
+NOT_OURS: dict[str, Callable[[Path], object]] = {
+    **{f"another {name}": lambda out, name=name: (out / name).write_text("{}") for name in OUTPUTS},  # type: ignore[misc]
+    "a link": lambda out: (out / "run.json").symlink_to(out / "mine.md"),
+    "a folder": lambda out: (out / "run.json").mkdir(),
+}
+
+
+def _contents(folder: Path) -> dict[str, bytes | None]:
+    return {str(p.relative_to(folder)): p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
+
+
+@pytest.mark.parametrize("before", ["nothing", "a whole run"])
+@pytest.mark.parametrize("name", NOT_OURS)
+def test_a_file_prepare_did_not_write_is_never_removed(vault: Path, tmp_path: Path, name: str, before: str) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "mine.md").write_text("mine", encoding="utf-8")
+    if before == "a whole run":
+        _all(vault, out)
+        (out / "run.json").unlink()
+    NOT_OURS[name](out)
+    there = _contents(out)
+    for step in STEPS:
+        message = _refused(step, vault, out)
+        assert (
+            "--out" in message
+            and (name.removeprefix("another ") if name.startswith("another") else "run.json") in message
+        )
+    assert _contents(out) == there
+
+
+@pytest.mark.parametrize("wrong", ["a typo", "a folder in the notes"])
+def test_nothing_is_removed_before_the_folders_are_checked(vault: Path, tmp_path: Path, wrong: str) -> None:
+    for name in ("instructions.md", "run.json"):
+        (vault / "knowledge-base" / name).write_text("mine", encoding="utf-8")
+    _commit(vault)
+    notes = {"a typo": tmp_path / "nots", "a folder in the notes": vault / "action-items"}[wrong]
+    out = tmp_path / "out"
+    _all(vault, out)
+    there = _contents(out)
+    for step in STEPS:
+        _refused(step, notes, vault / "knowledge-base")
+        _refused(step, notes, out)
+    assert _git(vault, "status", "--porcelain") == "" and _contents(out) == there
 
 
 def test_a_call_that_is_not_right_is_refused(vault: Path, tmp_path: Path) -> None:
@@ -453,6 +565,9 @@ UNUSABLE = {
     "without a name": (f"{KB}/projects/web/task-lost.md", b"---\ntype: task\nstatus: open\n---\n", False),
     "never closed": (f"{KB}/projects/web/task-lost.md", b"---\ntype: task\nname: Lost\n", True),
     "a list as the name": (f"{KB}/people/lost.md", b"---\ntype: person\nname: [Sam]\n---\n", False),
+    "a list as the type": (f"{KB}/projects/web/task-lost.md", b"---\ntype: [task]\nname: Lost\n---\n", False),
+    "a list of lines as the type": (f"{KB}/projects/web/task-lost.md", b"---\ntype:\n  - task\n---\n", False),
+    "a type in other letters": (f"{KB}/projects/web/task-lost.md", b"---\ntype: Task\nname: Lost\n---\n", False),
     "a private one": (f"{KB}/personal/task-lost.md", b"---\ntype: task\nname: L\nnotes: a: b: c\n---\n", True),
 }
 
@@ -463,6 +578,8 @@ def test_a_note_the_lists_miss_is_named_in_the_warnings(vault: Path, tmp_path: P
     (vault / rel).parent.mkdir(exist_ok=True)
     (vault / rel).write_bytes(data)
     (vault / KB / "topics" / "latin.md").write_bytes(b"# caf\xe9\n")
+    for other in ("project-update", "task-list", "[note, topic]", "a task"):
+        (vault / KB / "topics" / f"{len(other)}.md").write_text(f"---\ntype: {other}\n---\n", encoding="utf-8")
     _commit(vault)
     _all(vault, tmp_path / "out")
     [warning] = [w for w in _json(tmp_path / "out" / "run.json")["warnings"] if ".md" in w]

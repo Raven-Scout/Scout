@@ -422,6 +422,10 @@ class LocalOnlyRules:
         """``entries`` the server may be told about: all of them unless an allowlist is on."""
         return [e for e in entries if not self.sync_only or self.entry_in_scope(e)]
 
+    def owner_keeps(self, rel: str) -> bool:
+        """The part of :meth:`local_only` that comes from the Local-Only Paths themselves, in either form."""
+        return _named(self.globs, rel) or any(_host_matches(_folded(rel), e) for e in self.host_entries)
+
     def local_only(self, rel: str) -> bool:
         """True when ``rel`` must never leave the laptop."""
         f = fold(rel)
@@ -429,9 +433,7 @@ class LocalOnlyRules:
             return True  # only the generated file may carry that name; a lookalike would carry laptop content
         if self.outside_sync_only(rel):
             return True
-        if _named(self.globs, rel):
-            return True
-        if any(_host_matches(f, e) for e in self.host_entries):
+        if self.owner_keeps(rel):
             return True
         if rel in HOST_SYNCED_STATE or any(glob_match(g, rel) for g in self.sync_allow):  # only as spelled
             return False
@@ -1444,6 +1446,20 @@ def _head(vault: Path) -> str:
 def _host_entries_for(policy: Policy, rules: LocalOnlyRules) -> list[str]:
     """The vault's Local-Only paths the host may be told about (under an allowlist, only the ones in scope)."""
     return rules.in_scope_entries(e for e in (host_entry(g) for g in policy.local_only) if e is not None)
+
+
+def kept_home_in_copy(policy: Policy, rels: Iterable[str], *, pinned: Sequence[str] | None) -> tuple[int, str]:
+    """For a copy of the vault, such as a clone of the one on Agnes: how many of its files the next sync takes out
+    because ``policy`` names them Local-Only, and one folder the owner named that holds one (or "").
+
+    The plumbing Scout keeps home on its own doesn't count, nor does what an allowlist leaves out.
+    """
+    entries = _host_entries_for(policy, LocalOnlyRules.build([policy], (), pinned=pinned))
+    rules = LocalOnlyRules.build([policy], entries, pinned=pinned)
+    found = [rel for rel in rels if rel != POLICY_PATH and rules.owner_keeps(rel)]
+    named = [entry.rstrip("/") for entry in map(host_entry, policy.local_only) if entry is not None]
+    # Below it, not equal to it: an entry for one file would give away its name.
+    return len(found), next((f for f in named if any(_folded(rel).startswith(f"{_folded(f)}/") for rel in found)), "")
 
 
 def _sync_only_mismatch(pinned: Sequence[str], policy: Policy) -> str | None:

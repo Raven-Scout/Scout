@@ -10,13 +10,15 @@ command each because a command there has a time limit:
 
 The notes are a clone that must not change: a step writes to the output folder, and to the clone's git-ignored
 ``.scout-cache/``. Every step makes the checks of ``check`` again, so none works on a folder that was refused, and
-removes what it wrote before. ``context`` and ``kb-filter`` leave a hidden file beside their own that says which commit
-and day it is from (``.context.json``, ``.kb-filter.json``); ``assemble`` refuses any other.
+removes what it wrote before. The last three leave a hidden record beside their files (``.context.json`` and so on): the
+commit and the day they are from, so ``assemble`` refuses any other, and a hash of each, so that a file of the same name
+from anyone else is never removed.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -62,7 +64,8 @@ _FROM_THE_GRAPH = ("surface_triggers", "red_project_channels", "people_context",
 _UNAVAILABLE = ("pr_authored", "pr_review_requested", "linear_own_activity", "linear_assigned_due")
 
 _IN_THE_LISTS = ("task", "project", "person")  # the types of note session-context.json is made from
-_SAYS_IT_IS_ONE = re.compile(rf"^type:\s*[\"']?(?:{'|'.join(_IN_THE_LISTS)})\b")
+_SAYS_IT_IS_ONE = re.compile(rf"^type:\s*[\"']?(?:{'|'.join(_IN_THE_LISTS)})[\"']?\s*(?:#.*)?$", re.IGNORECASE)
+_WRITTEN_BY = "scoutctl hosted prepare"
 _NAMED_MAX = 10  # paths in one warning
 
 
@@ -101,14 +104,13 @@ def prepare(step: str, *, vault: str, out: str, trial: bool, plugin_root: str = 
             notes = paths.resolve_path(vault)
             with _as_a_scheduled_run(notes):
                 folder = _output_folder(paths.resolve_path(out), notes)
-                action, written = _ACTIONS[step]
+                _check_notes(notes)
                 with _writing(folder):
-                    for name in written:
-                        (folder / name).unlink(missing_ok=True)
+                    _remove_old(folder, step)
                 run = _checked(notes, folder, plugin_root)
                 with _writing(folder):
                     folder.mkdir(parents=True, exist_ok=True)
-                message = action(run)
+                message = _ACTIONS[step][0](run)
     except PrepareError as e:
         return {"ok": False, "step": step, "next": None, "message": _one_line(str(e))}
     except Exception as e:  # noqa: BLE001 - the agent gets a sentence; the error's own text could quote a note
@@ -166,13 +168,51 @@ def _writing(out: Path) -> Iterator[None]:
         ) from None
 
 
-def _checked(vault: Path, out: Path, plugin_root: str) -> _Run:
-    root = paths.resolve_path(plugin_root) if plugin_root else _default_plugin_root()
-    if not (root / "phases" / "agnes").is_dir():
-        raise PrepareError(
-            f"{root} doesn't hold the briefing's text: install the Scout plugin again, or name its folder with "
-            "--plugin-root."
-        )
+def _record(out: Path, step: str) -> dict[str, Any]:
+    """What ``step`` left beside its files, or {} when there is no record of this command."""
+    path = out / f".{step}.json"
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError):
+        return {}
+    ours = (
+        isinstance(record, dict) and record.get("written_by") == _WRITTEN_BY and isinstance(record.get("files"), dict)
+    )
+    return record if ours else {}
+
+
+def _remove_old(out: Path, step: str) -> None:
+    """Remove what ``step`` wrote before. Refuses, with nothing removed, when a name this command writes to is taken."""
+    for other, (_, names) in _ACTIONS.items():
+        hashes = _record(out, other).get("files", {})
+        if names and not hashes and os.path.lexists(out / f".{other}.json"):
+            raise _taken(out, f".{other}.json")
+        for name in names:
+            path = out / name
+            if os.path.lexists(path) and (
+                path.is_symlink() or not path.is_file() or _hash(path.read_bytes()) != hashes.get(name)
+            ):
+                raise _taken(out, name)
+    names = _ACTIONS[step][1]
+    for name in (*names, *([f".{step}.json"] if names else [])):
+        (out / name).unlink(missing_ok=True)
+
+
+def _taken(out: Path, name: str) -> PrepareError:
+    return PrepareError(
+        f"{out} has a {name} that this command didn't write, or that was changed since, so nothing was removed: choose "
+        "an empty folder with --out."
+    )
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _check_notes(vault: Path) -> None:
+    """Refuse a folder that isn't a clone of Scout's notes."""
     if (vault / "scout" / "brain").exists():
         raise PrepareError(
             "These notes use Scout's new folder layout (scout/brain), which this version can't read yet: update the "
@@ -189,6 +229,15 @@ def _checked(vault: Path, out: Path, plugin_root: str) -> _Run:
         )
     if not (vault / ".git").exists():
         raise PrepareError(f"{vault} isn't a git clone, so the run can't say how old the notes are: clone them again.")
+
+
+def _checked(vault: Path, out: Path, plugin_root: str) -> _Run:
+    root = paths.resolve_path(plugin_root) if plugin_root else _default_plugin_root()
+    if not (root / "phases" / "agnes").is_dir():
+        raise PrepareError(
+            f"{root} doesn't hold the briefing's text: install the Scout plugin again, or name its folder with "
+            "--plugin-root."
+        )
     for name in (".scout-cache", ".scout-logs"):  # Scout's commands write there, and would follow a link
         folder = vault / name
         if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
@@ -206,7 +255,7 @@ def _checked(vault: Path, out: Path, plugin_root: str) -> _Run:
     warnings = _version_warnings(vault)
     cfg = _config(vault, root)
     tracked = tuple(_git(vault, "ls-files", "-z").rstrip("\0").split("\0"))
-    _no_local_only(vault, tracked)
+    warnings += _check_privacy(vault, tracked)
     timezone = _timezone(vault)
     script = vault / "scripts" / "scout-tz.sh"
     if not (script.is_file() and os.access(script, os.X_OK)):
@@ -289,25 +338,34 @@ def _config(vault: Path, root: Path) -> BootstrapConfig:
     return cfg
 
 
-def _no_local_only(vault: Path, tracked: Sequence[str]) -> None:
-    """A scheduled run on the owner's computer may read local-only notes, so the labels hide none of them here."""
-    from scout.kb.lint_config import glob_match
+def _check_privacy(vault: Path, tracked: Sequence[str]) -> list[str]:
+    """Refuse a copy with files the owner keeps home, as the sync decides it: a scheduled run on their computer may
+    read those, so the labels hide none of them here."""
+    from scout import repo_sync
     from scout.kb.privacy import load_policy
-    from scout.repo_sync import fold
 
-    folded = {fold(glob): glob for glob in load_policy(vault).local_only}  # compared as the sync does
-    kept_home = [
-        found for path in tracked if (found := next((g for g in folded if glob_match(g, fold(path))), None)) is not None
-    ]
-    if not kept_home:
-        return
-    folders = [folded[glob].removesuffix("/**") for glob in kept_home if re.fullmatch(r"[^*?\[]+/\*\*", glob)]
-    where = f", such as those in {folders[0]}" if folders else ""
-    raise PrepareError(
-        f"This copy of the notes holds {count(len(kept_home), 'file')} that your privacy settings keep on "
-        f"your computer{where}: run `scoutctl repo sync` there, which takes them out of the "
-        "copy on Agnes, then clone the notes again."
-    )
+    policy = load_policy(vault)
+    synced = _synced_part(vault / repo_sync.POLICY_PATH)
+    kept_home, folder = repo_sync.kept_home_in_copy(policy, tracked, pinned=synced)
+    if kept_home:
+        where = f", such as those in {folder}" if folder else ""
+        raise PrepareError(
+            f"This copy of the notes holds {count(kept_home, 'file')} that your privacy settings keep on your "
+            f"computer{where}: run `scoutctl repo sync` there, which takes them out of the copy on Agnes, then clone "
+            "the notes again."
+        )
+    if policy.sync_only is None and synced is None:
+        return []
+    return ["privacy.sync_only is set, so this copy holds only part of the notes, and what is missing here can exist"]
+
+
+def _synced_part(document: Path) -> list[str] | None:
+    """``sync_only`` in the policy the sync puts in the copy: the link's own list, which the config can lack."""
+    try:
+        listed = json.loads(document.read_text(encoding="utf-8"))["policy"]["sync_only"]
+    except (OSError, ValueError, RecursionError, LookupError, TypeError):
+        return None
+    return [str(entry) for entry in listed] if isinstance(listed, list) else None
 
 
 def _timezone(vault: Path) -> str:
@@ -373,13 +431,18 @@ def _flat(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _write(run: _Run, name: str, text: str) -> None:
+def _write(run: _Run, step: str, *texts: str, warnings: Sequence[str] = ()) -> None:
+    """Write the step's files, and their record first: a file without one would pass for someone else's."""
+    files = dict(zip(_ACTIONS[step][1], map(_utf8, texts), strict=True))
+    record = {
+        "written_by": _WRITTEN_BY,
+        **run.origin,
+        "files": {name: _hash(text.encode("utf-8")) for name, text in files.items()},
+        "warnings": list(warnings),
+    }
     with _writing(run.out):
-        safe_write.atomic_write_text(run.out / name, _utf8(text))
-
-
-def _write_origin(run: _Run, step: str, warnings: Sequence[str] = ()) -> None:
-    _write(run, f".{step}.json", _json({**run.origin, "warnings": list(warnings)}) + "\n")
+        for name, text in {f".{step}.json": _utf8(_json(record) + "\n"), **files}.items():
+            safe_write.atomic_write_text(run.out / name, text)
 
 
 def _context(run: _Run) -> str:
@@ -411,8 +474,7 @@ def _context(run: _Run) -> str:
     for key in ("surface_triggers", "people_context"):  # empty only when the engine could not work it out
         context[key] = context[key] or None
     context |= dict.fromkeys(_UNAVAILABLE, "unavailable")
-    _write(run, "session-context.json", _json(context) + "\n")
-    _write_origin(run, "context", warnings)
+    _write(run, "context", _json(context) + "\n", warnings=warnings)
     tasks = context["personal_tasks"]
     if tasks is None:
         return "Wrote session-context.json, but the notes about tasks, projects and people could not be read."
@@ -433,8 +495,10 @@ def _missed(run: _Run, graph: KnowledgeGraph) -> list[str]:
     from scout.kb.privacy import HEAD_BYTES, under_from_agents
 
     labels = read.visibility_map(run.vault, "autonomous", ["knowledge-base/**"], who="hosted prepare")
-    used = {e["_label"]["path"] for name, e in graph.entities.items() if isinstance(name, str) or e["type"] != "person"}
-    used |= {e["_label"]["path"] for e in graph.same_name if e.get("type") not in ("project", "person")}
+    entities = [e for name, e in graph.entities.items() if isinstance(name, str) or e["type"] != "person"]
+    entities += [e for e in graph.same_name if e.get("type") not in ("project", "person")]
+    # The lists take a type only as it is written there, so `[task]` or `Task` is in none of them.
+    used = {e["_label"]["path"] for e in entities if e["type"] in _IN_THE_LISTS or not _is_one(e["type"])}
     broken = {error["path"] for error in graph.parse_errors}
     skipped = graph.exclude_globs()
     missed = []
@@ -454,9 +518,26 @@ def _missed(run: _Run, graph: KnowledgeGraph) -> list[str]:
             continue
         lines = frontmatter_block(head.splitlines(), require_close=False) or []
         # A note without a label is an agent's that the owner has not accepted.
-        if (path in labels or not labels) and (path in broken or any(map(_SAYS_IT_IS_ONE.match, lines))):
+        if (path in labels or not labels) and (path in broken or _says_it_is_one(lines)):
             missed.append(path)
     return [("" if labels.get(path) == "normal" else "[private] ") + path for path in missed]
+
+
+def _is_one(kind: object) -> bool:
+    return any(str(k).strip().casefold() in _IN_THE_LISTS for k in (kind if isinstance(kind, list) else [kind]))
+
+
+def _says_it_is_one(lines: list[str]) -> bool:
+    from scout.yaml_safe import load_yaml
+
+    text = "\n".join(lines)
+    if not any(kind in text.casefold() for kind in _IN_THE_LISTS):
+        return False  # most notes: no need to parse them
+    try:
+        front = load_yaml(text)
+    except yaml.YAMLError:
+        front = None
+    return _is_one(front.get("type")) if isinstance(front, dict) else any(map(_SAYS_IT_IS_ONE.match, lines))
 
 
 def _kb_filter(run: _Run) -> str:
@@ -470,8 +551,7 @@ def _kb_filter(run: _Run) -> str:
         ("NO DATE", kb_pre_filter.undated_line, found.no_date),
     ):
         parts.append(f"## {name}\n\n" + ("\n".join(_printable(line(note)) for note in notes) or "None."))
-    _write(run, "kb-filter.md", "\n\n".join(parts) + "\n")
-    _write_origin(run, "kb-filter")
+    _write(run, "kb-filter", "\n\n".join(parts) + "\n")
     return f"Wrote kb-filter.md: {count(len(found.stale), 'note')} out of date, {len(found.no_date)} without a date."
 
 
@@ -483,12 +563,12 @@ def _printable(line: str) -> str:
 def _assemble(run: _Run) -> str:
     warnings = [*run.warnings]
     for step in ("context", "kb-filter"):
-        name, origin = _ACTIONS[step][1]
-        if not ((run.out / name).is_file() and (run.out / origin).is_file()):
+        [name] = _ACTIONS[step][1]
+        record = _record(run.out, step)
+        if not (record and (run.out / name).is_file()):
             raise PrepareError(f"The output folder has no {name} yet: run the {step} step first.")
-        made_from = json.loads((run.out / origin).read_text(encoding="utf-8"))
-        warnings += made_from.pop("warnings")
-        if made_from != run.origin:
+        warnings += record["warnings"]
+        if any(record.get(key) != value for key, value in run.origin.items()):
             raise PrepareError(
                 f"{name} was made from other notes or on another day: run the {step} step again, then this one."
             )
@@ -514,18 +594,17 @@ def _assemble(run: _Run) -> str:
         "connectors": briefing.connectors,
         "warnings": warnings,
     }
-    _write(run, "run.json", _json(about) + "\n")
-    _write(run, "instructions.md", briefing.text)
+    _write(run, "assemble", _json(about) + "\n", briefing.text)
     note = f" {count(len(warnings), 'warning')}: {'; '.join(warnings)}." if warnings else ""
     return f"Wrote instructions.md and run.json. Read {run.out / 'instructions.md'} to the end and follow it.{note}"
 
 
-# Each step in order: what it does, and the files it writes.
+# Each step in order: what it does, and the files it writes beside its record.
 _ACTIONS: dict[str, tuple[Callable[[_Run], str], tuple[str, ...]]] = {
     "check": (_check, ()),
-    "context": (_context, ("session-context.json", ".context.json")),
-    "kb-filter": (_kb_filter, ("kb-filter.md", ".kb-filter.json")),
-    "assemble": (_assemble, ("instructions.md", "run.json")),
+    "context": (_context, ("session-context.json",)),
+    "kb-filter": (_kb_filter, ("kb-filter.md",)),
+    "assemble": (_assemble, ("run.json", "instructions.md")),
 }
 STEPS = tuple(_ACTIONS)
 
