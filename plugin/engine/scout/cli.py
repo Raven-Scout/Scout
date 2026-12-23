@@ -4195,6 +4195,65 @@ def cli_run_start_materialize(
     _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
 
 
+brain_reads_app = typer.Typer(help="Which sections of its instructions each run read (#930; scout.brain_reads).")
+app.add_typer(brain_reads_app, name="brain-reads")
+
+
+@brain_reads_app.command("record")
+def cli_brain_reads_record(
+    vault: str = typer.Option(..., "--vault", help="The vault the run was for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    name: str = typer.Option(..., "--name", help="The --name the runner gave the session."),
+    started: int = typer.Option(..., "--started", help="When the session started, epoch seconds."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    brain_sha256: str = typer.Option("", "--brain-sha256", help="The hash of the brain file the run was given."),
+) -> None:
+    """Record which sections of its brain file the run that just ended read, from its transcript.
+
+    The runner's last step, after the session has exited, never by hand. Keyed by SCOUT_RUN_ID in
+    .scout-logs/brain-reads.jsonl: counts and the names of shipped headings only. Stops after 10 seconds and
+    records "unknown" when it can't tell. Always exits 0.
+    """
+    from datetime import UTC, datetime
+    from pathlib import Path as _Path
+
+    from scout import brain_reads
+
+    row = brain_reads.record(
+        _Path(vault),
+        name=name,
+        started=datetime.fromtimestamp(started, UTC),
+        mode=mode,
+        runner=runner,
+        runtime=runtime,
+        brain_sha256=brain_sha256,
+    )
+    if row is None:
+        typer.echo("brain reads: not recorded")
+    elif row["status"] != brain_reads.OK:
+        typer.echo(f"brain reads: unknown ({row['reason']})")
+    else:
+        for f in row["files"]:
+            read = f"{f['lines_read']} of {f['lines']} lines" if f["reason"] is None else f"not placed ({f['reason']})"
+            typer.echo(f"brain reads: {f['file']}: {read}")
+
+
+@brain_reads_app.command("summary")
+def cli_brain_reads_summary(
+    runs: int = typer.Option(20, "--runs", min=1, max=500, help="The newest runs of each mode to count."),
+    as_json: bool = typer.Option(False, "--json", help="Every section with its counts, as JSON."),
+) -> None:
+    """Which sections of their instructions recent runs read, by mode, and what the record can't show. Read-only."""
+    import json as _json
+
+    from scout import brain_reads
+    from scout import paths as _paths
+
+    doc = brain_reads.summary(_paths.data_dir(), runs=runs)
+    typer.echo(_json.dumps(doc, ensure_ascii=False) if as_json else brain_reads.describe(doc), nl=as_json)
+
+
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
 app.add_typer(progress_app, name="progress")
 

@@ -113,6 +113,33 @@ def test_runner_records_the_run_by_the_name_it_gave_claude(tmp_path: Path, name:
 
 
 @pytest.mark.parametrize(("name", "slot_key", "run_type"), RUNNERS)
+@pytest.mark.parametrize("fails", [False, True])
+def test_runner_records_its_brain_reads_last_and_never_fails_for_it(
+    tmp_path: Path, name: str, slot_key: str, run_type: str, fails: bool
+):
+    """`brain-reads record` (#930) looks the session up by the name claude was given; its failure changes nothing."""
+    _scout_dir, script, calls, _argv, _fallback = _setup(tmp_path, name, record_run_ok=True)
+    scoutctl = tmp_path / "bin" / "scoutctl"
+    stub = scoutctl.read_text(encoding="utf-8")
+    prepared = "printf 'hooks=ran\\nbrain_sha256=%s\\nbrain_bytes=9\\nplugin_version=1.2.3\\n' " + "a" * 64
+    extra = f'if [ "$1" = run-start ] && [ "$2" = prepare ]; then {prepared}; exit 0; fi\n'
+    extra += 'if [ "$1" = brain-reads ]; then echo broken >&2; exit 7; fi\n' if fails else ""
+    scoutctl.write_text(stub.removesuffix("exit 0\n") + extra + "exit 0\n", encoding="utf-8")
+
+    done = _run(script, slot_key)
+
+    assert done.returncode == 0, done.stderr
+    last = calls.read_text(encoding="utf-8").splitlines()[-1].split()
+    cost = _record_run_call(calls)
+    assert last[:2] == ["brain-reads", "record"]
+    given = dict(zip(last[2::2], last[3::2], strict=True))
+    assert given["--name"] == cost[cost.index("--name") + 1]
+    assert given["--started"] == cost[cost.index("--started") + 1]
+    assert given["--runner"] == name.removeprefix("run-").removesuffix(".sh.tmpl")
+    assert (given["--mode"], given["--runtime"], given["--brain-sha256"]) == (slot_key, "claude-code", "a" * 64)
+
+
+@pytest.mark.parametrize(("name", "slot_key", "run_type"), RUNNERS)
 def test_runner_tells_the_retry_wrapper_how_to_record_a_failed_attempt(
     tmp_path: Path, name: str, slot_key: str, run_type: str
 ):

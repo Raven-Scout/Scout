@@ -513,10 +513,19 @@ elif [ -x "$COST_TRACKER" ]; then
 fi
 
 # Delegate mirrors (#550 V2c): push what this run changed to the owner's agents' mirrors.
-# Last, after the cost record, so the run's own bookkeeping never waits on a push. Only a vault
+# After the cost record, so the run's own bookkeeping never waits on a push. Only a vault
 # that links one has the state file, and `--if-moved` skips a mirror HEAD hasn't moved for.
 # A failure is recorded for run health and `scoutctl bootstrap doctor`; it never changes this
 # run's exit code.
 if [ -x "$SCOUTCTL_BIN" ] && [ -f "$SCOUT_DIR/.scout-state/delegate-mirrors.json" ]; then
     scout_step delegate_sync "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true
+fi
+
+# Which sections of its brain file the session read (#930), from its transcript, for `scoutctl brain-reads
+# summary`: counts and the names of headings Scout ships, never the file's text. Last, so nothing waits on
+# it; it stops itself after 10 seconds, always exits 0, and says "unknown" in its row when it can't tell.
+if [ -x "$SCOUTCTL_BIN" ]; then
+    scout_step brain_reads "$SCOUTCTL_BIN" brain-reads record --vault "$SCOUT_DIR" --runner respond --mode "$MODE" \
+        --name "$RUN_NAME" --started "$START_TIME" --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" \
+        --brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >> "$LOG_FILE" 2>&1 || true
 fi
