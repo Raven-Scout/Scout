@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
 
-# The wrapper asks the engine what follows a failed attempt (`scoutctl run-failure decide`, #937): every stand-in
-# scoutctl here runs this checkout's engine for that.
-ENGINE_FORWARD = f'if [ "$1" = "run-failure" ]; then exec "{sys.executable}" -m scout.cli "$@"; fi\n'
+from scout import run_failure
+from scout.scripts import schedule_tick
+from tests._retry_wrapper import write_retry_wrapper
+from tests._run_failure import SH_RUN_FAILURE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
@@ -52,12 +53,7 @@ class Rig:
         logs.mkdir(parents=True)
         self.log = logs / "scout-1.log"
         self.order = tmp_path / "order"
-        self.wrapper = self.scout / "scripts" / "claude-with-retry.sh"
-        self.wrapper.parent.mkdir(parents=True)
-        self.wrapper.write_text(
-            TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout"), encoding="utf-8"
-        )
-        self.wrapper.chmod(0o755)
+        self.wrapper = write_retry_wrapper(self.scout / "scripts" / "claude-with-retry.sh", self.scout)
         fake_bin = tmp_path / "fakebin"
         # The wrapper picks the token store by `uname -s`: the file store keeps the Keychain out of it.
         _script(fake_bin / "uname", "echo Linux\n")
@@ -71,7 +67,7 @@ class Rig:
         hang_body = "exec sleep 60\n" if hang else ""  # exec: nothing is left behind once it's stopped
         return _script(
             self.root / "bin" / "scoutctl",
-            ENGINE_FORWARD + 'if [ "$1 $2" = "auth refresh-login" ]; then\n'
+            SH_RUN_FAILURE + 'if [ "$1 $2" = "auth refresh-login" ]; then\n'
             f'  echo "refresh $*" >> "{self.order}"\n'
             '  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then echo "refresh-saw-token" >> "'
             + str(self.order)
@@ -333,3 +329,137 @@ def test_a_retry_after_another_transient_error_does_not_refresh_again(tmp_path: 
     res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_RETRY_MAX="2")
     assert res.returncode == 0, res.stderr
     assert [c.split(" ", 1)[0] for c in rig.calls()] == ["refresh", "claude", "claude"]
+
+
+def _refresh_kinds(rig: Rig) -> list[str]:
+    return [c.split(" ", 1)[0] for c in rig.calls()]
+
+
+def test_a_race_whose_refresh_finds_the_login_rejected_ends_the_run_and_alerts(tmp_path: Path, home: Path) -> None:
+    """Inside the sandbox an ended login looks like the race; outside, Claude says which it is (#893, #937)."""
+    rig = Rig(tmp_path)
+    scoutctl = rig.scoutctl(line="pre-run login refresh rejected (sign in to Claude again); the run goes ahead", rc=5)
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+
+    res = rig.run(
+        claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="ok", SCOUT_DATA_DIR=str(rig.scout)
+    )
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude", "refresh"], "no second session"
+    assert "=== Authentication failure (HTTP 401/403) — no retry (exit 1) ===" in rig.text()
+    assert "Desktop notification sent." in rig.text()
+    assert run_failure.recorded(rig.scout, rig.log, 1, started=int(time.time()) - 60) == "oauth_expired"
+
+
+def test_a_verdict_that_could_not_be_kept_still_names_the_ended_login(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no verdict the log shows only the race, which the scheduler offers again: a second full session that
+    can't sign in either. The wrapper's banner says what happened."""
+    _no_store(tmp_path, monkeypatch)
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl(rc=5)), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="ok")
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude", "refresh"]
+    started = int(time.time()) - 60
+    assert run_failure.recorded(rig.scout, rig.log, 1, started=started) is None
+    klass = run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=1, started=started)
+    assert klass == "oauth_expired" and klass not in schedule_tick.REOFFER_FAILURES
+
+
+REJECTED_BANNER = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ==="
+
+
+def _no_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    in_the_way = tmp_path / "in-the-way"
+    in_the_way.write_text("a file, so no store can be made below it", encoding="utf-8")
+    monkeypatch.setenv("SCOUT_STATE_DIR", str(in_the_way / "state"))
+
+
+def test_a_session_that_prints_the_banner_and_succeeds_is_ok(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_store(tmp_path, monkeypatch)
+    rig = Rig(tmp_path)
+
+    res = rig.run(rig.claude(outputs=((REJECTED_BANNER, 0),)), SCOUTCTL_BIN=str(rig.scoutctl()))
+
+    assert res.returncode == 0 and REJECTED_BANNER in rig.text()
+    assert run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=0, started=int(time.time()) - 60) == "ok"
+
+
+@pytest.mark.parametrize(
+    ("failure", "retries", "klass"),
+    [
+        ("Error: something else broke", "2", "unknown"),
+        ("API Error: Connection closed mid-response.", "1", "network"),
+        ("You've hit your weekly limit \u00b7 resets Oct 13 at 2pm", "2", "rate_limited"),
+        ("Error: Exceeded USD budget (5)", "2", "budget"),
+    ],
+)
+@pytest.mark.parametrize("printed_last", [False, True])
+def test_a_session_that_prints_the_banner_and_fails_is_judged_by_its_own_failure(
+    tmp_path: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    retries: str,
+    klass: str,
+    printed_last: bool,
+) -> None:
+    """With no verdict kept, only the line the wrapper itself ended the run with counts: the session's came first."""
+    _no_store(tmp_path, monkeypatch)
+    rig = Rig(tmp_path)
+    said = [failure, REJECTED_BANNER] if printed_last else [REJECTED_BANNER, failure]
+    claude = _script(rig.root / "bin" / "claude", "".join(f"echo {shlex.quote(line)}\n" for line in said) + "exit 1\n")
+
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl()), SCOUT_RETRY_MAX=retries)
+
+    assert res.returncode == 1 and "Desktop notification sent." not in rig.text()
+    got = run_failure.recorded_or_judged(rig.scout, rig.log, exit_code=1, started=int(time.time()) - 60)
+    assert got == klass
+
+
+@pytest.mark.parametrize("rc", [0, 5])
+def test_only_a_refresh_made_after_the_race_can_end_the_run(tmp_path: Path, home: Path, rc: int) -> None:
+    """The runner's check said rejected before the attempt. Someone may have signed in since: it is asked again."""
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+
+    res = rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl(rc=rc)), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="rejected")
+
+    assert res.returncode == (1 if rc else 0)
+    assert _refresh_kinds(rig) == ["claude", "refresh"] + ([] if rc else ["claude"])
+    assert ("=== Authentication failure (HTTP 401/403)" in rig.text()) == bool(rc)
+
+
+@pytest.mark.parametrize("rc", [1, 2, 3])
+def test_an_unclear_refresh_after_a_race_leaves_the_retry(tmp_path: Path, home: Path, rc: int) -> None:
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1),))
+
+    res = rig.run(
+        claude,
+        SCOUTCTL_BIN=str(rig.scoutctl(line="", rc=rc)),
+        SCOUT_RETRY_MAX="2",
+        SCOUT_LOGIN_REFRESH="ok",
+        SCOUT_DATA_DIR=str(rig.scout),
+    )
+
+    assert res.returncode == 1
+    assert _refresh_kinds(rig) == ["claude", "refresh", "claude"]
+    assert "Authentication failure" not in rig.text()
+    assert run_failure.recorded(rig.scout, rig.log, 1, started=int(time.time()) - 60) == "auth_race"
+
+
+def test_a_run_refreshes_once_after_races_however_many_there_are(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    claude = rig.claude(outputs=((RACE, 1),))
+
+    rig.run(claude, SCOUTCTL_BIN=str(rig.scoutctl()), SCOUT_RETRY_MAX="4", SCOUT_LOGIN_REFRESH="ok")
+
+    assert _refresh_kinds(rig) == ["claude", "refresh", "claude", "claude", "claude"]

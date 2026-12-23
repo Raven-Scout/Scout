@@ -732,16 +732,6 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/repo_sync.py",),
     ),
     _v(
-        "SCOUT_RESUME_COMMITS",
-        (
-            "How many commits the run had when the retry wrapper resumed it, parsed from the run log. run-outcome.sh"
-            " passes it to its ledger writer as `resumed` and `resume_commits`."
-        ),
-        default="—",
-        set_by=("runner",),
-        where=("templates/scripts/run-outcome.sh.tmpl",),
-    ),
-    _v(
         "SCOUT_RETRY_BACKOFF_S",
         "Base backoff in seconds between Claude attempts in the retry wrapper; scales linearly per attempt.",
         default="`60`",
@@ -759,16 +749,6 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_RETRY_MAX",
         "Total Claude attempts the retry wrapper makes per run.",
         default="`2`",
-        set_by=("user",),
-        where=("templates/scripts/claude-with-retry.sh.tmpl",),
-    ),
-    _v(
-        "SCOUT_RETRY_RESUME",
-        (
-            "`0` stops the retry wrapper resuming a run that died after its first commit (#937); such a failure"
-            " then ends the run."
-        ),
-        default="`1`",
         set_by=("user",),
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
@@ -821,6 +801,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="—",
         set_by=("runner",),
         where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_RUN_FAILURE_TIMEOUT_S",
+        "Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it.",
+        default="`60`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl", "templates/scripts/run-outcome.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_ID",

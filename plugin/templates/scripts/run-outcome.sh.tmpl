@@ -64,36 +64,77 @@ ENGINE_ALERT_MARKER="$LOG_DIR/.engine-alert-sent"
 ENGINE_ALERT_INTERVAL_S="${SCOUT_ENGINE_ALERT_INTERVAL_S:-86400}"
 case "$ENGINE_ALERT_INTERVAL_S" in ''|*[!0-9]*) ENGINE_ALERT_INTERVAL_S=86400 ;; esac
 
-# The failure class comes from the engine's one failure classifier (`scoutctl run-failure classify --run`,
-# scout/run_failure.py, #937), which the retry wrapper and the agent runtimes use too, so the ledger, the
-# retry decision and the runtime agree. It reads the log's last 20 000 bytes: the last attempt (after the
-# wrapper's last `=== Claude retry attempt` banner) decides, and earlier attempts only when the last one
-# says nothing. The classes are the ones this row has always carried: ok, timeout, budget, oauth_expired,
-# auth_race, org_settings, start_timeout, network, git_lock, rate_limited, unknown. Without an engine the
-# class is unknown.
-#
+# How a failed run is named is the engine's call, in one place (scout/run_failure.py):
+# `scoutctl run-failure class` gives the verdict claude-with-retry.sh got on the run's
+# last attempt, or judges the log itself when the run never got that far. AUTH_RE is the
+# one pattern kept here, for a run whose engine can't answer (any other failure is then
+# engine_unreachable, which health explains): the Claude CLI's own
+# phrasing at the start of a line, the same string as the wrapper's AUTH_PATTERNS and
+# bootstrap_doctor.CLI_AUTH_FAILURE_ERE (a test keeps them equal), so a rejected login
+# is named even then.
+AUTH_RE='^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API Error: 40[13]|OAuth (session|token)( has)? expired|Not logged in)'
 # exec's record-only lines: how long the last attempt took to write its first transcript,
 # and that it would have been stopped for writing none in time. Both go into the ledger
 # row (session_start_s, session_start_late), so a week of rows says whether the stop
 # would ever have ended a working session.
 START_SEEN_RE='^=== Scout session start: .* within [0-9]+ s of awake time'
 START_LATE_RE='^=== Scout session start watch: .* would have stopped this attempt'
-# The retry wrapper's line when it resumes a run from its commits (#937): the row says so.
-RESUME_RE='^=== Scout resume: attempt [0-9]+ continues the run from its [0-9]+ commit'
 
-# classify_failure <log_file> <exit_code> — name the failure class, so a streak
-# of failures reads as "three auth expiries and a network blip" rather than
+# bounded <seconds> <out-file> <command…> — run it with its output in the file, and stop it at the limit: TERM, which
+# lets it stop what it started, then KILL 3 s later. Sets BOUNDED_RC (its exit code), BOUNDED_STOPPED (1 when it was
+# stopped) and BOUNDED_S (whole seconds waited). Same text in claude-with-retry.sh and run-outcome.sh; a test keeps it so.
+bounded() {
+    local limit=$(( $1 * 5 )) out="$2" pid waited=0 grace=0
+    shift 2
+    BOUNDED_RC=0; BOUNDED_STOPPED=0
+    "$@" < /dev/null > "$out" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$waited" -ge "$limit" ]; then
+            BOUNDED_STOPPED=1
+            kill "$pid" 2>/dev/null || true
+            while kill -0 "$pid" 2>/dev/null && [ "$grace" -lt 15 ]; do
+                sleep 0.2
+                grace=$((grace + 1))
+            done
+            kill -KILL "$pid" 2>/dev/null || true
+            break
+        fi
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+    wait "$pid" 2>/dev/null || BOUNDED_RC=$?
+    BOUNDED_S=$(( waited / 5 ))
+}
+
+# classify_failure <log_file> <exit_code> [<started_epoch>] — name the failure class, so a
+# streak of failures reads as "three auth expiries and a network blip" rather than
 # "four runs produced nothing".
 classify_failure() {
-    local log="$1" code="$2" klass=""
+    local log="$1" code="$2" started="${3:-0}" klass="" tail_txt out_file limit="${SCOUT_RUN_FAILURE_TIMEOUT_S:-}"
     [ "$code" -eq 0 ] && { echo "ok"; return; }
     [ -f "$log" ] || { echo "unknown"; return; }
-    if [ -n "$SCOUTCTL" ] && [ -x "$SCOUTCTL" ]; then
-        klass="$("$SCOUTCTL" run-failure classify --run --exit-code "$code" "$log" 2>/dev/null < /dev/null || true)"
+    case "$limit" in ''|*[!0-9]*|??????*) limit=60 ;; esac
+    limit=$(( 10#$limit ))
+    [ "$limit" -gt 0 ] || limit=60
+    # /tmp too: a TMPDIR nothing can be written in must not cost the answer.
+    out_file="$(mktemp "${TMPDIR:-/tmp}/scout-run-failure.XXXXXX" 2>/dev/null || mktemp /tmp/scout-run-failure.XXXXXX 2>/dev/null)" || out_file=""
+    if [ -n "$out_file" ] && [ -n "$SCOUTCTL" ] && [ -x "$SCOUTCTL" ]; then
+        bounded "$limit" "$out_file" \
+            "$SCOUTCTL" run-failure class --vault "$SCOUT_DIR" --log "$log" --exit-code "$code" --started "$started" \
+            --name "${SCOUT_RUN_NAME:-}" --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" 2>/dev/null
+        [ "$BOUNDED_RC" -eq 0 ] && klass="$(head -n 1 "$out_file" 2>/dev/null || true)"
+        case "$klass" in ''|*[!a-z_]*) klass="" ;; esac
     fi
-    case "$klass" in
-        '' | *[!a-z0-9_]*) echo "unknown" ;;
-        *) echo "$klass" ;;
+    [ -z "$out_file" ] || rm -f "$out_file" 2>/dev/null || true
+    if [ -n "$klass" ]; then echo "$klass"; return; fi
+    # Cloudflare's challenge page also opens "Failed to authenticate.", but the edge refused that request, not the login.
+    tail_txt="$(tail -c 20000 "$log" 2>/dev/null | grep -vF 'Attention Required! | Cloudflare' || true)"
+    if grep -qE "$AUTH_RE" <<<"$tail_txt"; then echo "oauth_expired"; return; fi
+    # Or the wrapper said so in the line it ended the run with (the last such line: a session's own comes before it).
+    case "$(grep -E '^=== .*(no retry \(exit [0-9]+\)|last exit [0-9]+) ===$' <<<"$tail_txt" | tail -n 1)" in
+        "=== Authentication failure (HTTP 401/403)"*) echo "oauth_expired" ;;
+        *) echo "engine_unreachable" ;;
     esac
 }
 
@@ -186,7 +227,7 @@ cmd_record() {
     esac
     duration=$(( finished - started ))
     [ "$duration" -lt 0 ] && duration=0
-    klass="$(classify_failure "$log" "$code")"
+    klass="$(classify_failure "$log" "$code" "$started")"
     [ -n "$lease_class" ] && klass="$lease_class"
     # A usage limit that names its reset ("… limit · resets 2:10pm (Europe/Prague)")
     # lifts on its own; record when, so run health can say when Scout resumes (#407).
@@ -204,12 +245,6 @@ cmd_record() {
         case "$start_s" in ''|*[!0-9]*) start_s="" ;; esac
         grep -qE "$START_LATE_RE" <<<"$start_txt" && start_late=1
     fi
-    # Whether the retry wrapper resumed the run, and from how many commits (its last resume line).
-    local resume_commits=""
-    if [ -n "$log" ] && [ -f "$log" ]; then
-        resume_commits="$(grep -E "$RESUME_RE" "$log" 2>/dev/null | tail -n 1 | sed -E 's/.* from its ([0-9]+) commit.*/\1/' || true)"
-        case "$resume_commits" in ''|*[!0-9]*) resume_commits="" ;; esac
-    fi
 
     read -r commits newest <<<"$(measure_commits "$started" "$finished")" || true
     [ "$newest" = "-" ] && newest=""
@@ -224,7 +259,6 @@ cmd_record() {
 
     mkdir -p "$LOG_DIR"
     SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" SCOUT_RUN_EVENTS="$run_events" \
-    SCOUT_RESUME_COMMITS="$resume_commits" \
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
 import json, os, re, sys
@@ -262,12 +296,6 @@ if start_s.isdigit():
     row["session_start_s"] = int(start_s)
 if os.environ.get("SCOUT_SESSION_START_LATE", "") == "1":
     row["session_start_late"] = True
-# The retry wrapper resumed the run from its commits after an attempt died midway (#937): how many commits that
-# attempt had made. Left out when it wasn't resumed.
-resume_commits = os.environ.get("SCOUT_RESUME_COMMITS", "")
-if resume_commits.isdigit():
-    row["resumed"] = True
-    row["resume_commits"] = int(resume_commits)
 agent_runtime = os.environ.get("SCOUT_AGENT_RUNTIME", "")
 if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", agent_runtime):
     row["agent_runtime"] = agent_runtime

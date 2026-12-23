@@ -4,10 +4,9 @@ After a failed session the runner calls ``scripts/rate-limit-detect.sh <log>
 --write-tracker``: exit 0 means the log shows a rate limit, and the
 ``rate_limit`` row it appends to ``usage-tracker.jsonl`` makes the budget gate
 hold later slots (until ``resets_at`` when the log names the reset, #407); exit
-1 means it doesn't. Its pattern list must agree with the run classifier
-(``scout.run_failure``), which ``run-outcome.sh`` asks through ``scoutctl run-failure``
-to label the failure (#937); the parity test below runs both real scripts on the same
-logs, with a ``scoutctl`` that runs this checkout's engine.
+1 means it doesn't. (The in-run retry wrapper keeps its own transient list.) Its
+pattern list must agree with ``RATE_LIMIT_RE`` in ``run-outcome.sh``, which only
+labels the failure; the parity test below runs both real scripts on the same logs.
 
 The templates are rendered into a temporary vault and run by the real shell.
 """
@@ -24,7 +23,8 @@ from pathlib import Path
 import pytest
 
 from scout.scripts.phase_assembly import render_template
-from tests.integration.test_claude_with_retry import SCOUTCTL_SHIM
+from tests._retry_wrapper import write_retry_wrapper
+from tests._run_failure import engine_scoutctl
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "templates" / "scripts"
 
@@ -71,6 +71,33 @@ def test_a_rate_limited_log_is_detected(vault: Path, log_text: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("line", ["Traceback line {}: something went wrong in the engine", "{}"])
+def test_an_engine_that_crashes_does_not_hide_a_usage_limit(vault: Path, line: str) -> None:
+    """The retry wrapper logs only the end of what the engine printed: the detector reads the log's last 100 lines."""
+    detect = _install(vault, "rate-limit-detect.sh")
+    wrapper = write_retry_wrapper(vault / "scripts" / "claude-with-retry.sh", vault)
+    log = _log(vault, "")
+    claude = vault / "claude"
+    claude.write_text("#!/bin/bash\necho 'API Error: 429 Too Many Requests'\nexit 1\n", encoding="utf-8")
+    crash = vault / "bin" / "scoutctl"
+    crash.parent.mkdir()
+    crash.write_text(
+        '#!/bin/bash\nfor i in $(seq 300); do echo "' + line.format("$i") + '" >&2; done\necho -n last >&2\nexit 1\n',
+        encoding="utf-8",
+    )
+    for script in (claude, crash):
+        script.chmod(0o755)
+    env = {**os.environ, "SCOUT_RETRY_BACKOFF_S": "0", "SCOUTCTL_BIN": str(crash)}
+
+    ran = subprocess.run([str(wrapper), str(log), str(claude), "--name", "a run"], env=env, check=False)
+    found = subprocess.run([str(detect), str(log)], capture_output=True, text=True, check=False)
+
+    said = log.read_text(encoding="utf-8")
+    assert ran.returncode == 1
+    assert found.returncode == 0, said
+    assert "\nlast\n=== Couldn't ask the engine why this attempt failed" in said, "the end of the crash is kept"
+
+
 def test_an_ordinary_failure_is_not_a_rate_limit(vault: Path) -> None:
     detect = _install(vault, "rate-limit-detect.sh")
 
@@ -83,11 +110,9 @@ def test_an_ordinary_failure_is_not_a_rate_limit(vault: Path) -> None:
 
 @pytest.mark.parametrize("log_text", RATE_LIMITED)
 def test_run_outcome_labels_what_the_detector_retries(vault: Path, tmp_path: Path, log_text: str) -> None:
-    """The detector and the classifier stay in sync: every log the detector treats as a
-    rate limit, run-outcome labels `rate_limited` (and not `unknown`)."""
-    stub = tmp_path / "scoutctl"
-    stub.write_text(SCOUTCTL_SHIM.format(python=sys.executable), encoding="utf-8")
-    stub.chmod(0o755)
+    """The two pattern lists stay in sync: every log the retry detector treats as a
+    rate limit, the engine (which names the class for run-outcome) calls `rate_limited`."""
+    stub = engine_scoutctl(tmp_path / "scoutctl")
     outcome = _install(vault, "run-outcome.sh", SCOUTCTL_BIN=str(stub), INSTANCE_NAME="Scout")
     detect = _install(vault, "rate-limit-detect.sh")
     log = _log(vault, log_text)

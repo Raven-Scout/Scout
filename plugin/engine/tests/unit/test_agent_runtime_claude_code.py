@@ -109,14 +109,6 @@ def test_missing_binary_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
         ClaudeCode().headless_argv(_req(binary=None))
 
 
-def test_the_wrapper_keeps_no_pattern_list_of_its_own() -> None:
-    """One classifier (#937): the retry wrapper asks `scoutctl run-failure`, never its own regexes."""
-    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text(encoding="utf-8")
-    for name in ("TRANSIENT_PATTERNS", "AUTH_PATTERNS", "USAGE_LIMIT_PATTERN", "START_TIMEOUT_PATTERN"):
-        assert not re.search(rf"^{name}=", text, re.MULTILINE), name
-    assert "run-failure decide" in text
-
-
 @pytest.mark.parametrize(
     ("tail", "kind"),
     [
@@ -174,9 +166,8 @@ def test_classify_failure_patterns(tail: str, kind: FailureKind) -> None:
     assert ClaudeCode().classify_failure(tail, 1).kind is kind
 
 
-def test_auth_wins_over_transient() -> None:
-    """A rejected login fails again however the connection behaves, so it is never retried (#937)."""
-    tail = "API Error: 401\nAPI Error: 529 Overloaded"
+def test_a_rejected_login_wins_over_a_dropped_connection_as_in_the_wrapper() -> None:
+    tail = "API Error: 529 Overloaded\nAPI Error: 401"
     assert ClaudeCode().classify_failure(tail, 1).kind is FailureKind.AUTH
 
 

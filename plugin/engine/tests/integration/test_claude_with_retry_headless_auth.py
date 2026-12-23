@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-# The wrapper asks the engine what follows a failed attempt (#937): this stand-in scoutctl runs it.
-from tests.integration.test_claude_with_retry import _engine as _engine  # noqa: F401  (autouse fixture)
+from tests._retry_wrapper import write_retry_wrapper
+from tests._run_failure import engine_scoutctl
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
@@ -33,20 +33,18 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return h
 
 
+@pytest.fixture(autouse=True)
+def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wrapper asks the engine whether a failed attempt can be retried (#937)."""
+    monkeypatch.setenv("SCOUTCTL_BIN", str(engine_scoutctl(tmp_path_factory.mktemp("engine") / "scoutctl")))
+
+
 def _store_token(home: Path, text: str = FAKE + "\n") -> Path:
     path = home / ".config" / "scout" / "claude-oauth-token"
     path.parent.mkdir(parents=True, mode=0o700)
     path.write_text(text, encoding="utf-8")
     path.chmod(0o600)
     return path
-
-
-def _render(scout_dir: Path) -> Path:
-    out = scout_dir / "scripts" / "claude-with-retry.sh"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout"), encoding="utf-8")
-    out.chmod(0o755)
-    return out
 
 
 def _claude(scout_dir: Path, *, output: str = "session complete", exit_code: int = 0) -> tuple[Path, Path]:
@@ -97,7 +95,12 @@ def _setup(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     logs = scout_dir / ".scout-logs"
     logs.mkdir(parents=True)
     fake_bin, record = _notifier(tmp_path)
-    return _render(scout_dir), logs / "scout-1.log", fake_bin, record
+    return (
+        write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir),
+        logs / "scout-1.log",
+        fake_bin,
+        record,
+    )
 
 
 def _read(path: Path) -> str:
@@ -245,7 +248,7 @@ def test_macos_without_an_item_uses_the_login(tmp_path: Path, home: Path, fake_k
         "at": _sign_in(log)["at"],
         "source": "login",
         "token_unreadable": False,
-        "login_refresh": "unavailable",  # the test passes the wrapper no scoutctl
+        "login_refresh": "unavailable",  # the stand-in scoutctl has no such command
     }
     assert "couldn't read" not in log.read_text()
 

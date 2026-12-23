@@ -2,18 +2,18 @@
 
 Nothing here changes how a run starts. ``headless_argv`` is the runners' launch line
 (``--permission-mode auto --model M --max-budget-usd N --name R -p PROMPT``, spec G4),
-and a golden test pins it. ``classify_failure`` is the engine's one failure classifier
-(``scout.run_failure``, #937), which the retry wrapper and the outcome recorder ask too.
+and a golden test pins it. ``classify_failure`` is :mod:`scout.run_failure`'s judgement, the
+one the retry wrapper and the run ledger go by.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Iterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 from scout import models
-from scout import run_failure as rf
 from scout.agent_runtimes.base import (
     HOOK_CAPABILITIES,
     Capability,
@@ -26,21 +26,6 @@ from scout.agent_runtimes.base import (
     RuntimeAuth,
     SandboxPaths,
 )
-
-# The causes a retry fixes are transient; the rest keep the kinds this adapter always gave them.
-_KINDS: dict[rf.Cause, FailureKind] = {
-    rf.Cause.AUTH_RACE: FailureKind.TRANSIENT,
-    rf.Cause.ORG_SETTINGS: FailureKind.TRANSIENT,
-    rf.Cause.START_TIMEOUT: FailureKind.TRANSIENT,
-    rf.Cause.EDGE_CHALLENGE: FailureKind.TRANSIENT,
-    rf.Cause.NETWORK: FailureKind.TRANSIENT,
-    rf.Cause.API_SERVER_ERROR: FailureKind.TRANSIENT,
-    rf.Cause.OVERLOADED: FailureKind.TRANSIENT,
-    rf.Cause.AUTH_REJECTED: FailureKind.AUTH,
-    rf.Cause.AUTH_UNCONFIRMED: FailureKind.TRANSIENT,
-    rf.Cause.USAGE_LIMIT: FailureKind.USAGE_LIMIT,
-    rf.Cause.BUDGET: FailureKind.BUDGET,
-}
 
 # Everything Claude Code does for Scout once its hooks are proven to load. Not
 # path_deny (Scout's OS sandbox is Scout's, not the runtime's) and not
@@ -201,12 +186,24 @@ class ClaudeCode:
         return False
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
-        """``scout.run_failure.classify``, as a kind: the causes a retry fixes are transient."""
-        c = rf.classify(log_tail, exit_code, runtime=rf.CLAUDE_CODE)
-        if c.cause is rf.Cause.OK:
+        """:func:`scout.run_failure.judge`'s verdict, in the adapters' terms. ``log_tail`` is judged as it is: a
+        caller that has the session's transcript uses ``run_failure.judge_attempt``."""
+        from scout import run_failure
+        from scout.scripts.rate_limit_reset import find_reset
+
+        if exit_code == 0:
             return Failure(FailureKind.OTHER, None, "exit 0")
-        kind = _KINDS.get(c.cause, FailureKind.OTHER)
-        return Failure(kind, c.resets_at, c.detail if kind is not FailureKind.OTHER else f"exit {exit_code}")
+        verdict = run_failure.judge(run_failure.own_lines(log_tail), exit_code)
+        detail = verdict.line or f"exit {exit_code}"
+        if verdict.retry:
+            return Failure(FailureKind.TRANSIENT, None, detail)
+        if verdict.why == "login_rejected":
+            return Failure(FailureKind.AUTH, None, detail)
+        if verdict.why == "usage_limit":
+            return Failure(FailureKind.USAGE_LIMIT, find_reset(detail, now=datetime.now(UTC).astimezone()), detail)
+        if verdict.why == "budget":
+            return Failure(FailureKind.BUDGET, None, detail)
+        return Failure(FailureKind.OTHER, None, f"exit {exit_code}")
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
         return ProcessMarkers(argv_words=MARKER_WORDS, env=dict(MARKER_ENV))

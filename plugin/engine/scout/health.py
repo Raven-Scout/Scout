@@ -28,7 +28,6 @@ from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.health_groups import check_of, classify
 from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
-from scout.run_failure import AUTH_PATTERN
 from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
@@ -91,11 +90,18 @@ _RUN_LOG_GLOBS = ("scout-*.log", "dreaming-*.log", "research-*.log", "respond-*.
 
 # The Claude CLI's own auth-error phrasing, anchored at the start of a line, so a
 # session that merely *writes about* a 401 or quotes one of these errors can't
-# trip a detector. Defined once, in scout.run_failure (the one failure classifier
-# the retry wrapper and the outcome recorder ask, #937); re-exported here for the
-# doctor and the sign-in check. A POSIX ERE that Python's re (with MULTILINE)
-# reads the same way grep -E does.
-CLI_AUTH_FAILURE_ERE = AUTH_PATTERN
+# trip a detector. scout.run_failure judges a failed run by it. Shared verbatim, as a
+# POSIX ERE, by templates/scripts/claude-with-retry.sh.tmpl (AUTH_PATTERNS) and
+# templates/scripts/run-outcome.sh.tmpl (AUTH_RE), which fall back on it when the
+# engine can't answer, so a rejected login still alerts; a test keeps the three equal.
+# Written so Python's re (with MULTILINE) reads it the same way grep -E does.
+CLI_AUTH_FAILURE_ERE = (
+    "^(Failed to authenticate([.:]|$)"
+    "|Invalid authentication credentials"
+    "|API Error: 40[13]"
+    "|OAuth (session|token)( has)? expired"
+    "|Not logged in)"
+)
 
 # Rejected-Claude-credential signatures: the retry wrapper's own banner, or the
 # CLI's raw error (pre-0.8.0 runners never wrote the banner).
@@ -104,13 +110,13 @@ _AUTH_FAILURE_RE = re.compile(r"=== Authentication failure \(HTTP 401/403\)|" + 
 # Cloudflare's bot-challenge page in front of the API. The CLI reports it as
 # "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare", which the
 # auth pattern above matches, but no credential was rejected: telling the user to log in
-# again would be wrong. Same string as run-outcome.sh.tmpl's EDGE_CHALLENGE_RE.
+# again would be wrong. Same string as scout.run_failure.EDGE_CHALLENGE_PATTERN.
 _EDGE_CHALLENGE_RE = re.compile(r"API Error: 403 Attention Required! \| Cloudflare")
 
 _AUTH_FIX = "Open Terminal and run: claude auth login (or scoutctl auth setup-token for unattended runs)"
 
 # The line that names a failed run's error, per ledger failure class, best first (#445). Each is
-# a narrower cut of run-outcome.sh's class pattern (a test holds every pick to it), aimed at the
+# a narrower cut of scout.run_failure's class pattern (a test holds every pick to it), aimed at the
 # CLI's own message rather than the runner's banners, which repeat or merely name the class.
 #
 # Each pattern must match at the START of a (stripped) line, in the shape Claude Code, git or the
@@ -124,7 +130,7 @@ _NET_STREAM = (
 )
 FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
     "oauth_expired": (re.compile(CLI_AUTH_FAILURE_ERE),),
-    # The sign-in race (run-outcome.sh's AUTH_RACE_RE), when Claude Code's sentence opens the line. That line
+    # The sign-in race (run_failure.AUTH_RACE_PATTERN), when Claude Code's sentence opens the line. That line
     # names the account's email, which failure_line() writes as <email>.
     "auth_race": (
         re.compile(
@@ -132,7 +138,7 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
         ),
     ),
-    # Claude Code's managed-settings gate (run-outcome.sh's ORG_SETTINGS_RE). The line goes on to name the
+    # Claude Code's managed-settings gate (run_failure.ORG_SETTINGS_PATTERN). The line goes on to name the
     # organization, so failure_line() quotes only what is matched here (_MATCH_ONLY_CLASSES).
     "org_settings": (
         re.compile(
@@ -148,7 +154,9 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|" + _NET_STREAM + r"|socket hang up"
             # Bun's error object, one field per line: `code: "ConnectionRefused",`
             r'|code: "' + _NET_CODES + r'"'
-            r"|" + _ERR + r"(?:getaddrinfo |connect |read )?" + _NET_CODES + r"\b)",
+            r"|" + _ERR + r"(?:getaddrinfo |connect |read )?" + _NET_CODES + r"\b"
+            r"|API Error: (?:500 |Can.t reach the API server|Your computer went to sleep mid-response)"
+            r"|(?:Failed to authenticate\. )?API Error: 403 Attention Required! \| Cloudflare)",
             re.IGNORECASE,
         ),
     ),
@@ -237,10 +245,6 @@ class OutcomeRow:
     hook_timeouts: tuple[str, ...] = ()
     # The run's id (SCOUT_RUN_ID, #941), which its events in run-events.jsonl carry too. None for older runners.
     run_id: str | None = None
-    # Whether the retry wrapper resumed the run from its commits after an attempt died midway (#937), and how many
-    # commits that attempt had made. False / None when it wasn't resumed, and for rows from older runners.
-    resumed: bool = False
-    resume_commits: int | None = None
     # The brain file the session was given, as it was just before it started: its SHA-256 and size in bytes; and the
     # plugin version (#930; scout.run_start.brain_stamp). None when no session started, and for older runners.
     brain_sha256: str | None = None
@@ -403,8 +407,6 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
         skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
         hook_timeouts=_hook_names(obj.get("hook_timeouts")),
-        resumed=obj.get("resumed") is True,
-        resume_commits=_opt_nonneg(obj.get("resume_commits")) if obj.get("resumed") is True else None,
         brain_sha256=_opt_token(obj.get("brain_sha256"), _SHA256_RE),
         brain_bytes=_opt_nonneg(obj.get("brain_bytes")),
         plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
@@ -689,7 +691,16 @@ _SELF_CLEARING_FIX = {
     "start_timeout": _START_TIMEOUT_FIX,
 }
 
+# Scout's engine didn't answer when the run failed (failure_class engine_unreachable), so nothing could say why, or
+# whether another try would help.
+_ENGINE_UNREACHABLE_FIX = (
+    "Scout's engine (scoutctl) didn't answer when the run failed, so Scout couldn't tell why it failed or whether "
+    "to try again. Run scoutctl bootstrap doctor, and update or reinstall Scout if that fails too. The run's log says "
+    "what Claude Code printed"
+)
+
 _RECURRING_FIX = {
+    "engine_unreachable": _ENGINE_UNREACHABLE_FIX,
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
         "in scout-config.yaml). Compare what the runs cost with that cap, then raise it or move those slots "
@@ -858,7 +869,8 @@ def failed_today_finding(
         since=first,
         summary=summary,
         fix=(
-            f"Read the failed run's log{log_hint}. This clears when "
+            (f"{_ENGINE_UNREACHABLE_FIX}. " if newest.failure_class == "engine_unreachable" else "")
+            + f"Read the failed run's log{log_hint}. This clears when "
             f"{'that schedule' if len(found) == 1 else 'each schedule'} next finishes a run, or run it again now."
         ),
         source="ledger",
@@ -975,6 +987,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     fix=(
                         _SELF_CLEARING_FIX[newest.failure_class]
                         if races
+                        else f"{_ENGINE_UNREACHABLE_FIX}{log_hint}"
+                        if newest.failure_class == "engine_unreachable"
                         else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
                     ),
                     source="ledger",

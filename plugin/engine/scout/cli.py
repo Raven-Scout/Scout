@@ -3970,7 +3970,7 @@ def budget_record_attempt_cmd(
         err=True,
     )
     if not outcome.retry:
-        # run-outcome.sh's BUDGET_RE and health.FAILURE_LINE_RES match this line.
+        # run_failure.BUDGET_PATTERN and health.FAILURE_LINE_RES match this line.
         typer.echo(f"budget spent, no retry: {outcome.reason}", err=True)
         raise typer.Exit(EXIT_NO_RETRY)
     if outcome.next_cap is not None:
@@ -5426,6 +5426,59 @@ def _register_model() -> None:
 _register_model()
 
 
+run_failure_app = typer.Typer(help="Why a scheduled run failed, and whether a retry can help (#937).")
+app.add_typer(run_failure_app, name="run-failure")
+
+
+@run_failure_app.command("judge")
+def cli_run_failure_judge(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
+    start: int = typer.Option(0, "--from", help="The byte of the log where the attempt's output starts."),
+    end: int | None = typer.Option(None, "--to", help="The byte where it ends (default: the log's end)."),
+    name: str = typer.Option("", "--name", help="The --name the runner gave claude for this run."),
+    started: int = typer.Option(0, "--started", help="When the run's claude call started, epoch seconds."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    login_refresh: str = typer.Option("", "--login-refresh", help="What the last login refresh said."),
+    budget_spent: bool = typer.Option(False, "--budget-spent", help="No money is left for another attempt."),
+) -> None:
+    """Judge one failed attempt, and keep the verdict for the run's ledger row.
+
+    claude-with-retry.sh calls this after each failed attempt, outside the write sandbox; never by hand. Prints
+    `class=`, `retry=` (1 or 0), `why=` and `line=` lines. The verdict is kept in an owner store a run can't write,
+    never in the vault. See scout/run_failure.py.
+    """
+    from scout import run_failure
+
+    verdict = run_failure.judge_attempt(
+        vault, log, exit_code=exit_code, start=start, end=end, name=name, started=started, runtime=runtime,
+        login_refresh=login_refresh, budget_spent=budget_spent,
+    )  # fmt: skip
+    run_failure.remember(vault, log, exit_code, verdict, end=end)
+    typer.echo(f"class={verdict.failure_class}")
+    typer.echo(f"retry={int(verdict.retry)}")
+    typer.echo(f"why={verdict.why}")
+    typer.echo(f"line={verdict.line or ''}")
+
+
+@run_failure_app.command("class")
+def cli_run_failure_class(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The run's exit code."),
+    started: int = typer.Option(0, "--started", help="When the run started, epoch seconds."),
+    name: str = typer.Option("", "--name", help="The --name the runner gave claude for this run."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+) -> None:
+    """Print the failure class for the run's ledger row: the retry wrapper's verdict, else the log judged here."""
+    from scout import run_failure
+
+    typer.echo(
+        run_failure.recorded_or_judged(vault, log, exit_code=exit_code, started=started, name=name, runtime=runtime)
+    )
+
+
 def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 
@@ -5977,129 +6030,6 @@ def _register_agent_runtime() -> None:
 
 
 _register_agent_runtime()
-
-
-def _register_run_failure() -> None:
-    """scoutctl run-failure {classify,decide,resume-prompt}: why a run failed and what follows (#937).
-
-    The one failure classifier (scout.run_failure). The retry wrapper asks `decide` after every failed attempt;
-    the outcome recorder asks `classify --run` for the ledger row's failure_class.
-    """
-
-    run_failure_app = typer.Typer(help="Why a scheduled run failed, and whether it is retried or resumed (#937).")
-    app.add_typer(run_failure_app, name="run-failure")
-
-    def _runtime(value: str | None) -> str:
-        import os
-
-        from scout.run_failure import CLAUDE_CODE
-
-        return value or os.environ.get("SCOUT_AGENT_RUNTIME") or CLAUDE_CODE
-
-    @run_failure_app.command("classify")
-    def cli_run_failure_classify(
-        log: Path = typer.Argument(..., help="The run log."),
-        exit_code: int = typer.Option(..., "--exit-code", help="The exit code of the attempt or run."),
-        run: bool = typer.Option(False, "--run", help="Classify the whole run (the ledger's view), not one attempt."),
-        from_byte: int = typer.Option(0, "--from-byte", help="Where the attempt's output starts in the log."),
-        runtime: str | None = typer.Option(None, "--runtime", help="The run's runtime (default: SCOUT_AGENT_RUNTIME)."),
-        as_json: bool = typer.Option(False, "--json", help='Emit {"cause", "failure_class", "detail", "resets_at"}.'),
-    ) -> None:
-        """Print the failure_class the run ledger records. Exit 2 when the log or the runtime can't be read."""
-        from scout import run_failure as rf
-
-        text = rf.read_run_tail(log) if run else rf.read_attempt(log, from_byte)
-        if text is None:
-            typer.echo(f"error: can't read {log}", err=True)
-            raise typer.Exit(2)
-        try:
-            c = (rf.classify_run if run else rf.classify)(text, exit_code, runtime=_runtime(runtime))
-        except KeyError as e:
-            typer.echo(f"error: {e.args[0]}", err=True)
-            raise typer.Exit(2) from e
-        if as_json:
-            import json as _json
-
-            resets = c.resets_at.isoformat() if c.resets_at else None
-            typer.echo(
-                _json.dumps(
-                    {"cause": str(c.cause), "failure_class": c.failure_class, "detail": c.detail, "resets_at": resets}
-                )
-            )
-        else:
-            typer.echo(c.failure_class)
-
-    @run_failure_app.command("decide")
-    def cli_run_failure_decide(
-        log: Path = typer.Argument(..., help="The run log."),
-        exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
-        attempt: int = typer.Option(..., "--attempt", help="The failed attempt's number, from 1."),
-        max_attempts: int = typer.Option(..., "--max-attempts", help="The wrapper's SCOUT_RETRY_MAX."),
-        from_byte: int = typer.Option(0, "--from-byte", help="Where the attempt's output starts in the log."),
-        runtime: str | None = typer.Option(None, "--runtime", help="The run's runtime (default: SCOUT_AGENT_RUNTIME)."),
-        vault: Path | None = typer.Option(
-            None, "--vault", help="The vault whose commits count (default: the data dir)."
-        ),
-        started: int = typer.Option(0, "--started", help="The run's start, epoch seconds; 0: commits aren't counted."),
-        resumed: int = typer.Option(0, "--resumed", help="How many times this run was resumed already."),
-        no_resume: bool = typer.Option(False, "--no-resume", help="Never resume (SCOUT_RETRY_RESUME=0)."),
-        record: bool = typer.Option(False, "--record", help="Record the decision in run-events.jsonl."),
-    ) -> None:
-        """Print what follows a failed attempt as `key=value` lines: action (retry | resume | stop), reason,
-        cause, failure_class, backoff, refresh_login, commits, resets_at, why, detail.
-
-        A run with commits in its window is resumed (once), never started again from the top. Exit 2 when
-        the log or the runtime can't be read: the wrapper then makes no further attempt.
-        """
-        from scout import paths as _paths
-        from scout import run_failure as rf
-
-        text = rf.read_attempt(log, from_byte)
-        if text is None:
-            typer.echo(f"error: can't read {log}", err=True)
-            raise typer.Exit(2)
-        try:
-            c = rf.classify(text, exit_code, runtime=_runtime(runtime))
-        except KeyError as e:
-            typer.echo(f"error: {e.args[0]}", err=True)
-            raise typer.Exit(2) from e
-        where = vault or _paths.data_dir()
-        found = rf.commits_since(where, started) if started else None
-        commits = len(found) if found is not None else None
-        d = rf.decide(
-            c,
-            attempt=attempt,
-            max_attempts=max_attempts,
-            commits=commits,
-            resumed=resumed,
-            resume_allowed=not no_resume,
-        )
-        if record:
-            rf.record_decision(where, c, d, attempt=attempt, commits=commits)
-        for line in rf.decision_lines(c, d, commits=commits):
-            typer.echo(line)
-
-    @run_failure_app.command("resume-prompt")
-    def cli_run_failure_resume_prompt(
-        started: int = typer.Option(..., "--started", help="The run's start, epoch seconds."),
-        cause: str = typer.Option("crash", "--cause", help="Why the attempt stopped (decide's cause)."),
-        vault: Path | None = typer.Option(None, "--vault", help="The vault (default: the data dir)."),
-    ) -> None:
-        """Read the run's prompt on stdin; print it with a note listing the run's commits, not to redo them.
-
-        Exit 3 when the run has no commits it can list: there is nothing to resume from.
-        """
-        from scout import paths as _paths
-        from scout import run_failure as rf
-
-        found = rf.commits_since(vault or _paths.data_dir(), started)
-        if not found:
-            typer.echo("error: no commits in this run's window to resume from", err=True)
-            raise typer.Exit(3)
-        sys.stdout.write(rf.resume_prompt(sys.stdin.read(), found, cause))
-
-
-_register_run_failure()
 
 
 def _register_privacy() -> None:

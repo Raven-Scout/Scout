@@ -33,6 +33,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
@@ -312,28 +313,37 @@ def get_git_recent(
 
 
 def _gh_json(args: list[str], timeout: int = 10) -> list[dict]:
-    """Invoke ``gh`` and parse the JSON array on stdout; on any failure return []."""
-    raw = _run(["gh", *args], timeout=timeout)
-    if not raw:
-        return []
+    """Invoke ``gh`` and parse the JSON array on stdout; on any failure return [] and say so on stderr.
+
+    The runner sends stderr to the run's log, so a failed fetch no longer looks like an empty list there. The
+    line leaves gh's own words out: the log's tail is read for a usage limit, and gh has rate limits of its own.
+    """
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(_run(["gh", *args], timeout=timeout))
     except json.JSONDecodeError:
-        return []
-    return parsed if isinstance(parsed, list) else []
+        parsed = None
+    if isinstance(parsed, list):
+        return parsed
+    call = " ".join(args[:3])
+    print(f"pre-session-data: `gh {call}` failed; its empty list doesn't mean there are none", file=sys.stderr)
+    return []
 
 
 def get_pr_authored() -> list[dict]:
+    """The owner's open PRs in every repo, newest activity first. ``gh search prs`` and not ``gh pr list``, which
+    looks at one repo and has no ``repository`` field; the search has no ``reviewDecision`` (`gh pr view` does)."""
     return _gh_json(
         [
-            "pr",
-            "list",
+            "search",
+            "prs",
             "--author",
             "@me",
             "--state",
             "open",
             "--json",
-            "number,title,repository,reviewDecision,updatedAt",
+            "number,title,url,repository,isDraft,updatedAt",
+            "--sort",
+            "updated",
             "--limit",
             str(PR_LIST_LIMIT),
         ]

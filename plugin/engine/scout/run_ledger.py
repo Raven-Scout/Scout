@@ -63,7 +63,7 @@ def run_dict(row: OutcomeRow) -> dict:
         # ok | failed | skipped_* (health.SKIP_OUTCOMES); a client treats an unknown value as "failed".
         "outcome": row.outcome,
         # Why: "ok", a failure class (timeout, rate_limited, oauth_expired, auth_race, org_settings,
-        # start_timeout, network, budget, git_lock, unknown)
+        # start_timeout, engine_unreachable, network, budget, git_lock, unknown)
         # or a skip's cause (gates_unsafe_*, lease_held, lease_unavailable).
         "failure_class": _match(row.failure_class, _CLASS_RE),
         "resets_at": iso_z(row.resets_at) if row.resets_at else None,
@@ -88,10 +88,6 @@ def run_dict(row: OutcomeRow) -> dict:
         "log": _match(log, _LOG_RE),
         "commits_in_window": row.commits_in_window,
         "newest_commit": _match(row.newest_commit, _COMMIT_RE),
-        # The retry wrapper resumed the run from its commits after an attempt died midway (#937), and how many
-        # commits that attempt had made; false / null when it wasn't, and for rows from older runners.
-        "resumed": row.resumed,
-        "resume_commits": row.resume_commits,
     }
 
 

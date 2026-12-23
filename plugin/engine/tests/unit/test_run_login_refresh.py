@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -131,6 +132,11 @@ def test_skipped_when_the_run_uses_a_token(tmp_path: Path) -> None:
         ("Claude Code couldn’t verify your sign-in with Anthropic yet: the token was busy", "race"),
         ("Error: Claude Code (alex@example.com) sign-in token was still being refreshed", "race"),
         ("Failed to authenticate: OAuth session expired and could not be refreshed", "rejected"),
+        ("Failed to authenticate. API Error: 401 Invalid authentication credentials", "rejected"),
+        # A refused request is no login that ended: "rejected" here would end the run and ask for a sign-in.
+        ("Failed to authenticate. API Error: 403 Attention Required! | Cloudflare", "failed"),
+        ("Failed to authenticate. API Error: 403 Request not allowed", "failed"),
+        ("API Error: 403 Forbidden", "failed"),
         ("API Error: Unable to connect to API (ENOTFOUND)", "network"),
         (f"something else went wrong {FAKE_SECRET}", "failed"),
         ("", "failed"),
@@ -267,6 +273,39 @@ def test_a_stop_while_the_call_is_starting_stops_it_too(
     assert _wait_gone(_read_pid(child))
 
 
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_while_waiting_for_the_lock_ends_the_wait_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    """No call is made and this refresh leaves no lock: the next one gets it."""
+    claude, record = _recording_claude(tmp_path)
+    monkeypatch.setattr(rlr, "LOCK_WAIT_SECONDS", 300.0)
+    real_sleep, polls = time.sleep, []
+
+    def poll(seconds: float) -> None:
+        polls.append(seconds)
+        assert len(polls) == 1, "still waiting after the stop"
+        os.kill(os.getpid(), sig)
+        real_sleep(0)
+
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with rlr._only_refresh(0.0, time.monotonic) as blocked, monkeypatch.context() as patch:
+            assert blocked is None
+            patch.setattr(rlr.time, "sleep", poll)
+            if sig == signal.SIGINT:
+                with pytest.raises(KeyboardInterrupt):
+                    rlr.refresh_login(claude_bin=str(claude), timeout=600, environ=_base_env(tmp_path))
+            else:
+                result = rlr.refresh_login(claude_bin=str(claude), timeout=600, environ=_base_env(tmp_path))
+                assert (result.outcome, result.message) == ("timed_out", "it was stopped")
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert polls and not record.exists()
+    with rlr._only_refresh(0.0, time.monotonic) as blocked:
+        assert blocked is None
+
+
 def test_deferred_stop_signals_reach_their_handlers_in_order_and_every_handler_is_back() -> None:
     got: list[int] = []
     previous = {sig: signal.signal(sig, lambda s, _f: got.append(s)) for sig in (signal.SIGTERM, signal.SIGHUP)}
@@ -376,3 +415,146 @@ def test_cli_skips_under_a_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     res = CliRunner().invoke(app, ["auth", "refresh-login", "--claude-bin", str(tmp_path / "unused")])
     assert res.exit_code == 4
     assert FAKE_SECRET not in res.output
+
+
+def test_one_refresh_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While another refresh holds the lock this one makes no call, and says so as an unclear failure."""
+    claude, record = _recording_claude(tmp_path)
+    monkeypatch.setattr(rlr, "LOCK_WAIT_SECONDS", 0.3)
+
+    with rlr._only_refresh(0.0, time.monotonic) as held:
+        assert held is None
+        result = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
+    after = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
+
+    assert (result.outcome, result.reason, result.exit_code) == ("failed", "busy", 1)
+    assert after.outcome == "ok", "the lock is let go when the refresh ends"
+
+
+def test_a_clock_that_jumps_during_a_refresh_does_not_let_a_second_one_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As after a sleep, forward, or when the clock is set back."""
+    now = time.time()
+    with rlr._only_refresh(0.0, time.monotonic) as first:
+        for jump in (3600.0, -3600.0):
+            with monkeypatch.context() as clock:
+                clock.setattr(time, "time", lambda jump=jump: now + jump)
+                with rlr._only_refresh(0.0, time.monotonic) as second:
+                    assert (first, second) == (None, "busy")
+
+
+def test_a_refresh_in_another_process_keeps_this_one_out() -> None:
+    """The mark's clock is the machine's, not the process's."""
+    code = "import sys, time\nfrom scout import run_login_refresh as rlr\n"
+    code += "with rlr._only_refresh(0.0, time.monotonic) as got:\n    print(got, flush=True); sys.stdin.read()\n"
+    other = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert other.stdout is not None and other.stdout.readline() == b"None\n"
+        with rlr._only_refresh(0.0, time.monotonic) as here:
+            assert here == "busy"
+    finally:
+        other.communicate(timeout=30)
+    with rlr._only_refresh(0.0, time.monotonic) as after:
+        assert after is None
+
+
+def test_a_very_long_refresh_still_leaves_a_mark_that_counts() -> None:
+    with (
+        rlr._only_refresh(0.0, time.monotonic, lasts=99999.0) as first,
+        rlr._only_refresh(0.0, time.monotonic) as second,
+    ):
+        assert (first, second) == (None, "busy")
+
+
+def _hold(how: int) -> subprocess.Popen[bytes]:
+    """Another process that holds the lock file open ``how`` and locked, as no refresh does: without a mark."""
+    from scout.kb import hook_paths
+
+    path = hook_paths.login_refresh_lock_path(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)
+    code = "import fcntl,os,sys,time; fd=os.open(sys.argv[1], int(sys.argv[2])); fcntl.flock(fd, fcntl.LOCK_EX)\n"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", code + "print('held', flush=True); time.sleep(300)", str(path), str(how)],
+        stdout=subprocess.PIPE,
+    )
+    assert holder.stdout is not None and holder.stdout.readline() == b"held\n"
+    return holder
+
+
+@pytest.mark.parametrize("how", [os.O_RDONLY, os.O_RDWR])
+def test_a_lock_no_refresh_holds_only_delays_one(tmp_path: Path, how: int) -> None:
+    claude, record = _recording_claude(tmp_path)
+    holder = _hold(how)
+    try:
+        for _ in range(2):  # and the next one, which finds no mark of the first
+            assert rlr.refresh_login(claude_bin=str(claude), timeout=60, environ=_base_env(tmp_path)).outcome == "ok"
+    finally:
+        holder.kill()
+        holder.wait()
+    assert record.exists()
+
+
+def test_a_refresh_that_went_ahead_past_such_a_lock_keeps_the_next_one_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rlr, "_UNMARKED_WAIT_SECONDS", 0.0)
+    holder = _hold(os.O_RDONLY)
+    try:
+        with rlr._only_refresh(0.0, time.monotonic) as first, rlr._only_refresh(0.0, time.monotonic) as second:
+            assert (first, second) == (None, "busy")
+        holder.kill()
+        holder.wait()
+        with rlr._only_refresh(0.0, time.monotonic) as after:
+            assert after is None
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        "",
+        "not a mark",
+        "999999999999999999999 {soon} x",
+        "0 {soon} x",
+        "{pid} {past} x",
+        "{pid} {far} x",  # left before a restart, or by a clock that isn't this one
+        "{pid} {epoch} x",
+    ],
+)
+def test_a_mark_that_is_no_running_refreshs_is_ignored(left: str) -> None:
+    from scout.kb import hook_paths
+
+    path = hook_paths.login_refresh_lock_path(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.monotonic())
+    far = now + int(rlr._LONGEST_MARK_SECONDS) + 60
+    # Filled in here: a pid or a time in a test's name would differ between xdist's workers.
+    path.write_text(
+        left.format(pid=os.getpid(), soon=now + 60, past=now - 1, far=far, epoch=int(time.time()) + 60),
+        encoding="utf-8",
+    )
+
+    with rlr._only_refresh(0.0, time.monotonic) as blocked:
+        assert blocked is None
+
+
+def test_a_mark_of_a_process_that_is_gone_is_ignored() -> None:
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    assert not rlr._live(f"{gone.pid} {int(time.monotonic()) + 60} x".encode())
+    assert rlr._live(f"{os.getpid()} {int(time.monotonic()) + 60} x".encode())
+
+
+def test_a_lock_that_cannot_be_made_does_not_stop_the_refresh(tmp_path: Path) -> None:
+    from scout.kb import hook_paths
+
+    folder = hook_paths.login_refresh_lock_path(os.environ).parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("in the way", encoding="utf-8")
+    claude, record = _recording_claude(tmp_path)
+
+    result = rlr.refresh_login(claude_bin=str(claude), timeout=10, environ=_base_env(tmp_path))
+
+    assert result.outcome == "ok" and record.exists()
