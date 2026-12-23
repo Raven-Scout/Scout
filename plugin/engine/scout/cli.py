@@ -1809,6 +1809,7 @@ def kb_policy(
         from scout.kb.privacy import load_policy
         from scout.kb.read import Output
         from scout.kb.reader import delegate_id
+        from scout.scripts.privacy_migrate import declined_globs
 
         policy = load_policy(root)
         if delegate_id(who) is not None and not is_mirror(root):
@@ -1821,10 +1822,15 @@ def kb_policy(
                 )
         data = policy.to_json()
         lo = data["local_only"]
+        # Proposals the owner said no to (#508): it silences a question and grants nothing, so only they see it.
+        declined = declined_globs(root) if who == "owner" else []
+        if declined:
+            data["local_only_declined"] = declined
         lines = [
             "local_only.always:    " + " ".join(lo["always"]),
             "local_only.default:   " + (" ".join(lo["default"]) or "(none)"),
             "local_only.sync_allow: " + " ".join(lo["sync_allow"]),
+            *(["local_only_declined:  " + " ".join(declined)] if declined else []),
             "visibility_defaults:",
             *(f"  {entry['glob']} -> {entry['visibility']}" for entry in data["visibility_defaults"]),
             "surfaces.owner_only:  " + " ".join(data["surfaces"]["owner_only"]),
@@ -4159,7 +4165,8 @@ def cli_run_start_prepare(
 
     Called by scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
     output and one line per step go to stderr (the run log); stdout is `login=`, `hooks=` and `hook_timeouts=`
-    lines for the runner. Budgets: run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
+    lines for the runner, then `brain_sha256=`, `brain_bytes=` and `plugin_version=` for the run's ledger row. Budgets:
+    run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
     Exit 128 + N when signal N stopped it (130: Ctrl-C), 64 on an unknown runner.
     """
     from pathlib import Path as _Path
@@ -7482,6 +7489,12 @@ def _register_bootstrap() -> None:
             "--local-only",
             help="Add this glob (e.g. 'trading/**') to scout-config.yaml → privacy.local_only_add. Repeatable.",
         ),
+        decline_local_only: list[str] = typer.Option(
+            [],
+            "--decline-local-only",
+            help="Record the owner's no to this proposal in privacy.local_only_declined, so it isn't asked again. "
+            "Repeatable.",
+        ),
         accept: bool = typer.Option(
             False,
             "--accept",
@@ -7493,15 +7506,16 @@ def _register_bootstrap() -> None:
 
         Lists notes whose visibility: value isn't normal/private (they already
         count as private), lines of shared files that link or name a private
-        note (file and line only), and trading/brokerage folders to keep on this
-        computer, plus whether the owner's consent is recorded and current.
-        --set-private and --local-only make the changes the owner agreed to;
-        --accept (on its own) records that the owner has answered every
-        proposal, which hosts such as Agnes check before linking the vault. All
-        three refuse a scheduled or autonomous caller (exit 2). Exit 1 when a
-        --set-private note was refused or the report for --accept failed. A
-        reader other than owner or autonomous (SCOUT_READER=agent:…) gets exit 2
-        and no output.
+        note (file and line only), and trading/brokerage folders and root-level
+        files to keep on this computer, plus whether the owner's consent is
+        recorded and current. --set-private and --local-only make the changes
+        the owner agreed to; --decline-local-only records a no, which only stops
+        the question. --accept (on its own) records that the owner has answered
+        every proposal, which hosts such as Agnes check before linking the
+        vault. All of them refuse a scheduled or autonomous caller (exit 2).
+        Exit 1 when a --set-private note was refused or the report for --accept
+        failed. A reader other than owner or autonomous (SCOUT_READER=agent:…)
+        gets exit 2 and no output.
         """
         import json as _json
         import os as _os
@@ -7518,7 +7532,7 @@ def _register_bootstrap() -> None:
             raise typer.Exit(2)
 
         vault = _paths.data_dir()
-        if not set_private and not local_only and not accept:
+        if not set_private and not local_only and not decline_local_only and not accept:
             rep = pm.report(vault)
             accepted = pm.acceptance(vault, rep)  # of the whole report, before anything is left out of it
             rep = rep.without(unaccepted_paths(vault, reader))
@@ -7540,7 +7554,7 @@ def _register_bootstrap() -> None:
             raise typer.Exit(2)
 
         if accept:
-            if set_private or local_only:
+            if set_private or local_only or decline_local_only:
                 typer.echo("refused: run --accept on its own, after the other changes; nothing was changed.", err=True)
                 raise typer.Exit(2)
             try:
@@ -7560,7 +7574,10 @@ def _register_bootstrap() -> None:
 
         outcomes: list[dict[str, str]] = []
         added: list[str] = []
+        declined: list[str] = []
         try:
+            if decline_local_only:  # first: a path that isn't proposed is refused before anything changes
+                declined = pm.decline_local_only(vault, decline_local_only)
             for path in set_private:
                 outcome, reason = pm.set_private(vault, path)
                 outcomes.append({"path": path, "outcome": outcome, "reason": reason})
@@ -7570,13 +7587,16 @@ def _register_bootstrap() -> None:
             typer.echo(f"refused: {e}", err=True)
             raise typer.Exit(2) from e
         if json_out:
-            typer.echo(_json.dumps({"set_private": outcomes, "local_only_added": added}, indent=2, sort_keys=True))
+            changed = {"set_private": outcomes, "local_only_added": added, "local_only_declined": declined}
+            typer.echo(_json.dumps(changed, indent=2, sort_keys=True))
         else:
             for o in outcomes:
                 tail = f" — {o['reason']}" if o["reason"] else ""
                 typer.echo(f"{o['outcome']}: {o['path']}{tail}", err=o["outcome"] == "refused")
             for g in local_only:
                 typer.echo(f"{'added' if g.strip() in added else 'already local-only'}: {g.strip()}")
+            for g in decline_local_only:
+                typer.echo(f"{'declined' if g.strip() in declined else 'already declined'}: {g.strip()}")
         raise typer.Exit(1 if any(o["outcome"] == "refused" for o in outcomes) else 0)
 
     @bootstrap_app.command("doctor")

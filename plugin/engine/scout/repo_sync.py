@@ -94,9 +94,10 @@ from scout.kb.privacy import (
     Policy,
     classify,
     decode_head,
+    load_config_yaml,
     load_policy,
-    load_yaml,
     policy_from_overlay,
+    privacy_config_problem,
     under_from_agents,
     visible_to,
 )
@@ -182,9 +183,9 @@ OTLP_CONTENT_OFF = {
     "OTEL_LOG_TOOL_CONTENT": "0",
 }
 
-# Root-level file names that look like trading or brokerage data. Folders are
-# privacy-migrate's job; a root file such as TRADING.md is not proposed there,
-# so link and sync catch it here. A substring of the case-folded name matches,
+# Root-level file names that look like trading or brokerage data. privacy-migrate
+# proposes the plainest ones (TRADING.md); link and sync check all of these,
+# whatever the owner declined there. A substring of the case-folded name matches,
 # which over-matches on purpose (fail closed): the owner keeps a false positive
 # by confirming it once.
 TRADING_NAME_PARTS = (
@@ -606,7 +607,7 @@ def policy_at(vault: Path, rev: str, blobs: BlobReader) -> Policy:
     if entry is None:
         return base
     try:
-        data = load_yaml(blobs.read(entry.sha).decode("utf-8"))
+        data = load_config_yaml(blobs.read(entry.sha).decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError):
         return dataclasses.replace(base, warnings=("privacy-overlay-unreadable",))
     if data is None:
@@ -1231,12 +1232,13 @@ def migration_gate(vault: Path) -> None:
         )
 
 
-def overlay_gate(policy: Policy) -> None:
+def overlay_gate(policy: Policy, vault: Path) -> None:
     if "privacy-overlay-unreadable" in policy.warnings:
         raise RepoSyncError(
             "privacy_overlay_unreadable",
-            "refused: scout-config.yaml can't be read, so the vault's local-only paths are unknown "
-            "(scoutctl kb policy warns privacy-overlay-unreadable). Fix the file, then sync",
+            f"refused: scout-config.yaml's privacy settings can't be read in full ({privacy_config_problem(vault)}), "
+            "so the vault's local-only paths are unknown (scoutctl kb policy warns privacy-overlay-unreadable). "
+            "Fix the file, then sync",
         )
     if SYNC_ONLY_INVALID in policy.warnings:
         raise RepoSyncError(
@@ -1264,13 +1266,14 @@ def _uploads_under(vault: Path, folder: str, rules: LocalOnlyRules) -> bool:
 def trading_candidates(vault: Path, rules: LocalOnlyRules) -> list[str]:
     """Paths that look like trading/brokerage data and would sync: root-level files and folders at any depth.
 
-    Folders come from privacy-migrate's own detector (``trading/**`` style);
+    Folders come from privacy-migrate's own detector (``trading/**`` style), the ones the owner
+    declined to keep home included (``privacy.local_only_declined`` only silences /scout-update's question);
     root-level files (``TRADING.md``) use :data:`TRADING_NAME_PARTS`. Sorted.
     Under an allowlist a folder it keeps home isn't asked about, but one it
     reaches into is: ``trading/x`` is outside ``trading/reports/**``, and
     ``trading/reports/q3.md`` is not.
     """
-    from scout.scripts.privacy_migrate import local_only_proposals
+    from scout.scripts.privacy_migrate import trading_folders
 
     out: list[str] = []
     for child in sorted(vault.iterdir(), key=lambda p: p.name):
@@ -1278,7 +1281,7 @@ def trading_candidates(vault: Path, rules: LocalOnlyRules) -> list[str]:
             continue
         if not rules.refused(child.name):
             out.append(child.name)
-    for glob in local_only_proposals(vault):
+    for glob in trading_folders(vault, load_policy(vault.resolve())):
         folder = glob[:-3] if glob.endswith("/**") else glob
         if not rules.refused(f"{folder}/x") or (rules.sync_only and _uploads_under(vault, folder, rules)):
             out.append(glob)
@@ -1461,7 +1464,7 @@ def link(
     if load_state(vault) is not None:
         raise RepoSyncError("already_linked", "refused: this vault is already linked; run scoutctl repo sync")
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     migration_gate(vault)
     head = _head(vault)
     sharing_gate(vault, policy)
@@ -1743,7 +1746,7 @@ def sync(
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     sharing_gate(vault, policy)
 
     from scout import repo_lease
@@ -2259,7 +2262,7 @@ def accept_sync_only(vault: Path, *, env: Mapping[str, str] | None = None) -> Re
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     result = Result(action="sync-only")
     if policy.sync_only is not None:
         state.sync_only = list(policy.sync_only)
@@ -2357,7 +2360,7 @@ def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
     vault = vault.resolve()
     state = load_state(vault)
     policy = load_policy(vault)
-    overlay_gate(policy)
+    overlay_gate(policy, vault)
     head = _head(vault)
     if state is not None:
         pinned = state.sync_only if state.sync_only is not None else _committed_sync_only(vault, state.last_laptop)

@@ -149,6 +149,10 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
             "sign_in": "login",
             "claude_ai_tools": 335,
             "claude_ai_servers": 2,
+            # Which brain file it was given, and the plugin version (#930).
+            "brain_sha256": "5f" * 32,
+            "brain_bytes": 189996,
+            "plugin_version": "0.19.0",
         },
     ),
     (3.5, 0, "morning-briefing", "scout", {"outcome": "skipped_gates", "failure_class": "gates_unsafe_endpoint"}),
@@ -242,6 +246,9 @@ def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):
     signed = {(r["sign_in"], r["claude_ai_tools"], r["claude_ai_servers"]) for r in runs}
     assert signed == {("login", 335, 2), ("token", 0, 0), (None, None, None)}
     assert all(r["sign_in_reason"] is None for r in runs)
+    # Which brain each run was given; null for a skip and for older runners.
+    stamps = {(r["brain_sha256"], r["brain_bytes"], r["plugin_version"]) for r in runs}
+    assert stamps == {("5f" * 32, 189996, "0.19.0"), (None, None, None)}
     finished = [r["finished_at"] for r in runs]
     assert finished == sorted(finished, reverse=True)
     # Two runs started in one minute, each with its own log.
