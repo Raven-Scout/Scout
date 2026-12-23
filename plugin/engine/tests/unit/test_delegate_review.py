@@ -138,6 +138,15 @@ def test_hidden_characters_are_shown() -> None:
     assert dr.shown("Žluťoučký kůň\nnext") == "Žluťoučký kůň\nnext"  # letters stay letters
 
 
+@pytest.mark.parametrize("code", [0x115F, 0x1160, 0x3164, 0xFFA0, 0x13441, 0x13442, 0x2800, 0x17B4, 0xFE0F, 0x34F])
+def test_characters_that_draw_as_blank_are_shown(code: int) -> None:
+    assert dr.shown(f"a{chr(code)}b") == f"a\\u{{{code:04X}}}b"
+
+
+def test_korean_words_stay_as_they_are() -> None:
+    assert dr.shown("태양광 요금") == "태양광 요금"
+
+
 def test_look_alike_words_are_named() -> None:
     assert dr.look_alikes("Log in to pаypal now") == ["pаypal"]  # a Cyrillic а inside a Latin word
     assert dr.look_alikes("Send it to раураl today") == ["раураl"]
@@ -702,6 +711,15 @@ def test_health_says_when_items_have_waited_a_week(mirrored: Path) -> None:
     assert "delegate.inbox_waiting" not in [f.id for f in health.delegate_inbox_findings(v, now=soon, env={})]
     found = [f for f in health.delegate_inbox_findings(v, now=late, env={}) if f.id == "delegate.inbox_waiting"]
     assert len(found) == 1 and "scoutctl inbox review" in found[0].fix
+
+
+def test_look_alike_words_are_printed_with_blank_letters_shown(mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(mirrored))
+    monkeypatch.setattr(dr, "look_alikes", lambda _: ["pay\u3164ment", "태양광요금"])
+    _obs(mirrored)
+    out = runner.invoke(app, ["inbox", "review"]).output
+    (line,) = [line for line in out.splitlines() if "LOOK-ALIKE WORDS" in line]
+    assert line.endswith(": pay\\u{3164}ment, 태양광요금")
 
 
 def test_the_cli_lists_accepts_and_refuses_without_confirmation(

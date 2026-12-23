@@ -1705,10 +1705,11 @@ KB_EDIT_RUNS = 10  # the runs counted
 KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
 
 
-def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
-    """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[datetime, object]]:
+    """When each ``kind`` record at or after ``since`` was written, and its payload, oldest first (event logs, by
+    file date)."""
     first = since.astimezone(UTC).date().isoformat()
-    found: list[datetime] = []
+    found: list[tuple[datetime, object]] = []
     for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
         if path.name[len("schedule-events-") : -len(".jsonl")] < first:
             continue
@@ -1717,16 +1718,21 @@ def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
         except OSError:  # pragma: no cover - unreadable log
             continue
         for line in text.splitlines():
-            if "kb_edit" not in line:
+            if kind not in line:
                 continue
             try:
                 obj = json.loads(line)
             except ValueError:
                 continue
             ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
-            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
-                found.append(ts)
-    return sorted(found)
+            if ts is not None and ts >= since and obj.get("kind") == kind:
+                found.append((ts, obj.get("payload")))
+    return sorted(found, key=lambda row: row[0])
+
+
+def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
+    """When each `kb_edit` record at or after ``since`` was written, oldest first."""
+    return [ts for ts, _ in _event_rows(vault, KB_EDIT_EVENT, since=since)]
 
 
 def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
@@ -1763,6 +1769,38 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
         )
     return [
         Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# A call in a scheduled run that the gate refused because it skips or redirects the commit hooks, or for another of
+# the gate's own rules (#618): {"form", "mode"}. The form can quote a word of the command, so only its kind is shown.
+REFUSED_EVENT = "kb_read_gate.hook_skip"
+REFUSED_WINDOW = timedelta(days=7)
+
+
+def refused_call_findings(*, vault: Path, now: datetime) -> list[Finding]:
+    """A note while the last week holds refused calls: how many, by fixed kind (scout.kb.refusal_kinds)."""
+    rows = _event_rows(vault, REFUSED_EVENT, since=now - REFUSED_WINDOW)
+    if not rows:
+        return []
+    from scout.kb import refusal_kinds
+
+    seen = Counter(
+        refusal_kinds.kind_of(payload.get("form") if isinstance(payload, dict) else None) for _, payload in rows
+    )
+    kinds = ", ".join(f"{kind} {seen[kind]}" for kind in refusal_kinds.KINDS if seen[kind])
+    return [
+        Finding(
+            id="runs.refused_calls",
+            severity="note",
+            since=rows[-1][0],
+            summary=(
+                f"Scout's gate refused {count(len(rows), 'call')} by scheduled runs in the last {REFUSED_WINDOW.days} "
+                f"days, by what they would have touched or used: {kinds}."
+            ),
+            fix="Nothing to fix: none of these calls ran, and the run was told what to do instead.",
+            source="events",
+        )
     ]
 
 
@@ -3346,9 +3384,10 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
+    refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
+        found + sched + lanes + updates + engine + config + delegates + edits + refused + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

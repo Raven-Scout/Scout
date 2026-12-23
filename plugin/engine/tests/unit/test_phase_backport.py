@@ -635,3 +635,12 @@ def test_plan_backport_still_applies_a_line_duplicated_in_the_vault():
     live = raw.replace("Repeat me.", "Repeat me.\nRepeat me.")
     results = plan_backport(raw, live, [_section(raw)], VARS)
     assert [r.status for r in results] == ["applied"]
+
+
+def test_build_rendered_sections_leaves_out_a_section_only_agnes_runs(tmp_path):
+    phases = tmp_path / "phases"
+    _write_phase(phases, "core/a.md", "phase: core\nname: A\nslot: s\nruns_in: [laptop, agnes]", "Shared body.")
+    _write_phase(phases, "core/b.md", "phase: core\nname: B\nslot: s\nruns_in: [agnes]", "Hosted body.")
+    for kind in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
+        sections = build_rendered_sections(phases, kind, VARS, set())
+        assert [s.section_name for s in sections] == ["A"]
