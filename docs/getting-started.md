@@ -9,7 +9,7 @@ two sources disagree, it shows you both and asks.
 
 ## Before you start
 
-- A Mac with macOS 15.7 or later. Check in  ▸ About This Mac.
+- A Mac with macOS 15.7 or later. To check, choose **About This Mac** in the Apple menu.
 - A paid Claude plan. Max is recommended, because Scout uses your plan every time it runs, about eight times on a
   weekday.
 - Your tools, connected to Claude. Go to [claude.ai/settings/connectors](https://claude.ai/settings/connectors), sign
@@ -48,7 +48,7 @@ These are the commands the buttons run. Then go back to Scout.
 ## Day to day
 
 - **Read your list.** Open Scout and choose **Action Items**. A new list is written at 8:00 on weekdays and 8:30 at
-  weekends, and updated through the workday.
+  weekends. On weekdays it is updated until about 7 in the evening.
 - **Clear it.** Mark an item done, snooze it, or add a comment if Scout got something wrong. It reads your comments and
   learns from them.
 - **Look something up.** **Knowledge Base** holds Scout's notes on people, projects and decisions, with their sources.
