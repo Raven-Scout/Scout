@@ -103,6 +103,58 @@ echo ok
     assert reads and all(r.get("run") for r in reads)  # each broker call is logged with the run it was for
 
 
+def test_the_kbs_own_checks_work_through_the_broker_when_the_run_cant_read_notes_or_git(world: World) -> None:
+    _add_notes(world)
+    cache = world.vault / ".scout-cache"
+    cache.mkdir(exist_ok=True)
+    row = {"path": "knowledge-base/people/sam.md", "changed": "2026-12-19", "visibility": "normal"}
+    context = {"generated_at": "2026-12-20T09:00:00", "fact_check_targets": [row]}
+    (cache / "session-context.json").write_text(json.dumps(context))
+    _deny_note_reads(world)
+    _deny_git_folder(world)
+    script = f"""
+set -uo pipefail
+if git show HEAD:knowledge-base/people/sam.md >/dev/null 2>&1; then echo "git read a note"; exit 1; fi
+scripts/scoutctl kb lint --report | grep -q 'over budget' || exit 10
+scripts/scoutctl kb lint --lossless-rev HEAD --lossless-path knowledge-base/people/sam.md || exit 11
+scripts/scoutctl kb lint --staged || exit 12
+scripts/scoutctl kb check-fact-check --date 2026-12-20 --data-dir '{world.vault}' | grep -q 'people/sam.md'
+test "${{PIPESTATUS[0]}}" -eq 1 || exit 13
+echo ok
+"""
+    res = world.sh(script)
+    assert res.returncode == 0 and res.stdout.strip().endswith("ok"), (res.returncode, res.stdout, res.stderr)
+
+
+def test_the_hooks_get_a_notes_label_from_the_broker_when_the_run_cant_read_notes(world: World) -> None:
+    """Claude's own Read is judged and labelled by hooks, which the sandbox refuses the note."""
+    _add_notes(world)
+    agents = world.vault / "knowledge-base" / "from-agents" / "agnes"
+    agents.mkdir(parents=True)
+    for name, accepted in (("new", "null"), ("old", "2026-12-12T09:00:00+00:00")):
+        (agents / f"{name}.md").write_text(f"---\ntitle: {name}\naccepted_at: {accepted}\n---\n\nAGENT-PROBE\n")
+    _deny_note_reads(world)
+    world.env.update(SCOUT_READER="autonomous")
+
+    def hook(name: str, event: str, rel: str) -> str:
+        payload = {
+            "hook_event_name": event, "tool_name": "Read", "cwd": str(world.vault),
+            "tool_input": {"file_path": str(world.vault / rel)},
+        }  # fmt: skip
+        res = world.sh(f"scripts/scoutctl hook {name} <<'EOF'\n{json.dumps(payload)}\nEOF")
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        return res.stdout
+
+    label = {n: hook("kb-read-label", "PostToolUse", f"knowledge-base/people/{n}.md") for n in ("sam", "kit")}
+    assert "sam.md is normal" in label["sam"] and "kit.md is [private] (frontmatter)" in label["kit"], label
+    gate = {n: hook("kb-read-gate", "PreToolUse", f"knowledge-base/from-agents/agnes/{n}.md") for n in ("new", "old")}
+    assert "accepts it" in gate["new"] and "deny" in gate["new"], gate
+    assert "deny" not in gate["old"], gate
+    assert "deny" not in hook("kb-read-gate", "PreToolUse", "knowledge-base/people/sam.md")
+    res = world.sh("/bin/ls knowledge-base/from-agents/agnes")
+    assert res.returncode != 0 and "Operation not permitted" in res.stderr
+
+
 def test_the_broker_refuses_a_call_naming_another_vault(world: World) -> None:
     res = world.sh("scripts/scoutctl kb git head --repo /")
     assert res.returncode != 0 and "--repo is refused" in res.stderr

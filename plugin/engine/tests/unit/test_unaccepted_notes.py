@@ -19,9 +19,9 @@ from typer.testing import CliRunner, Result
 
 import scout
 from scout.cli import app
-from scout.kb import agent_git, agent_query, note_index, relate_backend
+from scout.kb import agent_git, agent_query, note_index, outbound, privacy, relate_backend
 from scout.kb import read as kb_read
-from scout.kb.ontology import clear_frontmatter_cache
+from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
 from scout.kb.unaccepted import names_one, unaccepted_keys, unaccepted_paths
 from scout.repo_sync import RepoSyncError
 
@@ -191,7 +191,6 @@ def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Pat
 def test_a_delegates_export_still_drops_an_edge_to_an_unknown_end(named_vault: Path) -> None:
     """Its graph has none; one that turned up would name something the delegate can't see."""
     from scout.kb import export_jsonl
-    from scout.kb.ontology import KnowledgeGraph
 
     config = named_vault / "scout-config.yaml"
     settings = yaml.safe_load(config.read_text(encoding="utf-8"))
@@ -403,6 +402,36 @@ def test_no_run_input_lists_the_folder_however_it_is_spelled(
     ranked = (vault / ".scout-cache" / "kb-filter.md").read_text(encoding="utf-8")
     assert "widget.md" in ranked
     assert traces(ranked) == []
+
+
+def test_the_folder_in_another_letter_case_holds_agents_text_to_every_caller(tmp_path: Path) -> None:
+    """In ``From-Agents/`` as in ``from-agents/``: an unpromoted note is no graph entity, its name is no private
+    term, and its published label is marked as an agent's."""
+    clear_frontmatter_cache()
+    vault = build_privacy_vault(tmp_path)
+    folder = vault / "knowledge-base" / "From-Agents" / "agnes"
+    folder.mkdir(parents=True)
+    head = "---\nname: {}\ntype: project\nvisibility: private\n"
+    (folder / "short.md").write_text(head.format("Quokka short") + "---\nBody\n", encoding="utf-8")
+    # Its frontmatter closes past the classifier's window, so only the graph, which reads it whole, gets a name.
+    pad = f"notes: {'x' * privacy.HEAD_BYTES}\n"
+    (folder / "long.md").write_text(head.format("Quokka long") + pad + "---\nBody\n", encoding="utf-8")
+    (folder / "promoted.md").write_text(
+        head.format("Quokka promoted") + "promoted_from: delegate:agnes\n---\nBody\n", encoding="utf-8"
+    )
+
+    graph = KnowledgeGraph(str(SCOUT / "kb" / "schema.yaml"), str(vault / "knowledge-base"), vault=vault).load()
+    assert [name for name in graph.entities if name.startswith("Quokka")] == ["Quokka promoted"]
+
+    labels = {rel: label for rel, label in kb_read.visible_files(vault, "owner") if "/From-Agents/" in rel}
+    assert [Path(rel).name for rel in sorted(labels)] == ["long.md", "promoted.md", "short.md"]
+    for rel, label in labels.items():
+        assert privacy.from_agent(label.to_json()) == "[from-agent] ", rel
+
+    for name, named in (("short.md", False), ("promoted.md", True)):
+        rel = f"knowledge-base/From-Agents/agnes/{name}"
+        note = outbound.note_from_text(rel, (folder / name).read_text("utf-8"))
+        assert any(t.startswith("Quokka") for t in note.terms) is named, rel
 
 
 def test_a_path_under_the_folder_needs_a_label_to_be_listed() -> None:
@@ -954,6 +983,7 @@ REVIEWED = {
     "kb/delta.py::_labelled": "a commit whose changes are unknown, and inbox subjects, which name no note",
     "kb/delta.py::_SubjectCheck.__init__": "subjects: every commit that brings a research note says the same words",
     "cli.py::kb_classify.body": "only words the answer for a missing file or one in .git; visible_to is asked first",
+    "cli.py::kb_label.body": "who may ask a hook's question; its answer says a note is unaccepted, never its text",
     "cli.py::kb_shares.body": "who gets the list; list_shares leaves out what the reader can't see",
     "cli.py::_register_bootstrap.cli_bootstrap_privacy_migrate": "who gets the report; hidden notes are dropped",
     "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",

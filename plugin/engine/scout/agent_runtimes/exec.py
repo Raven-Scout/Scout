@@ -71,8 +71,8 @@ START_CONFIG_KEY = limits.SESSION_START_KEY
 START_ACTION_ENV = "SCOUT_SESSION_START_ACTION"
 # claude-with-retry.sh sets this to 1 when it retries exit 75 with the banner below.
 START_RETRIED_ENV = "SCOUT_START_TIMEOUT_RETRIED"
-# The stop's banner. claude-with-retry.sh's START_TIMEOUT_PATTERN and run-outcome.sh's START_TIMEOUT_RE match
-# its opening words at the start of a line, with exit 75.
+# The stop's banner. scout.run_failure.START_TIMEOUT_PATTERN matches its opening words at the start of a line, with
+# exit 75.
 START_TIMEOUT_BANNER = "=== Scout session start timeout: "
 # The record-only lines; run-outcome.sh reads both into the ledger row.
 START_WATCH_BANNER = "=== Scout session start watch: "

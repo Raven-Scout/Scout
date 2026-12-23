@@ -17,6 +17,7 @@ set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$(cd "$HERE/.." && pwd)/sparkle-release.sh"
+APP_ENTITLEMENTS="$(cd "$HERE/../.." && pwd)/Scout.entitlements"
 
 FEED_URL="https://github.com/Raven-Scout/Scout/releases/latest/download/appcast.xml"
 # Invented, base64-shaped stand-ins. Not keys.
@@ -55,6 +56,17 @@ write_stub() { # write_stub <path> <body>
 write_stub "$STUBS/codesign" '
 if [ -n "${CODESIGN_FAIL_MATCH:-}" ]; then
   case "$*" in *"$CODESIGN_FAIL_MATCH"*) echo "codesign stub: refusing $CODESIGN_FAIL_MATCH" >&2; exit 1 ;; esac
+fi
+# -d --entitlements: answer like real codesign --xml (one compact line), and
+# with nothing for code that has none. The app has the Apple Events one unless
+# CODESIGN_ENTITLEMENTS_XML says otherwise; Sparkle code has none, except the
+# component CODESIGN_LEAK_MATCH names.
+if [ "$1" = "-d" ]; then
+  granted="<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>com.apple.security.automation.apple-events</key><true/></dict></plist>"
+  case "$*" in
+    */Scout.app) printf "%s\n" "${CODESIGN_ENTITLEMENTS_XML-$granted}" ;;
+    *) [ -z "${CODESIGN_LEAK_MATCH:-}" ] || case "$*" in *"$CODESIGN_LEAK_MATCH") printf "%s\n" "$granted" ;; esac ;;
+  esac
 fi
 exit 0'
 
@@ -347,10 +359,17 @@ EXPECTED="$ROOT/expected-sign.log"
   printf 'codesign|--force|--options|runtime|--timestamp|--sign|%s|%s\n' "$IDENT" "$B/Autoupdate"
   printf 'codesign|--force|--options|runtime|--timestamp|--sign|%s|%s\n' "$IDENT" "$B/Updater.app"
   printf 'codesign|--force|--options|runtime|--timestamp|--sign|%s|%s\n' "$IDENT" "$FW"
-  printf 'codesign|--force|--options|runtime|--timestamp|--sign|%s|%s\n' "$IDENT" "$APP"
+  printf 'codesign|--force|--options|runtime|--timestamp|--entitlements|%s|--sign|%s|%s\n' "$APP_ENTITLEMENTS" "$IDENT" "$APP"
   printf 'codesign|--verify|--strict|--deep|--verbose=2|%s\n' "$APP"
+  for p in "$APP" "$B/XPCServices/Installer.xpc" "$B/XPCServices/Downloader.xpc" "$B/Autoupdate" "$B/Updater.app"; do
+    printf 'codesign|-d|--entitlements|-|--xml|%s\n' "$p"
+  done
 } >"$EXPECTED"
-check "sign runs exactly: Installer.xpc, Downloader.xpc, Autoupdate, Updater.app, Sparkle.framework, Scout.app, then verify" \
+check "the app's entitlements allow Apple events (hardened runtime blocks the Terminal hand-off without it)" \
+  eq "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.automation.apple-events' "$APP_ENTITLEMENTS")" "true"
+check "  ...and nothing else" \
+  eq "$(plutil -convert xml1 -o - "$APP_ENTITLEMENTS" | grep -c '<key>')" 1
+check "sign runs exactly: Installer.xpc, Downloader.xpc, Autoupdate, Updater.app, Sparkle.framework, Scout.app, verify, then reads the entitlements of the app and Sparkle's helpers back" \
   diff -u "$EXPECTED" "$STUB_LOG"
 check "exactly six codesign --force lines" eq "$(log_count 'codesign|--force|')" 6
 check "only Downloader.xpc keeps its entitlements" \
@@ -359,8 +378,8 @@ check "every signing line has --options runtime --timestamp" \
   eq "$(grep '^codesign|--force|' "$STUB_LOG" | grep -c '|--options|runtime|--timestamp|')" 6
 check "no signing line has --deep" eq "$(grep '^codesign|--force|' "$STUB_LOG" | grep -c -- '--deep')" 0
 check "the identity reaches codesign as one argument" eq "$(log_count "|--sign|$IDENT|")" 6
-check "the last line is codesign --verify --strict --deep on the app" \
-  eq "$(tail -n 1 "$STUB_LOG")" "codesign|--verify|--strict|--deep|--verbose=2|$APP"
+check "only the app is signed with --entitlements" \
+  eq "$(grep -F -- '|--entitlements|' "$STUB_LOG" | grep '^codesign|--force|' | sed 's/.*|//')" "$APP"
 
 for c in $COMPONENTS; do
   mkapp "$APPDIR" 42 "$KEY" "$FEED_URL"
@@ -386,6 +405,28 @@ check "  ...and stops there (Updater.app, the framework and the app are not sign
 mkapp "$APPDIR" 42 "$KEY" "$FEED_URL"
 CODESIGN_FAIL_MATCH="--verify" run sign "$APP" "$IDENT"
 check "sign dies when the final verify fails" rc_nonzero
+
+mkapp "$APPDIR" 42 "$KEY" "$FEED_URL"
+CODESIGN_ENTITLEMENTS_XML="" run sign "$APP" "$IDENT"
+check "sign dies when the signed app has no entitlements" rc_nonzero
+check "  ...and names the missing entitlement" out_has "com.apple.security.automation.apple-events"
+
+mkapp "$APPDIR" 42 "$KEY" "$FEED_URL"
+CODESIGN_ENTITLEMENTS_XML='<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.automation.apple-events</key><false/></dict></plist>' \
+  run sign "$APP" "$IDENT"
+check "sign dies when the signed app has the entitlement set to false" rc_nonzero
+
+for c in $COMPONENTS; do
+  mkapp "$APPDIR" 42 "$KEY" "$FEED_URL"
+  CODESIGN_LEAK_MATCH="/$c" run sign "$APP" "$IDENT"
+  check "sign dies when $c ends up with the app's entitlement" rc_nonzero
+  check "  ...names $c" out_has "$c is signed with com.apple.security.automation.apple-events"
+done
+
+mkapp "$APPDIR" 42 "$KEY" "$FEED_URL"
+CODESIGN_FAIL_MATCH="-d --entitlements" run sign "$APP" "$IDENT"
+check "sign dies when the entitlements can't be read back" rc_nonzero
+check "  ...and says so" out_has "can't read the entitlements"
 
 run sign "$APP" ""
 check "sign dies on an empty identity" rc_nonzero

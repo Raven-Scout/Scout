@@ -3,7 +3,7 @@
 Renders the wrapper and drives it with a fake ``claude`` that writes a
 transcript per attempt the way Claude Code does (a ``custom-title`` row with the
 run's ``--name``, then ``cost-state`` at exit) and records the argv it got. A
-stub ``scoutctl`` runs this checkout's engine for ``scoutctl budget …``. After a
+stub ``scoutctl`` runs this checkout's engine for ``scoutctl budget …`` and ``run-failure``. After a
 failed attempt the wrapper calls ``scoutctl budget record-attempt``: the attempt's
 row lands before the retry starts, the retry's ``--max-budget-usd`` is what the
 run has left, and no retry follows once that or the window's budget is spent.
@@ -21,17 +21,22 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
-TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
+from tests._retry_wrapper import SCRIPTS, fill, write_retry_wrapper
+from tests._run_failure import PY_STATE_DIR, SH_RUN_FAILURE
+
 NAME = "scout-research-20261102-1300"
 CAP = "25"
 
-SCOUTCTL_STUB = """#!/usr/bin/env python3
+SCOUTCTL_STUB = (
+    """#!/usr/bin/env python3
 import os, sys
-if sys.argv[1:2] == ["budget"]:
+"""
+    + PY_STATE_DIR
+    + """if sys.argv[1:2] in (["budget"], ["run-failure"]):
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 sys.exit(0)
 """
+)
 
 # Attempt n: write transcript a<n> priced at the n-th cost, snapshot the tracker as
 # it was when the attempt started, then print the n-th output and exit with the n-th code.
@@ -81,8 +86,7 @@ class Rig:
         self.config = tmp_path / "claude-config"
         self.tracker = self.vault / ".scout-logs" / "usage-tracker.jsonl"
         self.log = self.vault / ".scout-logs" / "run.log"
-        text = TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout")
-        self.wrapper = _exe(self.vault / "scripts" / "claude-with-retry.sh", text)
+        self.wrapper = write_retry_wrapper(self.vault / "scripts" / "claude-with-retry.sh", self.vault)
         self.scoutctl = _exe(tmp_path / "bin" / "scoutctl", SCOUTCTL_STUB.format(python=sys.executable))
         transcripts = self.config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.vault))
         self.claude = _exe(
@@ -175,13 +179,8 @@ def test_no_retry_once_the_attempts_spent_the_runs_cap(tmp_path: Path) -> None:
 
 def _failure_class(rig: Rig, exit_code: int) -> str:
     """run-outcome.sh's class for the wrapper's log, as the runner records it."""
-    text = (TEMPLATE.parent / "run-outcome.sh.tmpl").read_text(encoding="utf-8")
-    for placeholder, value in {
-        "{{SCOUT_DIR}}": str(rig.vault),
-        "{{SCOUTCTL_BIN}}": str(rig.scoutctl),
-        "{{INSTANCE_NAME}}": "Scout",
-    }.items():
-        text = text.replace(placeholder, value)
+    values = {"SCOUT_DIR": str(rig.vault), "SCOUTCTL_BIN": str(rig.scoutctl), "INSTANCE_NAME": "Scout"}
+    text = fill((SCRIPTS / "run-outcome.sh.tmpl").read_text(encoding="utf-8"), values)
     script = _exe(rig.vault / "scripts" / "run-outcome.sh", text)
     result = subprocess.run(
         ["bash", "-c", f'. "{script}"; classify_failure "{rig.log}" {exit_code}'],
@@ -216,7 +215,7 @@ def test_engine_output_cannot_push_the_attempts_error_out_of_its_tail(tmp_path: 
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
     noisy = _exe(
         tmp_path / "bin" / "noisy-scoutctl",
-        '#!/bin/bash\nfor i in $(seq 1 60); do echo "engine line $i" >&2; done\nexit 1\n',
+        f'#!/bin/bash\n{SH_RUN_FAILURE}for i in $(seq 1 60); do echo "engine line $i" >&2; done\nexit 1\n',
     )
 
     result = rig.run(scoutctl=noisy)
@@ -225,19 +224,19 @@ def test_engine_output_cannot_push_the_attempts_error_out_of_its_tail(tmp_path: 
     assert rig.attempts() == 2 and rig.cap_of(2) == CAP
 
 
-def test_without_scoutctl_the_retry_runs_as_before(tmp_path: Path) -> None:
+def test_without_scoutctl_a_failed_attempt_is_not_retried(tmp_path: Path) -> None:
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
 
     result = rig.run(scoutctl=None)
 
-    assert result.returncode == 0, rig.log.read_text()
-    assert rig.attempts() == 2 and rig.cap_of(2) == CAP
+    assert result.returncode == 1, rig.log.read_text()
+    assert rig.attempts() == 1
     assert rig.rows() == []
 
 
 def test_an_engine_without_record_attempt_still_retries_with_the_full_cap(tmp_path: Path) -> None:
     rig = Rig(tmp_path, costs=[8.4, 5.0], outputs=[TRANSIENT, "done"], codes=[1, 0])
-    old = _exe(tmp_path / "bin" / "old-scoutctl", '#!/bin/bash\necho "No such command" >&2\nexit 2\n')
+    old = _exe(tmp_path / "bin" / "old-scoutctl", f'#!/bin/bash\n{SH_RUN_FAILURE}echo "No such command" >&2\nexit 2\n')
 
     result = rig.run(scoutctl=old)
 
