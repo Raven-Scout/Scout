@@ -88,7 +88,11 @@ struct RunDetailView: View {
             }
             .font(DS.font(.caption2))
             .foregroundStyle(.secondary)
-            if let problem = Problem(run: run) {
+            if let skipped = overBudgetSkip {
+                // Skipped for the owner's own budget: what the budget is, and the offer to raise it (#291).
+                BudgetSkipOffer(entry: skipped, details: Problem(run: run)?.details)
+                    .padding(.top, 4)
+            } else if let problem = Problem(run: run) {
                 if let flow = ClaudeSignIn.signInFlow(failureClass: run.failureClass, mode: state.claudeSignInMode) {
                     // The run couldn't sign in to Claude: say so, and offer the sign-in that fixes it (#894).
                     ProblemView(problem: flow == .login ? ClaudeSignIn.loginProblem(details: problem.details)
@@ -120,6 +124,13 @@ struct RunDetailView: View {
                     .help("The run's log has the integrity check's line saying why.")
             }
         }
+    }
+
+    /// This run's ledger row, when it was skipped because the runs had spent the daily budget's share.
+    private var overBudgetSkip: RunLedgerEntry? {
+        guard run.status == .skippedBudget else { return nil }
+        let log = run.logPath.lastPathComponent
+        return state.runLedgerService.ledger?.runs.first { $0.log == log && $0.isOverBudgetSkip }
     }
 
     private var statusPill: some View {

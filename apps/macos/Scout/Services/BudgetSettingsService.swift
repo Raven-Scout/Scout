@@ -91,6 +91,14 @@ final class BudgetSettingsService: ObservableObject {
         publish(payload)
     }
 
+    /// Raises the daily budget to `amount` and leaves the other three knobs alone. Never lowers it: the
+    /// vault is read first, so a budget raised further since the offer was drawn (by hand, or in Settings) stays.
+    func raiseDaily(to amount: Double) async throws {
+        try await load()
+        if let now = settings?.dailyUSD, now >= amount { return }
+        publish(try await invoke(["budget", "set", "--daily-usd", Self.numeric(amount), "--json"]))
+    }
+
     /// `budget set` echoes the resulting config with `--json`, so a save needs
     /// no follow-up read.
     ///

@@ -94,6 +94,24 @@ struct BudgetDraftTests {
         #expect(draft.parsed != nil)
     }
 
+    /// Today's "Raise the budget" while the Settings window is open: the old daily budget in the
+    /// field must not be saved back over the raise.
+    @Test("a budget raised elsewhere reaches the fields that weren't edited")
+    func followsAChangeElsewhere() {
+        let raised = BudgetSettings(configPath: sample.configPath, source: .vault, dailyUSD: 300, windowHours: 3,
+                                    skipAtPct: 90, failureBackoffMinutes: 30, windowBudgetUSD: 37.5, skipThresholdUSD: 33.75)
+        var draft = BudgetDraft(from: sample)
+        #expect(draft.following(sample, to: raised) == BudgetDraft(from: raised))
+
+        draft.windowHours = "4"
+        let followed = draft.following(sample, to: raised)
+        #expect(followed.dailyUSD == "300")
+        #expect(followed.windowHours == "4", "an edit in progress stays")
+
+        draft.dailyUSD = "250"
+        #expect(draft.following(sample, to: raised).dailyUSD == "250")
+    }
+
     @Test("a draft equal to the loaded settings is not dirty")
     func notDirtyWhenUnchanged() {
         let draft = BudgetDraft(from: sample)

@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from scout.scripts import budget_check, budget_config
 from scout.scripts import usage_summary as us
 
 # Read at import: tests/conftest.py scrubs SCOUT_* from the environment before each test runs.
@@ -84,8 +86,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def vault(fake_data_dir: Path, home: Path) -> Path:
-    """A vault with three finished runs this week, an interactive session and another project's session."""
-    (fake_data_dir / "scout-config.yaml").write_text("user:\n  timezone: America/New_York\n", encoding="utf-8")
+    """A vault with three finished runs this week, an interactive session and another project's session.
+
+    Its daily budget is $6, so the last run alone fills the 5-hour window: the budget check skips the next one.
+    """
+    (fake_data_dir / "scout-config.yaml").write_text(
+        "user:\n  timezone: America/New_York\nbudget:\n  daily_usd: 6\n", encoding="utf-8"
+    )
     proj = _project_dir(home, fake_data_dir)
 
     # Today 08:00 ET: one run, two messages, each repeated over 3 content blocks.
@@ -176,7 +183,8 @@ def test_usage_summary_matches_the_shared_fixture(vault: Path, home: Path) -> No
 
 def test_the_fixture_exercises_the_contract_shape(vault: Path, home: Path) -> None:
     doc = json.loads(_render(vault, home))
-    assert set(doc) == {"schema_version", "scope", "timezone", "generated_at", "today", "week"}
+    assert set(doc) == {"schema_version", "scope", "timezone", "generated_at", "today", "week", "gate"}
+    assert set(doc["gate"]) == {"daily_usd", "window_hours", "spent_usd", "skip_at_usd", "over", "raise_to_usd"}
     assert doc["schema_version"] == us.SCHEMA_VERSION == 1
     assert doc["scope"] == "scheduled-runs"
     assert doc["timezone"] == "America/New_York"
@@ -345,6 +353,70 @@ def test_an_unsafe_session_id_is_never_opened(fake_data_dir: Path, home: Path) -
     assert (today["runs"], today["runs_with_tokens"], today["sessions"]) == (1, 0, 0)
 
 
+def test_the_gate_is_the_budget_checks_own_decision(vault: Path, home: Path) -> None:
+    """Over today's rolling window, not over the day: only the run that finished in the last 5 hours counts."""
+    gate = us.summarize(vault, now=NOW, home=home)["gate"]
+    assert gate == {
+        "daily_usd": 6.0,
+        "window_hours": 5,
+        "spent_usd": pytest.approx(1.1),
+        "skip_at_usd": 1.0,
+        "over": True,
+        "raise_to_usd": 10.0,
+    }
+    tracker = vault / ".scout-logs" / "usage-tracker.jsonl"
+    config = budget_check.load_config(vault / "scout-config.yaml")
+    assert budget_check.decide(tracker, config, now=NOW).code == budget_check.COST_CAP
+    raised = replace(config, daily_budget_usd=gate["raise_to_usd"])
+    assert budget_check.decide(tracker, raised, now=NOW).should_proceed
+
+
+def test_the_gate_clears_when_the_window_moves_on(vault: Path, home: Path) -> None:
+    summary = us.summarize(vault, now=NOW + timedelta(hours=4), home=home)
+    assert summary["today"]["cost_usd"] == pytest.approx(3.35)  # still today's
+    assert summary["gate"]["spent_usd"] == 0
+    assert (summary["gate"]["over"], summary["gate"]["raise_to_usd"]) == (False, None)
+
+
+def test_the_gate_reads_a_window_that_starts_before_this_week(fake_data_dir: Path, home: Path) -> None:
+    """Monday 01:00: the window reaches into Sunday, which is neither today nor this week."""
+    monday = datetime(2026, 4, 27, 1, 0, tzinfo=UTC)  # the vault's timezone is UTC here
+    (fake_data_dir / "scout-config.yaml").write_text("user:\n  timezone: UTC\n", encoding="utf-8")
+    _tracker(fake_data_dir, _row(monday - timedelta(hours=3), source="runner", budget_spent=9.0, sessions=[]))
+    summary = us.summarize(fake_data_dir, now=monday, home=home)
+    assert (summary["today"]["runs"], summary["week"]["runs"]) == (0, 0)
+    assert summary["gate"]["spent_usd"] == 9.0
+    # The defaults: $50 a day, 5 hours, 80%.
+    assert (summary["gate"]["daily_usd"], summary["gate"]["skip_at_usd"], summary["gate"]["over"]) == (50.0, 8.34, True)
+
+
+@pytest.mark.parametrize("daily", [1.0, 12.5, 50.0, 200.0])
+@pytest.mark.parametrize("window_hours", [1, 5, 24])
+@pytest.mark.parametrize("pct", [33.0, 80.0, 100.0])
+@pytest.mark.parametrize("times", [1.0, 1.01, 1.7, 6.0])
+def test_the_raise_offered_lets_a_run_start(daily: float, window_hours: int, pct: float, times: float) -> None:
+    config = budget_check.BudgetConfig(daily_budget_usd=daily, window_hours=window_hours, skip_threshold_pct=pct)
+    spent = config.skip_threshold_usd * times  # at the threshold is already over it
+    raised = budget_config.raise_to_usd(config, spent)
+    assert raised is not None and raised > daily and raised % budget_config.RAISE_STEP_USD == 0
+    assert spent < replace(config, daily_budget_usd=raised).skip_threshold_usd
+    # Not further than it has to: one step less, give or take the cents' rounding, isn't enough.
+    less = replace(config, daily_budget_usd=raised - budget_config.RAISE_STEP_USD)
+    assert less.skip_threshold_usd <= spent + 0.03
+
+
+@pytest.mark.parametrize(
+    ("config", "spent"),
+    [
+        (budget_check.BudgetConfig(), 8.33),  # room left
+        (budget_check.BudgetConfig(daily_budget_usd=0), 0.0),  # the owner's choice to spend nothing
+        (budget_check.BudgetConfig(skip_threshold_pct=0), 3.0),  # skips whatever the budget
+    ],
+)
+def test_no_raise_is_offered_when_it_is_not_the_answer(config: budget_check.BudgetConfig, spent: float) -> None:
+    assert budget_config.raise_to_usd(config, spent) is None
+
+
 def test_the_cli_prints_the_json_summary(vault: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from scout.cli import app
 
@@ -358,3 +430,4 @@ def test_the_cli_prints_the_json_summary(vault: Path, home: Path, monkeypatch: p
     text = CliRunner().invoke(app, ["budget", "usage"])
     assert text.exit_code == 0, text.output
     assert "Scout's scheduled runs" in text.output
+    assert "a run is skipped at $1.00 (daily budget $6.00)" in text.output

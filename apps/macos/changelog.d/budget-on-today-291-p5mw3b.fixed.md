@@ -1,0 +1,1 @@
+- **An open Settings ▸ Budget follows a budget changed elsewhere** (#291). It kept the old daily budget in its field, and saving another field would have put it back.

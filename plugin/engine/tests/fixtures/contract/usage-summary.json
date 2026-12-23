@@ -1,4 +1,12 @@
 {
+  "gate": {
+    "daily_usd": 6.0,
+    "over": true,
+    "raise_to_usd": 10.0,
+    "skip_at_usd": 1.0,
+    "spent_usd": 1.1,
+    "window_hours": 5
+  },
   "generated_at": "2026-04-29T19:00:00Z",
   "schema_version": 1,
   "scope": "scheduled-runs",

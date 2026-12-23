@@ -103,7 +103,7 @@ RUNS: list[tuple[float, int, str, str, dict]] = [
         "scout",
         {"outcome": "failed", "exit_code": 1, "failure_class": "rate_limited", "resets_hours": 30, **PROTECTED},
     ),
-    (18, 0, "evening-consolidation", "scout", {"outcome": "skipped_budget"}),
+    (18, 0, "evening-consolidation", "scout", {"outcome": "skipped_budget", "skip_reason": "cost_cap"}),
     (9, 0, "evening-consolidation", "scout", {"outcome": "skipped_redundant"}),
     (8, 0, "evening-consolidation", "scout", {"outcome": "skipped_lease", "failure_class": "lease_held"}),
     # Failed today, and its schedule hasn't finished a run since; a later briefing did (runs.failed_today, R1).
@@ -239,6 +239,8 @@ def test_the_fixture_covers_every_outcome_the_app_names(tmp_path, monkeypatch):
     signed = {(r["sign_in"], r["claude_ai_tools"], r["claude_ai_servers"]) for r in runs}
     assert signed == {("login", 335, 2), ("token", 0, 0), (None, None, None)}
     assert all(r["sign_in_reason"] is None for r in runs)
+    # Only the budget skip says why, and it is the owner's own cap: the app offers to raise the budget for it (#291).
+    assert {(r["outcome"], r["skip_reason"]) for r in runs if r["skip_reason"]} == {("skipped_budget", "cost_cap")}
     # Which brain each run was given; null for a skip and for older runners.
     stamps = {(r["brain_sha256"], r["brain_bytes"], r["plugin_version"]) for r in runs}
     assert stamps == {("5f" * 32, 189996, "0.19.0"), (None, None, None)}

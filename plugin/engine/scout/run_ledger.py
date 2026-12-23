@@ -66,6 +66,9 @@ def run_dict(row: OutcomeRow) -> dict:
         # start_timeout, engine_unreachable, network, budget, git_lock, unknown)
         # or a skip's cause (gates_unsafe_*, lease_held, lease_unavailable).
         "failure_class": _match(row.failure_class, _CLASS_RE),
+        # Why the budget check skipped the run (skipped_budget only): cost_cap (the owner's budget) or token_cap,
+        # or a limit that lifts by itself (usage_limit, rate_limit, recent_failure); null from older runners.
+        "skip_reason": row.skip_reason if row.outcome == "skipped_budget" else None,
         "resets_at": iso_z(row.resets_at) if row.resets_at else None,
         "sandbox": _pick(row.sandbox, _SANDBOX),
         "sandbox_source": _pick(row.sandbox_source, _SANDBOX_SOURCE),

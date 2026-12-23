@@ -58,6 +58,12 @@ struct RunLedgerContractTests {
         let restored = try #require(ledger.runs.first { $0.integrity == "restored" })
         #expect(restored.newestCommit == "3f9c2a1")
 
+        // The owner's own budget, which the app offers to raise (#291); no other row says a reason.
+        let overBudget = try #require(ledger.runs.first { $0.outcome == "skipped_budget" })
+        #expect(overBudget.skipReason == "cost_cap")
+        #expect(ledger.runs.filter(\.isOverBudgetSkip) == [overBudget])
+        #expect(ledger.runs.compactMap(\.skipReason) == ["cost_cap"])
+
         let off = try #require(ledger.runs.first { $0.sandbox == "off" })
         #expect(off.sandboxSource == "switch")
 

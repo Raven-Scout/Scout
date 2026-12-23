@@ -679,6 +679,8 @@ With sessions averaging ~$4 each, the default leaves room for ~2 sessions per 5-
 scoutctl budget set --daily-usd 100
 ```
 
+In Scout.app, a run skipped for this is named on the Today page, with a button that raises the daily budget enough for the next run to start (it asks first). `scoutctl budget usage` shows the same figures: today's spend, and the window's spend against the threshold.
+
 Re-run `scoutctl budget check --verbose` to confirm the new numbers. The change takes effect on the next scheduled run; no reassemble needed. (These limits are Scout's own estimate-based guard rails; your Claude plan's usage limits apply separately.)
 
 **A connector stopped working.**

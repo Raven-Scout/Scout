@@ -653,6 +653,14 @@ final class AppState: ObservableObject {
             .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
             .sink { _ in Task { await usage.refresh() } }
             .store(in: &cancellables)
+        // A new budget (Settings, or "Raise the budget" on Today) moves the limit in the usage summary, so
+        // read it again then. The first settings are the launch read, which the line above already covers.
+        budgetSettings.$settings
+            .compactMap { $0 }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { _ in Task { await usage.refresh() } }
+            .store(in: &cancellables)
 
         // The run-log parse cache moved to a per-build, per-vault file; the
         // shipping app removes the old shared one (a dev build never does).

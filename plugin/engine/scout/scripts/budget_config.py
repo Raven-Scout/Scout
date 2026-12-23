@@ -14,7 +14,9 @@ dropping a subtree a newer bootstrap wrote.
 
 from __future__ import annotations
 
+import math
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,29 @@ def show_payload(data_dir: Path | None = None) -> dict[str, Any]:
         "window_budget_usd": config.window_budget_usd,
         "skip_threshold_usd": config.skip_threshold_usd,
     }
+
+
+# The daily budgets `raise_to_usd` offers are multiples of this.
+RAISE_STEP_USD = 5
+
+
+def raise_to_usd(config: BudgetConfig, spent_usd: float) -> float | None:
+    """A higher daily budget at which the gate lets a run start now, or None.
+
+    The next multiple of $5 whose skip threshold is above ``spent_usd`` (the
+    window's spend): enough for the next run to start, and no more, because the
+    owner decides how far to go. None when the gate isn't holding runs back, and
+    when no small raise is the answer: a daily budget of 0 is the choice to spend
+    nothing, and a 0% skip threshold skips every run whatever the budget.
+    """
+    if spent_usd < config.skip_threshold_usd or config.daily_budget_usd <= 0 or config.skip_threshold_pct <= 0:
+        return None
+    # The threshold is rounded to cents twice, so two cents above the spend is always over it.
+    needed = (spent_usd + 0.02) / (config.skip_threshold_pct / 100) * 24 / config.window_hours
+    raised = math.ceil(needed / RAISE_STEP_USD) * RAISE_STEP_USD
+    if replace(config, daily_budget_usd=raised).skip_threshold_usd <= spent_usd:
+        return None
+    return float(raised)
 
 
 def warn_if_legacy_dotfile(data_dir: Path | None = None) -> str | None:
@@ -264,8 +289,10 @@ def write_budget(
 
 __all__ = [
     "FIELD_TO_YAML_KEY",
+    "RAISE_STEP_USD",
     "BudgetWriteError",
     "apply_updates",
+    "raise_to_usd",
     "show_payload",
     "validate_updates",
     "warn_if_legacy_dotfile",
