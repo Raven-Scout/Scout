@@ -118,7 +118,8 @@ the laptop's tool names become the names in `phases/agnes/connectors.yaml`. A la
 is an error. The agent runs `scoutctl hosted prepare` (`scout/hosted/prepare.py`) on a clone of the vault, one step per
 call: `check` refuses what a run can't work with, `context` and `kb-filter` write shorter forms of the two files the
 laptop's runner leaves in `.scout-cache/`, and `assemble` writes the text and `run.json`. All of it goes to an output
-folder; the clone changes only in its git-ignored `.scout-cache/`.
+folder outside the clone, which changes only in its git-ignored `.scout-cache/`. `assemble` refuses the files of another
+commit or day. Nothing is looked up on GitHub or Linear, and `check` refuses a clone that holds a local-only file.
 
 A snapshot of each assembled file is kept in `.scout-state/last-assembled/` so
 that an upgrade can three-way merge the freshly assembled text against the

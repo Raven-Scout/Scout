@@ -333,6 +333,8 @@ class KnowledgeGraph:
         self.relationships: list[dict[str, str]] = []
         # Files whose frontmatter isn't valid YAML: path (vault-relative), error, _source_path, _label.
         self.parse_errors: list[dict[str, Any]] = []
+        # Entities a later note of the same name replaced in ``entities``.
+        self.same_name: list[dict[str, Any]] = []
         # Set by validate(): dangling targets the vault's schema accepts as known gaps.
         self.known_gaps: list[dict[str, str]] = []
         self._slug_index: dict[str, str] = {}
@@ -382,6 +384,7 @@ class KnowledgeGraph:
         self.entities = {}
         self.relationships = []
         self.parse_errors = []
+        self.same_name = []
         self.known_gaps = []
         self._slug_index = {}
         self._alias_index = {}
@@ -441,16 +444,32 @@ class KnowledgeGraph:
                 continue
             frontmatter["_source_path"] = str(md_file)
             frontmatter["_label"] = label.to_json()
+            if isinstance(name, _CONTAINERS):  # no dict key, so one such note would fail the whole load
+                self.parse_errors.append(
+                    {
+                        "path": rel_path,
+                        "error": "the name isn't text",
+                        "_source_path": str(md_file),
+                        "_label": frontmatter["_label"],
+                    }
+                )
+                continue
             raw_relationships = frontmatter.pop("relationships", [])
+            if name in self.entities:
+                self.same_name.append(self.entities[name])
             self.entities[name] = frontmatter
             pending.append((name, raw_relationships))
 
         self._build_indexes()
         hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
         for name, raw_relationships in pending:
-            for rel in raw_relationships or []:
+            for rel in raw_relationships if isinstance(raw_relationships, list) else []:
+                if not isinstance(rel, dict) or not isinstance(rel.get("target", ""), str):
+                    continue
                 target = self._resolve_target(rel.get("target", ""))
                 rel_type = rel.get("type", "")
+                if isinstance(rel_type, _CONTAINERS):
+                    continue
                 if target not in self.entities and (
                     not self._keeps_dangling
                     or names_one(target, hidden)

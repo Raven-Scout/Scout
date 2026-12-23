@@ -37,8 +37,8 @@ Two folders matter. The **output folder**, `{{OUT_DIR}}`, holds this text. The *
 Three files in the output folder:
 
 - **`run.json`**: `connectors` lists the sources to read, and you read no others. `notes_committed_at` says how old the notes are. When one of the `warnings` means that something {{USER_NAME}} relies on is missing from this run, say so in the briefing.
-- **`session-context.json`**: facts already worked out from the notes. Read it once, whole. The rules below say how to use each part: `past_due_tasks`, `surface_triggers`, `red_project_channels`, `people_context` and `personal_tasks`, which holds every unfinished task note, also those about work. `past_due_source` is the date of the list that `past_due_tasks` was counted from. While a task in `surface_triggers` is `live`, never call the day quiet.
-- **`kb-filter.md`**: the notes that are out of date (STALE) or don't say when they were checked (NO DATE). A fact from one of them needs a live source before you repeat it as current. Notes about people and private notes are never in this file, so check a fact from those in the same way.
+- **`session-context.json`**: facts already worked out from the notes. Read it once, whole. The rules below say how to use each part: `past_due_tasks`, `surface_triggers`, `red_project_channels`, `people_context` and `personal_tasks`, which holds every unfinished task note, also those about work. `past_due_source` is the date of the list that `past_due_tasks` was counted from. While a task in `surface_triggers` is `live`, never call the day quiet. A part that is `unavailable` was not looked up: read the source itself. A part that is `null` could not be worked out: never say "none".
+- **`kb-filter.md`**: the notes that are out of date (STALE) or don't say when they were checked (NO DATE). A fact from one of them needs a live source before you repeat it as current. Notes about people and those under `personal/` are never in this file, so check a fact from those in the same way. Other private notes can be in it, marked `[private]`.
 
 An empty or missing part proves nothing. Look at the source before you say that there was nothing.
 

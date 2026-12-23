@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import zipapp
+import zipfile
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,8 @@ from typer.testing import CliRunner
 
 import scout
 from scout.cli import app
+from scout.hooks import kb_pre_filter
+from scout.hosted import prepare as hosted_prepare
 from scout.kb import read as kb_read
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -144,6 +147,10 @@ def _config(old: str, new: str) -> Callable[[Path], object]:
     return change
 
 
+def _linked(name: str) -> Callable[[Path], object]:
+    return lambda vault: (vault / name).symlink_to(vault / "knowledge-base", target_is_directory=True)
+
+
 ZONE = "timezone: Europe/Prague"
 REFUSALS = {
     "not a vault": (lambda v: (v / "scout-config.yaml").unlink(), "scout-config.yaml"),
@@ -158,6 +165,16 @@ REFUSALS = {
     "an unknown time zone": (_config(ZONE, "timezone: Mars/Olympus"), "Mars/Olympus"),
     "no scout-tz.sh": (lambda v: (v / "scripts" / "scout-tz.sh").unlink(), "scripts/scout-tz.sh"),
     "a scout-tz.sh that can't run": (lambda v: (v / "scripts" / "scout-tz.sh").chmod(0o644), "scripts/scout-tz.sh"),
+    "a linked cache folder": (_linked(".scout-cache"), ".scout-cache"),
+    "a cache folder that is a file": (lambda v: (v / ".scout-cache").write_text("x"), ".scout-cache"),
+    "a linked log folder": (_linked(".scout-logs"), ".scout-logs"),
+    "one connector instead of a list": (_config("[slack, github, linear, granola]", "5"), "connectors.enabled"),
+    "a name that is a number": (_config("name: Alex Example", "name: 5"), "user.name"),
+    "a login that is a number": (_config("alex-example", "5"), "connectors.inputs.github_username"),
+    "an unusable local-only list": (
+        _config("instance:", "privacy: {local_only_add: old}\ninstance:"),
+        "privacy.local_only_add",
+    ),
 }
 
 
@@ -191,6 +208,69 @@ def test_a_python3_the_agent_cannot_use_is_refused(
     assert named in _refused("check", vault, tmp_path / "out")
 
 
+def test_a_time_zone_scout_tz_sh_cannot_find_is_refused(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It looks in the system's own data, which can lack what Python has."""
+    monkeypatch.setattr(hosted_prepare, "SYSTEM_ZONES", tmp_path)
+    assert "Europe/Prague" in _refused("check", vault, tmp_path / "out")
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_local_only_note_in_the_clone_stops_every_step(vault: Path, tmp_path: Path, step: str) -> None:
+    """The labels show such a note to a scheduled run, so the files and the agent's own commands would hold it."""
+    folder = vault / "knowledge-base" / "Health"
+    folder.mkdir()
+    for name in ("knee.md", "shoulder.md"):
+        (folder / name).write_text("# x\n", encoding="utf-8")
+    _config("instance:", 'privacy: {local_only_add: ["knowledge-base/health/**"]}\ninstance:')(vault)
+    _prepare("check", vault, tmp_path / "out")
+    _commit(vault)
+    message = _refused(step, vault, tmp_path / "out")
+    assert "2 files" in message and "knowledge-base/health" in message and "scoutctl repo sync" in message
+    assert "knee" not in message and "shoulder" not in message
+
+
+@pytest.mark.parametrize("where", ["knowledge-base", "new/folder", ".git/hooks", "a link"])
+def test_an_output_folder_inside_the_notes_is_refused(vault: Path, tmp_path: Path, where: str) -> None:
+    out = vault / where
+    if where == "a link":
+        out = tmp_path / "link"
+        out.symlink_to(vault / "action-items", target_is_directory=True)
+    for step in STEPS:
+        assert "--out" in _refused(step, vault, out)
+    assert _git(vault, "status", "--porcelain", "--ignored") == ""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to any folder")
+@pytest.mark.parametrize("which", ["the output folder", "the notes", ".scout-cache"])
+def test_a_folder_that_cannot_be_written_to_is_refused(vault: Path, tmp_path: Path, which: str) -> None:
+    locked = {"the output folder": tmp_path / "out", "the notes": vault, ".scout-cache": vault / ".scout-cache"}[which]
+    locked.mkdir(exist_ok=True)
+    locked.chmod(0o555)
+    try:
+        for step in STEPS:
+            assert "written" in _refused(step, vault, tmp_path / "out")
+    finally:
+        locked.chmod(0o755)
+
+
+def test_a_signed_commit_is_read_without_checking_the_signature(vault: Path, tmp_path: Path) -> None:
+    gpg = tmp_path / "gpg"
+    gpg.write_text(
+        f'#!/bin/sh\ncase "$*" in *--verify*) echo "gpg: checked" >&2; touch "{tmp_path}/ran"; exit 1;; esac\n'
+        'cat >/dev/null; echo "[GNUPG:] SIG_CREATED " >&2\n'
+        "echo '-----BEGIN PGP SIGNATURE-----'; echo x; echo '-----END PGP SIGNATURE-----'\n",
+        encoding="utf-8",
+    )
+    gpg.chmod(0o755)
+    for key, value in (("gpg.program", str(gpg)), ("log.showSignature", "true")):
+        _git(vault, "config", key, value)
+    _git(vault, "commit", "-S", "--allow-empty", "-qm", "signed")
+    assert _prepare("check", vault, tmp_path / "out")["ok"]
+    assert not (tmp_path / "ran").exists()
+
+
 def test_a_call_that_is_not_right_is_refused(vault: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     for step in STEPS:
@@ -211,7 +291,7 @@ def test_an_unexpected_error_is_one_sentence_without_the_errors_text(
     def broken(*args: object, **kwargs: object) -> None:
         raise RuntimeError("a private line of a note")
 
-    monkeypatch.setattr("scout.scripts.pre_session_data.run", broken)
+    monkeypatch.setattr("scout.scripts.pre_session_data.gather", broken)
     message = _refused("context", vault, tmp_path / "out")
     assert "RuntimeError" in message and "private line" not in message
 
@@ -226,7 +306,7 @@ def test_every_step_can_be_repeated_and_changes_nothing_in_the_notes(vault: Path
         assert [a["next"] for a in _all(vault, out)] == ["context", "kb-filter", "assemble", None]
         assert _git(vault, "status", "--porcelain", "--ignored") == "!! .scout-cache/\n"
         assert _git(vault, "rev-parse", "HEAD") == head
-    assert sorted(p.name for p in out.iterdir()) == [
+    assert sorted(p.name for p in out.iterdir() if not p.name.startswith(".")) == [
         "instructions.md",
         "kb-filter.md",
         "run.json",
@@ -281,6 +361,210 @@ def test_kb_filter_lists_the_stale_and_undated_notes_with_their_labels(vault: Pa
     assert text.endswith("## STALE\n\nNone.\n\n## NO DATE\n\nNone.\n")
 
 
+@pytest.mark.parametrize("name", ["a\n## FRESH\nx.md", "a\n## STALE\n- x.md", "a\u2028## FRESH.md"])
+def test_a_file_name_cannot_change_the_lists(vault: Path, tmp_path: Path, name: str) -> None:
+    for i, folder in enumerate(("a-first", "z-last")):
+        path = vault / "knowledge-base" / folder / (name if i == 0 else "old.md")
+        path.parent.mkdir()
+        path.write_text(f"---\nlast_updated: {_day(90)}\n---\n", encoding="utf-8")
+    message = _prepare("kb-filter", vault, tmp_path / "out")["message"]
+    lines = (tmp_path / "out" / "kb-filter.md").read_text(encoding="utf-8").splitlines()
+    stale = [line for line in lines[lines.index("## STALE") : lines.index("## NO DATE")] if line.startswith("- ")]
+    assert len(stale) == 4 and "4 notes out of date" in message
+    assert any("z-last/old.md" in line for line in stale) and any("a-first/a" in line for line in stale)
+
+
+def test_files_of_another_run_are_never_used(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another commit, or another day: each names the step to run again, and leaves no old instructions behind."""
+    out = tmp_path / "out"
+    _all(vault, out)
+    _git(vault, "commit", "--allow-empty", "-qm", "later")
+    assert "the context step" in _refused("assemble", vault, out)
+    assert not (out / "instructions.md").exists() and not (out / "run.json").exists()
+    _prepare("context", vault, out)
+    assert "the kb-filter step" in _refused("assemble", vault, out)
+    _all(vault, out)
+    with monkeypatch.context() as tomorrow:
+        tomorrow.setattr(hosted_prepare, "_now", lambda zone: datetime.now(zone) + timedelta(days=1))
+        assert "the context step" in _refused("assemble", vault, out)
+
+    _all(vault, out)
+    monkeypatch.setattr("scout.scripts.pre_session_data.gather", lambda *a, **k: 1 / 0)
+    assert "ZeroDivisionError" in _refused("context", vault, out)
+    assert not (out / "session-context.json").exists()
+
+
+KB = "knowledge-base"
+ODD_TASKS = {
+    "a date as a key": "history:\n  2026-12-01: x",
+    "a date as a key of its own": "2026-12-01: x",
+    "half an emoji": 'note: "\\ud83d"',
+    "relationships as words": "relationships: [Sam]",
+    "relationships as one word": "relationships: Sam",
+    "a relationship to a number": "relationships: [{type: owner, target: 5}]",
+}
+ODD_NOTES = {
+    **{why: (f"{KB}/projects/web/task-odd.md", f"type: task\nname: Odd\n{text}") for why, text in ODD_TASKS.items()},
+    "half an emoji in the name": (f"{KB}/projects/web/task-odd.md", 'type: task\nname: "Odd \\ud83d"'),
+    "a list as the name": (f"{KB}/people/odd.md", "type: person\nname: [Sam]"),
+    "a file name that isn't UTF-8": (os.fsdecode(b"knowledge-base/topics/caf\xe9.md"), "title: x"),
+}
+
+
+@pytest.mark.parametrize("name", ODD_NOTES)
+def test_one_odd_note_never_stops_the_briefing(vault: Path, tmp_path: Path, name: str) -> None:
+    rel, text = ODD_NOTES[name]
+    try:
+        (vault / rel).parent.mkdir(exist_ok=True)
+        (vault / rel).write_text(f"---\n{text}\n---\n", encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system has no such names")
+    _commit(vault)
+    _all(vault, tmp_path / "out")
+    context = _json(tmp_path / "out" / "session-context.json")
+    assert not [key for key, value in context.items() if value is None]
+    names = [str(t["name"]) for t in context["personal_tasks"]]
+    assert {"Renew the passport", "Plan the launch"} <= set(names)
+    assert "task-odd" not in rel or any(n.startswith("Odd") for n in names)
+
+
+def test_a_path_python_cannot_encode_is_written_with_a_mark(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux allows file names that aren't UTF-8; this stands in for one where the file system doesn't."""
+    odd = "knowledge-base/topics/caf\udce9.md"
+    monkeypatch.setattr(kb_pre_filter, "classify", lambda *a, **k: ("NO_DATE", {"rel": odd}))
+    _prepare("kb-filter", vault, tmp_path / "out")
+    assert "caf?.md" in (tmp_path / "out" / "kb-filter.md").read_text(encoding="utf-8")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    assert kb_pre_filter.run("briefing") is not None
+    assert "caf?.md" in (vault / ".scout-cache" / "kb-filter.md").read_text(encoding="utf-8")
+
+
+# Path, bytes, and whether its label is private: frontmatter that can't be read makes it so.
+UNUSABLE = {
+    "broken YAML": (f"{KB}/projects/web/task-lost.md", b"---\ntype: task\nname: L\nnotes: a: b: c\n---\n", True),
+    "not UTF-8": (f"{KB}/projects/web/task-lost.md", b"---\ntype: task\nname: caf\xe9\n---\n", False),
+    "with a byte order mark": (
+        f"{KB}/projects/web/task-lost.md",
+        b"\xef\xbb\xbf---\ntype: task\nname: Lost\n---\n",
+        False,
+    ),
+    "without a name": (f"{KB}/projects/web/task-lost.md", b"---\ntype: task\nstatus: open\n---\n", False),
+    "never closed": (f"{KB}/projects/web/task-lost.md", b"---\ntype: task\nname: Lost\n", True),
+    "a list as the name": (f"{KB}/people/lost.md", b"---\ntype: person\nname: [Sam]\n---\n", False),
+    "a private one": (f"{KB}/personal/task-lost.md", b"---\ntype: task\nname: L\nnotes: a: b: c\n---\n", True),
+}
+
+
+@pytest.mark.parametrize("name", UNUSABLE)
+def test_a_note_the_lists_miss_is_named_in_the_warnings(vault: Path, tmp_path: Path, name: str) -> None:
+    rel, data, private = UNUSABLE[name]
+    (vault / rel).parent.mkdir(exist_ok=True)
+    (vault / rel).write_bytes(data)
+    (vault / KB / "topics" / "latin.md").write_bytes(b"# caf\xe9\n")
+    _commit(vault)
+    _all(vault, tmp_path / "out")
+    [warning] = [w for w in _json(tmp_path / "out" / "run.json")["warnings"] if ".md" in w]
+    assert warning.startswith("1 note ") and f"{'[private] ' if private else ''}{rel}" in warning
+    assert private or "[private]" not in warning
+    assert "latin.md" not in warning and "from-agents" not in warning
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+@pytest.mark.parametrize("rel", ["projects/web/task-launch.md", "projects"])
+def test_notes_without_read_permission_are_counted(vault: Path, tmp_path: Path, rel: str) -> None:
+    for i in range(12):
+        (vault / KB / "projects" / "web" / f"task-{i:02}.md").write_text(
+            f"---\ntype: task\nname: T{i}\nstatus: open\n---\n", encoding="utf-8"
+        )
+    _commit(vault)
+    locked = vault / KB / rel
+    mode = locked.stat().st_mode
+    locked.chmod(0)
+    try:
+        _all(vault, tmp_path / "out")
+    finally:
+        locked.chmod(mode)
+    [warning] = [w for w in _json(tmp_path / "out" / "run.json")["warnings"] if ".md" in w]
+    total = 15 if rel == "projects" else 1
+    assert warning.startswith(f"{total} note") and warning.count(".md") == min(total, 10)
+    assert ("5 more" in warning) is (total == 15)
+    assert warning.count("[private]") == min(total, 10), "what can't be read is taken for private"
+
+
+def test_tasks_with_one_name_are_all_listed(vault: Path, tmp_path: Path) -> None:
+    """The graph keeps the last note of a name, and that can be the finished one."""
+    for folder, status in (("a", "open"), ("b", "in_progress"), ("z", "done")):
+        path = vault / KB / "projects" / folder / "task-call.md"
+        path.parent.mkdir()
+        path.write_text(
+            f"---\ntype: task\nname: Call the bank\nstatus: {status}\nsurface_rule: {{default: do_not_surface}}\n---\n",
+            encoding="utf-8",
+        )
+    second = vault / KB / "projects" / "web" / "web-2.md"
+    second.write_text("---\ntype: project\nname: Web\n---\n", encoding="utf-8")
+    _commit(vault)
+    _all(vault, tmp_path / "out")
+    context = _json(tmp_path / "out" / "session-context.json")
+    paths = [t["path"] for t in context["personal_tasks"] if t["name"] == "Call the bank"]
+    assert paths == [f"{KB}/projects/a/task-call.md", f"{KB}/projects/b/task-call.md"]
+    triggers = json.dumps(context["surface_triggers"])
+    assert all(path in triggers for path in paths)
+    [warning] = [w for w in _json(tmp_path / "out" / "run.json")["warnings"] if ".md" in w]
+    assert warning.startswith("1 note ") and "projects/web/web" in warning and "task-call" not in warning
+
+
+@pytest.mark.parametrize("name", ["123", "2026-12-01"])
+def test_people_who_could_not_be_worked_out_are_null(vault: Path, tmp_path: Path, name: str) -> None:
+    people = vault / KB / "people"
+    people.mkdir()
+    (people / "sam.md").write_text("---\ntype: person\nname: Sam Example\n---\n", encoding="utf-8")
+    (people / "odd.md").write_text(f"---\ntype: person\nname: {name}\n---\n", encoding="utf-8")
+    _commit(vault)
+    _all(vault, tmp_path / "out")
+    assert _json(tmp_path / "out" / "session-context.json")["people_context"] is None
+    warnings = "\n".join(_json(tmp_path / "out" / "run.json")["warnings"])
+    assert "people_context" in warnings and "people/odd.md" in warnings
+
+
+def test_nothing_is_looked_up_outside_the_notes(
+    vault: Path, tmp_path: Path, python3: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = python3.with_name("gh")
+    gh.write_text(f'#!/bin/sh\ntouch "{tmp_path}/gh-ran"\necho "[]"\n', encoding="utf-8")
+    gh.chmod(0o755)
+    asked: list[object] = []
+    monkeypatch.setattr("scout.scripts.pre_session_data.fetch_own_activity", lambda *a, **k: asked.append(a))
+    _all(vault, tmp_path / "out")
+    assert not (tmp_path / "gh-ran").exists() and not asked
+
+
+def test_the_reader_of_the_surrounding_session_does_not_count(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCOUT_READER", "agent:invalid")
+    _all(vault, tmp_path / "out")
+    assert len(_json(tmp_path / "out" / "session-context.json")["personal_tasks"]) == 2
+    assert "secret.md" in (tmp_path / "out" / "kb-filter.md").read_text(encoding="utf-8")
+    text = (tmp_path / "out" / "instructions.md").read_text(encoding="utf-8")
+    assert "env -u SCOUT_READER SCOUT_MODE=briefing" in text
+
+
+def test_a_zip_in_the_notes_never_becomes_the_agents_command(vault: Path, tmp_path: Path) -> None:
+    for name in ("scout.cli", "hosted"):
+        with zipfile.ZipFile(vault / name, "w") as z:
+            z.writestr("__main__.py", "")
+    out = tmp_path / "out"
+    for step in STEPS[:3]:
+        _prepare(step, vault, out)
+    arguments = ["hosted", "prepare", "--vault", str(vault), "--out", str(out), "--trial", "--step", "assemble"]
+    for module in (["-m", "scout.cli"], ["-mscout.cli"]):
+        subprocess.run([sys.executable, *module, *arguments], cwd=vault, check=True, capture_output=True)
+        text = (out / "instructions.md").read_text(encoding="utf-8")
+        assert f"{sys.executable} -P -m scout.cli" in text
+
+
 def test_run_json_says_what_the_run_works_from(vault: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     last = _all(vault, out)[-1]
@@ -321,6 +605,15 @@ def test_what_could_not_be_worked_out_is_null_and_named(
     warnings = "\n".join(_json(tmp_path / "out" / "run.json")["warnings"])
     assert all(key in warnings for key in lost)
     assert "Scout version" in warnings
+
+
+def test_what_the_run_does_without_is_a_warning(vault: Path, tmp_path: Path) -> None:
+    (vault / KB / "recurring-tasks").mkdir()
+    (vault / KB / "recurring-tasks" / "report.md").write_text("# Report\n", encoding="utf-8")
+    _config(f'"{scout.__version__}"', '"99.x"')(vault)
+    _all(vault, tmp_path / "out")
+    warnings = "\n".join(_json(tmp_path / "out" / "run.json")["warnings"])
+    assert "99.x" in warnings and "scripts/recurring-task-status.py" in warnings
 
 
 def test_a_time_zone_under_user_counts_too(vault: Path, tmp_path: Path) -> None:
