@@ -88,6 +88,13 @@ NETWORK_SEEN_PATTERN = (
     r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
 )
 GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock"
+# What no further session can get past, the CLI's own words: the turn cap, an account out of credit, a prompt over the
+# model's window, a model that doesn't exist or isn't open to the account. Named only (``unknown``, no retry, as
+# before), so that a run with commits isn't resumed into it (scout.run_resume).
+PERMANENT_PATTERN = (
+    r"Reached max turns|Credit balance is too low|prompt is too long|issue with the selected model"
+    r"|not_found_error.{0,80}\bmodel\b"
+)
 RATE_LIMIT_PATTERN = (
     r"rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit"
 )
@@ -156,6 +163,8 @@ _NAMED_ONLY = (
     Rule("network", False, "not_retryable", NETWORK_SEEN_PATTERN, ignore_case=True),
     Rule("git_lock", False, "not_retryable", GIT_LOCK_PATTERN, ignore_case=True),
     Rule("rate_limited", False, "not_retryable", RATE_LIMIT_PATTERN, ignore_case=True),
+    # Last: it names only what nothing above does, so no verdict moves.
+    Rule("unknown", False, "permanent", PERMANENT_PATTERN, ignore_case=True),
 )
 _UNKNOWN = Verdict("unknown", False, "not_retryable")
 # The engine didn't answer when the attempt failed, so it was neither named nor retried. run-outcome.sh writes the same
@@ -191,7 +200,8 @@ def _judge_other_runtime(runtime: str, lines: Sequence[str], exit_code: int) -> 
     if failure.kind is FailureKind.TRANSIENT:
         return Verdict("network", True, "network", (failure.detail or "")[:300] or None)
     if failure.kind is FailureKind.AUTH:
-        return _UNKNOWN
+        # Still unknown and not retried; the why says the CLI couldn't sign in, so that it isn't resumed either.
+        return Verdict("unknown", False, "runtime_login", (failure.detail or "")[:300] or None)
     # Not its stream-json events (lines that open with "{"): they carry the model's text.
     return _first(_NAMED_ONLY, [ln for ln in lines if not ln.lstrip().startswith("{")], exit_code) or _UNKNOWN
 

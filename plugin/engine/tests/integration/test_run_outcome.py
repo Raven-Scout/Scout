@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from scout import run_failure
+from scout import run_failure, run_resume
 from scout.kb import hook_paths
 from scout.scripts.phase_assembly import render_template
 from tests._run_failure import PY_STATE_DIR
@@ -1074,6 +1074,50 @@ def test_events_are_read_only_for_a_named_run_on_another_runtime(vault: Path, ca
     _record(outcome, "evening-consolidation", 0, _log(vault, ""), **env)
     assert "denied_actions" not in _ledger(vault)[-1]
     assert not any(argv[:2] == ["agent-runtime", "events"] for argv in _notices(calls))
+
+
+# ---------- a resumed run (#937) ----------
+
+RESUME_LINE = (
+    "=== Scout resume: attempt 2 continues the run from its {n} commit(s); attempt 1 stopped (unknown, exit 1) ===\n"
+)
+
+
+def test_a_resumed_run_says_so_from_the_wrappers_record(vault: Path, outcome: Path) -> None:
+    log = _log(vault, RESUME_LINE.format(n=2))
+    assert run_resume.remember(vault, log, 2)
+
+    _record(outcome, "morning-briefing", 1, log)
+
+    row = _ledger(vault)[-1]
+    assert (row["resumed"], row["resume_commits"]) == (True, 2)
+
+
+def test_a_resume_line_a_session_printed_is_not_believed(vault: Path, outcome: Path) -> None:
+    """The log is the session's to write: with no record of the wrapper's, the row has no resume."""
+    log = _log(vault, RESUME_LINE.format(n=999))
+
+    _record(outcome, "morning-briefing", 1, log)
+
+    assert "resumed" not in _ledger(vault)[-1] and "resume_commits" not in _ledger(vault)[-1]
+
+
+def test_the_wrappers_count_wins_over_the_line(vault: Path, outcome: Path) -> None:
+    log = _log(vault, RESUME_LINE.format(n=999))
+    assert run_resume.remember(vault, log, 3)
+
+    _record(outcome, "morning-briefing", 1, log)
+
+    assert _ledger(vault)[-1]["resume_commits"] == 3
+
+
+def test_a_run_never_resumed_has_no_resume_keys(vault: Path, outcome: Path) -> None:
+    log = _log(vault, "Error: something else went wrong\n")
+    assert run_resume.remember(vault, log, 2)  # a record, but no line: never asked
+
+    _record(outcome, "morning-briefing", 1, log)
+
+    assert "resumed" not in _ledger(vault)[-1]
 
 
 # ---------- the wrapper's verdict (#937) ----------
