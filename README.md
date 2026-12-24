@@ -406,7 +406,7 @@ Scout's scheduled runs run on Claude Code. Other agents can read the vault today
 |---|---|---|
 | **Claude Code** | Yes | Yes |
 | **Claude Duet** (Anthropic's research preview) | Yes, over MCP, and proposes changes | No: it reads the vault, it doesn't keep it |
-| **Antigravity CLI** | Yes, with `scoutctl query` | Not yet. The adapter is in releases, but every run is refused until a run's own copy of agy can sign in ([#911](https://github.com/Raven-Scout/Scout/pull/911), draft). It will start with research runs only. |
+| **Antigravity CLI** | Yes, with `scoutctl query` | Not yet. The adapter is in releases and can sign in, but every run is refused until Scout's safety checks are proven to hold in it and private "local-only" paths are kept from it. It will start with research runs only. |
 | **Codex CLI, Gemini CLI** | Yes, with `scoutctl query` | Not yet. Their adapters and Scout's gates for them are on `main`, unregistered; registering them as previews is [#889](https://github.com/Raven-Scout/Scout/pull/889), draft. |
 | **Any other agent that runs a command** | Yes, with `scoutctl query` | No |
 

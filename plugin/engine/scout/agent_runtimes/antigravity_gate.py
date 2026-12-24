@@ -19,9 +19,12 @@ The tool names and their arguments are the declarations agy 1.5 offers a model o
 (recorded with the fake model, ``tests/fixtures/agy/declared-tools.json``).
 
 The reply (findings §1.2, §1.4): ``{"decision": "deny", "reason": …}`` blocks, and the reason reaches the model.
-agy blocks on every failure. Empty output with exit 0, like ``allow``, defers to agy's own permission rules:
-under a run's flags they hold the call (the live hook probe shows it), and only under
-``--dangerously-skip-permissions`` would empty output let it through. So every reply prints a decision, and an
+agy doesn't block on a hook that fails: since 1.5.25 a user hook that is missing, times out, exits non-zero or
+prints something it can't read is ignored (its changelog and hooks page; only an organization's required hooks
+still fail closed). Then, as for empty output with exit 0 or ``allow``, agy's own permission rules decide. They
+hold a headless shell call (the live hook probe shows it), but on 1.5.30 its file tools went ahead
+(``docs/runtimes.md``), so a run's settings also turn Auto mode off and set strict tool permission
+(``antigravity.settings_json``). So every reply prints a decision, and an
 allow in a scheduled run is ``auto_approve`` (the call runs: Scout's gates have judged it); an allow in the
 owner's own session is ``allow``, which leaves the call to agy's own permission rules.
 

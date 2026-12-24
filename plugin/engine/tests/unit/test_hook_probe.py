@@ -221,7 +221,8 @@ def test_live_agy_never_runs_a_runs_call_its_hook_didnt_auto_approve(
 
     §1.4 ran with ``--dangerously-skip-permissions``, where empty output let the call through. A run doesn't pass
     that flag, so empty output and ``allow`` defer to agy's own permission rules, which hold a headless shell call:
-    the turn ends unanswered. Every other row is a hook failure agy blocks. A release that changes a row fails here.
+    the turn ends unanswered. Every other row is a hook failure: agy ignores those since 1.5.25, and the same rules
+    hold the call. Only the shell tool is asked here; the file tools are 2E's. A release that changes a row fails here.
     Scout still never prints empty output (``antigravity_gate.reply``).
     """
     binary = _cli("antigravity")

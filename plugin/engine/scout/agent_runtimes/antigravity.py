@@ -73,6 +73,11 @@ AUTH_TIMEOUT_S = 20.0
 # Never `agy -p`: signed out, that waits on the OAuth URL until killed.
 MODELS_AUTH_TIMEOUT_S = 10.0
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+# The oldest agy a run may use (``check`` refuses an older one, ``version_unverified``). agy's own changelog: before
+# 1.5.27 a hook's ``deny`` was silently allowed on tools without static permission resources, and before 1.6.2
+# changing any setting could drop valid ``deny`` rules from the settings file. A floor, never proof: no version is
+# trusted until the free probe (2E) passes on it.
+MIN_VERSION = (1, 6, 2)
 
 # What agy does whatever its hooks do (findings §1.1, §1.9, §0.1). No budget_cap: agy has no spend flag, so its
 # runs get the timeout and the daily token ceiling by default (spec §8.6). No post_tool_context: Tier L at best
@@ -172,6 +177,7 @@ class Antigravity:
     provider = "google"
     declared_capabilities = DECLARED_CAPABILITIES
     interactive_host = False  # Scout's skills don't run inside an agy session yet (2I)
+    min_version: tuple[int, int, int] = MIN_VERSION
     keeps_events = True  # stream-json on stdout: exec keeps it as the run's events file (2F.1)
 
     # -- where agy keeps things -------------------------------------------------
@@ -332,7 +338,19 @@ class Antigravity:
 
     def settings_json(self, req: RunRequest, env: Mapping[str, str] | None = None) -> str:
         """The run's ``--settings``: agy's own permission engine denies writes to its gate config and the vault's
-        agent and git folders, a second layer under Scout's hook and the sandbox (findings §1.9).
+        agent and git folders, a second layer under Scout's hook and the sandbox (findings §1.9), and asks before
+        every other tool call that isn't a read.
+
+        Since 1.5.25 agy goes on as if a user hook had said nothing when the hook fails (a missing binary, a
+        timeout, invalid JSON), and since 1.5.7 a ``-p`` run starts in Auto mode, which edits files in the workspace
+        without asking. Together, a broken gate would leave a run's writes unjudged. So a run turns Auto off
+        (``agentMode: ""``, what agy itself saves for its default mode) and sets ``toolPermission: strict``, which
+        agy documents as asking before every tool call that isn't a read, over any mode. No one can answer in a
+        run, so what Scout's hook didn't ``auto_approve`` should be refused.
+
+        Still open, for 2E's probe to measure on a real agy: that ``auto_approve`` clears a strict prompt (if it
+        doesn't, a run can do nothing, which is safe but no use), and reads, which strict doesn't cover. Until it
+        has, ``capabilities`` proves no hook and every run is refused.
 
         Compact, keys sorted, so the argv is stable. It never sets ``modelProvider``: a run uses the owner's login,
         and only the probe (2E) points agy at a fake. The rule form, ``write_file(<path>)``, is agy's own
@@ -351,7 +369,8 @@ class Antigravity:
                 if form not in forms:
                     forms.append(form)
         deny = [f"write_file({f})" for f in forms]
-        return json.dumps({"permissions": {"deny": deny}}, sort_keys=True, separators=(",", ":"))
+        settings = {"agentMode": "", "permissions": {"deny": deny}, "toolPermission": "strict"}
+        return json.dumps(settings, sort_keys=True, separators=(",", ":"))
 
     def headless_argv(self, req: RunRequest) -> Launch:
         """``agy -p PROMPT --output-format stream-json --model MODEL --print-timeout <N>s --settings JSON``, run

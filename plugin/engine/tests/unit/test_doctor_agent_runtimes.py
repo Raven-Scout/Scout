@@ -170,6 +170,17 @@ def test_runtime_bin_without_a_version_warns(dummy: DummyRuntime, tmp_path: Path
     assert len(warnings) == 1 and "can't read its version" in warnings[0] and "'a', 'b'" in warnings[0]
 
 
+def test_runtime_bin_older_than_the_adapters_floor_warns(
+    dummy: DummyRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dummy.binary = tmp_path / "dummy-cli"
+    dummy._version = "1.2.3"
+    monkeypatch.setattr(dummy, "min_version", (1, 2, 4), raising=False)
+    errors, warnings = doc._check_runtime_bin(runtime="dummy", slots=["a"])
+    assert errors == []
+    assert len(warnings) == 1 and "Update it to 1.2.4 or later" in warnings[0] and "'a'" in warnings[0]
+
+
 def test_runtime_bin_lookup_that_crashes_is_a_warning(dummy: DummyRuntime, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(_hint: Path | None) -> Path | None:
         raise RuntimeError("kaboom")

@@ -35,6 +35,13 @@ A row may only claim what `main` shows. As of 2026-12-20:
   the run template in from the owner's terminal (#911). The probe's live run is recorded in #899 and in plan
   2C's notes ([plan](./superpowers/plans/2026-11-24-runtime-agnostic-phase2-antigravity.md)). CI has no agy, so
   `test_hook_probe.py`'s live tests skip there and only the stand-in CLI tests run.
+  - A run needs agy 1.6.2 or later (`antigravity.MIN_VERSION`); `check` refuses an older one
+    (`version_unverified`). Per agy's changelog, before 1.5.27 a hook's `deny` was silently allowed on some tools,
+    and before 1.6.2 changing a setting could drop saved `deny` rules.
+  - agy ignores a user hook that fails (since 1.5.25, by design), so a run's settings also turn off Auto mode and
+    set `toolPermission: strict`. Taken from agy's docs, not yet measured. Plan 2E's probe has to show, on 1.6.2
+    or later, that with Scout's hook broken no read, write, edit or command goes through, and that with it working
+    `auto_approve` still lets allowed calls run. Strict doesn't cover reads, so they need a wall of their own.
 - **Codex CLI and Gemini CLI:** the adapters, gates and fake-model probe are merged; the probe's run on
   codex 0.172.0 and gemini 0.71.1 is findings §8.4
   ([findings](./superpowers/specs/2026-11-16-runtime-agnostic-phase0-findings.md)). Both are in
