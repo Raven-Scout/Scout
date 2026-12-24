@@ -47,6 +47,7 @@ from typing import Any
 
 from scout import config
 from scout._spawn import python_module_argv
+from scout.agent_runtimes import registry
 from scout.errors import LabError
 from scout.lab import runs, weights
 from scout.lab.model import ModelRef, model_repo_ok, model_revision_ok
@@ -69,8 +70,9 @@ class SupervisorNotStarted(LabError):
     exit_code = 4
 
 
-# What reaches the supervisor of the run's env: what the runner and the owner's folders read.
-ENV_KEYS = ("PATH", "HOME", "LANG", "USER", "LOGNAME", "TMPDIR")
+# What reaches the supervisor of the run's env: what the runner and the owner's folders read, and the run's agent
+# runtime, since an experiment started by a run on this machine's model makes no metered call.
+ENV_KEYS = ("PATH", "HOME", "LANG", "USER", "LOGNAME", "TMPDIR", registry.ENV_VAR)
 # The owner's limits the runner holds the script to (scout.sandbox.broker.LabLimits fields).
 LIMIT_KEYS = ("max_processes", "max_total_bytes", "max_open_files", "disk_free_floor_bytes", "max_memory_bytes")
 # The intermediate process (stdlib only): starts the supervisor in a session of its own, its output appended to the

@@ -25,13 +25,24 @@ from typing import Any
 
 from scout import paths
 from scout.scripts._config_scan import scan_overrides
+from scout.typed_config import BY_KEY, float_default, int_default
 
-# Defaults — mirror budget-check.sh defaults so behavior is preserved when no
-# scout-config.yaml is present.
-DEFAULT_WINDOW_HOURS = 5
-DEFAULT_DAILY_BUDGET_USD = 50.0
-DEFAULT_SKIP_THRESHOLD_PCT = 80.0
-DEFAULT_FAILURE_BACKOFF_MIN = 60
+# Each knob's scout-config.yaml key, default, range and older spellings are scout.typed_config.SCHEMA's (#943);
+# this module keeps its own line scanner so pyyaml stays off the pre-run gate (#74). Field name -> schema key.
+_SETTINGS = {
+    "daily_budget_usd": BY_KEY["budget.daily_usd"],
+    "window_hours": BY_KEY["budget.window_hours"],
+    "skip_threshold_pct": BY_KEY["budget.skip_at_pct"],
+    "failure_backoff_min": BY_KEY["budget.failure_backoff_minutes"],
+}
+
+
+_CASTER: dict[str, Any] = {"int": int, "float": float}
+
+DEFAULT_WINDOW_HOURS = int_default("budget.window_hours")
+DEFAULT_DAILY_BUDGET_USD = float_default("budget.daily_usd")
+DEFAULT_SKIP_THRESHOLD_PCT = float_default("budget.skip_at_pct")
+DEFAULT_FAILURE_BACKOFF_MIN = int_default("budget.failure_backoff_minutes")
 
 EXIT_PROCEED = 0
 EXIT_SKIP_OVER_BUDGET = 1
@@ -70,11 +81,14 @@ class BudgetConfig:
 # $0 window budget and a $0 skip threshold, which silently skips every session
 # from then on, and a negative value yields a negative budget. Out-of-range
 # values fall back to the default with a warning instead.
+# From the schema: daily_usd may be 0 (a real choice: spend nothing); window_hours at least 1 (a 0-hour rolling
+# window is not a window); skip_at_pct 0 to 100; failure_backoff_minutes at least 0.
 CONFIG_BOUNDS: dict[str, tuple[float, float]] = {
-    "daily_budget_usd": (0.0, float("inf")),  # 0 is a real choice: spend nothing
-    "window_hours": (1, float("inf")),  # a 0-hour rolling window is not a window
-    "skip_threshold_pct": (0.0, 100.0),
-    "failure_backoff_min": (0, float("inf")),
+    field_name: (
+        float("-inf") if s.low is None else _CASTER[s.kind](s.low),
+        float("inf") if s.high is None else _CASTER[s.kind](s.high),
+    )
+    for field_name, s in _SETTINGS.items()
 }
 
 
@@ -98,31 +112,25 @@ class BudgetDecision:
 # several producers, so a bare-key scan would let any `daily_budget_estimate_usd`
 # anywhere in the file win — and, being last-wins, let a stale duplicate quietly
 # override the live one.
-_LEGACY_NESTED_KEYS = {
-    ("plan", "daily_budget_estimate_usd"): ("daily_budget_usd", float),
-    ("plan", "rate_limit_window_hours"): ("window_hours", int),
-    ("thresholds", "skip_threshold_pct"): ("skip_threshold_pct", float),
-    ("thresholds", "failure_backoff_minutes"): ("failure_backoff_min", int),
-}
+def _spellings(*, canonical: bool, nested: bool) -> dict[Any, tuple[str, Any]]:
+    """The scanner's key map for one kind of spelling: ``(section, key)`` or ``key`` -> ``(field, caster)``."""
+    out: dict[Any, tuple[str, Any]] = {}
+    for field_name, s in _SETTINGS.items():
+        for spelling in (s.key,) if canonical else s.aliases:
+            parts = tuple(spelling.split("."))
+            if (len(parts) == 2) == nested:
+                out[parts if nested else parts[0]] = (field_name, _CASTER[s.kind])
+    return out
 
+
+_LEGACY_NESTED_KEYS = _spellings(canonical=False, nested=True)  # plan:/thresholds: blocks
 # Flat top-level spellings — back-compat with hand-made override files.
-_LEGACY_FLAT_KEYS = {
-    "daily_budget_estimate_usd": ("daily_budget_usd", float),
-    "rate_limit_window_hours": ("window_hours", int),
-    "skip_threshold_pct": ("skip_threshold_pct", float),
-    "failure_backoff_minutes": ("failure_backoff_min", int),
-}
-
+_LEGACY_FLAT_KEYS = _spellings(canonical=False, nested=False)
 # The canonical shape: one `budget:` block holding all four knobs, written by
-# `scoutctl budget set` and shipped in scout/defaults/scout-config.yaml. Takes
-# precedence over the legacy spellings above — see load_config_with_source for
-# why that precedence needs two scanner passes rather than one merged map.
-_CANONICAL_NESTED_KEYS = {
-    ("budget", "daily_usd"): ("daily_budget_usd", float),
-    ("budget", "window_hours"): ("window_hours", int),
-    ("budget", "skip_at_pct"): ("skip_threshold_pct", float),
-    ("budget", "failure_backoff_minutes"): ("failure_backoff_min", int),
-}
+# `scoutctl budget set`. Takes precedence over the legacy spellings above — see
+# load_config_with_source for why that precedence needs two scanner passes
+# rather than one merged map.
+_CANONICAL_NESTED_KEYS = _spellings(canonical=True, nested=True)
 
 _CASTERS = {field: caster for field, caster in _LEGACY_FLAT_KEYS.values()}
 

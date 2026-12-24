@@ -6,6 +6,7 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 
 | Topic | What it covers |
 | --- | --- |
+| [Getting started](getting-started.md) | One-page setup and daily-use guide for people who don't code. |
 | [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
 | [MCP server](mcp-server.md) | Server setup and tools. |
 | [Hosting for several people](hosting.md) | One MCP server for several people's vaults: setup, health, backups, rollback and cost. |

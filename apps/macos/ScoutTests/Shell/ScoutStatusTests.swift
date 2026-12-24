@@ -186,7 +186,7 @@ struct ScoutStatusTests {
         for status in RunStatus.allCases where status.isSkip {
             let s = derive(engine, doctor: green, run: run(status))
             let kind: ScoutStatus.Kind = status.isSafetySkip ? .heldForSafety
-                : status == .skippedRuntime ? .agentNotAllowed : .skipped
+                : status == .skippedRuntime ? .agentCouldNotStart : .skipped
             #expect(s.kind == kind, "\(status)")
             #expect(s.detail.contains(status.skipReason!), "\(status)")
         }
@@ -207,11 +207,13 @@ struct ScoutStatusTests {
             #expect(s.tone == .err, "\(status)")
         }
         #expect(derive(engine, doctor: green, run: run(.skippedBudget)).title == "Last run skipped")
-        // An agent that isn't allowed isn't routine either: its own kind, an error with a fix.
+        // An agent that couldn't start isn't routine either: its own kind, an error with a fix, and
+        // words that hold for every reason (a stopped model server isn't "not allowed").
         let runtime = derive(engine, doctor: green, run: run(.skippedRuntime))
-        #expect(runtime.kind == .agentNotAllowed)
+        #expect(runtime.kind == .agentCouldNotStart)
+        #expect(runtime.title == "Run skipped: the agent couldn't start")
         #expect(runtime.tone == .err)
-        #expect(runtime.fix == .openSettings)
+        #expect(runtime.fix == .openHealth)
     }
 
     // MARK: - AppState keeps it current
