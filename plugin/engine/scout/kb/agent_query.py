@@ -36,7 +36,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -44,6 +44,9 @@ from scout.kb.delta import DELEGATE_SUBJECT as DELTA_DELEGATE_SUBJECT
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.privacy import Label, load_frontmatter_yaml, load_policy
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id, resolve_reader
+
+if TYPE_CHECKING:
+    from scout.kb.listing import ListingCache
 
 SCHEMA_VERSION = 1
 
@@ -390,8 +393,39 @@ def _clip(line: str, terms: Sequence[str]) -> str:
     return ("…" if start else "") + line[start : start + SNIPPET_WIDTH] + "…"
 
 
+def _kept_files(
+    listings: ListingCache | None, vault: Path, reader: str, scope: str, deadline: float | None
+) -> tuple[list[tuple[str, Label]], float] | None:
+    """``scope``'s files and how old their listing is, from a server's kept listings. None when the search lists the
+    vault itself: no server, or a reader that isn't the owner's own agent (one that may not see every note is only
+    ever answered from labels made for that call)."""
+    if listings is None:
+        return None
+    from scout.kb.listing import StillListing
+
+    policy = load_policy(vault)
+    rule = policy.delegate(reader)
+    if rule is None or not rule.owner:
+        return None
+    try:
+        return listings.files(vault, reader, policy, SCOPES[scope], deadline)
+    except StillListing as e:
+        raise QueryError(
+            "timed_out",
+            "Scout is still listing the vault's notes, and goes on with that meanwhile; ask again in a minute",
+            2,
+        ) from e
+
+
 def search(
-    vault: Path, reader: str, text: str, scope: str, limit: int, *, deadline: float | None = None
+    vault: Path,
+    reader: str,
+    text: str,
+    scope: str,
+    limit: int,
+    *,
+    deadline: float | None = None,
+    listings: ListingCache | None = None,
 ) -> QueryResult:
     """The notes that best match ``text``'s words, best first: a lexical rank over the reader's
     visible notes (distinct words matched first, then words in the path and title, then the folder,
@@ -400,7 +434,11 @@ def search(
     With ``deadline`` (a :func:`time.monotonic` value) the scan stops when it passes and ranks what
     it found: ``partial`` is then true, and ``searched_notes`` says how many of ``notes_in_scope``
     it looked at (canonical notes first, so those are the ones it covered). A scan the deadline stopped
-    before it read one note is ``QueryError`` ``timed_out`` (2), never an empty answer."""
+    before it read one note is ``QueryError`` ``timed_out`` (2), never an empty answer.
+
+    With ``listings`` (a server's :class:`~scout.kb.listing.ListingCache`) the owner's own agent searches the files of
+    the newest listing there is time for, and ``listing_age_s`` says how old it is: a note added since isn't found.
+    Every note returned is read and labelled again first, whatever the listing said."""
     from scout.kb import timing
     from scout.kb.read import search_within
 
@@ -413,11 +451,21 @@ def search(
         raise QueryError("bad_query", "the search has no words in it", 2)
     vault = _served(vault, reader)
     pattern = "|".join(re.escape(t) for t in terms)
-    run = search_within(vault, reader, pattern, SCOPES[scope], ignore_case=True, deadline=deadline, first=_search_order)
-    if run.files and not run.searched:  # most often the time went on a cold privacy index: not "nothing found"
+    kept = _kept_files(listings, vault, reader, scope, deadline)
+    run = search_within(
+        vault,
+        reader,
+        pattern,
+        SCOPES[scope],
+        ignore_case=True,
+        deadline=deadline,
+        first=_search_order,
+        files=None if kept is None else kept[0],
+    )
+    if run.files and not run.searched:  # the time went on the listing or the first notes: not "nothing found"
         raise QueryError(
             "timed_out",
-            "Scout ran out of time before it read any note (it was most likely rebuilding its index); "
+            "Scout ran out of time listing the vault or reading its first notes (this computer may be busy); "
             "ask again in a minute",
             2,
         )
@@ -468,6 +516,7 @@ def search(
             "partial": not run.complete,
             "searched_notes": run.searched,
             "notes_in_scope": run.files,
+            **({} if kept is None else {"listing_age_s": round(kept[1])}),
         },
         labels=labels,
         code=0 if results else 1,

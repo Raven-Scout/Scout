@@ -329,6 +329,11 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
 - `search` stops after 20 seconds with the best matches it has so far, marked `partial: true`, with
   `searched_notes` out of `notes_in_scope`. It reads project, person and topic notes first and the daily
   `action-items/` lists last.
+- The server keeps the vault's list of notes between searches, so a computer that is slow to list the vault can
+  still search it. Each search asks for a new list, and waits up to 2 seconds for it when there is an earlier one
+  (from the last hour) to use instead. `listing_age_s` in the answer says how many seconds old the list is: a note
+  added since isn't found, and every note returned is read and labelled again first. Only the owner's own agent
+  (`profile: owner`, trusted) is answered this way; for any other agent each search lists the vault itself.
 - Search uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python otherwise, which is
   much slower on a large vault. The server says at startup when `rg` is missing.
 - The server's log has one line per call: tool, agent, a few safe arguments (scope, limit), outcome, and
@@ -336,6 +341,8 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   `call search duet scope=all limit=10: ok in 2140ms (labels 1650ms, grep 410ms, read 30ms; files=3204 reread=3204 index=other-engine:0.18.26 grep=rg searched=3204; results=10)`.
   `reread` near `files` means the privacy index was thrown away; `index` says why (`missing`,
   `other-engine:<version>` when scheduled runs and the server are different engine versions, `other-policy`
-  after a privacy change). It never logs the words searched for or a note's path.
+  after a privacy change). It never logs the words searched for or a note's path. A search from the kept list
+  says `listing=new` or `listing=kept` instead, and the listing has its own line:
+  `listed the vault in 1650ms (labels 1650ms; files=3204 reread=3204 index=missing)`.
 - Revoke a client by deleting its line from the tokens and restarting (`fly secrets set` restarts on
   Fly).
