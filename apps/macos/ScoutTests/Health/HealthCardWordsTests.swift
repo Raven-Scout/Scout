@@ -76,7 +76,7 @@ struct HealthCardWordsTests {
         "brain.drift", "engine.review_pending", "engine.push_refused", "engine.dirty", "engine.off_release",
         "update.failed", "update.held", "update.sidecars",
         "delegate.inbox_state", "delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_waiting",
-        "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
+        "delegate.inbox_untaken", "delegate.inbox_batches", "delegate.inbox_stray", "delegate.state_unverified", "delegate.state_unreadable",
         "delegate.sync_failed", "delegate.sync_stalled",
         "slot.stale:morning-briefing", "slot.never_fired:morning-briefing", "slot.fired_silent:morning-briefing",
         "scheduler.stalled",

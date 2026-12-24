@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
 from pathlib import Path
+from typing import Any
 
 from scout import health_groups, run_state
 from scout import run_id as run_ids
@@ -27,7 +28,7 @@ from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.health_groups import check_of, classify
-from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
+from scout.plural import agree, count, last_runs_were_skipped, noun, the_last, were
 from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
@@ -2233,6 +2234,67 @@ def delegate_state_unchecked(env: Mapping[str, str] | None = None) -> bool:
     return False
 
 
+_WAITING_KINDS = {
+    "observation": "observation",
+    "comment": "comment",
+    "op": "task change",
+    "note_edit": "note edit",
+    "document": "document",
+}
+
+
+def _waiting_words(box: Mapping[str, Any]) -> str:
+    """What waits in one inbox for the owner, the oldest over a week: how much, of which kinds, how much of it one
+    bulk accept could take, and what already expired. Counts only."""
+    n = box["review"]
+    words = f"{count(n, 'proposal')} {agree(n, 'waits', 'wait')} for your review, the oldest for over a week"
+    kinds = [count(k, _WAITING_KINDS[kind]) for kind, k in (box.get("kinds") or {}).items() if kind in _WAITING_KINDS]
+    if kinds:
+        words += f" ({', '.join(kinds)})"
+    ready = min(box.get("bulk_ready") or 0, 50)  # delegate_batches.MAX_ITEMS
+    if ready > 1:
+        words += f"; {ready} can be accepted together"
+    if box.get("expired"):
+        words += f"; {box['expired']} expired unread"
+    return words
+
+
+def _stray_findings(vault: Path) -> list[Finding]:
+    """A commit that says it accepted a proposal, which Scout's own record of that accept doesn't match."""
+    from scout.delegate_records import load
+    from scout.repo_sync import RepoSyncError
+
+    try:
+        strays = load(vault).strays
+    except RepoSyncError as e:
+        return [
+            Finding(
+                id="delegate.inbox_batches",
+                severity="yellow",
+                since=None,
+                summary=f"The record of your bulk reviews can't be trusted ({e.code}), so no agent's proposal can be "
+                "accepted",
+                fix="Move .scout-state/delegate-inbox/batches.json aside. What each batch did is in the signed inbox "
+                "state too, so batches can still be undone",
+                source="state",
+            )
+        ]
+    if not strays:
+        return []
+    commits = ", ".join(sorted({s["commit"][:12] for s in strays}))
+    return [
+        Finding(
+            id="delegate.inbox_stray",
+            severity="yellow",
+            since=None,
+            summary=f"{count(len(strays), 'commit')} {agree(len(strays), 'says', 'say')} you accepted an agent's "
+            f"proposal, but {agree(len(strays), 'does', 'do')}n't match Scout's record of it: {commits}",
+            fix="Look at each with: git show <commit>. Nothing was recorded as accepted because of it",
+            source="state",
+        )
+    ]
+
+
 def delegate_inbox_findings(
     vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
 ) -> list[Finding]:
@@ -2262,7 +2324,7 @@ def delegate_inbox_findings(
             )
         ]
     now = now or datetime.now(UTC)
-    found = []
+    found = _stray_findings(vault)
     for key, box in inboxes.items():
         if box["last_error"]:
             found.append(
@@ -2296,9 +2358,8 @@ def delegate_inbox_findings(
                     id="delegate.inbox_waiting",
                     severity="yellow",
                     since=reviewed,
-                    summary=f"Delegate inbox {key}: {count(box['review'], 'proposal')} {have(box['review'])} "
-                    "waited over a week for your review (observations and comments)",
-                    fix="Look at them with: scoutctl inbox review",
+                    summary=f"Delegate inbox {key}: {_waiting_words(box)}",
+                    fix="Look at them in the app (Settings, Agent copies, Review), or with: scoutctl inbox review",
                     source="state",
                 )
             )

@@ -20,7 +20,8 @@ name vault paths.
 **Each delegate's inbox** (V4b3) comes from the signed inbox state through
 :func:`scout.delegate_inbox_sync.summary`: when it was linked and last pulled, a
 failed pull's code and a fixed sentence (:data:`INBOX_REASONS`), and counts of
-what waits for review, what is taken but unsettled, and what no pull took.
+what waits for review, what of it a batch could take and what is held for a look
+of its own, what is taken but unsettled, what expired, and what no pull took.
 ``inbox_state`` is ``ok``, ``none``, ``unverified``, ``unsafe`` or
 ``unreadable``; only ``ok`` shows any inbox. The fields are additive, so
 :data:`SCHEMA_VERSION` stays 1.
@@ -267,6 +268,9 @@ def _inboxes(vault: Path, now: datetime | None) -> tuple[str, dict[str, dict[str
             "oldest_review": _stamp(box.get("oldest_review")),
             "waiting": _count(box.get("waiting")),
             "untaken": _count(box.get("untaken")),
+            "bulk_ready": _count(box.get("bulk_ready")),
+            "held": _count(box.get("held")),
+            "expired": _count(box.get("expired")),
         }
     return ("ok" if out else "none"), out
 

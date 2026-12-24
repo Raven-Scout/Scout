@@ -255,8 +255,10 @@ def _already(body: Mapping[str, Any], before: list[str]) -> bool:
 
 
 def _today_count(applied: Mapping[str, Mapping[str, Any]], op: str, today: str) -> int:
+    """How many of ``op`` were applied today without the owner (one they applied themselves in ``inbox review``
+    doesn't count: the cap bounds what an agent does unsupervised)."""
     return sum(1 for e in applied.values() if e.get("op") == op and e.get("outcome") == "applied" and
-               str(e.get("at", "")).startswith(today))  # fmt: skip
+               e.get("by") != "owner" and str(e.get("at", "")).startswith(today))  # fmt: skip
 
 
 # ----- the vault: one plain, committed file; one commit per change -------------------------------
@@ -512,9 +514,12 @@ def _decide(
     burst: dict[str, int],
     when: dt.datetime,
     delegate: str,
+    *,
+    by_owner: bool = False,
 ) -> tuple[str, dict[str, Any]] | None:
     """What to do with one copy: an outcome and what to record, ``("applying", …)``, or None (an observation or a
-    note edit, which wait for the owner's review)."""
+    note edit, which wait for the owner's review). ``by_owner``: the owner applies it from ``inbox review``, so the
+    daily cap and the burst limit don't hold it; every other check does."""
     data = _read_copy(dir_fd, name)
     record = taken.get(ulid)
     if data is None or record is None or not hmac.compare_digest(record["mac"], di.proposal_mac(delegate, ulid, data)):
@@ -552,7 +557,7 @@ def _decide(
             return "refused", {**entry, "why": "block_horizon"}
     today = when.date().isoformat()
     cap = DAILY_CAPS[body["op"]]
-    if burst.get(body["op"], 0) >= BURST or _today_count(applied, body["op"], today) >= cap:
+    if not by_owner and (burst.get(body["op"], 0) >= BURST or _today_count(applied, body["op"], today) >= cap):
         return "limited", entry
     rel = _daily_rel(body["date"])
     if not _plain(vault, rel):
@@ -632,53 +637,74 @@ def revert(vault: Path, ulid: str, *, env: Mapping[str, str] | None = None, comm
         if not found or found[0][1].get("outcome") not in ("applied", "accepted"):
             raise RepoSyncError("not_applied", f"refused: {ulid} wasn't applied, so there is nothing to revert")
         delegate, entry = found[0]
-        if entry.get("kind") == "observation":
-            from scout.delegate_review import revert_observation
-
-            revert_observation(vault, delegate, ulid, entry, state, commit)
-            return delegate
-        if entry.get("kind") == "note_edit":
-            from scout.delegate_review import revert_note_edit
-
-            revert_note_edit(vault, delegate, ulid, entry, state, commit)
-            return delegate
-        if entry.get("kind") == "document":
-            from scout.delegate_review import revert_document
-
-            revert_document(vault, delegate, ulid, entry, state, commit)
-            return delegate
-        rel = _daily_rel(entry["date"])
-        path = vault / rel
-        if not _plain(vault, rel):
-            raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
-        if not _clean(vault, rel):
-            raise RepoSyncError(
-                "revert_dirty", f"refused: {rel} has edits not committed yet; commit or discard them, then revert"
-            )
-        text = path.read_text(encoding="utf-8")
-        item = _task(text, entry["tag"])
-        lines = text.splitlines()
-        if item is None or lines[slice(*_block(lines, item.line_number))] != entry["after"]:
-            raise RepoSyncError(
-                "revert_conflict",
-                f"refused: the task [#{entry['tag']}] changed since {delegate}'s op, so it was left alone; change it "
-                "by hand",
-            )
-        start, end = _block(lines, item.line_number)
-        lines[start:end] = entry["before"]
-        newline = "\r\n" if "\r\n" in text else "\n"
-        saved = _snapshot(vault, [rel])
-        _write_bytes(path, (newline.join(lines) + (newline if text.endswith(("\n", "\r\n")) else "")).encode())
-        message = f"inbox: revert {entry['op']} [#{entry['tag']}] from delegate-{delegate} ({ulid})"
-        sha = _commit_change(vault, message, saved, commit)
-        state.applied[delegate][ulid] = {
-            **entry,
-            "outcome": "reverted",
-            "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
-            "revert_commit": sha,
-        }
-        di.save_state(vault, state)
+        revert_entry(vault, state, delegate, ulid, entry, commit)
     return delegate
+
+
+def revert_entry(
+    vault: Path,
+    state: di.InboxState,
+    delegate: str,
+    ulid: str,
+    entry: dict[str, Any],
+    commit: Committer,
+    *,
+    dry: dict[str, str] | None = None,
+) -> None:
+    """Undo one recorded change (:func:`revert`'s work), or refuse. The caller holds the session and inbox locks.
+
+    With ``dry`` nothing is written: every check runs, and a daily file's text is read from ``dry`` when it is there
+    and left there as this undo would leave it, so a preview of several undos of one task sees them in order."""
+    if entry.get("kind") == "observation":
+        from scout.delegate_review import revert_observation
+
+        revert_observation(vault, delegate, ulid, entry, state, commit, dry=dry is not None)
+        return
+    if entry.get("kind") == "note_edit":
+        from scout.delegate_review import revert_note_edit
+
+        revert_note_edit(vault, delegate, ulid, entry, state, commit, dry=dry is not None)
+        return
+    if entry.get("kind") == "document":
+        from scout.delegate_review import revert_document
+
+        revert_document(vault, delegate, ulid, entry, state, commit, dry=dry is not None)
+        return
+    rel = _daily_rel(entry["date"])
+    path = vault / rel
+    if not _plain(vault, rel):
+        raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
+    if not _clean(vault, rel):
+        raise RepoSyncError(
+            "revert_dirty", f"refused: {rel} has edits not committed yet; commit or discard them, then revert"
+        )
+    text = dry[rel] if dry is not None and rel in dry else path.read_text(encoding="utf-8")
+    item = _task(text, entry["tag"])
+    lines = text.splitlines()
+    if item is None or lines[slice(*_block(lines, item.line_number))] != entry["after"]:
+        raise RepoSyncError(
+            "revert_conflict",
+            f"refused: the task [#{entry['tag']}] changed since {delegate}'s op, so it was left alone; change it "
+            "by hand",
+        )
+    start, end = _block(lines, item.line_number)
+    lines[start:end] = entry["before"]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    new = newline.join(lines) + (newline if text.endswith(("\n", "\r\n")) else "")
+    if dry is not None:
+        dry[rel] = new
+        return
+    saved = _snapshot(vault, [rel])
+    _write_bytes(path, new.encode())
+    message = f"inbox: revert {entry['op']} [#{entry['tag']}] from delegate-{delegate} ({ulid})"
+    sha = _commit_change(vault, message, saved, commit)
+    state.applied[delegate][ulid] = {
+        **entry,
+        "outcome": "reverted",
+        "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
+        "revert_commit": sha,
+    }
+    di.save_state(vault, state)
 
 
 def apply_all(
