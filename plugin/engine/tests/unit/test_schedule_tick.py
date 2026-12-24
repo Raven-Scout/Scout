@@ -1104,6 +1104,15 @@ def test_a_cost_capped_or_unexplained_budget_skip_never_fires_again(tmp_path, mo
         assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
 
 
+def test_a_slot_whose_budget_check_crashed_is_offered_again_after_the_backoff(tmp_path, monkeypatch):
+    """The check decided nothing, so the slot isn't settled as it is by a cap."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 6, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", skip_reason="check_failed")
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=55))) == 1
+    assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=65))] == [None, 2]
+
+
 def test_a_reoffer_waits_while_another_run_holds_the_lock(tmp_path, monkeypatch):
     """When a limit lifts, the slots it held run one after another, not under each other."""
     _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))

@@ -801,7 +801,8 @@ def test_the_reasons_offered_again_are_ones_the_ledger_can_hold() -> None:
     from scout.scripts import budget_check
 
     assert st.REOFFER_BUDGET_REASONS < health.BUDGET_SKIP_REASONS
-    assert {budget_check.USAGE_LIMIT, budget_check.RATE_LIMIT, budget_check.RECENT_FAILURE} == st.REOFFER_BUDGET_REASONS
+    lifts = {budget_check.USAGE_LIMIT, budget_check.RATE_LIMIT, budget_check.RECENT_FAILURE}
+    assert lifts | {health.BUDGET_CHECK_FAILED} == st.REOFFER_BUDGET_REASONS
     assert budget_check.COST_CAP in health.BUDGET_SKIP_REASONS - st.REOFFER_BUDGET_REASONS
     assert _dt.timedelta(minutes=budget_check.DEFAULT_FAILURE_BACKOFF_MIN) == st._DEFAULT_BUDGET_BACKOFF
 

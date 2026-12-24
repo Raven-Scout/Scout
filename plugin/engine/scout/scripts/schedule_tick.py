@@ -120,7 +120,9 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
-REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure"})  # budget_check's codes
+# budget_check's codes, and the runners' own for a check that crashed or never started (check_failed),
+# offered again after the same backoff as a recent failure.
+REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=int_default("budget.failure_backoff_minutes"))
@@ -497,7 +499,8 @@ def _clears_at(
         return row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
         return None
-    clears = row.finished_at + budget_backoff() * (1 if row.skip_reason == "recent_failure" else 2)
+    # A check that crashed (check_failed) waits as a recent failure does.
+    clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":
         from scout.health import usage_pause
 

@@ -52,6 +52,7 @@ SKIP_OUTCOMES = frozenset(
 GATES_SKIP = "skipped_gates"
 # A run skipped because the write sandbox expected on this machine couldn't be set up (spec 2026-11-15 §8).
 SANDBOX_SKIP = "skipped_sandbox"
+BUDGET_SKIP = "skipped_budget"
 # A run skipped because `scoutctl agent-runtime check` refused its agent runtime (spec 2026-11-13 §8.3).
 RUNTIME_SKIP = "skipped_runtime"
 # A vault linked to Agnes skips a run it can't take the Repository Writer Lease
@@ -452,7 +453,10 @@ _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
 # The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
-BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"})
+BUDGET_CHECK_FAILED = "check_failed"  # the check crashed or never started: it decided nothing
+BUDGET_SKIP_REASONS = frozenset(
+    {"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", BUDGET_CHECK_FAILED}
+)
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
@@ -1034,6 +1038,7 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(gates_findings(rows, vault=vault))
     findings.extend(runtime_findings(rows, vault=vault))
     findings.extend(hook_timeout_findings(rows, vault=vault))
+    findings.extend(budget_check_findings(rows, vault=vault))
     findings.extend(sandbox_findings(rows, vault=vault))
     findings.extend(integrity_findings(rows, vault=vault, now=now))
     findings.extend(broker_findings(rows, vault=vault))
@@ -1318,6 +1323,37 @@ def _trailing_sandbox_skips(rows: list[OutcomeRow]) -> list[OutcomeRow]:
             break
         streak.append(r)
     return streak[::-1]
+
+
+def budget_check_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Runs skipped because the budget check itself failed, not because it said no. Any other budget skip, or a run,
+    means the check works again."""
+    streak: list[OutcomeRow] = []
+    for r in reversed(rows):
+        if r.outcome == BUDGET_SKIP and r.skip_reason == BUDGET_CHECK_FAILED:
+            streak.append(r)
+        elif r.outcome == BUDGET_SKIP or r.outcome not in SKIP_OUTCOMES:
+            break
+    if not streak:
+        return []
+    log = _run_log(vault, streak[0])
+    return [
+        Finding(
+            id="runs.budget_check_failed",
+            severity="red",
+            since=streak[-1].finished_at,
+            summary=(
+                f"{last_runs_were_skipped(len(streak))}: the check that keeps runs within your budget didn't work, "
+                "and Scout runs nothing it couldn't check."
+            ),
+            fix=(
+                "Run `scoutctl budget check --verbose` to see the error; the run log has it too. If scoutctl itself "
+                "is missing or broken: `scoutctl bootstrap doctor`, or /scout-update."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
 
 
 # Why the newest run went without the write sandbox: (severity, what happened, what to do).

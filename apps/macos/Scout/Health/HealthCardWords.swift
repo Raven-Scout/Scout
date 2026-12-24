@@ -142,6 +142,8 @@ nonisolated enum HealthPlainWords {
         "lease.unavailable": Form(title: "Runs are being skipped because Scout couldn't get its turn to write your shared notes",
                                   line: "Runs start again by themselves once the connection is back. Check this Mac's network.",
                                   offer: .checkAgain),
+        "runs.budget_check_failed": Form(title: "Runs are being skipped because Scout can't check your budget",
+                                         line: "Claude can find out why.", offer: .fixWithClaude),
         "schedule.unreadable": Form(title: "Your schedules have a mistake, so no scheduled run starts",
                                     line: "Claude can find it and fix it.", offer: .fixWithClaude),
         "lane.silent": Form(title: "One kind of scheduled run hasn't saved any work for days",

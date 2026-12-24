@@ -88,6 +88,7 @@ _TABLE: dict[str, _Rule] = {
     "runs.failed_today": (FYI, INVESTIGATE),
     "runs.recurring": (FIX, INVESTIGATE),
     "runs.hollow_ok": (FIX, INVESTIGATE),
+    "runs.budget_check_failed": (BROKEN, INVESTIGATE),
     "lock.skips": (FIX, INVESTIGATE),
     "lease.unavailable": ((BROKEN, FYI), CHECK_AGAIN),
     "lease.held": (FYI, None),

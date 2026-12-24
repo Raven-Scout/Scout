@@ -68,6 +68,7 @@ struct HealthCardWordsTests {
         "auth.expired", "auth.login_ending", "auth.token_unreadable", "auth.token_expiring",
         "connectors.unavailable", "connectors.off_by_token", "agent_runtime.signed_out",
         "runs.failing", "runs.failed_today", "runs.hollow_ok", "runs.paused", "runs.recurring", "session.no_progress",
+        "runs.budget_check_failed",
         "schedule.unreadable", "lock.skips", "lease.unavailable", "lane.silent:scout", "lane.dark:research", "config.unreadable",
         "gates.probe_unsafe", "gates.not_loaded", "sandbox.failed", "runs.unsandboxed", "runs.broker_unavailable",
         "run.integrity_restored", "run.integrity_unchecked",
