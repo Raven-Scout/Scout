@@ -2000,6 +2000,21 @@ def test_the_owners_session_may_call_the_labs_owner_verbs(vault: Path) -> None:
     assert _decision(vault, "Bash", {"command": "scripts/scoutctl lab approve t1 --author alex"}, env=owner) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "scripts/scoutctl lab sources backfill --apply",
+        "scripts/scoutctl lab sources --vault . backfill --apply",
+        "scripts/scoutctl lab --vault . sources backfill --apply",
+        "python3 -m scout lab sources backfill --apply",
+    ],
+)
+def test_the_hook_denies_apply_only(vault: Path, command: str) -> None:
+    assert "never acts as the owner in the Lab" in _denied(_bash(vault, command)), command
+    plan = command.removesuffix(" --apply")
+    assert _bash(vault, plan) is None, plan
+
+
 # --- the Lab's weights cache (review of #831) -----------------------------------------------------------------
 # The supervisor fetches into it unsandboxed, as the owner, following nothing a run could plant: a run writes none of
 # it (a link planted there aimed the fetch at the owner's agent settings; an edited index.json swaps the weights).

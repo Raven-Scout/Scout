@@ -27,6 +27,7 @@ evidence_app = typer.Typer(help="A thread's evidence list.", no_args_is_help=Tru
 timeline_app = typer.Typer(help="A thread's timeline.", no_args_is_help=True)
 experiment_app = typer.Typer(help="Experiments on a thread.", no_args_is_help=True)
 migration_app = typer.Typer(help="The one-time move from the research queue onto the Lab.", no_args_is_help=True)
+sources_app = typer.Typer(help="The notes past findings rest on.", no_args_is_help=True)
 app.add_typer(question_app, name="question")
 app.add_typer(understanding_app, name="understanding")
 app.add_typer(standing_app, name="standing")
@@ -34,6 +35,7 @@ app.add_typer(evidence_app, name="evidence")
 app.add_typer(timeline_app, name="timeline")
 app.add_typer(experiment_app, name="experiment")
 app.add_typer(migration_app, name="migration")
+app.add_typer(sources_app, name="sources")
 
 _HANDLE_RE = HANDLE_RE
 _RESERVED_HANDLE = RESERVED_HANDLE
@@ -480,6 +482,42 @@ def cli_migration_finish(ctx: typer.Context) -> None:
 
     state = migration.finish(_vault(ctx))
     typer.echo(f"ok lab migration finished ({plural.count(len(state.proposals), 'proposal')})")
+
+
+# --- sources ---------------------------------------------------------------------------
+
+
+@sources_app.command("backfill")
+def cli_sources_backfill(
+    ctx: typer.Context,
+    apply: bool = typer.Option(False, "--apply", help="Write the bullets (the owner's; without it, only the plan)."),
+) -> None:
+    """Link past findings to their notes, from git: an Evidence bullet for each research-run entry without one.
+
+    The notes are those the entry's commit changed that the thread's Evidence names. One to three are written;
+    with none, or four or more, the entry is left alone. Makes no commit.
+    """
+    from scout.lab import backfill
+
+    vault = _vault(ctx)
+    if not _labels(vault, None)[1]:
+        raise LabError("`lab sources backfill` names private threads' notes; this reader may not see them")
+    matches = backfill.plan(vault)
+    for match in matches:
+        why = {"write": "", "none": "no match", "many": "too many: "}[match.state]
+        line = f"{match.slug}  {match.stamp}  {why}{', '.join(match.notes)}"
+        if match.private:
+            line += f" ({plural.count(match.private, 'private note')} skipped)"
+        typer.echo(line)
+    states = [match.state for match in matches]
+    typer.echo(
+        f"{states.count('write')} to write, {states.count('none')} with no match, {states.count('many')} with too many"
+    )
+    if not apply:
+        typer.echo("Nothing changed. Add --apply to write.")
+        return
+    written = backfill.apply(vault, matches)
+    typer.echo(f"Wrote {plural.count(written, 'entry', 'entries')}.")
 
 
 # --- questions, understanding, evidence, timeline --------------------------------------

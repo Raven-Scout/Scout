@@ -683,9 +683,10 @@ def _python_scout_reads(name: str, args: list[str], stdin: list[str]) -> list[st
 
 
 def _lab_owner_verb(name: str, args: list[str]) -> bool:
-    """``scoutctl lab approve|reject|pause|resume|close|reopen|veto``, ``lab experiment stop``, or ``lab comment``
-    with any ``--author`` that isn't exactly ``scout`` (or none at all), by any path to scoutctl or as ``python -m
-    scout``. ``--vault`` and its value are skipped wherever they come.
+    """``scoutctl lab approve|reject|pause|resume|close|reopen|veto``, ``lab experiment stop``, ``lab sources
+    backfill --apply`` (without the flag it only reads), or ``lab comment`` with any ``--author`` that isn't exactly
+    ``scout`` (or none at all), by any path to scoutctl or as ``python -m scout``. ``--vault`` and its value are
+    skipped wherever they come.
 
     Every author token counts, in both spellings (``--author X``, ``--author=X``), wherever it sits: Typer keeps the
     last value of a repeated option, and an option that takes a value swallows the next token even when it looks like
@@ -714,6 +715,8 @@ def _lab_owner_verb(name: str, args: list[str]) -> bool:
         return False
     if words[1] in _LAB_OWNER_VERBS or words[1:3] == ["experiment", "stop"]:
         return True
+    if words[1:3] == ["sources", "backfill"]:
+        return "--apply" in rest
     return words[1] == "comment" and (not authors or any(a != "scout" for a in authors))
 
 
