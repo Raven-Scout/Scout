@@ -116,6 +116,22 @@ def _git_deleted_in(vault: Path, rel: str) -> str | None:
     return proc.stdout.strip() or None
 
 
+def _check_vault_history(*, vault: Path) -> list[str]:
+    """The vault is no git repo: runs can't save what they write, and there is no history to undo from.
+
+    Setup makes the repo (``bootstrap._stage_git_init``) but goes on without git, so this is where a
+    vault made on a host with no git says so. A warning, not an error: an error would hold every
+    self-update of a vault that has run like this for a while.
+    """
+    if (vault / ".git").exists():
+        return []
+    return [
+        "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing when it "
+        "was set up. Runs can't save their changes, and nothing can be undone. Install git (on a Mac: "
+        "xcode-select --install), then run `/scout-update` (or `scoutctl bootstrap upgrade`), which starts the history"
+    ]
+
+
 def _missing_brain_warning(vault: Path, name: str) -> str:
     """A live brain file is missing. Upgrades write it from the assembly, so say so, and say
     when the vault's git history shows someone deleted it (a deletion doesn't switch a run off)."""
@@ -2070,6 +2086,8 @@ def run_doctor(
             errors.append(f"cat-1 file missing: {rel}")
         elif path.stat().st_size == 0:
             errors.append(f"cat-1 file empty: {rel}")
+
+    warnings.extend(_check_vault_history(vault=vault))
 
     # Snapshots present?
     snapshot_dir = vault / ".scout-state" / "last-assembled"

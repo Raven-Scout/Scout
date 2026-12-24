@@ -374,6 +374,12 @@ def _float_ok(text: str, *, allow_blank: bool) -> bool:
         return False
 
 
+_CONNECTOR_HINTS = {
+    DetectStatus.NEEDS_AUTH: " (sign in through /mcp in Claude Code)",
+    DetectStatus.NOT_CONNECTED: " (not connected in Claude yet)",
+}
+
+
 def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers) -> None:
     if opts.connectors is not None:
         a.connectors = {c.strip() for c in opts.connectors.split(",") if c.strip()}
@@ -386,7 +392,7 @@ def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers
                 p.say("Connected tools:")
                 for i, k in enumerate(names, 1):
                     mark = "✓" if k in a.connectors else ("?" if dets[k].status is DetectStatus.UNKNOWN else "✗")
-                    hint = " (sign in through /mcp in Claude Code)" if dets[k].status is DetectStatus.NEEDS_AUTH else ""
+                    hint = _CONNECTOR_HINTS.get(dets[k].status, "")
                     p.say(f"  {i} [{mark}] {k}{hint}")
                 raw = p.ask("Toggle by number, or press enter to continue")
                 if not raw:

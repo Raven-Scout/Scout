@@ -325,6 +325,8 @@ nonisolated enum HealthPlainWords {
                                       line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.protection": Form(title: "Scout's protection for scheduled runs needs a look",
                                   line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
+        "doctor.no-history": Form(title: "Your Scout folder keeps no history of changes",
+                                  line: "Apple's free developer tools were probably missing when Scout set the folder up. Once they're installed, Scout can start the history. How is under Technical details."),
         "doctor.leftover-backup": Form(title: "An update left a backup copy of one of your run scripts behind",
                                        line: "Nothing is broken. It can go once you've checked you don't need it."),
         // The engine's run-health check itself failed: what failed is under Technical details.
@@ -347,6 +349,7 @@ nonisolated enum HealthPlainWords {
         ("", ["scheduled runs are skipped until"], "doctor.protection-off"),
         ("run sandbox", [], "doctor.protection"),
         ("the last scheduled run ran without the write sandbox", [], "doctor.protection"),
+        ("the scout folder keeps no history", [], "doctor.no-history"),
         ("runner backup present:", [], "doctor.leftover-backup"),
         ("run health could not be evaluated", [], "health.unavailable"),
     ]
@@ -370,6 +373,7 @@ nonisolated enum HealthPlainWords {
         "privacy.runner_no_reader": "privacy.runner-no-reader",
         "gates.probe": "doctor.protection-off",
         "sandbox.status": "doctor.protection",
+        "install.vault_history": "doctor.no-history",
         "install.runner_backup": "doctor.leftover-backup",
     ]
 
