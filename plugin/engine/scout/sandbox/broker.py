@@ -24,8 +24,8 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
   refuses the ``.git/config`` a clone writes. Never queued.
 - ``scoutctl kb delta`` and ``scoutctl kb git …`` hand over to the ``kb`` verb (:mod:`scout.sandbox.kb_broker`): the
   broker runs the same ``scoutctl kb`` command outside the sandbox, with the run's reader and vault, up to
-  ``kb_broker.SLOTS`` at once in worker threads, and replies with its whole output after the reply's line. Never
-  queued.
+  ``kb_broker.SLOTS`` at once in worker threads (and one question of the hooks' more), and replies with its whole
+  output after the reply's line. Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -1267,6 +1267,11 @@ class Broker:
     kb_slots: threading.BoundedSemaphore = field(
         default_factory=lambda: threading.BoundedSemaphore(_kb_slot_count()), repr=False, compare=False
     )
+    # One more, for the hooks' label questions alone (kb_broker.asks_label): the run's own long kb calls never keep a
+    # hook, which waits seconds, from its answer.
+    label_slot: threading.BoundedSemaphore = field(
+        default_factory=lambda: threading.BoundedSemaphore(1), repr=False, compare=False
+    )
     # Set by `serve` as it ends: a kb command still running is stopped (it is a process of its own, so it would go on).
     stopping: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
 
@@ -1702,10 +1707,11 @@ def _answer(conn: socket.socket, broker: Broker, workers: list[threading.Thread]
         req = None
     else:
         if workers is not None and _kb_verb(req):
-            if not broker.kb_slots.acquire(blocking=False):
+            slot = _free_slot(broker, req)
+            if slot is None:
                 reply = Reply(1, "kb failed [busy]: this run's other kb calls are still running; ask again\n")
             else:
-                return _start_worker(conn, broker, req, workers, broker.kb_slots)
+                return _start_worker(conn, broker, req, workers, slot)
         elif workers is not None and _engine_verb(req):
             if broker.engine_slot.acquire(blocking=False):
                 worker = threading.Thread(
@@ -1739,6 +1745,14 @@ def _kb_slot_count() -> int:
     from scout.sandbox import kb_broker
 
     return kb_broker.SLOTS
+
+
+def _free_slot(broker: Broker, req: Mapping[str, Any]) -> threading.BoundedSemaphore | None:
+    """A slot for the kb call ``req``, taken; None when there is none. A label question tries its own first."""
+    from scout.sandbox import kb_broker
+
+    slots = [broker.label_slot, broker.kb_slots] if kb_broker.asks_label(req) else [broker.kb_slots]
+    return next((slot for slot in slots if slot.acquire(blocking=False)), None)
 
 
 def _start_worker(

@@ -429,6 +429,24 @@ if [ -n "$BROKER_DIR" ]; then
     unset broker_rc BROKER_PROFILE
 fi
 
+# GIT SIGN-IN. No phase needs git over the network, and the run brokers clone and
+# stage engine changes from outside the run. So what each attempt starts under
+# (SANDBOX, here on) also sets git's own configuration, read after the config
+# files: an empty credential.helper clears the helpers they name, password
+# prompts and ssh are off, and the ordinary push addresses get a scheme no
+# transport serves. GIT_CONFIG_PARAMETERS would be read after these, so an
+# inherited one is dropped. Only the attempt gets this: the brokers, the drain
+# and `budget record-attempt` keep the runner's environment.
+RUN_GIT=(-u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_CONFIG_PARAMETERS GIT_TERMINAL_PROMPT=0)
+GIT_N="$GIT_CONFIG_COUNT"
+for setting in credential.helper= core.askPass=/usr/bin/false core.sshCommand=/usr/bin/false \
+    url.scout-run-no-push://.pushInsteadOf={https://,http://,ssh://,git://,git@}; do
+    RUN_GIT+=("GIT_CONFIG_KEY_$GIT_N=${setting%%=*}" "GIT_CONFIG_VALUE_$GIT_N=${setting#*=}")
+    GIT_N=$((GIT_N + 1))
+done
+SANDBOX=(/usr/bin/env "${RUN_GIT[@]}" "GIT_CONFIG_COUNT=$GIT_N" ${SANDBOX[@]+"${SANDBOX[@]}"})
+unset RUN_GIT GIT_N setting
+
 # ATTEMPT COST (#561). The budget gate runs once, before this wrapper, and the
 # runner's cost row lands after it, so a failed attempt's spend was invisible to
 # the gate and a retry got the full --max-budget-usd again. After every failed

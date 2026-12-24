@@ -40,8 +40,9 @@ def vault(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     # A folder of its own, not under tmp_path: the `..` cases look at the links in every folder above the vault,
     # and pytest leaves a `<test name>current` link per test name in the xdist worker's folder above tmp_path,
     # thousands by the end of a full run, which sends those cases to Python past the filter's bound
-    # (LINK_SCAN_MAX) whether or not the shell would have found the link.
-    root = Path(tempfile.mkdtemp(prefix="scout-links-")).resolve()
+    # (LINK_SCAN_MAX) whether or not the shell would have found the link. Nor under $TMPDIR, which on a Mac in
+    # use can be crowded enough to time these cases out.
+    root = Path(tempfile.mkdtemp(prefix="scout-links-", dir="/tmp")).resolve()
     try:
         v = root / "home" / "Vault"
         for rel, text in {

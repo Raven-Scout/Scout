@@ -454,6 +454,42 @@ def test_more_kb_calls_than_slots_are_answered_busy(
     assert got["first"].exit == 0
 
 
+def test_a_label_question_is_answered_while_the_runs_own_calls_hold_every_slot(
+    vault: Path, broker_dir: Path, keep_signals: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(broker, "PARENT_POLL_S", 0.2)
+    pidfile = _slow_lint(vault, monkeypatch)
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    b = broker.Broker(vault=vault, env=env, run_id=broker_dir.name, kb_slots=threading.BoundedSemaphore(1))
+    got: dict[str, Any] = {}
+
+    def client(sock: str) -> None:
+        lint = subprocess.Popen([sys.executable, "-c", CLIENT, sock, json.dumps(_req(["lint"], ["--report"]))])
+        got["started"] = _until(pidfile.exists, 30)
+        ask = lambda path, argv: broker.call(sock, _req(path, argv), timeout=30, cap=1 << 20)  # noqa: E731
+        got["read"] = ask(["git", "head"], [])
+        got["labels"] = [ask(["label"], ["--", PRIYA]) for _ in range(2)]  # the second: the first gave it back
+        lint.kill()
+        lint.wait()
+
+    _serve(vault, broker_dir, b, client)
+    assert got["started"] and "busy" in got["read"].stderr
+    assert [(r.exit, json.loads(r.out_bytes)["visible"]) for r in got["labels"]] == [(0, True)] * 2
+
+
+@pytest.mark.parametrize("path", [["label", "x"], "label", ["lint"], None, [["label"]]])
+def test_only_a_label_question_takes_the_labels_slot(vault: Path, path: Any) -> None:
+    b = broker.Broker(vault=vault, env={}, run_id="r", kb_slots=threading.BoundedSemaphore(1))
+    assert broker._free_slot(b, _req(path, [])) is b.kb_slots
+    assert broker._free_slot(b, _req(path, [])) is None
+    assert broker._free_slot(b, _req(["label"], [])) is b.label_slot
+
+
+def test_a_second_label_question_takes_a_slot_of_the_others(vault: Path) -> None:
+    b = broker.Broker(vault=vault, env={}, run_id="r", kb_slots=threading.BoundedSemaphore(1))
+    assert [broker._free_slot(b, _req(["label"], [])) for _ in range(3)] == [b.label_slot, b.kb_slots, None]
+
+
 def _slow_lint(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """``kb lint`` never ends by itself here, every other verb is the real one, and both run without a sandbox.
     Returns the file a running lint's process id is written to."""
@@ -499,9 +535,11 @@ def test_a_killed_clients_command_is_stopped_and_a_label_question_is_answered(
 ) -> None:
     monkeypatch.setattr(broker, "PARENT_POLL_S", 0.2)
     pidfile = _slow_lint(vault, monkeypatch)
-    # One slot: the label question is answered only if the killed client's command gave it back.
+    # One slot, and the label questions' own is taken: the question is answered only if the killed client's command
+    # gave its slot back.
     env = {**os.environ, "SCOUT_READER": "autonomous"}
     b = broker.Broker(vault=vault, env=env, run_id=broker_dir.name, kb_slots=threading.BoundedSemaphore(1))
+    assert b.label_slot.acquire(blocking=False)
     got: dict[str, Any] = {}
 
     def client(sock: str) -> None:
@@ -744,11 +782,11 @@ def test_check_outbound_through_the_broker_answers_as_in_session(vault: Path, tm
     from scout.kb.outbound import cmd_check_outbound
 
     env = {**os.environ, "SCOUT_READER": "autonomous"}
-    title = "Sam C"  # sam.md (private) is titled after a person: a draft naming them is held back
-    for text in ("Weekly update: all good.\n", f"Lunch with {title} went well.\n"):
+    for text, code in (("Weekly update: all good.\n", 0), ("Lunch with [[sam]] went well.\n", 1)):  # sam.md is private
         draft = tmp_path / "draft.md"
         draft.write_text(text)
         here = cmd_check_outbound(vault, "autonomous", str(draft), "slack")
+        assert here.code == code
         req = _req(["check-outbound"], ["--surface", "slack", "--json", "--", "-"], stdin=text)
         result = kb_broker.run_verb(vault, env, req, "run-1", profile=None)
         assert result.exit == here.code and json.loads(result.stdout) == here.data, result.stderr
