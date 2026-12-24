@@ -24,7 +24,8 @@
 # run queue starts the run again: #936), skipped_budget (the budget check said no),
 # skipped_redundant, skipped_gates (the gate probe found claude not loading
 # Scout's privacy hooks), skipped_sandbox (the write sandbox expected here couldn't be set up),
-# skipped_runtime (`scoutctl agent-runtime check` refused the run's agent runtime, spec 2026-11-13 §8.3),
+# skipped_runtime (`scoutctl agent-runtime check` refused the run's agent runtime, spec 2026-11-13 §8.3, or
+# `agent-runtime exec` did when the session was due to start: scout-lock.sh's scout_session_refused),
 # gates_unsafe_endpoint / gates_unsafe_launcher (the probe couldn't be
 # run safely; recorded as skipped_gates with that failure_class), or a Repository Writer Lease skip of a vault linked to
 # Agnes (R2): lease_held (Agnes holds the lease) or lease_unavailable (Agnes
@@ -79,6 +80,9 @@ AUTH_RE='^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API
 # would ever have ended a working session.
 START_SEEN_RE='^=== Scout session start: .* within [0-9]+ s of awake time'
 START_LATE_RE='^=== Scout session start watch: .* would have stopped this attempt'
+# Why `scoutctl agent-runtime check` (or the runner) refused the run: `[scout:agent-runtime] <code>: <reason>`.
+# Only the code goes into the ledger row (runtime_refusal); run health has the words for it.
+RUNTIME_REFUSAL_RE='^\[scout:agent-runtime\] [a-z][a-z0-9_]*: '
 
 # bounded <seconds> <out-file> <command…> — run it with its output in the file, and stop it at the limit: TERM, which
 # lets it stop what it started, then KILL 3 s later. Sets BOUNDED_RC (its exit code), BOUNDED_STOPPED (1 when it was
@@ -128,6 +132,8 @@ classify_failure() {
     fi
     [ -z "$out_file" ] || rm -f "$out_file" 2>/dev/null || true
     if [ -n "$klass" ]; then echo "$klass"; return; fi
+    # A model on this machine: a 401 in this log is its own server's, never the Claude login's.
+    if [ "${SCOUT_AGENT_RUNTIME:-}" = "claude-code-local" ]; then echo "engine_unreachable"; return; fi
     # Cloudflare's challenge page also opens "Failed to authenticate.", but the edge refused that request, not the login.
     tail_txt="$(tail -c 20000 "$log" 2>/dev/null | grep -vF 'Attention Required! | Cloudflare' || true)"
     if grep -qE "$AUTH_RE" <<<"$tail_txt"; then echo "oauth_expired"; return; fi
@@ -246,6 +252,11 @@ cmd_record() {
         grep -qE "$START_LATE_RE" <<<"$start_txt" && start_late=1
     fi
 
+    local runtime_refusal=""
+    if [ "$outcome" = "skipped_runtime" ] && [ -n "$log" ] && [ -f "$log" ]; then
+        runtime_refusal="$(grep -E "$RUNTIME_REFUSAL_RE" "$log" 2>/dev/null | tail -n 1 | sed -E 's/^\[scout:agent-runtime\] ([a-z0-9_]+): .*/\1/' || true)"
+    fi
+
     read -r commits newest <<<"$(measure_commits "$started" "$finished")" || true
     [ "$newest" = "-" ] && newest=""
 
@@ -259,6 +270,7 @@ cmd_record() {
 
     mkdir -p "$LOG_DIR"
     SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" SCOUT_RUN_EVENTS="$run_events" \
+    SCOUT_RUNTIME_REFUSAL="$runtime_refusal" \
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
 import json, os, re, sys
@@ -303,6 +315,10 @@ if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", agent_runtime):
 # resolve one, #652 S7); left out when it ran where it was set to, and for rows from older runners.
 if os.environ.get("SCOUT_AGENT_RUNTIME_FALLBACK", "") == "resolve_failed":
     row["agent_runtime_fallback"] = "resolve_failed"
+# Why the runtime was refused, as a code (skipped_runtime only); left out when the log names none.
+refusal = os.environ.get("SCOUT_RUNTIME_REFUSAL", "")
+if outcome == "skipped_runtime" and re.fullmatch(r"[a-z][a-z0-9_]{0,40}", refusal):
+    row["runtime_refusal"] = refusal
 runner = os.environ.get("SCOUT_RUNNER_KIND")
 if runner in ("scout", "dreaming", "research", "respond"):
     row["runner"] = runner

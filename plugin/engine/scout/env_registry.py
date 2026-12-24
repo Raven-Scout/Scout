@@ -763,6 +763,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/run-outcome.sh.tmpl",),
     ),
     _v(
+        "SCOUT_RUNTIME_REFUSAL",
+        (
+            "The code of the last `[scout:agent-runtime]` refusal in the run log. run-outcome.sh passes it to its"
+            " ledger writer as `runtime_refusal` (`skipped_runtime` rows only)."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_RUN_AWAKE_S",
         (
             "The session's length in awake seconds, computed by the run script and recorded as `awake_s` in the "
@@ -1169,6 +1179,14 @@ REGISTRY: tuple[EnvVar, ...] = (
 
 EXTERNAL: dict[str, str] = {
     "ANTHROPIC_API_KEY": "Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`).",
+    "ANTHROPIC_AUTH_TOKEN": (
+        "A Claude Code bearer token. A `claude-code-local` session must not carry it: the local runtime removes it "
+        "and refuses to start one that has it (`agent_runtimes/local_endpoint.py`)."
+    ),
+    "ANTHROPIC_BASE_URL": (
+        "Where Claude Code sends its model requests. The `claude-code-local` runtime sets it to the vault's "
+        "loopback model server and refuses any other address (`agent_runtimes/local_endpoint.py`)."
+    ),
     "AWS_CONFIG_FILE": "The AWS CLI's config file: the run gates protect the file it names.",
     "AWS_SHARED_CREDENTIALS_FILE": "The AWS CLI's credentials file: the run gates protect the file it names.",
     "CLAUDE_CODE_OAUTH_TOKEN": (
@@ -1263,6 +1281,10 @@ NOT_ENV: dict[str, str] = {
     "SCOUT_LEASE_SKIP": (
         "A shell variable `scout_lease_acquire` (in the sourced `scout-lock.sh`) sets for the run script that "
         "sourced it; never exported."
+    ),
+    "SCOUT_RUN_OUTCOME": (
+        "A shell variable the sourced `scout-lock.sh` sets for the run script: the outcome of a run it skipped, "
+        "for the run's ledger row; empty at the start and never exported."
     ),
 }
 """``SCOUT_*`` names in the code that are not environment variables: name -> what they are."""

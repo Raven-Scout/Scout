@@ -84,6 +84,8 @@ RULES: tuple[Rule, ...] = (
     ),
     # -- warnings (Appendix A.3) --------------------------------------------------------------------------------
     _rule("install.brain_missing", W, r"^brain file missing", hg.FIX, hg.UPDATE_SCOUT),
+    # Its fix re-runs the vault upgrade, which starts the history once git is there.
+    _rule("install.vault_history", W, r"^the Scout folder keeps no history", hg.FIX, hg.REPAIR_ENGINE),
     _rule("install.snapshot", W, r"^snapshot missing", hg.FIX, hg.UPDATE_SCOUT),
     _rule(
         "install.sidecar",

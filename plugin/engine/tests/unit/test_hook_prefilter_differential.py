@@ -54,6 +54,10 @@ and pins the widening, and ``test_kb_read_gate_clobber_negation_links.py`` holds
 A fourth: in a vault with a ``knowledge-base/from-agents/`` folder every Read of a run reaches Python
 (``has_agent_notes``), which refuses a note there the owner hasn't accepted. The world here has no such folder, so
 the corpus decides as before; ``test_unaccepted_notes.py`` holds that one.
+
+A fifth: outbound-gate's matcher takes every MCP tool, and a tool whose name says it only reads leaves in the shell
+(``names_a_clear_read``). No case here names such a tool, so the corpus decides as before;
+``test_hooks_outbound_gate.py`` runs one table of names through the matcher, the filter and the Python rule.
 """
 
 from __future__ import annotations
@@ -89,6 +93,8 @@ ENTRIES: dict[str, tuple[str, str]] = {
     "shared-read-record": ("PostToolUse", "^mcp__.+__(shared_with_me|"),
     "front-page-reads": ("PostToolUse", "Write|Edit|MultiEdit"),
 }
+# The matchers that changed since the reference: an entry of hooks.json now, by its whole matcher.
+MATCHERS_NOW = {"outbound-gate": "^mcp__.+__.*$"}
 
 # Cases where the new command is meant to differ from the old one: {case id: reason}. Empty on purpose.
 INTENDED_DIFFERENCES: dict[str, str] = {}
@@ -1096,10 +1102,11 @@ class Case(NamedTuple):
     shell: str = "/bin/sh"  # by path: a case may run with a PATH that has no sh
 
 
-def _commands(path: Path) -> dict[str, str]:
+def _commands(path: Path, matchers: dict[str, str]) -> dict[str, str]:
     hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
     out = {}
     for name, (event, matcher) in ENTRIES.items():
+        matcher = matchers.get(name, matcher)
         (entry,) = [
             e
             for e in hooks[event]
@@ -1110,8 +1117,8 @@ def _commands(path: Path) -> dict[str, str]:
     return out
 
 
-OLD = _commands(OLD_HOOKS)
-NEW = _commands(NEW_HOOKS)
+OLD = _commands(OLD_HOOKS, {})
+NEW = _commands(NEW_HOOKS, MATCHERS_NOW)
 
 
 class World:
@@ -2234,7 +2241,7 @@ def test_each_entry_names_its_filter_and_the_hook_it_may_start() -> None:
     filters = [
         line[:-1] for line in script.splitlines() if line.endswith(")") and line[:1].isalpha() and " " not in line
     ]
-    assert sorted(filters) == sorted([*ENTRIES, "print-bash-pattern"])
+    assert sorted(filters) == sorted([*ENTRIES, "print-bash-pattern", "print-outbound-patterns"])
 
 
 def test_the_script_ships_inside_the_plugin_and_is_executable() -> None:

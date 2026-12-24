@@ -30,12 +30,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout import paths
+from scout.typed_config import BY_KEY, int_default
 
 MiB = 1024 * 1024
-DEFAULT_MB = 4
+# logs.max_mb's default and range are scout.typed_config.SCHEMA's (#943); read here by line, no link followed.
+_SETTING = BY_KEY["logs.max_mb"]
+DEFAULT_MB = int_default("logs.max_mb")
 # At most 7: the tracker and its copy (about twice the cap) then stay within what a reader reads
 # (jsonl_log.MAX_READ_BYTES, 16 MiB), so a reader that reads "every row" does.
-MIN_MB, MAX_MB = 1, 7
+MIN_MB, MAX_MB = int(_SETTING.low or 0), int(_SETTING.high or 0)
 MIN_BYTES = MIN_MB * MiB
 
 TRACKER = "usage-tracker.jsonl"

@@ -1,4 +1,4 @@
-# Declarative probe registry for /scout-setup connector detection.
+# Declarative probe registry for connector detection (setup, `scoutctl connectors detect`).
 # When MCP namespaces shift, update this file (no wizard prose changes needed).
 
 slack:
@@ -18,9 +18,12 @@ email:
   fallbacks: []
 # Like Slack: the local Claude Code plugin first, then the claude.ai connector —
 # the one scheduled runs use and connector health tracks (mcp:claude_ai_Linear).
+# Each by its current tool name, then by the older one some installs still have.
 linear:
-  primary: mcp__plugin_linear_linear__list_teams
+  primary: mcp__plugin_linear_linear__ListTeams
   fallbacks:
+    - mcp__plugin_linear_linear__list_teams
+    - mcp__claude_ai_Linear__ListTeams
     - mcp__claude_ai_Linear__list_teams
 github:
   primary: bash

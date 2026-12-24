@@ -42,15 +42,25 @@ from pathlib import Path
 from scout import events, paths, safe_write
 from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides
+from scout.typed_config import BY_KEY, bool_default, int_default
 
-# Defaults mirror heartbeat.sh constants so behavior is preserved when no
-# scout-config.yaml is present.
-DEFAULT_OFF_PEAK_START = 23
-DEFAULT_OFF_PEAK_END = 6
-DEFAULT_MIN_GAP_MINUTES = 120
-DEFAULT_OFF_PEAK_MIN_GAP_MINUTES = 240
-DEFAULT_DREAMING_SIGNAL_HOURS = 4
-DEFAULT_RESEARCH_MIN_GAP_HOURS = 24
+# Each knob's key, default, range and flat spelling are scout.typed_config.SCHEMA's (#943). Field name -> key.
+_SETTINGS = {
+    "off_peak_start": BY_KEY["off_peak.start"],
+    "off_peak_end": BY_KEY["off_peak.end"],
+    "min_gap_minutes": BY_KEY["heartbeat.min_gap_minutes"],
+    "off_peak_min_gap_minutes": BY_KEY["heartbeat.off_peak_min_gap_minutes"],
+    "dreaming_signal_hours": BY_KEY["heartbeat.dreaming_signal_hours"],
+    "research_min_gap_hours": BY_KEY["heartbeat.research_min_gap_hours"],
+    "dirty_tree_triggers": BY_KEY["heartbeat.dirty_tree_triggers"],
+}
+
+DEFAULT_OFF_PEAK_START = int_default("off_peak.start")
+DEFAULT_OFF_PEAK_END = int_default("off_peak.end")
+DEFAULT_MIN_GAP_MINUTES = int_default("heartbeat.min_gap_minutes")
+DEFAULT_OFF_PEAK_MIN_GAP_MINUTES = int_default("heartbeat.off_peak_min_gap_minutes")
+DEFAULT_DREAMING_SIGNAL_HOURS = int_default("heartbeat.dreaming_signal_hours")
+DEFAULT_RESEARCH_MIN_GAP_HOURS = int_default("heartbeat.research_min_gap_hours")
 
 EXIT_LAUNCHED = 0
 EXIT_SKIPPED = 0  # bash returns 0 on intentional skip too
@@ -61,39 +71,22 @@ _TRACKER_FILENAME = "usage-tracker.jsonl"
 # Every knob, with its inclusive range. Hours of the day go to 24 so an
 # "always off-peak" window (start 0, end 24) stays expressible.
 _INT_RANGES: dict[str, tuple[int, int]] = {
-    "off_peak_start": (0, 24),
-    "off_peak_end": (0, 24),
-    "min_gap_minutes": (0, 10080),
-    "off_peak_min_gap_minutes": (0, 10080),
-    "dreaming_signal_hours": (1, 720),
-    "research_min_gap_hours": (0, 720),
+    field_name: (int(s.low or 0), int(s.high or 0)) for field_name, s in _SETTINGS.items() if s.kind == "int"
 }
-_BOOL_FIELDS = frozenset({"dirty_tree_triggers"})
+_BOOL_FIELDS = frozenset(field_name for field_name, s in _SETTINGS.items() if s.kind == "bool")
 
 # The keys of the nested ``heartbeat:`` block, in documentation order.
-HEARTBEAT_KEYS = (
-    "min_gap_minutes",
-    "off_peak_min_gap_minutes",
-    "dreaming_signal_hours",
-    "research_min_gap_hours",
-    "dirty_tree_triggers",
-)
+HEARTBEAT_KEYS = tuple(s.key.split(".")[1] for s in _SETTINGS.values() if s.key.startswith("heartbeat."))
 
 # Flat spellings — back-compat with hand-made override files.
-_CONFIG_KEYS = {
-    "off_peak_start": "off_peak_start",
-    "off_peak_end": "off_peak_end",
-    **{key: key for key in HEARTBEAT_KEYS},
-}
+_CONFIG_KEYS = {alias: field_name for field_name, s in _SETTINGS.items() for alias in s.aliases if "." not in alias}
 
 # The nested shapes:
 #   off_peak:            heartbeat:
 #     start: 23            dreaming_signal_hours: 4
 #     end: 6               ...
 _NESTED_CONFIG_KEYS = {
-    ("off_peak", "start"): "off_peak_start",
-    ("off_peak", "end"): "off_peak_end",
-    **{("heartbeat", key): key for key in HEARTBEAT_KEYS},
+    (section, key): field_name for field_name, s in _SETTINGS.items() for section, key in [s.key.split(".")]
 }
 
 _TRUE = frozenset({"true", "yes", "on"})
@@ -115,7 +108,7 @@ class HeartbeatConfig:
     off_peak_min_gap_minutes: int = DEFAULT_OFF_PEAK_MIN_GAP_MINUTES
     dreaming_signal_hours: int = DEFAULT_DREAMING_SIGNAL_HOURS
     research_min_gap_hours: int = DEFAULT_RESEARCH_MIN_GAP_HOURS
-    dirty_tree_triggers: bool = True
+    dirty_tree_triggers: bool = bool_default("heartbeat.dirty_tree_triggers")
 
 
 def load_config(config_path: Path) -> HeartbeatConfig:

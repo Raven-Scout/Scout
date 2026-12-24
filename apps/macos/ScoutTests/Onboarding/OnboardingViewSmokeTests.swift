@@ -11,7 +11,7 @@ import Testing
 @MainActor
 @Suite("OnboardingView — smoke", .serialized)
 struct OnboardingViewSmokeTests {
-    enum Scenario: String, CaseIterable { case prerequisites, failedVault, connectors, ready }
+    enum Scenario: String, CaseIterable { case protectedFolder, prerequisites, failedVault, identity, connectors, signedOutConnectors, ready }
 
     func model(_ scenario: Scenario) -> OnboardingViewModel {
         let layout = EngineLayout(home: URL(fileURLWithPath: "/Users/alex"))
@@ -21,6 +21,16 @@ struct OnboardingViewSmokeTests {
             prerequisites: PrerequisiteChecker(runner: runner, layout: layout, resolveClaude: { _ in nil }, gitCandidates: [], uvCandidates: []),
             makeInstaller: { _ in nil }, handoff: { _ in }, appVault: URL(fileURLWithPath: "/Users/alex/Other"), onFinished: {})
         switch scenario {
+        case .protectedFolder:
+            m.vaultPath = "~/Documents/Scout"
+        case .identity:
+            m.step = .identity
+            m.dailyBudget = "ten"
+        case .signedOutConnectors:
+            m.step = .connectors
+            m.prerequisites = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: "2.1.259"), auth: .signedOut, git: .missing, uv: .missing)
+            m.detections = ["email": ConnectorDetection(status: .notConnected, needsUserInput: [], evidence: ""),
+                            "github": ConnectorDetection(status: .unavailable, needsUserInput: [], evidence: "")]
         case .prerequisites:
             m.step = .prerequisites
             m.prerequisites = Prerequisites(claude: .missing, auth: .unknown, git: .missing, uv: .missing)

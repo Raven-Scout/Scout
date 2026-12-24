@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from scout.agent_runtimes.base import AgentRuntime
+    from scout.agent_runtimes.consent import LocalTarget as _LocalTarget
     from scout.repo_sync import AgnesHost
     from scout.scripts.bootstrap import BootstrapConfig
 
@@ -343,10 +344,14 @@ def cli_sandbox_note_reads(
 ) -> None:
     """Count scheduled runs' reads of the vault's notes outside `scoutctl kb` (shadow), or stop counting (off).
 
-    Shadow refuses nothing. The counts name programs and kinds of store, never a note, and are a minimum: macOS doesn't
-    report every read, and a run can be missing altogether. While it is on, macOS's own system log on this Mac holds
-    the names of the files read; runs can't read that log. The owner only: a scheduled or engine-launched run is
-    refused (exit 2).
+    Shadow refuses nothing. For each run it saves how many reads there were, by kind of store and by file or listing,
+    along with the run's id and times, a status and fixed reasons (one can include an error's type), and the names of
+    programs installed in the Mac's usual program folders (anything else is `other`, and any Python is `python`). It
+    never saves a path, a note's name or a command.
+
+    The counts are a minimum: macOS doesn't report every read, and a run can be missing altogether. While it is on,
+    macOS's own system log on this Mac holds the names of the files read; runs can't read that log. The owner only: a
+    scheduled or engine-launched run is refused (exit 2).
     """
     import json
     import os
@@ -1717,18 +1722,23 @@ def kb_lint(
         _to_run_broker(repo=repo, lossless_rev=None if lossless_rev == "HEAD" else lossless_rev)
     reader = resolve_reader(None, os.environ)
     if lossless_rev or lossless_path:
+        from scout.kb.git_meta import readable_at
         from scout.kb.lossless import NoOldVersion, lossless_check
-        from scout.kb.privacy import under_from_agents
+        from scout.kb.read import UsageError
 
         if not (lossless_rev and lossless_path):
             print("--lossless-rev and --lossless-path go together", file=sys.stderr)
             raise typer.Exit(2)
-        if reader != "owner" and under_from_agents(os.path.normpath(lossless_path)):
-            print("--lossless-path: a run never rewrites an agent's note", file=sys.stderr)
-            raise typer.Exit(2)
         try:
-            missing = lossless_check(root, lossless_rev, lossless_path)
-        except NoOldVersion as e:
+            rel, rev = lossless_path, lossless_rev
+            if reader != "owner":
+                readable = readable_at(root, reader, lossless_path, lossless_rev)
+                if readable is None:
+                    print(f"--lossless-path: {lossless_path} is not visible to {reader}", file=sys.stderr)
+                    raise typer.Exit(3)
+                rel, rev = readable
+            missing = lossless_check(root, rev, rel)
+        except (NoOldVersion, UsageError) as e:
             print(f"--lossless-path: {e}", file=sys.stderr)
             raise typer.Exit(2) from None
         for tok in missing:
@@ -4300,6 +4310,65 @@ def cli_run_start_materialize(
     _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
 
 
+brain_reads_app = typer.Typer(help="Which sections of its instructions each run read (#930; scout.brain_reads).")
+app.add_typer(brain_reads_app, name="brain-reads")
+
+
+@brain_reads_app.command("record")
+def cli_brain_reads_record(
+    vault: str = typer.Option(..., "--vault", help="The vault the run was for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    name: str = typer.Option(..., "--name", help="The --name the runner gave the session."),
+    started: int = typer.Option(..., "--started", help="When the session started, epoch seconds."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    brain_sha256: str = typer.Option("", "--brain-sha256", help="The hash of the brain file the run was given."),
+) -> None:
+    """Record which sections of its brain file the run that just ended read, from its transcript.
+
+    The runner's last step, after the session has exited, never by hand. Keyed by SCOUT_RUN_ID in
+    .scout-logs/brain-reads.jsonl: counts and the names of shipped headings only. Stops reading after 10 seconds
+    and records "unknown" when it can't tell. The runner ignores its exit code.
+    """
+    from datetime import UTC, datetime
+    from pathlib import Path as _Path
+
+    from scout import brain_reads
+
+    row = brain_reads.record(
+        _Path(vault),
+        name=name,
+        started=datetime.fromtimestamp(started, UTC),
+        mode=mode,
+        runner=runner,
+        runtime=runtime,
+        brain_sha256=brain_sha256,
+    )
+    if row is None:
+        typer.echo("brain reads: not recorded")
+    elif row["status"] != brain_reads.OK:
+        typer.echo(f"brain reads: unknown ({row['reason']})")
+    else:
+        for f in row["files"]:
+            read = f"{f['lines_read']} of {f['lines']} lines" if f["reason"] is None else f"not placed ({f['reason']})"
+            typer.echo(f"brain reads: {f['file']}: {read}")
+
+
+@brain_reads_app.command("summary")
+def cli_brain_reads_summary(
+    runs: int = typer.Option(20, "--runs", min=1, max=500, help="The newest runs of each mode to count."),
+    as_json: bool = typer.Option(False, "--json", help="Every section with its counts, as JSON."),
+) -> None:
+    """Which sections of their instructions recent runs read, by mode, and what the record can't show. Read-only."""
+    import json as _json
+
+    from scout import brain_reads
+    from scout import paths as _paths
+
+    doc = brain_reads.summary(_paths.data_dir(), runs=runs)
+    typer.echo(_json.dumps(doc, ensure_ascii=False) if as_json else brain_reads.describe(doc), nl=as_json)
+
+
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
 app.add_typer(progress_app, name="progress")
 
@@ -4525,7 +4594,7 @@ def _register_connectors() -> None:
     @connectors_app.command("probe-registry")
     def cli_connectors_probe_registry(
         json_out: bool = typer.Option(
-            False, "--json", help="Emit the merged registry as JSON (consumed by /scout-setup)."
+            False, "--json", help="Emit the merged registry as JSON (the connectors setup looks for, and how)."
         ),
     ) -> None:
         """Print the connector probe registry: shipped union the ~/Scout overlay.
@@ -4943,7 +5012,7 @@ def _register_schedule() -> None:
             typer.echo("missing slot name. Slots: " + ", ".join(sorted(sched.keys())), err=True)
             raise typer.Exit(code=2)
         if key not in sched:
-            typer.echo(f"unknown slot: {key}", err=True)
+            typer.echo(f"unknown slot: {key} (known: {', '.join(sorted(sched.keys()))})", err=True)
             raise typer.Exit(code=1)
         slot = sched[key]
         record = {
@@ -5058,6 +5127,22 @@ def _register_schedule() -> None:
             raise typer.Exit(code=1)
         typer.echo(f"fired: {slot_key}")
 
+    def _run_once_runtime(kind: str) -> str | None:
+        """The agent runtime a one-off run of ``kind`` will use, in words. None for an unknown kind."""
+        from scout import paths as _paths
+        from scout.agent_runtimes.resolve import resolve_runtime as _resolve_runtime
+        from scout.schedule import ONE_OFF_RUNS as _ONE_OFF_RUNS
+
+        run = _ONE_OFF_RUNS.get(kind)
+        if run is None:
+            return None
+        try:
+            chosen = _resolve_runtime(_paths.data_dir(), run.mode)
+        except Exception as e:  # noqa: BLE001 - only words: the runner resolves it again and decides
+            return f"agent runtime: can't tell ({e}); the run's log says what it used"
+        said = {"env": "$SCOUT_AGENT_RUNTIME", "config": "agent_runtimes.default in scout-config.yaml"}
+        return f"agent runtime: {chosen.runtime} ({said.get(chosen.source, 'the default')})"
+
     @schedule_app.command("run-once")
     def cli_schedule_run_once(
         kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
@@ -5069,7 +5154,9 @@ def _register_schedule() -> None:
     ) -> None:
         """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
 
-        Refused, not queued, while a run is going or a usage limit holds the runs.
+        Refused, not queued, while a run is going or a usage limit holds the runs. It belongs to no schedule, so it
+        runs on `agent_runtimes.default`, not on a schedule's own agent runtime; the runtime is printed before
+        the run starts.
 
         With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
         {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
@@ -5080,6 +5167,8 @@ def _register_schedule() -> None:
 
         from scout.scripts.schedule_tick import run_once as _run_once
 
+        if not as_json and (line := _run_once_runtime(kind)):
+            typer.echo(line)
         ev = _run_once(kind)
         payload = ev.payload or {}
         if ev.kind == "oneoff.failed":
@@ -5582,8 +5671,9 @@ def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 
     The runners call `resolve --slot "$MODE"`, then `check`, then launch through
-    `exec` (by way of claude-with-retry.sh). Only `claude-code` is registered in
-    Phase 1, and `exec` launches it exactly as the runners did.
+    `exec` (by way of claude-with-retry.sh). `exec` launches `claude-code` exactly as
+    the runners did; `claude-code-local` is the same CLI on a model server on this
+    machine (spec 2026-12-12).
     """
     import json as _json
     import os as _os
@@ -6055,9 +6145,11 @@ def _register_agent_runtime() -> None:
             binary=Path(binary) if binary else None,
             env=_os.environ,
         )
-        if _exec.is_anthropic(adapter) and req.binary is not None and not _exec.is_claude_binary(req.binary):
+        keeps_env = _exec.is_anthropic(adapter) or _exec.is_local(adapter)
+        if keeps_env and req.binary is not None and not _exec.is_claude_binary(req.binary):
             # Claude's launch keeps the runner's whole environment and skips the refusal check: only Claude's own
-            # binary may have it, never another CLI passed as --bin (review of #898).
+            # binary may have it, never another CLI passed as --bin (review of #898). A local runtime is Claude
+            # Code too and keeps most of that environment, so the same holds for it.
             typer.echo(
                 f"[scout:agent-runtime] can't start {adapter.display_name}: --bin {req.binary} isn't the claude CLI",
                 err=True,
@@ -6091,6 +6183,7 @@ def _register_agent_runtime() -> None:
                 mode=req.mode or None,  # build_request took it from SCOUT_MODE
                 interactive=False,
                 binary=req.binary,
+                model=req.model,
             )
             if refusal is not None:
                 typer.echo(f"[scout:agent-runtime] {refusal.code}: {refusal.reason}", err=True)
@@ -6122,8 +6215,11 @@ def _register_agent_runtime() -> None:
             raise typer.Exit(126) from e
         except ConfigError as e:
             # The adapter refused the launch (a bad model, a renamed binary, no run home for a runtime that needs
-            # one): a refusal, never a traceback.
-            typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+            # one): a refusal, never a traceback. One with a code of its own is named, as the check above names it.
+            # A local run got past that check a moment ago, so what is left is its server.
+            fallback = "endpoint_unavailable" if _exec.is_local(adapter) else f"can't start {adapter.display_name}"
+            what = getattr(e, "refusal_code", None) or fallback
+            typer.echo(f"[scout:agent-runtime] {what}: {e}", err=True)
             raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)
 
@@ -6155,8 +6251,10 @@ def _register_privacy() -> None:
         if as_json:
             typer.echo(_json.dumps([{"provider": r.provider, "consented_at": r.consented_at} for r in rows]))
             return
+        target = consent.local_target(_paths.data_dir())
         for r in rows:
-            typer.echo(f"{r.provider}\t{r.consented_at or 'default'}")
+            on = f"\t{target.model} at {target.endpoint}" if r.provider == consent.LOCAL and target else ""
+            typer.echo(f"{r.provider}\t{r.consented_at or 'default'}{on}")
 
     def _owner_only(verb: str) -> None:
         from scout.scripts.privacy_migrate import headless_reason
@@ -6166,15 +6264,35 @@ def _register_privacy() -> None:
             typer.echo(f"refused: {why}. Only the owner may {verb} a provider; nothing was changed.", err=True)
             raise typer.Exit(2)
 
+    def _is_local(provider: str) -> bool:
+        from scout.agent_runtimes import consent
+
+        return provider.strip().lower() == consent.LOCAL
+
+    def _local_target(endpoint: str, model: str) -> _LocalTarget:
+        """What the owner typed, checked. Nothing is taken from scout-config.yaml, which a run can write."""
+        from scout.agent_runtimes import consent, local_endpoint
+        from scout.agent_runtimes.claude_code_local import CONSENT_COMMAND, ClaudeCodeLocal
+
+        if not endpoint or not model:
+            raise ValueError(f"name the server and the model: {CONSENT_COMMAND}")
+        name = ClaudeCodeLocal().validate_model(model, where="--model")
+        return consent.LocalTarget(local_endpoint.loopback_endpoint(endpoint), name)
+
     @privacy_app.command("consent-provider")
     def cli_privacy_consent_provider(
-        provider: str = typer.Argument(..., help="The provider id, e.g. openai, google, xai."),
+        provider: str = typer.Argument(..., help="The provider id, e.g. openai, google, xai, or local."),
+        endpoint: str = typer.Option("", "--endpoint", help="For local: your model server, http://127.0.0.1:<port>."),
+        model: str = typer.Option("", "--model", help="For local: the model's name on that server."),
     ) -> None:
         """Let runs on this vault send its content to PROVIDER. The owner only, never a run (exit 2).
 
         Recorded with the time in ~/.local/state/scout/provider-consent.json, which runs can't write.
         A `privacy.providers` list in scout-config.yaml, if you keep one, must name it too.
         Local-only paths never go to a provider other than Anthropic, consent or not.
+
+        `local` (a model on this machine) needs --endpoint and --model, and both are recorded: a run uses that
+        server and that model or doesn't start. To change either, run this again.
         """
         from scout import paths as _paths
         from scout.agent_runtimes import consent
@@ -6182,16 +6300,18 @@ def _register_privacy() -> None:
         _owner_only("consent to")
         vault = _paths.data_dir()
         try:
-            at = consent.consent(vault, provider)
+            target = _local_target(endpoint, model) if endpoint or model or _is_local(provider) else None
+            at = consent.consent(vault, provider, target=target)
             overlay = consent.overlay_providers(vault)
-        except ValueError as e:
+        except (ValueError, ConfigError) as e:
             typer.echo(f"error: {e}", err=True)
             raise typer.Exit(1) from e
         name = provider.strip().lower()
         if not at:
             typer.echo(f"{name}: always allowed (Claude Code's provider)")
             return
-        typer.echo(f"consented: {name} at {at}")
+        on = f" ({target.model} at {target.endpoint})" if target is not None else ""
+        typer.echo(f"consented: {name}{on} at {at}")
         if overlay is not None and name not in overlay:
             typer.echo(f"note: scout-config.yaml privacy.providers doesn't list {name}, so runs still may not use it.")
 
@@ -7285,7 +7405,7 @@ def _register_bootstrap() -> None:
         captures stdout still gets a clean report.
 
         Text-mode first line keeps the pre-E3 verbs (installed/upgraded/
-        migrated) so commands/scout-setup.md, commands/scout-update.md, and
+        migrated) so commands/scout-update.md and
         tests/unit/test_cli_surface.py keep parsing/asserting the same lines.
         migrate-legacy also keeps its pre-E3 quirks — a "snapshots recorded"
         line, and backups on stdout rather than stderr — for the same reason.
@@ -7372,7 +7492,7 @@ def _register_bootstrap() -> None:
         skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
-        # Per-connector inputs collected by /scout-setup. Mirroring the
+        # Per-connector inputs collected by setup. Mirroring the
         # migrate-legacy flags keeps the two entrypoints symmetric and
         # ensures cat-1b runners get rendered with the user's real
         # claude_bin / Slack ID / etc. instead of falling back to the
@@ -7450,7 +7570,7 @@ def _register_bootstrap() -> None:
         vault = _paths.data_dir()
         cfg_path = vault / "scout-config.yaml"
         if not cfg_path.exists():
-            msg = f"no vault at {vault} — run /scout-setup"
+            msg = f"no vault at {vault} — {_paths.SETUP_HINT}"
             _emit(
                 result_dict(action=AutoAction.REFUSED, vault=vault, plugin_version=__version__, result=None, error=msg),
                 json_out=json_out,
@@ -8118,10 +8238,11 @@ def _vault_bootstrap_config(vault: Path, *, plugin_root: Path | None = None) -> 
     import yaml as _yaml
 
     from scout import __version__
+    from scout.paths import SETUP_HINT
     from scout.scripts.bootstrap import config_from_vault
 
     if not (vault / "scout-config.yaml").exists():
-        typer.echo(f"no vault at {vault} — run /scout-setup", err=True)
+        typer.echo(f"no vault at {vault} — {SETUP_HINT}", err=True)
         raise typer.Exit(code=2)
     try:
         return config_from_vault(

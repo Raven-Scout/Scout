@@ -114,6 +114,8 @@ SKILL_READS = [
 
 
 def _reaches_sam(out: str) -> bool:
+    # The name as the asker typed it, in the answer an unknown name gets too, tells them nothing.
+    out = out.replace('no entity matches "sam"', "")
     return SAM in out or '"sam"' in out
 
 

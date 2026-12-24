@@ -11,9 +11,9 @@
 # Extras:    $SCOUT_VENV_EXTRAS (default: none — the runtime dependencies
 #            only). Scout.app passes `full`. Developer tools (pytest, mypy,
 #            ruff…) are opt-in: pass --dev, or put `dev` in SCOUT_VENV_EXTRAS.
-#            Every install path that only RUNS Scout (install.sh, /scout-setup,
-#            /scout-update, the headless self-update, Scout.app) takes the lean
-#            default; contributors and CI build engine/.venv with `.[dev]`.
+#            Every install path that only RUNS Scout (install.sh, /scout-update,
+#            the headless self-update, Scout.app) takes the lean default;
+#            contributors and CI build engine/.venv with `.[dev]`.
 # Python:    $SCOUT_PYTHON_VERSION (default: 3.12) — uv path only.
 #
 # Usage: [SCOUT_VENV_DIR=…] bash <plugin-root>/scripts/install-venv.sh [--dev] [--if-stale]
