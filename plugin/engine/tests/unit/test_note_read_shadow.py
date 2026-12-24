@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from scout.cli import app
+from scout.kb.lint_config import covers
 from scout.sandbox import broker, launch, note_reads
 from scout.sandbox import note_read_shadow as shadow
 from scout.sandbox import profile as sbx
@@ -80,6 +81,20 @@ def test_the_stores_are_the_trees_git_the_front_page_and_the_policy(vault, env, 
     where, problem = note_reads.stores(vault, env)
     assert problem is None
     assert note_reads.store_of(f"{vault.resolve()}/{rel}", where) == kind
+
+
+@pytest.mark.parametrize("entry", ["", "/", "//", "/**", "//**/"])
+def test_an_entry_with_nothing_left_to_name_is_no_store(vault, env, entry) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text("privacy:\n  local_only_add: [diary]\n")
+    before = note_reads.stores(vault, env)
+    config.write_text(
+        f"privacy:\n  local_only_add: [diary, '{entry}']\n  visibility_defaults:\n"
+        f"    - {{glob: '{entry}', visibility: private}}\n"
+    )
+    assert not covers(entry, "scripts/x.sh")
+    assert note_reads.stores(vault, env) == before
+    assert note_reads.store_of(f"{vault.resolve()}/scripts/x.sh", before[0]) is None
 
 
 def test_an_unreadable_policy_leaves_the_fixed_stores_and_says_so(vault, env, monkeypatch) -> None:

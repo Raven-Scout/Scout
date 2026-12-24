@@ -76,7 +76,7 @@ def _policy_stores(vault: Path, env: Mapping[str, str]) -> list[Store]:
     globs = [g for g, visibility in policy.visibility_defaults if visibility == "private"]
     globs += [*policy.visibility_forced_private, *policy.local_only]
     out: list[Store] = []
-    for glob in dict.fromkeys(g.strip("/") for g in globs):
+    for glob in dict.fromkeys(g.strip("/") for g in globs if g.rstrip("/").removesuffix("/**").strip("/")):
         folder = glob.removesuffix("/**")
         if "*" not in folder and "?" not in folder:  # `x` keeps in what is under it, as `x/**` does
             out += [Store(POLICY, "subpath", form) for form in sbx._forms(str(vault / folder), env)]

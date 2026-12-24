@@ -256,7 +256,7 @@ def _named(globs: tuple[str, ...], rel: str) -> bool:
     folded_path = _folded(rel)
     return any(
         covers(g, rel)
-        or covers(_folded(g), folded_path)
+        or ((folded_glob := _folded(g), folded_path) != (g, rel) and covers(folded_glob, folded_path))
         or ((entry := host_entry(g)) is not None and _host_matches(folded_path, entry))
         for g in globs
     )

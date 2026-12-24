@@ -240,6 +240,9 @@ def covers(glob: str, rel: str) -> bool:
     if "*" not in path and "?" not in path:
         named, folded = _folded(path), _folded(rel)
         return folded == named or folded.startswith(named + "/")
+    if "\n" not in rel and _folded(rel).count("/") == rel.count("/"):
+        return _any_spelling(path, rel) or _any_spelling(path + "/**", rel)
+    # `**` stops at a line break, and some characters (`℀`) fold to text with a slash in it: one folder at a time.
     parts = rel.split("/")
     return any(_any_spelling(path, "/".join(parts[:n])) for n in range(1, len(parts) + 1))
 

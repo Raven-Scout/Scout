@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 from scout import repo_sync as rs
 from scout.cli import app
 from scout.kb import share
+from scout.kb.lint_config import covers
 from scout.kb.privacy import CLASSIFIER_VERSION, classify, load_policy, policy_from_config_text, policy_from_overlay
 from scout.scripts import privacy_migrate
 
@@ -980,6 +981,21 @@ def test_a_named_folder_stays_home_whatever_the_allowlist(
     folders = tuple(f"{rel.rpartition('/')[0]}/" for rel in UNDER_THEM)
     assert [p for p in paths if p.startswith(folders)] == []
     assert "CANARY knowledge-base" not in _mirror_text(host) and "CANARY sealed" not in _mirror_text(host)
+
+
+def test_a_path_already_in_the_hosts_form_is_matched_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, str]] = []
+
+    def counted(glob: str, rel: str) -> bool:
+        asked.append((glob, rel))
+        return covers(glob, rel)
+
+    monkeypatch.setattr(rs, "covers", counted)
+    assert rs._named.__wrapped__(("*/health",), "notes/plain.md") is False
+    assert asked == [("*/health", "notes/plain.md")]
+    asked.clear()
+    assert rs._named.__wrapped__(("*/Health.",), "notes/health/knee.md") is True  # the host drops a trailing dot
+    assert asked == [("*/Health.", "notes/health/knee.md"), ("*/health", "notes/health/knee.md")]
 
 
 def test_only_what_the_host_is_told_depends_on_the_allowlist() -> None:
