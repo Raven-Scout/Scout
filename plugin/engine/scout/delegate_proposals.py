@@ -262,7 +262,8 @@ def _document_text(value: Any) -> str:
         raise ProposalError(
             "bad_field",
             f"text holds markup a document may not ({markup.name(found)}): no [[, ]], [#, [!, ][, ]:, <!--, -->, ![, "
-            "%%, [from-agent, HTML tags, scout: user: or owner-directive markers, and links to http(s) addresses only",
+            "%%, [from-agent, HTML tags, scout: user: or owner-directive markers, and only links "
+            "that start with http:// or https://",
         )
     return value
 
@@ -270,7 +271,7 @@ def _document_text(value: Any) -> str:
 def _web_address(value: Any) -> str:
     url = _text(value, "url", 500, one_line=True, addresses=True)
     if not re.match(r"https?://[^\s/]", url) or re.search(r"\s", url):
-        raise ProposalError("bad_field", "url isn't an http(s) address")
+        raise ProposalError("bad_field", "url must start with http:// or https://")
     return url
 
 
