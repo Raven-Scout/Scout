@@ -219,6 +219,9 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/review-queue.md", "templates/review-queue.md.tmpl"),
     ("inbox.md", "templates/inbox.md.tmpl"),
     ("meetings/meetings.md", "templates/meetings/meetings.md.tmpl"),
+    # The shape meeting-prep.md gives a new meeting's home file. In docs/, not meetings/, so the staleness
+    # ranking and the meetings search never take it for a meeting.
+    ("docs/meeting-home-template.md", "templates/docs/meeting-home-template.md.tmpl"),
     # Layered-KB indexes the write protocol links to.
     ("knowledge-base/topics/topics.md", "templates/knowledge-base/topics/topics.md.tmpl"),
     ("knowledge-base/sources/sources.md", "templates/knowledge-base/sources/sources.md.tmpl"),

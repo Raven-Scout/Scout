@@ -538,6 +538,7 @@ The repository-root [installer](../install.sh) sits next to `plugin/`. The `plug
     meeting-prep/           -- Auto-generated meeting prep docs
     render.py               -- Optional MD → HTML dashboard
   docs/
+    meeting-home-template.md -- The shape of a new meeting's home file (yours to edit)
     wishlist/               -- One file per wishlist item (state in frontmatter status:)
   .scout-cache/             -- Hook outputs (gitignored, regenerated every run)
   .scout-logs/              -- Run logs and usage-tracker.jsonl (gitignored)
