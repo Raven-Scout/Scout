@@ -18,7 +18,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -138,7 +138,8 @@ class Slot:
 
     def target_on(self, *, now: datetime, days_ago: int = 0) -> datetime | None:
         """The slot's target on the local day ``days_ago`` days before today, or None if that
-        weekday is excluded. The same wall-clock time on that day, whatever the UTC offset was.
+        weekday is excluded. The same wall-clock time on that day, whatever the UTC offset was
+        (``_on_the_clock`` says which moment that is on the days the clocks change).
 
         `now` must be tz-aware. Slot's tz override (or system local) is honored.
         """
@@ -154,7 +155,19 @@ class Slot:
         weekday_name = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][target.weekday()]
         if weekday_name not in self.weekdays:
             return None
-        return target
+        return _on_the_clock(target)
+
+
+def _on_the_clock(target: datetime) -> datetime:
+    """The one real moment a slot's wall-clock ``target`` stands for on its day.
+
+    Two days a year a wall-clock time is not one moment. When the clocks go back, 01:30 comes twice: the
+    first is meant, so a slot doesn't fire again in the repeated hour. When they go forward, 02:30 never
+    comes: the slot is due as long after the jump as it was into the missing hour (03:30), a time the clock
+    does show, so a fire can be told to be for it. ``datetime.replace`` gives neither: it keeps ``now``'s
+    ``fold``, and a time in the gap that the clock never reads.
+    """
+    return target.replace(fold=0).astimezone(UTC).astimezone(target.tzinfo)
 
 
 _PRIORITY_BY_TYPE: dict[SlotType, SlotPriority] = {
@@ -357,11 +370,8 @@ def next_fire_per_slot(
     window longer than that never adds anything. Does NOT consult the
     tracker — this is pure forward-looking schema math.
 
-    DST note: on spring-forward day, a ``fires_at_local`` that lands in the
-    missing hour (e.g. '02:30' on 2026-03-08 in America/New_York) silently
-    uses the pre-shift UTC offset via ``datetime.replace``. Acceptable for
-    Scout's defaults (no slot fires in the gap); revisit if a slot ever
-    schedules in that window.
+    A time the clocks skip or repeat that day is the same moment the tick
+    fires at (``_on_the_clock``).
 
     Args:
         schedule: The loaded Schedule to scan.
@@ -390,7 +400,7 @@ def next_fire_per_slot(
             if weekday_name not in slot.weekdays:
                 continue
             # Build the target datetime on that calendar day in the slot's tz
-            target = candidate_day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            target = _on_the_clock(candidate_day.replace(hour=hour, minute=minute, second=0, microsecond=0))
             if target <= now:
                 continue
             # Found the next eligible fire for this slot

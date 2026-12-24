@@ -993,6 +993,23 @@ def _events(tmp_path: Path, kind: str) -> list[dict]:
     return [r["payload"] for r in rows if r["kind"] == kind]
 
 
+@pytest.mark.parametrize(
+    ("at", "day", "fired_for"),
+    [
+        ("01:30", datetime(2026, 11, 1), "2026-11-01T01:30:00-04:00"),
+        ("02:30", datetime(2027, 3, 14), "2027-03-14T03:30:00-04:00"),
+    ],
+)
+def test_a_slot_fires_once_on_a_day_the_clocks_change(tmp_path, monkeypatch, at, day, fired_for):
+    """A slot in the hour that comes twice fired in both, and one in the hour that never comes fired on every
+    tick after its cooldown until 03:30: seven paid runs with a five-minute one."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("nightly", "dreaming", at, 4))
+    start = day.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
+    for minutes in range(0, 8 * 60, 5):
+        fired = _tick_at(tmp_path, (start + timedelta(minutes=minutes)).astimezone(ZoneInfo("America/New_York")))
+    assert [f["target_local"] for f in fired] == [fired_for]
+
+
 def test_a_stale_slot_is_reported_once_not_on_every_tick(tmp_path, monkeypatch):
     """#919: a slot past its window logged a slot.skipped event on every tick until
     its target moved on: 1,384 skip events against 284 fires in a month."""
