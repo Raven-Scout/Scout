@@ -228,6 +228,8 @@ def test_the_wrapper_resumes_once_whatever_the_engine_says(tmp_path: Path) -> No
 
     assert res.returncode == 1 and rig.attempts() == 2, rig.text()
     assert rig.text().rstrip().endswith("=== Resumed once already — no retry (exit 1) ===")
+    # No `since` (the run's first commit is the vault's root): the hours since the first attempt, as a duration.
+    assert "`scoutctl kb delta --since 1h` first" in rig.prompt_of(2)
 
 
 def test_a_resume_may_go_one_attempt_past_the_cap(tmp_path: Path) -> None:

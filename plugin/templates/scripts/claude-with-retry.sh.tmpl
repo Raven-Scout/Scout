@@ -704,7 +704,11 @@ resume_note() {
     if [ -n "$R_SINCE" ]; then
         delta="scoutctl kb delta --since $R_SINCE"
     else
-        delta="scoutctl kb delta --since $(date -r "$RESUME_SINCE" '+%Y-%m-%dT%H:%M' 2>/dev/null || date -d "@$RESUME_SINCE" '+%Y-%m-%dT%H:%M' 2>/dev/null || echo 1d)"
+        # No commit before the first one (it is the vault's root): the hours since the first attempt started, rounded
+        # up. A duration, not a date: no `date` call that only BSD or only GNU understands.
+        local hours=$(( ($(date +%s) - RESUME_SINCE + 3599) / 3600 ))
+        [ "$hours" -ge 1 ] || hours=1
+        delta="scoutctl kb delta --since ${hours}h"
     fi
     if [ "$R_COMMITS" -gt 30 ]; then more=", and $(( R_COMMITS - 30 )) more"; fi
     printf '\n\n---\nRESUMING THIS RUN. An earlier attempt of this run stopped before it finished (%s).\n' "$cause"
