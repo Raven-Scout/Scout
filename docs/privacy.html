@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Privacy Policy — Scout</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Scout is local-first: no account, no server, and the plugin and apps send no analytics or telemetry. Your data stays on your machine. This website counts visits and sessions without cookies, using a daily-rotating anonymous code.">
+<meta name="description" content="Scout is local-first: no account, no server, and the plugin and apps send the project nothing unless you turn on a small weekly count. Your data stays on your machine. This website counts visits and sessions without cookies, using a daily-rotating anonymous code.">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
@@ -50,7 +50,7 @@
 
 <main id="main"><div class="wrap"><article class="doc">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: December 19, 2026</p>
+  <p class="updated">Last updated: [RELEASE DATE]</p>
 
   <p>This Privacy Policy explains how the <b>Scout</b> project (&ldquo;Scout&rdquo;, &ldquo;we&rdquo;,
   &ldquo;us&rdquo;, or &ldquo;the project&rdquo; &mdash; the maintainers who publish the
@@ -59,13 +59,16 @@
 
   <div class="lead">
     <h2 style="margin-top:30px">The short version</h2>
-    <p><b>Scout is local-first, and the plugin and apps collect nothing.</b> There is no Scout account and no
-    Scout server, and the plugin and apps send no analytics and no telemetry. The plugin runs as scheduled
+    <p><b>Scout is local-first. Unless you choose to share a small weekly count, the plugin and apps send us
+    nothing.</b> There is no Scout account and no Scout server. The plugin runs as scheduled
     <a href="https://claude.com/claude-code">Claude Code</a> sessions on <i>your own</i> computer, and everything
     it produces &mdash; your knowledge base, action items, logs, and configuration &mdash; is written to files on
-    <i>your</i> machine (by default, the <code>~/Scout/</code> folder) and to <i>your</i> own git history. Your data
-    never reaches us, because there is nowhere for it to go.</p>
-    <p>There are two things we can count, both from totals GitHub already shows for every file on our GitHub
+    <i>your</i> machine (by default, the <code>~/Scout/</code> folder) and to <i>your</i> own git history. Your notes,
+    messages and files never reach us, because there is nowhere for them to go.</p>
+    <p><b>The one thing you can choose to share</b> is a count, once a week, that this copy of Scout is in use. It
+    is off unless you turn it on, and it holds two things: a random ID made for the purpose, and Scout's version.
+    See <a href="#usage-count">&ldquo;The optional usage count&rdquo;</a>, which shows the whole message.</p>
+    <p>There are two things we can count without it, both from totals GitHub already shows for every file on our GitHub
     Releases page: how many times it has been downloaded. Scout's one-command installer downloads a small version
     file, so that file's total tells us roughly how many times the installer has run. The Mac app downloads its
     update feed and its updates from there, so those totals tell us roughly how many copies of the app are in use.
@@ -82,7 +85,8 @@
   <p>Scout is an independent, unincorporated open-source project maintained by the Raven Scout contributors. We
   are not a registered company and we do not operate any hosted service. For data-protection purposes, <b>you are
   the controller of your own data</b> &mdash; Scout is a tool you run on your own infrastructure, under your own
-  accounts. We are neither a controller nor a processor of that data, because it is never transmitted to us.</p>
+  accounts. We are neither a controller nor a processor of that data, because it is never transmitted to us. The exceptions
+  are the optional usage count and this website's page views, which we decide on and describe below.</p>
 
   <h2>What each part of Scout does with data</h2>
 
@@ -102,7 +106,8 @@
   <p>The macOS app is a native interface over the files the plugin produces. It reads and writes the
   <code>~/Scout/</code> folder on your Mac and runs local commands (<code>scoutctl</code>, <code>launchctl</code>,
   <code>git</code>) to manage your schedule and action items. It does not contain analytics or crash reporting,
-  does not create any account, and does not send your data to us or to any third party.</p>
+  does not create any account, and does not send your data to us or to any third party. If you turn on
+  <a href="#usage-count">the optional usage count</a>, the engine sends it, not the app.</p>
   <p id="app-updates"><b>Updates.</b> While it's running, the app checks for new versions of itself about once an
   hour by fetching a release feed from the project's GitHub repository, and downloads signed updates from there.
   This is an ordinary web request: GitHub can see your IP address and the app's version, as it would for any
@@ -197,6 +202,45 @@
     https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash</code>.</li>
   </ul>
 
+  <h3 id="usage-count">The optional usage count</h3>
+  <p>Scout is an open-source project, and we can't see who uses it. If you'd like to help, Scout can tell us once a week that
+  this copy is in use. <b>It is off unless you turn it on.</b> The installer's setup asks once, at a terminal, and the
+  answer is no unless you type yes. An upgrade never asks, and an install without questions leaves it off.</p>
+  <p>This is the whole message:</p>
+  <pre class="code">{
+  "api_key": "phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj",
+  "event": "scout_active_week",
+  "distinct_id": "1f0c7c1e-5d0b-4c39-9a55-0d3f6a1b2c4d",
+  "properties": {
+    "version": "0.18.41",
+    "$process_person_profile": false,
+    "$geoip_disable": true
+  }
+}</pre>
+  <ul>
+    <li><b><code>distinct_id</code></b> is a random ID, made on your computer when you turn the count on. It isn't
+    derived from your computer, your accounts or your vault.</li>
+    <li><b><code>version</code></b> is the version of Scout.</li>
+    <li>The other lines are the same for everyone: the project's public key, the name of the count, and two settings
+    that tell the service to keep no profile for the ID and to look up no location.</li>
+  </ul>
+  <p>It never includes your name, your email, your notes, which tools you connect, what Scout did or how often it ran.
+  To see it on your own computer, run <code>scoutctl telemetry status</code>, which sends nothing.</p>
+  <ul>
+    <li><b>Turn it on:</b> <code>scoutctl telemetry on</code></li>
+    <li><b>Turn it off:</b> <code>scoutctl telemetry off</code>, which also deletes the ID. Turning it on again makes a
+    new one.</li>
+    <li><b><code>DO_NOT_TRACK=1</code>:</b> where it is set, setup doesn't ask and Scout doesn't send.</li>
+  </ul>
+  <p>The message goes to <a href="https://posthog.com/privacy">PostHog</a>, the service that counts this website's page
+  views, on its servers in the <b>United States</b> (<code>us.i.posthog.com</code>). Like any web request, it arrives
+  from your IP address. The project is set to discard that address before the event is stored. PostHog keeps the events
+  for <b>one year</b> and then deletes them.</p>
+  <p>The ID lets us see that the same copy was in use in more than one week, so data-protection law treats it as
+  <b>pseudonymous</b> personal data. Our reason for handling it is your consent, which you can take back at any time by
+  turning the count off. To have past counts deleted, send us the ID that <code>scoutctl telemetry status</code> shows
+  before you turn it off.</p>
+
   <h3 id="version-check">The installer's version check</h3>
   <p>When you run Scout's one-command installer (<code>install.sh</code>), it downloads one small public file,
   <code>scout-release.json</code>, from the latest release on
@@ -264,15 +308,16 @@
   <h2>Your rights (GDPR, UK GDPR, CCPA/CPRA, and similar laws)</h2>
   <p>Privacy laws such as the EU/UK GDPR and the California Consumer Privacy Act give you rights over your personal
   data &mdash; including the rights to access, correct, delete, port, and object to the processing of it.</p>
-  <p><b>The plugin and apps never send us any of your personal data.</b> The only personal data the project
-  handles is the website's pseudonymous visit counts described under <a href="#website">&ldquo;This
+  <p><b>Unless you turn on <a href="#usage-count">the optional usage count</a>, the plugin and apps send us no
+  personal data.</b> That count holds a random ID, which you can use to ask us to delete it. The only other personal
+  data the project handles is the website's pseudonymous visit counts described under <a href="#website">&ldquo;This
   website&rdquo;</a>. Those hold no name, account, IP address or other detail we could use to find your events,
   so in practice we can't single out your counts to show, correct or delete them; you can object to them, and stop
   them in future, with a Do Not Track or Global Privacy Control signal. Beyond that:</p>
   <ul>
     <li><b>We do not sell or share your personal information</b>, and we never have.</li>
     <li>We do not use your data for advertising or profiling.</li>
-    <li>The website counts are processed by PostHog in the United States. If you are in the EU or UK, that is an
+    <li>The website counts and the optional usage count are processed by PostHog in the United States. If you are in the EU or UK, that is an
     international transfer, made under PostHog's data-processing terms. Nothing else is transferred, because we
     receive nothing else.</li>
   </ul>
@@ -283,7 +328,7 @@
 
   <h2>Children's privacy</h2>
   <p>Scout is a productivity tool intended for adults in a work context. It is not directed to children, and apart from the
-  website's pseudonymous visit counts we do not collect personal data from anyone, including children under 16 (or
+  website's pseudonymous visit counts and the optional usage count we do not collect personal data from anyone, including children under 16 (or
   under 13 where that is the applicable threshold).</p>
 
   <h2>Changes to this policy</h2>

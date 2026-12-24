@@ -1207,7 +1207,10 @@ EXTERNAL: dict[str, str] = {
         "missing (a cron job has none)."
     ),
     "DOCKER_CONFIG": "Docker's config folder: the run gates protect its `config.json`.",
-    "DO_NOT_TRACK": "Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry.",
+    "DO_NOT_TRACK": (
+        "Set to `1`, it stops the optional usage count (`scoutctl telemetry`) and the installer's release check. "
+        "Scout also sets it (if unset) before the KB's graph backend loads, so that sends no telemetry."
+    ),
     "GH_CONFIG_DIR": "Where the GitHub CLI keeps its config and logins: the run gates protect it.",
     "GIT_CONFIG_COUNT": (
         "How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the "

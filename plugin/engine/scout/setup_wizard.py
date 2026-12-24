@@ -185,6 +185,7 @@ class SetupDeps:
     add_custom: Callable[[dict[str, Any], dict[str, str]], dict[str, Any]]
     first_briefing_slot: Callable[[], str | None]
     has_token: Callable[[], bool]  # a long-lived Claude token is stored for scheduled runs (#267)
+    may_ask_telemetry: Callable[[], bool] = lambda: False  # the usage count is off and DO_NOT_TRACK isn't set
 
 
 def invoke_scoutctl(args: list[str]) -> int:
@@ -269,6 +270,11 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
 
         return claude_auth.status().mode == "token"
 
+    def may_ask_telemetry() -> bool:
+        from scout import telemetry
+
+        return not telemetry.blocked() and not telemetry.load().enabled
+
     return SetupDeps(
         plan=detect,
         pointer=pointer,
@@ -281,6 +287,7 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
         add_custom=add_custom,
         first_briefing_slot=first_briefing_slot,
         has_token=has_token,
+        may_ask_telemetry=may_ask_telemetry,
     )
 
 
@@ -659,6 +666,24 @@ def offer_token(opts: SetupOptions, p: Prompter, deps: SetupDeps) -> None:
         )
 
 
+def offer_telemetry(opts: SetupOptions, p: Prompter, deps: SetupDeps) -> None:
+    """Ask once, on a fresh install at a terminal, whether to share the weekly usage count (``scout.telemetry``).
+
+    The default is no. ``--yes``, no terminal and Ctrl-C all leave it off, and an upgrade never asks. Never fails setup.
+    """
+    from scout import telemetry
+
+    if opts.yes or not deps.may_ask_telemetry():
+        return
+    try:
+        p.say(telemetry.EXPLAIN)
+        wanted = p.confirm(telemetry.QUESTION, False)
+    except (NoTerminal, EOFError, KeyboardInterrupt):
+        return
+    if wanted and deps.invoke(["telemetry", "on"]) != 0:
+        p.say("Couldn't save that, so nothing is shared. To try again: scoutctl telemetry on")
+
+
 def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
     p = prompter
     ptr = deps.pointer()
@@ -706,6 +731,7 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
     _set_daily_budget(answers, p, deps)
     apply_drafts(answers.drafts, p, deps)
     offer_token(opts, p, deps)
+    offer_telemetry(opts, p, deps)
     first = opts.first_run
     if first is None:
         if opts.yes:

@@ -186,6 +186,9 @@ RUN_FAILURE_NAME = "scout-run-failure"
 # Held while the login is refreshed outside the sandbox (scout.run_login_refresh), so two runs never refresh at once.
 # Also a protected token.
 LOGIN_REFRESH_LOCK_NAME = "scout-login-refresh.lock"
+# The owner's choice about the optional weekly usage count, and its random ID (scout.telemetry): a run that could write
+# it could turn the count on for the owner. Also a protected token.
+TELEMETRY_NAME = "scout-telemetry.json"
 
 
 def kb_gate_scripts_path(env: Mapping[str, str]) -> Path:
@@ -240,6 +243,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     PLUGIN_FOLDERS_NAME,
     RUN_FAILURE_NAME,
     LOGIN_REFRESH_LOCK_NAME,
+    TELEMETRY_NAME,
 )
 # Where an owner store goes when the account database has no home for this user: a root-owned folder no run can
 # create files in, so writes fail and reads find nothing. Never a path taken from the environment.
@@ -2476,6 +2480,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     PLUGIN_FOLDERS_NAME,
     RUN_FAILURE_NAME,
     LOGIN_REFRESH_LOCK_NAME,
+    TELEMETRY_NAME,
     "last-rendered",
     LAB_WEIGHTS_NAME,
     "hooks.json",

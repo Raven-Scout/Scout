@@ -38,7 +38,8 @@ design spec at
 read-only and prints why each slot is or isn't due.
 
 A tick with no slot to fire may also start the vault's weekly git upkeep
-(``_maintain_vault``): a detached git job, never a session.
+(``_maintain_vault``): a detached git job, never a session. If the owner turned the
+optional usage count on, it starts that week's one message too (``_count_usage``).
 
 Concurrency is guarded by an ``fcntl.flock`` on
 ``.scout-state/.schedule-tick.lock``. A held lock causes the second
@@ -1877,6 +1878,43 @@ def _maintain_vault(
         )
 
 
+def _spawn_usage_count() -> int:
+    """Start ``scoutctl telemetry send`` detached, so a slow network never holds the tick lock."""
+    from scout._spawn import python_module_argv
+
+    proc = subprocess.Popen(
+        python_module_argv("scout", "telemetry", "send"),
+        cwd=str(Path.home()),  # never the vault, on top of -P
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc.pid
+
+
+def _count_usage(*, log_dir: Path, now: _dt.datetime, spawn: Callable[[], int] | None = None) -> None:
+    """Start the optional weekly usage count when the owner turned it on and it is due (``telemetry.due``).
+
+    Never raises, and off is the default: with no choice stored this reads one missing file. A tick inside a run
+    starts none (#517's rule). ``telemetry send`` stores its own try, so a failed one waits a day.
+    """
+    try:
+        from scout import telemetry
+
+        if not telemetry.due(now) or _in_a_run():
+            return
+        (spawn or _spawn_usage_count)()
+        _emit_event(log_dir, kind="telemetry.started", source="cli:schedule_tick", payload={})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="telemetry.spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 def _evaluate_triggers(*, vault: Path, log_dir: Path) -> None:
     """Run trigger evaluation before schedule evaluation. Never raises.
 
@@ -1952,6 +1990,7 @@ def _do_tick(
     fire_keys_pre = [k for k, d in decisions.items() if d.action == "fire"]
     if not fire_keys_pre:  # the weekly git upkeep never starts on a tick that has a slot to fire
         _maintain_vault(vault=vault, log_dir=log_dir, now=now, schedule=schedule)
+        _count_usage(log_dir=log_dir, now=now)
     if fire_keys_pre and not _network_ready(retries=2):
         # Per the spec: do NOT mark them fired in the tracker; the next tick
         # will re-evaluate. Report each once, with the other "skip" decisions, then exit.
