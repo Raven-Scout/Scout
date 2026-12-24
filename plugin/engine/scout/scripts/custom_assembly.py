@@ -131,6 +131,8 @@ def render_custom_sections(
             if activity not in c.activities or activity not in templates:
                 continue
             path, template = templates[activity]
+            if "laptop" not in template.runs_in:
+                continue
             if template.mode and not set(template.mode) & modes:
                 continue
             values = _connector_values(c, activity)

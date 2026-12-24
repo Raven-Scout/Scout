@@ -6,7 +6,8 @@
   connectors or of a kind that can't be told (:data:`scout.agent_runtimes.limits.RUN_KINDS`). Only Claude Code has
   those connectors, so such a slot stays on it.
 - ``version_unverified``: the binary is missing, or its version can't be read (rule 4); or, for a runtime whose
-  runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b).
+  runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b); or,
+  for a local runtime, the version is too old to hold its subagents to one model (the adapter's ``preflight``).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
 - ``vault_agent_config``: a runtime whose CLI would load a hook or settings file from the vault beside its run
@@ -23,7 +24,18 @@
 - ``sandbox_not_enforced``: a scheduled run of a non-Anthropic runtime outside Scout's run sandbox
   (``SCOUT_SANDBOX_STATUS`` isn't ``enforced``). The runners skip it first, and ``exec`` refuses it too.
 - ``local_only_unenforced``: a non-Anthropic run on the vault, before the read gate
-  can keep local-only paths from it (§8.4; lifted in Phase 2).
+  can keep local-only paths from it (§8.4; lifted in Phase 2). Not a local runtime
+  (``registry.LOCAL_RUNTIMES``, spec 2026-12-12): its model is on this machine, so
+  there is nothing to keep back; it still needs the owner's consent (provider ``local``).
+- ``local_target_changed``: a setting names another local server or model than the one the
+  owner consented to (the adapter's ``preflight``). Scheduled runs only.
+- ``endpoint_unavailable``: a local runtime's settings are wrong, or its model server
+  isn't answering (the adapter's ``preflight``). Scheduled runs only.
+- ``local_settings_conflict``: a Claude Code settings file (the user's, the vault's or a managed
+  one) names another model, provider or endpoint, or can't be read (the adapter's ``preflight``).
+  Scheduled runs only.
+- ``model_not_local``: the local server says it runs the model on another machine, or
+  doesn't say where (the adapter's ``preflight``). Scheduled runs only.
 - ``token_ceiling``: the runtime used its daily token ceiling (§8.6). The runner
   records it as ``skipped_budget``, not as a refused runtime.
 - ``check_failed``: anything above couldn't be evaluated (rule 5). Fail closed.
@@ -41,7 +53,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scout.agent_runtimes import auth_cache, consent, install, limits, run_home
+from scout.agent_runtimes import auth_cache, consent, install, limits, registry, run_home
 from scout.agent_runtimes.base import AgentRuntime, Capability, Tier, tier_for
 
 EXIT_ALLOW = 0
@@ -58,6 +70,10 @@ REFUSAL_CODES = (
     "provider_not_consented",
     "sandbox_not_enforced",
     "local_only_unenforced",
+    "local_target_changed",
+    "endpoint_unavailable",
+    "local_settings_conflict",
+    "model_not_local",
     "token_ceiling",
     "check_failed",
 )
@@ -105,8 +121,13 @@ def evaluate(
     binary: Path | None = None,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    model: str | None = None,
 ) -> CheckReport:
-    """Run the refusal rule and say what it saw. Never raises: an error is ``check_failed``."""
+    """Run the refusal rule and say what it saw. Never raises: an error is ``check_failed``.
+
+    ``model`` is the run's model when the caller has it (``agent-runtime exec``); a local runtime's preflight
+    checks that one instead of the one the slot resolves to.
+    """
     version: str | None = None
     tier: Tier | None = None
     found: Path | None = None
@@ -215,11 +236,12 @@ def evaluate(
                     tier,
                     "provider_not_consented",
                     f"the owner hasn't consented to sending this vault to {runtime.provider} "
-                    f"(scoutctl privacy consent-provider {runtime.provider})",
+                    f"({getattr(runtime, 'consent_command', f'scoutctl privacy consent-provider {runtime.provider}')})",
                 )
             # Another vendor's CLI runs only inside Scout's run sandbox (#889 review, S4): the runners skip such a run
             # (skipped_sandbox) and exec refuses it too; this is the refusal rule's own line. The runner's check runs
             # outside the sandbox, so it reads the status the runner exports for the run (SCOUT_SANDBOX_STATUS).
+            # A local runtime is held to it as well: it is Claude Code, but on a model Anthropic doesn't serve.
             if not interactive and environ.get("SCOUT_SANDBOX_STATUS") != "enforced":
                 return _report(
                     runtime,
@@ -230,17 +252,23 @@ def evaluate(
                     f"{runtime.display_name} runs only inside Scout's run sandbox, and this run isn't in one "
                     "(SCOUT_SANDBOX_STATUS isn't enforced; scoutctl sandbox status)",
                 )
-            # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
-            return _report(
-                runtime,
-                found,
-                version,
-                tier,
-                "local_only_unenforced",
-                f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
-            )
+            # By registered id, never by what the adapter says of itself (as exec.is_anthropic).
+            if runtime.id not in registry.LOCAL_RUNTIMES:
+                # Phase 1 has no read-gate exclusion yet; Phase 2 lifts this with it.
+                return _report(
+                    runtime,
+                    found,
+                    version,
+                    tier,
+                    "local_only_unenforced",
+                    f"local-only paths can't yet be kept from a {runtime.provider} run, so it may not read this vault",
+                )
 
         if not interactive:
+            preflight = getattr(runtime, "preflight", None) if runtime.id in registry.LOCAL_RUNTIMES else None
+            if preflight is not None:
+                if (no := preflight(vault, mode, model=model, environ=environ, version=version)) is not None:
+                    return _report(runtime, found, version, tier, *no)
             lim = limits.limits_for(vault, runtime, mode)
             if (why := limits.over_ceiling(lim, vault, now=now)) is not None:
                 return _report(runtime, found, version, tier, "token_ceiling", why)
@@ -304,10 +332,19 @@ def check(
     binary: Path | None = None,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    model: str | None = None,
 ) -> Refusal | None:
     """The refusal, or None to allow (plan Task 1.4's signature)."""
     return evaluate(
-        vault, runtime, reader=reader, mode=mode, interactive=interactive, binary=binary, env=env, now=now
+        vault,
+        runtime,
+        reader=reader,
+        mode=mode,
+        interactive=interactive,
+        binary=binary,
+        env=env,
+        now=now,
+        model=model,
     ).refusal
 
 

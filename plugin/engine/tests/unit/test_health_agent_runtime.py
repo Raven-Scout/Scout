@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from scout import health
+from scout.agent_runtimes import check as rt_check
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
 
@@ -46,6 +47,40 @@ def _findings(tmp_path: Path, rows: list[dict[str, object]]) -> dict[str, str]:
 def test_a_refused_runtime_is_red(tmp_path: Path) -> None:
     rows = [_row(NOW - timedelta(hours=3)), _row(NOW - timedelta(hours=1), outcome="skipped_runtime")]
     assert _findings(tmp_path, rows).get("agent_runtime.refused") == "red"
+
+
+def test_a_refused_runtime_says_why_when_the_row_does(tmp_path: Path) -> None:
+    def summary(name: str, refusal: object) -> str:
+        rows = [_row(NOW - timedelta(hours=1), outcome="skipped_runtime", extra={"runtime_refusal": refusal})]
+        logs = tmp_path / name / ".scout-logs"
+        logs.mkdir(parents=True)
+        (logs / "run-outcomes.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        found = health.evaluate(tmp_path / name, now=NOW).findings
+        return next(f.summary for f in found if f.id == "agent_runtime.refused")
+
+    assert "didn't confirm that it runs the model itself" in summary("a", "model_not_local")
+    # A code without words, or anything else in a hand-edited row, gets the general sentence.
+    assert "its privacy gates aren't proven" in summary("b", "tier_too_low")
+    assert "its privacy gates aren't proven" in summary("c", ["model_not_local"])
+
+
+def test_a_refused_runtime_carries_its_code_for_the_app(tmp_path: Path) -> None:
+    def cause(name: str, refusal: object) -> str | None:
+        older = _row(NOW - timedelta(hours=2), outcome="skipped_runtime", extra={"runtime_refusal": "tier_too_low"})
+        extra = {} if refusal is None else {"runtime_refusal": refusal}
+        rows = [older, _row(NOW - timedelta(hours=1), outcome="skipped_runtime", extra=extra)]
+        logs = tmp_path / name / ".scout-logs"
+        logs.mkdir(parents=True)
+        (logs / "run-outcomes.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        found = health.evaluate(tmp_path / name, now=NOW).findings
+        return next(f.to_dict()["cause"] for f in found if f.id == "agent_runtime.refused")
+
+    for code in (*rt_check.REFUSAL_CODES, "local_unresolved"):
+        assert cause(code, code) == code  # the newest refusal's, not the first one's
+    # A row from an older runner has none, and a hand-edited one gives the app no free text.
+    assert cause("none", None) is None
+    assert cause("text", "Free text, not a code") is None
+    assert cause("list", ["tier_too_low"]) is None
 
 
 def test_a_run_after_the_refusal_clears_it(tmp_path: Path) -> None:

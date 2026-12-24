@@ -268,9 +268,41 @@ def test_a_run_cannot_list_the_notes_words_with_the_lossless_check(unaccepted_va
     git(unaccepted_vault, "rm", "-q", NOTE)
     command = ("kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", f"./{NOTE}")
     owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
-    assert (owner.exit_code, run.exit_code) == (1, 2), run.output
+    assert (owner.exit_code, run.exit_code) == (1, 3), run.output
     assert "missing: [[linked]]" in owner.output
-    assert run.output == "--lossless-path: a run never rewrites an agent's note\n"
+    assert run.output == f"--lossless-path: ./{NOTE} is not visible to autonomous\n"
+
+
+@pytest.mark.parametrize("rel", [NOTE, FOLDER, ".scout-inbox/agents/agnes/note.md", LINKED, "knowledge-base/none.md"])
+@pytest.mark.parametrize("accepted", [False, True])
+def test_the_lossless_check_covers_the_notes_git_show_shows(unaccepted_vault: Path, rel: str, accepted: bool) -> None:
+    proposed = unaccepted_vault / ".scout-inbox/agents/agnes/note.md"
+    proposed.parent.mkdir(parents=True)
+    proposed.write_text(uv.NOTE_TEXT, encoding="utf-8")
+    git(unaccepted_vault, "add", "-f", "--", str(proposed))
+    if accepted:
+        uv.accept(unaccepted_vault)
+        git(unaccepted_vault, "add", "--", NOTE)
+    git(unaccepted_vault, "commit", "-qm", "both")
+    shown = ask(unaccepted_vault, "kb", "git", "show", rel)
+    checked = ask(unaccepted_vault, "kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", rel)
+    assert (checked.exit_code == 3) == (shown.exit_code == 3), (shown.output, checked.output)
+    assert (checked.exit_code in (0, 1)) == (shown.exit_code == 0), (shown.output, checked.output)
+
+
+def test_the_lossless_check_judges_the_revision_it_compares(unaccepted_vault: Path) -> None:
+    uv.accept(unaccepted_vault)
+    git(unaccepted_vault, "commit", "-qam", "accepted")
+    now, before = (
+        ask(unaccepted_vault, "kb", "lint", "--lossless-rev", rev, "--lossless-path", NOTE)
+        for rev in ("HEAD", "HEAD~1")
+    )
+    assert (now.exit_code, before.exit_code) == (0, 3), (now.output, before.output)
+
+
+def test_the_lossless_check_says_a_revision_is_missing(unaccepted_vault: Path) -> None:
+    run = ask(unaccepted_vault, "kb", "lint", "--lossless-rev", "no-such", "--lossless-path", LINKED)
+    assert (run.exit_code, run.output) == (2, "--lossless-path: no commit no-such\n")
 
 
 # ----- the vault's history -----------------------------------------------------------

@@ -5,8 +5,11 @@ kernel's log under a tag of the run's own (:func:`scout.sandbox.note_reads.with_
 sandbox, follows that log for the run and counts: by program, kind of store, and file or listing. :class:`Recorder` is
 the broker's side; :func:`tighten` is ``broker profile``'s.
 
-One JSON row per run, in the brokers' owner folder, which a run can't write. It holds counts, program names and reasons:
-never a path, a note's name or a command.
+One JSON row per run, in the brokers' owner folder, which a run can't write. For each run it saves how many reads there
+were, by kind of store and by file or listing, along with the run's id and times, a status and fixed reasons, and the
+names of programs installed in the Mac's usual program folders (anything else is ``other``, and any Python is
+``python``). A reason can include an error's type, such as ``OSError``, never its text. The row also counts the
+recorder's own test reads. It never saves a path, a note's name or a command.
 
 **The counts are a minimum.** The kernel doesn't report every read. Measured on one Mac (macOS 26.5.2): some programs
 that Apple doesn't ship go unreported for their first read or first few, a Homebrew tool for 2 of 100 reads and a
@@ -252,6 +255,7 @@ class Recorder:
         self.counting = threading.Lock()
         self.closed = False  # the row is being written: a late report isn't counted
         self.second, self.in_second = 0, 0
+        self.opening = threading.Lock()  # held to start `log`, and to say the run is over: never one after the other
         self.stream: subprocess.Popen[str] | None = None
         self.worker: threading.Thread | None = None
         self.follower: threading.Thread | None = None
@@ -295,14 +299,17 @@ class Recorder:
         # Only the sandbox's own lines count, not another program's that quotes the tag. The recorder relies on a run
         # having no access to the system log service: with_reports refuses a profile that leaves it open.
         predicate = f'eventMessage CONTAINS "{self.tag}" AND senderImagePath ENDSWITH "/Sandbox"'
-        self.stream = subprocess.Popen(
-            ["/bin/sh", "-c", script, "sh", LOG, "stream", "--style", "ndjson", "--timeout", STREAM_MAX,
-             "--predicate", predicate],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
-            start_new_session=True,  # a signal to the wrapper's group doesn't end it before the last test read
-        )  # fmt: skip
-        self.follower = threading.Thread(target=self._follow, name="note-reads-follow", daemon=True)
-        self.follower.start()
+        with self.opening:
+            if self.stop.is_set():
+                return  # `finish` may be done waiting for this thread, and would never end a `log` started now
+            self.stream = subprocess.Popen(
+                ["/bin/sh", "-c", script, "sh", LOG, "stream", "--style", "ndjson", "--timeout", STREAM_MAX,
+                 "--predicate", predicate],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
+                start_new_session=True,  # a signal to the wrapper's group doesn't end it before the last test read
+            )  # fmt: skip
+            self.follower = threading.Thread(target=self._follow, name="note-reads-follow", daemon=True)
+            self.follower.start()
 
     def _follow(self) -> None:
         assert self.stream is not None and self.stream.stdout is not None
@@ -384,7 +391,8 @@ class Recorder:
 
     def finish(self) -> None:
         limit = Limit(END_LIMIT_S)
-        self.stop.set()
+        with self.opening:
+            self.stop.set()
         with self.changed:
             self.changed.notify_all()
         if self.worker is not None:

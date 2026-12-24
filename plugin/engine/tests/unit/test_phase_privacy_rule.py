@@ -127,8 +127,8 @@ def test_consolidation_keeps_the_personal_tasks_from_session_context() -> None:
 
 
 def test_the_privacy_phase_applies_to_every_mode() -> None:
-    (section,) = parse_phase_file(PLUGIN_ROOT / "phases" / "core" / "privacy.md")
-    assert section.mode == [] and section.requires is None
+    for section in parse_phase_file(PLUGIN_ROOT / "phases" / "core" / "privacy.md"):
+        assert section.mode == [] and section.requires is None, section.body[:60]
 
 
 @pytest.mark.parametrize("kind", KINDS)

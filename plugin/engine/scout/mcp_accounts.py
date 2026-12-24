@@ -21,22 +21,27 @@ environment says. Each grant's ``SCOUT_DATA_DIR``, ``SCOUT_READER`` and ``SCOUT_
 never the process's. The server keeps its logs and caches in each vault's state folders (:data:`STATE_DIRS`) and
 serves an account only while they are plain folders (``unsafe`` otherwise, :class:`_VaultGuard`).
 
-An accounts database or an OAuth sign-in later only has to implement :class:`GrantStore`.
+With a ``sign_in`` block, people also sign in with a hosted provider: an account's ``people`` names each by the
+provider's issuer and stable subject, and their access token (:mod:`scout.mcp_sign_in`) gives the grant the account's
+own tokens give. Who is linked is looked up on every request, so an unlinked person stops at the next one.
+
+An accounts database later only has to implement :class:`GrantStore`.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import hmac
 import json
 import os
 import stat
 import threading
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
@@ -44,15 +49,22 @@ from scout import paths
 from scout.kb.reader import is_delegate_id
 from scout.mcp_server import TokenStore, token_hash
 
+if TYPE_CHECKING:
+    from scout.mcp_sign_in import SignIn, Verifier
+
 ACCOUNTS_ENV = "SCOUT_MCP_ACCOUNTS"
 SCHEMA_VERSION = 1
-_ACCOUNT_KEYS = frozenset({"id", "vault", "inboxes", "tokens"})
+_ACCOUNT_KEYS = frozenset({"id", "vault", "inboxes", "tokens", "people"})
 _TOKEN_KEYS = frozenset({"agent", "sha256", "expires", "revoked"})
+_PERSON_KEYS = frozenset({"issuer", "subject", "revoked"})
 # A grant's own settings in accounts mode: never taken from the server's environment (:func:`_account_env`).
 PER_ACCOUNT_ENV = ("SCOUT_DATA_DIR", "SCOUT_READER", "SCOUT_INBOX_DIR")
 # What a refused lookup says, in the server's log only: every one of them gets the same 401, but unavailable (the
-# file doesn't load) and unsafe (the account's vault can't be written safely) get a 503.
-REFUSALS = ("missing", "unknown", "expired", "revoked", "unavailable", "unsafe")
+# file doesn't load), unsafe (the account's vault can't be written safely) and keys (the sign-in provider's keys can't
+# be had) get a 503, and uninvited (signed in, but linked to no account, or no longer) a 403.
+REFUSALS = ("missing", "unknown", "expired", "revoked", "unavailable", "unsafe", "keys", "uninvited")
+# How many refused people the log remembers, so as to name each once.
+REFUSED_KEPT = 256
 # A file that didn't load is tried again when it changes, and this often in case what stopped it has passed.
 RETRY_S = 10.0
 # Where the server writes in a vault it serves: the kb read log, the privacy index, the relate cache, the ledgers.
@@ -63,17 +75,22 @@ STATE_DIRS = (".scout-logs", ".scout-cache", ".scout-state")
 class Grant:
     """What one token may read: ``account`` (``""`` in single-vault mode), its ``agent``, the resolved ``vault``,
     the ``env`` its calls read under (single-vault mode: the server's as given; an account: :func:`_account_env`)
-    and the agent's ``inbox`` clone when it may propose."""
+    and the agent's ``inbox`` clone when it may propose. ``person`` is the short tag (:func:`person_tag`) of whoever
+    signed in, for the logs only; ``""`` for a token."""
 
     account: str
     agent: str
     vault: Path
     env: Mapping[str, str] = field(compare=False, hash=False)
     inbox: Path | None = None
+    person: str = ""
 
     @property
     def who(self) -> str:
-        """The caller as the server's log names it: ``account/agent``, or just the agent in single-vault mode."""
+        """The caller as the server's log names it: ``account/agent``, or just the agent in single-vault mode, and
+        the ``person`` who signed in."""
+        if self.person:
+            return f"{self.account}/{self.agent} person={self.person}"
         return f"{self.account}/{self.agent}" if self.account else self.agent
 
 
@@ -81,13 +98,15 @@ class Grant:
 class Lookup:
     """A token's grant, or why there is none (``refused``, one of :data:`REFUSALS`). ``account`` and ``agent`` name an
     expired, revoked or unsafe token's owner, for the server's log only; ``reason`` says why the store is unavailable
-    or the account unsafe. The store logs that reason itself, once each time it changes."""
+    or the account unsafe. The store logs that reason itself, once each time it changes. ``subject`` is an uninvited
+    person's id at the sign-in provider, for the answer they get."""
 
     grant: Grant | None
     refused: str | None = None
     account: str | None = None
     agent: str | None = None
     reason: str = ""
+    subject: str = ""
 
 
 class GrantStore(Protocol):
@@ -98,6 +117,9 @@ class GrantStore(Protocol):
 
     def grants(self) -> list[Grant]:
         """One grant per (account, agent) with a token, for the startup report."""
+
+    def sign_in(self) -> SignIn | None:
+        """The provider people sign in with, or None when only Scout's own tokens are taken."""
 
 
 def _account_env(env: Mapping[str, str], vault: Path, reader: str) -> dict[str, str]:
@@ -133,6 +155,9 @@ class SingleVaultGrants:
     def grants(self) -> list[Grant]:
         return [self._grant(a) for a in self.tokens.agents]
 
+    def sign_in(self) -> None:
+        return None
+
 
 # ----- the accounts file ------------------------------------------------------------------------------------------
 
@@ -151,13 +176,22 @@ class _Row:
 
 
 @dataclass(frozen=True)
+class _Person:
+    account: str
+    agent: str
+    revoked: bool
+
+
+@dataclass(frozen=True)
 class Accounts:
-    """A loaded accounts file: one row per token hash, and the grant each (account, agent) gets."""
+    """A loaded accounts file: one row per token hash and per person, and the grant each (account, agent) gets."""
 
     rows: tuple[_Row, ...]
     by_agent: Mapping[tuple[str, str], Grant]
     accounts: tuple[str, ...]
     delegates: Mapping[str, str] = field(default_factory=dict)  # account -> its mirror's delegate
+    sign_in: SignIn | None = None
+    people: Mapping[tuple[str, str], _Person] = field(default_factory=dict)  # (issuer, subject) -> their account
 
     def lookup(self, token: str, now: float) -> Lookup:
         digest = token_hash(token)
@@ -172,6 +206,21 @@ class Accounts:
         if found.expires is not None and now >= found.expires:
             return Lookup(None, "expired", found.account, found.agent)
         return Lookup(self.by_agent[(found.account, found.agent)])
+
+    def signed_in(self, issuer: str, subject: str) -> Lookup:
+        """The grant of the person the provider ``issuer`` calls ``subject``. Never by email address or name."""
+        found = self.people.get((issuer, subject))
+        if found is None:
+            return Lookup(None, "uninvited", subject=subject)
+        if found.revoked:
+            return Lookup(None, "uninvited", found.account, found.agent, subject=subject)
+        return Lookup(replace(self.by_agent[(found.account, found.agent)], person=person_tag(issuer, subject)))
+
+
+def person_tag(issuer: str, subject: str) -> str:
+    """A short stand-in for a person in the logs: part of a hash, so a row doesn't hold their id at the provider.
+    ``mcp check-accounts`` prints whose it is."""
+    return hashlib.sha256(f"{issuer}\0{subject}".encode()).hexdigest()[:12]
 
 
 def _overlap(a: Path, b: Path) -> bool:
@@ -321,6 +370,32 @@ class _VaultGuard:
         return None if now == self.delegate else f"its vault is now {now}'s mirror, not {self.delegate}'s"
 
 
+def _parse_people(listed: Any, where: str, sign_in: SignIn | None) -> Iterator[tuple[tuple[str, str], bool]]:
+    """An account's ``people``: each one's (issuer, subject), and whether the link is revoked."""
+    if sign_in is None:
+        raise AccountsError(f"{where}: people need `sign_in` at the top of the file")
+    from scout.mcp_sign_in import is_subject
+
+    if not isinstance(listed, list):
+        raise AccountsError(f"{where}: people must be a list")
+    for n, row in enumerate(listed, 1):
+        at = f"{where} person {n}"
+        if not isinstance(row, dict):
+            raise AccountsError(f"{at}: expected a mapping")
+        unknown = sorted(str(k) for k in set(row) - _PERSON_KEYS)
+        if unknown:
+            raise AccountsError(f"{at}: unknown {', '.join(unknown)}")
+        if row.get("issuer") != sign_in.issuer:  # an id means nothing at another provider, or could be someone else's
+            raise AccountsError(f"{at}: issuer must be sign_in's, {sign_in.issuer}")
+        subject = row.get("subject")
+        if not is_subject(subject):
+            raise AccountsError(f"{at}: subject must be the provider's id for them, in quotes, with no spaces")
+        revoked = row.get("revoked", False)
+        if not isinstance(revoked, bool):
+            raise AccountsError(f"{at}: revoked must be true or false")
+        yield (sign_in.issuer, subject), revoked
+
+
 def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
     """Load and check an accounts file's ``text`` (spec: "The accounts file"). ``AccountsError`` on any problem."""
     from scout.delegate_inbox import inbox_clone
@@ -334,13 +409,21 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         raise AccountsError(f"{source} is nested too deeply") from None
     except (ValueError, OverflowError) as e:  # a date or number YAML recognises and Python can't hold
         raise AccountsError(f"{source} holds a date or number that doesn't exist ({e}); is it missing quotes?") from e
-    if not isinstance(raw, dict) or set(raw) - {"schema_version", "accounts"}:
-        raise AccountsError(f"{source}: expected `schema_version` and `accounts` only")
+    if not isinstance(raw, dict) or set(raw) - {"schema_version", "accounts", "sign_in"}:
+        raise AccountsError(f"{source}: expected `schema_version` and `accounts` only (and `sign_in`, to sign in)")
     if raw.get("schema_version") != SCHEMA_VERSION:
         raise AccountsError(f"{source}: schema_version must be {SCHEMA_VERSION}")
     listed = raw.get("accounts")
     if not isinstance(listed, list) or not listed:
         raise AccountsError(f"{source} lists no accounts")
+    sign_in: SignIn | None = None
+    if "sign_in" in raw:  # only then is anything of it loaded
+        from scout.mcp_sign_in import SignInError, parse_sign_in
+
+        try:
+            sign_in = parse_sign_in(raw["sign_in"], source)
+        except SignInError as e:
+            raise AccountsError(str(e)) from None
 
     rows: list[_Row] = []
     grants: dict[tuple[str, str], Grant] = {}
@@ -348,6 +431,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
     delegates: dict[str, str] = {}
     clones: dict[Path, str] = {}
     seen: set[str] = set()
+    people: dict[tuple[str, str], _Person] = {}
     for n, entry in enumerate(listed, 1):
         where = f"{source} account {n}"
         if not isinstance(entry, dict):
@@ -416,6 +500,13 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             rows.append(_Row(digest, account, agent, expires, revoked))
             agents.add(agent)
 
+        if "people" in entry:
+            for who, revoked in _parse_people(entry["people"], where, sign_in):
+                if who in people:  # one person, one vault
+                    raise AccountsError(f"{where}: a person is linked twice in the file")
+                people[who] = _Person(account, delegate, revoked)
+                agents.add(delegate)  # they read as the mirror's own delegate, as its tokens do
+
         inboxes = entry.get("inboxes") or {}
         if not isinstance(inboxes, dict):
             raise AccountsError(f"{where}: inboxes must map an agent to its inbox clone")
@@ -441,7 +532,7 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         for account, vault in vaults.items():
             if _overlap(clone, vault):
                 raise AccountsError(f"{source}: {owner}'s inbox and account {account}'s vault are inside one another")
-    return Accounts(tuple(rows), grants, tuple(vaults), delegates)
+    return Accounts(tuple(rows), grants, tuple(vaults), delegates, sign_in, people)
 
 
 _Stat = tuple[int, int, int, int]
@@ -482,7 +573,7 @@ class AccountsFile:
     ``check_owner`` (on in a server) refuses a file :func:`file_problem` finds fault with; ``mcp check-accounts``
     only warns, as whoever checks a file may not be the user who serves it. ``on_new`` hears of the grants a reload
     adds (a new account, agent or vault), outside the lock, for the startup report and the version handshake.
-    ``ticks`` stands in for the monotonic clock in tests.
+    ``fetch_keys`` and ``ticks`` stand in for the sign-in provider's key address and the monotonic clock in tests.
     """
 
     def __init__(
@@ -494,6 +585,7 @@ class AccountsFile:
         log: Callable[[str], None] | None = None,
         check_owner: bool = True,
         on_new: Callable[[list[Grant]], None] | None = None,
+        fetch_keys: Callable[[str], bytes] | None = None,
         ticks: Callable[[], float] = time.monotonic,
     ) -> None:
         self.path = path
@@ -502,6 +594,7 @@ class AccountsFile:
         self.log = log
         self.check_owner = check_owner
         self.on_new = on_new
+        self.fetch_keys = fetch_keys
         self.ticks = ticks
         self._lock = threading.Lock()
         self._stat = _stat(path)
@@ -510,6 +603,9 @@ class AccountsFile:
         self._retry_at = 0.0
         self._guards: dict[str, _VaultGuard] = {}
         self._unsafe: dict[str, str] = {}  # account -> the problem last logged for it
+        self._sign_in = self._accounts.sign_in
+        self._verifier: Verifier | None = None
+        self._turned_away: dict[str, str | None] = {}  # uninvited subject -> the account it was revoked from
 
     def _load(self) -> Accounts:
         """The file as it is now, or ``AccountsError`` with what is wrong with it."""
@@ -549,7 +645,7 @@ class AccountsFile:
                     if self._broken != said:
                         self._say(f"accounts file no longer loads, so every request is refused until it does: {e}")
                 else:
-                    self._accounts, self._broken = loaded, ""
+                    self._accounts, self._broken, self._sign_in = loaded, "", loaded.sign_in
                     old = set() if before is None else {(g.account, g.agent, g.vault) for g in before.by_agent.values()}
                     fresh = [
                         loaded.by_agent[k]
@@ -592,12 +688,65 @@ class AccountsFile:
         if not token:
             return Lookup(None, "missing")
         found = accounts.lookup(token, self.clock())
+        sign_in = accounts.sign_in
+        if found.refused == "unknown" and sign_in is not None:
+            from scout.mcp_sign_in import KeysUnavailable
+
+            try:
+                person = self._verifier_for(sign_in).person(token)
+            except KeysUnavailable:
+                return Lookup(None, "keys")
+            if person is None:
+                return found
+            accounts = self._current()  # again: checking may have waited for keys, and a link removed since is gone
+            if accounts is None:
+                return Lookup(None, "unavailable", reason=self._broken)
+            if accounts.sign_in != sign_in:  # checked for a provider or an address that no longer holds
+                return found
+            found = accounts.signed_in(*person)
+            self._note_person(person[1], found)
         if found.grant is None:
             return found
         problem = self._guard(accounts, found.grant)
         if problem is not None:
             return Lookup(None, "unsafe", found.grant.account, found.grant.agent, reason=problem)
         return found
+
+    def _verifier_for(self, sign_in: SignIn) -> Verifier:
+        """The provider's verifier, with the keys it holds: a new one only when ``sign_in`` changed."""
+        from scout import mcp_sign_in as si
+
+        with self._lock:
+            if self._verifier is None or self._verifier.sign_in != sign_in:
+                fetch = self.fetch_keys or si.fetch_keys
+                self._verifier = si.Verifier(sign_in, fetch=fetch, clock=self.clock, ticks=self.ticks, log=self._say)
+            return self._verifier
+
+    def _note_person(self, subject: str, found: Lookup) -> None:
+        """Log a person turned away, once until that changes: the operator needs their id to link them."""
+        with self._lock:
+            if found.grant is not None:
+                self._turned_away.pop(subject, None)
+                return
+            if self._turned_away.get(subject, "") == found.account:
+                return
+            if len(self._turned_away) >= REFUSED_KEPT:
+                self._turned_away.clear()
+            self._turned_away[subject] = found.account
+        why = f"is revoked ({found.account}/{found.agent})" if found.account else "isn't linked to an account"
+        self._say(f"sign-in refused: subject {subject} {why}")
+
+    def sign_in(self) -> SignIn | None:
+        """The provider in the file, or in the last one that loaded: who signs in where hasn't changed when a new
+        file is broken, and no one gets in until it is fixed."""
+        self._current()
+        return self._sign_in
+
+    def people(self) -> list[tuple[str, str, str, bool]]:
+        """Everyone the file links: their account, their tag in the logs, their subject, and whether it is revoked."""
+        accounts = self._current()
+        rows = {} if accounts is None else accounts.people
+        return [(p.account, person_tag(*who), who[1], p.revoked) for who, p in rows.items()]
 
     def grants(self) -> list[Grant]:
         accounts = self._current()

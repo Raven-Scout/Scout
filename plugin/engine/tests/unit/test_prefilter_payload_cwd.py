@@ -33,7 +33,7 @@ MCP = "mcp__kb__remember"
 # (event, matcher or matcher prefix) of each entry whose filter goes by the payload's cwd.
 ENTRIES = {
     "mcp-tool-gate": ("PreToolUse", "mcp__.*"),
-    "outbound-gate": ("PreToolUse", "^mcp__.+__.*(send|"),
+    "outbound-gate": ("PreToolUse", "^mcp__.+__.*$"),
     "kb-read-label": ("PostToolUse", "Read"),
     "shared-read-record": ("PostToolUse", "^mcp__.+__(shared_with_me|"),
 }
@@ -306,11 +306,20 @@ def test_a_run_always_reaches_python_wherever_its_cwd(world: World, name: str) -
     assert out.returncode == 0 and _started(out, name, payload), out
 
 
-def test_outbound_gate_and_shared_read_record_hand_a_run_its_payload_unread(world: World) -> None:
+def test_shared_read_record_hands_a_run_its_payload_unread(world: World) -> None:
     # A run's call goes straight to Python with stdin as it came: byte for byte, trailing newlines too.
-    for name in ("outbound-gate", "shared-read-record"):
-        payload = _payload(name, str(world.outside)) + "\n\n"
-        assert world.run(name, payload, cwd=world.outside, env=RUN).python == f"hook {name}\n{payload}"
+    payload = _payload("shared-read-record", str(world.outside)) + "\n\n"
+    out = world.run("shared-read-record", payload, cwd=world.outside, env=RUN)
+    assert out.python == f"hook shared-read-record\n{payload}"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_outbound_gate_hands_a_run_its_whole_payload(world: World, shell: str) -> None:
+    # The filter reads a run's payload for the tool's name, and Python then gets all of it but trailing newlines.
+    text = 'a "quoted" line\\n\ttab é \\' * 20_000
+    payload = _payload("outbound-gate", str(world.outside), tool_input={"text": text})
+    out = world.run("outbound-gate", payload + "\n\n", cwd=world.outside, env=RUN, shell=shell)
+    assert out.python == f"hook outbound-gate\n{payload}"
 
 
 def test_kb_read_label_still_leaves_at_once_for_a_read_that_names_no_kb_path(world: World) -> None:
