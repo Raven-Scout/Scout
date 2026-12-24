@@ -120,6 +120,9 @@ call: `check` refuses what a run can't work with, `context` and `kb-filter` writ
 laptop's runner leaves in `.scout-cache/`, and `assemble` writes the text and `run.json`. All of it goes to an output
 folder outside the clone, which changes only in its git-ignored `.scout-cache/`. `assemble` refuses the files of another
 commit or day. Nothing is looked up on GitHub or Linear, and `check` refuses a clone that holds a local-only file.
+Once the agent has written its briefing, its list and what it could read, `scoutctl hosted finish`
+(`scout/hosted/finish.py`) checks them, also against the previous list in the clone, and writes the posts to the same
+output folder, or names what to correct and leaves no post.
 
 A snapshot of each assembled file is kept in `.scout-state/last-assembled/` so
 that an upgrade can three-way merge the freshly assembled text against the

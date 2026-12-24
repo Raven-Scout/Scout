@@ -194,6 +194,9 @@ def test_the_text_says_what_the_finish_step_checks(full: AssembledBriefing) -> N
         "sources.json",
         "7,500 characters",
         "first 600 characters",
+        "a line that starts with `Not read:`",
+        "15 posts",
+        '`"ok": true`',
         '"status": "read"',
         "`failed`",
         "`not_connected`",
@@ -321,6 +324,12 @@ def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing,
         ("- [ ] [#KEPT] **One**\n", "1 open tags before, missing now: none"),
         ("<!--\n- [ ] [#GONE] **Deleted**\n-->\n- [ ] [#KEPT] **One**\n", "1 open tags before, missing now: none"),
         ("<!-- never closed\n- [ ] [#LOST] **Two**\n", "1 open tags before, missing now: [#LOST]"),
+        (
+            "- [ ] [#KEPT] **Explain `<!--`**\n- [ ] [#LOST] **Two**\n<!-- a note -->\n",
+            "2 open tags before, missing now: [#LOST]",
+        ),
+        ("- [ ] [#KEPT] **One**\n- [ ] [#KEPT] **Again**\n", "2 open tags before, missing now: [#KEPT]"),
+        ("- [ ] [#AFTER] **Eight**\n", "1 open tags before, missing now: none"),
         ("", "0 open tags before, missing now: none"),
     ],
 )
@@ -330,7 +339,7 @@ def test_the_check_before_finish_names_a_dropped_item(tmp_path: Path, previous: 
     out.mkdir()
     (out / "actions.md").write_text(
         "- [ ] [#KEPT] **One**\n  - Refs: [#LOST]\n- [x] [#DONE] **Three**\n- [X] [#UPPER] **Five**\n"
-        "  - [ ] [#SUB] **Six**\n",
+        "  - [ ] [#SUB] **Six**\n- [ ] **Quote `<!--`**\n- [ ] [#AFTER] **Eight** --> x\n",
         encoding="utf-8",
     )
     (tmp_path / "action-items").mkdir()

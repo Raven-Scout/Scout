@@ -233,18 +233,20 @@ WRONG: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "not connected, no reason": ({"sources": _github(status="not_connected")}, ("github", "reason")),
     "a list of sources": ({"sources": ["slack"]}, ("sources.json", "object")),
     "an unread source": ({"briefing": "Not read: linear."}, ("600", "github")),
-    "named too late": ({"briefing": "linear" + " x" * 294 + " github"}, ("600", "github")),
-    "cut at the limit": ({"briefing": "linear" + " " * 588 + "github's"[:6] + "s"}, ("600", "github")),
-    "part of a word": ({"briefing": "linear githubs, mygithub, github2"}, ("600", "github")),
-    "part of an address": ({"briefing": "linear https://github.com/example-org/web"}, ("600", "github")),
+    "named too late": ({"briefing": "Not read: linear" + " x" * 292 + " github"}, ("600", "github")),
     "a long briefing": ({"briefing": BRIEFING + "x" * LIMIT}, ("briefing.md", "7,500")),
     "an item over the limit": ({"actions": ACTIONS + BIG}, ("Big one", "7,500")),
     "one with its lines": (
         {"actions": ACTIONS + "- [ ] **Big one**\n" + "  - Refs: OPS-1\n" * 500},
         ("Big one", "7,500"),
     ),
+    "items under a line": (
+        {"actions": f"{ACTIONS}## 🟢 Watching\n\nIn order:\n" + "  - [ ] **Part**\n" * 500 + "- [ ] **Next**\n"},
+        ("“In order:”", "7,500", "indented under"),
+    ),
     "too many posts": ({"actions": ACTIONS + "\n".join(_items(16, 7000))}, ("17 posts", "15")),
     "a dropped item": ({"actions": "- [ ] **Another**"}, ("[#INVOICE]", _day(1))),
+    "a tag in another place": ({"actions": "- [ ] **Pay** [#INVOICE]"}, ("`- [ ] [#INVOICE]`",)),
     "a tag only mentioned": ({"actions": "- [ ] **Another**\n  - Refs: [#INVOICE]"}, ("[#INVOICE]",)),
     "an empty briefing": ({"briefing": " \n"}, ("briefing.md", "empty")),
     "an empty list": ({"actions": "\n"}, ("actions.md", "empty")),
@@ -261,9 +263,37 @@ def test_what_is_wrong_is_named(vault: Path, out: Path, name: str) -> None:
     assert "1)" not in message, "only this is wrong"
 
 
-@pytest.mark.parametrize("text", ["_GitHub_ and **LINEAR**", "github: refused; linear/x", "x " * 293 + "linear github"])
-def test_a_source_is_named_in_any_letters(vault: Path, out: Path, text: str) -> None:
+# The start of a briefing, and what it does not say was not read. github and linear were not.
+NOT_READ = {
+    "Not read: github (refused), linear (no tools).": "",
+    "Not read: github (HTTP 403. Refused twice.), linear (no tools).": "",
+    "Not read: github (refused).\nNot read: linear (no tools).": "",
+    "The notes are from yesterday. Not read: github, linear.": "",
+    "**NOT READ:** _GitHub_, `Linear`": "",
+    "- **Not read**: github, linear": "",
+    "\n\nNot read: github; linear": "",
+    "x " * 280 + "\nNot read: github, linear": "",
+    "Nothing new on github. Nothing on linear today.": "github, linear",
+    "Not read: github (refused). Nothing on linear today.": "linear",
+    "Not read: github (refused)\nNothing on linear today.": "linear",
+    "Not read: github (linear answered every search).": "linear",
+    "Not read: github (see https://example.com/linear/status). Fine.": "linear",
+    "Not read: github, see https://example.com/linear. No news.": "linear",
+    "I have not read: github, linear": "github, linear",
+    "Not read: githubs, my-github, github.com, linear2": "github, linear",
+    "Not read:\ngithub, linear": "github, linear",
+    "x " * 296 + "\nNot read: github, linear": "github, linear",
+}
+
+
+@pytest.mark.parametrize("text", NOT_READ)
+def test_an_unread_source_has_to_stand_in_a_not_read_line(vault: Path, out: Path, text: str) -> None:
     _files(out, briefing=text)
+    if keys := NOT_READ[text]:
+        form = f"Not read: {', '.join(f'{key} (the reason)' for key in keys.split(', '))}."
+        message = _refused(vault, out)
+        assert f"don't say that {keys} could not be read" in message and form in message
+        _files(out, briefing=form + "\n" + text)
     _posts(vault, out)
 
 
@@ -441,7 +471,7 @@ def test_the_text_and_the_command_look_for_the_same_tags() -> None:
     from scout.hosted import finish
 
     text = (PLUGIN_ROOT / "phases/agnes/briefing.md").read_text(encoding="utf-8")
-    patterns = re.findall(r're\.(?:findall|sub)\(r"(.+?)", (?:before|now|"")', text)
+    patterns = re.findall(r're\.(?:findall|sub)\(r"(.+?)", (?:before|now|r"\\1")', text)
     assert patterns == [finish.COMMENT.pattern, finish.OPEN_TAG.pattern, finish.KEPT_TAG.pattern]
 
 
@@ -451,6 +481,10 @@ COMMENTS = {
     "after one": ("<!--\nx\n-->\n- [ ] [#ODD] **x**\n", True),
     "after one that is never closed": ("<!-- x\n- [ ] [#ODD] **x**\n", True),
     "before one": ("- [ ] [#ODD] **x** <!--\nx\n-->\n", True),
+    "after a quoted one": ("- [x] **Explain `<!--` to Sam**\n- [ ] [#ODD] **x**\n\n<!-- a note -->\n", True),
+    "after one quoted twice": ("- [x] **Explain ``<!--`` to Sam**\n- [ ] [#ODD] **x**\n\n<!-- a note -->\n", True),
+    "in one after a lone backtick": ("- [x] **A ` in it**\n<!--\n- [ ] [#ODD] **x**\n-->\n", False),
+    "in one that has a backtick": ("<!-- `a` and `\n- [ ] [#ODD] **x**\n-->\n", False),
 }
 
 
@@ -465,6 +499,27 @@ def test_a_comment_in_the_new_list_is_an_error(vault: Path, out: Path) -> None:
     _files(out, actions="- [ ] **Explain `<!--` to Sam**\n\n<!--\n- [ ] [#INVOICE] **Pay**\n-->\n")
     message = _refused(vault, out)
     assert "line 3:" in message and "[#INVOICE]" in message, "a row nobody sees is a dropped one"
+
+
+def test_a_quoted_comment_hides_nothing_in_the_new_list(vault: Path, out: Path) -> None:
+    items = "- [ ] [#HTML] **Explain `<!--` to Sam**\n- [ ] [#PAY] **Pay**\n- [ ] [#TAX] **Tax**\n"
+    _daily(vault, 0, f"{items}\n<!-- a note -->\n")
+    _files(out, actions=f"{items}- [ ] **Draw an arrow --> for Priya**\n")
+    _posts(vault, out)
+    _files(out, actions=items.splitlines()[0])
+    assert "[#PAY], [#TAX]" in _refused(vault, out)
+
+
+def test_a_tag_has_to_be_there_as_often_as_before(vault: Path, out: Path) -> None:
+    twice = "- [ ] [#ODD] **x**\n- [ ] [#ODD] **Renew the passport**\n"
+    _daily(vault, 0, twice)
+    _files(out, actions="- [ ] [#ODD] **x**\n")
+    assert "[#ODD] (2 items there, 1 here)" in _refused(vault, out)
+    _files(out, actions=twice.replace("[ ]", "[x]", 1))
+    _posts(vault, out)
+    _daily(vault, 0, twice.replace("**x**", "**Passport** [[task-passport]]"))
+    _files(out, actions="- [ ] **Another**\n")
+    assert "muted: [#ODD]." in _finish(vault, out)["message"]
 
 
 # --- the run and the folder -----------------------------------------------------------------------------------
@@ -519,15 +574,37 @@ def test_a_write_that_fails_halfway_leaves_no_posts(vault: Path, out: Path, monk
         write(path, text)
 
     monkeypatch.setattr(safe_write, "atomic_write_text", full_disk)
-    assert "full disk" in _refused(vault, out)
+    message = _refused(vault, out)
+    assert "full disk" in message and "report this message" in message
+    assert "another folder" not in message, "there is no run.json in another folder"
     monkeypatch.undo()
     _posts(vault, out)
+
+
+def test_posts_that_cannot_be_removed_are_not_to_be_posted(vault: Path, out: Path) -> None:
+    _posts(vault, out)
+    (out / "posts").chmod(0o500)
+    try:
+        answer = _finish(vault, out)
+    finally:
+        (out / "posts").chmod(0o700)
+    assert not answer["ok"] and "post nothing from posts/" in answer["message"]
+
+
+def test_a_stopped_write_costs_no_try(vault: Path, out: Path) -> None:
+    _posts(vault, out)
+    left = out / "posts/.02.md.0123456789ab.tmp"
+    left.write_text("half a po", encoding="utf-8")
+    (out / "posts/02.md").unlink()
+    assert len(_posts(vault, out)) == 2 and not left.exists()
 
 
 NOT_OURS: dict[str, Callable[[Path], object]] = {
     "posts/03.md": lambda out: (out / "posts/03.md").write_text("mine"),
     "posts/01.md": lambda out: (out / "posts/01.md").write_text("changed since"),
     "posts/note.txt": lambda out: (out / "posts/note.txt").write_text("mine"),
+    "posts/.09.md.0123456789ab.tmp": lambda out: (out / "posts/.09.md.0123456789ab.tmp").write_text("no such post"),
+    "posts/.02.md.0123456789ab.tmp": lambda out: (out / "posts/.02.md.0123456789ab.tmp").symlink_to(out / "run.json"),
     "posts/more": lambda out: (out / "posts/more").mkdir(),
     "posts/link.md": lambda out: (out / "posts/link.md").symlink_to(out / "run.json"),
     ".finish.json": lambda out: (out / ".finish.json").write_text("{}"),

@@ -8,9 +8,11 @@ of an earlier try, so a refusal leaves nothing old to post. The notes are only r
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,7 +23,7 @@ from zoneinfo import ZoneInfo
 from scout import paths, safe_write
 from scout.hosted import output
 from scout.hosted.output import HostedError
-from scout.kb.wikilinks import INLINE_CODE_RE, body_links, norm_target, path_keys_for_md
+from scout.kb.wikilinks import body_links, norm_target, path_keys_for_md
 from scout.plural import count
 
 POST_MAX = 7_500  # characters
@@ -31,11 +33,24 @@ FILE_MAX = 1_000_000  # bytes
 STATUSES = ("read", "failed", "not_connected")
 
 # The same three as in the script of phases/agnes/briefing.md, "Before You Run Finish". A comment that is never closed
-# hides nothing: a stray `<!--` must not make open items disappear.
+# hides nothing, and one quoted in backticks is text (the first group, which stays): neither may make open items
+# disappear.
 OPEN_TAG = re.compile(r"^[ \t]*- \[ \]\s+(\[#\w+\])", re.MULTILINE)
 KEPT_TAG = re.compile(r"^[ \t]*- \[[ xX]\]\s+(\[#\w+\])", re.MULTILINE)
-COMMENT = re.compile(r"(?s)<!--.*?-->")
+COMMENT = re.compile(r"(?s)((`+)[^`\n]*\2)|<!--.*?-->")
 
+# "Not read:" at the start of a line or a sentence, up to the end of either.
+_NOT_READ = re.compile(
+    r"(?:^[ \t>#*_+-]*|[.!?][*_]*[ \t]+[*_]*)not read[*_]*:(?P<sources>(?:[^.!?\n]|[.!?](?![\s*_]|$))*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ASIDE = re.compile(r"\((?:[^()\n]|\([^()\n]*\))*\)|https?://\S*[^\s.,;:!?)]")  # a reason, a web address
+_LEFTOVER = re.compile(r"\.(\d{2,}\.md)\.[0-9a-f]{12}\.tmp")  # as safe_write names a file it is still writing
+_CANT_WRITE = (
+    "make room if the disk is full, and run finish again. If that doesn't help, end the run, report this message and "
+    "post nothing from posts/."
+)
+_CODE = re.compile(r"(`+)[^`\n]*\1")
 _CHECKBOX = re.compile(r"\s*[-*+] \[[ xX]\]\s")
 _ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])\s")
 _HEADING = re.compile(r"(#{1,6})(?:\s|$)")
@@ -58,7 +73,7 @@ def _finish(out: str, trial: bool) -> str:
     vault = os.environ.get("SCOUT_DATA_DIR", "").strip()
     notes = paths.resolve_path(vault) if vault else None
     folder = output.checked_folder(paths.resolve_path(out), notes)
-    with output.writing(folder):
+    with output.writing(folder, _CANT_WRITE):
         problems = _remove_old(folder)
     if not trial:
         raise HostedError("Only trial runs exist so far: add --trial.")
@@ -100,11 +115,12 @@ def _finish(out: str, trial: bool) -> str:
         raise HostedError(" ".join([what, *remarks]))
     files = {f"posts/{n:02}.md": text for n, text in enumerate([(briefing or "").strip(), *posts], 1)}
     try:
-        with output.writing(folder):
+        with output.writing(folder, _CANT_WRITE):
             (folder / "posts").mkdir(exist_ok=True)
-        output.write(folder, "finish", files)
+        output.write(folder, "finish", files, advice=_CANT_WRITE)
     except HostedError:  # a full disk, say: half of the posts are worse than none
-        _remove_old(folder)
+        with contextlib.suppress(OSError):
+            _remove_old(folder)
         raise
     done = f"Wrote {count(len(files), 'post')} to {folder}. Post them here, in this order: {', '.join(files)}."
     return " ".join([done, *remarks])
@@ -123,7 +139,8 @@ def _or_problem(problems: list[str], read: Callable[..., _T], *args: object) -> 
 
 
 def _remove_old(folder: Path) -> list[str]:
-    """Remove the posts this command wrote. Any other file there is a problem: the agent posts all of ``posts/``."""
+    """Remove the posts this command wrote, and one it was still writing when it was stopped. Any other file there is
+    a problem: the agent posts all of ``posts/``."""
     hashes = output.record(folder, "finish").get("files", {})
     posts, others = folder / "posts", []
     if posts.is_symlink() or (posts.exists() and not posts.is_dir()):
@@ -131,8 +148,12 @@ def _remove_old(folder: Path) -> list[str]:
     elif posts.is_dir():
         for path in sorted(posts.iterdir()):
             name = f"posts/{path.name}"
-            ours = name in hashes and not path.is_symlink() and path.is_file()
-            if ours and output.digest(path.read_bytes()) == hashes[name]:
+            leftover = _LEFTOVER.fullmatch(path.name)
+            if path.is_symlink() or not path.is_file():
+                others.append(name)
+            elif leftover and f"posts/{leftover[1]}" in hashes:
+                path.unlink()
+            elif name in hashes and output.digest(path.read_bytes()) == hashes[name]:
                 path.unlink()
             else:
                 others.append(name)
@@ -238,18 +259,20 @@ def _check_briefing(text: str, unread: Sequence[str], problems: list[str]) -> No
         problems.append(
             f"briefing.md has {len(text):,} characters, and at most {POST_MAX:,} fit in a post: write a shorter one."
         )
-    if unnamed := [key for key in unread if not _named_early(key, text)]:
+    # Only as "Not read: …": "Nothing on your calendar today" must not pass for a calendar that could not be read.
+    plain = _ASIDE.sub(lambda aside: " " * len(aside[0]), text[:POST_MAX])
+    lists = [found.span("sources") for found in _NOT_READ.finditer(plain)]
+    if unnamed := [key for key in unread if not any(_named(key, plain, *span) for span in lists)]:
         problems.append(
-            f"The first {NAMED_WITHIN} characters of briefing.md don't name {', '.join(unnamed)}: say there that it "
-            "was not read, and why."
+            f"The first {NAMED_WITHIN} characters of briefing.md don't say that {', '.join(unnamed)} could not be "
+            f"read. Write a line there in this form: Not read: {', '.join(f'{key} (the reason)' for key in unnamed)}."
         )
 
 
-def _named_early(key: str, text: str) -> bool:
-    """Whether ``key`` is a word of its own at the start of ``text``: not a part of ``github.com`` or ``my-github``."""
-    word = rf"(?<![^\W_])(?<![^\W_][-_.]){re.escape(key)}(?![^\W_]|[-_.][^\W_])"
-    found = re.search(word, text, re.IGNORECASE)
-    return found is not None and found.end() <= NAMED_WITHIN
+def _named(key: str, text: str, start: int, end: int) -> bool:
+    """Whether ``key`` is a word of its own there: not a part of ``github.com`` or ``my-github``."""
+    word = re.compile(rf"(?<![^\W_])(?<![^\W_][-_.]){re.escape(key)}(?![^\W_]|[-_.][^\W_])", re.IGNORECASE)
+    return any(found.end() <= min(end, NAMED_WITHIN) for found in word.finditer(text, start))
 
 
 # ----- the previous list ----------------------------------------------------------
@@ -303,21 +326,30 @@ def _folded(text: str) -> str:
 
 
 def _check_dropped(date: str, previous: str, actions: str, tasks: list[_Task] | None, problems: list[str]) -> list[str]:
-    """Every open tag of the previous list has to be in ``actions``, unless its item is about a muted task. Returns
-    what the answer has to say about muted tasks."""
-    kept = set(KEPT_TAG.findall(COMMENT.sub("", actions)))
-    lines = COMMENT.sub("", previous).split("\n")
-    absent: dict[str, bool] = {}  # tag -> whether each of its items is about a muted task
+    """Every open tag of the previous list has to be in ``actions``, as often as there, unless its items are about
+    muted tasks. Returns what the answer has to say about muted tasks."""
+    kept = Counter(KEPT_TAG.findall(COMMENT.sub(r"\1", actions)))
+    lines = COMMENT.sub(r"\1", previous).split("\n")
+    items: dict[str, list[int]] = {}  # tag -> the lines of its items
     for i, line in enumerate(lines):
-        if (tag := OPEN_TAG.match(line)) and tag[1] not in kept:
-            absent[tag[1]] = absent.get(tag[1], True) and _is_muted(_own_lines(lines, i), tasks or [])
-    if dropped := [tag for tag, muted in absent.items() if not muted]:
+        if found := OPEN_TAG.match(line):
+            items.setdefault(found[1], []).append(i)
+    dropped: list[str] = []
+    muted: list[str] = []
+    for tag, starts in items.items():
+        if kept[tag] >= len(starts):
+            continue
+        if all(_is_muted(_own_lines(lines, start), tasks or []) for start in starts):
+            muted.append(tag)
+        else:
+            dropped.append(tag if len(starts) == 1 else f"{tag} ({len(starts)} items there, {kept[tag]} here)")
+    if dropped:
         problems.append(
-            f"actions.md lacks {', '.join(dropped)}, open in the list of {date}: put each one back, open or finished."
+            f"actions.md lacks {', '.join(dropped)}, open in the list of {date}: put each one back, open or finished, "
+            f"with the tag right after the box, as in `- [ ] {dropped[0].split()[0]}`."
         )
     if tasks is None:
         return ["session-context.json doesn't say which tasks are muted, so none was taken as muted."]
-    muted = [tag for tag, muted in absent.items() if muted]
     return [f"Left out of the list, because the task is muted: {', '.join(muted)}."] if muted else []
 
 
@@ -358,7 +390,7 @@ def _is_muted(item: Sequence[str], tasks: Sequence[_Task]) -> bool:
 
 
 def _check_comments(actions: str, problems: list[str]) -> None:
-    lines = [n for n, line in enumerate(actions.split("\n"), 1) if "<!--" in INLINE_CODE_RE.sub("", line)]
+    lines = [n for n, line in enumerate(actions.split("\n"), 1) if "<!--" in _CODE.sub("", line)]
     if lines:
         problems.append(f"actions.md has a comment (<!--) on line {_names(map(str, lines))}: take it out.")
 
@@ -398,7 +430,7 @@ def split(actions: str, last_line: str) -> tuple[list[str], list[str]]:
         return texts, []
     return texts, [
         f"In actions.md, an item with its lines and the heading above it has over {POST_MAX:,} characters, too many "
-        f"for a post: {_listed(too_long)}. Shorten it."
+        f"for a post: {_listed(too_long)}. Shorten it; a line indented under another is a part of it."
     ]
 
 
@@ -408,12 +440,15 @@ def _parts(lines: Sequence[str]) -> list[tuple[int, int, int]]:
     parts: list[list[int]] = []
     level = 0  # of the last heading, while no item has followed it
     indent: int | None = None  # of the item or line above; None under a heading
+    above = 0  # that item or line
     for i, line in enumerate(lines):
         if not line.strip():
             continue
         here, text = _indent(line), line.lstrip()
         if indent is not None and here > indent:
-            parts[-1][1] = i + 1
+            parts[-1][1:] = [i + 1, above]
+            if _ITEM.match(line.lstrip()):
+                level = 0
             continue
         heading, item = _HEADING.match(text), _ITEM.match(text)
         # A heading of the same level or a higher one: the section above it is empty.
@@ -425,7 +460,7 @@ def _parts(lines: Sequence[str]) -> list[tuple[int, int, int]]:
         if heading:
             level, indent = len(heading[1]), None
         else:
-            indent = here
+            indent, above = here, i
             if item:
                 level, parts[-1][2] = 0, i
     return [(start, end, name) for start, end, name in parts]

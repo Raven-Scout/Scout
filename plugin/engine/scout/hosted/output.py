@@ -19,6 +19,7 @@ from scout import safe_write
 from scout.errors import ScoutError, error_site
 from scout.hosted.assemble import UNQUOTABLE
 
+ANOTHER_FOLDER = "choose another folder with --out."
 _WRITTEN_BY = "scoutctl hosted prepare"  # the same in every record, `finish`'s too
 
 
@@ -74,15 +75,14 @@ def checked_folder(out: Path, vault: Path | None) -> Path:
 
 
 @contextlib.contextmanager
-def writing(out: Path) -> Iterator[None]:
+def writing(out: Path, advice: str = ANOTHER_FOLDER) -> Iterator[None]:
+    """Refuse a write that fails, with ``advice`` on what to do about it."""
     try:
         yield
         if out.is_dir() and not os.access(out, os.W_OK | os.X_OK):
             raise PermissionError
     except OSError:
-        raise HostedError(
-            f"{out} can't be written to (not a folder, read-only, or a full disk): choose another folder with --out."
-        ) from None
+        raise HostedError(f"{out} can't be written to (not a folder, read-only, or a full disk): {advice}") from None
 
 
 def digest(data: bytes) -> str:
@@ -102,7 +102,7 @@ def record(out: Path, step: str) -> dict[str, Any]:
     return found if ours else {}
 
 
-def write(out: Path, step: str, files: Mapping[str, str], **about: object) -> None:
+def write(out: Path, step: str, files: Mapping[str, str], *, advice: str = ANOTHER_FOLDER, **about: object) -> None:
     """Write the step's files, and their record first: a file without one would pass for someone else's."""
     texts = {name: utf8(text) for name, text in files.items()}
     found = {
@@ -110,6 +110,6 @@ def write(out: Path, step: str, files: Mapping[str, str], **about: object) -> No
         **about,
         "files": {name: digest(text.encode("utf-8")) for name, text in texts.items()},
     }
-    with writing(out):
+    with writing(out, advice):
         for name, text in {f".{step}.json": utf8(as_json(found) + "\n"), **texts}.items():
             safe_write.atomic_write_text(out / name, text)
