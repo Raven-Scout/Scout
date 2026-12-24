@@ -1344,11 +1344,12 @@ def test_a_push_run_of_a_required_workflow_runs_its_suites_in_full(tmp_path):
         changes = workflows[name]["jobs"].get("changes")
         if changes is None:
             continue
-        # The `changes` job decides whether the suites run; nothing but these two scripts may decide it. The one
-        # other step, plugin-test's `macos`, can't: `run` doesn't read it, and the test below holds it to every part.
-        assert "steps.macos" not in changes["outputs"]["run"]
+        # The `changes` job decides whether the suites run; nothing but these two scripts may decide it. Two
+        # other steps of plugin-test's can't: `run` reads neither. The test below holds `macos` to every part, and
+        # `subjects` only narrows a pull request's macOS subset.
+        assert "steps.macos" not in changes["outputs"]["run"] and "steps.subjects" not in changes["outputs"]["run"]
         for step in changes["steps"]:
-            if "run" in step and (name, step.get("id")) != ("plugin-test", "macos"):
+            if "run" in step and (name, step.get("id")) not in {("plugin-test", "macos"), ("plugin-test", "subjects")}:
                 assert step["run"].startswith(allowed), (name, step["run"])
 
 
