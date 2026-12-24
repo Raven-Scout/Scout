@@ -276,3 +276,117 @@ def test_agnes_is_told_the_commit_and_the_age_with_the_release(monkeypatch: pyte
         ("DELETE", "/api/me/knowledge-repository/lease?synced_head=abc123&synced_age_seconds=90"),
         ("DELETE", "/api/me/knowledge-repository/lease"),
     ]
+
+
+def test_the_command_says_in_words_what_a_copy_did(
+    linked: Path, host: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rs, "AgnesHost", lambda url, token: host)
+    rs.save_token(linked, "t")
+    assert "The first copy hasn't run yet" in cli(linked, "auto-copy", "--status").output
+    _commit(linked, MINE, "Mine.\n", "a note")
+    assert "sent 2 commits to Agnes" in cli(linked, "auto-copy").output
+    assert "Last copied: " in cli(linked, "auto-copy", "--status").output
+    (linked / MINE).write_text("Changed by hand.\n")
+    shown = cli(linked, "auto-copy").output
+    assert "Agnes already has everything" in shown and "Some edits are still only here" in shown
+    assert json.loads(cli(linked, "auto-copy", "--json").output)["uncommitted"] is True
+    host.lease_acquire("agnes:session", "Agnes")
+    assert "waited (lease_held)" in cli(linked, "auto-copy").output
+    host.lease = None
+    _commit_on_mirror(tmp_path, host, {"knowledge-base/topics/theirs.md": "Theirs.\n"}, "an agent's edit")
+    refused = cli(linked, "auto-copy", "--json")
+    assert refused.exit_code == 2 and "agnes_ahead" in refused.output
+    assert "Run scoutctl repo sync" in cli(linked, "auto-copy", "--status").output
+
+
+def test_the_command_copies_nothing_when_it_is_off_or_misused(
+    linked: Path, host: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rs, "AgnesHost", lambda url, token: host)
+    assert cli(linked, "auto-copy", "--enable", "--disable").exit_code == 2
+    assert cli(linked, "auto-copy", SCOUT_MODE="briefing").exit_code == 2
+    assert "repo link" in cli(linked, "auto-copy").output  # no token was saved
+    tip = _tip(host)
+    cli(linked, "auto-copy", "--disable")
+    assert rac.TURN_ON in cli(linked, "auto-copy").output and _tip(host) == tip
+    rac.record(linked, enabled=True)
+    rs.state_path(linked).unlink()
+    assert "isn't linked" in cli(linked, "auto-copy").output
+
+
+def test_the_renew_command_takes_a_file_or_asks(
+    linked: Path, host: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rs, "AgnesHost", lambda url, token: host)
+    new = tmp_path / "token"
+    new.write_text("from-a-file\n")
+    assert "accepted the new token" in cli(linked, "renew-token", "--token-file", str(new)).output
+    assert rs.load_token(linked) == "from-a-file"
+    typed = CliRunner().invoke(
+        app, ["repo", "renew-token", "--json"], env={"SCOUT_DATA_DIR": str(linked)}, input="typed\n"
+    )
+    assert typed.exit_code == 0 and rs.load_token(linked) == "typed"
+    new.write_text("\n")
+    assert "no token given" in cli(linked, "renew-token", "--token-file", str(new)).output
+    assert "can't read" in cli(linked, "renew-token", "--token-file", str(tmp_path / "none")).output
+    host.exists = False
+    new.write_text("another-account\n")
+    assert "no repository on Agnes" in cli(linked, "renew-token", "--token-file", str(new)).output
+    assert rs.load_token(linked) == "typed"
+    rs.unlink(linked, None)
+    assert "isn't linked" in cli(linked, "renew-token", "--token-file", str(new)).output
+
+
+def test_a_link_can_turn_it_on(vault: Path, host: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rs, "AgnesHost", lambda url, token: host)
+    token = tmp_path / "token"
+    token.write_text("t\n")
+    args = ["link", "--agnes-url", "https://agnes.example.com", "--token-file", str(token), "--auto-copy"]
+    shown = cli(vault, *args, "--confirm-sync", TRADING)
+    assert shown.exit_code == 0, shown.output
+    assert "every 15 minutes from now on" in shown.output and rac.due(vault)
+
+
+def test_a_broken_state_file_or_an_unforeseen_error_never_breaks_the_tick(
+    linked: Path, host: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> None:
+        raise ValueError("not JSON")
+
+    with monkeypatch.context() as m:
+        m.setattr(host, "status", broken)
+        with pytest.raises(ValueError):
+            rac.run(linked, host)
+    assert rac.load(linked)["last_error"] == "ValueError"
+    later = datetime.now(UTC) + timedelta(days=2)
+    assert "the last try failed (ValueError)" in rac.status(linked, now=later).line
+    rac.record(linked, skipped="lease_held")
+    assert "another writer held" in rac.status(linked, now=later).line
+    with pytest.raises(ValueError):
+        rac.record(linked, typo=1)
+    for text in ("[]", "{"):
+        rac.state_path(linked).write_text(text)
+        assert not rac.due(linked) and auto_copy_findings(linked) == []
+    (linked / rac.COPY_LOCK_REL).unlink(missing_ok=True)
+    (linked / rac.COPY_LOCK_REL).mkdir()
+    assert rac.running(linked)
+
+
+def test_the_tick_and_health_go_on_when_the_state_cannot_be_used(linked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rac.record(linked, stopped="some_new_refusal")
+    assert "some_new_refusal" in auto_copy_findings(linked)[0].summary
+    rs.state_path(linked).write_text("{")
+    assert auto_copy_findings(linked) == []
+    monkeypatch.setattr(st, "_load_or_default", lambda w: {})
+    monkeypatch.setattr(st, "_run_busy", lambda *a: False)
+    (linked / rac.STATE_LOCK_REL).unlink()
+    (linked / rac.STATE_LOCK_REL).mkdir()
+    started: list[Path] = []
+    st._auto_copy(
+        vault=linked,
+        log_dir=linked / ".scout-logs",
+        now=datetime.now(UTC),
+        spawn=lambda v, logs: started.append(v) or 1,
+    )
+    assert started == []
