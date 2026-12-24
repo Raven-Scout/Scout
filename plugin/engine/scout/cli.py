@@ -9899,6 +9899,32 @@ def _register_inbox() -> None:
             body["reason"] = reason
         _propose("note_edit", body, inbox, push, as_json)
 
+    @propose_app.command("document")
+    def cli_inbox_propose_document(
+        document: str = typer.Option(..., "--document", help="Its own id: lower-case letters, digits and hyphens."),
+        title: str = typer.Option(..., "--title", help="Its title (one line)."),
+        revision: int = typer.Option(..., "--revision", help="Its revision number, higher each time it changes."),
+        text_file: Path = typer.Option(
+            ..., "--text-file", help="The document as Markdown, up to 100,000 characters ('-' for stdin)."
+        ),
+        url: str | None = typer.Option(None, "--url", help="Its web address."),
+        inbox: Path | None = inbox_opt,
+        push: bool = push_opt,
+        as_json: bool = json_opt,
+    ) -> None:
+        """Propose a copy of a whole document. Accepted, it is one note; a higher revision of it replaces that note."""
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            data = typer.get_binary_stream("stdin").read() if str(text_file) == "-" else text_file.read_bytes()
+            text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            _fail(RepoSyncError("bad_arguments", f"refused: {text_file} isn't readable UTF-8 text ({e})"), as_json)
+        body: dict[str, object] = {"document": document, "title": title, "revision": revision, "text": text}
+        if url is not None:
+            body["url"] = url
+        _propose("document", body, inbox, push, as_json)
+
     @inbox_app.command("pull")
     def cli_inbox_pull(
         delegate: str | None = typer.Argument(None, help="One delegate id. Omit with --all."),
@@ -10065,12 +10091,13 @@ def _register_inbox() -> None:
     # ----- inbox review (#550 V4b2): the owner reads, accepts, rejects and promotes agents' text -----------------
 
     review_app = typer.Typer(
-        help="What agents proposed that waits for you: observations and held comments (the owner only).",
+        help="What agents proposed that waits for you: observations, documents, note edits and held comments (the "
+        "owner only).",
         invoke_without_command=True,
     )
     inbox_app.add_typer(review_app, name="review")
 
-    def _show_item(item: object) -> None:
+    def _show_item(item: object, *, whole: bool = True) -> None:
         from scout.delegate_review import Item, shown
 
         assert isinstance(item, Item)
@@ -10088,8 +10115,12 @@ def _register_inbox() -> None:
             typer.echo(f"  who reads the note now: {readers_text(item.audience)}")
         if item.look_alikes:
             typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(map(shown, item.look_alikes))}")
-        for line in item.text.split("\n"):
+        lines = item.text.split("\n")
+        cut = None if whole or item.kind != "document" else 40  # the list shows a long document's start
+        for line in lines[:cut]:
             typer.echo(f"  | {line}")
+        if cut is not None and len(lines) > cut:
+            typer.echo(f"  ({count(len(lines) - cut, 'more line')}; accept shows the whole document first)")
 
     def _typed(ulid: str, confirm: str | None, what: str, name: str = "ULID") -> str | None:
         """--confirm, or the ULID (or another ``name``) typed at a terminal; never a bare flag."""
@@ -10145,7 +10176,7 @@ def _register_inbox() -> None:
             typer.echo("Nothing waits for review.")
             return
         for item in items:
-            _show_item(item)
+            _show_item(item, whole=False)
             typer.echo("")
         if items:
             typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
@@ -10191,10 +10222,11 @@ def _register_inbox() -> None:
         confirm: str | None = typer.Option(None, "--confirm", help="The ULID again, to confirm without a terminal."),
         as_json: bool = json_opt,
     ) -> None:
-        """Write an observation into knowledge-base/from-agents/, a note edit into its note, or a held comment into
-        today's file.
+        """Write an observation or a document into knowledge-base/from-agents/, a note edit into its note, or a held
+        comment into today's file.
 
         Runs read it from then on. An observation stays private and hidden from every delegate until you promote it.
+        A document does too, and can't be promoted; accepting a later revision replaces its note.
         A note edit keeps the note's own label, so whoever reads that note reads the change.
         """
         from scout import delegate_review

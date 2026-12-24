@@ -2036,8 +2036,9 @@ Add `--help` to any of them for their options.
 
 - Don't edit, commit or push in this clone: each sync replaces it.
 - Every `scoutctl` command that writes the vault refuses here (exit 3).
-- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task)
-  or `note-edit` (exact replacements in a note), with `--push`, from your inbox clone
+- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task),
+  `note-edit` (exact replacements in a note) or `document` (a whole document you keep
+  elsewhere), with `--push`, from your inbox clone
   (`scoutctl delegate init --inbox <clone>`). The owner reviews each one. If you have no
   inbox clone, tell the owner in your reply.
 

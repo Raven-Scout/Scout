@@ -186,6 +186,33 @@ def banned(text: str, allow: frozenset[str] = frozenset()) -> str | None:
     return None
 
 
+# What a whole document (``kind: document``) may hold that other agent text may not: a web link, a checklist, a rule
+# and a code block. Its text is filed as a block quote in the agent's own note, never beside the owner's words.
+DOCUMENT_MARKUP = frozenset({"link_target", "url", "checkbox", "fence", "fm_line"})
+# The other tokens on their own, so an allowed one can't take a refused one's first characters. A link named after an
+# issue ("[#123](https://…)") is no tag: a task's tag always holds a letter.
+_NOT_IN_DOCUMENTS = tuple(
+    (name, re.compile(pattern + (r"(?!\d+\]\()" if name == "tag" else ""), re.IGNORECASE | re.MULTILINE))
+    for name, pattern in _TOKENS
+    if name not in DOCUMENT_MARKUP
+)
+_LINK_TARGET = re.compile(r"\]\(")
+_WEB_ADDRESS = re.compile(r"https?://[^\s/()<>\\]", re.IGNORECASE)
+
+
+def banned_in_document(text: str) -> str | None:
+    """The first kind of markup a document's ``text`` may not hold (a :data:`KINDS` name), or None. As
+    :func:`banned`, less :data:`DOCUMENT_MARKUP`; a link's target must be a web address, so a document links no
+    note and no file. The owner's markers are looked for with the characters that show nothing taken out too."""
+    for folded in _both_folds(text):
+        for name_, pattern in _NOT_IN_DOCUMENTS:
+            if pattern.search(folded):
+                return name_
+        if any(not _WEB_ADDRESS.match(folded, m.end()) for m in _LINK_TARGET.finditer(folded)):
+            return "link_target"
+    return owner_marker(text)
+
+
 def _fence_run(line: str) -> str:
     """A fence line's backtick or tilde run."""
     found = re.search(r"`{3,}|~{3,}", line)
