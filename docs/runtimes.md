@@ -11,6 +11,7 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 | Runtime | CLI version tested | Tier | Gate probe | Conformance suite | `kb-gate` | Privacy scenario | Needs | Shipped in |
 |---|---|---|---|---|---|---|---|---|
 | Claude Code (`claude-code`) | 2.1.318; 2.1.357 on Linux | F | passed, 2026-11-16; on Linux 2026-12-23, with the plugin loaded by `--plugin-dir` | not yet built | not yet run through the new path | not yet | paid Claude plan | v0.18.15 |
+| Claude Code, local model (`claude-code-local`) | a stand-in `claude` and stand-in servers only; needs Claude Code 2.1.257 or newer | F once the gate probe passes, as for Claude Code; no spend cap | the same probe as Claude Code; not run with a local model | not yet built | not yet run through the new path | not yet | a model server on this machine and the owner's consent, which names the server and the model | not released |
 | Antigravity CLI (`antigravity`) | 1.5.25 (fake model, not in CI) | D: `check` refuses `tier_too_low` until plan 2E's probe proves its hooks; L at best | fake-model hook probe passed, 2026-12-07, agy 1.5.25 (#899); skipped in CI | not yet (plan 2E) | not yet (no real-model run before the isolation OK, plan decision 11) | not yet | Google AI Pro login, signed into its run template once with `scoutctl agent-runtime signin antigravity` (#911) | not yet: adapter registered in v0.18.28, every run refused |
 | Codex CLI (`codex`) | 0.172.0 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L until a post-tool hook is shown to add a label (see below) | fake-model hook probe passed, 2026-11-28, codex 0.172.0 (findings §8.4); skipped in CI | not yet | not yet | not yet | `codex login` into the run template with a ChatGPT account (an API key works too; see below) | not yet: preview (#889), run home and `install` in place, every run refused |
 | Gemini CLI (`gemini`) | 0.71.1 (fake model, not in CI) | D: `check` refuses `tier_too_low` until a probe proves its hooks; L until a post-tool hook is shown to add a label (see below) | fake-model hook probe passed, 2026-11-28, gemini 0.71.1 (findings §8.4); skipped in CI | not yet | not yet | not yet | paid Gemini API key, Vertex AI or Code Assist Standard/Enterprise, set in the run template (see below) | not yet: preview (#889), run home and `install` in place, every run refused |
@@ -25,12 +26,17 @@ One row per runtime. A cell holds a result and a date, a version, or "not yet".
 - **Gemini CLI:** `auto`, the CLI's own routing between its models. Read signed out: still to be checked with
   a signed-in gemini.
 - For each, a slot's `model:` wins over the default.
+- **Claude Code (local model):** none. The model is the one the owner's consent names, and a slot's `model:` that
+  names another refuses the run (`local_target_changed`).
 
 ### Where each row's evidence is
 
 A row may only claim what `main` shows. The tests behind each claim are in
 [What the tests show on Linux](#what-the-tests-show-on-linux). As of 2026-12-23:
 
+- **Claude Code (local model):** the adapter is merged (#1032). It starts the same `claude` with the same hooks and
+  permission flags, and the same gate probe has to pass. No real local model has been tried
+  ([design](./superpowers/specs/2026-12-12-local-model-runtime-design.md)).
 - **Antigravity CLI:** the adapter, its gate translation, the fake-model probe and `agent-runtime install`
   are merged (#898, #899, #900, #903, #904, #909), and so is `agent-runtime signin antigravity`, which signs
   the run template in from the owner's terminal (#911). The probe's live run is recorded in #899 and in plan
@@ -123,7 +129,15 @@ it: they have none of the CLIs, so a test that starts a real one skips there and
 | A failed probe, or one for another version, takes the hook capabilities away | `unit/test_agent_runtime_claude_code.py::test_capabilities_drop_hooks_when_probe_failed`, `unit/test_agent_runtime_claude_code.py::test_capabilities_drop_hooks_when_probe_is_for_another_version` | yes |
 | The probe uses the runners' permission flags and carries no real credential | `unit/test_gate_probe.py::test_probe_flags_match_the_runners_launch`, `unit/test_gate_probe.py::test_probe_env_has_no_real_credentials` | yes |
 
-**Every other runtime.**
+**Claude Code (local model).** Tested with a stand-in `claude` and stand-in servers.
+
+| Claim | Test | In CI |
+|---|---|---|
+| Its tier is Claude Code's, from the same gate probe, without the spend cap; unproven hooks refuse its runs | `unit/test_agent_runtime_claude_code_local.py::test_it_cant_cap_its_own_spend_so_the_run_limits_apply`, `unit/test_agent_runtime_claude_code_local.py::test_unproven_hooks_still_refuse` | yes |
+| A run needs the owner's consent, and one pointed at another server or model is skipped | `unit/test_agent_runtime_claude_code_local.py::test_a_run_needs_the_owners_consent_first`, `unit/test_agent_runtime_claude_code_local.py::test_a_run_pointed_elsewhere_is_skipped_not_switched` | yes |
+| A scheduled run outside the run sandbox is refused | `unit/test_agent_runtime_claude_code_local.py::test_a_scheduled_run_outside_the_sandbox_is_refused` | yes |
+
+**The other vendors' CLIs.**
 
 | Claim | Test | In CI |
 |---|---|---|

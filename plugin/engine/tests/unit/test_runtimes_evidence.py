@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from scout.agent_runtimes import auth_cache, check, gate_probe, install, registry
-from scout.agent_runtimes.base import TIER_L_REQUIRES, RuntimeAuth, Tier, tier_for
+from scout.agent_runtimes.base import HOOK_CAPABILITIES, TIER_L_REQUIRES, Capability, RuntimeAuth, Tier, tier_for
 from scout.agent_runtimes.fake_anthropic import FakeAnthropic, ScriptedTurn
 from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND
 from scout.kb import hook_paths
@@ -30,7 +30,9 @@ from scout.kb import hook_paths
 TESTS = Path(__file__).resolve().parents[1]
 PLUGIN = gate_probe.default_plugin_root()
 PAGE = PLUGIN.parent / "docs" / "runtimes.md"
-PREVIEWS = sorted(set(registry.ids()) - {registry.BUILTIN_DEFAULT})
+# The runtimes that start Claude Code itself, with its hooks and its gate probe; the others are previews.
+CLAUDE_CODE = {registry.BUILTIN_DEFAULT, *registry.LOCAL_RUNTIMES}
+PREVIEWS = sorted(set(registry.ids()) - CLAUDE_CODE)
 CITED = re.compile(r"`((?:unit|integration)/test_\w+\.py)::(test_\w+)`")
 # A test that starts a real CLI, by its name: it skips where that CLI isn't installed, so CI doesn't run it.
 LIVE = re.compile(r"^test_live_")
@@ -97,6 +99,11 @@ def test_every_registered_runtime_has_one_row_and_no_other_does() -> None:
 def test_the_tier_column_is_the_one_the_adapter_earns() -> None:
     rows = _runtime_rows()
     assert rows[registry.BUILTIN_DEFAULT]["Tier"] == Tier.F.value
+    for rid in registry.LOCAL_RUNTIMES:  # Claude Code's hooks, proven by the same probe
+        proven = registry.get(rid).declared_capabilities | HOOK_CAPABILITIES
+        assert tier_for(proven) is Tier.F
+        assert Capability.BUDGET_CAP not in proven
+        assert rows[rid]["Tier"].startswith("F once the gate probe passes") and "no spend cap" in rows[rid]["Tier"], rid
     for rid in PREVIEWS:
         assert tier_for(registry.get(rid).declared_capabilities) is Tier.D  # until a probe proves its hooks
         assert rows[rid]["Tier"].startswith("D: `check` refuses `tier_too_low`"), rid
@@ -107,6 +114,8 @@ def test_the_default_models_are_the_adapters() -> None:
     for rid in PREVIEWS:
         adapter = registry.get(rid)
         assert f"**{adapter.display_name}:** `{adapter.default_model()}`" in section, rid
+    for rid in registry.LOCAL_RUNTIMES:  # the owner's consent names the model, so there is none to print
+        assert f"**{registry.get(rid).display_name}:** none." in section, rid
 
 
 def test_the_page_names_every_refusal_a_preview_run_still_meets() -> None:
