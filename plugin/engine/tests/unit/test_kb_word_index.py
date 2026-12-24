@@ -99,7 +99,6 @@ def _until(check: Callable[[], Any], timeout: float = 30.0) -> None:
     ("asked", "first"),
     [
         ("widget", WIDGET),  # the page about it, before the page that says the word most
-        ("widget northwind rollout", WIDGET),  # before the lists and logs that hold every word
         ("gadget works", WIDGET),  # an alias
         ("what is the widget budget?", BUDGET),
         ("who is priya", PRIYA),
@@ -109,6 +108,11 @@ def _until(check: Callable[[], Any], timeout: float = 30.0) -> None:
 def test_the_page_about_a_thing_comes_first(vault: Path, asked: str, first: str) -> None:
     out, indexed = _counted(lambda: _search(vault, asked))
     assert indexed is not None and _paths(out)[0] == first
+
+
+def test_the_pages_named_come_before_the_lists_and_logs_that_hold_every_word(vault: Path) -> None:
+    paths = _paths(_search(vault, "widget northwind rollout"))
+    assert set(paths[:2]) == {WIDGET, "knowledge-base/topics/northwind.md"}
 
 
 def test_daily_lists_and_logs_come_after_notes(vault: Path) -> None:
@@ -143,6 +147,23 @@ def test_a_nickname_finds_its_page_before_the_pages_that_use_it(vault: Path) -> 
         _note(vault, f"knowledge-base/projects/p{i}/p{i}.md", f"# P{i}\nOkky said yes. Okky again. Okky leads.\n")
     assert _paths(_search(vault, "Okky"))[0] == "knowledge-base/people/samuel-okoye.md"
     assert _paths(_search(vault, "who is Okky?"))[0] == "knowledge-base/people/samuel-okoye.md"
+
+
+def test_a_heading_is_a_title_when_the_note_has_no_other(vault: Path) -> None:
+    """Most notes have no name:, title: or aliases:, only a heading, and a file name that need not say the same."""
+    _note(
+        vault,
+        "knowledge-base/topics/n1.md",
+        "---\n# kept by hand\ntype: topic\n---\n# Turbine leasing terms\nSee below.\n",
+    )
+    for i in range(5):
+        _note(
+            vault, f"knowledge-base/projects/p{i}/p{i}.md", f"# P{i}\nTurbine leasing, turbine terms, leasing terms.\n"
+        )
+    assert _paths(_search(vault, "turbine leasing terms"))[0] == "knowledge-base/topics/n1.md"
+    with sqlite3.connect(_file(vault)) as con:
+        names = {n for (n,) in con.execute("SELECT name FROM names JOIN notes USING (id) WHERE path LIKE '%/n1.md'")}
+    assert names == {"n1", "turbine leasing terms"}  # not the comment in its frontmatter
 
 
 def test_equal_notes_come_latest_updated_first(vault: Path) -> None:

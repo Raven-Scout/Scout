@@ -33,7 +33,7 @@ next search goes on from there, and a server goes on by itself (:func:`catch_up_
 note holds hardly count and no list of stop words is needed. For each word a note scores more for:
 
 - the word itself than a longer word that starts with it (:func:`start_of`), and that more than a word with it inside;
-- the word in its title, name or aliases, then in its path, then in its text (BM25);
+- the word in its title, name, aliases or first heading, then in its path, then in its text (BM25);
 
 and the note scores more when a whole name of its own is in the search (the page *about* a thing, before the pages that
 mention it), when it holds more of the words, and for its folder. Notes that score the same come latest updated first.
@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from scout.kb import note_index, timing
+from scout.kb.frontmatter import frontmatter_block
 from scout.kb.note_index import Database, StatKey, stat_key
 from scout.kb.privacy import Label, Policy, classify, decode_head, visible_to
 from scout.kb.wikilinks import frontmatter_head_info
@@ -64,7 +65,7 @@ if TYPE_CHECKING:
     import sqlite3
 
 # Bump when what a row holds, or how a note's words are taken, changes: every file is then built again.
-VERSION = 1
+VERSION = 2  # 2: a note's heading is one of its names
 _TABLES = (
     "CREATE TABLE notes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, mtime_ns INTEGER NOT NULL,"
     " ctime_ns INTEGER NOT NULL, size INTEGER NOT NULL, ino INTEGER NOT NULL, updated TEXT NOT NULL)",
@@ -215,9 +216,18 @@ def _words_of(notes: Notes, rel: str) -> _Words:
         return _Words((), "", "", settled)
     text = data.decode("utf-8", errors="replace")
     _props, names = frontmatter_head_info(text)
+    heading = _heading(text)
     said = _LAST_UPDATED.search(text[:4096])
     day = said.group(1) if said else datetime.fromtimestamp(mtime_ns / 1e9).date().isoformat()
-    return _Words(tuple(names), text, day, settled)
+    return _Words((*names, *([heading] if heading else [])), text, day, settled)
+
+
+def _heading(text: str) -> str | None:
+    """The first ``# `` heading after the frontmatter: the only title most notes have."""
+    lines = text.removeprefix("\ufeff").splitlines()
+    block = frontmatter_block(lines)
+    body = lines if block is None else lines[len(block) + 2 :]
+    return next((line[2:].strip() for line in body if line.startswith("# ")), None)
 
 
 def _store(con: sqlite3.Connection, notes: Notes, rel: str, words: _Words) -> None:
