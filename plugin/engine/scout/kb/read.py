@@ -629,7 +629,16 @@ def visible_files(vault: Path, reader: str, globs: Sequence[str] = ()) -> list[t
         return []
     root = vault.resolve()
     policy = load_policy(root)
-    labels = all_labels(root, policy, globs)
+    return seen_among(all_labels(root, policy, globs), reader, policy, globs)
+
+
+def seen_among(
+    labels: Mapping[str, Label], reader: str, policy: Policy, globs: Sequence[str] = ()
+) -> list[tuple[str, Label]]:
+    """The files of ``labels`` that ``reader`` may see under ``policy`` and ``globs``, sorted: the one filter between a
+    listing and a reader, for a listing just made (:func:`visible_files`) and a kept one (:mod:`scout.kb.listing`)."""
+    if not reads_any(reader):
+        return []
     return [
         (rel, label)
         for rel, label in sorted(labels.items())
@@ -867,15 +876,18 @@ def search_within(
     *,
     deadline: float | None = None,
     first: Callable[[str], Any] | None = None,
+    files: Sequence[tuple[str, Label]] | None = None,
 ) -> SearchRun:
     """:func:`search`, stopping when ``deadline`` (a :func:`time.monotonic` value) passes.
 
     Files are searched in the order ``first`` gives (a sort key over the path; default the
     path itself), so a search that runs out of time has looked at the files that matter
     most. The matches still come back sorted by path. Listing and labelling the files is
-    not cut short: a file is only searched once its label is known.
+    not cut short: a file is only searched once its label is known. ``files`` is a listing
+    the caller already has (:class:`scout.kb.listing.ListingCache`), in place of making one.
     """
-    files = visible_files(vault, reader, globs)
+    if files is None:
+        files = visible_files(vault, reader, globs)
     if not files:
         return SearchRun([], 0, 0)
     root = vault.resolve()
