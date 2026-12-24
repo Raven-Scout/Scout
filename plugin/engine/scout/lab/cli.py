@@ -504,15 +504,14 @@ def cli_sources_backfill(
         raise LabError("`lab sources backfill` names private threads' notes; this reader may not see them")
     matches = backfill.plan(vault)
     for match in matches:
-        why = {"write": "", "none": "no match", "many": "too many: "}[match.state]
+        why = {"write": "", "none": "nothing to write", "many": "too many: "}[match.state]
         line = f"{match.slug}  {match.stamp}  {why}{', '.join(match.notes)}"
         if match.private:
             line += f" ({plural.count(match.private, 'private note')} skipped)"
         typer.echo(line)
     states = [match.state for match in matches]
-    typer.echo(
-        f"{states.count('write')} to write, {states.count('none')} with no match, {states.count('many')} with too many"
-    )
+    none, many = states.count("none"), states.count("many")
+    typer.echo(f"{states.count('write')} to write, {none} with nothing to write, {many} with too many")
     if not apply:
         typer.echo("Nothing changed. Add --apply to write.")
         return

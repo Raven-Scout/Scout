@@ -2,15 +2,18 @@
 
 A ``research run`` entry written without one usually went into a commit that also changed the notes behind it. The
 commit that added the entry's heading is found, and of the files it changed, those the thread's Evidence names are
-the entry's notes. One to :data:`MOST` are written; a normal thread's private notes are left out first, and only
-counted. :func:`plan` reads; :func:`apply` writes the bullet and nothing else, and makes no commit.
+the entry's notes. Nothing is guessed: the timeline must have been there before that commit, without the heading,
+and the commit must have added no other run's heading to it. One to :data:`MOST` notes are written; a normal
+thread's private notes are left out first, and only counted. :func:`plan` reads; :func:`apply` writes the bullet and
+nothing else, only where the timeline then reads back with it, and makes no commit.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +26,8 @@ from scout.lab.parser import fenced, parse_timeline
 
 MOST = 3
 _TAG = "research run"
+# Any line meant as an Evidence bullet, whether or not the parser reads it as one (fenced, ``*``).
+_EVIDENCE_LINE = re.compile(r"\s*[-*]\s+(\*\*)?Evidence(\*\*)?:")
 
 
 @dataclass(frozen=True)
@@ -55,18 +60,21 @@ def _entries(text: str) -> Iterator[_Entry]:
         span = lines[start:end]
         while not span[-1].strip():
             span.pop()
-        bullets = parse_timeline("\n".join(span))[0].bullets
         # The bullet goes after the last one above any other heading, and after the lines that one runs on to.
         inside = range(start + 1, start + len(span))
         stop = next((i for i in inside if not in_fence[i] and lines[i].startswith("#")), inside.stop)
         at = max((i for i in range(start + 1, stop) if not in_fence[i] and lines[i].startswith("- ")), default=start)
         at += 1
         while at < stop:
-            indented = lines[at].startswith((" ", "\t"))
-            if not (indented or not lines[at].strip() if in_fence[at] else lines[at].strip()):
-                break
+            line, indented = lines[at], lines[at].startswith((" ", "\t"))
+            if in_fence[at]:
+                if line.strip() and not indented:
+                    break
+            elif not line.strip():  # the bullet goes on past a blank line only into an indented one
+                if not next((x for x in lines[at:stop] if x.strip()), "").startswith((" ", "\t")):
+                    break
             at += 1
-        has_evidence = any(b.startswith(("Evidence:", "**Evidence:**")) for b in bullets)
+        has_evidence = any(_EVIDENCE_LINE.match(line) for line in span)
         yield _Entry(head.stamp, tuple(span), has_evidence, at)
 
 
@@ -84,14 +92,31 @@ def _git(vault: Path, *args: str) -> str:
     return proc.stdout
 
 
+def _headings(vault: Path, rev: str, rel: str) -> Counter[str] | None:
+    """The stamps of the timeline's run headings at ``rev``, or None when it wasn't there."""
+    if not _git(vault, "ls-tree", rev, "--", rel):
+        return None
+    return Counter(e.stamp for e in parse_timeline(_git(vault, "show", f"{rev}:{rel}")) if e.tag == _TAG)
+
+
 def _changed_with(vault: Path, timeline: Path, stamp: str) -> set[str]:
-    """The files changed by the commit that added the entry; none when no commit has it yet."""
+    """The files changed by the commit that added the entry; none when no commit can be said to have."""
     rel = timeline.relative_to(vault).as_posix()
-    commits = _git(vault, "log", "--format=%H", f"-S### {stamp} · {_TAG}", "--", rel).split()
-    if not commits:
-        return set()
-    out = _git(vault, "show", "--name-only", "--format=", "-z", commits[-1])
-    return {name.lstrip("\n") for name in out.split("\0")}
+    # -S finds the heading's text anywhere in the file, so each hit is checked, oldest first.
+    log = _git(vault, "log", "--no-merges", "--format=%H %P", f"-S### {stamp} · {_TAG}", "--", rel)
+    for commit in reversed(log.splitlines()):
+        sha, *parents = commit.split()
+        after = _headings(vault, sha, rel)
+        if after is None or not after[stamp]:
+            continue
+        before = _headings(vault, parents[0], rel) if parents else None
+        if before is not None and before[stamp]:
+            continue
+        if before is None or (after - before).total() > 1:  # new, renamed or imported, or several runs at once
+            break
+        out = _git(vault, "show", "--name-only", "--format=", "-z", sha)
+        return {name.lstrip("\n") for name in out.split("\0")}
+    return set()
 
 
 def _match(vault: Path, thread: Thread, names: ops._NoteNames, entry: _Entry, unclear: bool) -> Match:
@@ -117,27 +142,48 @@ def plan(vault: Path) -> list[Match]:
         timeline = paths.timeline_path(vault, thread.slug)
         if not timeline.is_file():
             continue
-        entries = list(_entries(_read(timeline)))
+        text = _read(timeline)
+        entries = list(_entries(text))
         count = Counter(e.stamp for e in entries)  # under a shared heading, which commit added which is unclear
-        out += [_match(vault, thread, names, e, count[e.stamp] > 1) for e in entries if not e.has_evidence]
+        for entry in entries:
+            if entry.has_evidence:
+                continue
+            match = _match(vault, thread, names, entry, count[entry.stamp] > 1)
+            if match.state == "write" and _with_evidence(text, match) is None:
+                match = replace(match, notes=(), state="none")
+            out.append(match)
     return out
 
 
+def _only_added(old: str, new: str, stamp: str, bullet: str) -> bool:
+    """Whether ``new`` reads as ``old`` does but for ``bullet``, now among the bullets of the entry at ``stamp``."""
+    was, now = parse_timeline(old), parse_timeline(new)
+    for before, after in zip(was, now, strict=False):
+        if (before.stamp, before.tag) == (stamp, _TAG):
+            if after.bullets.count(bullet) != 1:
+                return False
+            after.bullets.remove(bullet)
+    return was == now
+
+
 def _with_evidence(text: str, match: Match) -> str | None:
-    """``text`` with the match's bullet added, or None when its entry is no longer as planned."""
+    """``text`` with the match's bullet added, or None when its entry is no longer as planned, or the bullet would
+    not be read back (a code fence left open above it)."""
     found = [e for e in _entries(text) if e.stamp == match.stamp]
     if len(found) != 1 or found[0].lines != match.entry or found[0].has_evidence:
         return None
     at = found[0].insert_at
     lines = text.split("\n")
-    bullet = f"- Evidence: {ops._wikilinks(list(match.notes))}"
+    said = f"Evidence: {ops._wikilinks(list(match.notes))}"
+    bullet = f"- {said}"
     if at == len(lines):  # no final newline: the line above has no ending to copy, and keeps none after the bullet
         if "\r\n" in text:
             lines[-1] += "\r"
     elif lines[at - 1].endswith("\r"):
         bullet += "\r"
     lines.insert(at, bullet)
-    return "\n".join(lines)
+    new = "\n".join(lines)
+    return new if _only_added(text, new, match.stamp, said) else None
 
 
 def apply(vault: Path, matches: list[Match]) -> int:
