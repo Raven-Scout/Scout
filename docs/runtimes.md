@@ -41,7 +41,7 @@ A row may only claim what `main` shows. As of 2026-12-20:
   - agy ignores a user hook that fails (since 1.5.25, by design), so a run's settings also turn off Auto mode and
     set `toolPermission: strict`. Taken from agy's docs, not yet measured. Plan 2E's probe has to show, on 1.6.2
     or later, that with Scout's hook broken no read, write, edit or command goes through, and that with it working
-    `auto_approve` still lets allowed calls run. Strict doesn't cover reads, so they need a wall of their own.
+    `auto_approve` still lets allowed calls run, reads included: agy's docs say strict asks before those too.
 - **Codex CLI and Gemini CLI:** the adapters, gates and fake-model probe are merged; the probe's run on
   codex 0.172.0 and gemini 0.71.1 is findings §8.4
   ([findings](./superpowers/specs/2026-11-16-runtime-agnostic-phase0-findings.md)). Both are in

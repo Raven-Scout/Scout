@@ -339,18 +339,18 @@ class Antigravity:
     def settings_json(self, req: RunRequest, env: Mapping[str, str] | None = None) -> str:
         """The run's ``--settings``: agy's own permission engine denies writes to its gate config and the vault's
         agent and git folders, a second layer under Scout's hook and the sandbox (findings §1.9), and asks before
-        every other tool call that isn't a read.
+        every other tool call.
 
         Since 1.5.25 agy goes on as if a user hook had said nothing when the hook fails (a missing binary, a
         timeout, invalid JSON), and since 1.5.7 a ``-p`` run starts in Auto mode, which edits files in the workspace
         without asking. Together, a broken gate would leave a run's writes unjudged. So a run turns Auto off
         (``agentMode: ""``, what agy itself saves for its default mode) and sets ``toolPermission: strict``, which
-        agy documents as asking before every tool call that isn't a read, over any mode. No one can answer in a
-        run, so what Scout's hook didn't ``auto_approve`` should be refused.
+        agy documents as asking before every tool call, file reads included, over any mode and any allow rule. No one
+        can answer in a run, so what Scout's hook didn't ``auto_approve`` should be refused.
 
         Still open, for 2E's probe to measure on a real agy: that ``auto_approve`` clears a strict prompt (if it
-        doesn't, a run can do nothing, which is safe but no use), and reads, which strict doesn't cover. Until it
-        has, ``capabilities`` proves no hook and every run is refused.
+        doesn't, a run can do nothing, not even read, which is safe but no use), and that strict holds reads as its
+        docs say. Until it has, ``capabilities`` proves no hook and every run is refused.
 
         Compact, keys sorted, so the argv is stable. It never sets ``modelProvider``: a run uses the owner's login,
         and only the probe (2E) points agy at a fake. The rule form, ``write_file(<path>)``, is agy's own

@@ -370,7 +370,7 @@ def test_settings_never_choose_a_provider_or_endpoint(tmp_path: Path) -> None:
         assert word not in text
 
 
-def test_settings_leave_auto_mode_and_ask_before_every_call_that_isnt_a_read(tmp_path: Path) -> None:
+def test_settings_leave_auto_mode_and_ask_before_every_call(tmp_path: Path) -> None:
     """agy goes on when a user hook fails (since 1.5.25), and Auto mode, a ``-p`` run's default, edits without asking.
     Strict asks over any mode, and no one answers in a run."""
     settings = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"))))
