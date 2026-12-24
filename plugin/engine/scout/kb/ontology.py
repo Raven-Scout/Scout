@@ -313,6 +313,7 @@ class KnowledgeGraph:
         *,
         reader: str = "owner",
         vault: Path | str | None = None,
+        schema: dict[str, Any] | None = None,
         store: FrontmatterStore | None = None,
         listing: Sequence[str] | None = None,
     ) -> None:
@@ -328,7 +329,10 @@ class KnowledgeGraph:
         self.vault = Path(vault) if vault is not None else None
         # A reader that sees nothing gets no schema read either: nothing under
         # the KB is opened for it.
-        self.schema: dict[str, Any] = self._load_schema() if self._reads else {}
+        if not self._reads:
+            schema = {}
+        # ``schema``: schema_path's content, when the caller has it parsed already (a stored graph).
+        self.schema: dict[str, Any] = self._load_schema() if schema is None else schema
         self.entities: dict[str, dict[str, Any]] = {}
         self.relationships: list[dict[str, str]] = []
         # Files whose frontmatter isn't valid YAML: path (vault-relative), error, _source_path, _label.

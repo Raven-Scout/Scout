@@ -63,12 +63,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scout import plural, safe_write
+from scout import plural, safe_write, sandbox
 from scout.kb import hook_paths
 from scout.lab.model import ModelRef
 
 PROTOCOL = 1
-ENV_SOCKET = "SCOUT_RUN_BROKER"
+ENV_SOCKET = sandbox.ENV_SOCKET
 SOCKET_NAME = "b.sock"
 # The profile the broker runs each kb call under (scout.sandbox.kb_broker): the run's own tightened profile, the text
 # `broker profile` prints for the run, saved beside the socket where the run can't write. One text for both, so the

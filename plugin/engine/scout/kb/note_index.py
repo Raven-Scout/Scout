@@ -88,7 +88,7 @@ BUSY_TIMEOUT_MS = 1500
 # A note modified this recently is re-read on the next call too (as the privacy index does).
 RACY_WINDOW_NS = 2_000_000_000
 # Bump when what a graph snapshot holds, or how load() builds it, changes without an engine release.
-GRAPH_FORMAT = 1
+GRAPH_FORMAT = 2  # 2: the parsed schema is stored too
 # Stat key stored for a note read inside the racy window: it never matches, so the note is read again.
 _UNSETTLED = (-1, -1, -1, -1)
 # SQLite's default limit on bound parameters is 999 in older builds.
@@ -281,9 +281,9 @@ def in_a_run(env: Mapping[str, str] | None = None) -> bool:
     third of what the index saves. What gets past this is a run that scrubbed its environment with no sandbox on,
     which can rewrite the notes the index is derived from anyway."""
     from scout.kb.reader import is_scheduled
-    from scout.sandbox.broker import _sandboxed
+    from scout.sandbox import backend  # not the broker, whose module would cost each read more than the index saves
 
-    return is_scheduled(os.environ if env is None else env) or _sandboxed()
+    return is_scheduled(os.environ if env is None else env) or backend.current().inside()
 
 
 def _with_index(vault: Path, what: str, run: Any) -> Any:
@@ -457,12 +457,23 @@ def backlinks(vault: Path, reader: str, rel: str) -> list[dict[str, Any]] | None
 def _engine_stamp() -> str:
     """The engine's own source files' stat keys, hashed: a checkout edited between releases (a
     dev-managed install) never reads a graph built by other code under the same version."""
-    root = Path(__file__).resolve().parents[1]
-    keys = []
-    for path in sorted(root.rglob("*.py")):
-        with contextlib.suppress(OSError):
-            st = path.stat()
-            keys.append((path.relative_to(root).as_posix(), st.st_mtime_ns, st.st_size))
+    # os.scandir, not Path.rglob: each fresh process pays for this, and pathlib's objects cost most of it.
+    root = str(Path(__file__).resolve().parents[1])
+    keys: list[tuple[str, int, int]] = []
+    folders = [""]
+    while folders:
+        folder = folders.pop()
+        with contextlib.suppress(OSError), os.scandir(os.path.join(root, folder)) as entries:
+            for entry in entries:
+                rel = folder + entry.name
+                with contextlib.suppress(OSError):
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name != "__pycache__":
+                            folders.append(rel + "/")
+                    elif entry.name.endswith(".py"):
+                        st = entry.stat()
+                        keys.append((rel, st.st_mtime_ns, st.st_size))
+    keys.sort()
     return hashlib.sha256(json.dumps(keys, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -575,8 +586,10 @@ def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> Knowl
     from scout.kb.read import _dec
 
     doc = json.loads(data)
-    graph = KnowledgeGraph(schema, kb, reader=reader, vault=vault)
-    entities = _dec(doc["entities"])
+    entities, parsed_schema = _dec(doc["entities"]), _dec(doc["schema"])
+    if not isinstance(parsed_schema, dict):
+        raise ValueError("malformed graph snapshot")
+    graph = KnowledgeGraph(schema, kb, reader=reader, vault=vault, schema=parsed_schema)
     if not isinstance(entities, dict) or not isinstance(doc["relationships"], list):
         raise ValueError("malformed graph snapshot")
     graph.entities = entities
@@ -594,11 +607,16 @@ def save_graph_snapshot(vault: Path, store: Any, graph: KnowledgeGraph) -> None:
         return
     (fingerprint,) = store
     try:
-        entities = _enc(graph.entities)
-        if _dec(entities) != graph.entities:
+        entities, parsed_schema = _enc(graph.entities), _enc(graph.schema)
+        if _dec(entities) != graph.entities or _dec(parsed_schema) != graph.schema:
             return
         data = json.dumps(
-            {"entities": entities, "relationships": graph.relationships, "parse_errors": graph.parse_errors},
+            {
+                "entities": entities,
+                "relationships": graph.relationships,
+                "parse_errors": graph.parse_errors,
+                "schema": parsed_schema,  # its bytes are in the fingerprint
+            },
             separators=(",", ":"),
         )
     except (_NotJSON, RecursionError, ValueError, TypeError, KeyError):
