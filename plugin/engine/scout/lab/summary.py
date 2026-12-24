@@ -1,7 +1,7 @@
-"""The lab's JSON read model: ``lab list`` and ``lab show``.
+"""The lab's JSON read model: ``lab list``, ``lab show`` and ``lab uses``.
 
-These documents are a contract with the macOS app (``tests/fixtures/contract/lab-list.json`` and
-``lab-thread.json``). Everything returned is plain JSON data: YAML dates become ISO strings and
+These documents are a contract with the macOS app (``tests/fixtures/contract/lab-list.json``,
+``lab-thread.json`` and ``lab-uses.json``). Everything returned is plain JSON data: YAML dates become ISO strings and
 no absolute path is emitted. Nothing here writes.
 
 **What a reader who doesn't see everything gets.** Unless the reader is full (``owner``, ``autonomous``), a
@@ -20,6 +20,9 @@ full reader gets every Evidence row, with those three null when it resolves to n
 gets only the rows that resolve to a visible note, since an unresolved name could be a private note's alias, and
 ``private_evidence`` counts the rest (0 for a full reader). Text already on the page is left as written, a hidden
 note's name in it included.
+
+``lab uses`` turns the Evidence rows round: under each note's path, the threads that list it. Only the threads ``lab
+list`` would show the reader and the notes that reader may see are there, and nothing counts what was left out.
 
 **Study notes follow the same rule.** A study note under ``knowledge-base/projects/*/research/`` (a finished study in
 the feed, a running study or pre-registration in ``in_progress``) is left out for a reader whose map doesn't label it
@@ -375,6 +378,16 @@ def _status_rank(status: str) -> int:
     return THREAD_STATUSES.index(status) if status in THREAD_STATUSES else len(THREAD_STATUSES)
 
 
+def _readable_threads(vault: Path, labels: Mapping[str, str] | None, full: bool) -> list[Thread]:
+    """The threads the reader may see, by slug: unless ``full``, not one whose front page isn't in ``labels`` or
+    whose own frontmatter says ``visibility: private``."""
+    threads = ops._threads(vault)
+    if full:
+        return threads
+    seen = labels or {}
+    return [t for t in threads if _rel(vault, paths.front_page(vault, t.slug)) in seen and t.visibility != "private"]
+
+
 def lab_list(
     vault: Path,
     labels: Mapping[str, str] | None,
@@ -391,15 +404,11 @@ def lab_list(
     records (default this process's environment).
     """
     moment = _moment(vault, now)
-    seen = labels or {}
     vouches = vouch.load()
     notes = studies.scan(vault)  # one scan of the research folders per call
     visible = _visible(labels, full)
     rows: list[tuple[Thread, dict[str, Any]]] = []
-    for thread in ops._threads(vault):
-        rel = _rel(vault, paths.front_page(vault, thread.slug))
-        if not full and (rel not in seen or thread.visibility == "private"):
-            continue
+    for thread in _readable_threads(vault, labels, full):
         vouch.annotate(thread, vouches)
         try:
             hidden = _hidden_experiments(vault, thread, labels, full)
@@ -436,6 +445,22 @@ def switches(env: Mapping[str, str] | None = None) -> dict[str, bool]:
         "weights": limits.weights_max_bytes > 0,
         "gpu": limits.gpu,
     }
+
+
+# --- uses ------------------------------------------------------------------------------
+
+
+def lab_uses(vault: Path, labels: Mapping[str, str] | None = None, *, full: bool = True) -> dict[str, Any]:
+    """Which threads rest on each note: ``notes`` maps a note's path to the threads whose Evidence names it, by
+    title. ``labels`` and ``full`` are as for :func:`lab_list`. A name that resolves to no note the reader may see
+    adds nothing."""
+    links = Notes(vault, _visible(labels, full))
+    used: dict[str, list[dict[str, str]]] = {}
+    for thread in sorted(_readable_threads(vault, labels, full), key=lambda t: (t.title.lower(), t.slug)):
+        refs = (links.ref(e.target) for e in thread.evidence)
+        for path in {ref.path for ref in refs if ref is not None}:
+            used.setdefault(path, []).append({"slug": thread.slug, "title": thread.title})
+    return {"schema_version": SCHEMA_VERSION, "notes": {path: used[path] for path in sorted(used)}}
 
 
 # --- show ------------------------------------------------------------------------------

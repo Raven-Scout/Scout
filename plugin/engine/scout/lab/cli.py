@@ -2,7 +2,7 @@
 
 Top-level imports stay minimal (Typer, stdlib, ``scout.errors``): each command imports the lab
 modules inside its body so ``scoutctl`` startup is unaffected (``tests/perf/test_no_heavy_imports.py``).
-Write commands print ``ok <slug> <what>`` and never commit. ``list``/``show`` print JSON with ``--json``.
+Write commands print ``ok <slug> <what>`` and never commit. ``list``/``show``/``uses`` print JSON with ``--json``.
 The vault is ``paths.data_dir(--vault)``: ``--vault`` > ``$SCOUT_DATA_DIR`` > the vault around the
 working directory > ``~/Scout``.
 """
@@ -202,6 +202,25 @@ def cli_show(
         )
     for p in doc["problems"]:
         typer.echo(f"problem (line {p['line']}): {p['message']}")
+
+
+@app.command("uses")
+def cli_uses(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="Print the lab-uses JSON document."),
+    reader: str | None = _ReaderOpt,
+) -> None:
+    """Which threads rest on each note: one line per note some thread's Evidence names."""
+    from scout.lab import summary
+
+    vault = _vault(ctx)
+    labels, full = _labels(vault, reader)
+    doc = summary.lab_uses(vault, labels, full=full)
+    if as_json:
+        _dump(doc)
+        return
+    for path, threads in doc["notes"].items():
+        typer.echo(f"{path}\t{', '.join(t['slug'] for t in threads)}")
 
 
 @app.command("lint")

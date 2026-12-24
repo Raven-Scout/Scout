@@ -547,3 +547,19 @@ def test_an_unlisted_source_is_named_on_stderr(
         f"{name} isn't in the thread's Evidence; add it with `lab evidence add`"
         for name in ("other-note", "second-note")
     ]
+
+
+def test_uses_prints_json_and_one_line_per_note(vault: Path) -> None:
+    empty = _run("uses")
+    assert empty.exit_code == 0 and empty.stdout == ""
+    _add_note(vault, "summary-drift-notes")
+    text = _run("uses")
+    assert text.exit_code == 0, text.output
+    [line] = text.stdout.splitlines()
+    assert line.endswith("/summary-drift-notes.md\tsummary-drift")
+    assert json.loads(_run("uses", "--json").stdout) == summary.lab_uses(vault)
+    front = paths.front_page(vault, "summary-drift")
+    front.write_text(_front(vault).replace("visibility: normal", "visibility: private", 1), encoding="utf-8")
+    partial = _run("uses", "--json", "--reader", "elsewhere")
+    assert partial.exit_code == 0, partial.output
+    assert json.loads(partial.stdout) == {"schema_version": 1, "notes": {}}
