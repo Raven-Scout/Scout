@@ -49,8 +49,8 @@ DEV_VENV_CMD="(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.
 # They are also the checks a pull request runs, which is what an rc's commit (the release PR's head) has. Only
 # runs of the matching event count: push for a release, pull_request for an rc. A run is judged by its jobs, not
 # its conclusion, so a failed advisory job (ADVISORY_JOBS in scout/scripts/release_ci.py) doesn't refuse it.
-# Not here: e2e-self-update (manual, "not a gate"), workflow-lint (only on workflow changes), and the
-# rerun-unacquired / directory-branch helpers, which test nothing.
+# Not here: e2e-self-update (runs on release branches, but "not a gate"), workflow-lint (only on workflow
+# changes), and the rerun-unacquired / directory-branch helpers, which test nothing.
 REQUIRED_CI=(plugin-test contract plugin-lint app-ci)
 # Set by parse_publish_args: --allow-failed-ci's reason ("" without one).
 CI_OVERRIDE=""
@@ -239,7 +239,7 @@ cmd_prepare() {
   eval_reminder "${prev%% *}" || true
   kb_gate_reminder "$branch" || true
   echo "→ Headless self-update rehearsal (not a gate): the previous release updating itself to this one,"
-  echo "  in a throwaway Linux container (or run the e2e-self-update workflow on $branch):"
+  echo "  in a throwaway Linux container. The e2e-self-update workflow runs it when $branch is pushed; by hand:"
   echo "    scripts/e2e/self-update/run.sh --from ${prev%% *} --to $branch"
   if [ "${SKIP_RELEASE:-0}" = 1 ]; then
     echo "→ SKIP_RELEASE=1: committed 'release: v$new' on $branch locally. Not pushing, no PR."
@@ -256,8 +256,8 @@ once every required workflow has passed there." \
 on this branch, on my own Claude login, and I pasted its JSON report here. A fail blocks the merge.
 - [ ] Eval (local, not a gate): ran \`plugin/scripts/eval.sh\` on my own Claude login \
 (\`compare --base <last tag>\` if \`plugin/phases/\` changed) and pasted its summary here, or said why not.
-- [ ] Headless self-update rehearsal (not a gate): \`scripts/e2e/self-update/run.sh --from ${prev%% *} --to $branch\` \
-(or the e2e-self-update workflow on \`$branch\`) passed, or I said why not."
+- [ ] Headless self-update rehearsal (not a gate): this PR's \`e2e\` check (the e2e-self-update workflow, which \
+starts by itself; by hand: \`scripts/e2e/self-update/run.sh --from ${prev%% *} --to $branch\`) passed, or I said why not."
     cat "$notes"
   } >"$body"
   git -C "$REPO_ROOT" push -q -u origin "$branch"
