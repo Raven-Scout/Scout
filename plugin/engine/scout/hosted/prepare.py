@@ -18,7 +18,6 @@ from anyone else is never removed.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -35,11 +34,13 @@ from zoneinfo import ZoneInfo, available_timezones
 
 import yaml
 
-from scout import __version__, custom_connectors, mcp_handshake, paths, safe_write
+from scout import __version__, custom_connectors, mcp_handshake, paths
 from scout import config as scout_config
 from scout._spawn import python_module_argv
-from scout.errors import ConfigError, ScoutError, error_site
-from scout.hosted.assemble import UNQUOTABLE, assemble_briefing
+from scout.errors import ConfigError
+from scout.hosted import output
+from scout.hosted.assemble import assemble_briefing
+from scout.hosted.output import HostedError
 from scout.plural import count
 from scout.scripts.bootstrap import BootstrapConfig, config_from_vault
 
@@ -65,12 +66,7 @@ _UNAVAILABLE = ("pr_authored", "pr_review_requested", "linear_own_activity", "li
 
 _IN_THE_LISTS = ("task", "project", "person")  # the types of note session-context.json is made from
 _SAYS_IT_IS_ONE = re.compile(rf"^type:\s*[\"']?(?:{'|'.join(_IN_THE_LISTS)})[\"']?\s*(?:#.*)?$", re.IGNORECASE)
-_WRITTEN_BY = "scoutctl hosted prepare"
 _NAMED_MAX = 10  # paths in one warning
-
-
-class PrepareError(ScoutError):
-    """Why the run can't go on, in one sentence for the owner."""
 
 
 @dataclass(frozen=True)
@@ -91,45 +87,31 @@ class _Run:
 
 def prepare(step: str, *, vault: str, out: str, trial: bool, plugin_root: str = "") -> dict[str, Any]:
     """Run one step. The answer is always one line's worth: ``{"ok", "step", "next", "message"}``."""
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            if step not in STEPS:
-                raise PrepareError(f"There is no step {step!r}: use --step with one of {', '.join(STEPS)}.")
-            if not trial:
-                raise PrepareError("Only trial runs exist so far: add --trial.")
-            if not vault.strip():
-                raise PrepareError("Say which folder holds the notes, with --vault.")
-            if not out.strip():
-                raise PrepareError("Say which folder to write to, with --out.")
-            notes = paths.resolve_path(vault)
-            with _as_a_scheduled_run(notes):
-                folder = _output_folder(paths.resolve_path(out), notes)
-                _check_notes(notes)
-                with _writing(folder):
-                    _remove_old(folder, step)
-                run = _checked(notes, folder, plugin_root)
-                with _writing(folder):
-                    folder.mkdir(parents=True, exist_ok=True)
-                message = _ACTIONS[step][0](run)
-    except PrepareError as e:
-        return {"ok": False, "step": step, "next": None, "message": _one_line(str(e))}
-    except Exception as e:  # noqa: BLE001 - the agent gets a sentence; the error's own text could quote a note
-        message = (
-            f"The {step} step stopped on an unexpected error ({error_site(e)}): run it once more, and if it stops "
-            "again, end the run and report this message."
-        )
-        return {"ok": False, "step": step, "next": None, "message": message}
-    following = STEPS[STEPS.index(step) + 1 :]
-    return {"ok": True, "step": step, "next": following[0] if following else None, "message": _one_line(message)}
+    following = STEPS[STEPS.index(step) + 1 :] if step in STEPS else ()
+    return output.answer(
+        step, lambda: _step(step, vault, out, trial, plugin_root), following=following[0] if following else None
+    )
 
 
-def _one_line(text: str) -> str:
-    return " ".join(_utf8(text).split())
-
-
-def _utf8(text: str) -> str:
-    """``text`` as UTF-8 can hold it: a file name on Linux, or a title with half an emoji, can have parts it can't."""
-    return text.encode("utf-8", "replace").decode("utf-8")
+def _step(step: str, vault: str, out: str, trial: bool, plugin_root: str) -> str:
+    if step not in STEPS:
+        raise HostedError(f"There is no step {step!r}: use --step with one of {', '.join(STEPS)}.")
+    if not trial:
+        raise HostedError("Only trial runs exist so far: add --trial.")
+    if not vault.strip():
+        raise HostedError("Say which folder holds the notes, with --vault.")
+    if not out.strip():
+        raise HostedError("Say which folder to write to, with --out.")
+    notes = paths.resolve_path(vault)
+    with _as_a_scheduled_run(notes):
+        folder = output.checked_folder(paths.resolve_path(out), notes)
+        _check_notes(notes)
+        with output.writing(folder):
+            _remove_old(folder, step)
+        run = _checked(notes, folder, plugin_root)
+        with output.writing(folder):
+            folder.mkdir(parents=True, exist_ok=True)
+        return _ACTIONS[step][0](run)
 
 
 @contextlib.contextmanager
@@ -148,51 +130,16 @@ def _as_a_scheduled_run(vault: Path) -> Iterator[None]:
 # ----- check ----------------------------------------------------------------------
 
 
-def _output_folder(out: Path, vault: Path) -> Path:
-    if UNQUOTABLE.search(str(out)):
-        raise PrepareError("Choose another folder with --out, without quotes, dollar signs or backslashes in its path.")
-    if any(folder.exists() and vault.exists() and folder.samefile(vault) for folder in (out, *out.parents)):
-        raise PrepareError("Choose another folder with --out: this one is inside the notes, which a run never changes.")
-    return out
-
-
-@contextlib.contextmanager
-def _writing(out: Path) -> Iterator[None]:
-    try:
-        yield
-        if out.is_dir() and not os.access(out, os.W_OK | os.X_OK):
-            raise PermissionError
-    except OSError:
-        raise PrepareError(
-            f"{out} can't be written to (not a folder, read-only, or a full disk): choose another folder with --out."
-        ) from None
-
-
-def _record(out: Path, step: str) -> dict[str, Any]:
-    """What ``step`` left beside its files, or {} when there is no record of this command."""
-    path = out / f".{step}.json"
-    if path.is_symlink() or not path.is_file():
-        return {}
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, RecursionError):
-        return {}
-    ours = (
-        isinstance(record, dict) and record.get("written_by") == _WRITTEN_BY and isinstance(record.get("files"), dict)
-    )
-    return record if ours else {}
-
-
 def _remove_old(out: Path, step: str) -> None:
     """Remove what ``step`` wrote before. Refuses, with nothing removed, when a name this command writes to is taken."""
     for other, (_, names) in _ACTIONS.items():
-        hashes = _record(out, other).get("files", {})
+        hashes = output.record(out, other).get("files", {})
         if names and not hashes and os.path.lexists(out / f".{other}.json"):
             raise _taken(out, f".{other}.json")
         for name in names:
             path = out / name
             if os.path.lexists(path) and (
-                path.is_symlink() or not path.is_file() or _hash(path.read_bytes()) != hashes.get(name)
+                path.is_symlink() or not path.is_file() or output.digest(path.read_bytes()) != hashes.get(name)
             ):
                 raise _taken(out, name)
     names = _ACTIONS[step][1]
@@ -200,54 +147,50 @@ def _remove_old(out: Path, step: str) -> None:
         (out / name).unlink(missing_ok=True)
 
 
-def _taken(out: Path, name: str) -> PrepareError:
-    return PrepareError(
+def _taken(out: Path, name: str) -> HostedError:
+    return HostedError(
         f"{out} has a {name} that this command didn't write, or that was changed since, so nothing was removed: choose "
         "an empty folder with --out."
     )
 
 
-def _hash(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def _check_notes(vault: Path) -> None:
     """Refuse a folder that isn't a clone of Scout's notes."""
     if (vault / "scout" / "brain").exists():
-        raise PrepareError(
+        raise HostedError(
             "These notes use Scout's new folder layout (scout/brain), which this version can't read yet: update the "
             "Scout plugin on Agnes."
         )
     for name, is_there in ((paths.VAULT_MARKER, Path.is_file), ("knowledge-base", Path.is_dir)):
         if not is_there(vault / name):
-            raise PrepareError(f"{vault} isn't a whole copy of Scout's notes: it has no {name}.")
+            raise HostedError(f"{vault} isn't a whole copy of Scout's notes: it has no {name}.")
     # Shared rules give commands with this path as it is.
     if re.search(r"[^\w@%+=:,./-]", str(vault)):
-        raise PrepareError(
+        raise HostedError(
             f"The path of the notes folder, {vault}, has a space or a character with a meaning in shell commands: "
             "clone the notes into a folder with only letters, digits, dashes and dots."
         )
     if not (vault / ".git").exists():
-        raise PrepareError(f"{vault} isn't a git clone, so the run can't say how old the notes are: clone them again.")
+        raise HostedError(f"{vault} isn't a git clone, so the run can't say how old the notes are: clone them again.")
 
 
 def _checked(vault: Path, out: Path, plugin_root: str) -> _Run:
     root = paths.resolve_path(plugin_root) if plugin_root else _default_plugin_root()
     if not (root / "phases" / "agnes").is_dir():
-        raise PrepareError(
+        raise HostedError(
             f"{root} doesn't hold the briefing's text: install the Scout plugin again, or name its folder with "
             "--plugin-root."
         )
     for name in (".scout-cache", ".scout-logs"):  # Scout's commands write there, and would follow a link
         folder = vault / name
         if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
-            raise PrepareError(
+            raise HostedError(
                 f"The notes have a {name} that is a link or a file, and Scout writes in that folder: remove it from "
                 "the notes on your computer and sync them again."
             )
     cache = vault / ".scout-cache"
     if not os.access(cache if cache.is_dir() else vault, os.W_OK | os.X_OK):
-        raise PrepareError(
+        raise HostedError(
             f"{vault} can't be written to, and Scout keeps working files in its .scout-cache: clone the notes as the "
             "user that runs this command."
         )
@@ -259,7 +202,7 @@ def _checked(vault: Path, out: Path, plugin_root: str) -> _Run:
     timezone = _timezone(vault)
     script = vault / "scripts" / "scout-tz.sh"
     if not (script.is_file() and os.access(script, os.X_OK)):
-        raise PrepareError(
+        raise HostedError(
             "The notes have no scripts/scout-tz.sh that can run, which the briefing takes its dates from: run "
             "/scout-update on your computer and sync the notes again."
         )
@@ -286,7 +229,7 @@ def _git(vault: Path, *args: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         proc = None
     if proc is None or proc.returncode:
-        raise PrepareError(
+        raise HostedError(
             f"git can't read the last commit of {vault}: clone the notes again, as the user that runs this command."
         )
     return os.fsdecode(proc.stdout)
@@ -298,7 +241,7 @@ def _version_warnings(vault: Path) -> list[str]:
     if theirs is None:
         return ["the notes don't say which Scout version last updated them, so it wasn't compared with this one"]
     if versions.status == "mismatch" and mcp_handshake._older(ours, theirs):
-        raise PrepareError(
+        raise HostedError(
             f"The notes were last updated by Scout {theirs}, and this is the older {ours}: update the Scout plugin on "
             f"Agnes to {theirs} or later."
         )
@@ -316,11 +259,11 @@ def _config(vault: Path, root: Path) -> BootstrapConfig:
         value = scout_config.user_value(block, vault)
         value = value.get(key) if isinstance(value, dict) else value
         if value is not None and not (isinstance(value, list) and all(isinstance(entry, str) for entry in value)):
-            raise PrepareError(f"In scout-config.yaml, {block}.{key} must be a list such as {example}: {again}")
+            raise HostedError(f"In scout-config.yaml, {block}.{key} must be a list such as {example}: {again}")
     try:
         cfg = config_from_vault(vault, plugin_root=root, plugin_version=__version__)
     except (OSError, UnicodeDecodeError, TypeError, ValueError, yaml.YAMLError) as e:
-        raise PrepareError(f"scout-config.yaml can't be read ({_one_line(str(e))}): {again}") from None
+        raise HostedError(f"scout-config.yaml can't be read ({output.one_line(str(e))}): {again}") from None
     texts = {
         "instance.name": cfg.instance_name,
         "instance.name_lower": cfg.instance_name_lower,
@@ -332,7 +275,7 @@ def _config(vault: Path, root: Path) -> BootstrapConfig:
         },
     }
     if wrong := [key for key, value in texts.items() if not isinstance(value, str)]:
-        raise PrepareError(
+        raise HostedError(
             f"In scout-config.yaml, {', '.join(wrong)} must be text (put a number between quotes): {again}"
         )
     return cfg
@@ -349,14 +292,17 @@ def _check_privacy(vault: Path, tracked: Sequence[str]) -> list[str]:
     kept_home, folder = repo_sync.kept_home_in_copy(policy, tracked, pinned=synced)
     if kept_home:
         where = f", such as those in {folder}" if folder else ""
-        raise PrepareError(
+        raise HostedError(
             f"This copy of the notes holds {count(kept_home, 'file')} that your privacy settings keep on your "
             f"computer{where}: run `scoutctl repo sync` there, which takes them out of the copy on Agnes, then clone "
             "the notes again."
         )
     if policy.sync_only is None and synced is None:
         return []
-    return ["privacy.sync_only is set, so this copy holds only part of the notes, and what is missing here can exist"]
+    return [
+        "privacy.sync_only is set, so this copy holds only part of the notes: a note you don't find here may still "
+        "exist on the owner's computer"
+    ]
 
 
 def _synced_part(document: Path) -> list[str] | None:
@@ -372,7 +318,7 @@ def _timezone(vault: Path) -> str:
     """The zone the notes name, where ``scripts/scout-tz.sh`` looks for it too. The sandbox's own clock is UTC."""
     name = scout_config.load_config(vault)["user"].get("timezone")
     if not name:
-        raise PrepareError(
+        raise HostedError(
             "scout-config.yaml has no timezone, and Agnes's clock isn't yours: add a line such as "
             "`timezone: Europe/Prague` on your computer and sync the notes again."
         )
@@ -380,15 +326,15 @@ def _timezone(vault: Path) -> str:
         ZoneInfo(str(name))
     except Exception:  # noqa: BLE001 - a folder, a bad path or an unknown name each raise something else
         if not available_timezones():
-            raise PrepareError(
+            raise HostedError(
                 "The sandbox has no time zone data, which the briefing needs: an Agnes admin has to add it."
             ) from None
-        raise PrepareError(
+        raise HostedError(
             f"scout-config.yaml has the timezone {name}, which isn't known here: give it as a name such as "
             "`Europe/Prague`, on your computer, and sync the notes again."
         ) from None
     if not (SYSTEM_ZONES / str(name)).is_file():
-        raise PrepareError(
+        raise HostedError(
             f"The sandbox has no {SYSTEM_ZONES / str(name)}, which the briefing takes its dates from: an Agnes admin "
             "has to add the system's time zone data."
         )
@@ -408,7 +354,7 @@ def _check_python3(timezone: str) -> None:
         except (OSError, subprocess.TimeoutExpired):
             code = 1
         if code:
-            raise PrepareError(f"The sandbox {lacks}, which the briefing needs: an Agnes admin has to add it.")
+            raise HostedError(f"The sandbox {lacks}, which the briefing needs: an Agnes admin has to add it.")
 
 
 # ----- the steps ------------------------------------------------------------------
@@ -418,31 +364,8 @@ def _check(run: _Run) -> str:
     return "The notes are ready for a briefing."
 
 
-def _json(value: object) -> str:
-    """JSON with each key and each list entry on a line of its own: short to read, and still easy to page through."""
-    if isinstance(value, dict) and value:
-        return "{\n" + ",\n".join(f"{_flat(key)}: {_json(v)}" for key, v in value.items()) + "\n}"
-    if isinstance(value, list) and value:
-        return "[\n" + ",\n".join(map(_flat, value)) + "\n]"
-    return _flat(value)
-
-
-def _flat(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
 def _write(run: _Run, step: str, *texts: str, warnings: Sequence[str] = ()) -> None:
-    """Write the step's files, and their record first: a file without one would pass for someone else's."""
-    files = dict(zip(_ACTIONS[step][1], map(_utf8, texts), strict=True))
-    record = {
-        "written_by": _WRITTEN_BY,
-        **run.origin,
-        "files": {name: _hash(text.encode("utf-8")) for name, text in files.items()},
-        "warnings": list(warnings),
-    }
-    with _writing(run.out):
-        for name, text in {f".{step}.json": _utf8(_json(record) + "\n"), **files}.items():
-            safe_write.atomic_write_text(run.out / name, text)
+    output.write(run.out, step, dict(zip(_ACTIONS[step][1], texts, strict=True)), **run.origin, warnings=list(warnings))
 
 
 def _context(run: _Run) -> str:
@@ -474,7 +397,7 @@ def _context(run: _Run) -> str:
     for key in ("surface_triggers", "people_context"):  # empty only when the engine could not work it out
         context[key] = context[key] or None
     context |= dict.fromkeys(_UNAVAILABLE, "unavailable")
-    _write(run, "context", _json(context) + "\n", warnings=warnings)
+    _write(run, "context", output.as_json(context) + "\n", warnings=warnings)
     tasks = context["personal_tasks"]
     if tasks is None:
         return "Wrote session-context.json, but the notes about tasks, projects and people could not be read."
@@ -564,12 +487,12 @@ def _assemble(run: _Run) -> str:
     warnings = [*run.warnings]
     for step in ("context", "kb-filter"):
         [name] = _ACTIONS[step][1]
-        record = _record(run.out, step)
+        record = output.record(run.out, step)
         if not (record and (run.out / name).is_file()):
-            raise PrepareError(f"The output folder has no {name} yet: run the {step} step first.")
+            raise HostedError(f"The output folder has no {name} yet: run the {step} step first.")
         warnings += record["warnings"]
         if any(record.get(key) != value for key, value in run.origin.items()):
-            raise PrepareError(
+            raise HostedError(
                 f"{name} was made from other notes or on another day: run the {step} step again, then this one."
             )
     context = json.loads((run.out / "session-context.json").read_text(encoding="utf-8"))
@@ -578,7 +501,7 @@ def _assemble(run: _Run) -> str:
             run.cfg, plugin_root=run.cfg.plugin_root, out_dir=run.out, scoutctl=_scoutctl(run.vault)
         )
     except ConfigError as e:
-        raise PrepareError(
+        raise HostedError(
             f"The briefing's text can't be put together, which only a new Scout version fixes: {e}"
         ) from e
     warnings += briefing.warnings
@@ -594,7 +517,7 @@ def _assemble(run: _Run) -> str:
         "connectors": briefing.connectors,
         "warnings": warnings,
     }
-    _write(run, "assemble", _json(about) + "\n", briefing.text)
+    _write(run, "assemble", output.as_json(about) + "\n", briefing.text)
     note = f" {count(len(warnings), 'warning')}: {'; '.join(warnings)}." if warnings else ""
     return f"Wrote instructions.md and run.json. Read {run.out / 'instructions.md'} to the end and follow it.{note}"
 
@@ -633,4 +556,4 @@ def _scoutctl(vault: Path) -> str:
     return shlex.join(["env", "-u", "SCOUT_READER", f"SCOUT_MODE={MODE}", f"SCOUT_DATA_DIR={vault}", *engine])
 
 
-__all__ = ["MODE", "STEPS", "PrepareError", "prepare"]
+__all__ = ["MODE", "STEPS", "prepare"]

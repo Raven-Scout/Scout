@@ -79,7 +79,10 @@ def _commit(vault: Path) -> None:
 
 @pytest.fixture
 def vault(tmp_path: Path) -> Path:
-    root = tmp_path / "notes"
+    return make_vault(tmp_path / "notes")
+
+
+def make_vault(root: Path) -> Path:
     for rel, text in _notes().items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
@@ -96,7 +99,11 @@ def vault(tmp_path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def python3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The sandbox's ``python3``: the test's own interpreter, which has zone data and PyYAML."""
-    shim = tmp_path / "bin" / "python3"
+    return make_python3(tmp_path, monkeypatch)
+
+
+def make_python3(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    shim = folder / "bin" / "python3"
     shim.parent.mkdir()
     _python3(shim, "")
     monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
@@ -293,7 +300,7 @@ def test_a_copy_of_part_of_the_notes_is_a_warning(vault: Path, tmp_path: Path, w
     _commit(copy)
     _all(copy, tmp_path / "out")
     [warning] = [w for w in _json(tmp_path / "out" / "run.json")["warnings"] if "privacy.sync_only" in w]
-    assert "part of the notes" in warning
+    assert "part of the notes" in warning and "may still exist on the owner's computer" in warning
 
 
 @pytest.mark.parametrize("where", ["knowledge-base", "new/folder", ".git/hooks", "a link"])

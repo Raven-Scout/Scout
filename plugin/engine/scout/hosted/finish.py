@@ -1,0 +1,434 @@
+"""``scoutctl hosted finish``: checks what the agent on Agnes wrote, and makes the posts from it.
+
+The agent leaves ``briefing.md``, ``actions.md`` and ``sources.json`` in the output folder
+(``phases/agnes/briefing.md``). This command names everything that is wrong with them at once, because the agent has
+few tries, or writes ``posts/01.md`` (the briefing) and on (the list, split between items). It first removes the posts
+of an earlier try, so a refusal leaves nothing old to post. The notes are only read.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, TypeVar
+from zoneinfo import ZoneInfo
+
+from scout import paths, safe_write
+from scout.hosted import output
+from scout.hosted.output import HostedError
+from scout.kb.wikilinks import INLINE_CODE_RE, body_links, norm_target, path_keys_for_md
+from scout.plural import count
+
+POST_MAX = 7_500  # characters
+POSTS_MAX = 15
+NAMED_WITHIN = 600  # the characters of the briefing that name what could not be read
+FILE_MAX = 1_000_000  # bytes
+STATUSES = ("read", "failed", "not_connected")
+
+# The same three as in the script of phases/agnes/briefing.md, "Before You Run Finish". A comment that is never closed
+# hides nothing: a stray `<!--` must not make open items disappear.
+OPEN_TAG = re.compile(r"^[ \t]*- \[ \]\s+(\[#\w+\])", re.MULTILINE)
+KEPT_TAG = re.compile(r"^[ \t]*- \[[ xX]\]\s+(\[#\w+\])", re.MULTILINE)
+COMMENT = re.compile(r"(?s)<!--.*?-->")
+
+_CHECKBOX = re.compile(r"\s*[-*+] \[[ xX]\]\s")
+_ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])\s")
+_HEADING = re.compile(r"(#{1,6})(?:\s|$)")
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_LIST_NAME = re.compile(r"action-items-(\d{4}-\d{2}-\d{2})\.md")
+_NAMED_MAX = 10  # names of one kind in a message, and characters of each below
+_NAME_MAX = 60
+_T = TypeVar("_T")
+
+
+def finish(*, out: str, trial: bool) -> dict[str, Any]:
+    """Check the three files and write the posts. The answer has the shape of ``prepare``'s."""
+    return output.answer("finish", lambda: _finish(out, trial))
+
+
+def _finish(out: str, trial: bool) -> str:
+    if not out.strip():
+        raise HostedError("Say which folder holds the files you wrote, with --out.")
+    vault = os.environ.get("SCOUT_DATA_DIR", "").strip()
+    notes = paths.resolve_path(vault) if vault else None
+    folder = output.checked_folder(paths.resolve_path(out), notes)
+    with output.writing(folder):
+        problems = _remove_old(folder)
+    if not trial:
+        raise HostedError("Only trial runs exist so far: add --trial.")
+    if notes is None or not (notes / paths.VAULT_MARKER).is_file():
+        raise HostedError(
+            "SCOUT_DATA_DIR doesn't name the notes folder: run the whole finish command as the instructions give it."
+        )
+    run = _prepared(folder, "assemble", "run.json")
+    if run is None:
+        raise HostedError(
+            "run.json is missing or isn't as prepare wrote it: delete it if it is there, run the context, kb-filter "
+            "and assemble steps of prepare again, and then finish."
+        )
+
+    briefing, actions, sources = (
+        _or_problem(problems, _written, folder, name) for name in ("briefing.md", "actions.md", "sources.json")
+    )
+    today = datetime.now(ZoneInfo(run["timezone"])).date().isoformat()
+    previous = _or_problem(problems, _previous, notes, today)
+    unread = _check_sources(sources, run["connectors"], problems) if sources is not None else []
+    if briefing is not None:
+        _check_briefing(briefing, unread, problems)
+    remarks: list[str] = []
+    posts: list[str] = []
+    if actions is not None:
+        if previous is not None:
+            remarks = _check_dropped(previous[0], previous[1], actions, _tasks(folder), problems)
+        _check_comments(actions, problems)
+        posts, too_long = split(actions, _about_the_notes(run))
+        problems += too_long
+        if 1 + len(posts) > POSTS_MAX:
+            problems.append(
+                f"actions.md is too long: with the briefing it makes {1 + len(posts)} posts, and at most {POSTS_MAX} "
+                "are allowed. Shorten the items, without leaving one out."
+            )
+    if problems:
+        numbered = " ".join(f"{n}) {problem}" for n, problem in enumerate(problems, 1))
+        what = problems[0] if len(problems) == 1 else f"{len(problems)} things to correct: {numbered}"
+        raise HostedError(" ".join([what, *remarks]))
+    files = {f"posts/{n:02}.md": text for n, text in enumerate([(briefing or "").strip(), *posts], 1)}
+    try:
+        with output.writing(folder):
+            (folder / "posts").mkdir(exist_ok=True)
+        output.write(folder, "finish", files)
+    except HostedError:  # a full disk, say: half of the posts are worse than none
+        _remove_old(folder)
+        raise
+    done = f"Wrote {count(len(files), 'post')} to {folder}. Post them here, in this order: {', '.join(files)}."
+    return " ".join([done, *remarks])
+
+
+def _or_problem(problems: list[str], read: Callable[..., _T], *args: object) -> _T | None:
+    """What ``read`` finds, or None with its refusal added to ``problems``: the rest is checked all the same."""
+    try:
+        return read(*args)
+    except HostedError as e:
+        problems.append(str(e))
+        return None
+
+
+# ----- the files ------------------------------------------------------------------
+
+
+def _remove_old(folder: Path) -> list[str]:
+    """Remove the posts this command wrote. Any other file there is a problem: the agent posts all of ``posts/``."""
+    hashes = output.record(folder, "finish").get("files", {})
+    posts, others = folder / "posts", []
+    if posts.is_symlink() or (posts.exists() and not posts.is_dir()):
+        others.append("posts")
+    elif posts.is_dir():
+        for path in sorted(posts.iterdir()):
+            name = f"posts/{path.name}"
+            ours = name in hashes and not path.is_symlink() and path.is_file()
+            if ours and output.digest(path.read_bytes()) == hashes[name]:
+                path.unlink()
+            else:
+                others.append(name)
+    if hashes:
+        (folder / ".finish.json").unlink()
+    elif os.path.lexists(folder / ".finish.json"):
+        others.append(".finish.json")
+    if not others:
+        return []
+    return [f"The output folder has {_names(others)}, not written by this command or changed since: delete it."]
+
+
+def _prepared(folder: Path, step: str, name: str) -> dict[str, Any] | None:
+    """What ``step`` of prepare wrote to ``name``, or None when it isn't there as prepare wrote it."""
+    try:
+        with safe_write.open_read(folder / name) as file:
+            data = file.read()
+        found = json.loads(data)
+    except (OSError, ValueError, RecursionError):
+        return None
+    same = output.digest(data) == output.record(folder, step).get("files", {}).get(name)
+    return found if same and isinstance(found, dict) else None
+
+
+def _written(folder: Path, name: str) -> str:
+    try:
+        with safe_write.open_read(folder / name) as file:
+            data = file.read(FILE_MAX + 1)
+        if len(data) > FILE_MAX:
+            raise HostedError(f"{name} is over 1 MB: write it again, with only what the instructions ask for.")
+        text = _text(data)
+    except FileNotFoundError:
+        raise HostedError(f"{name} isn't there: write it in the output folder.") from None
+    except safe_write.UnsafeFileError:
+        raise HostedError(f"{name} isn't an ordinary file: delete it, and write the text to a new file.") from None
+    except OSError:
+        raise HostedError(f"{name} can't be read: delete it, and write it again.") from None
+    except UnicodeDecodeError:
+        raise HostedError(f"{name} isn't UTF-8 text: write it again as UTF-8.") from None
+    if not text.strip():
+        raise HostedError(f"{name} is empty: write it as the instructions say.")
+    if found := _CONTROL.search(text):
+        line = text.count("\n", 0, found.start()) + 1
+        raise HostedError(f"{name} has a control character (U+{ord(found[0]):04X}) on line {line}: take it out.")
+    return text
+
+
+def _text(data: bytes) -> str:
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _names(names: Iterable[str]) -> str:
+    """Names the agent or a file chose, short enough for a message."""
+    return _listed([_short(name) for name in names])
+
+
+def _listed(entries: Sequence[str]) -> str:
+    more = f" and {len(entries) - _NAMED_MAX} more" if len(entries) > _NAMED_MAX else ""
+    return ", ".join(entries[:_NAMED_MAX]) + more
+
+
+def _short(text: str) -> str:
+    text = output.one_line(text)
+    return text if len(text) <= _NAME_MAX else f"{text[:_NAME_MAX]}…"
+
+
+# ----- briefing.md and sources.json -----------------------------------------------
+
+
+def _check_sources(text: str, connectors: Sequence[str], problems: list[str]) -> list[str]:
+    """The connectors that could not be read."""
+    try:
+        sources = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        where = f" (line {e.lineno})" if isinstance(e, json.JSONDecodeError) else ""
+        problems.append(f"sources.json isn't valid JSON{where}: write it again as the instructions show.")
+        return []
+    if not isinstance(sources, dict):
+        problems.append("sources.json must be one JSON object, with an entry for each connector in run.json.")
+        return []
+    if missing := [key for key in connectors if key not in sources]:
+        problems.append(f"sources.json has no entry for {', '.join(missing)}: add it, as run.json lists it.")
+    if others := [key for key in sources if key not in connectors]:
+        problems.append(f"sources.json names {_names(others)}, which run.json doesn't list: take it out.")
+    unread = []
+    for key in connectors:
+        if key not in sources:
+            continue
+        entry = sources[key] if isinstance(sources[key], dict) else {}
+        status, reason = entry.get("status"), entry.get("reason")
+        if status not in STATUSES:
+            problems.append(f"In sources.json, the status of {key} must be one of {', '.join(STATUSES)}.")
+        elif status != "read":
+            unread.append(key)
+            if not (isinstance(reason, str) and reason.strip()):
+                problems.append(f"In sources.json, {key} is {status} without a reason: say in a few words why.")
+    return unread
+
+
+def _check_briefing(text: str, unread: Sequence[str], problems: list[str]) -> None:
+    text = text.strip()
+    if len(text) > POST_MAX:
+        problems.append(
+            f"briefing.md has {len(text):,} characters, and at most {POST_MAX:,} fit in a post: write a shorter one."
+        )
+    if unnamed := [key for key in unread if not _named_early(key, text)]:
+        problems.append(
+            f"The first {NAMED_WITHIN} characters of briefing.md don't name {', '.join(unnamed)}: say there that it "
+            "was not read, and why."
+        )
+
+
+def _named_early(key: str, text: str) -> bool:
+    """Whether ``key`` is a word of its own at the start of ``text``: not a part of ``github.com`` or ``my-github``."""
+    word = rf"(?<![^\W_])(?<![^\W_][-_.]){re.escape(key)}(?![^\W_]|[-_.][^\W_])"
+    found = re.search(word, text, re.IGNORECASE)
+    return found is not None and found.end() <= NAMED_WITHIN
+
+
+# ----- the previous list ----------------------------------------------------------
+
+
+def _previous(vault: Path, today: str) -> tuple[str, str] | None:
+    """The date and the text of the latest list up to ``today``, or None when there is no list."""
+    folder = paths.action_items_dir(vault)
+    if not os.path.lexists(folder):
+        return None
+    name = ""
+    try:
+        dates = [m[1] for entry in os.listdir(folder) if (m := _LIST_NAME.fullmatch(entry)) and m[1] <= today]
+        if not dates:
+            return None
+        name = f"/action-items-{max(dates)}.md"
+        with safe_write.open_read(f"{folder}{name}") as file:
+            return max(dates), _text(file.read())
+    except (OSError, UnicodeDecodeError):
+        raise HostedError(
+            f"action-items{name} in the notes can't be read, so nothing shows whether an item was dropped: end the run "
+            "and report this message. The owner has to correct it on their computer and sync the notes again."
+        ) from None
+
+
+@dataclass(frozen=True)
+class _Task:
+    muted: bool
+    links: set[str]  # each way a wikilink can name its note
+    names: set[str]
+
+
+def _tasks(folder: Path) -> list[_Task] | None:
+    """The unfinished task notes, or None when session-context.json doesn't say which ones are muted."""
+    context = _prepared(folder, "context", "session-context.json") or {}
+    triggers, rows = context.get("surface_triggers"), context.get("personal_tasks")
+    muted = triggers.get("muted") if isinstance(triggers, dict) else None
+    if not (isinstance(muted, list) and all(isinstance(path, str) for path in muted)):
+        return None
+    if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+        return None
+    tasks = []
+    for row in rows:
+        path, names = str(row.get("path")), [str(row[key]) for key in ("name", "title") if row.get(key)]
+        tasks.append(_Task(path in muted, path_keys_for_md(path, names), {_folded(name) for name in names}))
+    return tasks
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _check_dropped(date: str, previous: str, actions: str, tasks: list[_Task] | None, problems: list[str]) -> list[str]:
+    """Every open tag of the previous list has to be in ``actions``, unless its item is about a muted task. Returns
+    what the answer has to say about muted tasks."""
+    kept = set(KEPT_TAG.findall(COMMENT.sub("", actions)))
+    lines = COMMENT.sub("", previous).split("\n")
+    absent: dict[str, bool] = {}  # tag -> whether each of its items is about a muted task
+    for i, line in enumerate(lines):
+        if (tag := OPEN_TAG.match(line)) and tag[1] not in kept:
+            absent[tag[1]] = absent.get(tag[1], True) and _is_muted(_own_lines(lines, i), tasks or [])
+    if dropped := [tag for tag, muted in absent.items() if not muted]:
+        problems.append(
+            f"actions.md lacks {', '.join(dropped)}, open in the list of {date}: put each one back, open or finished."
+        )
+    if tasks is None:
+        return ["session-context.json doesn't say which tasks are muted, so none was taken as muted."]
+    muted = [tag for tag, muted in absent.items() if muted]
+    return [f"Left out of the list, because the task is muted: {', '.join(muted)}."] if muted else []
+
+
+def _own_lines(lines: Sequence[str], start: int) -> list[str]:
+    """The item at ``start`` and the lines under it, without the items in it."""
+    own, inner = [lines[start]], None
+    for line in lines[start + 1 :]:
+        if not line.strip():
+            continue
+        if _indent(line) <= _indent(lines[start]):
+            break
+        if inner is not None and _indent(line) > inner:
+            continue
+        inner = _indent(line) if _CHECKBOX.match(line) else None
+        if inner is None:
+            own.append(line)
+    return own
+
+
+def _indent(line: str) -> int:
+    return len(line[: len(line) - len(line.lstrip())].expandtabs(4))
+
+
+def _is_muted(item: Sequence[str], tasks: Sequence[_Task]) -> bool:
+    """Whether ``item`` names a task, by a link or as its title, and every task it names is muted."""
+    found = []
+    for link in body_links("\n".join(item)):
+        hits = [task.muted for task in tasks if {link.target, norm_target(link.target)} & task.links]
+        if not hits and link.target.rpartition("/")[2].casefold().startswith("task-"):
+            return False  # a finished task, or one that isn't known
+        found += hits
+    if title := _BOLD.search(item[0]):
+        found += [task.muted for task in tasks if _folded(title[1]) in task.names]
+    return bool(found) and all(found)
+
+
+# ----- the list as posts ----------------------------------------------------------
+
+
+def _check_comments(actions: str, problems: list[str]) -> None:
+    lines = [n for n, line in enumerate(actions.split("\n"), 1) if "<!--" in INLINE_CODE_RE.sub("", line)]
+    if lines:
+        problems.append(f"actions.md has a comment (<!--) on line {_names(map(str, lines))}: take it out.")
+
+
+def _about_the_notes(run: dict[str, Any]) -> str:
+    at = datetime.fromisoformat(run["notes_committed_at"]).strftime("%Y-%m-%d %H:%M")
+    return f"Notes: version {run['notes_commit'][:12]}, from {at} ({run['timezone']})."
+
+
+def split(actions: str, last_line: str) -> tuple[list[str], list[str]]:
+    """``actions`` as posts, the last of them ending with ``last_line``; and what is too long for a post."""
+    lines = actions.split("\n")
+    parts = _parts(lines)
+    before = [0]  # characters before each line
+    for line in lines:
+        before.append(before[-1] + len(line) + 1)
+    ending = f"\n\n{last_line}"
+    too_long: list[str] = []
+    posts: list[list[int]] = []
+    for start, end, item in parts:
+        size = before[end] - before[start] - 1
+        if size > POST_MAX:
+            too_long.append(f"{size:,} for “{_short(lines[item])}”")
+        # The last item takes ``last_line`` with it, unless no post has room for both.
+        with_ending = end == parts[-1][1] and size + len(ending) <= POST_MAX
+        room = POST_MAX - (len(ending) if with_ending else 0)
+        if posts and before[end] - before[posts[-1][0]] - 1 <= room:
+            posts[-1][1] = end
+        else:
+            posts.append([start, end])
+    texts = ["\n".join(lines[start:end]) for start, end in posts]
+    if len(texts[-1]) + len(ending) <= POST_MAX:
+        texts[-1] += ending
+    else:
+        texts.append(last_line)
+    if not too_long:
+        return texts, []
+    return texts, [
+        f"In actions.md, an item with its lines and the heading above it has over {POST_MAX:,} characters, too many "
+        f"for a post: {_listed(too_long)}. Shorten it."
+    ]
+
+
+def _parts(lines: Sequence[str]) -> list[tuple[int, int, int]]:
+    """What stays together: an item with the more indented lines under it, and with the headings and text above it when
+    it is the first of its section. Each as its first line, the line after its last, and the line that names it."""
+    parts: list[list[int]] = []
+    level = 0  # of the last heading, while no item has followed it
+    indent: int | None = None  # of the item or line above; None under a heading
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        here, text = _indent(line), line.lstrip()
+        if indent is not None and here > indent:
+            parts[-1][1] = i + 1
+            continue
+        heading, item = _HEADING.match(text), _ITEM.match(text)
+        # A heading of the same level or a higher one: the section above it is empty.
+        joins = level > 0 and (heading is None or len(heading[1]) > level)
+        if joins:
+            parts[-1][1] = i + 1
+        else:
+            parts.append([i, i + 1, i])
+        if heading:
+            level, indent = len(heading[1]), None
+        else:
+            indent = here
+            if item:
+                level, parts[-1][2] = 0, i
+    return [(start, end, name) for start, end, name in parts]
+
+
+__all__ = ["finish"]

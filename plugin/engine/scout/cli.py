@@ -9282,10 +9282,12 @@ def _register_hosted() -> None:
     hosted_app = typer.Typer(help="A briefing run by an agent on Agnes, from a clone of the notes.")
     app.add_typer(hosted_app, name="hosted")
 
-    @hosted_app.callback()
-    def _hosted() -> None:
-        # Keeps `prepare` a subcommand while it is the group's only one.
-        pass
+    def _print(answer: dict[str, Any]) -> None:
+        import json as _json
+
+        typer.echo(_json.dumps(answer, ensure_ascii=False))
+        if not answer["ok"]:
+            raise typer.Exit(2)
 
     @hosted_app.command("prepare")
     def cli_hosted_prepare(
@@ -9299,14 +9301,23 @@ def _register_hosted() -> None:
 
         Changes nothing in the notes except their git-ignored .scout-cache/. Exits 2 when a step is refused.
         """
-        import json as _json
-
         from scout.hosted.prepare import prepare
 
-        answer = prepare(step, vault=vault, out=out, trial=trial, plugin_root=plugin_root)
-        typer.echo(_json.dumps(answer, ensure_ascii=False))
-        if not answer["ok"]:
-            raise typer.Exit(2)
+        _print(prepare(step, vault=vault, out=out, trial=trial, plugin_root=plugin_root))
+
+    @hosted_app.command("finish")
+    def cli_hosted_finish(
+        out: str = typer.Option("", "--out", help="The output folder that prepare wrote to."),
+        trial: bool = typer.Option(False, "--trial", help="A run that changes nothing. The only kind so far."),
+    ) -> None:
+        """Check the agent's briefing.md, actions.md and sources.json, and write posts/01.md and on from them.
+
+        Prints one JSON line: ok, step, next, message. Exits 2 when something has to be corrected; no post is left
+        then. Reads the notes in SCOUT_DATA_DIR and changes nothing in them.
+        """
+        from scout.hosted.finish import finish
+
+        _print(finish(out=out, trial=trial))
 
 
 _register_hosted()

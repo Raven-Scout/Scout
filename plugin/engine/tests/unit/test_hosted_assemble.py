@@ -319,6 +319,8 @@ def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing,
             "3 open tags before, missing now: [#GONE]",
         ),
         ("- [ ] [#KEPT] **One**\n", "1 open tags before, missing now: none"),
+        ("<!--\n- [ ] [#GONE] **Deleted**\n-->\n- [ ] [#KEPT] **One**\n", "1 open tags before, missing now: none"),
+        ("<!-- never closed\n- [ ] [#LOST] **Two**\n", "1 open tags before, missing now: [#LOST]"),
         ("", "0 open tags before, missing now: none"),
     ],
 )
