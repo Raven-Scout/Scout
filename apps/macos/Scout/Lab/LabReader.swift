@@ -18,14 +18,14 @@ final class LabReader: ObservableObject {
     private(set) var waiting: String?
 
     private var misses = 0
-    private let openHeadingLink: @MainActor (String) -> Void
+    private let openInObsidian: @MainActor (String) -> Void
 
-    /// `openHeadingLink` opens a link to a heading of the page it is on (`[[#Heading]]`);
-    /// by default, as the Knowledge Base does.
+    /// `openInObsidian` opens a link that leads to no page here; by default, as the
+    /// Knowledge Base does.
     init(base: String? = nil,
-         openHeadingLink: @escaping @MainActor (String) -> Void = { LabReader.openAsKnowledgeBase($0) }) {
+         openInObsidian: @escaping @MainActor (String) -> Void = { LabReader.openAsKnowledgeBase($0) }) {
         self.base = base
-        self.openHeadingLink = openHeadingLink
+        self.openInObsidian = openInObsidian
     }
 
     /// What a link gets in the Knowledge Base when no note answers to it.
@@ -52,7 +52,7 @@ final class LabReader: ObservableObject {
     func follow(_ target: String, in kb: KnowledgeBaseService) {
         dropClick()
         if target.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
-            openHeadingLink(target)
+            openInObsidian(target)
             return
         }
         switch LabLinkRoute.route(target, state: kb.state, resolve: { kb.resolveWikilink($0) }) {
@@ -60,6 +60,9 @@ final class LabReader: ObservableObject {
             waiting = target
         case .page(let page):
             stack.open(page, base: base)
+        case .missing where kb.index.existsInVault(target):
+            // A vault file outside the notes, such as a day's action items.
+            openInObsidian(target)
         case .missing:
             misses += 1
             missedClick = misses

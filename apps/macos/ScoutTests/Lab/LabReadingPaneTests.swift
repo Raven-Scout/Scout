@@ -11,6 +11,30 @@ private func labFixture(_ name: String) throws -> String {
     return try String(contentsOf: url, encoding: .utf8)
 }
 
+/// What the vault's fake `scoutctl` answers now; a test changes it as the engine's files would.
+private final class Answers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isPrivate = false
+    private var replyStamp = ReadingVault.seenReply
+
+    func markPrivate() { lock.withLock { isPrivate = true } }
+    func reply(at stamp: String) { lock.withLock { replyStamp = stamp } }
+
+    /// A fixture, with Scout's replies in it moved to the newest one's time.
+    func withReplies(_ fixture: String) -> ProcessResult {
+        let text = lock.withLock { fixture.replacingOccurrences(of: ReadingVault.seenReply, with: replyStamp) }
+        return ProcessResult(exitCode: 0, stdout: Data(text.utf8), stderr: Data())
+    }
+
+    /// `kb classify`: one label per path after `--`.
+    func labels(_ arguments: [String]) throws -> ProcessResult {
+        let visibility = lock.withLock { isPrivate ? "private" : "normal" }
+        let paths = arguments.drop { $0 != "--" }.dropFirst()
+        let rows = paths.map { ["path": $0, "visibility": visibility] }
+        return ProcessResult(exitCode: 0, stdout: try JSONSerialization.data(withJSONObject: rows), stderr: Data())
+    }
+}
+
 /// A vault with the fixture thread and a few notes that link to each other, and an app
 /// state whose `scoutctl` answers the Lab's reads from the fixtures.
 @MainActor
@@ -21,11 +45,12 @@ private struct ReadingVault {
     static let front = "knowledge-base/lab/summary-drift/summary-drift.md"
     static let thread = "summary-drift"
     static let threadTitle = "Keeping cached summaries honest"
-    static let seenReply = "2026-11-21 01:11"
+    nonisolated static let seenReply = "2026-11-21 01:11"
 
     let root: URL
     let state: AppState
     let runner = RuleBasedRunner()
+    let answers = Answers()
 
     /// `show`, when given, runs before each `lab show` is answered.
     init(show: (@Sendable () async -> Void)? = nil) throws {
@@ -37,6 +62,7 @@ private struct ReadingVault {
             Self.alex: "---\ntype: person\n---\n# Alex\n\nWorks on [[the-demo]], not on [[no-such-note]].\n\n\(filler)\n",
             Self.demo: "---\ntype: project\n---\n# The demo\n\nOwned by [[alex]], studied in [[summary-drift]].\n",
             Self.cost: "# What a refresh costs\n\nMeasured by [[alex]].\n",
+            "action-items/action-items-2026-04-27.md": "# A day\n",
             Self.front: "# Keeping cached summaries honest\n\nA thread.\n",
         ]
         for (path, text) in notes {
@@ -44,11 +70,13 @@ private struct ReadingVault {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
         }
-        runner.on(tool: "false", prefix: LabService.listArguments, stdout: try labFixture("lab-list"))
-        let thread = Data(try labFixture("lab-thread").utf8)
+        let answers = answers
+        let list = try labFixture("lab-list"), thread = try labFixture("lab-thread")
+        runner.on({ _, args in args == LabService.listArguments }) { _, _, _ in answers.withReplies(list) }
+        runner.on({ _, args in args.starts(with: ["kb", "classify"]) }) { _, args, _ in try answers.labels(args) }
         runner.on({ _, args in args == LabService.showArguments(Self.thread) }) { _, _, _ in
             await show?()
-            return ProcessResult(exitCode: 0, stdout: thread, stderr: Data())
+            return answers.withReplies(thread)
         }
         state = AppState(configuration: .testing(scoutDirectory: root, runner: runner))
     }
@@ -335,13 +363,56 @@ struct LabReadingPaneTests {
         await vault.loadNotes()
         let kb = vault.state.knowledgeBaseService
         var headings: [String] = []
-        let reader = LabReader(openHeadingLink: { headings.append($0) })
+        let reader = LabReader(openInObsidian: { headings.append($0) })
         reader.follow("alex", in: kb)
         #expect(reader.handleWikilink("#Role", in: kb))
         #expect(headings == ["#Role"])
         #expect(!reader.handleWikilink("PROJ-1234", in: kb))
         #expect(reader.stack.pages == [.note(ReadingVault.alex)])
         #expect(reader.missedClick == nil)
+    }
+
+    /// A link to a vault file the note index doesn't cover opens in Obsidian, as in the
+    /// Knowledge Base; it isn't called missing.
+    @Test func aLinkToAFileOutsideTheNotesOpensInObsidian() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let kb = vault.state.knowledgeBaseService
+        var opened: [String] = []
+        let reader = LabReader(openInObsidian: { opened.append($0) })
+        reader.follow("alex", in: kb)
+        #expect(reader.handleWikilink("action-items-2026-04-27", in: kb))
+        #expect(opened == ["action-items-2026-04-27"])
+        #expect(reader.missedClick == nil)
+        #expect(reader.handleWikilink("no-such-note", in: kb))
+        #expect(!opened.contains("no-such-note"))
+        #expect(reader.missedClick != nil)
+        #expect(reader.stack.pages == [.note(ReadingVault.alex)])
+    }
+
+    /// ↓ on the last thread moves nowhere, so the note over it stays.
+    @Test func anArrowKeyThatMovesNowhereKeepsTheNote() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        await vault.state.labService.refresh()
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        // The row's click also gives the list the keys.
+        #expect(await live.press("lab-row-\(ReadingVault.thread)"))
+        #expect(try await WindowEvents.wait { reader.base == ReadingVault.thread })
+        try await KeyWindowGate.run {
+            live.window.makeKeyAndOrderFront(nil)
+            reader.follow("alex", in: vault.state.knowledgeBaseService)
+            try await Task.sleep(for: .milliseconds(300))
+            WindowEvents.press(WindowEvents.down, in: live.window)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(reader.stack.pages == [.note(ReadingVault.alex)])
+            // The keys do reach the list: from no thread, ↓ chooses the first.
+            reader.choose(nil)
+            try await Task.sleep(for: .milliseconds(300))
+            WindowEvents.press(WindowEvents.down, in: live.window)
+            #expect(try await WindowEvents.wait { reader.base == ReadingVault.thread })
+        }
     }
 
     /// The chosen thread leaves the list: an open note stays, over the findings page.
@@ -465,7 +536,54 @@ struct LabReadingPaneTests {
         #expect(try await WindowEvents.wait { reader.stack.pages.isEmpty })
     }
 
+    /// A note marked private while it is open gets its lock at the next scan.
+    @Test func aNoteMadePrivateWhileOpenGetsItsLock() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let privacy = vault.state.knowledgeBasePrivacy
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        reader.follow("the-demo", in: vault.state.knowledgeBaseService)
+        _ = try await NotePage.showing("Owned by", in: live.window)
+        #expect(try await WindowEvents.wait {
+            vault.runner.calls(to: "false").contains { $0.starts(with: ["kb", "classify"]) } })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!privacy.privatePaths.contains(ReadingVault.demo))
+
+        vault.answers.markPrivate()
+        try "---\ntype: project\nvisibility: private\n---\n# The demo\n\nOwned by [[alex]].\n"
+            .write(to: vault.url(ReadingVault.demo), atomically: true, encoding: .utf8)
+        await vault.state.knowledgeBaseService.reparseAndWait()
+        #expect(try await WindowEvents.wait { privacy.privatePaths.contains(ReadingVault.demo) })
+        #expect(await live.elements(until: { $0.shows(KBTrustLine.privateWords) }).shows(KBTrustLine.privateWords))
+    }
+
     // MARK: - Unread replies
+
+    /// Through the Lab page itself: a reply that lands under an open note is unread until Back.
+    @Test func aReplyUnderAnOpenNoteIsUnreadUntilBack() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let state = vault.state
+        await state.labService.refresh()
+        let reader = LabReader(base: ReadingVault.thread)
+        let live = await vault.openLab(reader); defer { live.close() }
+        #expect(try await WindowEvents.wait {
+            state.labSeen.newestSeen(ReadingVault.thread) == ReadingVault.seenReply })
+
+        reader.follow("alex", in: state.knowledgeBaseService)
+        _ = try await NotePage.showing("Works on", in: live.window)
+        let newer = "2026-11-22 09:30"
+        vault.answers.reply(at: newer)
+        await state.labService.refresh()
+        #expect(try await WindowEvents.wait {
+            state.labService.cachedThread(ReadingVault.thread).flatMap(LabThreadModel.newestReply) == newer })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(state.labSeen.newestSeen(ReadingVault.thread) == ReadingVault.seenReply)
+
+        reader.back()
+        #expect(try await WindowEvents.wait { state.labSeen.newestSeen(ReadingVault.thread) == newer })
+    }
 
     @Test func aCoveredThreadLeavesRepliesUnread() async throws {
         let vault = try ReadingVault(); defer { vault.tearDown() }

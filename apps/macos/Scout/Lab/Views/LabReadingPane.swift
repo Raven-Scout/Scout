@@ -44,6 +44,16 @@ struct LabReadingPane<Base: View>: View {
                     }
             }
         }
+        // A rescan may have found an open note's label changed. The Knowledge Base's tree asks
+        // again (`KBBadgedTreeView`); the Lab has no tree, so the pane does.
+        .onReceive(knowledgeBase.$tree) { tree in
+            guard let privacy else { return }
+            let notes = reader.stack.pages.compactMap { page -> KBNode? in
+                guard case .note(let path) = page else { return nil }
+                return KnowledgeBaseView.findNode(path: path, in: tree)
+            }
+            if !notes.isEmpty { Task { await privacy.refresh(notes) } }
+        }
         // A note whose link was clicked has the keys, and would keep them once covered.
         .onChange(of: reader.stack.top) { _, _ in
             if let window = NSApp.keyWindow, window.firstResponder is WKWebView { window.makeFirstResponder(nil) }

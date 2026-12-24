@@ -192,7 +192,9 @@ struct LabListView: View {
             .keyboardListNavigation(
                 when: listFocused,
                 ids: { Self.keyboardOrder(groups, collapsed: collapsed) },
-                selection: Binding(get: { reader.base }, set: { reader.choose($0) }),
+                // At either end of the list a key hands back the thread it is on; choosing
+                // that again would close the note open over it.
+                selection: Binding(get: { reader.base }, set: { if $0 != reader.base { reader.choose($0) } }),
                 announce: { slug in Self.rowTitle(slug, in: groups) }
             ) { slug in
                 proxy.scrollTo(slug)
