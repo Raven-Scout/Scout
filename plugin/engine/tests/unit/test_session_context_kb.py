@@ -509,7 +509,8 @@ def test_write_context_keeps_the_file_in_budget(tmp_path: Path) -> None:
     out = tmp_path / "session-context.json"
     psd.write_context(ctx, out)
     written = json.loads(out.read_text(encoding="utf-8"))
-    assert written["project_knowledge"]["truncated"] is True
+    # The maps are files of their own by then, so only what is still in the file is cut.
+    assert written["project_knowledge"]["truncated"] is False
     assert written["people_context"]["truncated"] is True
     assert out.stat().st_size <= kbs.SESSION_CONTEXT_MAX_BYTES
 
@@ -594,6 +595,28 @@ def test_each_project_map_goes_to_its_own_file_and_nothing_is_lost(tmp_path: Pat
         assert "go_deeper" not in row and "knowledge" not in row
         assert row["visibility"] == "private" and row["knowledge_total"] == 1
         assert json.loads((tmp_path / row["map"]).read_text(encoding="utf-8")) == whole
+
+
+def test_a_map_in_its_own_file_is_not_cut_to_the_contexts_budget(tmp_path: Path) -> None:
+    from scout.scripts import pre_session_data as psd
+
+    data = _maps(*(f"project-{n:02d}" for n in range(40)))["project_knowledge"]
+    for row in data["projects"]:
+        row["knowledge"] = [{"path": f"p/{row['project']}/knowledge/{'n' * 60}-{i}.md"} for i in range(40)]
+    out = tmp_path / ".scout-cache" / "session-context.json"
+    ctx = psd.SessionContext(session_type="briefing", generated_at="2026-04-15T09:00:00+00:00", project_knowledge=data)
+    psd.write_context(ctx, out)
+    section = json.loads(out.read_text(encoding="utf-8"))["project_knowledge"]
+    assert section["total"] == len(section["projects"]) == 40 and section["truncated"] is False
+    whole = json.loads((tmp_path / section["projects"][0]["map"]).read_text(encoding="utf-8"))
+    assert whole == data["projects"][0]
+
+
+def test_short_rows_over_the_budget_gain_no_empty_lists(tmp_path: Path) -> None:
+    out = kbs.split_project_maps(_maps(*(f"project-{n:03d}" for n in range(50))), tmp_path / ".scout-cache")
+    trimmed = kbs._trim_projects(out["project_knowledge"], 4_000)
+    assert trimmed["truncated"] is True and 0 < len(trimmed["projects"]) < 50
+    assert all("map" in r and "go_deeper" not in r for r in trimmed["projects"])
 
 
 def test_a_project_no_longer_listed_loses_its_map_file(tmp_path: Path) -> None:

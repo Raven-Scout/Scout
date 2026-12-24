@@ -35,6 +35,7 @@ BACKLOG = """\
   - Action: Review
   - > alex: ask Zoë first
 - [ ] [#EF56] 🟡 **Order new badges** — see `[#AB12]`
+  - _waiting on Alex_ for Zoë’s re‑order, badges#7, PROJ–77
 - [ ] 🟡 **Untagged: book the invoices workshop**
 
 ```
@@ -70,6 +71,10 @@ def _tags(vault: Path, *terms: str) -> list[str | None]:
         ("PROJ-40", ["AB12"]),  # never PROJ-401
         ("[#CD34]", ["CD34"]),
         ("#AB12", ["AB12", "EF56"]),  # the task and the one that mentions it
+        ("example-org/badges#7", ["EF56"]),  # a task that names no owner
+        ("other-org/gateway#401", []),  # never another owner's
+        ("waiting alex", ["EF56"]),  # italics
+        ("zoe's re-order PROJ-77", ["EF56"]),  # curly quotes, long and non-breaking dashes
         ("watching", []),  # a section heading is not a task's text
     ],
 )
@@ -114,6 +119,14 @@ def test_what_does_not_fit_is_named_not_cut(vault: Path) -> None:
     assert len(text) < 30_000  # where Claude Code cuts a command's output
     assert "more matched and did not fit" in text
     assert all(f"[#T{n:03d}]" in text for n in range(100))
+
+
+def test_the_names_of_what_does_not_fit_stay_inside_the_limit_too(vault: Path) -> None:
+    rows = [f"- [ ] [#T{n:04d}] 🟡 **Common word {n}** {'x' * 400}" for n in range(1500)]
+    (vault / "action-items" / "backlog.md").write_text("\n".join(["## 🟡 To Do (soon)", *rows]), encoding="utf-8")
+    text = format_result(find(["common", "word " + "y" * 200, "common word"], data_dir=vault, date=TODAY))
+    assert len(text) < 30_000
+    assert "· matches common, common word\n" in text and "more, not named here" in text
 
 
 def test_missing_files_hold_nothing_and_an_unreadable_one_is_an_error(tmp_path: Path) -> None:

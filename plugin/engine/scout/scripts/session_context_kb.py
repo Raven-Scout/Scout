@@ -736,6 +736,8 @@ def _trim_projects(section: dict[str, Any], limit: int) -> dict[str, Any]:
         if _size(out) <= limit:
             return out
         for r in rows:
+            if "map" in r:  # its lists are in the project's own file (split_project_maps)
+                continue
             r["go_deeper"] = list(r.get("go_deeper") or [])[:cap]
             r["knowledge"] = list(r.get("knowledge") or [])[: max(cap, 1)]
             r["truncated"] = True

@@ -7,14 +7,15 @@ every later turn. A run only needs the few backlog tasks its news is about.
 lines they stand on, so the run can Read just those lines before editing one.
 
 A term matches a task when every word of it is in the task's block (its line and
-the indented lines under it), in any order. Case and accents don't count, and a
-word also matches the start of a longer one ("invoice" finds "invoices"). A number
-never matches part of a longer number. ``owner/repo#N`` also finds the pull
-request's or issue's GitHub link. A tag (``[#AB12]``, ``#AB12``) finds that task,
-and tasks that mention it.
+the indented lines under it), in any order. Case, accents and the kind of quote or
+dash don't count, and a word also matches the start of a longer one ("invoice" finds
+"invoices"). A number never matches part of a longer number. ``owner/repo#N`` also
+finds the pull request's or issue's GitHub link, and a task that writes it as plain
+``repo#N``. A tag (``[#AB12]``, ``#AB12``) finds that task, and tasks that mention it.
 
 Read-only. It never says less than it knows: a term with no match is named, and
-so is every match that didn't fit in the output.
+matches that didn't fit in the output are named with their terms, or counted once
+there are too many to name.
 """
 
 from __future__ import annotations
@@ -34,9 +35,14 @@ from scout.ids import leading_prefix_pattern
 # Claude Code cuts a command's output at 30,000 characters; stay well inside it, so
 # what is left out is named here and never silently cut.
 MAX_CHARS = 20_000
+# How many matches that didn't fit are named; past this they are counted, or the names alone pass that limit.
+MAX_NAMED = 60
 _OPEN_ROW = re.compile(r"^- \[ \]\s+")
 _GITHUB_URL = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)/(?:pull|issues)/(\d+)", re.IGNORECASE)
 _WORD = re.compile(r"\S+")
+_REF = re.compile(r"[\w.-]+/([\w.-]+#\d+)")
+# Notes and connectors write quotes and dashes either way; NFKD leaves these as they are.
+_PLAIN = str.maketrans(dict.fromkeys("‘’ʼ", "'") | dict.fromkeys("“”", '"') | dict.fromkeys("‐‑‒–—−", "-"))
 # Only spans are read from the row this makes (see _blocks); it never reaches the output.
 _STAND_IN_TAG = "[#X0]"
 
@@ -80,15 +86,19 @@ class FindResult:
 
 
 def fold(text: str) -> str:
-    """``text`` without case or accents, for comparing."""
-    decomposed = unicodedata.normalize("NFKD", text)
+    """``text`` without case or accents and with plain quotes and dashes, for comparing."""
+    decomposed = unicodedata.normalize("NFKD", text).translate(_PLAIN)
     return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
 
 
 def _word_pattern(word: str) -> re.Pattern[str]:
-    start = r"(?<!\w)" if re.match(r"\w", word) else ""
+    # Not after a letter or digit. After "_" is fine: that is how a task's italics start.
+    start = r"(?<![^\W_])" if re.match(r"\w", word) else ""
     end = r"(?!\d)" if word[-1:].isdigit() else ""
-    return re.compile(start + re.escape(word) + end)
+    either = [start + re.escape(word)]
+    if ref := _REF.fullmatch(word):
+        either.append(r"(?<![\w./-])" + re.escape(ref.group(1)))  # never another owner's repo#N
+    return re.compile(f"(?:{'|'.join(either)}){end}")
 
 
 def _term_patterns(term: str) -> list[re.Pattern[str]]:
@@ -170,6 +180,10 @@ def find(terms: Sequence[str], *, data_dir: Path | None = None, date: _dt.date) 
     return result
 
 
+def _clip(text: str, limit: int = 80) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def format_result(result: FindResult, *, max_chars: int = MAX_CHARS) -> str:
     """The plain-text answer: matches, then what matched nothing, then what didn't fit."""
     out: list[str] = []
@@ -188,7 +202,11 @@ def format_result(result: FindResult, *, max_chars: int = MAX_CHARS) -> str:
         out.append(f"No open task matches: {term}")
     if left_out:
         out.append(f"{len(left_out)} more matched and did not fit. Ask again with more words, or by tag:")
-        out.extend(f"  {f.file}:{f.start} {f'[#{f.tag}]' if f.tag else '(no tag)'}" for f in left_out)
+        for f in left_out[:MAX_NAMED]:
+            tag = f"[#{f.tag}]" if f.tag else "(no tag)"
+            out.append(f"  {f.file}:{f.start} {tag} · matches {_clip(', '.join(f.terms))}")
+        if len(left_out) > MAX_NAMED:
+            out.append(f"  and {len(left_out) - MAX_NAMED} more, not named here")
     where = ", ".join(f"{name} ({n} open)" for name, n in result.searched) or "no daily file and no backlog"
     out.append(f"Searched {where}.")
     return "\n".join(out) + "\n"

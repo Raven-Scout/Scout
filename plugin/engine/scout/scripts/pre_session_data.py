@@ -755,11 +755,12 @@ def write_context(ctx: SessionContext, output_path: Path) -> None:
 
     Each project's Go deeper map and note list go to a file of their own beside it
     (``session_context_kb.split_project_maps``): a run reads the context whole, and needs a map only
-    for a project whose page it edits."""
+    for a project whose page it edits. The maps are split off before the budget is applied, so they
+    aren't shortened to fit a file they are no longer in; one that stays in the context still is."""
     from scout.scripts.session_context_kb import fit_budget, split_project_maps
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    data = split_project_maps(fit_budget(asdict(ctx)), output_path.parent)
+    data = fit_budget(split_project_maps(asdict(ctx), output_path.parent))
     with contextlib.suppress(OSError):
         safe_write.atomic_write_text(output_path, json.dumps(data, indent=2, default=str))
 
