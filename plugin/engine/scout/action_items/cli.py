@@ -367,6 +367,38 @@ def cli_list(
         sys.stdout.write(format_items(items))
 
 
+@app.command("find")
+def cli_find(
+    terms: list[str] = typer.Argument(
+        ...,
+        metavar="TERM...",
+        help="What to look for: owner/repo#N, an issue id, a [#TAG] or words. Quote a term of several words.",
+    ),
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose daily file to search, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit every match as JSON."),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+) -> None:
+    """Print the open tasks that match, from today's file and the backlog, without reading either whole.
+
+    A task matches a term when all the term's words are in its line or the lines
+    under it, whatever their case, accents or order; several terms are several
+    searches. Each match is printed verbatim with its file and lines. A term that
+    matches nothing is named, and so is a match that did not fit. Exit codes:
+    0 = searched, whether or not anything matched, 2 = cannot search.
+    """
+    from scout.action_items.find import find, format_result
+
+    name = "find"
+    day = _check_day(name, date, data_dir)
+    try:
+        result = find(terms, data_dir=data_dir, date=_dt.date.fromisoformat(day))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise _cannot_check(name, e, json_out) from e
+    sys.stdout.write(_json.dumps(result.to_json()) + "\n" if json_out else format_result(result))
+
+
 @app.command("new-prefix")
 def cli_new_prefix(
     path: Path | None = typer.Argument(
@@ -556,7 +588,9 @@ def cli_fit(
             + "\n"
         )
     if applied:
-        sys.stdout.write("fit: re-read the daily file and backlog.md before editing either\n")
+        sys.stdout.write(
+            "fit: re-read the daily file before editing it; look backlog tasks up with `scoutctl action-items find`\n"
+        )
 
 
 @app.command("check-size")
@@ -603,7 +637,7 @@ def cli_check_size(
         for problem in report.problems(budget):
             sys.stdout.write(f"  {problem}\n")
         first = (
-            "Run `scoutctl action-items fit`, re-read the daily file and backlog.md, then shorten"
+            "Run `scoutctl action-items fit`, re-read the daily file, then shorten"
             if settings.fit == "apply"
             else "`fit` is in report mode, so don't run it; shorten"
         )

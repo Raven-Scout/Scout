@@ -570,3 +570,80 @@ def test_old_fields_alone_over_the_cap_are_left_whole() -> None:
     data = {"kb_file_dates": dates, "people_context": {"on_leave": [], "relevant": []}}
     out = kbs.fit_budget(data)
     assert out["kb_file_dates"] == dates and _size(out) > kbs.SESSION_CONTEXT_MAX_BYTES
+
+
+# ----- one file per project map ------------------------------------------------------
+
+
+def _maps(*names: str) -> dict:
+    rows = [
+        {"project": n, "path": f"p/{n}.md", "visibility": "private", "as_of": None, "go_deeper": ["- a"] * 5}
+        | {"knowledge": [{"path": f"p/{n}/knowledge/x.md"}], "knowledge_total": 1}
+        for n in names
+    ]
+    return {"project_knowledge": {"projects": rows, "total": len(rows), "truncated": False}, "lab": {"threads": []}}
+
+
+def test_each_project_map_goes_to_its_own_file_and_nothing_is_lost(tmp_path: Path) -> None:
+    cache = tmp_path / ".scout-cache"
+    data = _maps("widgets", "gateway")
+    out = kbs.split_project_maps(data, cache)
+    assert data == _maps("widgets", "gateway")  # the input is left alone
+    assert out["lab"] == data["lab"] and out["project_knowledge"]["total"] == 2
+    for row, whole in zip(out["project_knowledge"]["projects"], data["project_knowledge"]["projects"], strict=True):
+        assert "go_deeper" not in row and "knowledge" not in row
+        assert row["visibility"] == "private" and row["knowledge_total"] == 1
+        assert json.loads((tmp_path / row["map"]).read_text(encoding="utf-8")) == whole
+
+
+def test_a_project_no_longer_listed_loses_its_map_file(tmp_path: Path) -> None:
+    cache = tmp_path / ".scout-cache"
+    kbs.split_project_maps(_maps("widgets", "gateway"), cache)
+    kbs.split_project_maps(_maps("gateway"), cache)
+    assert [p.name for p in (cache / kbs.PROJECT_MAPS_DIR).iterdir()] == ["gateway.json"]
+    kbs.split_project_maps(_maps(), cache)
+    assert list((cache / kbs.PROJECT_MAPS_DIR).iterdir()) == []
+
+
+def test_a_map_that_cannot_be_written_stays_in_the_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = kbs.safe_write.atomic_write_text
+
+    def refuse_widgets(path: Path, text: str) -> None:
+        if path.name == "widgets.json":
+            raise OSError("disk full")
+        real(path, text)
+
+    monkeypatch.setattr(kbs.safe_write, "atomic_write_text", refuse_widgets)
+    data = _maps("widgets", "gateway")
+    widgets, gateway = kbs.split_project_maps(data, tmp_path / ".scout-cache")["project_knowledge"]["projects"]
+    assert widgets == data["project_knowledge"]["projects"][0]
+    assert "map" in gateway
+
+
+def test_no_folder_for_the_maps_leaves_the_context_whole(tmp_path: Path) -> None:
+    cache = tmp_path / ".scout-cache"
+    cache.mkdir()
+    (cache / kbs.PROJECT_MAPS_DIR).write_text("a file in the way")
+    assert kbs.split_project_maps(_maps("widgets"), cache) == _maps("widgets")
+    (cache / kbs.PROJECT_MAPS_DIR).unlink()
+    (tmp_path / "elsewhere").mkdir()
+    (cache / kbs.PROJECT_MAPS_DIR).symlink_to(tmp_path / "elsewhere")
+    assert kbs.split_project_maps(_maps("widgets"), cache) == _maps("widgets")
+    assert kbs.split_project_maps({"project_knowledge": {}}, cache) == {"project_knowledge": {}}
+
+
+def test_the_written_context_points_at_maps_that_exist(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.scripts import pre_session_data as psd
+
+    monkeypatch.setattr(psd, "get_pr_authored", lambda: [])
+    monkeypatch.setattr(psd, "get_pr_review_requested", lambda: [])
+    ctx = psd.gather("briefing", scout_dir=vault, now=dt.datetime(2026, 4, 15, 9, 0, tzinfo=dt.UTC))
+    out = tmp_path / ".scout-cache" / "session-context.json"
+    psd.write_context(ctx, out)
+    rows = json.loads(out.read_text(encoding="utf-8"))["project_knowledge"]["projects"]
+    assert {r["project"] for r in rows} == {"widgets", "gateway"}
+    wholes = {r["project"]: r for r in ctx.project_knowledge["projects"]}
+    for row in rows:
+        assert json.loads((tmp_path / row["map"]).read_text(encoding="utf-8")) == wholes[row["project"]]
