@@ -247,6 +247,30 @@ def test_every_plain_mention_is_linked_and_the_rest_is_untouched() -> None:
     assert link_plain_names("drift-notes", {}) == "drift-notes"
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["````\n```\ndrift-notes\n````", "```\n~~~\n``` x\ndrift-notes\n```", "> ```\n> a\n>\n> drift-notes\n> ```"],
+)
+def test_a_fence_closes_only_on_its_own_kind(text: str) -> None:
+    assert link_plain_names(text, NAMES) == text
+
+
+def test_backticks_around_text_on_one_line_do_not_open_a_fence() -> None:
+    assert link_plain_names("```x``` then\ndrift-notes", NAMES) == "```x``` then\n[[drift-notes]]"
+
+
+def test_a_symlinked_knowledge_base_is_not_read(vault: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "knowledge-base").symlink_to(vault / "knowledge-base", target_is_directory=True)
+    assert Notes(other, lambda rel: True).resolve("drift-notes") is None
+
+
+def test_unclosed_frontmatter_still_has_a_title(vault: Path) -> None:
+    _note(vault, "knowledge-base/open-note.md", "---\nstatus: open\n# Still titled\n")
+    assert Notes(vault, lambda rel: True).ref("open-note") == NoteRef("knowledge-base/open-note.md", "Still titled")
+
+
 def test_evidence_names_are_the_visible_hyphenated_stems(notes: Notes) -> None:
     thread = _thread("topics/drift-notes", "cost-notes#Why|see", "no-such-note", "same-name")
     assert evidence_names(thread, notes) == {"drift-notes": DRIFT, "cost-notes": COST}
