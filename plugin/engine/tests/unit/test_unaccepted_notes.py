@@ -1001,6 +1001,7 @@ def test_a_symlink_in_its_place_is_refused(unaccepted_vault: Path, tmp_path: Pat
 # ----- every use of the full-reader set ---------------------------------------------------
 
 REVIEWED = {
+    "cli.py::_refuse_partial_reader": "who may run `changes digest`, which reads change rows and docs/wishlist only",
     "kb/privacy.py::FULL_READERS": "the set itself",
     "kb/privacy.py::reads_any": "whether a reader sees anything at all; visible_to then decides per file",
     "kb/privacy.py::visible_to": "the rule: an unaccepted note is refused to a run before the set is asked",
