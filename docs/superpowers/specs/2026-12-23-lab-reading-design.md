@@ -1,6 +1,6 @@
 # Lab: read the research, day by day
 
-**Status:** design, awaiting the owner's approval
+**Status:** approved by the owner, 2026-12-23
 **Date:** 2026-12-23
 **Builds on:** [2026-11-21-research-lab-design.md](2026-11-21-research-lab-design.md) (the Lab) and
 [2026-12-07-lab-latest-results-design.md](2026-12-07-lab-latest-results-design.md) (where it stands, the feed)
@@ -111,11 +111,11 @@ For the write-up:
 
 The owner picked 1 and approved the style from a full sample article.
 
-For the day view (the writer's call, for the owner to approve with this document):
+For the day view (the writer's proposal, approved with this document):
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A (proposed)** | **The engine builds days** from dated items it already reads (`lab days`) | One answer for every reader. Works on past days at once. |
+| **A (chosen)** | **The engine builds days** from dated items it already reads (`lab days`) | One answer for every reader. Works on past days at once. |
 | B | Each run writes a daily summary | Better prose, but depends on every run remembering, and past days stay empty. |
 | C | The app groups the threads' feeds by day | No engine work, but needs one `lab show` per thread and puts logic in Swift. |
 
@@ -318,7 +318,7 @@ The run-time command gate and the KB read gate must accept `lab days`, `lab uses
   private Evidence rows for partial readers (§1).
 - Reading stays free of writes and git.
 - Fixtures and phase text are synthetic: this repository is public.
-- Contract fixtures are regenerated and copied to the app, as the root `CLAUDE.md` says.
+- Contract fixtures are regenerated, never copied: the app's tests read the engine's files (root `CLAUDE.md`).
 - Thread, timeline and experiment files stay readable by the previous engine.
 
 ## Order of work
