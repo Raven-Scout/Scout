@@ -341,6 +341,7 @@ struct HealthCardWordsTests {
         ("warning.69242de3f041", "action items: action-items-2026-11-16.md is past its hard limit — 90.0 KB is over the hard limit of 60 KB", "doctor.action-items-size"),
         ("warning.69242de3f041", "action items: [#PROJ-1234] open twice with different text (daily file and/or backlog.md, fit 2026-11-16)", "doctor.action-items-duplicates"),
         ("warning.69242de3f041", "kb-lint: action-items/backlog.md has a 200 KB size budget (your kb_lint.budgets or kb_budgets)", "doctor.kb-lint"),
+        ("warning.69242de3f041", "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing", "doctor.no-history"),
         ("warning.69242de3f041", "runner backup present: run-scout.sh.bak.1 (hand-edit detected)", "doctor.leftover-backup"),
         ("privacy.script-raw-kb-read:scripts/weekly-digest.py", "anything", "privacy.script-raw-kb-read"),
         ("privacy.script-raw-kb-read.internal", "anything", "privacy.script-raw-kb-read.internal"),

@@ -123,8 +123,8 @@ few seconds while it clones the mirror again).
    fly deploy
    ```
 
-   Until a release carries `scoutctl mcp`, uncomment `SCOUT_REF` in `fly.toml` to build from a branch
-   that has it.
+   It builds the engine from the latest release. To build another version, uncomment `SCOUT_REF` in
+   `fly.toml` and set a tag or a branch.
 4. `fly logs` shows `duet reads as delegate:duet, private notes included`. Check
    `https://<app>.fly.dev/healthz` answers `{"ok": true}`.
 
@@ -249,7 +249,7 @@ awake and online.
 launchd job (`com.raven-scout.mcp`) that runs the server on `127.0.0.1:8765` and restarts it if it stops.
 It needs [uv](https://docs.astral.sh/uv/).
 
-1. Run it (`duet` is the agent; set `SCOUT_REF` to a branch until a release carries `scoutctl mcp`).
+1. Run it (`duet` is the agent; `SCOUT_REF=stable` installs the latest release).
    To let the agent propose changes, link its inbox and make its key first, with the `scoutctl` your
    scheduled runs use, and add `SCOUT_MCP_INBOX=<owner>/<repo>` to the command below:
 
@@ -304,7 +304,7 @@ Running it again updates the engine and keeps the token and the inbox clone. Oth
 2. Name it Scout. For the URL, paste `https://<host>/mcp/<token>`. Leave the OAuth fields empty. (If the
    server lets people sign in, the URL is `https://<host>/mcp`, and Claude opens the sign-in page.)
 3. In a chat, turn the Scout connector on and ask something like "What does Scout say about
-   Senneca?"
+   Priya?"
 
 Claude Code and other clients that can send headers use the plain URL and the header:
 

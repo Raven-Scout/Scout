@@ -4594,7 +4594,7 @@ def _register_connectors() -> None:
     @connectors_app.command("probe-registry")
     def cli_connectors_probe_registry(
         json_out: bool = typer.Option(
-            False, "--json", help="Emit the merged registry as JSON (consumed by /scout-setup)."
+            False, "--json", help="Emit the merged registry as JSON (the connectors setup looks for, and how)."
         ),
     ) -> None:
         """Print the connector probe registry: shipped union the ~/Scout overlay.
@@ -5012,7 +5012,7 @@ def _register_schedule() -> None:
             typer.echo("missing slot name. Slots: " + ", ".join(sorted(sched.keys())), err=True)
             raise typer.Exit(code=2)
         if key not in sched:
-            typer.echo(f"unknown slot: {key}", err=True)
+            typer.echo(f"unknown slot: {key} (known: {', '.join(sorted(sched.keys()))})", err=True)
             raise typer.Exit(code=1)
         slot = sched[key]
         record = {
@@ -7405,7 +7405,7 @@ def _register_bootstrap() -> None:
         captures stdout still gets a clean report.
 
         Text-mode first line keeps the pre-E3 verbs (installed/upgraded/
-        migrated) so commands/scout-setup.md, commands/scout-update.md, and
+        migrated) so commands/scout-update.md and
         tests/unit/test_cli_surface.py keep parsing/asserting the same lines.
         migrate-legacy also keeps its pre-E3 quirks — a "snapshots recorded"
         line, and backups on stdout rather than stderr — for the same reason.
@@ -7492,7 +7492,7 @@ def _register_bootstrap() -> None:
         skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
-        # Per-connector inputs collected by /scout-setup. Mirroring the
+        # Per-connector inputs collected by setup. Mirroring the
         # migrate-legacy flags keeps the two entrypoints symmetric and
         # ensures cat-1b runners get rendered with the user's real
         # claude_bin / Slack ID / etc. instead of falling back to the
@@ -7570,7 +7570,7 @@ def _register_bootstrap() -> None:
         vault = _paths.data_dir()
         cfg_path = vault / "scout-config.yaml"
         if not cfg_path.exists():
-            msg = f"no vault at {vault} — run /scout-setup"
+            msg = f"no vault at {vault} — {_paths.SETUP_HINT}"
             _emit(
                 result_dict(action=AutoAction.REFUSED, vault=vault, plugin_version=__version__, result=None, error=msg),
                 json_out=json_out,
@@ -8238,10 +8238,11 @@ def _vault_bootstrap_config(vault: Path, *, plugin_root: Path | None = None) -> 
     import yaml as _yaml
 
     from scout import __version__
+    from scout.paths import SETUP_HINT
     from scout.scripts.bootstrap import config_from_vault
 
     if not (vault / "scout-config.yaml").exists():
-        typer.echo(f"no vault at {vault} — run /scout-setup", err=True)
+        typer.echo(f"no vault at {vault} — {SETUP_HINT}", err=True)
         raise typer.Exit(code=2)
     try:
         return config_from_vault(

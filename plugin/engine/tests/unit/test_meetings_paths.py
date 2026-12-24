@@ -29,7 +29,9 @@ _PATH = re.compile(r"[\w<>*?./{}-]+")
 
 
 def _pattern(known: str) -> str:
-    return re.sub(r"<[^>]+>", "[^/]+", known) + (".*" if known.endswith("/") else "")
+    """``known`` as a regex; a note's ``.md`` is optional, since a wikilink leaves it out."""
+    path = re.sub(r"<[^>]+>", "[^/]+", known)
+    return path + ".*" if known.endswith("/") else re.sub(r"\.md$", r"(?:\\.md)?", path)
 
 
 def wrong_paths(text: str) -> list[str]:
@@ -65,3 +67,9 @@ def test_the_scan_tells_a_known_path_from_a_misplaced_one(known: str) -> None:
     path = f"{known}<date>.md" if known.endswith("/") else known
     assert wrong_paths(f"Run `scripts/scoutctl kb files --all --glob '{path}'`, then read {path}.") == []
     assert wrong_paths(f"Run `scripts/scoutctl kb read elsewhere/{path}`.") == [f"elsewhere/{path}"]
+
+
+def test_the_scan_reads_a_link_to_the_list_as_the_list() -> None:
+    link = MEETINGS[0].removesuffix(".md")
+    assert wrong_paths(f"See [[{link}]].") == []
+    assert wrong_paths(f"See [[elsewhere/{link}]].") == [f"elsewhere/{link}"]

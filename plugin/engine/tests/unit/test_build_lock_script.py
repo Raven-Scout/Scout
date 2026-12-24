@@ -586,3 +586,35 @@ def test_a_group_member_that_cannot_be_killed_does_not_hold_the_lock_forever(
     assert time.monotonic() - started < 15
     err = capsys.readouterr().err
     assert "killing what is left" in err and "releasing the lock anyway" in err
+
+
+def test_a_rewritten_holder_record_is_whole_at_every_step(lock_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The helper adds the command's pid to both records while the command runs, and the command, a waiter or
+    ``--status`` may read them at any moment. Each used to be emptied before it was written, and the command in
+    test_acquire_runs_the_command_and_releases once read one then (#921)."""
+    mod = _load_script()
+    paths = (lock_dir / ".build-lock.flock", lock_dir / ".build-lock" / "holder.json")
+    seen: list[dict[str, object]] = []
+    real = {name: getattr(os, name) for name in ("open", "pwrite", "ftruncate", "close")}
+
+    def watch(name: str) -> None:
+        def call(*args: object, **kwargs: object) -> object:
+            result = real[name](*args, **kwargs)
+            seen.extend(json.loads(path.read_text()) for path in paths)
+            return result
+
+        monkeypatch.setattr(mod.os, name, call)
+
+    lock = mod.BuildLock(lock_dir, max_age=0)
+    record: dict[str, object] = {"pid": os.getpid(), "command": "sleep 1"}
+    assert lock.acquire(record, timeout=0)
+    for name in real:
+        watch(name)
+    record["child_pid"] = 12345
+    lock._write_holder(record)
+    lock.legacy.update(record)
+    monkeypatch.undo()
+    assert seen and all(rec["command"] == "sleep 1" for rec in seen)
+    assert [json.loads(path.read_text()) for path in paths] == [record, record]
+    lock.release()
+    assert paths[0].read_text() == ""

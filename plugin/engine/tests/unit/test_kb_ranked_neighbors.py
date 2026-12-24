@@ -541,7 +541,8 @@ def test_cmd_neighbors_ranked_output(walk_vault: Path) -> None:
 
     empty = cmd_neighbors_ranked(walk_vault, "owner", ["Nobody Here"])
     assert empty.data == []
-    assert empty.lines == ["No ranked neighbors for 'Nobody Here'."]
+    assert empty.lines == []
+    assert empty.resolution == ['no entity matches "Nobody Here"; check the spelling']
 
 
 def test_cli_ranked_flags(walk_vault: Path) -> None:
@@ -656,7 +657,7 @@ def test_cli_ranked_seeds_print_what_they_resolved_to(walk_vault: Path) -> None:
     assert missing.exit_code == 0
     lines = missing.stdout.splitlines()
     assert lines[0].startswith('no entity matches "atlsa"; closest names: ') and "Atlas" in lines[0]
-    assert lines[1] == "No ranked neighbors for 'atlsa'."
+    assert len(lines) == 1
 
     hidden = kb("sam", "--ranked", reader="elsewhere")
     assert hidden.exit_code == 0 and "Sam" not in hidden.stdout and "sam.md" not in hidden.stdout
