@@ -197,7 +197,6 @@ def test_the_other_header_readers_treat_it_as_unparseable() -> None:
     text = _note("name: Widget\ntitle: Widget\nsource: shared:priya@example.com:x.md\n<<: {type: topic}")
     assert note_facts(text).state == "unparseable"
     assert privacy_migrate._frontmatter(text) is None
-    assert _declared_names(text) == []
     assert split_page(text)[0] == {}
     with pytest.raises(OpFailed, match="YAML merge key"):
         _parse_block(0, ["name: Widget", "<<: {type: topic}"])
@@ -206,6 +205,7 @@ def test_the_other_header_readers_treat_it_as_unparseable() -> None:
 def test_its_names_and_source_are_still_kept_from_other_notes() -> None:
     source = "shared:priya@example.com:x.md"
     text = _note(f"name: Widget Plan\ntitle: Widget\nsource: {source}\n<<: {{type: topic}}")
+    assert _declared_names(text) == ["Widget Plan", "Widget"]
     assert outbound._frontmatter(text) == {"name": ["Widget Plan"], "title": ["Widget"]}
     assert source_values(text) == [source]
 
