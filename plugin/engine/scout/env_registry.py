@@ -141,6 +141,26 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/scout-tz.sh.tmpl",),
     ),
     _v(
+        "SCOUT_BRAIN_BYTES",
+        (
+            "The size in bytes of the brain file the run's session was given, stamped just before it started (#930; "
+            "`scoutctl run-start prepare`); recorded in the ledger row as `brain_bytes`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_BRAIN_SHA256",
+        (
+            "The SHA-256 of that brain file (#930; `scoutctl run-start prepare`); recorded in the ledger row as "
+            "`brain_sha256`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_BROKER_DRAIN_WATCHDOG_S",
         "Seconds the retry wrapper waits for the commit broker to finish draining before it gives up.",
         default="`480`",
@@ -597,6 +617,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
     _v(
+        "SCOUT_PLUGIN_VERSION",
+        (
+            "The plugin version the run ran on (#930; `scoutctl run-start prepare`); recorded in the ledger row as "
+            "`plugin_version`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_PRERUN_REFRESH",
         "`0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run.",
         default="`1` (refresh on)",
@@ -771,6 +801,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="—",
         set_by=("runner",),
         where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_RUN_FAILURE_TIMEOUT_S",
+        "Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it.",
+        default="`60`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl", "templates/scripts/run-outcome.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_ID",
@@ -959,6 +996,47 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/agent_runtimes/exec.py",),
     ),
     _v(
+        "SCOUT_KNOWN_MARKETPLACES",
+        "The `known_marketplaces.json` file `install.sh` checks for a marketplace pointing at another repo.",
+        default="`known_marketplaces.json` under `$CLAUDE_CONFIG_DIR/plugins` (`~/.claude/plugins`)",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_NO_RELEASE_CHECK",
+        "Any non-empty value skips the installer's check of the latest release (`DO_NOT_TRACK=1` does too).",
+        default="unset (the installer checks)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_RELEASE_MANIFEST_URL",
+        "The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub.",
+        default="the latest GitHub release's `scout-release.json`",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_SKIP_TRY",
+        (
+            "Any non-empty value stops `install.sh` running `scoutctl try` before `scoutctl setup`. Read by the "
+            "installer, not by the engine."
+        ),
+        default="unset (the installer runs `try` on a first interactive install)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_TTY_DEVICE",
+        (
+            "The terminal device `install.sh` tries to open before it runs `scoutctl try`, and then gives it as "
+            "stdin to ask on; a test points it at a pseudo-terminal, or at a missing path to see the skip."
+        ),
+        default="`/dev/tty`",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
         "SCOUT_SKIP_REASON",
         (
             "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap). "
@@ -1097,6 +1175,9 @@ EXTERNAL: dict[str, str] = {
         "Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that "
         "inherits it uses it instead of the stored login; the lab meter passes it through."
     ),
+    "CLAUDE_CODE_PLUGIN_CACHE_DIR": "Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected.",
+    "CLAUDE_CODE_PLUGIN_DIRS": "Folders Claude Code loads plugins from: a run can't write to them.",
+    "CLAUDE_CODE_PLUGIN_SEED_DIR": "Folders Claude Code takes ready-made plugins from: a run can't write to them.",
     "CLAUDE_CONFIG_DIR": "Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`.",
     "CLAUDE_PLUGIN_ROOT": (
         "The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a "
@@ -1120,6 +1201,8 @@ EXTERNAL: dict[str, str] = {
     "GIT_CONFIG_SYSTEM": (
         "git's system config file: the run gates protect the file it names, and refuse a run's command that sets it."
     ),
+    "GIT_DIR": "A repository named to git. With it set, as in a git hook, `kb lint` runs where it is.",
+    "GIT_INDEX_FILE": "The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is.",
     "GNUPGHOME": "GnuPG's folder of keys: the run gates protect it.",
     "HF_HOME": "Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it.",
     "HF_TOKEN_PATH": "Hugging Face's token file: the run gates protect the file it names.",

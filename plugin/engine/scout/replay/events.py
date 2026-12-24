@@ -4,17 +4,18 @@ The first line is ``{"schema_version": 1}``; every other line is one event,
 ``{"t": <seconds from the run's start>, "kind": <kind>, ...fields}``. Kinds and their
 fields are in the design (docs/superpowers/specs/2026-12-18-scout-replay-design.md):
 
-- ``run``: ``mode``, ``date``, ``label``
+- ``run``: ``mode``, ``date``, ``label``, ``guess`` when a commit below is one
 - ``read``, ``send``, ``draft``, ``call``: ``connector``, ``what``, ``error`` when it didn't succeed ("failed", "no
   result" …), ``n`` when it was repeated. ``send`` is anything that changes something outside the vault; ``call`` is
   one whose name says neither
 - ``claim``: ``tag``, ``text``, ``note``, ``sources``
 - ``queue``: ``text``, optional ``tag``
 - ``item``: ``change`` (new, done, moved), ``priority``, ``title``
-- ``commit``: ``sha``, ``subject``, ``files``, ``insertions``
+- ``commit``: ``sha``, ``subject``, ``files``, ``insertions``, ``guess`` when only its subject says that the run made it
 - ``end``: ``status``, ``duration_s``, ``connectors``, ``reads``, ``failed`` and ``unclear`` (calls), ``claims``,
   ``marked`` (claims per marker), ``queue``, ``items`` (counts, or why there is nothing to count),
-  ``commits``
+  ``commits``, ``guess`` as for ``run``, ``reads_known`` when the run's session is missing (``none``) or only partly
+  there (``some``)
 
 Every value comes from a run artifact; paths are vault-relative.
 """
@@ -52,7 +53,7 @@ def write_events(path: Path, events: Sequence[ReplayEvent]) -> None:
 
     # A lone surrogate (half an emoji, cut in a transcript) has no UTF-8 form.
     text = "\n".join(to_lines(events)).encode("utf-8", "replace").decode("utf-8")
-    safe_write.atomic_write_text(path, text + "\n")
+    safe_write.atomic_write_text(path, text + "\n", mode=0o600)  # it may hold text from a vault
 
 
 def parse_events(lines: Sequence[str]) -> list[ReplayEvent]:

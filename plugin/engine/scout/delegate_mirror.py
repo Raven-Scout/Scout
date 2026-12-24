@@ -166,7 +166,7 @@ import yaml
 import scout
 from scout import delegate_containers as containers
 from scout import delegate_media, events, paths, safe_write
-from scout.kb.lint_config import any_match, glob_match
+from scout.kb.lint_config import any_match, covers
 from scout.kb.outbound import (
     _AFTER,
     _BEFORE,
@@ -882,7 +882,7 @@ def delegate_policy(
     """
     reader = f"delegate:{delegate}"
     live = load_policy(vault) if live is None else live
-    overlay_gate(live)
+    overlay_gate(live, vault)
     entry = _blob_at(vault, head, paths.VAULT_MARKER)
     if entry is None:
         raise RepoSyncError("delegate_not_listed", f"refused: HEAD has no {paths.VAULT_MARKER}")
@@ -1223,7 +1223,7 @@ def mirror_config(
         raise RepoSyncError("privacy_overlay_unreadable", f"refused: {paths.VAULT_MARKER} can't be read")
     raw = data.get("privacy")
     source: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    privacy = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    privacy = overlay_for_mirror(source, lambda g: any(covers(g, rel) for rel in mirrored))
     privacy["delegates"] = {delegate: {"include_private": True} if include_private else {}}
     out: dict[str, Any] = {"privacy": privacy}
     if not privacy_only:
@@ -1256,7 +1256,7 @@ def _configless_mirror_policy(
             data = None
         raw = data.get("privacy") if isinstance(data, dict) else None
         source = raw if isinstance(raw, dict) else {}
-    overlay = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    overlay = overlay_for_mirror(source, lambda g: any(covers(g, rel) for rel in mirrored))
     overlay["delegates"] = {delegate: {"include_private": True} if include_private else {}}
     return policy_from_overlay(overlay)
 

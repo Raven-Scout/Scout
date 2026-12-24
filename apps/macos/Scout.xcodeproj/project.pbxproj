@@ -394,13 +394,13 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Scout-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Scout Dev";
-				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Scout opens your terminal (Terminal.app, iTerm2, or a custom command) to start Claude Code sessions for your action items.";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Scout opens your terminal (Terminal.app, iTerm2, or a custom command) to set up Claude Code and start sessions for your action items.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.18.39;
+				MARKETING_VERSION = 0.18.40;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.Scout.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -428,13 +428,13 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Scout-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Scout";
-				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Scout opens your terminal (Terminal.app, iTerm2, or a custom command) to start Claude Code sessions for your action items.";
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Scout opens your terminal (Terminal.app, iTerm2, or a custom command) to set up Claude Code and start sessions for your action items.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.18.39;
+				MARKETING_VERSION = 0.18.40;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.Scout;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -455,7 +455,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.18.39;
+				MARKETING_VERSION = 0.18.40;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.ScoutTests.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -474,7 +474,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.18.39;
+				MARKETING_VERSION = 0.18.40;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.ScoutTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;

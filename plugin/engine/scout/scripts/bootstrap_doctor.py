@@ -716,6 +716,9 @@ def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
     ]
 
 
+MAX_PLUGIN_FOLDER_LINES = 5
+
+
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
     """Whether the next scheduled run would run in the write sandbox (spec 2026-11-15 §8): (warnings, notes).
 
@@ -779,6 +782,30 @@ def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[s
         notes.append("the last scheduled run ran with the write sandbox turned off (`scoutctl sandbox off`)")
     notes.extend(_run_broker_notes(vault))
     return warnings, notes
+
+
+def _check_plugin_folders(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
+    """The folders Claude Code loads plugins from: (what couldn't be read, what each link of the owner's means for
+    where runs write). The owner may mark the second kind reviewed: its text names the link and where it leads, so it
+    is back when either changes."""
+    import os
+
+    def shown(found: list[str], *, name_all: bool = False) -> list[str]:
+        out = [f"plugin folders: {note}" for note in found[:MAX_PLUGIN_FOLDER_LINES]]
+        if rest := found[len(out) :]:  # named when they can be reviewed: a review holds for the text it was given
+            out.append(
+                f"plugin folders: and {len(rest)} more like these" + (f": {'; '.join(rest)}" if name_all else "")
+            )
+        return out
+
+    try:
+        from scout.kb import hook_paths
+
+        scan = hook_paths.plugin_scan(vault, {**os.environ, "HOME": str(home)} if home is not None else os.environ)
+        scan.places()  # its own limit is said too
+        return shown(scan.notes), shown(scan.on_links, name_all=True)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        return [f"plugin folders: couldn't check ({e})"], []
 
 
 def _run_broker_notes(vault: Path) -> list[str]:
@@ -1411,6 +1438,19 @@ def privacy_audit_counts(vault: Path, *, now: datetime) -> tuple[int, int]:
 def privacy_blocked_count(vault: Path, *, now: datetime) -> int:
     """Every row :func:`privacy_audit_counts` counts, of both kinds."""
     return sum(privacy_audit_counts(vault, now=now))
+
+
+def _check_privacy_config(*, vault: Path) -> list[str]:
+    """A scout-config.yaml that loads but whose ``privacy:`` settings can't be used in full (a YAML merge key):
+    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own."""
+    from scout.kb.privacy import privacy_config_problem
+
+    if config_load_problem(vault) is not None or (problem := privacy_config_problem(vault)) is None:
+        return []
+    return [
+        f"scout-config.yaml's privacy settings can't be read in full ({problem}). Until then scheduled runs' "
+        "commits, sync and sharing are refused"
+    ]
 
 
 def _check_kb_lint_config(*, vault: Path) -> list[str]:
@@ -2105,6 +2145,7 @@ def run_doctor(
         meta.update(dict.fromkeys(found, PROTECTION))
         return found
 
+    warnings.extend(protection(_check_privacy_config(vault=vault)))
     warnings.extend(protection(_check_privacy_audit(vault=vault, now=now)))
     for line in _check_kb_lint_config(vault=vault):
         # A lint config that can't be read blocks nothing: a run could break it on purpose (#717 review).
@@ -2212,6 +2253,10 @@ def run_doctor(
         sandbox_warnings, sandbox_notes = _check_run_sandbox(vault=vault, home=home)
         warnings.extend(protection(sandbox_warnings))
         notes.extend(sandbox_notes)
+        if "claude-code" in runtimes:
+            folder_warnings, link_warnings = _check_plugin_folders(vault=vault, home=home)
+            warnings.extend(protection(folder_warnings))
+            warnings.extend(link_warnings)
         # How those runs sign in, per runtime. Claude Code: the interactive login or a stored long-lived token.
         for runtime_id, slots in runtimes.items():
             if runtime_id == "claude-code":

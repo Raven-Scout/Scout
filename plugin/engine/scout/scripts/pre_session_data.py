@@ -33,6 +33,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
@@ -148,6 +149,9 @@ class SessionContext:
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
+    # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
+    # may not read the notes, nor be told what they are about.
+    unaccepted_research: int = 0
 
 
 # ----- KB date extraction with mtime cache --------------------------------
@@ -309,28 +313,37 @@ def get_git_recent(
 
 
 def _gh_json(args: list[str], timeout: int = 10) -> list[dict]:
-    """Invoke ``gh`` and parse the JSON array on stdout; on any failure return []."""
-    raw = _run(["gh", *args], timeout=timeout)
-    if not raw:
-        return []
+    """Invoke ``gh`` and parse the JSON array on stdout; on any failure return [] and say so on stderr.
+
+    The runner sends stderr to the run's log, so a failed fetch no longer looks like an empty list there. The
+    line leaves gh's own words out: the log's tail is read for a usage limit, and gh has rate limits of its own.
+    """
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(_run(["gh", *args], timeout=timeout))
     except json.JSONDecodeError:
-        return []
-    return parsed if isinstance(parsed, list) else []
+        parsed = None
+    if isinstance(parsed, list):
+        return parsed
+    call = " ".join(args[:3])
+    print(f"pre-session-data: `gh {call}` failed; its empty list doesn't mean there are none", file=sys.stderr)
+    return []
 
 
 def get_pr_authored() -> list[dict]:
+    """The owner's open PRs in every repo, newest activity first. ``gh search prs`` and not ``gh pr list``, which
+    looks at one repo and has no ``repository`` field; the search has no ``reviewDecision`` (`gh pr view` does)."""
     return _gh_json(
         [
-            "pr",
-            "list",
+            "search",
+            "prs",
             "--author",
             "@me",
             "--state",
             "open",
             "--json",
-            "number,title,repository,reviewDecision,updatedAt",
+            "number,title,url,repository,isDraft,updatedAt",
+            "--sort",
+            "updated",
             "--limit",
             str(PR_LIST_LIMIT),
         ]
@@ -552,6 +565,7 @@ def gather(
         graph_context=get_graph_context_section(target, reader, labels, graph, now_dt.date()),
         fact_check_targets=fact_check,
         delegate_changes=delegate_changes,
+        unaccepted_research=get_unaccepted_research(target) if full else 0,
     )
 
 
@@ -659,6 +673,16 @@ def get_telegram_pending(scout_dir: Path, *, now: datetime | None = None) -> lis
         return [m.message_id for m in Ledger(scout_dir).unanswered(now=now, exclude_in_flight=True)]
     except Exception:  # noqa: BLE001 - never block a session
         return []
+
+
+def get_unaccepted_research(scout_dir: Path) -> int:
+    """How many research notes from agents wait for the owner's review; 0 when they can't be counted."""
+    try:
+        from scout.research_review import waiting_paths
+
+        return len(waiting_paths(scout_dir))
+    except Exception:  # noqa: BLE001 - never block a session
+        return 0
 
 
 def get_past_due_tasks(scout_dir: Path, day: date) -> tuple[str, list[dict[str, Any]] | None]:
@@ -779,6 +803,7 @@ __all__ = [
     "get_red_project_channels",
     "get_surface_triggers",
     "get_telegram_pending",
+    "get_unaccepted_research",
     "main",
     "run",
     "write_context",

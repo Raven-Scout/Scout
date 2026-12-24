@@ -91,7 +91,7 @@ from scout.kb.live_run import (
 )
 from scout.kb.raw_read import KB_DIRS, filter_reaches_kb, fold, is_kb_note_path, is_kb_path, raw_kb_read
 from scout.kb.shell_syntax import python_glob
-from scout.kb.unaccepted import agent_folders, unaccepted_paths
+from scout.kb.unaccepted import agent_folders, may_hold_unaccepted
 
 if TYPE_CHECKING:
     from scout.kb.git_read import GitRead
@@ -250,6 +250,13 @@ def _deny_agent_settings(form: str) -> str:
         f"{MARK} A scheduled run doesn't write the agent's settings or hook config ({form}): those files decide "
         "which of Scout's checks run, for this run and every later one. Leave them as they are; if they need a "
         "change, say so in the run notes for the owner."
+    )
+
+
+def _deny_plugin_folder(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run can't change the folders Claude Code loads plugins from ({form}): what is there takes "
+        "part in every later run. If a plugin needs a change, say so in the run notes for the owner."
     )
 
 
@@ -820,6 +827,7 @@ def _deny_skip_form(form: str) -> str:
         hp.UNACCEPTED_GIT: _deny_unaccepted_git,
         hp.OWNER_SNAPSHOT: _deny_owner_snapshot,
         hp.AGENT_SETTINGS: _deny_agent_settings,
+        hp.PLUGIN_FOLDERS: _deny_plugin_folder,
         hp.ENGINE: _deny_engine,
         hp.RUNNER_SCRIPTS: _deny_engine,
         hp.INSTALLED_SCRIPTS: _deny_engine,
@@ -1734,19 +1742,21 @@ def _reads_unaccepted(vault: Path, target: Path, reader: str, *, below: bool = F
     """Whether opening ``target`` (its links resolved) shows ``reader`` an agent's note the owner hasn't accepted.
     Decided by the file's own label, under whatever name it was reached; with ``below``, any such note under the
     folder ``target`` counts."""
-    from scout.kb.privacy import label_file, load_policy, under_from_agents, visible_to
+    from scout.kb.hook_labels import Unavailable, note_label
+    from scout.kb.privacy import under_from_agents
 
     rel = _vault_rel(vault, target)
     if rel is None:
-        return below and vault.resolve().is_relative_to(target) and bool(unaccepted_paths(vault, reader))
+        return below and vault.resolve().is_relative_to(target) and may_hold_unaccepted(vault, reader)
     if os.path.isdir(target):
-        top = "" if rel == "." else f"{rel}/".casefold()
-        return below and any(p.casefold().startswith(top) for p in unaccepted_paths(vault, reader))
+        return below and may_hold_unaccepted(vault, reader, "" if rel == "." else rel)
     if not under_from_agents(rel):
         return False
-    policy = load_policy(vault)
-    label = label_file(vault, rel, policy)
-    return label.unaccepted and not visible_to(label, reader, policy)
+    try:
+        label = note_label(vault, rel, reader)
+    except Unavailable:
+        return reader != "owner"  # nobody could say, so it counts as one
+    return label.unaccepted and not label.visible
 
 
 def _git_prints_unaccepted(
@@ -1773,8 +1783,7 @@ def _git_prints_unaccepted(
     by_message = any(word.startswith(":/") for word in read.pathspecs)  # `git show :/text`: a commit, not a path
     if not (by_message or found in ("whole", "unresolved")) or agent_git.is_hidden(vault):
         return False
-    on_disk = any(path.casefold().startswith(agent_git.FOLDER) for path in unaccepted_paths(vault, reader))
-    return on_disk or agent_git.in_history(vault)
+    return may_hold_unaccepted(vault, reader, agent_git.FOLDER) or agent_git.in_history(vault)
 
 
 def _git_reads_kb(

@@ -140,13 +140,14 @@ NEW_ROOT="${NEW_ROOT%/}"
 [ -n "$NEW_ROOT" ] || { echo "PLUGIN_ROOT_NOT_FOUND"; exit 1; }
 echo "Upgrading vault against plugin root: $NEW_ROOT"
 # Builds the venv when it is missing; when it is there, installs in place any dependency the engine
-# declares that it lacks (an editable venv never picks one up from a `git pull`), keeping the rest.
+# declares that it lacks or holds in a version the engine no longer accepts (an editable venv never
+# picks one up from a `git pull`), keeping the rest.
 /bin/bash "$NEW_ROOT/scripts/install-venv.sh" --if-stale \
-  || echo "ENGINE_PACKAGES_NOT_UPDATED: couldn't update the engine's packages (offline?); continuing with the existing venv. Delegate note edits stay refused until \`/bin/bash $NEW_ROOT/scripts/install-venv.sh --if-stale\` succeeds."
+  || echo "ENGINE_PACKAGES_NOT_UPDATED: couldn't update the engine's packages (offline?); continuing with the existing venv. Delegate note edits may stay refused until \`/bin/bash $NEW_ROOT/scripts/install-venv.sh --if-stale\` succeeds."
 SCOUTCTL="$NEW_ROOT/.venv/bin/scoutctl"
 ```
 
-If the output contains `ENGINE_PACKAGES_NOT_UPDATED`, tell the user that line in plain words (the engine's packages couldn't be updated, so agents' note edits stay refused until that command succeeds), then continue: Step 0 still refuses if the venv is missing.
+If the output contains `ENGINE_PACKAGES_NOT_UPDATED`, tell the user that line in plain words (the engine's packages couldn't be updated, so agents' note edits may stay refused until that command succeeds), then continue: Step 0 still refuses if the venv is missing.
 
 ---
 
@@ -325,11 +326,11 @@ It has three lists. Skip any that is empty; if all are, say "No privacy migratio
 
 - `visibility_values`: notes whose `visibility:` line holds something other than `normal`/`private` (`PRIVATE while drafting`, `secret`). They already count as private. Ask the user about **each note separately** ("`<path>` has a non-standard `visibility:` value and is treated as private. Rewrite it to `visibility: private`?"). Only for a yes, run `"$SCOUTCTL" bootstrap privacy-migrate --set-private '<path>'`; it changes that one line and nothing else. A `refused:` line names why (a value over several lines, say): tell the user to edit that line by hand. Never offer to rewrite a value to `normal`, and never add a `visibility:` line to a note that has none.
 - `private_links`: shared files (`drafts/`, anything meant to leave) that link or name a private note, by line number. Read the lines to the user by number only and suggest removing the reference, or adding `%%privacy:allow <slug>%%` on that line when it is meant. Don't edit these files yourself.
-- `local_only_proposals`: folders that look like trading or brokerage data (`trading/**`). Local-only paths never leave this computer: no sync, no cloud run reads them. Ask about **each path separately** ("Keep `<glob>` on this computer only?"). Only for a yes, run `"$SCOUTCTL" bootstrap privacy-migrate --local-only '<glob>'`; it appends to `scout-config.yaml → privacy.local_only_add` and keeps every comment. A no writes nothing, so the next update asks again. The user can add any other path the same way.
+- `local_only_proposals`: folders, and files at the vault's root, that look like trading or brokerage data (`trading/**`, `TRADING.md`). Local-only paths never leave this computer: no sync, no cloud run reads them. Ask about **each path separately** ("Keep `<path>` on this computer only?"). Only for a yes, run `"$SCOUTCTL" bootstrap privacy-migrate --local-only '<path>'`; it appends to `scout-config.yaml → privacy.local_only_add` and keeps every comment. For a no, run `"$SCOUTCTL" bootstrap privacy-migrate --decline-local-only '<path>'`, so the next update doesn't ask again; it only records the answer in `privacy.local_only_declined` and shares nothing. If the user isn't sure, write nothing: the next update asks again. The user can add any other path the same way.
 
 When the user has answered every note and path above (or all three lists were empty), run `"$SCOUTCTL" bootstrap privacy-migrate --accept` to record their consent, which hosts such as Agnes check before linking the vault.
 
-Run these writes only while the user is here answering. A scheduled run, the app or a self-update gets this report on stderr from `bootstrap upgrade` and changes nothing; `--set-private` and `--local-only` refuse them.
+Run these writes only while the user is here answering. A scheduled run, the app or a self-update gets this report on stderr from `bootstrap upgrade` and changes nothing; `--set-private`, `--local-only` and `--decline-local-only` refuse them.
 
 ## Step 3c: Wrap channels (Slack and Telegram)
 

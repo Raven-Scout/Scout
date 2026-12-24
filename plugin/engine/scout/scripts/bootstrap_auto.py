@@ -33,6 +33,9 @@ from scout.scripts.install_cron import CrontabApplyError
 
 RESULT_SCHEMA_VERSION = 1
 
+# The plan reason for a folder `scoutctl try` seeded; `scoutctl setup` keys its "finishing it" line on it.
+TRY_FOLDER_REASON = "finishing the folder scoutctl try started"
+
 # Finder leaves these behind just from opening/viewing a folder — they don't
 # count as user content when deciding whether a vault directory is "empty".
 _FINDER_METADATA = frozenset({".DS_Store", ".localized"})
@@ -59,7 +62,17 @@ def _is_effectively_empty(vault: Path) -> bool:
     `detect()` treat the directory as occupied and refuse to install. Any
     other entry — dotfiles included, e.g. `.git` — is real content.
     """
-    return all(p.name in _FINDER_METADATA for p in vault.iterdir())
+    from scout.first_run.write import is_leftover
+
+    # is_leftover: also the temp file of a `scoutctl try` killed as it claimed the folder.
+    return all(p.name in _FINDER_METADATA or is_leftover(p) for p in vault.iterdir())
+
+
+def _is_try_folder(vault: Path) -> bool:
+    """True only for a folder `scoutctl try` seeded: a real, valid marker file (not a copy, link or directory)."""
+    from scout.first_run.write import TargetState, target_state
+
+    return target_state(vault) is TargetState.OURS  # OURS needs a valid marker (write.is_try_marker)
 
 
 def detect(vault: Path) -> Plan:
@@ -78,6 +91,8 @@ def detect(vault: Path) -> Plan:
         )
     if install_incomplete(vault):
         return Plan(AutoAction.INSTALL, "resuming an interrupted install")
+    if _is_try_folder(vault) and not _vault_exists(vault):
+        return Plan(AutoAction.INSTALL, TRY_FOLDER_REASON)
     if _is_legacy_vault(vault):
         return Plan(AutoAction.MIGRATE_LEGACY, ".scout-state/ present without scout-config.yaml (pre-Plan-8 vault)")
     if _vault_exists(vault):

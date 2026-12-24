@@ -19,13 +19,16 @@ eval harness), which a run can't set for a later run.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from scout.agent_runtimes.base import SandboxPaths
 from scout.kb.hook_paths import SANDBOX_SWITCH_NAME
@@ -57,22 +60,83 @@ def switch(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
         return True, f"{ENV_SWITCH}={raw}"
     try:
         data = json.loads(switch_path(env).read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, RecursionError):
         return True, "default"
     if isinstance(data, dict) and data.get("scheduled_runs") is False:
         return False, str(switch_path(env))
     return True, "default"
 
 
+def _switch_file(env: Mapping[str, str] | None) -> dict[str, Any]:
+    try:
+        data = json.loads(switch_path(env).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# Whether a scheduled run's reads of the vault's notes outside `scoutctl kb` are counted (scout.sandbox.note_reads).
+# No environment variable sets it, and only the brokers' owner side reads it, outside the run's sandbox.
+NOTE_READS_KEY = "note_reads"
+NOTE_READS = ("off", "shadow")
+
+
+def note_reads(env: Mapping[str, str] | None = None) -> str:
+    """The owner's setting. Missing, malformed or unknown is off, which leaves a run's profile as it was."""
+    value = _switch_file(env).get(NOTE_READS_KEY)
+    return value if isinstance(value, str) and value in NOTE_READS else "off"
+
+
+def set_note_reads(value: str, env: Mapping[str, str] | None = None) -> Path:
+    if value not in NOTE_READS:
+        raise ValueError(f"not one of {', '.join(NOTE_READS)}: {value!r}")
+    return _write_switch({NOTE_READS_KEY: value}, env)
+
+
 def set_switch(on: bool, env: Mapping[str, str] | None = None) -> Path:
+    return _write_switch({"scheduled_runs": on}, env)
+
+
+SWITCH_LOCK_S = 5.0
+
+
+@contextlib.contextmanager
+def _switch_lock(folder: Path) -> Iterator[None]:
+    """One change to the owner's file at a time, by a lock on its folder, which leaves no lock file behind. After
+    :data:`SWITCH_LOCK_S` the change goes ahead without it: whatever holds the lock, the owner can use the switch."""
+    fd = os.open(folder, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        deadline = time.monotonic() + SWITCH_LOCK_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+            except OSError:
+                break  # a disk with no locks
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write_switch(change: Mapping[str, Any], env: Mapping[str, str] | None) -> Path:
+    """The owner's file with ``change`` made and its other keys kept."""
     path = switch_path(env)
     path.parent.mkdir(parents=True, exist_ok=True)
+    with _switch_lock(path.parent):
+        return _replace_switch(path, {**_switch_file(env), **change})
+
+
+def _replace_switch(path: Path, data: Mapping[str, Any]) -> Path:
     # A fresh temp file of our own (mkstemp opens it O_CREAT|O_EXCL, mode 0600), never a fixed name that could
     # already exist as a link to somewhere else; then an atomic rename over the switch.
     fd, tmp = tempfile.mkstemp(prefix=f".{SANDBOX_SWITCH_NAME}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"scheduled_runs": on}) + "\n")
+            f.write(json.dumps(data) + "\n")
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -116,6 +180,24 @@ def precheck(
     return None
 
 
+def remember_plugin_folders(vault: Path | None, env: Mapping[str, str]) -> None:
+    """Keep the plugin folders this run protects in the owner's state, for its hooks and for a later run that can't
+    read Claude Code's own list (:mod:`scout.kb.plugin_folders`). Never stops a run: a failure is said on stderr, which
+    the runners log."""
+    try:
+        from scout.kb import hook_paths, plugin_folders
+
+        store = hook_paths.plugin_folders_store_path(env)
+        scan = hook_paths.plugin_scan(vault, env)
+        scan.places()  # past the profile's limit, it keeps only what fits
+        now = scan.known
+        if now != plugin_folders.load(store, vault):
+            plugin_folders.save(store, vault, now, home=hook_paths.account_home())
+    except Exception as e:  # noqa: BLE001 - the profile reads the folders again, and that failing does stop the run
+        if env.get("SCOUT_SANDBOX_STATUS") != "enforced":  # inside a run the sandbox refuses the write, as it should
+            print(f"[scout:plugin-folders] couldn't keep the list: {e!r}", file=sys.stderr)
+
+
 def prepare(
     vault: Path | None,
     env: Mapping[str, str] | None = None,
@@ -134,6 +216,7 @@ def prepare(
     is the run's own ``HOME`` (:mod:`scout.agent_runtimes.run_home`): the switch and Claude's settings are still read
     from ``env``, and the profile is built for ``env`` with ``HOME`` set to it, as the run will see it."""
     env = os.environ if env is None else env
+    remember_plugin_folders(vault, env)
     decided = precheck(vault, env, available=available, platform=platform)
     if decided is not None:
         return decided
