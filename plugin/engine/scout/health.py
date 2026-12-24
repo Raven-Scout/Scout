@@ -1521,6 +1521,49 @@ def shallow_vault_findings(*, vault: Path) -> list[Finding]:
     ]
 
 
+# While git holds one of these, it refuses to commit some of the vault's files and not others, which is the only
+# kind of commit a run makes. A rebase or a revert in progress lets it.
+_UNFINISHED = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick"}
+UNFINISHED_AFTER = timedelta(hours=1)  # until then the owner may be in the middle of it
+
+
+def unfinished_merge_findings(*, vault: Path, now: datetime) -> list[Finding]:
+    """A merge or cherry-pick someone started in the vault and left: every run's commit fails until it is finished.
+    Scout never finishes or undoes it: which side of a conflict to keep is the owner's choice, and undoing it can
+    drop what runs wrote since."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(vault), "rev-parse", "--absolute-git-dir"],
+            capture_output=True, text=True, check=False, timeout=10, env=_git_env(),
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    for name, what in _UNFINISHED.items():
+        try:
+            began = datetime.fromtimestamp((Path(proc.stdout.strip()) / name).lstat().st_mtime, UTC)
+        except OSError:
+            continue
+        if now - began < UNFINISHED_AFTER:
+            continue
+        return [
+            Finding(
+                id="vault.merge_unfinished",
+                severity="red",
+                since=began,
+                summary=f"A git {what} in the vault was started and never finished, so no run can commit its work.",
+                fix=(
+                    "In the vault, run `git status`, settle the files it lists as unmerged, `git add` them, then "
+                    f"`git commit`. Don't use `git {what} --abort` before you have checked for uncommitted notes: "
+                    "it can drop what runs wrote since."
+                ),
+                source="git",
+            )
+        ]
+    return []
+
+
 BRAIN_DRIFT_FINDING_ID = "brain.drift"
 
 
@@ -3521,7 +3564,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
-    edits = kb_edit_findings(rows, vault=vault, now=now)
+    edits = kb_edit_findings(rows, vault=vault, now=now) + unfinished_merge_findings(vault=vault, now=now)
     refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(

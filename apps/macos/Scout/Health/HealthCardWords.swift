@@ -144,6 +144,8 @@ nonisolated enum HealthPlainWords {
                                   offer: .checkAgain),
         "runs.budget_check_failed": Form(title: "Runs are being skipped because Scout can't check your budget",
                                          line: "Claude can find out why.", offer: .fixWithClaude),
+        "vault.merge_unfinished": Form(title: "A merge in your notes was never finished, so runs can't save their work",
+                                       line: "Claude can help you finish it.", offer: .fixWithClaude),
         "schedule.unreadable": Form(title: "Your schedules have a mistake, so no scheduled run starts",
                                     line: "Claude can find it and fix it.", offer: .fixWithClaude),
         "lane.silent": Form(title: "One kind of scheduled run hasn't saved any work for days",
