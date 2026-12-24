@@ -4,6 +4,10 @@ Runtime precedence, first match wins: ``SCOUT_AGENT_RUNTIME``, the slot's
 ``agent_runtime:`` in ``.scout-state/schedule.yaml``, ``agent_runtimes.default`` in
 ``scout-config.yaml``, then ``claude-code``.
 
+A scout-config.yaml that doesn't load gives the packaged defaults, so ``claude-code``, as it always has. Not on a
+vault with a local model consented to (``consent.may_run_local``): the file may have named it, so a slot that names
+no runtime itself is a ConfigError there, and the runner skips the run.
+
 Model precedence is ``scout.models``' unchanged for Claude Code. For any other
 runtime: ``SCOUT_MODEL``, the slot's ``model:``, ``agent_runtimes.<id>.model``, then
 the adapter's ``default_model()``; ``models.default`` applies to Claude Code only.
@@ -64,7 +68,17 @@ def slot_runtimes(data_dir: Path | None = None) -> dict[str, str | None]:
 
 
 def default_runtime(data_dir: Path | None = None) -> ResolvedRuntime:
-    """``agent_runtimes.default``, else ``claude-code``."""
+    """``agent_runtimes.default``, else ``claude-code``. ConfigError when the file doesn't load and may have named a
+    local model."""
+    from scout.agent_runtimes import consent
+    from scout.config import config_load_problem
+
+    problem = config_load_problem(data_dir)
+    if problem and consent.may_run_local(data_dir if data_dir is not None else paths.data_dir()):
+        raise ConfigError(
+            f"scout-config.yaml doesn't load ({problem}), and a model on this machine is consented to for this vault, "
+            "so Scout can't tell whether agent_runtimes.default names it; fix the file"
+        )
     value = runtimes_config(data_dir).get("default")
     if value is None:
         return ResolvedRuntime(registry.BUILTIN_DEFAULT, "builtin")

@@ -112,6 +112,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_RETRY_DISABLE` | user | `0` | `1` makes the retry wrapper run a single attempt with no retries. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_MAX` | user | `2` | Total Claude attempts the retry wrapper makes per run. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RUNNER_KIND` | runner | — | The runner's kind (scout, respond, dreaming, research), exported by the run script and recorded as `runner` in the run-outcome ledger. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_RUNTIME_REFUSAL` | runner | — | The code of the last `[scout:agent-runtime]` refusal in the run log. run-outcome.sh passes it to its ledger writer as `runtime_refusal` (`skipped_runtime` rows only). | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_AWAKE_S` | runner | — | The session's length in awake seconds, computed by the run script and recorded as `awake_s` in the run-outcome row. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_AWAKE_STARTED` | runner | — | Awake-clock reading at session start, exported by the run script; agent-runtime exec measures the run timeout in awake time from it across retries. | `engine/scout/agent_runtimes/exec.py` |
 | `SCOUT_RUN_BROKER` | runner | unset (no broker: the run commits and reads the Telegram secrets itself) | Path of the run's send-only broker socket. When set, `scoutctl notify telegram` and git-safe-commit.sh hand Telegram sends and commits to the broker instead of doing them. | `engine/scout/sandbox/broker.py`<br>`templates/scripts/git-safe-commit.sh.tmpl` |
@@ -171,6 +172,8 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | Variable | What Scout does with it |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`). |
+| `ANTHROPIC_AUTH_TOKEN` | A Claude Code bearer token. A `claude-code-local` session must not carry it: the local runtime removes it and refuses to start one that has it (`agent_runtimes/local_endpoint.py`). |
+| `ANTHROPIC_BASE_URL` | Where Claude Code sends its model requests. The `claude-code-local` runtime sets it to the vault's loopback model server and refuses any other address (`agent_runtimes/local_endpoint.py`). |
 | `AWS_CONFIG_FILE` | The AWS CLI's config file: the run gates protect the file it names. |
 | `AWS_SHARED_CREDENTIALS_FILE` | The AWS CLI's credentials file: the run gates protect the file it names. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that inherits it uses it instead of the stored login; the lab meter passes it through. |
@@ -223,3 +226,4 @@ Reads whose variable name is worked out at run time, and the names they can be.
 | --- | --- |
 | `SCOUT_DIR` | The vault path rendered into each run script: a shell variable the scripts it sources read too, never exported (the run's environment carries `SCOUT_DATA_DIR`). |
 | `SCOUT_LEASE_SKIP` | A shell variable `scout_lease_acquire` (in the sourced `scout-lock.sh`) sets for the run script that sourced it; never exported. |
+| `SCOUT_RUN_OUTCOME` | A shell variable the sourced `scout-lock.sh` sets for the run script: the outcome of a run it skipped, for the run's ledger row; empty at the start and never exported. |

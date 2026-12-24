@@ -465,7 +465,25 @@ def test_cli_prints_what_it_started(vault: Path) -> None:
         popen.return_value.pid = 5151
         result = CliRunner().invoke(app, ["schedule", "run-once", "dreaming"])
     assert result.exit_code == 0, result.output
-    assert "started: dreaming-oneoff (pid 5151)" in result.stdout
+    # The runtime first: a one-off belongs to no schedule, so no schedule's own setting reaches it.
+    assert result.stdout == "agent runtime: claude-code (the default)\nstarted: dreaming-oneoff (pid 5151)\n"
+
+
+def test_cli_names_the_runtime_a_one_off_will_use(vault: Path) -> None:
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_NOW),
+        patch("scout.scripts.schedule_tick.subprocess.Popen") as popen,
+    ):
+        popen.return_value.pid = 5151
+        config = vault / "scout-config.yaml"
+        config.write_text("agent_runtimes:\n  default: claude-code-local\n", encoding="utf-8")
+        chosen = CliRunner().invoke(app, ["schedule", "run-once", "research"])
+        config.write_text("agent_runtimes:\n  default: no-such-runtime\n", encoding="utf-8")
+        unknown = CliRunner().invoke(app, ["schedule", "run-once", "research"])
+        nothing = CliRunner().invoke(app, ["schedule", "run-once", "nightly"])
+    assert chosen.stdout.startswith("agent runtime: claude-code-local (agent_runtimes.default in scout-config.yaml)\n")
+    assert unknown.stdout.startswith("agent runtime: can't tell (")
+    assert "agent runtime" not in nothing.stdout
 
 
 def test_cli_refusal_exits_non_zero_with_the_reason_on_stderr(vault: Path) -> None:

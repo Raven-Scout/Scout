@@ -338,7 +338,7 @@ actor EngineInstaller {
     /// this usually means the user once added the GitHub marketplace by hand
     /// (final review minor).
     static func foreignMarketplaceMessage(_ source: MarketplaceSource) -> String {
-        "Claude Code already has a 'scout-plugin' marketplace from another source (\(source)). Scout won't replace an install it doesn't manage; that engine keeps updating through Claude Code (/scout-update), or run /scout-setup in Claude Code to finish setting up that install, then relaunch Scout."
+        "Claude Code already has a 'scout-plugin' marketplace from another source (\(source)). Scout won't replace an install it doesn't manage; that engine keeps updating through Claude Code (/scout-update), or run Scout's one-line installer in Terminal to finish setting up that install, then relaunch Scout."
     }
 
     private func runClaude(_ args: [String]) async throws {

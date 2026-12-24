@@ -13,7 +13,7 @@ The KB is the **persistent memory** of this system. Action items are ephemeral (
 ### KB File Types and What "Good" Looks Like
 
 **`knowledge-base.md` — Root index**
-- Master navigation table linking to every KB file
+- Master navigation table linking to every KB file, and to the list of meetings, `[[meetings/meetings]]`. An index from an older version may have no link to that list: add one row for it and leave the rest as it is
 - Cross-project decisions only: a decision that belongs to one project goes in that project's `knowledge/<name>-decisions.md`, not here
 - No run history. What each run did lives in the commit message and the session-log row (see Session Log Row below), never in this file
 - Quality bar: if someone reads only this file, they should know what exists in the KB and be able to navigate to any topic in one click.

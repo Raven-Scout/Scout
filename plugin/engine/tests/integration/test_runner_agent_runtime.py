@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -112,7 +113,8 @@ def _stub_scoutctl(
         f'echo "$*" >> "{calls}"\n'
         f'if [ "$1 $2" = "agent-runtime resolve" ]; then {answer}; fi\n'
         f'if [ "$1 $2 $3" = "agent-runtime home prepare" ]; then {home}; fi\n'
-        f'if [ "$1 $2" = "agent-runtime check" ]; then echo "[scout:agent-runtime] stub"; exit {check_rc}; fi\n'
+        f'if [ "$1 $2" = "agent-runtime check" ] && [ {check_rc} -ne 0 ]; then '
+        f'echo "[scout:agent-runtime] endpoint_unavailable: stub"; exit {check_rc}; fi\n'
         'if [ "$1 $2" = "model resolve" ]; then echo sonnet; exit 0; fi\n'
         f'if [ "$1 $2" = "sandbox profile" ]; then {sandbox}; fi\n'
         "exit 0\n",
@@ -241,6 +243,177 @@ def test_runner_resolve_failure_falls_back_to_claude_code(tmp_path: Path, name: 
     assert (row["agent_runtime"], row["agent_runtime_fallback"]) == ("claude-code", "resolve_failed")
 
 
+def _slot(scout_dir: Path, slot_key: str, runtime: str | None, *, also: str = "") -> None:
+    (scout_dir / ".scout-state").mkdir(exist_ok=True)
+    line = f"    agent_runtime: {runtime}\n" if runtime else ""
+    (scout_dir / ".scout-state" / "schedule.yaml").write_text(
+        f"schema_version: 1\nslots:\n{also}  {slot_key}:\n    type: research\n{line}    weekdays: [Mon]\n"
+        "  zz-last:\n    type: manual\n",
+        encoding="utf-8",
+    )
+
+
+def _consent(tmp_path: Path, vault: Path, provider: str = "local") -> None:
+    """The owner's consent record, in the run's HOME, for *vault*."""
+    record = tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"consented_at": "2026-12-12T00:00:00Z"}
+    if provider == "local":
+        entry |= {"endpoint": "http://127.0.0.1:9931", "model": "inkling-2-mini"}
+    record.write_text(json.dumps({"schema": 1, "vaults": {str(vault.resolve()): {"providers": {provider: entry}}}}))
+
+
+def _run_unresolved(tmp_path: Path, script: Path, slot_key: str, **extra: str) -> None:
+    """A run whose runtime the engine can't resolve, with a HOME of its own for the consent record."""
+    (tmp_path / "home").mkdir(exist_ok=True)
+    env = _env(slot_key, HOME=str(tmp_path / "home"), **extra)
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
+def _assert_skipped_local(scout_dir: Path, calls: Path, argv_file: Path) -> dict[str, object]:
+    assert not argv_file.exists(), "a slot set to a local model must never start on Claude Code"
+    log = _log(scout_dir)
+    assert "local_unresolved" in log and "running on claude-code" not in log
+    assert "gates probe" not in calls.read_text(encoding="utf-8")
+    row = _outcomes(scout_dir)[-1]
+    assert (row["outcome"], row["runtime_refusal"]) == ("skipped_runtime", "local_unresolved")
+    assert "agent_runtime_fallback" not in row
+    return row
+
+
+@pytest.mark.parametrize(("name", "slot_key"), [*RUNNERS, ("run-respond.sh.tmpl", "respond")])
+def test_a_typo_in_a_local_slots_runtime_skips_the_run(tmp_path: Path, name: str, slot_key: str) -> None:
+    scout_dir, script, calls, argv_file = _setup(tmp_path, name, resolve=None)
+    _slot(scout_dir, slot_key, "claude-code-locl")
+    _run_unresolved(tmp_path, script, slot_key)
+    row = _assert_skipped_local(scout_dir, calls, argv_file)
+    assert row["agent_runtime"] == "claude-code-local"
+
+
+@pytest.mark.parametrize(
+    "case", ["slot", "quoted", "one line", "default", "environment", "no command", "broken yaml", "wrong answer"]
+)
+def test_an_engine_that_cant_resolve_a_local_slot_skips_the_run(tmp_path: Path, case: str) -> None:
+    """An engine from before the runtime (exit 1), or before the command (exit 2), wherever the id is set."""
+    scout_dir, script, calls, argv_file = _setup(
+        tmp_path, "run-research.sh.tmpl", resolve="two words" if case == "wrong answer" else None
+    )
+    extra: dict[str, str] = {}
+    _slot(scout_dir, "research", "claude-code-local" if case in ("slot", "no command", "wrong answer") else None)
+    schedule, config = scout_dir / ".scout-state" / "schedule.yaml", scout_dir / "scout-config.yaml"
+    if case == "quoted":
+        _slot(scout_dir, "research", '"Claude-Code-Local"  # on this Mac')
+    elif case == "one line":
+        text = "slots:\n  research: {type: research, agent_runtime: claude-code-local, weekdays: [Mon]}\n"
+        schedule.write_text(text, encoding="utf-8")
+    elif case == "default":
+        config.write_text("agent_runtimes:\n  # the default\n  default: claude-code-local\n", encoding="utf-8")
+    elif case == "environment":
+        extra["SCOUT_AGENT_RUNTIME"] = "claude-code-local"
+    elif case == "broken yaml":
+        config.write_text("agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n", encoding="utf-8")
+    elif case == "no command":
+        scoutctl = tmp_path / "bin" / "scoutctl"
+        scoutctl.write_text(scoutctl.read_text(encoding="utf-8").replace("exit 1; fi", "exit 2; fi", 1))
+    _run_unresolved(tmp_path, script, "research", **extra)
+    _assert_skipped_local(scout_dir, calls, argv_file)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.parametrize("consented", [True, False])
+def test_an_unreadable_config_skips_only_where_a_local_model_is_consented_to(tmp_path: Path, consented: bool) -> None:
+    """The runner can't see what the slot was set to. A consent to a local model means it may be that; with none,
+    no local run was ever allowed here, so it falls back as before."""
+    scout_dir, script, calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _slot(scout_dir, "research", None)
+    config = scout_dir / "scout-config.yaml"
+    config.write_text("agent_runtimes:\n  default: claude-code-local\n", encoding="utf-8")
+    config.chmod(0)
+    _consent(tmp_path, scout_dir, "local" if consented else "openai")
+    try:
+        _run_unresolved(tmp_path, script, "research")
+    finally:
+        config.chmod(0o600)
+    if consented:
+        assert "agent_runtime" not in _assert_skipped_local(scout_dir, calls, argv_file)
+    else:
+        assert argv_file.exists()
+        assert _outcomes(scout_dir)[-1]["agent_runtime_fallback"] == "resolve_failed"
+
+
+@pytest.mark.parametrize("consent", ["none", "another vault's", "this vault's"])
+@pytest.mark.parametrize("runtime", ["antigravty", "codexx", "claude-code", "claude-code-2", None])
+def test_every_other_slot_still_falls_back(tmp_path: Path, runtime: str | None, consent: str) -> None:
+    """Even beside a slot set to a local model. With one consented to for this vault, only a slot whose own name says
+    it is another runtime's does."""
+    scout_dir, script, _calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _slot(scout_dir, "research", runtime, also="  night:\n    type: research\n    agent_runtime: claude-code-locl\n")
+    if consent != "none":
+        _consent(tmp_path, scout_dir if consent == "this vault's" else tmp_path / "other")
+    _run_unresolved(tmp_path, script, "research")
+    if consent == "this vault's" and runtime in ("claude-code-2", None):
+        _assert_skipped_local(scout_dir, _calls, argv_file)
+        return
+    assert argv_file.exists()
+    row = _outcomes(scout_dir)[-1]
+    assert (row["agent_runtime"], row["agent_runtime_fallback"]) == ("claude-code", "resolve_failed")
+
+
+@pytest.mark.parametrize("default", ["", "agent_runtimes:\n  default: claude-code\n"])
+@pytest.mark.parametrize("how", ["merge key", "next line", "alias"])
+def test_a_local_runtime_the_line_reader_misses_is_skipped(tmp_path: Path, how: str, default: str) -> None:
+    """The runner reads lines, not YAML. With a local model consented to, no answer is "can't tell", not "Claude"."""
+    scout_dir, script, calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _slot(scout_dir, "research", None)
+    text = {
+        "merge key": "x: &x {agent_runtime: claude-code-local}\nslots:\n  research:\n    <<: *x\n    type: research\n",
+        "next line": "slots:\n  research:\n    agent_runtime:\n      claude-code-local\n    type: research\n",
+        "alias": "x: &x claude-code-local\nslots:\n  research:\n    agent_runtime: *x\n    type: research\n",
+    }[how]
+    (scout_dir / ".scout-state" / "schedule.yaml").write_text(text, encoding="utf-8")
+    (scout_dir / "scout-config.yaml").write_text(default or "instance_name: Scout\n", encoding="utf-8")
+    _consent(tmp_path, scout_dir)
+    _run_unresolved(tmp_path, script, "research")
+    _assert_skipped_local(scout_dir, calls, argv_file)
+
+
+@pytest.mark.parametrize("record", ["{not json", '{"schema": 2, "vaults": {}}', "[]"])
+def test_a_consent_record_that_cant_be_read_may_hold_one(tmp_path: Path, record: str) -> None:
+    scout_dir, script, calls, argv_file = _setup(tmp_path, "run-research.sh.tmpl", resolve=None)
+    _consent(tmp_path, scout_dir)
+    (tmp_path / "home" / ".local" / "state" / "scout" / "provider-consent.json").write_text(record, encoding="utf-8")
+    _run_unresolved(tmp_path, script, "research")
+    _assert_skipped_local(scout_dir, calls, argv_file)
+
+
+@pytest.mark.parametrize("consent", ["local", "openai", None])
+def test_a_config_that_doesnt_load_never_moves_a_local_slot_to_claude_code(tmp_path: Path, consent: str | None) -> None:
+    """The real engine's resolver: a file that doesn't load used to give the packaged default, claude-code."""
+    scout_dir = tmp_path / "Scout"
+    scout_dir.mkdir()
+    subprocess.run(["git", "init", "-q", str(scout_dir)], check=True)
+    claude = _stub_claude(tmp_path)
+    scoutctl = _engine_scoutctl(tmp_path, scout_dir, claude)
+    script = _render(TEMPLATES / "run-research.sh.tmpl", scout_dir, str(scoutctl), str(claude))
+    argv_file = _stub_wrapper(scout_dir)
+    broken = "agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n"
+    (scout_dir / "scout-config.yaml").write_text(broken, encoding="utf-8")
+    if consent:
+        _consent(tmp_path, scout_dir, consent)
+    env = {"PYTHONPATH": str(ENGINE), **runner_state_env(tmp_path)}
+    _run_unresolved(tmp_path, script, "research", **env)
+    if consent == "local":
+        assert not argv_file.exists()
+        assert "a model on this machine is consented to for this vault" in _log(scout_dir)
+        row = _outcomes(scout_dir)[-1]
+        assert (row["outcome"], row["runtime_refusal"]) == ("skipped_runtime", "local_unresolved")
+    else:  # no local run was ever allowed here: exactly as before the runtime
+        assert argv_file.exists()
+        row = _outcomes(scout_dir)[-1]
+        assert row["agent_runtime"] == "claude-code" and "agent_runtime_fallback" not in row
+
+
 def test_a_resolve_answer_that_isnt_a_runtime_id_falls_back_to_claude_code(tmp_path: Path) -> None:
     scout_dir, script, calls, argv_file = _setup(tmp_path, "run-scout.sh.tmpl", resolve="connector-health: 2 sessions")
     result = subprocess.run([str(script)], env=_env("x"), capture_output=True, text=True, timeout=60)
@@ -262,6 +435,7 @@ def test_runner_check_refusal_records_skipped_runtime_and_never_launches(
     assert "refused here (exit 3" in _log(scout_dir)
     rows = _outcomes(scout_dir)
     assert rows and rows[-1]["outcome"] == "skipped_runtime"
+    assert rows[-1]["runtime_refusal"] == "endpoint_unavailable"
 
 
 @pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
@@ -446,3 +620,52 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     assert x_env["SCOUT_AGENT_RUNTIME"] == "claude-code"
     assert "SCOUT_AGENT_BIN" not in x_env  # the wrapper drops it before any attempt
     assert x_env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"
+
+
+def _refusing_wrapper(scout_dir: Path, *, says: str, exit_code: int = 3) -> None:
+    """A wrapper whose session step wrote *says* to the run log and exited *exit_code*."""
+    stub = scout_dir / "scripts" / "claude-with-retry.sh"
+    stub.write_text(f"#!/bin/bash\nprintf '%s\\n' {shlex.quote(says)} >> \"$1\"\nexit {exit_code}\n", encoding="utf-8")
+    stub.chmod(0o755)
+
+
+STOPPED = "[scout:agent-runtime] endpoint_unavailable: the local model server isn't answering"
+
+
+@pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
+def test_a_server_that_stops_before_the_session_is_a_skip_with_its_reason(
+    tmp_path: Path, name: str, slot_key: str
+) -> None:
+    scout_dir, script, calls, _ = _setup(tmp_path, name, resolve="claude-code-local", sandbox=ENFORCED)
+    _refusing_wrapper(scout_dir, says=STOPPED)
+    result = subprocess.run([str(script)], env=_sandboxed_env(slot_key), capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    row = _outcomes(scout_dir)[-1]
+    assert (row["outcome"], row["runtime_refusal"], row["exit_code"]) == ("skipped_runtime", "endpoint_unavailable", 0)
+    failures = scout_dir / ".scout-logs" / "failures.log"
+    assert not failures.exists() or "FAILED with exit code" not in failures.read_text(encoding="utf-8")
+    # Nothing for the budget check to back off from, and every step after the session still ran.
+    cost = [line for line in calls.read_text(encoding="utf-8").splitlines() if line.startswith("budget record-run")]
+    assert cost and all(line.endswith("--exit-code 0") for line in cost)
+    assert "changes scan" in calls.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("resolve", "says", "exit_code"),
+    [
+        ("claude-code-local", "the session failed", 3),  # no refusal line
+        ("claude-code-local", STOPPED, 1),  # a session's own exit
+        # A session that did its work, printed such a line itself and exited 3.
+        ("claude-code-local", f"=== Scout agent start: Claude Code (local model) ===\nDone.\n{STOPPED}", 3),
+        ("claude-code-local", f"=== Claude retry attempt 2/3 at noon ===\n{STOPPED}", 3),  # an attempt had started
+        ("claude-code", STOPPED, 3),
+    ],
+)
+def test_a_session_that_failed_is_still_a_failure(tmp_path: Path, resolve: str, says: str, exit_code: int) -> None:
+    name, slot_key = RUNNERS[0]
+    scout_dir, script, _calls, _ = _setup(tmp_path, name, resolve=resolve, sandbox=ENFORCED)
+    _refusing_wrapper(scout_dir, says=says, exit_code=exit_code)
+    subprocess.run([str(script)], env=_sandboxed_env(slot_key), capture_output=True, text=True, timeout=60)
+    row = _outcomes(scout_dir)[-1]
+    assert (row["outcome"], row["exit_code"]) == ("failed", exit_code)
+    assert "runtime_refusal" not in row

@@ -773,8 +773,9 @@ def cli_experiment_call(
 ) -> None:
     """Make one metered model call from inside an experiment (via $SCOUT_LAB_METER).
 
-    Prints the reply text. Exit 0 ok; 3 refused (this experiment's cost cap is reached); 4 the meter
-    is unreachable or the call failed (reason on stderr).
+    Prints the reply text. Exit 0 ok; 3 refused (this experiment's cost cap is reached, or the run's model
+    is on this machine, where a metered call would go to Anthropic); 4 the meter is unreachable or the call
+    failed (reason on stderr).
     """
     from scout.lab import meter
 
@@ -788,6 +789,9 @@ def cli_experiment_call(
         return
     if reply.get("refused") == "cap":
         typer.echo(f"refused: cost cap reached (spent ${reply.get('spent_usd')} of ${reply.get('cap_usd')})", err=True)
+        raise typer.Exit(3)
+    if reply.get("refused") == meter.REFUSED_LOCAL_RUN:
+        typer.echo(f"refused: {meter.LOCAL_RUN_REASON}", err=True)
         raise typer.Exit(3)
     typer.echo(str(reply.get("error") or "model call failed"), err=True)
     raise typer.Exit(4)

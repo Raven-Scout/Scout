@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from scout.scripts.bootstrap_doctor import (
 def _populate_minimal_vault(vault: Path) -> None:
     """Create the file structure a healthy vault has after bootstrap."""
     (vault / ".scout-state").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
     (vault / ".scout-state" / "schedule.yaml").write_text("schema_version: 1\nslots: {}\n")
     (vault / ".scout-state" / "last-assembled").mkdir()
     for name in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
@@ -45,6 +48,25 @@ def test_healthy_vault_returns_green(tmp_path):
     assert isinstance(report, DoctorReport)
     assert report.severity is Severity.GREEN
     assert report.errors == []
+
+
+def test_a_vault_with_no_git_repo_is_yellow_with_the_fix(tmp_path):
+    """Setup goes on without git, so the health check has to say the folder keeps no history."""
+    _populate_minimal_vault(tmp_path)
+    shutil.rmtree(tmp_path / ".git")
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert report.severity is Severity.YELLOW  # red would hold every self-update of such a vault
+    assert report.errors == []
+    [warning] = report.warnings
+    assert "keeps no history" in warning
+    assert "scoutctl bootstrap upgrade" in warning
+
+
+def test_a_vault_that_is_a_git_worktree_keeps_a_history(tmp_path):
+    _populate_minimal_vault(tmp_path)
+    shutil.rmtree(tmp_path / ".git")
+    (tmp_path / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
+    assert run_doctor(vault=tmp_path, check_jobs=False).severity is Severity.GREEN
 
 
 def test_missing_schedule_yaml_is_red(tmp_path):
@@ -1048,14 +1070,12 @@ def test_doctor_names_a_kb_lint_config_mistake(tmp_path):
 
 
 def test_doctor_names_a_rule_that_matches_no_linted_file(tmp_path):
-    from scout.kb.git_io import git
-
     block = "kb_lint:\n  path_modes:\n    - {glob: 'Knowledge-Base/**', mode: block}\n"
-    assert _kb_lint_warnings(tmp_path, block) == []  # not a git checkout: no file list to check against
-    git(tmp_path, "init", "-q")
-    report = run_doctor(vault=tmp_path, check_jobs=False)
-    (line,) = [w for w in report.warnings if w.startswith("kb-lint:")]
+    (line,) = _kb_lint_warnings(tmp_path, block)
     assert "'Knowledge-Base/**' matches no file kb-lint checks" in line
+    shutil.rmtree(tmp_path / ".git")  # not a git checkout: no file list to check against
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert [w for w in report.warnings if w.startswith("kb-lint:")] == []
 
 
 def test_doctor_names_a_misspelt_kb_lint_key_and_a_misshapen_section(tmp_path):
