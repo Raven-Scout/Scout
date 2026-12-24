@@ -428,3 +428,24 @@ def test_inputs_with_a_model_not_pinned_to_a_commit_are_refused(vault: Path, env
     data = _inputs(vault, env).to_dict()
     with pytest.raises(LabError, match=r"inputs aren't usable \(ValueError\)"):
         supervise.Inputs.from_dict({**data, "models": [{"repo": "org/m", "revision": "main"}]})
+
+
+def test_a_detached_start_tells_its_supervisor_the_runs_agent_runtime(
+    vault: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supervisor's runner refuses metered calls by it, as an attached run's does."""
+    handed: list[supervise.Inputs] = []
+
+    def launched(argv: list[str], **_k: Any) -> subprocess.CompletedProcess[str]:
+        handed.append(supervise.Inputs.from_dict(json.loads(Path(argv[-1]).read_text(encoding="utf-8"))))
+        return subprocess.CompletedProcess([], 0, stdout="4242\n", stderr="")
+
+    monkeypatch.setattr(supervise.subprocess, "run", launched)
+    monkeypatch.setattr(supervise, "_pid_exists", lambda _pid: False)
+    with pytest.raises(supervise.SupervisorNotStarted):
+        supervise.start(
+            vault, SLUG, EID, ["./run.sh"], commit=None, cap_usd=1.0, deadline_s=60.0, limits=broker.LabLimits(),
+            env=env | {"SCOUT_AGENT_RUNTIME": "claude-code-local", "SOMETHING_ELSE": "x"},
+            command=[sys.executable, "-c", "pass"],
+        )  # fmt: skip
+    assert handed[0].env["SCOUT_AGENT_RUNTIME"] == "claude-code-local" and "SOMETHING_ELSE" not in handed[0].env

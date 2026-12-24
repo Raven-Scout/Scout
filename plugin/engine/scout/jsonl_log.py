@@ -286,10 +286,13 @@ def _row(raw: bytes) -> dict[str, Any] | None:
     return row if isinstance(row, dict) else None
 
 
-def newest_first(path: Path, *, budget: int = MAX_READ_BYTES) -> Generator[dict[str, Any], None, None]:
+def newest_first(
+    path: Path, *, budget: int = MAX_READ_BYTES, max_row_bytes: int | None = None
+) -> Generator[dict[str, Any], None, None]:
     """The log's rows from the newest back: the file from its end, then ``<name>.1.jsonl``. A line that isn't a
     JSON object is skipped, a byte that isn't UTF-8 is replaced. At most ``budget`` bytes in all, the newest
-    kept; never through a link or a non-file; nothing when unreadable.
+    kept; never through a link or a non-file; nothing when unreadable. A line over ``max_row_bytes`` is skipped
+    before it is decoded: a small line of JSON can take many times its size in memory.
 
     The file is opened before the copy, so a rotation between the two opens finds the copy to be the file just
     opened, which is then read once. Rows written after a file is opened are not read."""
@@ -306,6 +309,8 @@ def newest_first(path: Path, *, budget: int = MAX_READ_BYTES) -> Generator[dict[
                 return
             size = os.fstat(fd).st_size
             for raw in _lines_backward(fd, size, left):
+                if max_row_bytes is not None and len(raw) > max_row_bytes:
+                    continue
                 if (row := _row(raw)) is not None:
                     yield row
             left -= size
@@ -321,6 +326,7 @@ def since(
     ts_key: str = "ts",
     slack: timedelta = SLACK,
     budget: int = MAX_READ_BYTES,
+    max_row_bytes: int | None = None,
 ) -> list[dict[str, Any]]:
     """The log's rows back to ``cutoff``, oldest first (the order they were written), across ``<name>.1.jsonl``.
 
@@ -339,7 +345,7 @@ def since(
     rows: list[dict[str, Any]] = []
     floor = cutoff - slack if cutoff is not None else None
     older = 0
-    for row in newest_first(path, budget=budget):
+    for row in newest_first(path, budget=budget, max_row_bytes=max_row_bytes):
         rows.append(row)
         if floor is None or (ts := parse_ts(row.get(ts_key))) is None:
             continue

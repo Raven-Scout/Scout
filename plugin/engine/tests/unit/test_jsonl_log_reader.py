@@ -241,3 +241,13 @@ def test_what_the_writer_rotates_the_reader_reads(tmp_path: Path) -> None:
     ids = _ids(rows)
     assert ids == sorted(ids) and ids[-1] == 59
     assert len(ids) >= 1000 // 100  # at least a cap's worth of rows survives the move
+
+
+def test_a_line_over_the_callers_limit_is_skipped_undecoded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _write(tmp_path / "x.jsonl", _line(1, 3), _line(2, 2, pad="x" * 500), _line(3, 1))
+    decoded: list[int] = []
+    real = jsonl_log._row
+    monkeypatch.setattr(jsonl_log, "_row", lambda raw: decoded.append(len(raw)) or real(raw))
+    assert _ids(jsonl_log.since(log, None, max_row_bytes=200)) == [1, 3] and max(decoded) <= 200
+    assert _ids(list(jsonl_log.newest_first(log, max_row_bytes=200))) == [3, 1]
+    assert _ids(jsonl_log.since(log, None)) == [1, 2, 3]
