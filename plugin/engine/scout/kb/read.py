@@ -2090,10 +2090,13 @@ def cmd_validate(graph: KnowledgeGraph) -> Output:
 # ----- the audit -----------------------------------------------------------------------
 
 
-def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None) -> None:
+def audit(
+    vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None, person: str = ""
+) -> None:
     """Log one command's call (spec §7.4): counts of what it returned, never the paths.
 
-    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader.
+    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader. ``person`` is the
+    tag of whoever signed in to an accounts server (:func:`scout.mcp_accounts.person_tag`).
     """
     paths = {str(label.get("path")): label for label in out.labels if label}
     log_event(
@@ -2107,4 +2110,5 @@ def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Outp
         private_paths=sum(1 for label in paths.values() if label.get("visibility") == "private"),
         blocked=out.blocked,
         agent=agent,
+        person=person,
     )

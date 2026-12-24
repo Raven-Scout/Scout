@@ -2791,5 +2791,314 @@
         }
       ]
     }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "Knowledge-Base/Personal/garden.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "Knowledge-Base/Personal/garden.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": ".Scout-Inbox/2026-12-01.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": ".Scout-Inbox/2026-12-01.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/lab/widget/Experiments/widget-E1-a/out.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/lab/widget/Experiments/widget-E1-a/out.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": ".Scout-State/other.json",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": null,
+    "path": ".Scout-State/other.json",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": ".scout-state/Schedule.yaml",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": null,
+    "path": ".scout-state/Schedule.yaml",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": ".ENV.local",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": null,
+    "path": ".ENV.local",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "Drafts/hello.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "Drafts/hello.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": true,
+      "path": "knowledge-base/Finance/budget.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/Finance/budget.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "local_only_add": [
+        "knowledge-base/finance/**"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/cafe\u0301/menu.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/cafe\u0301/menu.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/caf\u00e9/**"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/caf\u00e9/menu.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/caf\u00e9/menu.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/topics/cafe\u0301/**",
+          "visibility": "private"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/personal/Open/garden.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/personal/Open/garden.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/personal/open/**",
+          "visibility": "normal"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/projects/Widget/plan.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": [
+        "federation-ceiling"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/projects/Widget/plan.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_ceilings": [
+        {
+          "ceiling": "none",
+          "glob": "knowledge-base/projects/widget/**"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/projects/Widget/plan.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/projects/Widget/plan.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/projects/widget/**",
+          "scope": "none"
+        },
+        {
+          "glob": "knowledge-base/projects/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": [
+        "person:priya@example.com"
+      ],
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/projects/widget/plan.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/projects/widget/plan.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/projects/widget/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        },
+        {
+          "glob": "knowledge-base/projects/**",
+          "scope": "org"
+        }
+      ]
+    }
   }
 ]

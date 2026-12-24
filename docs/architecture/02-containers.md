@@ -103,13 +103,19 @@ Edges left off the diagram to keep it legible, all real:
 The plugin's `phases/` are never read at run time. `scoutctl bootstrap` selects
 the sections whose `requires:` connector is enabled and whose `mode:` matches
 the target, renders the `{{VARS}}`, and writes three self-contained files into
-the vault:
+the vault. A section's `runs_in:` list (`laptop`, `agnes`) says which targets may
+use it; with no `runs_in:` it runs on the laptop only:
 
 | Brain file | Sources | Used by |
 |---|---|---|
 | `SKILL.md` | `phases/core` + `phases/connectors` | Briefing and consolidation runs (`run-scout.sh`) |
 | `DREAMING.md` | `phases/core` + `phases/modes` | Dreaming runs (`run-dreaming.sh`) |
 | `RESEARCH.md` | `phases/core` + `phases/research` | Research runs (`run-research.sh`) |
+
+A briefing hosted on Agnes gets one text of its own, built by `scout/hosted/assemble.py` from the sections of
+`phases/core` and `phases/connectors` marked `agnes`, plus `phases/agnes/`. It is put in the order the agent works, and
+the laptop's tool names become the names in `phases/agnes/connectors.yaml`. A laptop tool name left in a shared section
+is an error. No command calls it yet.
 
 A snapshot of each assembled file is kept in `.scout-state/last-assembled/` so
 that an upgrade can three-way merge the freshly assembled text against the
