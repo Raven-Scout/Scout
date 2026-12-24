@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import Combine
+import Foundation
 
 /// The latest progress per step for one installer run. The installer reports
 /// from its own actor; the model reads this back on the main actor, both live
@@ -68,8 +69,8 @@ final class OnboardingViewModel: ObservableObject {
     /// Confirmation after "Run your first briefing now" started a session.
     @Published var briefingStatus: String?
 
-    /// How often the prerequisites screen re-checks while Claude Code is
-    /// missing or signed out. Settable so tests poll in milliseconds.
+    /// How often the prerequisites screen re-checks while something on it is
+    /// missing, and the later steps re-check a sign-in. Settable so tests poll in milliseconds.
     var prerequisitePollInterval: Duration = .seconds(3)
 
     let engineState: EngineState
@@ -85,6 +86,7 @@ final class OnboardingViewModel: ObservableObject {
     /// nil when this build carries no engine or Claude Code can't be found.
     private let makeInstaller: (@escaping @Sendable (InstallProgress) -> Void) async -> EngineInstaller?
     private let handoff: @MainActor (String) throws -> Void
+    private let openURL: @MainActor (URL) -> Void
     private let onFinished: () -> Void
 
     /// True once `start()` has finished its first check. Welcome's Continue
@@ -94,6 +96,9 @@ final class OnboardingViewModel: ObservableObject {
 
     private var started = false
     private var pollGeneration = 0
+    private var signInPollGeneration = 0
+    /// "Connect your tools" opened the browser; the next time Scout comes to the front, look again.
+    private(set) var awaitingConnectorReturn = false
     private var installGeneration = 0
     /// The installer run whose live progress hops may still land; nil once
     /// that run has settled, so a hop that arrives late is dropped.
@@ -109,11 +114,12 @@ final class OnboardingViewModel: ObservableObject {
          prerequisites: PrerequisiteChecker,
          makeInstaller: @escaping (@escaping @Sendable (InstallProgress) -> Void) async -> EngineInstaller?,
          handoff: @escaping @MainActor (String) throws -> Void = { try TerminalHandoff.run($0) },
+         openURL: @escaping @MainActor (URL) -> Void = { _ = NSWorkspace.shared.open($0) },
          appVault: URL? = nil,
          authorDefaults: UserDefaults? = nil,
          onFinished: @escaping () -> Void) {
         self.engineState = engineState; self.layout = layout; self.release = release; self.runner = runner
-        self.checker = prerequisites; self.makeInstaller = makeInstaller; self.handoff = handoff
+        self.checker = prerequisites; self.makeInstaller = makeInstaller; self.handoff = handoff; self.openURL = openURL
         self.appVault = appVault; self.authorDefaults = authorDefaults; self.onFinished = onFinished
         let vault = engineState.install?.vault ?? layout.home.appending(path: "Scout")
         self.vaultPath = vault.path
@@ -150,8 +156,8 @@ final class OnboardingViewModel: ObservableObject {
 
     var canContinue: Bool {
         switch step {
-        case .welcome: return didStart && vaultPathIsValid
-        case .prerequisites: return prerequisites?.canInstallEngine == true
+        case .welcome: return didStart && vaultFolderProblem == nil
+        case .prerequisites: return prerequisites?.canSetUp == true
         case .engine: return [.unpackEngine, .buildVenv, .registerWithClaudeCode].allSatisfy { isDone($0) }
         case .identity:
             return !identity.userName.trimmingCharacters(in: .whitespaces).isEmpty && identity.userEmail.contains("@")
@@ -164,9 +170,53 @@ final class OnboardingViewModel: ObservableObject {
 
     /// Every connector the user can toggle: what detection reported plus the
     /// shipped registry, so a failed detection still leaves them pickable.
+    /// A tool set up elsewhere (GitHub, Telegram) is left out once detection
+    /// has said it doesn't work here, unless the user has already ticked it.
     var connectorKeys: [String] {
         Set(detections.keys).union(ConnectorDetection.displayNames.keys)
+            .filter { !isHiddenConnector($0) }
             .sorted { (ConnectorDetection.displayNames[$0] ?? $0) < (ConnectorDetection.displayNames[$1] ?? $1) }
+    }
+
+    private func isHiddenConnector(_ key: String) -> Bool {
+        guard ConnectorDetection.setUpElsewhere.contains(key), !detections.isEmpty, !enabledConnectors.contains(key) else { return false }
+        return detections[key]?.status != .connected
+    }
+
+    /// Whether to say how GitHub gets on the list.
+    var hidesGitHub: Bool { isHiddenConnector("github") }
+
+    /// A Slack member ID is a `U` or `W` and then capitals and digits. A hint, never a gate.
+    static func looksLikeSlackMemberID(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard t.count >= 7, let first = t.first, first == "U" || first == "W" else { return false }
+        return t.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber) }
+    }
+
+    /// Why this folder can't be the Scout folder, in words the user can act on; nil when it can.
+    var vaultFolderProblem: String? {
+        guard vaultPathIsValid else { return "Use a full path that starts with / or ~, such as ~/Scout." }
+        // A folder Scout already uses stays usable: repairing it must not strand the notes in it.
+        if let current = engineState.install?.vault, Self.samePath(current, vaultURL) { return nil }
+        guard let name = Self.protectedFolder(containing: vaultURL, home: layout.home) else { return nil }
+        return "macOS can stop Scout's scheduled runs from reading files in your \(name) folder. Pick a folder outside it, such as ~/Scout."
+    }
+
+    /// The home folders macOS keeps background programs out of. The engine's health check knows the same
+    /// three (`_MACOS_TCC_PROTECTED_DIRS` in `bootstrap_doctor.py`).
+    static let protectedFolders = ["Documents", "Desktop", "Downloads"]
+
+    /// Compared without case, as the Mac's file system does, and with links followed.
+    static func protectedFolder(containing url: URL, home: URL) -> String? {
+        protectedFolders.first { name in
+            let folder = canonicalPath(home.appending(path: name)), path = canonicalPath(url)
+            return path == folder || path.hasPrefix(folder + "/")
+        }
+    }
+
+    private static func samePath(_ a: URL, _ b: URL) -> Bool { canonicalPath(a) == canonicalPath(b) }
+    private static func canonicalPath(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
     }
 
     /// The vault must be absolute or `~`-prefixed: a relative path would
@@ -217,7 +267,7 @@ final class OnboardingViewModel: ObservableObject {
 
     var needsPrerequisitePolling: Bool {
         guard let p = prerequisites else { return true }
-        return !p.canInstallEngine || p.auth != .signedIn
+        return !p.canSetUp || p.auth != .signedIn
     }
 
     var restartNote: String? { appVault.flatMap { Self.restartNote(chosenVault: vaultURL, appVault: $0) } }
@@ -327,7 +377,7 @@ final class OnboardingViewModel: ObservableObject {
         switch engineState {
         case .managed(_, vaultBootstrapped: true), .external: return .ready
         case .managed(let install, vaultBootstrapped: false):
-            guard prerequisites.canInstallEngine else { return .prerequisites }
+            guard prerequisites.canSetUp else { return .prerequisites }
             if let bundledVersion, install.version != bundledVersion { return .engine }
             return .identity
         case .notInstalled, .broken: return .welcome
@@ -427,8 +477,8 @@ final class OnboardingViewModel: ObservableObject {
 
     func recheckPrerequisites() async { prerequisites = await checker.check() }
 
-    /// Re-checks every `prerequisitePollInterval` while Claude Code is missing
-    /// or signed out and this is still the prerequisites step. A newer call
+    /// Re-checks every `prerequisitePollInterval` while Claude Code or git is
+    /// missing, or Claude Code is signed out, and this is still the prerequisites step. A newer call
     /// supersedes an older one (the view re-appearing), so loops never stack;
     /// cancellation (the view leaving) ends it at the next sleep.
     func pollPrerequisites() async {
@@ -440,6 +490,30 @@ final class OnboardingViewModel: ObservableObject {
             await recheckPrerequisites()
         }
     }
+
+    /// On Connectors and Ready, notices when someone who was signed out has
+    /// signed in, so nothing there needs a "Re-check". Connectors then looks
+    /// again, because a signed-out Claude Code lists no tools. A newer call
+    /// supersedes an older one, as in `pollPrerequisites`.
+    func pollSignIn() async {
+        signInPollGeneration += 1
+        let generation = signInPollGeneration, startedOn = step
+        guard startedOn == .connectors || startedOn == .ready, isSignedOut else { return }
+        while isSignedOut {
+            do { try await Task.sleep(for: prerequisitePollInterval) } catch { return }
+            guard generation == signInPollGeneration, step == startedOn else { return }
+            await recheckPrerequisites()
+        }
+        guard startedOn == .connectors else { return }
+        while busy {
+            do { try await Task.sleep(for: prerequisitePollInterval) } catch { return }
+        }
+        guard generation == signInPollGeneration, step == .connectors else { return }
+        await detectConnectors()
+    }
+
+    /// Claude Code said so. An answer Scout couldn't read isn't "signed out".
+    var isSignedOut: Bool { prerequisites?.auth == .signedOut }
 
     func installClaudeCode() { runHandoff(ClaudeCodeCLI.installCommand) }
 
@@ -543,6 +617,20 @@ final class OnboardingViewModel: ObservableObject {
 
     // MARK: connectors
 
+    func openConnectorsPage() {
+        awaitingConnectorReturn = true
+        openURL(ConnectorDetection.connectorsPage)
+    }
+
+    /// Back from the browser after "Connect your tools": look again, once.
+    func appBecameActive() async {
+        guard awaitingConnectorReturn, step == .connectors, !busy else { return }
+        awaitingConnectorReturn = false
+        await detectConnectors()
+    }
+
+    /// Ticks each tool the first time it is seen connected. Looking again never
+    /// undoes a choice the user made since.
     func detectConnectors() async {
         guard let scoutctl = engineScoutctl, let claudePath else {
             lastError = "Connectors can't be detected without the engine and Claude Code — you can still pick them by hand."
@@ -557,11 +645,20 @@ final class OnboardingViewModel: ObservableObject {
             return
         }
         lastError = nil
+        let wasConnected = Self.connectedKeys(detections)
         detections = parsed
-        enabledConnectors = Set(parsed.filter { $0.value.status == .connected }.map(\.key))
+        enabledConnectors.formUnion(Self.connectedKeys(parsed).subtracting(wasConnected))
+    }
+
+    private static func connectedKeys(_ detections: [String: ConnectorDetection]) -> Set<String> {
+        Set(detections.filter { $0.value.status == .connected }.map(\.key))
     }
 
     // MARK: ready
+
+    /// A run started while signed out can't finish, so the button waits. The
+    /// fallback sign-in is a sign-in too: with it, runs start without the login.
+    var briefingNeedsSignIn: Bool { isSignedOut && claudeSignIn.status?.usesOwnSignIn != true }
 
     func refreshDoctor() async {
         guard let scoutctl = engineScoutctl else { return }
@@ -574,6 +671,7 @@ final class OnboardingViewModel: ObservableObject {
     /// Fires the schedule's briefing slot (`type == "briefing"`, the engine's
     /// `SlotType.BRIEFING`), falling back to the first slot if none matches.
     func runFirstBriefing() async {
+        guard !briefingNeedsSignIn else { return }
         guard let scoutctl = engineScoutctl else { lastError = "No engine to run a briefing with."; return }
         busy = true
         defer { busy = false }

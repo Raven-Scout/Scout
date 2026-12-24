@@ -93,8 +93,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # so neither job pays for collecting the other's tests. Folders are always
 # entered, and a file that isn't a test module is left to pytest.
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    if collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
+        return None
+    # `-m perf` alone (CI's serial step) runs some 35 of 46,000 tests. A test can't carry the marker unless its
+    # file, or a conftest.py, spells it, and no conftest.py marks tests, so the other files aren't collected.
+    if config.getoption("markexpr", default="") == "perf" and b"perf" not in collection_path.read_bytes():
+        return True
     part = config.getoption("suite_part", default=None)
-    if not part or collection_path.suffix != ".py" or not collection_path.name.startswith("test_"):
+    if not part:
         return None
     return True if part_of(collection_path) != part else None
 

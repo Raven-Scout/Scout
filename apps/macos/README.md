@@ -186,7 +186,7 @@ The app is a pure consumer of all of the above, plus:
 - Saves comment edits via the plugin's action-items writer.
 - Triggers a slot manually via `scoutctl schedule fire-now <slot-key>` (the Fire-now button in the Schedules detail pane and the Run-now button in the Upcoming strip).
 
-If the plugin isn't installed, the app still builds and runs; it just shows empty views.
+If there is no engine or vault yet, the app opens onboarding, which sets both up.
 
 ## License & legal
 

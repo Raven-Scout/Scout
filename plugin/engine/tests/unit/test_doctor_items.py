@@ -70,6 +70,13 @@ CASES = [
     ),
     (
         "warning",
+        "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing",
+        "install.vault_history",
+        hg.FIX,
+        "repair_engine",
+    ),
+    (
+        "warning",
         "runner backup present: run-scout.sh.bak.1 (hand-edit detected on prior update)",
         "install.runner_backup",
         hg.FYI,

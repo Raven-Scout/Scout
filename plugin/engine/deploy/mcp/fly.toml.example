@@ -5,9 +5,9 @@ primary_region = "ewr"
 
 [build]
   dockerfile = "Dockerfile"
-  # Until a release carries `scoutctl mcp`, build from the branch that does:
+  # The image installs the latest release. To build another version, name its tag or a branch:
   # [build.args]
-  #   SCOUT_REF = "main"
+  #   SCOUT_REF = "vX.Y.Z"
 
 [http_service]
   internal_port = 8080

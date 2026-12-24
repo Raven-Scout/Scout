@@ -1,6 +1,6 @@
 """`scoutctl setup` — the terminal front end of Scout's setup (spec §4.3, §4.4).
 
-Asks the questions /scout-setup used to ask, then calls `bootstrap auto`
+Asks setup's questions, then calls `bootstrap auto`
 in-process. Every outside effect goes through ``SetupDeps`` so the flow is
 tested without a vault, a terminal or a real `claude`.
 """
@@ -11,6 +11,7 @@ import io
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -186,6 +187,7 @@ class SetupDeps:
     first_briefing_slot: Callable[[], str | None]
     has_token: Callable[[], bool]  # a long-lived Claude token is stored for scheduled runs (#267)
     may_ask_telemetry: Callable[[], bool] = lambda: False  # the usage count is off and DO_NOT_TRACK isn't set
+    cron_missing: Callable[[], bool] = lambda: False  # Linux with no `crontab`: the schedule can't be installed
 
 
 def invoke_scoutctl(args: list[str]) -> int:
@@ -214,6 +216,10 @@ def _git_identity() -> tuple[str, str]:
         return out.stdout.strip()
 
     return get("user.name"), get("user.email")
+
+
+def _cron_missing() -> bool:
+    return sys.platform.startswith("linux") and shutil.which("crontab") is None
 
 
 def default_deps(claude_bin: str = "") -> SetupDeps:
@@ -288,6 +294,7 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
         first_briefing_slot=first_briefing_slot,
         has_token=has_token,
         may_ask_telemetry=may_ask_telemetry,
+        cron_missing=_cron_missing,
     )
 
 
@@ -381,6 +388,12 @@ def _float_ok(text: str, *, allow_blank: bool) -> bool:
         return False
 
 
+_CONNECTOR_HINTS = {
+    DetectStatus.NEEDS_AUTH: " (sign in through /mcp in Claude Code)",
+    DetectStatus.NOT_CONNECTED: " (not connected in Claude yet)",
+}
+
+
 def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers) -> None:
     if opts.connectors is not None:
         a.connectors = {c.strip() for c in opts.connectors.split(",") if c.strip()}
@@ -393,7 +406,7 @@ def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers
                 p.say("Connected tools:")
                 for i, k in enumerate(names, 1):
                     mark = "✓" if k in a.connectors else ("?" if dets[k].status is DetectStatus.UNKNOWN else "✗")
-                    hint = " (sign in through /mcp in Claude Code)" if dets[k].status is DetectStatus.NEEDS_AUTH else ""
+                    hint = _CONNECTOR_HINTS.get(dets[k].status, "")
                     p.say(f"  {i} [{mark}] {k}{hint}")
                 raw = p.ask("Toggle by number, or press enter to continue")
                 if not raw:
@@ -707,6 +720,12 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
         if opts.no_jobs:
             upgrade_argv.append("--no-jobs")
         return deps.invoke([*upgrade_argv, *_auto_update_flag(opts.auto_update)])
+    if not opts.no_jobs and deps.cron_missing():
+        # Before the questions: the jobs stage would fail with the vault half made and the answers lost.
+        from scout.scripts.install_cron import NO_CRONTAB
+
+        p.say(f"Can't set up Scout yet: {NO_CRONTAB}. To set up without scheduled runs, pass --no-jobs.")
+        return 2
     install_managed_by = opts.managed_by or "claude-code"
     if plan.reason == TRY_FOLDER_REASON:
         p.say(f"Found the Scout folder `scoutctl try` started in {opts.vault}; finishing it.")

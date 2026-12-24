@@ -19,14 +19,21 @@ nonisolated struct Prerequisites: Equatable, Sendable {
     let auth: AuthState
     let git: ToolState
     let uv: ToolState
+    /// Signed in with a Claude account whose plan Claude Code doesn't name, or names as free. Claude Code
+    /// needs a paid plan, so the sign-in row mentions it. Never a gate: an older CLI may not say.
+    var noPaidPlanSeen = false
 
-    /// Claude Code *installed* is the only hard gate (spec §4.3) — auth and
-    /// the git/uv toolchain are surfaced to the user but don't block kicking
-    /// off the install flow.
+    /// What the engine install itself needs. Sign-in and uv are surfaced to
+    /// the user but never block it (spec §4.3).
     var canInstallEngine: Bool {
         if case .installed = claude { return true }
         return false
     }
+
+    /// What setup as a whole needs: Claude Code, and git, which keeps the
+    /// history of the Scout folder. Without git the folder is created with no
+    /// history, and nothing a run writes can be saved to it.
+    var canSetUp: Bool { canInstallEngine && git != .missing }
 }
 
 /// Probes the four things the engine needs from the machine (spec §4.3).
@@ -84,6 +91,7 @@ nonisolated struct PrerequisiteChecker: Sendable {
         let claudePath = await Task.detached { resolve(override) }.value
         var claude: ClaudeStatus = .missing
         var auth: AuthState = .unknown
+        var noPaidPlanSeen = false
         if let claudePath {
             let url = URL(fileURLWithPath: claudePath)
             let version = (try? await runner.run(executable: url, arguments: ClaudeCodeCLI.version, environment: [:], workingDirectory: nil))
@@ -92,9 +100,10 @@ nonisolated struct PrerequisiteChecker: Sendable {
             if let status = try? await runner.run(executable: url, arguments: ClaudeCodeCLI.authStatus, environment: [:], workingDirectory: nil),
                let parsed = ClaudeCodeCLI.parseAuthStatus(status.stdout) {
                 auth = parsed.loggedIn ? .signedIn : .signedOut
+                noPaidPlanSeen = parsed.noPaidPlanSeen
             }
         }
-        return Prerequisites(claude: claude, auth: auth, git: await gitState(), uv: uvState())
+        return Prerequisites(claude: claude, auth: auth, git: await gitState(), uv: uvState(), noPaidPlanSeen: noPaidPlanSeen)
     }
 
     private func gitState() async -> ToolState {

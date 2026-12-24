@@ -123,8 +123,8 @@ few seconds while it clones the mirror again).
    fly deploy
    ```
 
-   Until a release carries `scoutctl mcp`, uncomment `SCOUT_REF` in `fly.toml` to build from a branch
-   that has it.
+   It builds the engine from the latest release. To build another version, uncomment `SCOUT_REF` in
+   `fly.toml` and set a tag or a branch.
 4. `fly logs` shows `duet reads as delegate:duet, private notes included`. Check
    `https://<app>.fly.dev/healthz` answers `{"ok": true}`.
 
@@ -249,7 +249,7 @@ awake and online.
 launchd job (`com.raven-scout.mcp`) that runs the server on `127.0.0.1:8765` and restarts it if it stops.
 It needs [uv](https://docs.astral.sh/uv/).
 
-1. Run it (`duet` is the agent; set `SCOUT_REF` to a branch until a release carries `scoutctl mcp`).
+1. Run it (`duet` is the agent; `SCOUT_REF=stable` installs the latest release).
    To let the agent propose changes, link its inbox and make its key first, with the `scoutctl` your
    scheduled runs use, and add `SCOUT_MCP_INBOX=<owner>/<repo>` to the command below:
 
@@ -304,7 +304,7 @@ Running it again updates the engine and keeps the token and the inbox clone. Oth
 2. Name it Scout. For the URL, paste `https://<host>/mcp/<token>`. Leave the OAuth fields empty. (If the
    server lets people sign in, the URL is `https://<host>/mcp`, and Claude opens the sign-in page.)
 3. In a chat, turn the Scout connector on and ask something like "What does Scout say about
-   Senneca?"
+   Priya?"
 
 Claude Code and other clients that can send headers use the plain URL and the header:
 
@@ -329,6 +329,11 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
 - `search` stops after 20 seconds with the best matches it has so far, marked `partial: true`, with
   `searched_notes` out of `notes_in_scope`. It reads project, person and topic notes first and the daily
   `action-items/` lists last.
+- The server keeps the vault's list of notes between searches, so a computer that is slow to list the vault can
+  still search it. Each search asks for a new list, and waits up to 2 seconds for it when there is an earlier one
+  (from the last hour) to use instead. `listing_age_s` in the answer says how many seconds old the list is: a note
+  added since isn't found, and every note returned is read and labelled again first. Only the owner's own agent
+  (`profile: owner`, trusted) is answered this way; for any other agent each search lists the vault itself.
 - Search uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python otherwise, which is
   much slower on a large vault. The server says at startup when `rg` is missing.
 - The server's log has one line per call: tool, agent, a few safe arguments (scope, limit), outcome, and
@@ -336,6 +341,8 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   `call search duet scope=all limit=10: ok in 2140ms (labels 1650ms, grep 410ms, read 30ms; files=3204 reread=3204 index=other-engine:0.18.26 grep=rg searched=3204; results=10)`.
   `reread` near `files` means the privacy index was thrown away; `index` says why (`missing`,
   `other-engine:<version>` when scheduled runs and the server are different engine versions, `other-policy`
-  after a privacy change). It never logs the words searched for or a note's path.
+  after a privacy change). It never logs the words searched for or a note's path. A search from the kept list
+  says `listing=new` or `listing=kept` instead, and the listing has its own line:
+  `listed the vault in 1650ms (labels 1650ms; files=3204 reread=3204 index=missing)`.
 - Revoke a client by deleting its line from the tokens and restarting (`fly secrets set` restarts on
   Fly).
