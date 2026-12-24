@@ -209,7 +209,8 @@ often it ran. To see it on your own computer, run `scoutctl telemetry status`, w
 - **Turn it on:** `scoutctl telemetry on`
 - **Turn it off:** `scoutctl telemetry off`, which also deletes the ID. Turning it on again makes a
   new one.
-- **`DO_NOT_TRACK=1`:** where it is set, setup doesn't ask and Scout doesn't send.
+- **`DO_NOT_TRACK=1`:** where it is set, setup doesn't ask. While your shell's startup files (such as
+  `~/.zshrc`) export it, Scout doesn't send.
 
 The message goes to [PostHog](https://posthog.com/privacy), the service that counts this website's
 page views, on its servers in the **United States** (`us.i.posthog.com`). Like any web request, it

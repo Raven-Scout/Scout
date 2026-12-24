@@ -230,7 +230,8 @@
     <li><b>Turn it on:</b> <code>scoutctl telemetry on</code></li>
     <li><b>Turn it off:</b> <code>scoutctl telemetry off</code>, which also deletes the ID. Turning it on again makes a
     new one.</li>
-    <li><b><code>DO_NOT_TRACK=1</code>:</b> where it is set, setup doesn't ask and Scout doesn't send.</li>
+    <li><b><code>DO_NOT_TRACK=1</code>:</b> where it is set, setup doesn't ask. While your shell's startup files (such as
+    <code>~/.zshrc</code>) export it, Scout doesn't send.</li>
   </ul>
   <p>The message goes to <a href="https://posthog.com/privacy">PostHog</a>, the service that counts this website's page
   views, on its servers in the <b>United States</b> (<code>us.i.posthog.com</code>). Like any web request, it arrives

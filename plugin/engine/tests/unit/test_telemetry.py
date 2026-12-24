@@ -17,11 +17,18 @@ from scout.kb import hook_paths
 REPO = Path(__file__).resolve().parents[4]
 NOW = dt.datetime(2027, 1, 11, 9, 0, tzinfo=dt.UTC)
 DAY = dt.timedelta(days=1)
+REAL_SHELL = telemetry.shell_opts_out
 
 
 @pytest.fixture
 def store(tmp_path):
     return tmp_path / "state" / hook_paths.TELEMETRY_NAME
+
+
+@pytest.fixture(autouse=True)
+def shell(monkeypatch):
+    """The owner's shell says nothing about tracking. The real check is ``REAL_SHELL``."""
+    monkeypatch.setattr(telemetry, "shell_opts_out", lambda: False)
 
 
 class Post:
@@ -81,6 +88,47 @@ def test_a_failed_send_is_quiet_and_waits_a_day(store, error):
 def test_do_not_track_wins_over_the_file(store, value, stops):
     telemetry.turn_on(store)
     assert telemetry.due(NOW, path=store, env={"DO_NOT_TRACK": value}) is not stops
+
+
+def test_do_not_track_in_the_shell_profile_stops_a_send(store, monkeypatch):
+    """launchd and cron never see it, so the send asks the shell. It waits a day before it asks again."""
+    telemetry.turn_on(store)
+    monkeypatch.setattr(telemetry, "shell_opts_out", lambda: True)
+    post = Post()
+    assert not telemetry.send(NOW, path=store, env={}, post=post)
+    assert post.bodies == [] and telemetry.load(store).last_sent is None
+    assert not telemetry.due(NOW + DAY / 2, path=store, env={})
+
+
+def test_turned_off_while_the_shell_is_asked_sends_nothing(store, monkeypatch):
+    telemetry.turn_on(store)
+    monkeypatch.setattr(telemetry, "shell_opts_out", lambda: telemetry.turn_off(store) and False)
+    post = Post()
+    assert not telemetry.send(NOW, path=store, env={}, post=post)
+    assert post.bodies == [] and telemetry.load(store) == telemetry.OFF
+
+
+@pytest.mark.parametrize(
+    ("body", "stops"),
+    [
+        ('exec /bin/sh -c "$4"', False),
+        ('echo welcome; DO_NOT_TRACK=1 exec /bin/sh -c "$4"', True),
+        ('DO_NOT_TRACK=0 exec /bin/sh -c "$4"', False),
+        ("exit 1", True),
+        ("exit 0", True),  # no answer
+        ("sleep 30", True),
+    ],
+)
+def test_the_shell_is_asked_as_a_login_shell_and_no_answer_means_no(tmp_path, monkeypatch, body, stops):
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    fake = tmp_path / "shell"
+    fake.write_text(f'#!/bin/sh\n[ "$1 $2 $3" = "-l -i -c" ] || exit 9\n{body}\n', encoding="utf-8")
+    fake.chmod(0o755)
+    assert REAL_SHELL(str(fake), timeout=2) is stops
+
+
+def test_a_shell_that_cant_start_means_no(tmp_path):
+    assert REAL_SHELL(str(tmp_path / "missing")) and REAL_SHELL("")
 
 
 def test_off_deletes_the_id_and_on_again_makes_a_new_one(store):

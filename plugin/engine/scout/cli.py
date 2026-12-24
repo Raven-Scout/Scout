@@ -8631,7 +8631,8 @@ def telemetry_status() -> None:
         typer.echo("The usage count is off: Scout sends the project nothing. This is what it would send once a week,")
         typer.echo("with a random ID in place of the zeros:")
     elif telemetry.blocked():
-        typer.echo("The usage count is on, but DO_NOT_TRACK is set, so nothing is sent. The message would be:")
+        typer.echo("The usage count is on, but DO_NOT_TRACK is set here. While your shell's startup files set it,")
+        typer.echo("nothing is sent. To stop the count for good: scoutctl telemetry off. The message would be:")
     else:
         sent = state.last_sent.date().isoformat() if state.last_sent else "never"
         typer.echo(f"The usage count is on. Last sent: {sent}. The whole message, sent once a week:")

@@ -17,7 +17,8 @@ no. ``--yes``, an upgrade and a missing or damaged file all mean off.
 
 **When it sends.** The schedule tick asks :func:`due` when it has no slot to fire, and starts :func:`send` in a process
 of its own. A send that fails is tried again a day later, without a word: counting never holds up or fails a run.
-``DO_NOT_TRACK=1`` stops it whatever the file says.
+``DO_NOT_TRACK=1`` stops it whatever the file says. The tick runs under launchd or cron, which never see what the
+owner's shell profile exports, so :func:`send` asks the owner's shell too (:func:`shell_opts_out`).
 
 The receiver is the PostHog project the website already uses (docs/analytics.js), with the same public key.
 """
@@ -27,6 +28,10 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import pwd
+import signal
+import subprocess
+import tempfile
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping
@@ -45,6 +50,8 @@ EVENT = "scout_active_week"
 EVERY = _dt.timedelta(days=7)
 RETRY = _dt.timedelta(days=1)
 TIMEOUT_S = 5
+SHELL_TIMEOUT_S = 15
+_SHELL_MARK = "scout-usage-count-env"
 
 QUESTION = "Share a small weekly count, so the project knows Scout is being used?"
 EXPLAIN = (
@@ -131,6 +138,53 @@ def blocked(env: Mapping[str, str] | None = None) -> bool:
     return env.get("DO_NOT_TRACK", "").strip().lower() not in ("", "0", "false", "no")
 
 
+def _owner_shell() -> str:
+    try:
+        return pwd.getpwuid(os.getuid()).pw_shell
+    except KeyError:
+        return ""
+
+
+def shell_opts_out(shell: str | None = None, *, timeout: float = SHELL_TIMEOUT_S) -> bool:
+    """Whether the owner's login shell exports ``DO_NOT_TRACK``, or can't be asked: no answer means don't send.
+
+    launchd and cron start the tick with an environment of their own, so a ``DO_NOT_TRACK=1`` in ``~/.zshrc`` never
+    reaches it. The shell runs as a login and interactive one, which reads every startup file, and in a session of its
+    own that is killed afterwards. Only a send that is due gets here, so nobody who left the count off starts one.
+    """
+    shell = _owner_shell() if shell is None else shell
+    if not shell:
+        return True
+    with tempfile.TemporaryFile() as out:  # not a pipe: a job a startup file leaves behind would hold it open
+        try:
+            proc = subprocess.Popen(
+                [shell, "-l", "-i", "-c", f"echo {_SHELL_MARK}; env"],
+                cwd=str(account_home()),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            return True
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return True
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+        out.seek(0)
+        text = out.read().decode("utf-8", "replace")
+    _, mark, listing = text.rpartition(_SHELL_MARK + "\n")
+    if code != 0 or not mark:
+        return True
+    return blocked(dict(line.split("=", 1) for line in listing.splitlines() if "=" in line))
+
+
 def message(install_id: str) -> dict[str, Any]:
     """The whole message. The two ``$`` settings carry nothing: they tell PostHog to keep no profile for the ID and
     not to look up a place from the address the request came from."""
@@ -196,6 +250,10 @@ def send(
     state = load(where)
     tried = State(True, state.install_id, state.last_sent, now)
     _save(tried, where)
+    if shell_opts_out():
+        return False
+    if load(where).install_id != state.install_id:  # turned off while the shell was asked
+        return False
     try:
         post(json.dumps(message(state.install_id)).encode("utf-8"))
     except OSError:  # urllib's URLError and HTTPError, and a timeout, are all OSErrors
