@@ -416,3 +416,119 @@ def test_a_base_arm_gets_its_own_hooks_json(tmp_path: Path) -> None:
 def test_an_arm_without_tool_hooks_keeps_every_hook_off(tmp_path: Path) -> None:
     assert tool_hooks(tmp_path) == {}
     assert settings("/r", {})["disableAllHooks"] is True
+
+
+# -- a local model (SCOUT_EVAL_ENDPOINT) ----------------------------------------
+
+LOCAL_FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, sys
+keys = ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "NO_PROXY", "HTTPS_PROXY")
+seen = {"argv": sys.argv[1:], "env": {k: os.environ.get(k) for k in keys}}
+open(os.environ["FAKE_ARGV"], "w").write(json.dumps(seen))
+for line in open(os.environ["FAKE_STREAM"]):
+    print(line, end="", flush=True)
+"""
+LOCAL = {"SCOUT_EVAL_ENDPOINT": "http://127.0.0.1:9931", "SCOUT_EVAL_MODEL": "inkling-2-mini"}
+
+
+def test_a_local_session_talks_to_the_loopback_server_on_a_dummy_key(tmp_path: Path) -> None:
+    from scout.agent_runtimes.local_endpoint import LOCAL_KEY
+
+    proc, _ = _run(
+        tmp_path,
+        [_init(["claude_ai_Slack"], source="ANTHROPIC_API_KEY"), RESULT],
+        fake_source=LOCAL_FAKE_CLAUDE,
+        extra_env={
+            **LOCAL,
+            "ANTHROPIC_BASE_URL": "https://api.example.com",  # an inherited endpoint never wins
+            "ANTHROPIC_API_KEY": "sk-test-not-real",
+            "CLAUDE_CODE_OAUTH_TOKEN": "oauth-test-not-real",
+            "HTTPS_PROXY": "http://proxy.example.com:8080",
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    seen = json.loads((tmp_path / "argv.json").read_text())
+    assert seen["env"] == {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:9931",
+        "ANTHROPIC_API_KEY": LOCAL_KEY,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "inkling-2-mini",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR": None,  # the keychain login is not shared
+        "CLAUDE_CODE_OAUTH_TOKEN": None,
+        "CLAUDE_CODE_USE_BEDROCK": "0",
+        "NO_PROXY": "*",
+        "HTTPS_PROXY": "",
+    }
+    argv = seen["argv"]
+    assert argv[argv.index("--model") + 1] == "inkling-2-mini"
+    assert "--max-budget-usd" not in argv  # claude has no price for a local model; the timeout is the brake
+    assert argv[argv.index("--name") + 1] == "scout-x"
+
+
+def test_a_local_session_that_is_on_the_subscription_login_is_killed(tmp_path: Path) -> None:
+    proc, result = _run(
+        tmp_path, [_init(["claude_ai_Slack"], source="none"), RESULT], fake_source=LOCAL_FAKE_CLAUDE, extra_env=LOCAL
+    )
+    assert proc.returncode == 3
+    assert json.loads((result / "aborted.json").read_text()) == {"reason": "not_local", "source": "none"}
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://127.0.0.1:9931",  # not plain http
+        "http://192.168.1.20:9931",  # another machine on the network
+        "http://example.com",
+        "http://user:pw@127.0.0.1:9931",
+        "http://127.0.0.1:9931/?x=1",
+        "not a url",
+    ],
+)
+def test_an_endpoint_that_isnt_loopback_http_is_refused(tmp_path: Path, endpoint: str) -> None:
+    proc, _ = _run(
+        tmp_path,
+        [_init(["claude_ai_Slack"], source="ANTHROPIC_API_KEY"), RESULT],
+        fake_source=LOCAL_FAKE_CLAUDE,
+        extra_env={**LOCAL, "SCOUT_EVAL_ENDPOINT": endpoint},
+    )
+    assert proc.returncode == 2
+    assert "not plain http on this machine" in proc.stderr or "is not a URL" in proc.stderr
+    assert not (tmp_path / "argv.json").exists()  # claude never started
+
+
+@pytest.mark.parametrize(
+    ("given", "want"),
+    [
+        ("http://127.0.0.1:9931", "http://127.0.0.1:9931"),
+        ("http://localhost:11434/", "http://127.0.0.1:11434"),
+        ("http://[::1]:8080", "http://[::1]:8080"),
+        (" http://127.0.0.1:9931/v1/ ", "http://127.0.0.1:9931/v1"),
+    ],
+)
+def test_loopback_endpoint_normalises_a_local_url(given: str, want: str) -> None:
+    from tests.eval.harness.claude_shim import loopback_endpoint
+
+    assert loopback_endpoint(given) == want
+
+
+def test_build_env_passes_the_endpoint_and_still_drops_an_inherited_base_url(tmp_path: Path) -> None:
+    def env(**extra: str) -> dict[str, str]:
+        return build_env(
+            base={"ANTHROPIC_BASE_URL": "https://api.example.com", "SCOUT_EVAL_ENDPOINT": "http://10.0.0.1:1"},
+            mode="morning-consolidation",
+            result_dir=tmp_path,
+            mcp_config=tmp_path / "mcp.json",
+            allowed_servers=["claude_ai_Slack"],
+            allowed_tools=["Read"],
+            model="inkling-2-mini",
+            real_claude="/x/claude",
+            script=tmp_path / "script.yaml",
+            today="2026-12-01",
+            timeout_s=60,
+            **extra,
+        )
+
+    local = env(endpoint="http://127.0.0.1:9931")
+    assert local["SCOUT_EVAL_ENDPOINT"] == "http://127.0.0.1:9931"
+    assert "ANTHROPIC_BASE_URL" not in local
+    assert "SCOUT_EVAL_ENDPOINT" not in env()  # an inherited one is dropped with the other SCOUT_*

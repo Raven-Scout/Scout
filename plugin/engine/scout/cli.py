@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from scout.agent_runtimes.base import AgentRuntime
+    from scout.agent_runtimes.consent import LocalTarget as _LocalTarget
     from scout.repo_sync import AgnesHost
     from scout.scripts.bootstrap import BootstrapConfig
 
@@ -5126,6 +5127,22 @@ def _register_schedule() -> None:
             raise typer.Exit(code=1)
         typer.echo(f"fired: {slot_key}")
 
+    def _run_once_runtime(kind: str) -> str | None:
+        """The agent runtime a one-off run of ``kind`` will use, in words. None for an unknown kind."""
+        from scout import paths as _paths
+        from scout.agent_runtimes.resolve import resolve_runtime as _resolve_runtime
+        from scout.schedule import ONE_OFF_RUNS as _ONE_OFF_RUNS
+
+        run = _ONE_OFF_RUNS.get(kind)
+        if run is None:
+            return None
+        try:
+            chosen = _resolve_runtime(_paths.data_dir(), run.mode)
+        except Exception as e:  # noqa: BLE001 - only words: the runner resolves it again and decides
+            return f"agent runtime: can't tell ({e}); the run's log says what it used"
+        said = {"env": "$SCOUT_AGENT_RUNTIME", "config": "agent_runtimes.default in scout-config.yaml"}
+        return f"agent runtime: {chosen.runtime} ({said.get(chosen.source, 'the default')})"
+
     @schedule_app.command("run-once")
     def cli_schedule_run_once(
         kind: str = typer.Argument(..., help="briefing, consolidation, dreaming or research."),
@@ -5137,7 +5154,9 @@ def _register_schedule() -> None:
     ) -> None:
         """Start one run of KIND now that belongs to no schedule: no schedule's timing changes.
 
-        Refused, not queued, while a run is going or a usage limit holds the runs.
+        Refused, not queued, while a run is going or a usage limit holds the runs. It belongs to no schedule, so it
+        runs on `agent_runtimes.default`, not on a schedule's own agent runtime; the runtime is printed before
+        the run starts.
 
         With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
         {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
@@ -5148,6 +5167,8 @@ def _register_schedule() -> None:
 
         from scout.scripts.schedule_tick import run_once as _run_once
 
+        if not as_json and (line := _run_once_runtime(kind)):
+            typer.echo(line)
         ev = _run_once(kind)
         payload = ev.payload or {}
         if ev.kind == "oneoff.failed":
@@ -5650,8 +5671,9 @@ def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 
     The runners call `resolve --slot "$MODE"`, then `check`, then launch through
-    `exec` (by way of claude-with-retry.sh). Only `claude-code` is registered in
-    Phase 1, and `exec` launches it exactly as the runners did.
+    `exec` (by way of claude-with-retry.sh). `exec` launches `claude-code` exactly as
+    the runners did; `claude-code-local` is the same CLI on a model server on this
+    machine (spec 2026-12-12).
     """
     import json as _json
     import os as _os
@@ -6123,9 +6145,11 @@ def _register_agent_runtime() -> None:
             binary=Path(binary) if binary else None,
             env=_os.environ,
         )
-        if _exec.is_anthropic(adapter) and req.binary is not None and not _exec.is_claude_binary(req.binary):
+        keeps_env = _exec.is_anthropic(adapter) or _exec.is_local(adapter)
+        if keeps_env and req.binary is not None and not _exec.is_claude_binary(req.binary):
             # Claude's launch keeps the runner's whole environment and skips the refusal check: only Claude's own
-            # binary may have it, never another CLI passed as --bin (review of #898).
+            # binary may have it, never another CLI passed as --bin (review of #898). A local runtime is Claude
+            # Code too and keeps most of that environment, so the same holds for it.
             typer.echo(
                 f"[scout:agent-runtime] can't start {adapter.display_name}: --bin {req.binary} isn't the claude CLI",
                 err=True,
@@ -6159,6 +6183,7 @@ def _register_agent_runtime() -> None:
                 mode=req.mode or None,  # build_request took it from SCOUT_MODE
                 interactive=False,
                 binary=req.binary,
+                model=req.model,
             )
             if refusal is not None:
                 typer.echo(f"[scout:agent-runtime] {refusal.code}: {refusal.reason}", err=True)
@@ -6190,8 +6215,11 @@ def _register_agent_runtime() -> None:
             raise typer.Exit(126) from e
         except ConfigError as e:
             # The adapter refused the launch (a bad model, a renamed binary, no run home for a runtime that needs
-            # one): a refusal, never a traceback.
-            typer.echo(f"[scout:agent-runtime] can't start {adapter.display_name}: {e}", err=True)
+            # one): a refusal, never a traceback. One with a code of its own is named, as the check above names it.
+            # A local run got past that check a moment ago, so what is left is its server.
+            fallback = "endpoint_unavailable" if _exec.is_local(adapter) else f"can't start {adapter.display_name}"
+            what = getattr(e, "refusal_code", None) or fallback
+            typer.echo(f"[scout:agent-runtime] {what}: {e}", err=True)
             raise typer.Exit(3) from e
         raise typer.Exit(int(code) if isinstance(code, int) else 0)
 
@@ -6223,8 +6251,10 @@ def _register_privacy() -> None:
         if as_json:
             typer.echo(_json.dumps([{"provider": r.provider, "consented_at": r.consented_at} for r in rows]))
             return
+        target = consent.local_target(_paths.data_dir())
         for r in rows:
-            typer.echo(f"{r.provider}\t{r.consented_at or 'default'}")
+            on = f"\t{target.model} at {target.endpoint}" if r.provider == consent.LOCAL and target else ""
+            typer.echo(f"{r.provider}\t{r.consented_at or 'default'}{on}")
 
     def _owner_only(verb: str) -> None:
         from scout.scripts.privacy_migrate import headless_reason
@@ -6234,15 +6264,35 @@ def _register_privacy() -> None:
             typer.echo(f"refused: {why}. Only the owner may {verb} a provider; nothing was changed.", err=True)
             raise typer.Exit(2)
 
+    def _is_local(provider: str) -> bool:
+        from scout.agent_runtimes import consent
+
+        return provider.strip().lower() == consent.LOCAL
+
+    def _local_target(endpoint: str, model: str) -> _LocalTarget:
+        """What the owner typed, checked. Nothing is taken from scout-config.yaml, which a run can write."""
+        from scout.agent_runtimes import consent, local_endpoint
+        from scout.agent_runtimes.claude_code_local import CONSENT_COMMAND, ClaudeCodeLocal
+
+        if not endpoint or not model:
+            raise ValueError(f"name the server and the model: {CONSENT_COMMAND}")
+        name = ClaudeCodeLocal().validate_model(model, where="--model")
+        return consent.LocalTarget(local_endpoint.loopback_endpoint(endpoint), name)
+
     @privacy_app.command("consent-provider")
     def cli_privacy_consent_provider(
-        provider: str = typer.Argument(..., help="The provider id, e.g. openai, google, xai."),
+        provider: str = typer.Argument(..., help="The provider id, e.g. openai, google, xai, or local."),
+        endpoint: str = typer.Option("", "--endpoint", help="For local: your model server, http://127.0.0.1:<port>."),
+        model: str = typer.Option("", "--model", help="For local: the model's name on that server."),
     ) -> None:
         """Let runs on this vault send its content to PROVIDER. The owner only, never a run (exit 2).
 
         Recorded with the time in ~/.local/state/scout/provider-consent.json, which runs can't write.
         A `privacy.providers` list in scout-config.yaml, if you keep one, must name it too.
         Local-only paths never go to a provider other than Anthropic, consent or not.
+
+        `local` (a model on this machine) needs --endpoint and --model, and both are recorded: a run uses that
+        server and that model or doesn't start. To change either, run this again.
         """
         from scout import paths as _paths
         from scout.agent_runtimes import consent
@@ -6250,16 +6300,18 @@ def _register_privacy() -> None:
         _owner_only("consent to")
         vault = _paths.data_dir()
         try:
-            at = consent.consent(vault, provider)
+            target = _local_target(endpoint, model) if endpoint or model or _is_local(provider) else None
+            at = consent.consent(vault, provider, target=target)
             overlay = consent.overlay_providers(vault)
-        except ValueError as e:
+        except (ValueError, ConfigError) as e:
             typer.echo(f"error: {e}", err=True)
             raise typer.Exit(1) from e
         name = provider.strip().lower()
         if not at:
             typer.echo(f"{name}: always allowed (Claude Code's provider)")
             return
-        typer.echo(f"consented: {name} at {at}")
+        on = f" ({target.model} at {target.endpoint})" if target is not None else ""
+        typer.echo(f"consented: {name}{on} at {at}")
         if overlay is not None and name not in overlay:
             typer.echo(f"note: scout-config.yaml privacy.providers doesn't list {name}, so runs still may not use it.")
 

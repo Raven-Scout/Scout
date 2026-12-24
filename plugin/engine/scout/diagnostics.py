@@ -151,7 +151,12 @@ _FAILURE_CLASSES = frozenset(
         "signed_out",
         "restrict_tools_unenforceable",
         "provider_not_consented",
+        "local_target_changed",
         "local_only_unenforced",
+        "local_unresolved",
+        "endpoint_unavailable",
+        "local_settings_conflict",
+        "model_not_local",
         "token_ceiling",
         "check_failed",
     }
