@@ -83,11 +83,12 @@ struct OnboardingViewModelTests {
                runner: RuleBasedRunner = RuleBasedRunner(), resolve: @escaping @Sendable (String) -> String? = { _ in nil },
                makeInstaller: @escaping (@escaping @Sendable (InstallProgress) -> Void) -> EngineInstaller? = { _ in nil },
                handoff: @escaping @MainActor (String) throws -> Void = { _ in },
+               openURL: @escaping @MainActor (URL) -> Void = { _ in },
                appVault: URL? = nil, authorDefaults: UserDefaults? = nil) -> OnboardingViewModel {
         let l = layout ?? self.layout
         return OnboardingViewModel(engineState: engineState, layout: l, release: release, runner: runner,
                                    prerequisites: checker(runner, layout: l, resolve: resolve), makeInstaller: makeInstaller,
-                                   handoff: handoff, appVault: appVault, authorDefaults: authorDefaults, onFinished: {})
+                                   handoff: handoff, openURL: openURL, appVault: appVault, authorDefaults: authorDefaults, onFinished: {})
     }
 
     // MARK: step machine
@@ -130,13 +131,24 @@ struct OnboardingViewModelTests {
         #expect(m.lastError?.contains("Claude Code wasn't found") == true)   // the nil factory's message with a release
     }
 
-    @Test func prerequisitesGateOnlyOnClaudeInstalled() {
+    @Test func prerequisitesGateOnClaudeAndGit() {
         let m = model()
         m.step = .prerequisites
         m.prerequisites = Prerequisites(claude: .missing, auth: .unknown, git: .present(URL(fileURLWithPath: "/usr/bin/git")), uv: .missing)
         #expect(!m.canContinue)
         m.prerequisites = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: nil), auth: .signedOut, git: .missing, uv: .missing)
-        #expect(m.canContinue)   // sign-in and git are surfaced, not blocking
+        #expect(!m.canContinue)          // without git the Scout folder would get no history
+        #expect(m.needsPrerequisitePolling)
+        m.prerequisites = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: nil), auth: .signedOut,
+                                        git: .present(URL(fileURLWithPath: "/usr/bin/git")), uv: .missing)
+        #expect(m.canContinue)           // sign-in is surfaced, not blocking
+    }
+
+    /// A flow that would skip ahead stops at the check while git is missing.
+    @Test func initialStepWaitsForGit() {
+        let noGit = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: nil), auth: .signedIn, git: .missing, uv: .missing)
+        #expect(OnboardingViewModel.initialStep(engineState: .managed(install, vaultBootstrapped: false), prerequisites: noGit) == .prerequisites)
+        #expect(OnboardingViewModel.initialStep(engineState: .managed(install, vaultBootstrapped: true), prerequisites: noGit) == .ready)
     }
 
     @Test func identityStepRequiresNameAndEmail() {
@@ -296,8 +308,7 @@ struct OnboardingViewModelTests {
         let runner = RuleBasedRunner()
         runner.on(tool: "c", prefix: ["--version"], stdout: "2.1.259 (Claude Code)\n")
         runner.on(tool: "c", prefix: ["auth", "status"], stdout: #"{"loggedIn": true}"#)
-        // Git missing too: polling must still never offer Apple's installer itself.
-        runner.on(tool: "xcode-select", prefix: ["-p"], stderr: "xcode-select: error", exit: 2)
+        runner.on(tool: "xcode-select", prefix: ["-p"], stdout: "/x\n")
         let resolver = ScriptedResolver([nil, nil, "/c"])
         let m = model(runner: runner, resolve: { _ in resolver.next() })
         m.prerequisitePollInterval = .milliseconds(5)
@@ -306,9 +317,56 @@ struct OnboardingViewModelTests {
         #expect(resolver.calls == 3)
         #expect(m.prerequisites?.auth == .signedIn)
         #expect(!m.needsPrerequisitePolling)
-        #expect(m.prerequisites?.git == .missing)
-        #expect(!runner.calls(to: "xcode-select").contains(["--install"]))
         #expect(runner.calls(to: "xcode-select").count == 3)
+    }
+
+    /// Apple's tools finish installing after Claude is signed in: the check notices by itself, and never
+    /// starts Apple's installer on its own.
+    @Test(.timeLimit(.minutes(1))) func pollingGoesOnUntilGitArrives() async {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "c", prefix: ["--version"], stdout: "2.1.259 (Claude Code)\n")
+        runner.on(tool: "c", prefix: ["auth", "status"], stdout: #"{"loggedIn": true}"#)
+        let asked = Recorder<Int>()
+        runner.on({ url, args in url.lastPathComponent == "xcode-select" && args == ["-p"] }) { _, _, _ in
+            asked.append(1)
+            return ProcessResult(exitCode: asked.all.count < 3 ? 2 : 0, stdout: Data("/x\n".utf8), stderr: Data())
+        }
+        let m = model(runner: runner, resolve: { _ in "/c" })
+        m.prerequisitePollInterval = .milliseconds(5)
+        m.step = .prerequisites
+        await m.pollPrerequisites()
+        #expect(asked.all.count == 3)
+        #expect(m.canContinue)
+        #expect(!m.needsPrerequisitePolling)
+        #expect(!runner.calls(to: "xcode-select").contains(["--install"]))
+    }
+
+    // MARK: the Scout folder
+
+    @Test func aFolderMacOSProtectsIsRefused() {
+        let m = model()
+        for bad in ["~/Documents", "~/Documents/Scout", "~/desktop/Scout", "/Users/alex/Downloads/Scout"] {
+            m.vaultPath = bad
+            #expect(m.vaultPathIsValid, "\(bad)")           // it is a path…
+            #expect(m.vaultFolderProblem != nil, "\(bad)")  // …but not one the runs can read
+        }
+        for good in ["~/Scout", "~/DocumentsOld/Scout", "/Volumes/Notes/Documents/Scout"] {
+            m.vaultPath = good
+            #expect(m.vaultFolderProblem == nil, "\(good)")
+        }
+        m.vaultPath = "Scout"
+        #expect(m.vaultFolderProblem?.contains("full path") == true)
+    }
+
+    /// Repairing an install whose folder is already in Documents must not strand its notes.
+    @Test func theFolderScoutAlreadyUsesIsKept() {
+        let there = EngineInstall(root: URL(fileURLWithPath: "/e"), scoutctl: URL(fileURLWithPath: "/e/venv/bin/scoutctl"), python: nil,
+                                  version: "0.10.0", vault: URL(fileURLWithPath: "/Users/alex/Documents/Scout"))
+        let m = model(engineState: .broken(there, reason: "x"))
+        #expect(m.vaultURL.path == "/Users/alex/Documents/Scout")
+        #expect(m.vaultFolderProblem == nil)
+        m.vaultPath = "~/Documents/Other"
+        #expect(m.vaultFolderProblem != nil)
     }
 
     @Test(.timeLimit(.minutes(1))) func pollingDoesNothingOffThePrerequisitesStep() async {
@@ -442,6 +500,87 @@ struct OnboardingViewModelTests {
         #expect(runner.calls(to: "scoutctl").first == ["connectors", "detect", "--json", "--claude-bin", "/c"])
         #expect(runner.calls.first?.environment["SCOUT_DATA_DIR"] == "/Users/alex/Scout")
         #expect(m.lastError == nil)
+    }
+
+    /// "Check again" adds what was connected since, and never undoes a choice made in between.
+    @Test func lookingAgainKeepsTheUsersChoices() async {
+        let runner = RuleBasedRunner()
+        let looks = Recorder<Int>()
+        runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.starts(with: ["connectors", "detect"]) }) { _, _, _ in
+            looks.append(1)
+            let slack = looks.all.count == 1 ? "not_connected" : "connected"
+            let json = #"{"email": {"status": "connected"}, "drive": {"status": "connected"}, "slack": {"status": "\#(slack)"}, "linear": {"status": "not_connected"}}"#
+            return ProcessResult(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+        }
+        let m = model(engineState: .managed(install, vaultBootstrapped: false), runner: runner)
+        m.prerequisites = ready
+        await m.detectConnectors()
+        #expect(m.enabledConnectors == ["email", "drive"])
+        m.enabledConnectors.remove("drive")
+        m.enabledConnectors.insert("linear")
+        await m.detectConnectors()
+        #expect(m.enabledConnectors == ["email", "linear", "slack"])
+    }
+
+    @Test func connectYourToolsOpensThePageAndLooksAgainOnce() async {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["connectors", "detect"], stdout: #"{"email": {"status": "connected"}}"#)
+        let opened = Recorder<URL>()
+        let m = model(engineState: .managed(install, vaultBootstrapped: false), runner: runner, openURL: { opened.append($0) })
+        m.prerequisites = ready
+        m.step = .connectors
+        await m.appBecameActive()          // nothing was opened: coming to the front does nothing
+        #expect(runner.calls(to: "scoutctl").isEmpty)
+        m.openConnectorsPage()
+        #expect(opened.all == [ConnectorDetection.connectorsPage])
+        await m.appBecameActive()
+        await m.appBecameActive()
+        #expect(runner.calls(to: "scoutctl").count == 1)
+        #expect(m.enabledConnectors == ["email"])
+    }
+
+    /// Signing in on the Connectors step is noticed, and the list is made again.
+    @Test(.timeLimit(.minutes(1))) func signingInOnConnectorsLooksAgain() async {
+        let runner = RuleBasedRunner()
+        let asked = Recorder<Int>()
+        runner.on(tool: "xcode-select", prefix: ["-p"], stdout: "/x\n")
+        runner.on(tool: "c", prefix: ["--version"], stdout: "2.1.259 (Claude Code)\n")
+        runner.on({ url, args in url.lastPathComponent == "c" && args.starts(with: ["auth", "status"]) }) { _, _, _ in
+            asked.append(1)
+            let signedIn = asked.all.count > 1
+            return ProcessResult(exitCode: signedIn ? 0 : 1, stdout: Data(#"{"loggedIn": \#(signedIn)}"#.utf8), stderr: Data())
+        }
+        runner.on(tool: "scoutctl", prefix: ["connectors", "detect"], stdout: #"{"email": {"status": "connected"}}"#)
+        let m = model(engineState: .managed(install, vaultBootstrapped: false), runner: runner, resolve: { _ in "/c" })
+        m.prerequisitePollInterval = .milliseconds(5)
+        m.prerequisites = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: nil), auth: .signedOut,
+                                        git: .present(URL(fileURLWithPath: "/usr/bin/git")), uv: .missing)
+        m.step = .connectors
+        await m.pollSignIn()
+        #expect(!m.isSignedOut)
+        #expect(m.enabledConnectors == ["email"])
+        await m.pollSignIn()               // signed in: nothing left to wait for
+        #expect(asked.all.count == 2)
+    }
+
+    /// GitHub and Telegram need a developer tool or a file of keys, so they are listed only where they work.
+    @Test func toolsSetUpElsewhereAreListedOnlyOnceTheyWork() {
+        let m = model()
+        func detection(_ s: ConnectorDetection.Status) -> ConnectorDetection { ConnectorDetection(status: s, needsUserInput: [], evidence: "") }
+        m.detections = ["email": detection(.notConnected), "github": detection(.unavailable), "telegram": detection(.unavailable)]
+        #expect(m.connectorKeys.contains("email"))
+        #expect(!m.connectorKeys.contains("github") && !m.connectorKeys.contains("telegram"))
+        #expect(m.hidesGitHub)
+        m.detections["github"] = detection(.connected)
+        #expect(m.connectorKeys.contains("github") && !m.hidesGitHub)
+        m.detections["github"] = detection(.unavailable)
+        m.enabledConnectors = ["github"]   // ticked already: never vanishes
+        #expect(m.connectorKeys.contains("github"))
+    }
+
+    @Test func slackMemberIDHint() {
+        for good in ["U0123456789", "W012A3CDE", " U0123456789 "] { #expect(OnboardingViewModel.looksLikeSlackMemberID(good), "\(good)") }
+        for bad in ["", "alex", "@alex", "u0123456789", "C0123456789", "U01"] { #expect(!OnboardingViewModel.looksLikeSlackMemberID(bad), "\(bad)") }
     }
 
     @Test func detectionFailureStillOffersEveryKnownConnector() async {
@@ -739,6 +878,23 @@ struct OnboardingViewModelTests {
         #expect(runner.calls(to: "scoutctl") == [["schedule", "list", "--json"], ["schedule", "fire-now", "morning"]])
         #expect(runner.calls.map { $0.environment["SCOUT_DATA_DIR"] } == ["/Users/alex/Notes", "/Users/alex/Notes"])
         #expect(m.lastError == nil)
+        #expect(m.briefingStatus != nil)
+    }
+
+    /// A run started while signed out can't finish, so nothing is started and nothing says it was.
+    @Test func firstBriefingWaitsForTheSignIn() async {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "scoutctl", prefix: ["schedule", "list"], stdout: #"[{"key": "morning", "type": "briefing"}]"#)
+        runner.on(tool: "scoutctl", prefix: ["schedule", "fire-now"])
+        let m = model(engineState: .managed(install, vaultBootstrapped: true), runner: runner)
+        m.prerequisites = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: nil), auth: .signedOut,
+                                        git: .present(URL(fileURLWithPath: "/usr/bin/git")), uv: .missing)
+        #expect(m.briefingNeedsSignIn)
+        await m.runFirstBriefing()
+        #expect(runner.calls(to: "scoutctl").isEmpty && m.briefingStatus == nil)
+        m.prerequisites = ready
+        #expect(!m.briefingNeedsSignIn)
+        await m.runFirstBriefing()
         #expect(m.briefingStatus != nil)
     }
 

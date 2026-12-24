@@ -23,12 +23,26 @@ BLOCK_CLOSE = "# <<< scout-managed <<<"
 
 
 class CrontabApplyError(Exception):
-    """Raised when `crontab <tmpfile>` returns nonzero."""
+    """Raised when `crontab <tmpfile>` returns nonzero, or there is no `crontab` command."""
+
+
+NO_CRONTAB = (
+    "there is no `crontab` command, and Scout's scheduled runs start from your crontab. Install cron "
+    "(Debian, Ubuntu: `sudo apt install cron`; Fedora, RHEL, Arch: the `cronie` package), make sure its "
+    "service is running, and try again"
+)
+
+
+def _run_crontab(arg: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(["crontab", arg], capture_output=True, text=True, check=False)
+    except FileNotFoundError as e:
+        raise CrontabApplyError(NO_CRONTAB) from e
 
 
 def _list_crontab() -> str:
     """Return current crontab content, or "" if user has none."""
-    proc = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
+    proc = _run_crontab("-l")
     if proc.returncode == 0:
         return proc.stdout
     return ""
@@ -40,7 +54,7 @@ def _apply_crontab(content: str) -> None:
         tf.write(content)
         path = tf.name
     try:
-        proc = subprocess.run(["crontab", path], capture_output=True, text=True, check=False)
+        proc = _run_crontab(path)
         if proc.returncode != 0:
             raise CrontabApplyError(
                 f"crontab apply failed (rc={proc.returncode}): {proc.stderr or proc.stdout or '(no output)'}"

@@ -1,0 +1,1 @@
+- **Setup guide checked step by step on a clean Linux machine** (`README.md`, `engine/README.md`). It now covers cron, `--no-jobs`, `scoutctl` on your PATH, every question setup asks, Fathom and Telegram, and a full uninstall. The hosting guide for `scoutctl mcp` no longer says to build from a branch: the command has been in releases since v0.18.28.

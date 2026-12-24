@@ -62,8 +62,8 @@ def test_neighbors_cli_labels_private_and_filters_by_reader(graph_vault: Path) -
     ).stdout
     assert "[private] [1 hop] sam (via works_with)" in txt
 
-    empty = _kb(graph_vault, "neighbors", "no-such-entity").stdout
-    assert "No neighbors found" in empty
+    none_of_that_type = _kb(graph_vault, "neighbors", "priya", "--rels", "no_such_rel").stdout
+    assert none_of_that_type == "No neighbors found for 'priya'.\n"
 
     # Outside / elsewhere hides sam
     out_elsewhere = _kb(graph_vault, "neighbors", "priya", "--reader", "elsewhere")
@@ -92,7 +92,8 @@ def test_paths_cli_labels_nodes_and_handles_same_or_missing(graph_vault: Path) -
     assert same.exit_code == 0 and "same entity" in same.stdout
 
     none_res = _kb(graph_vault, "paths", "priya", "sam", "--reader", "elsewhere")
-    assert none_res.exit_code == 0 and "No path" in none_res.stdout
+    assert none_res.exit_code == 0 and none_res.stdout == 'no entity matches "sam"; check the spelling\n'
+    assert "No path from 'priya' to 'sam'." in _kb(graph_vault, "paths", "priya", "sam", "--hops", "0").stdout
 
     assert _kb(graph_vault, "paths", "priya", "sam", "--hops", "-1").exit_code == 2
     assert _kb(graph_vault, "paths", "priya", "sam", "--k", "0").exit_code == 2
@@ -165,3 +166,61 @@ def test_delegate_allowlist_and_raw_read_gate_cover_new_verbs(graph_vault: Path)
     # Piping path-printing graph verbs into cat is caught by raw_kb_read
     assert raw_kb_read("cat $(scoutctl kb backlinks knowledge-base/people/priya.md)")
     assert raw_kb_read("cat $(scoutctl kb link-gaps)")
+
+
+UNKNOWN = "nobody"  # as far from every visible name as the hidden "sam", so neither gets a closest name
+NAME_VERBS = [
+    ["neighbors", "{}"],
+    ["neighbors", "{}", "--ranked"],
+    ["related", "{}"],
+    ["traverse", "{}"],
+    ["path", "priya", "{}"],
+    ["path", "{}", "priya"],
+    ["paths", "priya", "{}"],
+    ["via", "{}", "any"],
+    ["backlinks", "knowledge-base/people/{}.md"],
+    ["backlinks", "{}"],
+]
+
+
+def _ask(vault: Path, verb: list[str], name: str, reader: str, *extra: str) -> tuple[int, str, str]:
+    res = _kb(vault, *(a.format(name) for a in verb), *extra, "--reader", reader)
+    return res.exit_code, res.stdout.replace(name, "NAME"), res.stderr.replace(name, "NAME")
+
+
+@pytest.mark.parametrize("verb", NAME_VERBS, ids=" ".join)
+def test_an_unknown_name_never_reads_as_one_with_no_connections(graph_vault: Path, verb: list[str]) -> None:
+    what = "no note at" if verb[0] == "backlinks" else "no entity matches"
+    code, out, err = _ask(graph_vault, verb, UNKNOWN, "owner")
+    assert code == 0 and err == "" and out.startswith(what)
+    assert not any(line.startswith("No ") for line in out.splitlines()), out
+
+    code, out, err = _ask(graph_vault, verb, UNKNOWN, "owner", "--json")  # the JSON keeps its shape
+    assert code == 0 and err.startswith(what)
+    empty = json.loads(out)
+    assert not (empty["members"] if verb[0] == "via" else empty)
+
+
+@pytest.mark.parametrize("extra", [(), ("--json",)], ids=["text", "json"])
+@pytest.mark.parametrize("verb", NAME_VERBS, ids=" ".join)
+def test_a_hidden_name_gets_exactly_the_answer_of_an_unknown_one(
+    graph_vault: Path, verb: list[str], extra: tuple[str, ...]
+) -> None:
+    hidden = _ask(graph_vault, verb, "sam", "elsewhere", *extra)
+    assert hidden == _ask(graph_vault, verb, UNKNOWN, "elsewhere", *extra)
+    assert "NAME" in "".join(hidden[1:])
+
+
+def test_backlinks_of_a_seen_note_without_any_and_of_paths_that_give_nothing_away(graph_vault: Path) -> None:
+    assert _kb(graph_vault, "backlinks", "inbox.md").stdout == "No backlinks found for 'inbox.md'.\n"
+
+    # A link to a hidden note, and a path under .git: named as typed, never as what they resolve to.
+    (graph_vault / "shortcut.md").symlink_to(graph_vault / SAM)
+    for path in ("shortcut.md", ".git/config", ".git/nothing"):
+        out = _kb(graph_vault, "backlinks", path, "--reader", "elsewhere").stdout
+        assert out == f'no note at "{path}"; give its path in the vault (kb resolve finds it by name)\n'
+
+
+def test_an_unknown_seed_is_named_even_when_another_found_notes(graph_vault: Path) -> None:
+    out = _kb(graph_vault, "neighbors", "priya", "--ranked", "--seed", UNKNOWN).stdout
+    assert out.startswith('no entity matches "nobody"; check the spelling\n') and "ranked from" in out

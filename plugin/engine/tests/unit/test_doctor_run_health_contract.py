@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -69,6 +70,7 @@ def _build_vault(root: Path) -> Path:
     ):
         (v / rel).parent.mkdir(parents=True, exist_ok=True)
         (v / rel).write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(v)], check=True)
     state, logs = v / ".scout-state", v / ".scout-logs"
     (state / "last-assembled").mkdir(parents=True)
     # One plugin-owned file the vault edited, which upgrades keep: its note offers review_drift.
