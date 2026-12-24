@@ -80,6 +80,7 @@ from scout.schedule import (
     load_default_schedule,
     load_schedule,
 )
+from scout.typed_config import int_default
 
 if TYPE_CHECKING:
     from scout.health import OutcomeRow
@@ -122,7 +123,7 @@ BUDGET_SKIP = "skipped_budget"
 REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure"})  # budget_check's codes
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
-_DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=60)  # budget_check.DEFAULT_FAILURE_BACKOFF_MIN
+_DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=int_default("budget.failure_backoff_minutes"))
 
 # A fire whose run left no ledger row at all (#919): the runner was killed, or the Mac went down, before
 # run-outcome.sh could write one. Its own step events (run-events.jsonl, #941) say how far it got. It is offered
