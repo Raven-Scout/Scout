@@ -157,6 +157,11 @@ class Slot:
             return None
         return _on_the_clock(target)
 
+    def closes(self, target: datetime) -> datetime:
+        """When the missed window of a run due at ``target`` closes: ``missed_window_hours`` real hours after it, in
+        UTC. Added to the local time it would be an hour off across a clock change."""
+        return target.astimezone(UTC) + timedelta(hours=self.missed_window_hours)
+
 
 def _on_the_clock(target: datetime) -> datetime:
     """The one real moment a slot's wall-clock ``target`` stands for on its day.

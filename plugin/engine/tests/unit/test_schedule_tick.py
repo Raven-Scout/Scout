@@ -1030,6 +1030,26 @@ def test_a_slot_fires_once_on_a_day_the_clocks_change(tmp_path, monkeypatch, at,
     assert [f["target_local"] for f in fired] == [fired_for]
 
 
+@pytest.mark.parametrize(
+    ("at", "window", "due", "tick", "fires"),
+    [
+        ("01:55", 1, datetime(2027, 3, 14, 6, 55, tzinfo=UTC), 15, True),  # 03:10 by the clock, 15 minutes later
+        ("22:00", 6, datetime(2027, 3, 14, 3, 0, tzinfo=UTC), 330, True),  # past midnight: 04:30, five and a half hours
+        ("22:00", 6, datetime(2027, 3, 14, 3, 0, tzinfo=UTC), 365, False),
+        ("22:00", 6, datetime(2026, 11, 1, 2, 0, tzinfo=UTC), 355, True),
+        ("22:00", 6, datetime(2026, 11, 1, 2, 0, tzinfo=UTC), 365, False),  # 03:05 by the clock, six hours later
+    ],
+)
+def test_a_missed_window_is_real_hours_on_a_night_the_clocks_change(
+    tmp_path, monkeypatch, at, window, due, tick, fires
+):
+    """The window was measured on the clock face: when the clocks went forward a slot 15 minutes late counted as an
+    hour and a quarter late, and was dropped as stale."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("nightly", "briefing", at, window))
+    now = (due + timedelta(minutes=tick)).astimezone(ZoneInfo("America/New_York"))
+    assert bool(_tick_at(tmp_path, now)) is fires
+
+
 def test_a_stale_slot_is_reported_once_not_on_every_tick(tmp_path, monkeypatch):
     """#919: a slot past its window logged a slot.skipped event on every tick until
     its target moved on: 1,384 skip events against 284 fires in a month."""

@@ -465,13 +465,11 @@ def _due_target(slot: Slot, now: _dt.datetime) -> _dt.datetime | None:
     today = slot.target_today(now=now)
     if today is not None and today <= now:
         return today
-    window = _dt.timedelta(hours=slot.missed_window_hours)
-    if window >= _DAY:
+    if _dt.timedelta(hours=slot.missed_window_hours) >= _DAY:
         return None
     yesterday = slot.target_on(now=now, days_ago=1)
-    # Both carry the slot's zone, so this is wall-clock time, as everywhere a window is measured:
-    # on the night the clocks change, a six-hour window is seven real hours, or five.
-    if yesterday is not None and now - yesterday <= window:
+    # Real hours, as everywhere a window is measured, so a night the clocks change shortens none.
+    if yesterday is not None and now.astimezone(_dt.UTC) <= slot.closes(yesterday):
         return yesterday
     return None
 
@@ -826,14 +824,13 @@ def _compute_due_slots(
             note(key, f"next at {_clock(today, now)}" if today is not None else "not a day it runs")
             continue
         prev_fire = last_fire.get(key)
-        window = _dt.timedelta(hours=slot.missed_window_hours)
         if prev_fire is not None and prev_fire >= target:
             # Already fired for this target. Offered again only inside the missed window, so a
             # slot that fired never turns into a stale skip. The cooldown does not apply: it
             # spaces runs that happened.
             fired = f"fired at {_clock(prev_fire, now)} for its {_clock(target, now)} run"
-            if now - target > window:
-                note(key, f"{fired}; its missed window closed at {_clock(target + window, now)}")
+            if now.astimezone(_dt.UTC) > slot.closes(target):
+                note(key, f"{fired}; its missed window closed at {_clock(slot.closes(target), now)}")
                 continue
             if outcomes is None:
                 note(key, fired)
@@ -1001,7 +998,7 @@ def _asleep_skips(
             continue
         if already.get(c.slot_key) == _target_key(c.target):
             continue
-        if gap is not None and gap.since < c.target <= gap.until and now - c.target > ON_TIME:
+        if gap is not None and gap.since < c.target <= gap.until and now.astimezone(_dt.UTC) - c.target > ON_TIME:
             dropped[c.slot_key] = Decision(
                 action="skip",
                 reason=ASLEEP_REASON,
@@ -1091,12 +1088,11 @@ class _SkipsReported:
 
     def hold(self, cand: SlotCandidate) -> None:
         """Record that this re-offer was held back on this tick."""
-        window = _dt.timedelta(hours=cand.slot.missed_window_hours)
         entry = {
             "target": _target_key(cand.target),
             "target_local": cand.target.isoformat(),
             "slot_type": cand.slot.type.value,
-            "closes": _utc_iso(cand.target + window),
+            "closes": _utc_iso(cand.slot.closes(cand.target)),
         }
         if self.held.get(cand.slot_key) != entry:
             self.held[cand.slot_key] = entry
@@ -1136,7 +1132,7 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
         return {}
 
     def in_window(c: SlotCandidate) -> bool:
-        return (now - c.target) <= _dt.timedelta(hours=c.slot.missed_window_hours)
+        return now.astimezone(_dt.UTC) <= c.slot.closes(c.target)
 
     # Group collapse candidates by slot type so we can pick the latest target
     # within each group.
