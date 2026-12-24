@@ -222,6 +222,72 @@ def test_a_runtime_the_engine_does_not_know_is_unknown() -> None:
     assert judge([DROPPED], 1, runtime="nonesuch").failure_class == "unknown"
 
 
+# --- a run whose model is on this machine -----------------------------------------------------------------------------
+
+LOCAL = "claude-code-local"
+
+
+@pytest.mark.parametrize(
+    ("line", "claudes", "retry"),
+    [
+        (REJECTED, "oauth_expired", False),
+        ("API Error: 403 forbidden", "oauth_expired", False),
+        ("Not logged in \u00b7 Please run /login", "oauth_expired", False),
+        (LIMIT, "rate_limited", False),
+        ("API Error: 429 too many requests", "rate_limited", False),
+        ("API Error: 529 Overloaded", "rate_limited", True),
+        (DROPPED, "network", True),
+        ("Unable to connect to API (ConnectionRefused)", "network", True),
+        ("connect ECONNREFUSED 127.0.0.1:11434", "network", False),
+        ("API Error: 500 the model crashed", "network", True),
+        (RACE, "auth_race", True),
+    ],
+)
+def test_a_local_servers_failure_is_never_claudes(vault: Path, line: str, claudes: str, retry: bool) -> None:
+    """Whichever way it is judged: as an attempt, for the ledger, and after a login refresh said the login ended."""
+    log = _log(vault, f"{line}\n")
+    ours = judge([line], 1, runtime=LOCAL)
+
+    assert (ours.failure_class, ours.retry, ours.why) == ("unknown", retry, "local_server")
+    assert judge([line], 1, runtime=LOCAL, login_refresh="rejected") == ours
+    assert run_failure.judge_attempt(vault, log, exit_code=1, start=0, runtime=LOCAL) == ours
+    assert run_failure.recorded_or_judged(vault, log, exit_code=1, started=1, runtime=LOCAL) == "unknown"
+    assert (judge([line], 1).failure_class, judge([line], 1).retry) == (claudes, retry)
+
+
+def test_a_local_401_beside_a_dropped_connection_is_not_retried() -> None:
+    assert judge([REJECTED, DROPPED], 1, runtime=LOCAL).retry is False
+
+
+@pytest.mark.parametrize(
+    ("line", "exit_code", "klass"),
+    [
+        ("=== Scout run timeout: 3600 s ===", 124, "timeout"),
+        ("=== Scout session start timeout: 300 s ===", 75, "start_timeout"),
+        ("Error: Exceeded USD budget (5)", 1, "budget"),
+        ("fatal: Unable to create '.git/index.lock': File exists.", 128, "git_lock"),
+        ("Error: something else broke", 1, "unknown"),
+    ],
+)
+def test_a_local_run_keeps_scouts_own_classes(line: str, exit_code: int, klass: str) -> None:
+    ours = judge([line], exit_code, runtime=LOCAL)
+
+    assert ours.failure_class == klass
+    assert ours == judge([line], exit_code)
+
+
+def test_a_local_sessions_answer_is_left_out_too(vault: Path) -> None:
+    answer = f"Yesterday's run ended with:\n{DROPPED}"
+    _transcript(vault, _model_row(answer), _error_row("Error: something else broke"))
+    log = _log(vault, f"{answer}\nError: something else broke\n")
+
+    verdict = run_failure.judge_attempt(
+        vault, log, exit_code=1, start=0, name=NAME, started=int(time.time()), runtime=LOCAL
+    )
+
+    assert (verdict.failure_class, verdict.retry) == ("unknown", False)
+
+
 # --- never the model's words ------------------------------------------------------------------------------------------
 
 
