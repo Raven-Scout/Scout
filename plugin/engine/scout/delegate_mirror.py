@@ -178,6 +178,7 @@ from scout.kb.outbound import (
     with_shared,
 )
 from scout.kb.privacy import (
+    CLASSIFIER_VERSION,
     HEAD_BYTES,
     DelegateRule,
     Label,
@@ -1595,10 +1596,11 @@ def scan_fingerprint(vault: Path, policy: Policy, scan: Scanner) -> str:
 def _matcher_source() -> str:
     """A hash of the code a scan result depends on, once per process: a dev checkout changes it without a version
     bump, and a memo made by other code must not be reused."""
-    from scout.kb import outbound, privacy, shared_reads
+    from scout import yaml_safe
+    from scout.kb import lint_config, outbound, privacy, shared_reads
 
     h = hashlib.sha256()
-    sources = (outbound, privacy, shared_reads, containers, delegate_media)
+    sources = (outbound, privacy, shared_reads, lint_config, yaml_safe, containers, delegate_media)
     for source in (*(m.__file__ for m in sources), __file__):
         with contextlib.suppress(OSError, TypeError):
             h.update(Path(str(source)).read_bytes())
@@ -2648,13 +2650,14 @@ def _record_failure(vault: Path, delegate: str, current: DelegateLink, code: str
 
 
 def sync_inputs(vault: Path) -> str:
-    """A fingerprint of what shapes a mirror besides HEAD: the live ``scout-config.yaml`` and the shared-reads ledger.
+    """A fingerprint of what shapes a mirror besides HEAD: the live ``scout-config.yaml``, the shared-reads ledger and
+    the classifier's version (an update that hides more must reach a mirror whose vault hasn't changed).
 
     Read cheaply (the config's bytes, the ledger files' sizes and times), so the tick can compare it every time.
     """
     from scout.kb.outbound import LEDGER_DIR
 
-    h = hashlib.sha256()
+    h = hashlib.sha256(f"classifier {CLASSIFIER_VERSION}\0".encode())
     with contextlib.suppress(OSError):
         h.update((vault / paths.VAULT_MARKER).read_bytes())
     with contextlib.suppress(OSError):
