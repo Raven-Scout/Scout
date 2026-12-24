@@ -853,11 +853,12 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_RUN_NAME",
         (
             "The run's session name, which the runner passes to run-outcome.sh. For a non-Claude runtime, it looks "
-            "up that run's event file to count denied calls."
+            "up that run's event file to count denied calls. rate-limit-detect.sh gets it too, to tell the session's "
+            "last message from Claude Code's own errors."
         ),
         default="unset (no denied-call count)",
         set_by=("runner",),
-        where=("templates/scripts/run-outcome.sh.tmpl",),
+        where=("templates/scripts/run-outcome.sh.tmpl", "templates/scripts/rate-limit-detect.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_SANDBOX",
@@ -883,11 +884,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_RUN_STARTED",
         (
             "The run's start time (epoch seconds), set by the runner. claude-with-retry.sh records each attempt's "
-            "cost and budgets retries from it. `agent-runtime exec` falls back to it to measure the time used."
+            "cost and budgets retries from it. `agent-runtime exec` falls back to it to measure the time used. "
+            "rate-limit-detect.sh finds the run's transcript by it."
         ),
         default="the wrapper's own start time",
         set_by=("runner",),
-        where=("templates/scripts/claude-with-retry.sh.tmpl", "engine/scout/agent_runtimes/exec.py"),
+        where=(
+            "templates/scripts/claude-with-retry.sh.tmpl",
+            "templates/scripts/rate-limit-detect.sh.tmpl",
+            "engine/scout/agent_runtimes/exec.py",
+        ),
     ),
     _v(
         "SCOUT_RUN_TYPE",

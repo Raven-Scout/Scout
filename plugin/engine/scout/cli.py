@@ -5650,6 +5650,32 @@ def cli_run_failure_judge(
     typer.echo(f"line={verdict.line or ''}")
 
 
+@run_failure_app.command("limit")
+def cli_run_failure_limit(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The run's exit code."),
+    started: int = typer.Option(0, "--started", help="When the run started, epoch seconds."),
+    name: str = typer.Option("", "--name", help="The --name the runner gave claude for this run."),
+) -> None:
+    """Whether a failed claude-code run hit a Claude limit, so that later runs wait.
+
+    rate-limit-detect.sh calls this after a failed run; never by hand. Prints `limited=` (1 or 0), `resets_at=` (UTC,
+    empty when the limit's own line names no time this can read) and `line=`. See scout/run_failure.py.
+    """
+    from datetime import UTC, datetime
+
+    from scout import run_failure
+    from scout.scripts.rate_limit_reset import find_reset
+
+    line = run_failure.limit_line(vault, log, exit_code=exit_code, name=name, started=started)
+    # Read off that line alone: another "limit resets 3pm" in the log may be anybody's.
+    reset = find_reset(line, now=datetime.now(UTC)) if line else None
+    typer.echo(f"limited={int(line is not None)}")
+    typer.echo(f"resets_at={reset.strftime('%Y-%m-%dT%H:%M:%SZ') if reset else ''}")
+    typer.echo(f"line={line or ''}")
+
+
 @run_failure_app.command("class")
 def cli_run_failure_class(
     vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),

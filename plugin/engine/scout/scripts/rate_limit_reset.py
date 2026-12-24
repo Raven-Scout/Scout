@@ -23,14 +23,14 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# Same anchor as the `limit.{0,20}resets` pattern in rate-limit-detect.sh and
-# run-outcome.sh, so a "resets" that isn't a quota message never counts.
+# The same words as run_failure.USAGE_LIMIT_PATTERN before "resets", so a "resets" that isn't a quota message never
+# counts. Not anchored to the line's start: a caller that has the limit's own line passes only that.
 # The weekly form can name a calendar date instead of a weekday: "Oct 15 at 2pm" or
 # "15 Oct 2pm". Claude Code prints "resets Oct 15 at 2pm" when the limit lifts more
 # than a week out.
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _RESET_RE = re.compile(
-    r"limit\b.{0,20}?\bresets\s+"
+    r"(?:limit|budget|out of extra usage|out of usage credits)\b.{0,20}?\bresets\s+"
     r"(?:(?P<dow>mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+"
     r"|(?P<month>" + _MONTH + r")\s+(?P<mday>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?"
     r"|(?P<mday2>\d{1,2})(?:st|nd|rd|th)?\s+(?P<month2>" + _MONTH + r")\s+(?:at\s+)?)?"
