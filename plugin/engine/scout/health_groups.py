@@ -143,6 +143,7 @@ _TABLE: dict[str, _Rule] = {
     # The schedule.
     "slot.stale": ((BROKEN, FIX), CHECK_AGAIN),
     "slot.never_fired": ((BROKEN, FIX), CHECK_AGAIN),
+    "slot.start_failed": (BROKEN, INVESTIGATE),
     "slot.fired_silent": (FYI, None),
     "slot.asleep_skipped": (FYI, EDIT_SCHEDULE),
     "scheduler.stalled": (BROKEN, REPAIR_ENGINE),

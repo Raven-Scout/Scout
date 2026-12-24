@@ -1970,67 +1970,70 @@ def _do_tick(
     _emit_skip_decisions(log_dir, decisions, cand_index, result, reported=reported)
     reported.save(schedule)
 
-    # Pick at most one winner by priority among the fire decisions.
-    winner_key = _filter_winner_by_priority(schedule, decisions)
-    fire_keys_remaining = [k for k, d in decisions.items() if d.action == "fire" and k != winner_key]
-    result.deferred.extend(fire_keys_remaining)
-
-    if winner_key is not None:
-        winner_slot = schedule[winner_key]
-        winner_target = cand_index[winner_key].target
-        winner_attempt = cand_index[winner_key].attempt
+    # Start one slot, the highest priority of the fire decisions. One that can't start (its runner is gone, or it is
+    # set to runtime: remote) gives its turn to the next: it is tried again on every tick until its window closes,
+    # and would otherwise hold every other slot back for as long.
+    started_key: str | None = None
+    to_fire = {k: d for k, d in decisions.items() if d.action == "fire"}
+    while started_key is None and (key := _filter_winner_by_priority(schedule, to_fire)) is not None:
+        del to_fire[key]
+        slot = schedule[key]
+        target = cand_index[key].target
+        attempt = cand_index[key].attempt
         run_id = run_ids.mint()
         try:
             # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
-            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id, recorded_spawn=winner_attempt > 1)
+            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
                 kind="slot.fire_failed",
                 source="cli:schedule_tick",
                 payload={
-                    "slot_key": winner_key,
-                    "slot_type": winner_slot.type.value,
-                    "target_local": winner_target.isoformat(),
+                    "slot_key": key,
+                    "slot_type": slot.type.value,
+                    "target_local": target.isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
                     "run_id": run_id,
                 },
             )
-            result.skipped.append({"slot_key": winner_key, "reason": "fire_failed"})
-        else:
-            _record_fire(tracker_path, winner_key, winner_slot, now)
-            # Keep the last-fire cache consistent with the row we just
-            # appended; otherwise the next tick would see a tracker-mtime
-            # mismatch and pay for a full JSONL rescan.
-            last_fire[winner_key] = now
-            _write_last_fire_cache(
-                state_dir,
-                last_fire,
-                tracker_path,
-                tracker_path.parent / SESSION_TOKENS_FILENAME,
-            )
-            _emit_event(
-                log_dir,
-                kind="slot.fired",
-                source="cli:schedule_tick",
-                payload={
-                    "slot_key": winner_key,
-                    "slot_type": winner_slot.type.value,
-                    "target_local": winner_target.isoformat(),
-                    "target_utc": _target_utc_iso(winner_target),
-                    "runner": winner_slot.runner,
-                    "pid_spawned": pid,
-                    "run_id": run_id,
-                    # Only when the slot is offered again: its earlier run for this target did not happen.
-                    **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
-                },
-            )
-            result.fired.append(winner_key)
-            reported.release(winner_key)  # a held re-offer that fired is settled
+            result.skipped.append({"slot_key": key, "reason": "fire_failed"})
+            continue
+        started_key = key
+        _record_fire(tracker_path, key, slot, now)
+        # Keep the last-fire cache consistent with the row we just
+        # appended; otherwise the next tick would see a tracker-mtime
+        # mismatch and pay for a full JSONL rescan.
+        last_fire[key] = now
+        _write_last_fire_cache(
+            state_dir,
+            last_fire,
+            tracker_path,
+            tracker_path.parent / SESSION_TOKENS_FILENAME,
+        )
+        _emit_event(
+            log_dir,
+            kind="slot.fired",
+            source="cli:schedule_tick",
+            payload={
+                "slot_key": key,
+                "slot_type": slot.type.value,
+                "target_local": target.isoformat(),
+                "target_utc": _target_utc_iso(target),
+                "runner": slot.runner,
+                "pid_spawned": pid,
+                "run_id": run_id,
+                # Only when the slot is offered again: its earlier run for this target did not happen.
+                **({"attempt": attempt} if attempt > 1 else {}),
+            },
+        )
+        result.fired.append(key)
+        reported.release(key)  # a held re-offer that fired is settled
+    result.deferred.extend(to_fire)
 
     reported.save(schedule)
     # A run that lost its wait for the lock (scout.run_queue) starts again on a tick that started nothing else.
-    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=winner_key is None)
+    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=started_key is None)
     return _finalize_tick(log_dir, result, started_at=started_at)
 
 

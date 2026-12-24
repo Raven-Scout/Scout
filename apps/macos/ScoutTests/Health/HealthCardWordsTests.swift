@@ -79,7 +79,7 @@ struct HealthCardWordsTests {
         "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
         "delegate.sync_failed", "delegate.sync_stalled",
         "slot.stale:morning-briefing", "slot.never_fired:morning-briefing", "slot.fired_silent:morning-briefing",
-        "scheduler.stalled",
+        "slot.start_failed:morning-briefing", "scheduler.stalled",
     ]
 
     static let fallbackTitles: Set<String> = [

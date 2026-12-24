@@ -1727,9 +1727,9 @@ KB_EDIT_RUNS = 10  # the runs counted
 KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
 
 
-def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[datetime, object]]:
+def _event_rows(vault: Path, kind: str, *, since: datetime, source: str | None = None) -> list[tuple[datetime, object]]:
     """When each ``kind`` record at or after ``since`` was written, and its payload, oldest first (event logs, by
-    file date)."""
+    file date). With ``source``, only the records that source wrote."""
     first = since.astimezone(UTC).date().isoformat()
     found: list[tuple[datetime, object]] = []
     for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
@@ -1747,7 +1747,9 @@ def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[dateti
             except ValueError:
                 continue
             ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
-            if ts is not None and ts >= since and obj.get("kind") == kind:
+            if ts is None or ts < since or obj.get("kind") != kind:
+                continue
+            if source is None or obj.get("source") == source:
                 found.append((ts, obj.get("payload")))
     return sorted(found, key=lambda row: row[0])
 
@@ -2010,6 +2012,18 @@ _STALLED_FIX = (
     "Reinstall the scheduler job: scoutctl schedule install-plist --force (macOS) "
     "or scoutctl schedule install-cron (Linux)"
 )
+
+
+# A tick that couldn't start a slot's runner logs this and tries again on the next, until the slot's missed window
+# closes. No run starts, so no ledger row says so.
+START_FAILED_EVENT = "slot.fire_failed"
+_TICK_SOURCE = "cli:schedule_tick"  # Run now logs the same event under its own source, and tells the person there
+START_FAILED_LOOKBACK = timedelta(days=8)  # a weekly slot's gap, and a day
+_START_FAILED_FIX = (
+    "Check the vault with: scoutctl bootstrap doctor. /scout-update puts back a runner script that is missing "
+    "or can't be run"
+)
+_REMOTE_FIX = "Set it to runtime: local in .scout-state/schedule.yaml, or remove the schedule"
 
 
 def longest_gap_hours(weekdays: tuple[str, ...]) -> int:
@@ -2602,7 +2616,16 @@ def _schedule_findings(
     never_fired = 0
     judged = 0
     asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
+    start_failures = _start_failures(vault, now=now)
     for slot in schedule.values():
+        failed = start_failures.get(slot.key)
+        # Until it starts, or its next turn has come and gone without another failure.
+        if (
+            failed is not None
+            and (slot.key not in fires or fires[slot.key] < failed[0])
+            and now - failed[0] <= timedelta(hours=longest_gap_hours(slot.weekdays) + slot.missed_window_hours)
+        ):
+            slot_findings.append(_start_failed_finding(slot.key, slot.runner, slot.runtime, *failed))
         if slot.type is SlotType.MANUAL or slot.runtime is not SlotRuntime.LOCAL:
             continue
         judged += 1
@@ -2678,6 +2701,43 @@ def _schedule_findings(
         stale = [replace(f, severity="red", group=None, action=None) for f in stale]
     stalled = _scheduler_stalled(vault, now=now, ref=ref) if judged else None
     return ([stalled] if stalled else []) + slot_findings + stale, tuple(statuses)
+
+
+def _start_failures(vault: Path, *, now: datetime) -> dict[str, tuple[datetime, str]]:
+    """Each slot's newest failed start on a tick, and its error."""
+    found: dict[str, tuple[datetime, str]] = {}
+    for ts, payload in _event_rows(vault, START_FAILED_EVENT, since=now - START_FAILED_LOOKBACK, source=_TICK_SOURCE):
+        if isinstance(payload, dict) and isinstance(key := payload.get("slot_key"), str):
+            found[key] = (ts, str(payload.get("error") or ""))
+    return found
+
+
+def _start_failed_finding(key: str, runner: str, runtime: SlotRuntime, at: datetime, error: str) -> Finding:
+    """Red: the scheduler is due to start this slot and can't. Names the cause, never the error's own text, which
+    holds local paths."""
+    kind = error.split(":", 1)[0]
+    fix = _START_FAILED_FIX
+    if runtime is SlotRuntime.REMOTE:
+        why, fix = "it is set to runtime: remote, which Scout can't start yet", _REMOTE_FIX
+    elif kind == "FileNotFoundError":
+        why = f"{runner} is missing"
+    elif kind == "PermissionError":
+        why = f"{runner} can't be run (its permissions)"
+    elif kind == "UnrecordedSpawn":
+        why, fix = (
+            "its start couldn't be written down",
+            "Check that the disk isn't full, then: scoutctl bootstrap doctor",
+        )
+    else:
+        why = "its settings were refused" if kind == "ConfigError" else "the system refused to run it"
+    return Finding(
+        id=f"slot.start_failed:{key}",
+        severity="red",
+        since=at,
+        summary=f"{key} could not start: {why}.",
+        fix=fix,
+        source="events",
+    )
 
 
 def _asleep_skip_finding(key: str, skip: AsleepSkip) -> Finding:

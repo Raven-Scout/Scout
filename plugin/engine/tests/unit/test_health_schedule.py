@@ -775,3 +775,51 @@ def test_tick_job_installed_on_linux_survives_crontab_errors(tmp_path, monkeypat
 def test_tick_job_installed_elsewhere_is_false(tmp_path, monkeypatch):
     monkeypatch.setattr(health.platform, "system", lambda: "Windows")
     assert REAL_TICK_JOB(tmp_path) is False
+
+
+def _start_failed(v: Path, slot: str, at: datetime, error: str, source: str = "cli:schedule_tick") -> None:
+    row = {"ts": health.iso_z(at), "kind": "slot.fire_failed", "source": source}
+    with (v / ".scout-logs" / f"schedule-events-{at.date().isoformat()}.jsonl").open("a") as fh:
+        fh.write(json.dumps({"id": "x", **row, "payload": {"slot_key": slot, "error": error}}) + "\n")
+
+
+def test_a_slot_that_cannot_start_is_red_until_it_starts(vault):
+    _healthy(vault)
+    at = NOW - _h(3)  # after its last fire
+    _start_failed(vault, "morning-briefing", at, "FileNotFoundError: [Errno 2] No such file: '/Users/alex/Scout/x'")
+    [found] = [f for f in health.evaluate(vault, now=NOW).findings if f.id.startswith("slot.")]
+    assert (found.id, found.severity, found.since) == ("slot.start_failed:morning-briefing", "red", at)
+    assert found.summary == "morning-briefing could not start: run-scout.sh is missing."
+    assert "/Users/" not in found.summary + found.fix
+    _fires(vault, morning_briefing=NOW - _h(2), weekly_research=NOW - timedelta(days=4))
+    assert "slot.start_failed:morning-briefing" not in _ids(vault)
+
+
+def test_a_failed_start_lasts_until_the_slots_next_turn_has_passed(vault):
+    _healthy(vault)
+    _start_failed(vault, "weekly-research", NOW - timedelta(days=3), "PermissionError: [Errno 13] denied")
+    [found] = [f for f in health.evaluate(vault, now=NOW).findings if f.id.startswith("slot.")]
+    assert found.summary == "weekly-research could not start: run-research.sh can't be run (its permissions)."
+    _fires(vault, morning_briefing=NOW - _h(29), weekly_research=NOW - timedelta(days=4))
+    _start_failed(vault, "morning-briefing", NOW - _h(28), "OSError: x")
+    assert "slot.start_failed:morning-briefing" in _ids(vault)
+    assert "slot.start_failed:morning-briefing" not in {
+        f.id for f in health.evaluate(vault, now=NOW + timedelta(minutes=1)).findings
+    }
+
+
+def test_a_failed_run_now_and_an_unknown_slot_are_not_a_schedule_that_cannot_start(vault):
+    _healthy(vault)
+    _start_failed(vault, "morning-briefing", NOW - _h(1), "lock_held", source="cli:schedule_fire_now")
+    _start_failed(vault, "removed-slot", NOW - _h(1), "FileNotFoundError: x")
+    assert _ids(vault) == {}
+
+
+def test_a_remote_slot_says_how_to_fix_it(vault):
+    path = vault / ".scout-state" / "schedule.yaml"
+    path.write_text(SCHEDULE.replace("  weekly-research:\n", "  weekly-research:\n    runtime: remote\n"))
+    _fires(vault, morning_briefing=NOW - _h(4))
+    _ledger(vault, ("morning-briefing", NOW - _h(4)))
+    _start_failed(vault, "weekly-research", NOW - _h(1), "ConfigError: slot has runtime: remote")
+    [found] = health.evaluate(vault, now=NOW).findings
+    assert found.id == "slot.start_failed:weekly-research" and "runtime: local" in found.fix

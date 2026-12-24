@@ -1620,3 +1620,36 @@ def test_local_tz_name_not_symlink_warns_and_falls_back_to_utc(monkeypatch, tmp_
     regular.write_text("not a symlink")
     assert st._local_tz_name(localtime=regular) == "UTC"
     assert "not a symlink" in capsys.readouterr().err
+
+
+def test_a_slot_that_cannot_start_gives_its_turn_to_the_next(tmp_path, monkeypatch):
+    """A briefing set to runtime: remote, or whose runner is gone, failed on every tick until its window closed, and
+    each slot below it waited all that time."""
+    remote = _slot_yaml("remote-briefing", "briefing", "08:00", 4) + "    runtime: remote\n"
+    _vault(
+        tmp_path,
+        monkeypatch,
+        remote,
+        _slot_yaml("due", "consolidation", "08:00", 1),
+        _slot_yaml("later", "research", "08:00", 1),
+    )
+    assert [f["slot_key"] for f in _tick_at(tmp_path, _FROZEN_NOW)] == ["due"]
+    assert [p["slot_key"] for p in _events(tmp_path, "slot.fire_failed")] == ["remote-briefing"]
+    [tick] = _events(tmp_path, "schedule.tick.completed")
+    assert tick["deferred"] == ["later"]  # still one start per tick
+    assert [f["slot_key"] for f in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=5))] == ["due", "later"]
+
+
+def test_a_missing_runner_starts_the_next_slot(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("gone", "briefing", "08:00", 4), _slot_yaml("due", "research", "08:00", 4))
+    runner = tmp_path / "run-research.sh"
+    runner.write_text("#!/bin/sh\nexit 0\n")
+    runner.chmod(0o755)
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+    ):
+        tick_run()
+    assert [f["slot_key"] for f in _events(tmp_path, "slot.fired")] == ["due"]
+    [failed] = _events(tmp_path, "slot.fire_failed")
+    assert failed["slot_key"] == "gone" and failed["error"].startswith("FileNotFoundError")
