@@ -52,8 +52,9 @@ private struct ReadingVault {
     let runner = RuleBasedRunner()
     let answers = Answers()
 
-    /// `show`, when given, runs before each `lab show` is answered.
-    init(show: (@Sendable () async -> Void)? = nil) throws {
+    /// `show`, when given, runs before each `lab show` is answered. `uses` is what `lab uses`
+    /// answers, if anything.
+    init(show: (@Sendable () async -> Void)? = nil, uses: String? = nil) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lab-reading-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
@@ -77,6 +78,11 @@ private struct ReadingVault {
         runner.on({ _, args in args == LabService.showArguments(Self.thread) }) { _, _, _ in
             await show?()
             return answers.withReplies(thread)
+        }
+        if let uses {
+            runner.on({ _, args in args == LabService.usesArguments }) { _, _, _ in
+                ProcessResult(exitCode: 0, stdout: Data(uses.utf8), stderr: Data())
+            }
         }
         state = AppState(configuration: .testing(scoutDirectory: root, runner: runner))
     }
@@ -428,6 +434,32 @@ struct LabReadingPaneTests {
         reader.listChanged(from: ["a"], to: [])
         #expect(reader.base == nil)
         #expect(reader.stack.pages == [.note(ReadingVault.alex)])
+    }
+
+    /// A thread named on a note opens over it; the thread under the note is returned to.
+    @Test func aNoteNamesTheThreadsThatUseIt() async throws {
+        let uses = """
+        {"schema_version":1,"notes":{"\(ReadingVault.alex)":[
+          {"slug":"\(ReadingVault.thread)","title":"\(ReadingVault.threadTitle)"}]}}
+        """
+        let vault = try ReadingVault(uses: uses); defer { vault.tearDown() }
+        await vault.loadNotes()
+        await vault.state.labService.refresh()
+        #expect(try await WindowEvents.wait { !vault.state.labService.uses.isEmpty })
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        reader.follow("alex", in: vault.state.knowledgeBaseService)
+        #expect(await live.press("Open \(ReadingVault.threadTitle)"))
+        #expect(try await WindowEvents.wait {
+            reader.stack.pages == [.note(ReadingVault.alex), .thread(ReadingVault.thread)] })
+
+        reader.choose(ReadingVault.thread)
+        reader.follow("alex", in: vault.state.knowledgeBaseService)
+        #expect(await live.press("Open \(ReadingVault.threadTitle)"))
+        #expect(try await WindowEvents.wait { reader.stack.pages.isEmpty })
+        #expect(reader.base == ReadingVault.thread)
+        #expect(vault.state.requestedSidebar == nil)
+        #expect(vault.state.pendingLabThread == nil)
     }
 
     // MARK: - On to the Knowledge Base

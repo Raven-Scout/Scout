@@ -41,6 +41,8 @@ final class AppState: ObservableObject {
     /// The path of a note whose connections another tab asked the Knowledge
     /// Base to map; the KB clears it once handled.
     @Published var pendingKBConnections: String? = nil
+    /// The slug of a thread a note asked the Lab to show; the Lab clears it once handled.
+    @Published var pendingLabThread: String? = nil
     @Published private(set) var firingSlotKeys: Set<String> = []
     @Published private(set) var urgentActionCount: Int = 0
     /// Sessions that need you — the Sessions sidebar badge. Forwarded from
@@ -1270,6 +1272,12 @@ final class AppState: ObservableObject {
     func requestKBConnections(_ path: String) {
         pendingKBConnections = path
         requestedSidebar = .knowledgeBase
+    }
+
+    /// Switch to the Lab and choose the thread `slug` (a note's "Used in the Lab").
+    func requestOpenLabThread(_ slug: String) {
+        pendingLabThread = slug
+        requestedSidebar = .lab
     }
 
     /// Shells out to `scoutctl schedule fire-now <slotKey>`.

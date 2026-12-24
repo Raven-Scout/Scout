@@ -35,6 +35,8 @@ nonisolated enum LabListCopy {
     static let noteMissing = "This note doesn't exist yet"
     /// Before the links to the notes behind a finding.
     static let read = "Read:"
+    /// Before the threads that rest on a note (`KBEditorView`).
+    static let usedInTheLab = "Used in the Lab:"
 }
 
 /// The Lab tab: Scout's research threads, grouped (`LabListModel.groups`), on
@@ -99,7 +101,15 @@ struct LabListView: View {
         .environment(\.openKBNote, StableAction { [reader, knowledgeBase] in reader.follow($0, in: knowledgeBase) })
         .environment(\.kbWikilinkHandler, { [reader, knowledgeBase] in reader.handleWikilink($0, in: knowledgeBase) })
         // The Lab may be the first page opened: links need the note index.
-        .onAppear { knowledgeBase.load() }
+        .onAppear {
+            knowledgeBase.load()
+            openPendingThread()
+        }
+        .onChange(of: appState.pendingLabThread) { _, _ in openPendingThread() }
+        .onChange(of: lab.list) { _, _ in openPendingThread() }
+        // A request still waiting for the list when the user leaves is dropped, so it can't
+        // fire on some later visit.
+        .onDisappear { appState.pendingLabThread = nil }
         .onChange(of: knowledgeBase.state) { _, _ in reader.resume(in: knowledgeBase) }
         .onChange(of: lab.list?.threads.map(\.slug) ?? []) { old, new in reader.listChanged(from: old, to: new) }
         // Choosing a thread closes the walkthrough.
@@ -152,7 +162,7 @@ struct LabListView: View {
     /// Opens the walkthrough at step 1, in place of the findings or any open thread.
     private var howItWorksLink: some View {
         Button(LabListCopy.howItWorks) {
-            reader.choose(nil)
+            choose(nil)
             walkthroughStep = 0
             walkthroughRequested = true
         }
@@ -194,7 +204,7 @@ struct LabListView: View {
                 ids: { Self.keyboardOrder(groups, collapsed: collapsed) },
                 // At either end of the list a key hands back the thread it is on; choosing
                 // that again would close the note open over it.
-                selection: Binding(get: { reader.base }, set: { if $0 != reader.base { reader.choose($0) } }),
+                selection: Binding(get: { reader.base }, set: { if $0 != reader.base { choose($0) } }),
                 announce: { slug in Self.rowTitle(slug, in: groups) }
             ) { slug in
                 proxy.scrollTo(slug)
@@ -308,7 +318,7 @@ struct LabListView: View {
         let isSelected = selection == row.id
         return VStack(alignment: .leading, spacing: 10) {
             Button {
-                reader.choose(row.id)
+                choose(row.id)
                 listFocused = true
             } label: {
                 LabRowView(row: row, fullQuestion: true)
@@ -323,7 +333,7 @@ struct LabListView: View {
                 state: answers.state(row.id),
                 onAnswer: { answerProposal(row.id, $0) },
                 onRead: {
-                    reader.choose(row.id)
+                    choose(row.id)
                     listFocused = true
                 },
                 onDismiss: { answers.dismiss(row.id) })
@@ -352,7 +362,7 @@ struct LabListView: View {
     private func rowButton(_ row: LabRow, ringed: Bool) -> some View {
         let isSelected = selection == row.id
         return Button {
-            reader.choose(row.id)
+            choose(row.id)
             // In the click's own action, so the arrow keys then move from this row
             // (see `SchedulesMasterTable.row`).
             listFocused = true
@@ -399,7 +409,7 @@ struct LabListView: View {
             // A thread read before opens at once from the kept copy; the page refreshes behind it.
             LabThreadView(slug: selection,
                           initialPhase: LabThreadRefresh.openingPhase(cached: lab.cachedThread(selection)),
-                          onBack: { reader.choose(nil) },
+                          onBack: { choose(nil) },
                           isShown: isShown)
                 .id(selection)
         } else if showsWalkthrough {
@@ -414,15 +424,30 @@ struct LabListView: View {
             let front = front
             LabFindingsPane(front: front,
                             newestDetail: Self.newestFinding(front).flatMap { lab.detail(for: $0) },
-                            open: openFromFindings)
+                            open: open)
         }
     }
 
-    /// Opens a finding's thread. Its row may sit in a collapsed group, which opens so the
-    /// chosen row is on screen.
-    private func openFromFindings(_ slug: String) {
-        if let group = Self.group(of: slug, in: groups) { collapsed.remove(group) }
+    /// A thread picked in the list or on the right (nil: the findings page). A thread asked
+    /// for from a note and still waiting for the list gives way to it.
+    private func choose(_ slug: String?) {
+        appState.pendingLabThread = nil
         reader.choose(slug)
+    }
+
+    /// Opens a thread from a finding or a note. Its row may sit in a collapsed group, which
+    /// opens so the chosen row is on screen.
+    private func open(_ slug: String) {
+        if let group = Self.group(of: slug, in: groups) { collapsed.remove(group) }
+        choose(slug)
+    }
+
+    /// Chooses the thread a note asked for (`AppState.requestOpenLabThread`) once the list is
+    /// read; one the list doesn't have leaves the page as it is.
+    private func openPendingThread() {
+        guard let slug = appState.pendingLabThread, let list = lab.list else { return }
+        appState.pendingLabThread = nil
+        if list.threads.contains(where: { $0.slug == slug }) { open(slug) }
     }
 
     /// The group `slug`'s row is drawn in; nil for a thread that has left the list.

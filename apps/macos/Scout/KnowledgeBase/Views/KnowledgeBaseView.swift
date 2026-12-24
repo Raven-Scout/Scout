@@ -22,6 +22,10 @@ struct KnowledgeBaseView: View {
     var privacy: KBPrivacyLabelService? = nil
     /// Opens the Lab tab, from a Lab page's read-only notice (`KBLabPages`).
     var openLab: (() -> Void)? = nil
+    /// The Lab threads that rest on each note, by its path (`LabService.uses`).
+    var labUses: [String: [LabUse]] = [:]
+    /// Opens a thread in the Lab, from a note's "Used in the Lab".
+    var openLabThread: ((String) -> Void)? = nil
 
     /// The open note. The service holds it (and the open folders), so
     /// leaving the page and coming back shows what was left.
@@ -297,7 +301,9 @@ struct KnowledgeBaseView: View {
                 onConnections: { path in showConnections(of: path) },
                 onNavigate: { navigate(toPath: $0) },
                 privacy: privacy,
-                changes: privacy?.changes
+                changes: privacy?.changes,
+                labUses: labUses[node.relativePath] ?? [],
+                onOpenLabThread: openLabThread
             )
             .id(node.id)
         } else {

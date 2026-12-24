@@ -142,7 +142,9 @@ struct LabReadingPane<Base: View>: View {
                     onConnections: { [appState] in appState.requestKBConnections($0) },
                     onNavigate: { [reader, knowledgeBase] in reader.follow($0, in: knowledgeBase) },
                     privacy: privacy,
-                    changes: privacy?.changes
+                    changes: privacy?.changes,
+                    labUses: lab.uses[path] ?? [],
+                    onOpenLabThread: { [reader] in reader.openThread($0) }
                 )
             } else if KnowledgeBaseView.showsLoading(knowledgeBase.state, treeIsEmpty: knowledgeBase.tree.isEmpty) {
                 KnowledgeBaseView.LoadingState()

@@ -32,6 +32,10 @@ struct KBEditorView: View {
     var privacy: KBPrivacyLabelService? = nil
     /// What Scout wrote lately, for the trust line's last change (nil: none).
     var changes: KBChangesService? = nil
+    /// The Lab threads that rest on this note, as `lab uses` gives them.
+    var labUses: [LabUse] = []
+    /// Opens one of those threads (nil: no "Used in the Lab" line).
+    var onOpenLabThread: ((String) -> Void)? = nil
 
     @EnvironmentObject private var vaultUndo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
@@ -453,14 +457,16 @@ struct KBEditorView: View {
                          lastChange: lastChange, now: Date())
     }
 
-    /// The trust line, then the comments to Scout still in the note.
+    /// The trust line, the Lab threads that use the note, then the comments to Scout still in it.
     @ViewBuilder
     private var trust: some View {
         let line = trustLine
         let comments = KBTrustLine.openComments(in: draft)
-        if !line.isEmpty || !comments.isEmpty {
+        let openThread = labUses.isEmpty ? nil : onOpenLabThread
+        if !line.isEmpty || openThread != nil || !comments.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if !line.isEmpty { Self.trustLineView(line) }
+                if let openThread { Self.labUsesView(labUses, open: openThread) }
                 if !comments.isEmpty { Self.commentsView(comments) }
             }
         }
@@ -485,6 +491,20 @@ struct KBEditorView: View {
         }
         .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
         .accessibilityElement(children: .combine)
+    }
+
+    /// "Used in the Lab:" and the threads that rest on the note.
+    static func labUsesView(_ uses: [LabUse], open: @escaping (String) -> Void) -> some View {
+        FlowLayout(spacing: 8, lineSpacing: 4) {
+            Text(LabListCopy.usedInTheLab)
+                .font(DS.font(.caption))
+                .foregroundStyle(DS.Ink.p3)
+            ForEach(uses, id: \.slug) { use in
+                Button(use.title) { open(use.slug) }
+                    .buttonStyle(.ds(.link, size: .small))
+                    .accessibilityLabel("Open \(use.title)")
+            }
+        }
     }
 
     /// The comments to Scout still in the note: at most five, then a count.

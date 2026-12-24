@@ -41,6 +41,12 @@ final class LabReader: ObservableObject {
         base = slug
     }
 
+    /// Opens a thread named on a note over that note.
+    func openThread(_ slug: String) {
+        dropClick()
+        stack.open(.thread(slug), base: base)
+    }
+
     /// Closes the page on top.
     func back() {
         dropClick()

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -459,6 +460,107 @@ struct LabListViewTests {
         #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 1, attempt: 0))
         #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 1))
         #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
+    }
+
+    // MARK: - A thread asked for from a note
+
+    /// The fixture's one thread, closed, so its row sits in the group that starts collapsed.
+    private func closedThreadVault() throws -> (state: AppState, tearDown: () -> Void) {
+        var list = try #require(JSONSerialization.jsonObject(with: labFixture("lab-list")) as? [String: Any])
+        var threads = try #require(list["threads"] as? [[String: Any]])
+        threads[0]["status"] = "closed"
+        list["threads"] = threads
+        let data = try JSONSerialization.data(withJSONObject: list)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-request-\(UUID().uuidString)", isDirectory: true)
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"], stdout: String(decoding: data, as: UTF8.self))
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner))
+        return (state, { try? FileManager.default.removeItem(at: root) })
+    }
+
+    private func page(_ view: some View, _ state: AppState) -> some View {
+        view.environmentObject(state)
+            .environmentObject(state.labService)
+            .environmentObject(state.vaultUndo)
+            .environmentObject(state.knowledgeBaseService)
+            .environmentObject(state.knowledgeBaseWriterBox)
+    }
+
+    private static func showsRow(_ nodes: [AccessibilityTree.Node]) -> Bool {
+        nodes.contains { $0.identifier == "lab-row-summary-drift" }
+    }
+
+    /// Asked for before the Lab has read its list: the request waits, a later one replaces it,
+    /// and the thread is then chosen, its group opened and the pages over the old one closed.
+    @Test func aRequestedThreadIsChosenOnceTheListIsRead() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        state.requestOpenLabThread("gone")
+        state.requestOpenLabThread("summary-drift")
+        #expect(state.requestedSidebar == .lab)
+
+        let reader = LabReader()
+        reader.openThread("another")
+        #expect(reader.stack.pages == [.thread("another")])
+        let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(state.pendingLabThread == "summary-drift")
+        #expect(reader.base == nil)
+
+        await state.labService.refresh()
+        #expect(try await WindowEvents.wait { reader.base == "summary-drift" })
+        #expect(reader.stack.pages.isEmpty)
+        #expect(state.pendingLabThread == nil)
+        let nodes = await live.elements(until: Self.showsRow)
+        #expect(Self.showsRow(nodes))
+    }
+
+    /// With the Lab already open: a thread the list doesn't have leaves the page as it was.
+    @Test func aRequestForAThreadNotInTheListIsDropped() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        await state.labService.refresh()
+        let reader = LabReader()
+        let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        state.requestOpenLabThread("gone")
+        #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
+        #expect(reader.base == nil)
+        let nodes = await live.elements(until: { $0.shows(LabListCopy.subtitle) })
+        #expect(!Self.showsRow(nodes))  // its group stays collapsed
+
+        state.requestOpenLabThread("summary-drift")
+        #expect(try await WindowEvents.wait { reader.base == "summary-drift" })
+        #expect(state.pendingLabThread == nil)
+    }
+
+    private final class Visit: ObservableObject {
+        @Published var isOnLab = true
+    }
+
+    private struct LabVisit: View {
+        @ObservedObject var visit: Visit
+        let reader: LabReader
+        var body: some View {
+            if visit.isOnLab { LabListView(reader: reader) } else { Text("Elsewhere") }
+        }
+    }
+
+    /// Choosing by hand, or leaving the Lab, drops a request still waiting for the list.
+    @Test func aWaitingRequestIsDropped() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        let visit = Visit()
+        let live = await LiveAccessibilityTree(page(LabVisit(visit: visit, reader: LabReader()), state))
+        defer { live.close() }
+        state.requestOpenLabThread("summary-drift")
+        #expect(state.pendingLabThread == "summary-drift")
+        #expect(await live.press(LabListCopy.howItWorks))
+        #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
+
+        state.requestOpenLabThread("summary-drift")
+        visit.isOnLab = false
+        #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
