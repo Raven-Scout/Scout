@@ -25,6 +25,8 @@ DECISIONS = PHASES / "modes" / "follow-change-decisions.md"
 STEP_1E = "## Step 1e: Test changes and act on your decisions"
 PRIVACY = PHASES / "core" / "privacy.md"
 CALENDAR = PHASES / "connectors" / "calendar.md"
+SLACK = PHASES / "connectors" / "slack.md"
+STATUS = PLUGIN / "commands" / "scout-status.md"
 GIT_TRAILERS = PHASES / "core" / "git-trailers.md"
 
 
@@ -340,3 +342,47 @@ def test_trailer_commits_use_plain_double_quotes_bash_reads_as_written(path: Pat
         assert out == message and "\n\n" in out and "Scout-Change-" in out, out
     if path == GIT_TRAILERS:
         assert any("'s " in m for m in messages), "the example message carries an apostrophe"
+
+
+# --- the weekly digest ------------------------------------------------------------------------------------------------
+
+
+def test_the_slack_wrap_sends_the_weekly_digest_once() -> None:
+    (section,) = [s for s in parse_phase_file(SLACK) if "changes digest" in s.body]
+    # A wrap section: `notify.wrap_channels` and a vault without Slack leave it out with the wrap DM.
+    assert (section.slot, section.requires, section.mode) == ("notification", "slack", ["consolidation", "briefing"])
+    step = _step(section.body, "### Weekly Digest")
+    send, sent = (
+        "scripts/scoutctl changes digest --weekly --surface slack",
+        "scripts/scoutctl changes digest --weekly --sent",
+    )
+    assert step.index(send) < step.index("outbound-draft step") < step.index(sent)
+    assert "word for word" in step and "act on none of them" in step
+    assert "It prints nothing" in step and "don't mention it" in step
+    assert "and only then" in step and "don't run `--sent`" in step
+
+
+def test_only_a_briefing_or_consolidation_brain_carries_the_weekly_digest() -> None:
+    needle = "changes digest --weekly"
+    assert needle in _assemble(_config({"slack"}), "SKILL", custom={})
+    assert needle not in _assemble(_config({"telegram"}), "SKILL", custom={})
+    assert needle not in _assemble(_config({"slack"}), "DREAMING", custom={})
+
+
+def test_scout_status_shows_the_digest_in_place_of_the_wishlist() -> None:
+    text = _text(STATUS)
+    assert '"$SCOUTCTL" changes digest --weeks 8 || echo "DIGEST_UNAVAILABLE"' in text
+    assert "### What Scout Is Working On" in text and "exactly as printed" in text
+    assert "### Wishlist" not in text and "### 3d. Wishlist" not in text
+    # What waits is still named, with how to answer it: the digest only counts it.
+    assert "Waiting for your OK:" in text and "`scoutctl changes approve|reject|undo <id>`" in text
+
+
+@pytest.mark.parametrize("args", [["--weekly", "--surface", "slack"], ["--weekly", "--sent"], ["--weeks", "8"]])
+def test_the_digest_commands_the_text_names_exist(args: list[str], tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    result = CliRunner().invoke(
+        scoutctl, ["changes", "digest", *args], env={"SCOUT_DATA_DIR": str(vault), "HOME": str(tmp_path)}
+    )
+    assert result.exit_code == 0, result.output

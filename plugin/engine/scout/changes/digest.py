@@ -4,13 +4,19 @@ Assembled deterministically from the two reports and the work queue; no model ca
 ``build_digest`` returns the v1 document the app's Changes tab and the weekly DM share; ``render_text`` is the plain
 text layout, at most 12 lines, with empty sections left out. Readers never raise.
 
-TODO(changes map step 4, the weekly digest DM): the digest quotes glosses (mistake-pattern and wishlist titles), so
-whatever sends it goes through ``scoutctl kb check-outbound`` first. tests/unit/test_digest_outbound_guard.py fails
-until a sender does."""
+**The weekly message** (spec §9.2). ``weekly_digest`` is the same document over the last full Monday-to-Sunday week,
+and only when a message is owed: Monday to Wednesday, not sent yet (``mark_weekly_sent``), and something to say. A
+run sends it as its own Slack DM (phases/connectors/slack.md).
+
+**Private notes.** The digest quotes text a run wrote (change summaries) and wishlist titles, and either can name a
+private note. ``private_filter`` is what leaves those items out for a shared surface, silently: a place on a list goes
+to the next item, and nothing says one was left out. It sees what ``kb check-outbound`` sees and no more, so whatever
+sends the digest still runs that check (tests/unit/test_digest_outbound_guard.py)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,6 +27,7 @@ from scout.changes.gloss import read_note
 from scout.changes.models import SCHEMA_VERSION
 from scout.changes.report import changes_report, engagement_report
 from scout.changes.settings import read_settings
+from scout.plural import count
 from scout.yaml_safe import load_yaml
 
 MAX_ITEMS = 3
@@ -30,15 +37,24 @@ _PRIORITY = {"high": 0, "medium": 1, "low": 2}
 _OPEN_STATES = frozenset({"open", "in-progress"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _BARS = "▁▂▃▄▅▆▇█"
+# The weekly message is Monday's. A run that finds Monday's never went (a holiday, a laptop that was off) still sends
+# it until Wednesday; after that the next Monday is closer than the last, so that week goes without.
+WEEKLY_DAYS = 3
+WEEKLY_NAME = "changes-weekly.json"
+_WEEKLY_SCHEMA = 1
+
+
+def _shown(_text: str) -> bool:
+    return False
 
 
 def _local_start(day: date, tz: ZoneInfo) -> datetime:
     return datetime.combine(day, time.min, tzinfo=tz)
 
 
-def _wishlist(vault: Path) -> list[dict[str, str]]:
+def _wishlist(vault: Path, hide: Callable[[str], bool]) -> list[dict[str, str]]:
     """Open or in-progress items of ``docs/wishlist/*.md``, high priority first, then oldest; a file that doesn't parse,
-    a symlink or an oversized file is skipped."""
+    a symlink or an oversized file is skipped, and so is an item whose title or slug ``hide`` says to leave out."""
     items: list[tuple[int, str, str, str]] = []
     folder = vault / "docs" / "wishlist"
     for path in sorted(folder.glob("*.md")):
@@ -60,7 +76,13 @@ def _wishlist(vault: Path) -> list[dict[str, str]]:
             (rank, str(meta.get("date", "")), path.stem, title if isinstance(title, str) and title else path.stem)
         )
     items.sort(key=lambda i: (i[0], i[1], i[2]))
-    return [{"slug": slug, "title": title} for _, _, slug, title in items[:MAX_ITEMS]]
+    out: list[dict[str, str]] = []
+    for _, _, slug, title in items:
+        if len(out) == MAX_ITEMS:
+            break
+        if not hide(title) and not hide(slug):
+            out.append({"slug": slug, "title": title})
+    return out
 
 
 def _covers_days(engagement: Mapping | None, first: date, last: date) -> bool:
@@ -87,6 +109,10 @@ def _covers_since(changes: Mapping | None, need: datetime) -> bool:
     return True
 
 
+def _monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
 def build_digest(
     vault: Path,
     env: Mapping[str, str],
@@ -96,23 +122,31 @@ def build_digest(
     owner_vault: Path | None = None,
     changes: Mapping | None = None,
     engagement: Mapping | None = None,
+    last_day: date | None = None,
+    hide: Callable[[str], bool] | None = None,
 ) -> dict:
-    """The digest of the 7 local days ending today (``tz``) against the 7 before; see the module docstring.
+    """The digest of the 7 local days ending ``last_day`` (default today, in ``tz``) against the 7 before; see the
+    module docstring.
 
     Each report is read once. Engagement covers 14 local days; changes reach back far enough to hold a test that was
-    reviewed in the last 7 days (the review window plus 7 days), so "what it learned" can see it.
+    reviewed in those 7 days (the review window plus 7 days), so "what it learned" can see it. What is being tested,
+    a suspect change and what waits for the owner are as of ``now``, whatever ``last_day`` is.
+
+    ``hide`` (:func:`private_filter`) says which texts to leave out; a hidden item takes no place on its list.
 
     ``changes`` and ``engagement`` are those reports already built for ``now`` (``scoutctl changes snapshot`` builds
     all three documents in one process): each is used when it covers the digest's range, rows outside the range are
     left out, and the digest is the same as one built from its own reads. One that doesn't cover it is read again."""
     today = now.astimezone(tz).date()
-    week_start = today - timedelta(days=WEEK - 1)
+    end = today if last_day is None else min(last_day, today)
+    hidden = hide or _shown
+    week_start = end - timedelta(days=WEEK - 1)
     review_days = read_settings(env).review_days
-    engagement_since = today - timedelta(days=2 * WEEK - 1)
-    if not _covers_days(engagement, engagement_since, today):
+    engagement_since = end - timedelta(days=2 * WEEK - 1)
+    if not _covers_days(engagement, engagement_since, end):
         engagement = engagement_report(vault, env, now=now, since=_local_start(engagement_since, tz), tz=tz)
     assert engagement is not None
-    changes_since = _local_start(today - timedelta(days=review_days + WEEK), tz)
+    changes_since = _local_start(end - timedelta(days=review_days + WEEK), tz)
     if not _covers_since(changes, changes_since):
         changes = changes_report(vault, now=now, since=changes_since, env=env, tz=tz, owner_vault=owner_vault)
     assert changes is not None
@@ -125,7 +159,7 @@ def build_digest(
     def worked(first: date) -> int:
         return total(first, "feedback") + total(first, "reliance")
 
-    this, last = worked(week_start), worked(week_start - timedelta(days=WEEK))
+    this, before = worked(week_start), worked(week_start - timedelta(days=WEEK))
     days = [
         {
             "date": (week_start + timedelta(days=i)).isoformat(),
@@ -136,6 +170,9 @@ def build_digest(
         for i in range(WEEK)
     ]
 
+    def in_week(ts: str) -> bool:
+        return week_start <= datetime.fromisoformat(ts).astimezone(tz).date() <= end
+
     # A wider document holds older rows too; the digest reads its own range only.
     rows = [c for c in changes["changes"] if datetime.fromisoformat(c["ts"]) >= changes_since]
     testing_rows = sorted(
@@ -145,26 +182,29 @@ def build_digest(
     shipped_rows = [
         c
         for c in rows  # newest first already
-        if c["id"] not in testing_ids and datetime.fromisoformat(c["ts"]).astimezone(tz).date() >= week_start
+        if c["id"] not in testing_ids and in_week(c["ts"])
     ]
 
-    first, last_day = week_start.isoformat(), today.isoformat()  # ISO dates compare as text
+    first, last = week_start.isoformat(), end.isoformat()  # ISO dates compare as text
     learned_rows = [
         c
         for c in rows
-        if c["test"]["suspect"] or (c["test"]["state"] == "done" and first <= c["test"]["review_on"] <= last_day)
+        if c["test"]["suspect"] or (c["test"]["state"] == "done" and first <= c["test"]["review_on"] <= last)
     ]
     learned_rows.sort(key=lambda c: (c["test"]["review_on"] or "", c["ts"]), reverse=True)
+    testing_rows, shipped_rows, learned_rows = (
+        [c for c in found if not hidden(c["summary"])] for found in (testing_rows, shipped_rows, learned_rows)
+    )
 
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": now.isoformat(),
-        "week_of": (today - timedelta(days=today.weekday())).isoformat(),
+        "week_of": _monday(end).isoformat(),
         "verified": changes["verified"],
         "engagement": {
             "this_week": this,
-            "last_week": last,
-            "change_pct": round((this - last) * 100 / last) if last else None,
+            "last_week": before,
+            "change_pct": round((this - before) * 100 / before) if before else None,
             "feedback": total(week_start, "feedback"),
             "reliance": total(week_start, "reliance"),
         },
@@ -191,19 +231,111 @@ def build_digest(
             }
             for c in learned_rows[:MAX_ITEMS]
         ],
-        "up_next": _wishlist(vault),
+        "up_next": _wishlist(vault, hidden),
         "needs_ok": sum(1 for n in changes["needs_ok"] if n["state"] == "awaiting-ok"),
         # Governance changes a run made this week without the owner's OK and that still stand (scout.changes
         # .backstop; one a later commit undid is not counted, as the Changes tab leaves it out); null when git
         # couldn't say.
         "bypassed": None
         if changes.get("governance_bypassed") is None
-        else sum(
-            1
-            for b in changes["governance_bypassed"]
-            if not b.get("undone") and datetime.fromisoformat(b["ts"]).astimezone(tz).date() >= week_start
-        ),
+        else sum(1 for b in changes["governance_bypassed"] if not b.get("undone") and in_week(b["ts"])),
     }
+
+
+# --- the weekly message ----------------------------------------------------------------------------------------------
+
+
+def private_filter(vault: Path, surface: str) -> Callable[[str], bool]:
+    """Whether a text may not go to ``surface``: it names or links a private note, as ``kb check-outbound`` judges it.
+
+    Nothing is hidden for an owner-only surface; an unknown one is shared. Raises ``SharedReadsUnreadable`` when the
+    record of notes shared with the owner can't be read: the filter can't say what it covers."""
+    from scout.kb.outbound import find_mentions, outbound_terms
+
+    terms = outbound_terms(vault, surface)
+    if terms is None:
+        return _shown
+    return lambda text: bool(find_mentions(text, terms, allow_markers=False))
+
+
+def _weekly_path(vault: Path) -> Path:
+    return vault / ".scout-logs" / WEEKLY_NAME
+
+
+def weekly_week(now: datetime, tz: ZoneInfo) -> date:
+    """The Monday of the last full week before ``now``: the week a message sent now is about."""
+    return _monday(now.astimezone(tz).date()) - timedelta(days=WEEK)
+
+
+def weekly_sent(vault: Path) -> date | None:
+    """The Monday of the newest week whose message went out, or None. Never raises: unreadable is none."""
+    try:
+        data = json.loads(_weekly_path(vault).read_text(encoding="utf-8"))
+        return date.fromisoformat(data["week_of"]) if data["schema"] == _WEEKLY_SCHEMA else None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def mark_weekly_sent(vault: Path, *, now: datetime, tz: ZoneInfo) -> None:
+    """Record that the last full week's message went out. Run-writable on purpose, as ``changes announced`` is: forging
+    it only hides or repeats one message, and the Changes tab shows the same digest. OSError when it didn't save."""
+    from scout.changes.store import atomic_write_json
+
+    if not atomic_write_json(
+        _weekly_path(vault), {"schema": _WEEKLY_SCHEMA, "week_of": weekly_week(now, tz).isoformat()}
+    ):
+        raise OSError(f"{WEEKLY_NAME}: could not save")
+
+
+def _says_something(doc: Mapping) -> bool:
+    """Whether the week holds anything but the queue and ignored messages: a DM that says only those is itself noise.
+    An owner who stopped using Scout still gets one, since the week before had engagement."""
+    eng = doc["engagement"]
+    lists = (doc["testing"], doc["shipped"], doc["learned"])
+    return bool(any(lists) or eng["this_week"] or eng["last_week"] or doc["needs_ok"] or doc["bypassed"])
+
+
+def weekly_digest(
+    vault: Path,
+    env: Mapping[str, str],
+    *,
+    now: datetime,
+    tz: ZoneInfo,
+    owner_vault: Path | None = None,
+    hide: Callable[[str], bool] | None = None,
+) -> dict | None:
+    """The digest of the last full Monday-to-Sunday week when its message is owed now, else None. Whether it went out
+    is read from ``owner_vault``, the installed vault, where the runs keep ``.scout-logs/``.
+
+    A DM sent in that week's last hours isn't ignored yet (48 h), so noise can still grow by it afterwards."""
+    week = weekly_week(now, tz)
+    if now.astimezone(tz).date().weekday() >= WEEKLY_DAYS or (weekly_sent(owner_vault or vault) or date.min) >= week:
+        return None
+    doc = build_digest(
+        vault, env, now=now, tz=tz, owner_vault=owner_vault, last_day=week + timedelta(days=WEEK - 1), hide=hide
+    )
+    return doc if _says_something(doc) else None
+
+
+def trend_report(vault: Path, env: Mapping[str, str], *, now: datetime, tz: ZoneInfo, weeks: int) -> dict:
+    """An engagement document wide enough for ``weeks`` weeks of trend and for the digest itself (two weeks)."""
+    first = now.astimezone(tz).date() - timedelta(days=max(weeks, 2) * WEEK - 1)
+    return engagement_report(vault, env, now=now, since=_local_start(first, tz), tz=tz)
+
+
+def weekly_trend(engagement: Mapping, *, weeks: int) -> list[int]:
+    """Engagement in each of the last ``weeks`` 7-day spans of an engagement document, oldest first; the newest ends
+    on the document's last day, so it is the digest's own "this week"."""
+    days = [d["feedback"] + d["reliance"] for d in engagement["days"]][-weeks * WEEK :]
+    return [sum(days[i : i + WEEK]) for i in range(0, len(days), WEEK)]
+
+
+def trend_line(totals: list[int]) -> str:
+    """One line under the digest: a bar per week, oldest first. "" when there was no engagement to draw."""
+    return f"  {_sparkline(totals)}  your engagement, last {count(len(totals), 'week')}" if any(totals) else ""
+
+
+# --- text ------------------------------------------------------------------------------------------------------------
 
 
 def _arrow(delta: int) -> str:

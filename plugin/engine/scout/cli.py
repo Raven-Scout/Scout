@@ -859,6 +859,21 @@ def _changes_document(command: str, since: str, build: Callable[..., dict], *, i
     typer.echo(_json.dumps(build(vault, now, cutoff)))
 
 
+def _refuse_partial_reader(vault: Path, command: str) -> None:
+    """Exit 3 unless the reader sees the whole vault (owner, or a run) or ``vault`` holds only its own view already."""
+    import os
+
+    from scout.delegate_view import is_mirror
+    from scout.kb.privacy import FULL_READERS
+    from scout.kb.reader import resolve_reader
+
+    who = resolve_reader(None, os.environ)
+    if who in FULL_READERS or is_mirror(vault):
+        return
+    typer.echo(f"scoutctl {command}: refused: {who} may not see all it quotes", err=True)
+    raise typer.Exit(code=3)
+
+
 @changes_app.callback()
 def cli_changes(
     ctx: typer.Context,
@@ -932,29 +947,79 @@ def cli_engagement(
 @changes_app.command("digest")
 def cli_changes_digest(
     json_out: bool = typer.Option(False, "--json", help="Emit the versioned JSON document the app reads."),
+    surface: str | None = typer.Option(
+        None,
+        "--surface",
+        help="Where it will be sent (slack): leaves out every item that names a private note, and doesn't say so. "
+        "With --weekly, slack unless you name another. Without it, the digest is for the owner's own screen.",
+    ),
+    weekly: bool = typer.Option(
+        False,
+        "--weekly",
+        help="The weekly message: the last full Monday-to-Sunday week. Prints nothing when none is owed (it went "
+        "out, it is Thursday or later, or the week was empty).",
+    ),
+    sent: bool = typer.Option(False, "--sent", help="With --weekly: record that the message went out. Prints nothing."),
+    weeks: int = typer.Option(0, "--weeks", min=0, max=26, help="Add a line with this many weeks of engagement."),
 ) -> None:
-    """'What Scout is working on': this week's engagement, tests, shipped changes and what is next."""
+    """'What Scout is working on': this week's engagement, tests, shipped changes and what is next.
+
+    Refused (exit 3) for a reader that doesn't see the whole vault, such as a delegate: change summaries and
+    wishlist titles can name notes it may not see. A delegate's own mirror holds only its view, so it runs there."""
     import json as _json
     import os
     from datetime import UTC
     from datetime import datetime as _dt
 
     from scout import paths as _paths
-    from scout.changes.digest import build_digest, render_text
+    from scout.changes import digest as d
     from scout.changes.vault import installed_vault
     from scout.config import resolve_timezone
+    from scout.kb.shared_reads import SharedReadsUnreadable
 
+    def fail(message: str, code: int = 2) -> NoReturn:
+        typer.echo(f"scoutctl changes digest: {message}", err=True)
+        raise typer.Exit(code=code) from None
+
+    if sent and (not weekly or json_out or weeks or surface):
+        fail("--sent goes with --weekly alone")
+    if weeks and (weekly or json_out):
+        fail("--weeks adds a line to the plain digest; it doesn't go with --weekly or --json")
     try:
         vault = _paths.data_dir()
         owner = installed_vault(os.environ)
     except ValueError as e:  # no home directory to find the vault from
-        typer.echo(f"scoutctl changes digest: {e}", err=True)
-        raise typer.Exit(code=2) from None
+        fail(str(e))
     if not vault.is_dir():
-        typer.echo("scoutctl changes digest: vault directory missing", err=True)
-        raise typer.Exit(code=2)
-    doc = build_digest(vault, os.environ, now=_dt.now(UTC), tz=resolve_timezone(vault), owner_vault=owner)
-    typer.echo(_json.dumps(doc) if json_out else render_text(doc))
+        fail("vault directory missing")
+    _refuse_partial_reader(vault, "changes digest")
+    now, tz = _dt.now(UTC), resolve_timezone(vault)
+    if sent:
+        try:
+            d.mark_weekly_sent(owner, now=now, tz=tz)
+        except OSError as e:
+            fail(str(e))
+        return
+    where = surface or ("slack" if weekly else None)
+    try:
+        hide = d.private_filter(vault, where) if where else None
+    except SharedReadsUnreadable as e:
+        fail(str(e))
+    if weekly:
+        owed = d.weekly_digest(vault, os.environ, now=now, tz=tz, owner_vault=owner, hide=hide)
+        if owed is None:
+            return
+        doc = owed
+    else:
+        trend = d.trend_report(vault, os.environ, now=now, tz=tz, weeks=weeks) if weeks else None
+        doc = d.build_digest(vault, os.environ, now=now, tz=tz, owner_vault=owner, engagement=trend, hide=hide)
+    text = d.render_text(doc)
+    if weeks and trend is not None and (line := d.trend_line(d.weekly_trend(trend, weeks=weeks))):
+        text = f"{text}\n{line}"
+    if hide is not None and hide(text):
+        # Each item passed alone, so a name runs over two lines or is one of the digest's own words.
+        fail("the text would name a private note on that surface, so nothing was printed", code=1)
+    typer.echo(_json.dumps(doc) if json_out else text)
 
 
 @changes_app.command("snapshot")

@@ -471,6 +471,16 @@ Up next
 Needs your OK (1) — open the Changes tab
 ```
 
+**The weekly message, as built** (`scoutctl changes digest --weekly`):
+
+- It is about the last full Monday-to-Sunday week, so no run compares a half-finished day with a whole one, and each
+  change is in one week's message only.
+- A briefing or consolidation sends it after the wrap DM: on Monday, or by Wednesday if Monday's never went. After that
+  the week goes without. `.scout-logs/changes-weekly.json` records the week last sent.
+- A week with no change, no use of Scout and nothing waiting sends nothing.
+- It goes to Slack only, where the vault's wrap goes there. Items that name a private note are left out, and nothing
+  says so; the outbound-draft step still checks the text.
+
 ## 11. What gets removed
 
 - **App:** the Proposals sidebar item and `apps/macos/Scout/Proposals/` with its tests; the

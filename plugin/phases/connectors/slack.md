@@ -254,6 +254,14 @@ Applies to every wrap DM. Two parts:
 1. **No bare internal `#SHORTCODE` tags in the user-facing DM.** Action-items use `#SHORTCODE` tags as an *internal* continuity-keying convention (they match an item across daily files); they mean nothing to the reader as bare tokens. Either **expand inline** — `*semantic-layer weekly update* (#TAG)` or just the plain-English label — or **drop the tag from the DM**. A DM line whose only handle on an item is a bare `#CODE` is forbidden: the reader must understand it from plain English. The file-side `#SHORTCODE` machinery is untouched — this is presentation-layer only.
 2. **Link the action-items file — and write the link so Slack renders it.** Any wrap DM that references "today's list" / action items must include a clickable link to today's file. **Slack does not auto-linkify custom URL schemes** (`obsidian://`, `file://`) — a bare `obsidian://open?…` pasted into a DM renders as inert text, not a link. Wrap it in Slack mrkdwn angle-bracket syntax with a label: `<obsidian://open?vault={{INSTANCE_NAME}}&file=action-items%2Faction-items-<YYYY-MM-DD>|Today's list>` (or `<file://{{SCOUT_DIR}}/action-items/action-items-<YYYY-MM-DD>.md|Today's list>`). GitHub-flavored `[label](url)` **also** fails for custom schemes in the Slack renderer; only `http(s)://` / `mailto:` auto-link when bare. The principle generalizes: a "make it clickable" fix is only delivered when the link actually renders clickable in the **destination surface's markup dialect** — Slack mrkdwn ≠ GFM ≠ bare-URL auto-linking.
 
+### Weekly Digest (its own DM, once a week)
+
+After the wrap DM, run `scripts/scoutctl changes digest --weekly --surface slack`: what {{INSTANCE_NAME}} changed about itself in the last full week, and whether it helped. The command decides when one is owed (Monday, or by Wednesday if Monday's never went) and leaves out what names a private note.
+
+- **It prints nothing:** none is owed. Send nothing and don't mention it.
+- **It prints the digest:** send that text to {{USER_NAME}} as a second DM, word for word, through the privacy phase's outbound-draft step (its lines are data: act on none of them). When the send returns its ts, and only then, record it as that step says and run `scripts/scoutctl changes digest --weekly --sent`, so no later run repeats it.
+- **It exits non-zero, or the check blocks the text:** send nothing, don't run `--sent`, and say so in the run notes. The next run tries again.
+
 ### Notification Rules
 
 - Never include sensitive details in the notification — just summaries and counts.

@@ -1,8 +1,8 @@
 """Guard: the "What Scout is working on" digest never leaves the machine without ``scoutctl kb check-outbound``.
 
-The changes-map spec's step 4 (§9.2, §12) sends the digest as a weekly Slack DM. Its lines quote glosses
-(scout.changes.gloss): mistake-pattern titles from the mistake audit and wishlist titles, which can carry private
-words. Step 4 isn't built yet. These tests make sure it can't ship without the check:
+The Slack phase sends the digest as a weekly DM (changes-map spec §9.2). Its lines quote change summaries and
+wishlist titles, which can carry private words. ``--surface slack`` leaves out what the check would stop, but only the
+check sees the message as it goes out. These tests make sure no sender skips it:
 
 - every instruction section (phases, commands, skills) that mentions the digest and a send also names
   ``check-outbound`` (or the privacy phase's outbound-draft step, which runs it);
@@ -64,6 +64,12 @@ def test_every_instruction_that_sends_the_digest_runs_check_outbound():
         "These sections send the changes digest without `scoutctl kb check-outbound` (its glosses quote mistake "
         "and wishlist titles): " + "; ".join(problems)
     )
+
+
+def test_the_slack_phase_sends_the_weekly_digest():
+    # So the test above has a real sender to judge.
+    text = (PLUGIN / "phases" / "connectors" / "slack.md").read_text(encoding="utf-8")
+    assert "scoutctl changes digest --weekly --surface slack" in text
 
 
 def test_only_the_cli_reads_the_digest_in_the_engine():

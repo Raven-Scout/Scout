@@ -1,6 +1,6 @@
 ---
 name: scout-status
-description: Show the current state of your Scout installation — config, last runs, KB health, changes waiting for your OK, and wishlist status.
+description: Show the current state of your Scout installation — config, last runs, KB health, what Scout is working on, and changes waiting for your OK.
 ---
 
 # Scout Status Dashboard
@@ -115,13 +115,15 @@ Scout changes its own instructions directly; only a governance change (one to wh
 
 If the output contains `CHANGES_UNAVAILABLE`, report the changes map as unavailable. If an older vault still has `SCOUT_DIR/dreaming-proposals.md`, also count its proposals with status `Approved` that aren't `Applied`: runs still apply those.
 
-### 3d. Wishlist
+### 3d. What Scout Is Working On
 
-Read every `*.md` file in `SCOUT_DIR/docs/wishlist/` (if the directory exists), not its `progress/` folder, which holds each item's progress log. Each file is one item with YAML frontmatter — the `status:` field is the state (`open` | `in-progress` | `done` | `dropped`).
+With `$SCOUTCTL` resolved as in 3c:
 
-Collect the active items: `status: open` (new) and `status: in-progress`. Exclude `done` and `dropped`.
+```bash
+SCOUT_DATA_DIR="$SCOUT_DIR" "$SCOUTCTL" changes digest --weeks 8 || echo "DIGEST_UNAVAILABLE"
+```
 
-Count `open` vs `in-progress` so the dashboard can report e.g. "3 new, 2 in progress."
+It prints the digest as finished text: engagement and noise this week, what is being tested, what shipped, what was learned and what is next in the queue, then one line of 8 weekly bars. Keep it as printed. The queue it draws on is `docs/wishlist/` (not its `progress/` folder).
 
 ### 3e. Scheduler Health (macOS only)
 
@@ -368,40 +370,31 @@ If all files are up to date:
 
 ---
 
-### Waiting for Your OK
+### What Scout Is Working On
 
-List each governance change waiting in the Changes tab, and each suspect change:
+Show the digest from 3d exactly as printed, in a code block:
+
+```
+  What Scout is working on — week of Nov 16
+  Your engagement: 41 this week (↑ 12% vs last), noise 6 (↓ 2)
+    ▁▂▃▅▄▆█  feedback 18 · sessions that used Scout 23
+  Testing now (1)
+    • Re-checks pull-request status live before reporting it — 9 days left
+  Up next
+    • Teach the Gmail check to say when it may have missed a thread
+    ▂▃▃▄▅▅▆█  your engagement, last 8 weeks
+```
+
+If it was unavailable (`DIGEST_UNAVAILABLE`), show `  Digest unavailable.`
+
+Below it, only when 3c found something, name each governance change that waits and each suspect change:
 
 ```
   • Waiting for your OK: Let dreaming retire stale wishlist items — You asked for this
   • Suspect: Shorter morning briefing — A test found it may have hurt
 ```
 
-Tell the user they can approve, reject or undo these in the Mac app's Changes tab, or with `scoutctl changes approve|reject|undo <id>`.
-
-If none:
-
-```
-  Nothing waiting for your OK.
-```
-
----
-
-### Wishlist
-
-If there are active (non-done) wishlist items, list them:
-
-```
-  • [in-progress] Sharing the Scout skill with others internally
-  • Custom GUI and TUI for working through action items
-  • ...
-```
-
-If all items are done or the directory is empty or doesn't exist:
-
-```
-  Wishlist is clear.
-```
+Tell the user they can approve, reject or undo these in the Mac app's Changes tab, or with `scoutctl changes approve|reject|undo <id>`. When 3c found nothing, add nothing.
 
 ---
 
