@@ -614,6 +614,7 @@ REVIEWED: dict[str, str] = {
     "scout/jsonl_log.py::_open::os.open": "O_NOFOLLOW | O_NONBLOCK, link or non-file replaced, O_EXCL recreate",
     "scout/safe_write.py::open_read::os.open": "O_RDONLY | O_NONBLOCK (O_NOFOLLOW unless asked): a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
+    "scout/scripts/cli_reference.py::main::write_text": _RELEASE,  # docs/reference/cli/ (#1133)
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,
     "scout/scripts/env_reference.py::main::write_text": _RELEASE,  # docs/reference/environment.md (#943)
     "scout/scripts/privacy_snapshot.py::write_snapshot::write_text": _RELEASE,
