@@ -1,4 +1,4 @@
-"""Bootstrap pipeline — install/upgrade orchestrator for /scout-setup and /scout-update.
+"""Bootstrap pipeline — install/upgrade orchestrator for setup and /scout-update.
 
 8 stages, behavior varies by command:
 1. Pre-flight       — vault state checks, lock acquisition
@@ -33,6 +33,7 @@ from scout.errors import ConfigError, LabError
 from scout.lab import migration as lab_migration
 from scout.lab import ops as lab_ops
 from scout.lab.model import owner_handle
+from scout.paths import SETUP_HINT
 from scout.plural import noun
 from scout.scripts import brain_merge, brain_overlay, vault_drift
 from scout.scripts.bootstrap_doctor import DoctorReport, run_doctor
@@ -71,7 +72,7 @@ class BootstrapConfig:
     connector_inputs: dict[str, str]
     skip_jobs: bool = False
     managed_by: str = "unknown"
-    # Install-time auto-update preference from /scout-setup. None = not asked:
+    # Install-time auto-update preference from setup. None = not asked:
     # leave scout-config.yaml's auto_update block untouched.
     auto_update: bool | None = None
     # scout-config.yaml's notify.wrap_channels: which enabled wrap channels
@@ -1560,7 +1561,7 @@ def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
     """Run the upgrade pipeline. Refuses if no vault, an interrupted install, or a legacy (pre-Plan-8) vault."""
     _refuse_interrupted_install(cfg.vault)
     if not _vault_exists(cfg.vault):
-        raise FileNotFoundError(f"no vault at {cfg.vault} — run /scout-setup instead.")
+        raise FileNotFoundError(f"no vault at {cfg.vault} — {SETUP_HINT}.")
     if _is_legacy_vault(cfg.vault):
         raise RuntimeError(
             f"legacy vault detected at {cfg.vault} (no scout-config.yaml). "
@@ -1643,7 +1644,7 @@ def migrate_legacy(cfg: BootstrapConfig) -> MigrateLegacyResult:
     _refuse_interrupted_install(cfg.vault)
     if not (cfg.vault / ".scout-state").exists():
         raise FileNotFoundError(
-            f"no vault at {cfg.vault} (no .scout-state/ directory) — run /scout-setup for a fresh install."
+            f"no vault at {cfg.vault} (no .scout-state/ directory) — {SETUP_HINT} for a fresh install."
         )
     if (cfg.vault / "scout-config.yaml").exists():
         raise FileExistsError(

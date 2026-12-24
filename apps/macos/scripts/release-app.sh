@@ -339,14 +339,7 @@ NOTES="$BUILD_DIR/release-notes.md"
   echo
   echo "Open the app, press ⌘, to open Settings. Fill in your Linear workspace and author name so deep-links and comment authorship work correctly."
   echo
-  echo "The app expects a Scout instance at \`~/Scout\`. If you don't have one yet, install the plugin into Claude Code first:"
-  echo
-  echo '```'
-  echo "claude plugin marketplace add Raven-Scout/Scout"
-  echo "claude plugin install scout@scout-plugin"
-  echo '```'
-  echo
-  echo "Then run \`/scout-setup\`."
+  echo "If this Mac has no Scout folder yet, the app sets one up when you first open it."
 } > "$NOTES"
 
 # gh otherwise infers the repo from the caller's cwd; pin it to origin's repo so
