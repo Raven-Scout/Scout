@@ -14,6 +14,10 @@ struct KnowledgeBaseView: View {
     /// A note another tab asked for (`AppState.requestOpenKBNote`), opened
     /// once the index is built, then cleared.
     var pendingNote: Binding<String?> = .constant(nil)
+    /// The path of a note whose connections another tab asked for
+    /// (`AppState.requestKBConnections`), mapped once the index is built, then
+    /// cleared.
+    var pendingConnections: Binding<String?> = .constant(nil)
     /// Privacy labels for the tree's lock badge (#453); nil shows no badges.
     var privacy: KBPrivacyLabelService? = nil
     /// Opens the Lab tab, from a Lab page's read-only notice (`KBLabPages`).
@@ -93,12 +97,20 @@ struct KnowledgeBaseView: View {
             // A return to a tree already loaded and watched reads nothing.
             service.load()
             openPendingNote()
+            openPendingConnections()
         }
-        .onChange(of: service.state) { _, _ in openPendingNote() }
+        .onChange(of: service.state) { _, _ in
+            openPendingNote()
+            openPendingConnections()
+        }
         .onChange(of: pendingNote.wrappedValue) { _, _ in openPendingNote() }
+        .onChange(of: pendingConnections.wrappedValue) { _, _ in openPendingConnections() }
         // A request still waiting on the index when the user leaves is
         // dropped, so it can't fire on some later visit.
-        .onDisappear { pendingNote.wrappedValue = nil }
+        .onDisappear {
+            pendingNote.wrappedValue = nil
+            pendingConnections.wrappedValue = nil
+        }
     }
 
     /// Whether the tree shows its loading state: the first scan hasn't
@@ -307,6 +319,18 @@ struct KnowledgeBaseView: View {
     }
 
     // MARK: - Actions
+
+    /// Shows the requested note's connections when the index can say where it
+    /// is. A note that has gone since leaves the page on its overview.
+    private func openPendingConnections() {
+        guard let target = pendingConnections.wrappedValue else { return }
+        switch KBNoteRequest.outcome(target: target, state: service.state, resolve: service.resolveWikilink) {
+        case .wait: return
+        case .open(let path): showConnections(of: path)
+        case .fallback: break
+        }
+        pendingConnections.wrappedValue = nil
+    }
 
     /// Opens the requested note when the index can say where it is; a note
     /// the KB can't resolve opens in Obsidian, as entity chips used to.

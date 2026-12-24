@@ -38,6 +38,9 @@ final class AppState: ObservableObject {
     /// A KB note another tab asked the Knowledge Base to open, by wikilink
     /// target; the KB clears it once handled (Raven-Scout/Scout#295).
     @Published var pendingKBNote: String? = nil
+    /// The path of a note whose connections another tab asked the Knowledge
+    /// Base to map; the KB clears it once handled.
+    @Published var pendingKBConnections: String? = nil
     @Published private(set) var firingSlotKeys: Set<String> = []
     @Published private(set) var urgentActionCount: Int = 0
     /// Sessions that need you — the Sessions sidebar badge. Forwarded from
@@ -1259,6 +1262,13 @@ final class AppState: ObservableObject {
     /// (an action item's entity chip, Raven-Scout/Scout#295).
     func requestOpenKBNote(_ target: String) {
         pendingKBNote = target
+        requestedSidebar = .knowledgeBase
+    }
+
+    /// Switch to the Knowledge Base and show the map on the note at `path`
+    /// (a note's "Connections", from the Lab).
+    func requestKBConnections(_ path: String) {
+        pendingKBConnections = path
         requestedSidebar = .knowledgeBase
     }
 

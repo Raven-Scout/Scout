@@ -234,7 +234,7 @@ struct LabExperimentRow: View {
 }
 
 /// One entry of "What changed": its day, what happened, a verdict when it has one, and what
-/// it found. With a `ref` the label opens that note in the Knowledge Base.
+/// it found, then links to the notes behind it. With a `ref` the label opens that note.
 struct LabChangeRow: View {
     let line: LabChangeLine
     let now: Date
@@ -270,6 +270,21 @@ struct LabChangeRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
+                if !line.refs.isEmpty { reading }
+            }
+        }
+    }
+
+    /// "Read:" and the notes behind the entry, each by its title.
+    private var reading: some View {
+        FlowLayout(spacing: 8, lineSpacing: 4) {
+            Text(LabListCopy.read)
+                .font(DS.font(.label))
+                .foregroundStyle(DS.Ink.p3)
+            ForEach(Array(line.refs.enumerated()), id: \.offset) { _, ref in
+                Button(ref.title) { open(ref.path) }
+                    .buttonStyle(.ds(.link, size: .small))
+                    .accessibilityLabel("Open \(ref.title)")
             }
         }
     }
@@ -277,9 +292,9 @@ struct LabChangeRow: View {
     @ViewBuilder
     private var label: some View {
         if let ref = line.ref {
-            Button(line.label) { open(LabThreadModel.noteName(ref)) }
+            Button(line.label) { open(ref) }
                 .buttonStyle(.ds(.link, size: .small))
-                .accessibilityLabel("Open \(line.label) in the Knowledge Base")
+                .accessibilityLabel("Open \(line.label)")
         } else {
             InlineMarkdownText(line.label)
                 .font(DS.font(.body, weight: .medium))
@@ -300,9 +315,9 @@ struct LabRunningRow: View {
                 .frame(minWidth: 84, alignment: .leading)
             let label = LabThreadModel.runningLabel(item)
             if let ref = item.ref {
-                Button(label) { open(LabThreadModel.noteName(ref)) }
+                Button(label) { open(ref) }
                     .buttonStyle(.ds(.link, size: .small))
-                    .accessibilityLabel("Open \(item.title) in the Knowledge Base")
+                    .accessibilityLabel("Open \(item.title)")
             } else {
                 Text(label)
                     .font(DS.font(.body, weight: .medium))
@@ -317,19 +332,28 @@ struct LabRunningRow: View {
     }
 }
 
-/// One source: the note by a readable name, which opens it in the Knowledge Base, and why
-/// it counts.
+/// One source: the note by its title (else a readable name), which opens it, the day it is
+/// as of, and why it counts.
 struct LabSourceRow: View {
     let evidence: LabEvidence
-    let open: () -> Void
+    let now: Date
+    let open: (String) -> Void
 
     var body: some View {
-        let name = LabThreadModel.sourceName(evidence.target)
+        let name = evidence.title ?? LabThreadModel.sourceName(evidence.target)
         VStack(alignment: .leading, spacing: 2) {
-            Button(name, action: open)
-                .buttonStyle(.ds(.link, size: .small))
-                .accessibilityLabel("Open \(name) in the Knowledge Base")
-                .help(evidence.target)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Button(name) { open(evidence.path ?? evidence.target) }
+                    .buttonStyle(.ds(.link, size: .small))
+                    .accessibilityLabel("Open \(name)")
+                    .help(evidence.target)
+                if let day = LabListModel.relativeDay(evidence.asOf, now: now) {
+                    Text(day)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p4)
+                        .fixedSize()
+                }
+            }
             if !evidence.why.trimmingCharacters(in: .whitespaces).isEmpty {
                 InlineMarkdownText(evidence.why)
                     .font(DS.font(.label))

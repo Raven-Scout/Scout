@@ -195,11 +195,14 @@ struct MainWindowView: View {
                 .environmentObject(appState.changesDecisions)
                 .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
         case .lab:
-            LabListView()
+            LabListView(privacy: appState.knowledgeBasePrivacy)
                 .environmentObject(appState.labService)
-                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
+                .environmentObject(appState.knowledgeBaseService)
+                .environmentObject(appState.knowledgeBaseWriterBox)
         case .knowledgeBase:
-            KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy,
+            KnowledgeBaseView(pendingNote: $appState.pendingKBNote,
+                              pendingConnections: $appState.pendingKBConnections,
+                              privacy: appState.knowledgeBasePrivacy,
                               openLab: { [appState] in appState.requestedSidebar = .lab })
                 .environmentObject(appState.knowledgeBaseService)
                 .environmentObject(appState.knowledgeBaseWriterBox)

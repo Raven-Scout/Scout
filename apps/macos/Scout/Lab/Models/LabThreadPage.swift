@@ -15,7 +15,7 @@ nonisolated struct LabChangeLine: Equatable, Sendable {
     let headline: String?
     /// A study's pre-registered outcome (PASS, FAIL, KILL, MIXED).
     let verdict: String?
-    /// The note it opens in the Knowledge Base, when it has one.
+    /// The note its label opens, by path, when it has one.
     let ref: String?
     /// Its other notes: `ref` is left out, since the label already links it.
     var refs: [LabNoteRef] = []

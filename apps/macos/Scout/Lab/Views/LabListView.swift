@@ -30,18 +30,26 @@ nonisolated enum LabListCopy {
     static let back = "Back"
     static let next = "Next"
     static let done = "Done"
+    // Notes opened inside the Lab (`LabReadingPane`).
+    static let openInKB = "Open in Knowledge Base"
+    static let noteMissing = "This note doesn't exist yet"
+    /// Before the links to the notes behind a finding.
+    static let read = "Read:"
 }
 
 /// The Lab tab: Scout's research threads, grouped (`LabListModel.groups`), on
 /// the left, and the chosen thread on the right. With no thread chosen the right
 /// side shows the newest findings (`LabFindingsPane`). Everything it shows comes
-/// from `scoutctl lab` through `LabService`; it never reads a lab file.
+/// from `scoutctl lab` through `LabService`; it never reads a lab file. A link to a
+/// note opens it over the right side (`LabReadingPane`).
 struct LabListView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var knowledgeBase: KnowledgeBaseService
     @Environment(\.undoManager) private var undoManager
-    /// The chosen thread's slug.
-    @State var selection: String?
+    /// The chosen thread and the pages open over it.
+    @StateObject private var reader: LabReader
+    private let privacy: KBPrivacyLabelService?
     /// Approve and Decline on the proposal cards: where each answer stands.
     @StateObject private var answers = LabProposalAnswers()
     @State private var collapsed: Set<LabGroup> = Set(LabGroup.allCases.filter(Self.startsCollapsed))
@@ -54,8 +62,15 @@ struct LabListView: View {
     @State private var walkthroughRequested = false
 
     /// `initialSelection` lets tests render the page with a thread open.
-    init(initialSelection: String? = nil) {
-        _selection = State(initialValue: initialSelection)
+    /// `privacy` gives a note opened here the lock the Knowledge Base shows on it.
+    init(initialSelection: String? = nil, privacy: KBPrivacyLabelService? = nil) {
+        self.init(reader: LabReader(base: initialSelection), privacy: privacy)
+    }
+
+    /// Tests pass their own reader, to follow links and see where they lead.
+    init(reader: @autoclosure @escaping () -> LabReader, privacy: KBPrivacyLabelService? = nil) {
+        _reader = StateObject(wrappedValue: reader())
+        self.privacy = privacy
     }
 
     /// Closed and rejected threads are history: their group opens on request.
@@ -74,12 +89,19 @@ struct LabListView: View {
                 listColumn
                     .frame(minWidth: 280, idealWidth: 340, maxWidth: 380, maxHeight: .infinity)
                 Rectangle().fill(DS.Rule.soft).frame(width: 0.5)
-                detailColumn
+                LabReadingPane(reader: reader, privacy: privacy) { isShown in detailColumn(isShown: isShown) }
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Paper.base)
+        // Every link in the Lab takes one route: over the page it was clicked on.
+        .environment(\.openKBNote, StableAction { [reader, knowledgeBase] in reader.follow($0, in: knowledgeBase) })
+        .environment(\.kbWikilinkHandler, { [reader, knowledgeBase] in reader.handleWikilink($0, in: knowledgeBase) })
+        // The Lab may be the first page opened: links need the note index.
+        .onAppear { knowledgeBase.load() }
+        .onChange(of: knowledgeBase.state) { _, _ in reader.resume(in: knowledgeBase) }
+        .onChange(of: lab.list?.threads.map(\.slug) ?? []) { old, new in reader.listChanged(from: old, to: new) }
         // Choosing a thread closes the walkthrough.
         .onChange(of: selection) { _, chosen in
             if chosen != nil { walkthroughRequested = false }
@@ -105,6 +127,9 @@ struct LabListView: View {
         return nil
     }
 
+    /// The chosen thread's slug.
+    private var selection: String? { reader.base }
+
     // MARK: - Header
 
     private var header: some View {
@@ -127,7 +152,7 @@ struct LabListView: View {
     /// Opens the walkthrough at step 1, in place of the findings or any open thread.
     private var howItWorksLink: some View {
         Button(LabListCopy.howItWorks) {
-            selection = nil
+            reader.choose(nil)
             walkthroughStep = 0
             walkthroughRequested = true
         }
@@ -167,7 +192,7 @@ struct LabListView: View {
             .keyboardListNavigation(
                 when: listFocused,
                 ids: { Self.keyboardOrder(groups, collapsed: collapsed) },
-                selection: $selection,
+                selection: Binding(get: { reader.base }, set: { reader.choose($0) }),
                 announce: { slug in Self.rowTitle(slug, in: groups) }
             ) { slug in
                 proxy.scrollTo(slug)
@@ -281,7 +306,7 @@ struct LabListView: View {
         let isSelected = selection == row.id
         return VStack(alignment: .leading, spacing: 10) {
             Button {
-                selection = row.id
+                reader.choose(row.id)
                 listFocused = true
             } label: {
                 LabRowView(row: row, fullQuestion: true)
@@ -296,7 +321,7 @@ struct LabListView: View {
                 state: answers.state(row.id),
                 onAnswer: { answerProposal(row.id, $0) },
                 onRead: {
-                    selection = row.id
+                    reader.choose(row.id)
                     listFocused = true
                 },
                 onDismiss: { answers.dismiss(row.id) })
@@ -325,7 +350,7 @@ struct LabListView: View {
     private func rowButton(_ row: LabRow, ringed: Bool) -> some View {
         let isSelected = selection == row.id
         return Button {
-            selection = row.id
+            reader.choose(row.id)
             // In the click's own action, so the arrow keys then move from this row
             // (see `SchedulesMasterTable.row`).
             listFocused = true
@@ -363,15 +388,17 @@ struct LabListView: View {
 
     // MARK: - Detail
 
+    /// `isShown` is false while a note or another thread is open over it.
     @ViewBuilder
-    private var detailColumn: some View {
+    private func detailColumn(isShown: Bool) -> some View {
         // Any selection opens its page, even once the thread has left the list:
         // the page then reads "gone" with a way back (Review Focus 4).
         if let selection {
             // A thread read before opens at once from the kept copy; the page refreshes behind it.
             LabThreadView(slug: selection,
                           initialPhase: LabThreadRefresh.openingPhase(cached: lab.cachedThread(selection)),
-                          onBack: { self.selection = nil })
+                          onBack: { reader.choose(nil) },
+                          isShown: isShown)
                 .id(selection)
         } else if showsWalkthrough {
             ScrollView {
@@ -393,7 +420,7 @@ struct LabListView: View {
     /// chosen row is on screen.
     private func openFromFindings(_ slug: String) {
         if let group = Self.group(of: slug, in: groups) { collapsed.remove(group) }
-        selection = slug
+        reader.choose(slug)
     }
 
     /// The group `slug`'s row is drawn in; nil for a thread that has left the list.

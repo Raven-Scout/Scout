@@ -95,7 +95,9 @@ struct LabListViewTests {
                 LabListView(initialSelection: selection)
                     .environmentObject(lab)
                     .environmentObject(vault.state)
-                    .environmentObject(vault.state.vaultUndo))
+                    .environmentObject(vault.state.vaultUndo)
+                    .environmentObject(vault.state.knowledgeBaseService)
+                    .environmentObject(vault.state.knowledgeBaseWriterBox))
         }
     }
 
@@ -108,7 +110,9 @@ struct LabListViewTests {
         await lab.refresh()
         #expect(lab.availability == .engineUnavailable)
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
     }
 
     /// The thread page in each state: the fixture loaded (and with a problem), gone and failed.
@@ -289,7 +293,9 @@ struct LabListViewTests {
         await lab.refresh()
         #expect(LabProposalAnswers.cardSlugs(lab.list) == ["summary-drift"])
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
 
         let states: [LabAnswerState?] = [nil, .sending(.approve), .sending(.decline),
                                          .refused(.approve, details: ["cannot approve an active thread"])]
@@ -412,7 +418,9 @@ struct LabListViewTests {
         #expect(lab.availability == .failed("Error: lab lock busy"))
         #expect(runner.calls(to: "scoutctl").count == 1)
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
 
         let retry = LabListView.retry(lab)
         #expect(retry.title == "Try again")
@@ -436,7 +444,9 @@ struct LabListViewTests {
         var doc = try LabDecode.thread(labFixture("lab-thread"))
         doc.visibility = "private"
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
         ViewHost.render(LabThreadView(slug: "summary-drift", initialPhase: .loaded(doc))
             .environmentObject(lab).environmentObject(vault.state))
         ViewHost.render(LabPrivatePill())

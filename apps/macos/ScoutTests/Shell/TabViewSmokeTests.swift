@@ -93,7 +93,9 @@ struct TabViewSmokeTests {
             LabListView()
                 .environmentObject(vault.state.labService)
                 .environmentObject(vault.state)
-                .environmentObject(vault.state.vaultUndo))
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService)
+                .environmentObject(vault.state.knowledgeBaseWriterBox))
     }
 
     // MARK: - Knowledge Base
