@@ -114,6 +114,11 @@ class Notes:
                     by_stem.setdefault(key, set()).add(rel)
         return paths, by_stem
 
+    @property
+    def paths(self) -> list[str]:
+        """Every note's path, sorted."""
+        return sorted(self._index[0])
+
     def candidates(self, target: str) -> list[str]:
         """Every path ``target`` could mean, sorted. ``#anchor``, ``|alias`` and ``.md`` are not part of the name."""
         name = split_target(target)

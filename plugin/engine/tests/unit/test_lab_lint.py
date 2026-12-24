@@ -780,6 +780,31 @@ def test_lint_leaves_a_private_thread_and_unknown_notes_alone(vault: Path) -> No
     assert evidence_findings(vault) == []
 
 
+def test_lint_leaves_an_unknown_note_in_a_normal_thread_alone(vault: Path) -> None:
+    _private_row(vault, "no-such-note")
+    assert evidence_findings(vault) == []
+
+
+@pytest.mark.parametrize("target", ["Secret Plan", "./topics/private-note"])
+def test_lint_warns_on_a_row_naming_a_private_note_another_way(vault: Path, target: str) -> None:
+    _private_row(vault, target)
+    note = vault / "knowledge-base" / "topics" / "private-note.md"
+    note.write_text("---\nvisibility: private\naliases: [Secret Plan]\n---\n# Hidden heading\n", encoding="utf-8")
+    [f] = evidence_findings(vault)
+    assert f.check == "lab-evidence"
+    assert target not in f.message and "Hidden heading" not in f.message
+
+
+def test_lint_warns_on_an_ambiguous_row_with_one_private_candidate(vault: Path) -> None:
+    _private_row(vault, "shared-name")
+    for folder, head in (("topics", ""), ("people", "---\nvisibility: private\n---\n")):
+        path = vault / "knowledge-base" / folder / "shared-name.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{head}# shared\n", encoding="utf-8")
+    [f] = evidence_findings(vault)
+    assert f.check == "lab-evidence" and "shared-name" not in f.message
+
+
 def test_lab_lint_prints_the_private_evidence_warning_and_exits_0(vault: Path) -> None:
     _private_row(vault)
     result = runner.invoke(cli.app, ["lab", "--vault", str(vault), "lint"])

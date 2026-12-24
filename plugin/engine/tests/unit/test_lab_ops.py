@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import multiprocessing
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from scout.errors import LabError
-from scout.lab import feed, ops, paths, writer
+from scout.lab import feed, ops, paths, refs, writer
 from scout.lab.model import Thread, TimelineEntry
 from scout.lab.parser import parse_front_page, parse_timeline
 
@@ -880,3 +881,128 @@ def test_a_private_proposal_may_list_a_private_note(vault: Path) -> None:
 def test_evidence_add_still_takes_a_note_that_does_not_exist_yet(vault: Path) -> None:
     ops.evidence_add(vault, SLUG, "fresh-note", "why")
     assert "[[fresh-note]]" in _front(vault)
+
+
+def _aliased(vault: Path, rel: str = "topics/private-note.md", *, private: bool = True) -> None:
+    head = "---\n" + ("visibility: private\n" if private else "")
+    head += "name: Hidden Name\naliases:\n  - Secret Plan\n---\n"
+    (vault / "knowledge-base" / rel).write_text(f"{head}# Hidden heading\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "Secret Plan",
+        "secret-plan",
+        "Hidden Name",
+        "topics-private-note",
+        "./topics/private-note",
+        "../topics/private-note",
+        "/knowledge-base/topics/private-note.md",
+    ],
+)
+def test_a_private_note_under_another_spelling_is_refused_on_a_normal_thread(vault: Path, target: str) -> None:
+    _aliased(vault)
+    before = _front(vault)
+    words = re.escape(f"'{target}' is private; ")
+    with pytest.raises(LabError, match=words) as err:
+        ops.evidence_add(vault, SLUG, target, "why")
+    assert "Hidden heading" not in str(err.value)
+    with pytest.raises(LabError, match=words):
+        ops.propose(vault, "new-thread", "T", "Q?", ["Q?"], [(target, "why")], now=NOW)
+    assert _front(vault) == before
+    assert not paths.thread_dir(vault, "new-thread").exists()
+
+
+def test_evidence_add_refuses_a_private_alias_given_with_display_text(vault: Path) -> None:
+    _aliased(vault)
+    with pytest.raises(LabError, match=re.escape("'Secret Plan|shown' is private")):
+        ops.evidence_add(vault, SLUG, "Secret Plan|shown", "why")
+
+
+def test_an_alias_a_private_and_a_normal_note_share_is_refused(vault: Path) -> None:
+    _aliased(vault)
+    _aliased(vault, "topics/other-note.md", private=False)
+    with pytest.raises(LabError, match="'Secret Plan' is private"):
+        ops.evidence_add(vault, SLUG, "Secret Plan", "why")
+
+
+def test_a_normal_notes_alias_and_a_private_threads_alias_are_accepted(tmp_path: Path) -> None:
+    vault = _source_vault(tmp_path / "a")
+    _aliased(vault, "topics/other-note.md", private=False)
+    ops.evidence_add(vault, SLUG, "Secret Plan", "why")
+    assert "[[Secret Plan]]" in _front(vault)
+
+    private = _source_vault(tmp_path / "b", private_thread=True)
+    _aliased(private)
+    ops.evidence_add(private, SLUG, "Secret Plan", "why")
+    assert "[[Secret Plan]]" in _front(private)
+
+
+def test_frontmatter_names_are_read_only_when_no_file_answers(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(_text: str) -> None:
+        raise AssertionError("read frontmatter names for a name a file answers to")
+
+    monkeypatch.setattr(ops, "frontmatter_head_info", boom)
+    ops.evidence_add(vault, SLUG, "other-note", "why")
+    with pytest.raises(LabError, match="is private"):
+        ops.evidence_add(vault, SLUG, "private-note", "why")
+
+
+def test_propose_checks_private_evidence_under_the_lock(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    held: list[bool] = []
+    inside = False
+    real_lock, real_check = ops.lab_lock, ops._refuse_private
+
+    @contextlib.contextmanager
+    def lock(where: Path):
+        nonlocal inside
+        with real_lock(where):
+            inside = True
+            try:
+                yield
+            finally:
+                inside = False
+
+    def check(*args: object) -> None:
+        held.append(inside)
+        real_check(*args)
+
+    monkeypatch.setattr(ops, "lab_lock", lock)
+    monkeypatch.setattr(ops, "_refuse_private", check)
+    ops.propose(vault, "new-thread", "T", "Q?", ["Q?"], [("other-note", "why")], now=NOW)
+    assert held == [True]
+
+
+@pytest.mark.parametrize("stem, source", [("a[1]", "a[1]"), ("x|y", "x-y"), ("c#d", "c-d")])
+@pytest.mark.parametrize("write", [write_timeline, write_answer])
+def test_a_source_that_cannot_be_written_as_a_link_is_refused(vault: Path, write, stem: str, source: str) -> None:
+    _note(vault, f"topics/{stem}.md")
+    before = (_front(vault), _timeline(vault))
+    with pytest.raises(LabError, match=re.escape(f"'{source}' can't be written as a [[link]]")):
+        write(vault, [source])
+    assert (_front(vault), _timeline(vault)) == before
+
+
+def test_a_middle_dot_name_is_refused_in_an_answer_only(vault: Path) -> None:
+    _note(vault, "topics/one · two.md")
+    before = _front(vault)
+    with pytest.raises(LabError, match="can't be written"):
+        write_answer(vault, ["one-two"])
+    assert _front(vault) == before
+    write_timeline(vault, ["one-two"])
+    assert "[[one · two]]" in _timeline(vault)
+
+
+@pytest.mark.parametrize("write", [write_timeline, write_answer])
+def test_one_note_index_is_built_per_write(vault: Path, write, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[int] = []
+    real = refs.Notes.__init__
+
+    def init(self: refs.Notes, *args: object) -> None:
+        built.append(1)
+        real(self, *args)
+
+    monkeypatch.setattr(refs.Notes, "__init__", init)
+    write(vault, ["other-note"])
+    assert len(built) == 1
