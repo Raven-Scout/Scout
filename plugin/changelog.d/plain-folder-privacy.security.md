@@ -12,5 +12,8 @@
   The next sync takes any that are now kept home off Agnes's current files. What was uploaded before stays in the
   history there; for a clean start, run `scoutctl repo unlink --delete-remote`, then link again. The README says how each form of a path is
   read.
+- A note whose header nests lists or maps more than 49 deep, contains itself through an alias, or uses a list or map
+  as a key is now unparseable, so private (`engine/scout/yaml_safe.py`). Its own map is level 1, and an alias counts
+  as what it repeats, where it is used. Ordinary anchors and aliases read as before.
 - The classifier version goes to 11, so cached labels rebuild, and `privacy-corpus.json` gains cases for it. The
   Agnes indexer needs the new corpus and the same matching.

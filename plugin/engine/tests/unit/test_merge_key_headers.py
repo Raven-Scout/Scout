@@ -54,8 +54,6 @@ MERGES = [
     pytest.param("a: &a {x: 1}\n<<: *a", id="top"),
     pytest.param("a: &a {x: 1}\nb: {c: {<<: *a}}", id="nested"),
     pytest.param("a: &a {x: 1}\nb: [1, {<<: *a}]", id="in-a-list"),
-    pytest.param("a: &a {x: 1}\nb:\n  ? {<<: *a}\n  : 1", id="in-a-complex-key"),
-    pytest.param("a: &a {x: 1}\n? [{<<: *a}]\n: 1", id="in-a-list-key"),
     pytest.param("a: &a {x: 1}\n!!merge <<: *a", id="tagged"),
     pytest.param("a: &a {x: 1}\n!!merge other: *a", id="tagged-other-text"),
     pytest.param("a: &a {x: 1}\n!<tag:yaml.org,2002:merge> k: *a", id="verbatim-tag"),
@@ -70,7 +68,6 @@ PLAIN = [
     pytest.param("!!str <<: 1", id="tagged-str"),
     pytest.param("a: &a {x: 1}\nb: *a\nc: [*a, *a]", id="anchors-without-a-merge"),
     pytest.param('a: "<<"\nb: text << more', id="in-a-value"),
-    pytest.param("a: &a [1, *a]", id="cyclic"),
 ]
 
 

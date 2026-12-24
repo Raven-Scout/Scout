@@ -72,8 +72,78 @@ def merge_key(root: yaml.Node | None) -> yaml.Node | None:
     return None
 
 
-class NoMergeLoader(yaml.SafeLoader):
-    """``SafeLoader`` that refuses a document holding a merge key, before it builds anything."""
+class HeaderShapeError(yaml.MarkedYAMLError):
+    """A note's header :class:`HeaderLoader` refuses for how its lists and maps are nested."""
+
+    def __init__(self, problem: str, event: yaml.Event) -> None:
+        mark: Any = event.start_mark
+        super().__init__(problem=problem, problem_mark=mark)
+
+
+MAX_HEADER_DEPTH = 49
+
+
+class HeaderLoader(yaml.SafeLoader):
+    """``SafeLoader`` for a note's header. Before it builds anything it refuses one that holds a merge key, is
+    nested more than :data:`MAX_HEADER_DEPTH` levels deep, contains itself, or uses a list or map as a key.
+
+    The depth of a header, so that another reader can count it alike:
+
+    - The header's own map is level 1. Each list or map inside another is one level deeper than the one it is
+      in, in block or flow style, empty or not. A plain value adds no level.
+    - An alias counts, at the place where it is used, as what it repeats: a list of plain values repeated inside
+      level 5 reaches level 6. A long chain of anchors, each wrapping an alias to the one before, is that deep.
+    - The header's depth is the deepest level reached.
+
+    A list or map that holds an alias to itself, directly or through others, is refused at any depth. So is a map
+    with a key that is a list or map, or an alias to one, wherever the map is (inside ``!!pairs``, ``!!omap`` and
+    ``!!set`` too).
+
+    Counted while composing, so nesting is refused before it can use up the interpreter's stack, and each
+    anchor's depth is kept: an alias costs the same however much it repeats.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._level = 0  # of the list or map being composed
+        self._deepest = 0  # level reached inside it so far
+        self._anchored: dict[str, int | None] = {}  # levels a finished list or map spans; None while it is open
+
+    def _check_depth(self, level: int, event: yaml.Event) -> None:
+        if level > MAX_HEADER_DEPTH:
+            raise HeaderShapeError(f"nests lists or maps more than {MAX_HEADER_DEPTH} deep", event)
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent):
+            node = super().compose_node(parent, index)  # refuses an anchor that isn't there
+            if event.anchor not in self._anchored:  # it repeats a plain value
+                return node
+            spans = self._anchored[event.anchor]
+            if spans is None:
+                raise HeaderShapeError("contains itself through an alias", event)
+            self._refuse_as_key(parent, index, event)
+            self._check_depth(self._level + spans, event)
+            self._deepest = max(self._deepest, self._level + spans)
+            return node
+        if not isinstance(event, yaml.CollectionStartEvent):
+            return super().compose_node(parent, index)
+        self._refuse_as_key(parent, index, event)
+        level, outer = self._level + 1, self._deepest
+        self._check_depth(level, event)
+        self._level = self._deepest = level
+        if event.anchor is not None:
+            self._anchored[event.anchor] = None
+        node = super().compose_node(parent, index)
+        if event.anchor is not None:
+            self._anchored[event.anchor] = self._deepest - level + 1
+        self._level, self._deepest = level - 1, max(outer, self._deepest)
+        return node
+
+    @staticmethod
+    def _refuse_as_key(parent: yaml.Node | None, index: Any, event: yaml.Event) -> None:
+        if isinstance(parent, yaml.MappingNode) and index is None:  # a value comes with its key as ``index``
+            raise HeaderShapeError("uses a list or map as a key", event)
 
     def get_single_node(self) -> yaml.Node | None:
         root = super().get_single_node()

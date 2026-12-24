@@ -56,8 +56,8 @@ touch ``visibility_forced_private``: the paths private whatever a file's own
 frontmatter says (``visibility_source == "forced"``; a lab experiment's folder).
 
 Fail-closed everywhere: an unknown ``visibility`` value, an unparseable
-frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``, or
-a YAML merge key, ``<<:``, included) and a frontmatter fence that never closes all classify as
+frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``, and
+what R2 lists included) and a frontmatter fence that never closes all classify as
 ``private``; an unparseable ``federation_scope`` counts as ``none``.
 
 Warning rule ids carried on a :class:`Label` (kb-lint ids, spec §8.2):
@@ -119,7 +119,8 @@ privacy bug, not a reason to reword the rule.
 - R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
   policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
 - R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse (a header
-  holding a YAML merge key counts as one that doesn't), is private
+  holding a YAML merge key counts as one that doesn't, and so does one nested more than 49 lists or
+  maps deep, one that contains itself through an alias, and one with a list or map as a key), is private
   (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
   ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
 - R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
@@ -193,7 +194,7 @@ from scout import paths, safe_write
 from scout.kb.frontmatter import FENCE, frontmatter_block
 from scout.kb.lint_config import any_covers, any_match, covers, fold_path, glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
-from scout.yaml_safe import _KEY_TAGS, MergeKeyError, NoMergeLoader, load_yaml, load_yaml_key, merge_key, yaml_problem
+from scout.yaml_safe import _KEY_TAGS, HeaderLoader, MergeKeyError, load_yaml, load_yaml_key, merge_key, yaml_problem
 
 SCHEMA_VERSION = 1
 
@@ -202,7 +203,8 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
-# 11: a rule that keeps a file in takes in everything under a path it names (R16);
+# 11: a rule that keeps a file in takes in everything under a path it names (R16); a header nested more than
+#     49 deep, holding itself, or with a list or map as a key is unparseable, so private;
 # 10: a rule that keeps a file in matches its path in any letter case and Unicode form (R15);
 # 9: a header holding a YAML merge key is unparseable, so private;
 # 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
@@ -225,9 +227,12 @@ def load_frontmatter_yaml(text: str) -> Any:
     """``yaml.safe_load`` of a frontmatter block: pure ``SafeLoader``, never libyaml.
 
     A block holding a YAML merge key (``<<:``, at any depth) raises :class:`~scout.yaml_safe.MergeKeyError`, a
-    ``YAMLError``: YAML versions resolve merge keys differently, and a label must not depend on the version.
+    ``YAMLError``: YAML versions resolve merge keys differently, and a label must not depend on the version. So does
+    one with lists or maps nested more than 49 deep, one that contains itself through an alias, and one that uses a
+    list or map as a key (:class:`~scout.yaml_safe.HeaderShapeError`); :class:`~scout.yaml_safe.HeaderLoader` says
+    how depth is counted.
     """
-    return load_yaml(text, loader=NoMergeLoader)  # a pure SafeLoader, never the C loader
+    return load_yaml(text, loader=HeaderLoader)  # a pure SafeLoader, never the C loader
 
 
 class _ConfigLoader(yaml.SafeLoader):
