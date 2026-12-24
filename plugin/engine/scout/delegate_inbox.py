@@ -101,6 +101,7 @@ TAKEN_KEPT = dt.timedelta(days=90)  # how long the signed record keeps a taken p
 REFUSED_KEPT = 100  # the last refusals kept per delegate, by reason and a hash of the path
 GIT_TIMEOUT = 120  # seconds for one git call in a pull
 FILE_LIMIT = 64 * 1024 * 1024  # RLIMIT_FSIZE for git in a pull: no file it writes grows past this
+FROM_MEMORY = "memory"  # a taken record's "from": Scout made it here from a copy it had sent (take_local)
 REMOVAL_MESSAGE = "Scout: took proposals from the inbox\n"
 SCOUT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Scout",
@@ -181,7 +182,8 @@ class InboxLink:
 class InboxState:
     """Everything signed in :data:`STATE_REL`.
 
-    ``taken``: ``{delegate: {ULID: {"mac": HMAC of the proposal's bytes, "at": when}}}``.
+    ``taken``: ``{delegate: {ULID: {"mac": HMAC of the proposal's bytes, "at": when}}}``, with
+    ``"from": "memory"`` on one :func:`take_local` made.
     ``refused``: ``{delegate: [{"entry": hash of the path, "code", "at"}, …]}``, the last :data:`REFUSED_KEPT`.
     ``applied``: what ``inbox apply`` did, with each line's prior state for ``inbox revert`` (V4a2).
     """
@@ -1291,7 +1293,7 @@ def take_local(
             for ulid in gone:
                 del taken[ulid]
             for p in proposals:
-                taken[p.id] = {"mac": proposal_mac(delegate, p.id, p.to_bytes()), "at": at}
+                taken[p.id] = {"mac": proposal_mac(delegate, p.id, p.to_bytes()), "at": at, "from": FROM_MEMORY}
             save_state(vault, state)
             for ulid in gone:
                 with contextlib.suppress(FileNotFoundError):

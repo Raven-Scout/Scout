@@ -103,6 +103,11 @@ It edits none of the agent's files. In `import`, the agent's `skills/` and `MEMO
 - **You take the agent out of `privacy.delegates`:** the next sync empties the store.
 - **The agent changes one of Scout's files:** the next sync puts it back, and keeps the agent's version in your
   vault's git folder (`.git/scout-memory-edits/`), which is never committed or pushed. The last 20 are kept.
+- **What it changed was a note's text:** the sync also proposes the change in `scoutctl inbox review`. Changed words
+  come as an edit to that note, which you can accept into it. New lines, a change an edit can't make safely, or a
+  change to a note that other agents or people read too, come as an observation with the lines the agent wrote. A copy
+  it deleted, or whole lines it only took out, are put back without a proposal. If you changed the note since the last
+  sync, the agent's version is only kept, because applying it could undo your edit.
 - **Your config can't be read:** the sync stops and changes nothing.
 
 `scoutctl memory status` lists your stores and says which are behind the vault. `scoutctl memory unbind helper`

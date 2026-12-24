@@ -9712,6 +9712,12 @@ def _register_memory() -> None:
             typer.echo(f"Left out {rel}: {why}")
         for ref in r.changed_there:
             typer.echo(f"{'Would put back' if dry_run else 'Put back'} {ref}: it was changed in the store")
+        if r.would_propose:
+            typer.echo(f"Would propose {count(r.would_propose, 'change')} to your notes, for you to review")
+        if r.proposed:
+            typer.echo(f"Proposed {count(len(r.proposed), 'change')} to your notes. Review: scoutctl inbox review")
+        for ref, why in r.not_proposed.items():
+            typer.echo(f"Not proposed, {ref}: {why}")
         if r.kept_in:
             typer.echo(f"What those files said is kept in {r.kept_in}")
 

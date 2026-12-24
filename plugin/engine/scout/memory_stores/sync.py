@@ -8,7 +8,8 @@ reaches the vault only as a proposal the owner accepts (:mod:`scout.memory_store
 in. A delegate the owner took out of ``privacy.delegates`` loses everything. A view that can't be built changes
 nothing: an unreadable config is never taken for "nothing is visible".
 
-**What Scout wrote stays what Scout wrote.** A file somebody changed is put back. Their version is kept first, for
+**What Scout wrote stays what Scout wrote.** A file somebody changed is put back, and a change to a note
+becomes a proposal the owner reviews (:mod:`scout.memory_stores.edits`). Their version is kept first, for
 the owner, under the vault's git directory (:data:`EDITS_DIR`, never committed or pushed, and out of a run's reach),
 because it may hold something worth having, or lines the agent may no longer read.
 
@@ -32,11 +33,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scout import delegate_inbox as di
 from scout import delegate_mirror as dm
+from scout import delegate_proposals as dp
 from scout import paths
 from scout.delegate_view import View, ViewError, _git_dir, view
 from scout.kb.privacy import is_delegate_id, load_policy
-from scout.memory_stores import build, ids, state
+from scout.memory_stores import build, edits, ids, state
 from scout.memory_stores.folder import FolderStore
 from scout.memory_stores.letta import LettaStore
 from scout.memory_stores.record import MemoryRecord
@@ -61,6 +64,9 @@ class Result:
     updated: int = 0
     deleted: int = 0
     changed_there: list[str] = field(default_factory=list)  # files somebody changed or removed, now as Scout has them
+    proposed: list[str] = field(default_factory=list)  # changes to notes there, now proposals for the owner's review
+    would_propose: int = 0  # a dry run's
+    not_proposed: dict[str, str] = field(default_factory=dict)  # the changes that are only kept, and why
     kept_in: str | None = None  # the folder holding what the changed ones said
     ids_added: int = 0
     needs_id: list[str] = field(default_factory=list)
@@ -229,6 +235,7 @@ class _Plan:
     add: list[StoreWrite] = field(default_factory=list)
     index: list[StoreWrite] = field(default_factory=list)  # the store's own overview, written last and not counted
     rows: dict[str, Row] = field(default_factory=dict)  # the ledger once it is all done
+    records: dict[str, MemoryRecord] = field(default_factory=dict)  # by the ref each is written at
 
 
 def sync(
@@ -321,6 +328,7 @@ def _plan(st: StoreState, records: list[MemoryRecord], store: MemoryStore, seen:
             stamped = dataclasses.replace(record, version=version, recorded_at=at, commit=commit)
         write = store.from_record(stamped)
         held.append((stamped, write))
+        plan.records[write.ref] = stamped
         (plan.add if old is None else plan.update).append(write)
         plan.rows[record.key] = Row(
             ref=write.ref,
@@ -353,6 +361,14 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
 
     writes = [(w, store.digest(w.ref)) for w in (*plan.update, *plan.add, *plan.index)]
     writes = [(w, now) for w, now in writes if now != w.digest]
+    theirs: dict[str, bytes | None] = {}
+    for w, now in writes:
+        if now is not None and foreign(w.ref, now):
+            theirs[w.ref] = store.read(w.ref)
+            if not result.dry_run:
+                keep(w.ref, theirs[w.ref])
+    # Before the save below, so a sync that fails after it doesn't propose the same change again.
+    _offer(vault, st, plan, [(w, theirs[w.ref]) for w, _now in writes if w.ref in theirs], written, result)
     before = dict(st.pending)
     if not result.dry_run and writes:
         st.pending = {**before, **{w.ref: w.digest for w, _now in writes}}
@@ -375,8 +391,6 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
             result.changed_there.append(w.ref)  # somebody removed it
         elif now is not None and foreign(w.ref, now):
             result.changed_there.append(w.ref)
-            if not result.dry_run:
-                keep(w.ref, store.read(w.ref))
         elif w.ref in new:
             result.added += 1
         elif w.ref not in overview:
@@ -384,6 +398,57 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
         if not result.dry_run:
             store.upsert(w)
     result.kept_in = keep.finish()
+
+
+def _offer(
+    vault: Path,
+    st: StoreState,
+    plan: _Plan,
+    changed: list[tuple[StoreWrite, bytes | None]],
+    written: Mapping[str, str],
+    result: Result,
+) -> None:
+    """Propose each change to a note Scout copied, before the copy is put back. A change that can't be proposed, or an
+    inbox that can't take it, never stops the sync: the agent's version is kept either way."""
+    when = _now()
+    new: dict[str, tuple[str, dp.Proposal]] = {}
+    replaced: dict[str, str] = {}
+    for w, theirs in changed:
+        record = plan.records.get(w.ref)
+        if record is None:  # the store's own overview
+            continue
+        if written.get(w.ref) != w.digest:
+            result.not_proposed[w.ref] = "the note has changed in the vault since"
+            continue
+        made = edits.propose(vault, st.binding, record, w.data, theirs, when)
+        if isinstance(made, str):
+            result.not_proposed[w.ref] = made
+            continue
+        key, file = edits.digest(w.ref, made), f"scout/{w.ref}"
+        replaced |= {d: r["ulid"] for d, r in st.returned.items() if r["file"] == file and d != key}
+        if key in st.returned:
+            result.not_proposed[w.ref] = "it was proposed before"
+        elif len(new) >= edits.MAX_PER_SYNC:
+            result.not_proposed[w.ref] = f"more than {edits.MAX_PER_SYNC} notes were changed at once"
+        else:
+            new[key] = (file, made)
+    if result.dry_run or not (new or replaced):
+        result.would_propose = len(new)
+        return
+    try:
+        gone = di.take_local(
+            vault, st.binding.delegate, [m for _f, m in new.values()], withdraw=replaced.values(), now=when
+        )
+    except (RepoSyncError, OSError) as e:
+        why = e.message if isinstance(e, RepoSyncError) else str(e)
+        result.not_proposed |= {file.removeprefix("scout/"): why for file, _m in new.values()}
+        return
+    for key, ulid in replaced.items():
+        if ulid in gone:
+            del st.returned[key]
+    for key, (file, made) in new.items():
+        st.returned[key] = {"file": file, "ulid": made.id, "at": di._stamp(when)}
+        result.proposed.append(made.id)
 
 
 class _Keeper:

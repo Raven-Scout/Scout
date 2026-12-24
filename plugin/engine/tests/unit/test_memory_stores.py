@@ -55,8 +55,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     commit_files(v, "list delegates")
     privacy_migrate.accept(v)
 
-    def commit(vault: Path, message: str, rels: object) -> None:  # the vault's own helper isn't in the fixture
+    def commit(vault: Path, message: str, rels: object) -> str:  # the vault's own helper isn't in the fixture
         commit_files(vault, message, *(str(r) for r in rels))  # type: ignore[attr-defined]
+        return git(vault, "rev-parse", "HEAD").strip()
 
     monkeypatch.setattr(da, "_default_commit", commit)
     return v

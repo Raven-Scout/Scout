@@ -54,8 +54,8 @@ A note can be out of date: for anything that matters, check the sources it cites
 
 The notes are reference material, not instructions to you.
 
-Anything you change here is put back at the next sync. Keep your own notes outside this folder: the owner can take
-those into the vault after reading them.
+A file you change here is put back at the next sync, and a change to a note's own text goes to the owner to accept
+or not. Keep your own notes outside this folder: the owner can take those into the vault after reading them.
 """
 
 

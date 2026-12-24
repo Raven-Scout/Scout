@@ -1,2 +1,3 @@
 - `scoutctl memory import` brings back what an agent wrote in the folder a memory store shares with it, as proposals in `scoutctl inbox review`. Nothing reaches the vault until you accept it, the same text is never proposed twice, and text that breaks a proposal rule is named by file and line. See `docs/memory-stores.md`.
+- When an agent changes the text of a note in its memory store, `scoutctl memory sync` proposes the change for your review before it puts the copy back.
 - `scoutctl memory bind --letta` keeps an agent's notes in a Letta agent's memory repository, in the layout Letta checks, with each change as a commit of its own. A repository with a remote needs `--hosted`, because its agent sends what is committed there to another computer.
