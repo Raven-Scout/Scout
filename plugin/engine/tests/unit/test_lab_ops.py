@@ -4,6 +4,7 @@ import dataclasses
 import datetime as dt
 import multiprocessing
 import multiprocessing.synchronize
+import re
 import shutil
 from pathlib import Path
 
@@ -731,3 +732,151 @@ def test_standing_set_last_in_a_run_leaves_no_results_since(tmp_path: Path) -> N
     ops.timeline_add(vault, "summary-drift", "research run", "Did a thing.", "Found a thing.", "None.", now=at(12))
     ops.standing_set(vault, "summary-drift", "Now believes the hash works.", now=at(13))
     assert summary.lab_thread(vault, "summary-drift")["standing"]["results_since"] == 0
+
+
+# --- sources: the notes a finding or an answer rests on --------------------------------
+
+SLUG = "summary-drift"
+
+
+def _note(vault: Path, rel: str, *, private: bool = False) -> None:
+    path = vault / "knowledge-base" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = "---\nvisibility: private\n---\n" if private else ""
+    path.write_text(f"{head}# {path.stem}\n", encoding="utf-8")
+
+
+def _source_vault(tmp_path: Path, *, private_thread: bool = False) -> Path:
+    vault = _vault(tmp_path)
+    for rel in ("topics/summary-drift-notes.md", "topics/regeneration-cost-notes.md", "topics/other-note.md",
+                "topics/same-name.md", "people/same-name.md", "topics/half.md"):  # fmt: skip
+        _note(vault, rel)
+    _note(vault, "topics/private-note.md", private=True)
+    _note(vault, "people/half.md", private=True)
+    if private_thread:
+        front = paths.front_page(vault, SLUG)
+        front.write_text(_front(vault).replace("visibility: normal", "visibility: private", 1), encoding="utf-8")
+    return vault
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Path:
+    return _source_vault(tmp_path)
+
+
+def _timeline(vault: Path) -> str:
+    return paths.timeline_path(vault, SLUG).read_text(encoding="utf-8")
+
+
+def write_timeline(vault: Path, sources: list[str]) -> list[str]:
+    return ops.timeline_add(vault, SLUG, "research run", "d", "f", "q", now=NOW, sources=sources)
+
+
+def write_answer(vault: Path, sources: list[str]) -> list[str]:
+    return ops.question_answer(vault, SLUG, "Q5", "Index pages.", now=NOW, sources=sources)
+
+
+def test_timeline_sources_write_the_evidence_bullet(vault: Path) -> None:
+    write_timeline(vault, ["summary-drift-notes", "topics/regeneration-cost-notes.md"])
+    assert "- Evidence: [[summary-drift-notes]], [[regeneration-cost-notes]]" in _timeline(vault)
+
+
+def test_answer_sources_end_the_note(vault: Path) -> None:
+    write_answer(vault, ["summary-drift-notes"])
+    assert "Index pages. Sources: [[summary-drift-notes]]." in _front(vault)
+
+
+@pytest.mark.parametrize(
+    "note, written",
+    [("Index pages", "Index pages. Sources:"), ("Do they?", "Do they? Sources:"), ("Yes!", "Yes! Sources:")],
+)
+def test_answer_note_keeps_its_own_final_punctuation(vault: Path, note: str, written: str) -> None:
+    ops.question_answer(vault, SLUG, "Q5", note, now=NOW, sources=["summary-drift-notes"])
+    assert f"{written} [[summary-drift-notes]]." in _front(vault)
+
+
+def test_an_empty_answer_note_is_refused_even_with_a_source(vault: Path) -> None:
+    before = _front(vault)
+    with pytest.raises(LabError, match="answer note is empty"):
+        ops.question_answer(vault, SLUG, "Q5", "  ", now=NOW, sources=["summary-drift-notes"])
+    assert _front(vault) == before
+
+
+@pytest.mark.parametrize("write", [write_timeline, write_answer])
+def test_an_unlisted_source_is_written_and_returned(vault: Path, write) -> None:
+    assert write(vault, ["summary-drift-notes", "other-note"]) == ["other-note"]
+    assert "[[other-note]]" in _front(vault) + _timeline(vault)
+
+
+def test_a_source_listed_by_path_or_in_another_case_counts_as_listed(vault: Path) -> None:
+    text = _front(vault).replace("[[summary-drift-notes]]", "[[knowledge-base/topics/Summary-Drift-Notes]]")
+    paths.front_page(vault, SLUG).write_text(text, encoding="utf-8")
+    assert write_timeline(vault, ["SUMMARY-DRIFT-NOTES", "topics/regeneration-cost-notes"]) == []
+    assert "- Evidence: [[summary-drift-notes]], [[regeneration-cost-notes]]" in _timeline(vault)
+
+
+def test_a_note_named_twice_is_written_once(vault: Path) -> None:
+    assert write_timeline(vault, ["other-note", "other-note", "topics/other-note.md"]) == ["other-note"]
+    assert "- Evidence: [[other-note]]\n" in _timeline(vault)
+
+
+def test_a_shared_name_is_written_as_the_shortest_path(vault: Path) -> None:
+    write_timeline(vault, ["knowledge-base/topics/same-name"])
+    assert "- Evidence: [[topics/same-name]]\n" in _timeline(vault)
+
+
+@pytest.mark.parametrize(
+    "source, words",
+    [
+        ("no-such-note", "no note named 'no-such-note'"),
+        (
+            "same-name",
+            "'same-name' could be knowledge-base/people/same-name.md or knowledge-base/topics/same-name.md",
+        ),
+        ("private-note", "'private-note' is private; 'summary-drift' is a normal thread"),
+        ("half", "'half' is private; 'summary-drift' is a normal thread"),
+    ],
+)
+@pytest.mark.parametrize("write", [write_timeline, write_answer])
+def test_a_bad_source_refuses_and_writes_nothing(vault: Path, write, source: str, words: str) -> None:
+    before = (_front(vault), _timeline(vault))
+    with pytest.raises(LabError, match=re.escape(words)) as err:
+        write(vault, ["summary-drift-notes", source])
+    assert (_front(vault), _timeline(vault)) == before
+    if "private" in words:
+        assert "knowledge-base" not in str(err.value)
+
+
+def test_a_private_thread_may_name_a_private_source(tmp_path: Path) -> None:
+    vault = _source_vault(tmp_path, private_thread=True)
+    write_timeline(vault, ["private-note"])
+    write_answer(vault, ["people/half"])
+    assert "[[private-note]]" in _timeline(vault)
+    assert "[[people/half]]" in _front(vault)
+
+
+def test_sources_and_evidence_text_are_not_combined(vault: Path) -> None:
+    before = _timeline(vault)
+    with pytest.raises(LabError, match="use --source or --evidence, not both"):
+        ops.timeline_add(vault, SLUG, "research run", "d", "f", "q", evidence="x", now=NOW, sources=["other-note"])
+    assert _timeline(vault) == before
+
+
+@pytest.mark.parametrize("target", ["private-note", "half"])
+def test_evidence_add_and_propose_refuse_a_private_note_on_a_normal_thread(vault: Path, target: str) -> None:
+    before = _front(vault)
+    with pytest.raises(LabError, match=f"'{target}' is private"):
+        ops.evidence_add(vault, SLUG, target, "why")
+    with pytest.raises(LabError, match=f"'{target}' is private; 'new-thread' is a normal thread"):
+        ops.propose(vault, "new-thread", "T", "Q?", ["Q?"], [("other-note", "why"), (target, "why")], now=NOW)
+    assert _front(vault) == before
+    assert not paths.thread_dir(vault, "new-thread").exists()
+
+
+def test_a_private_proposal_may_list_a_private_note(vault: Path) -> None:
+    ops.propose(vault, "new-thread", "T", "Q?", ["Q?"], [("private-note", "why")], visibility="private", now=NOW)
+
+
+def test_evidence_add_still_takes_a_note_that_does_not_exist_yet(vault: Path) -> None:
+    ops.evidence_add(vault, SLUG, "fresh-note", "why")
+    assert "[[fresh-note]]" in _front(vault)

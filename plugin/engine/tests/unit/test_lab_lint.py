@@ -18,6 +18,7 @@ from scout.lab.lint import (
     PREREG_STALE_DAYS,
     STUDY_CHECK,
     WRITING_CHECK,
+    evidence_findings,
     lab_findings,
     study_findings,
     writing_findings,
@@ -749,3 +750,38 @@ def test_cli_lint_prints_the_writing_warning_and_exits_zero(vault: Path) -> None
     assert result.exit_code == 0, result.output
     assert result.output.strip().startswith(f"{TIMELINE}:5: lab-writing: the newest Found line opens with 'None'")
     assert "lab-writing" not in _run(vault, TIMELINE).output  # like lab-studies, only the whole-lab lint reports it
+
+
+# --- private Evidence rows -------------------------------------------------------------
+
+
+def _private_row(vault: Path, target: str = "private-note") -> None:
+    note = vault / "knowledge-base" / "topics" / "private-note.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("---\nvisibility: private\n---\n# Hidden heading\n", encoding="utf-8")
+    text = _text(vault, FRONT).replace("## Evidence\n", f"## Evidence\n- [[{target}]] — why\n")
+    (vault / FRONT).write_text(text, encoding="utf-8")
+
+
+def test_lint_warns_on_a_private_evidence_row_in_a_normal_thread(vault: Path) -> None:
+    _private_row(vault)
+    [f] = evidence_findings(vault)
+    assert f.check == "lab-evidence" and not f.blocking
+    assert "private" in f.message and "summary-drift" in f.message
+    assert "Hidden heading" not in f.message and "private-note" not in f.message
+    assert f.path == FRONT
+    assert _text(vault, FRONT).split("\n")[f.line - 1] == "- [[private-note]] — why"
+
+
+def test_lint_leaves_a_private_thread_and_unknown_notes_alone(vault: Path) -> None:
+    _private_row(vault)
+    text = _text(vault, FRONT).replace("visibility: normal", "visibility: private", 1)
+    (vault / FRONT).write_text(text, encoding="utf-8")
+    assert evidence_findings(vault) == []
+
+
+def test_lab_lint_prints_the_private_evidence_warning_and_exits_0(vault: Path) -> None:
+    _private_row(vault)
+    result = runner.invoke(cli.app, ["lab", "--vault", str(vault), "lint"])
+    assert result.exit_code == 0, result.output
+    assert f"{FRONT}:" in result.output and ": lab-evidence: " in result.output

@@ -508,3 +508,42 @@ def test_standing_set_help_names_the_limits() -> None:
     result = _run("standing", "set", "--help")
     assert result.exit_code == 0
     assert "at most 5 lines, 800 characters" in " ".join(result.stdout.split())
+
+
+def _add_note(vault: Path, stem: str) -> None:
+    path = vault / "knowledge-base" / "topics" / f"{stem}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# {stem}\n", encoding="utf-8")
+
+
+def test_source_and_evidence_together_exit_2(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _add_note(vault, "other-note")
+    code, _out, err = _main(
+        monkeypatch, capsys, "timeline", "add", "summary-drift", "--tag", "research run", "--did", "d",
+        "--found", "f", "--questions", "q", "--evidence", "x", "--source", "other-note",
+    )  # fmt: skip
+    assert code == 2
+    assert "use --source or --evidence, not both" in err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("timeline", "add", "summary-drift", "--tag", "research run", "--did", "d", "--found", "f", "--questions", "q"),
+        ("question", "answer", "summary-drift", "Q5", "--note", "Index pages."),
+    ],
+)
+def test_an_unlisted_source_is_named_on_stderr(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: tuple[str, ...]
+) -> None:
+    _add_note(vault, "other-note")
+    _add_note(vault, "second-note")
+    code, out, err = _main(monkeypatch, capsys, *args, "--source", "other-note", "--source", "second-note")
+    assert code == 0, err
+    assert out.startswith("ok summary-drift ")
+    assert err.splitlines() == [
+        f"{name} isn't in the thread's Evidence; add it with `lab evidence add`"
+        for name in ("other-note", "second-note")
+    ]

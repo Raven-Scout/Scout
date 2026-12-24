@@ -39,6 +39,9 @@ _HANDLE_RE = HANDLE_RE
 _RESERVED_HANDLE = RESERVED_HANDLE
 
 _AuthorOpt = typer.Option(..., "--author", help="Handle of the person acting ([A-Za-z][A-Za-z0-9._-]*; not 'scout').")
+_SourceOpt = typer.Option(
+    [], "--source", help="A KB note the finding or answer rests on: its name or path (repeatable)."
+)
 _ReasonOpt = typer.Option(None, "--reason", help="Why (recorded on the timeline).")
 
 
@@ -108,6 +111,11 @@ def _read_text(path: Path) -> str:
 
 def _ok(slug: str, what: str) -> None:
     typer.echo(f"ok {slug} {what}")
+
+
+def _name_unlisted(names: list[str]) -> None:
+    for name in names:
+        typer.echo(f"{name} isn't in the thread's Evidence; add it with `lab evidence add`", err=True)
 
 
 def _dump(doc: Any) -> None:
@@ -226,7 +234,12 @@ def cli_lint(
     if not files:
         from scout import config
 
-        for f in [*lint.study_findings(vault, config.now(vault)), *lint.writing_findings(vault)]:
+        vault_wide = [
+            *lint.study_findings(vault, config.now(vault)),
+            *lint.writing_findings(vault),
+            *lint.evidence_findings(vault),
+        ]
+        for f in vault_wide:
             typer.echo(f"{f.path}:{f.line or 1}: {f.check}: {f.message}")
     if blocking:
         raise typer.Exit(1)
@@ -475,12 +488,14 @@ def cli_question_answer(
     slug: str = typer.Argument(...),
     qid: str = typer.Argument(..., metavar="QID"),
     note: str = typer.Option(..., "--note"),
+    source: list[str] = _SourceOpt,
 ) -> None:
     """Answer a question."""
     from scout.lab import ops
 
-    ops.question_answer(_vault(ctx), slug, qid, note)
+    unlisted = ops.question_answer(_vault(ctx), slug, qid, note, sources=source)
     _ok(slug, f"answer {qid}")
+    _name_unlisted(unlisted)
 
 
 @question_app.command("drop")
@@ -550,12 +565,14 @@ def cli_timeline_add(
     questions: str = typer.Option(..., "--questions"),
     steers: str | None = typer.Option(None, "--steers"),
     evidence: str | None = typer.Option(None, "--evidence"),
+    source: list[str] = _SourceOpt,
 ) -> None:
     """Prepend a timeline entry."""
     from scout.lab import ops
 
-    ops.timeline_add(_vault(ctx), slug, tag, did, found, questions, steers, evidence)
+    unlisted = ops.timeline_add(_vault(ctx), slug, tag, did, found, questions, steers, evidence, sources=source)
     _ok(slug, "timeline")
+    _name_unlisted(unlisted)
 
 
 # --- experiments -----------------------------------------------------------------------

@@ -15,7 +15,7 @@ import fcntl
 import os
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -346,6 +346,55 @@ def require_active(thread: Thread) -> None:
         raise LabError(f"{thread.slug} is {thread.status}; research writes need an active thread")
 
 
+# --- sources ---------------------------------------------------------------------------
+
+
+def _refuse_private(vault: Path, thread: Thread, name: str, found: list[str]) -> None:
+    """Refuse ``name`` on a normal thread when any path it could mean (``found``) is private. Only ``name``, as the
+    caller typed it, is repeated: never a private note's path or title."""
+    from scout.lab import migration
+
+    if thread.visibility == "private":
+        return
+    if any(visibility != "normal" for visibility in migration._classified(vault, found).values()):
+        raise LabError(f"'{name}' is private; '{thread.slug}' is a normal thread")
+
+
+def _sources(vault: Path, thread: Thread, names: Sequence[str]) -> list[str]:
+    """The link names of the notes ``names`` mean, each once, in the order given: the bare stem when no other note
+    shares it, else the shortest path that names that note alone. Every name is checked here, before any write: it
+    must name exactly one note, and a normal thread takes no private one."""
+    from scout.lab.refs import Notes
+
+    notes = Notes(vault, lambda _rel: True)
+    links: dict[str, str] = {}
+    for name in names:
+        found = notes.candidates(name)
+        if not found:
+            raise LabError(f"no note named '{name}'")
+        if len(found) > 1:
+            _refuse_private(vault, thread, name, found)
+            raise LabError(f"'{name}' could be {' or '.join(found)}; give the path")
+        _refuse_private(vault, thread, name, found)
+        parts = found[0].removesuffix(".md").split("/")
+        spellings = ("/".join(parts[-n:]) for n in range(1, len(parts) + 1))
+        links[found[0]] = next((s for s in spellings if notes.resolve(s) == found[0]), "/".join(parts))
+    return list(links.values())
+
+
+def _unlisted(vault: Path, thread: Thread, links: list[str]) -> list[str]:
+    """Those of ``links`` whose note the thread's Evidence does not list, however it spells it."""
+    from scout.lab.refs import Notes
+
+    notes = Notes(vault, lambda _rel: True)
+    listed = {notes.resolve(e.target) for e in thread.evidence}
+    return [link for link in links if notes.resolve(link) not in listed]
+
+
+def _wikilinks(links: list[str]) -> str:
+    return ", ".join(f"[[{link}]]" for link in links)
+
+
 # --- run verbs -------------------------------------------------------------------------
 
 
@@ -381,9 +430,34 @@ def question_add(vault: Path, slug: str, qtext: str, by: str | None = None, now:
     return qids[0]
 
 
-def question_answer(vault: Path, slug: str, qid: str, note: str, now: _dt.datetime | None = None) -> None:
+def question_answer(
+    vault: Path,
+    slug: str,
+    qid: str,
+    note: str,
+    now: _dt.datetime | None = None,
+    *,
+    sources: Sequence[str] = (),
+) -> list[str]:
+    """Answer an open question; ``sources`` are linked after the note. Returns those not in the thread's Evidence."""
     day = stamp(vault, now)[:10]
-    _run_mutate(vault, slug, lambda text, _t: writer.answer_question(text, qid, note, day))
+    unlisted: list[str] = []
+
+    def fn(text: str, thread: Thread) -> str:
+        answer = note
+        if sources:
+            links = _sources(vault, thread, sources)
+            answer = note.strip()
+            if not answer:
+                raise LabError("answer note is empty")
+            if not answer.endswith((".", "!", "?")):
+                answer += "."
+            answer += f" Sources: {_wikilinks(links)}."
+            unlisted.extend(_unlisted(vault, thread, links))
+        return writer.answer_question(text, qid, answer, day)
+
+    _run_mutate(vault, slug, fn)
+    return unlisted
 
 
 def question_drop(
@@ -433,7 +507,14 @@ def standing_set(vault: Path, slug: str, prose: str, now: _dt.datetime | None = 
 
 
 def evidence_add(vault: Path, slug: str, target: str, why: str) -> None:
-    _run_mutate(vault, slug, lambda text, _t: writer.add_evidence(text, target, why))
+    """List ``target`` as evidence. It need not exist yet; a normal thread takes no private note."""
+    from scout.lab.refs import Notes
+
+    def fn(text: str, thread: Thread) -> str:
+        _refuse_private(vault, thread, target, Notes(vault, lambda _rel: True).candidates(target))
+        return writer.add_evidence(text, target, why)
+
+    _run_mutate(vault, slug, fn)
 
 
 def timeline_add(
@@ -446,9 +527,14 @@ def timeline_add(
     steers: str | None = None,
     evidence: str | None = None,
     now: _dt.datetime | None = None,
-) -> None:
-    """Prepend a timeline entry; a ``research run`` also sets ``last_run`` on the front page."""
+    *,
+    sources: Sequence[str] = (),
+) -> list[str]:
+    """Prepend a timeline entry; a ``research run`` also sets ``last_run`` on the front page. ``sources`` become the
+    entry's Evidence line, in place of ``evidence``. Returns those not in the thread's Evidence."""
     paths.check_slug(slug)
+    if sources and evidence is not None:
+        raise LabError("use --source or --evidence, not both")
     when = stamp(vault, now)
     bullets = [f"**Did:** {did}", f"**Found:** {found}", f"**Questions:** {questions}"]
     if steers is not None:
@@ -462,6 +548,11 @@ def timeline_add(
         text = _read(front)
         thread = guard_headings(slug, text)
         require_active(thread)
+        unlisted: list[str] = []
+        if sources:
+            links = _sources(vault, thread, sources)
+            bullets.append(f"Evidence: {_wikilinks(links)}")
+            unlisted = _unlisted(vault, thread, links)
         new_timeline = _timeline_with(slug, thread, TimelineEntry(when, tag, bullets), timeline)
         steps: list[tuple[Path, _Content]] = [(timeline, new_timeline)]
         if tag == "research run":
@@ -469,6 +560,7 @@ def timeline_add(
             guard_frontmatter(slug, text, new_front)
             steps.append((front, new_front))
         _write_files(steps)
+    return unlisted
 
 
 # --- proposals -------------------------------------------------------------------------
@@ -532,6 +624,12 @@ def propose(
             private = lab_migration.private_source_stems(vault)
             if any(lab_migration.link_stem(target) in private for target, _why in evidence):
                 raise LabError("a proposal built from private material must be --visibility private")
+    if evidence and parsed.visibility == "normal":
+        from scout.lab.refs import Notes
+
+        notes = Notes(vault, lambda _rel: True)
+        for target, _why in evidence:
+            _refuse_private(vault, parsed, target, notes.candidates(target))
 
     with lab_lock(vault):
         if folder.exists():
