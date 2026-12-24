@@ -15,7 +15,8 @@
   as a key is now unparseable, so private (`engine/scout/yaml_safe.py`). Its own map is level 1, and an alias counts
   as what it repeats, where it is used. Ordinary anchors and aliases read as before.
 - The names and aliases of a private note are protected even when its header can't be read
-  (`engine/scout/kb/{outbound,privacy,shared_reads}.py`), and so is the shared note a `source:` names.
+  (`engine/scout/kb/{outbound,privacy,shared_reads,unaccepted}.py`), and so are the shared note a `source:` names and
+  the names of an agent's note you haven't reviewed.
 - An update that changes how notes are classified makes a delegate's mirror due, with no new commit in the vault.
 - The classifier version goes to 11, so cached labels rebuild, and `privacy-corpus.json` gains cases for it. The
   Agnes indexer needs the new corpus and the same matching.
