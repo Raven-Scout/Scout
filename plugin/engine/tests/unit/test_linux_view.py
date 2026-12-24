@@ -6,6 +6,7 @@ kernel.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -272,6 +273,8 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(linux_view, "bwrap_path", lambda: "/usr/bin/bwrap")
     monkeypatch.setattr(linux_view, "user_namespaces_blocked", lambda: None)
     monkeypatch.setattr(linux_view, "self_test", lambda plan: None)
+    # These also run on a Mac, whose disk ignores case, which a real view refuses.
+    monkeypatch.setattr(linux_view, "build_plan", functools.partial(linux_view.build_plan, model=True))
 
 
 def test_off_by_default_and_a_run_is_as_it_was(linux: None, vault: Path, env: dict[str, str]) -> None:
@@ -304,13 +307,14 @@ def test_statuses(
     env: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     name: str,
-    value: object,
+    value: str | None,
     status: str,
 ) -> None:
     launch.set_linux_view(True, env)
     monkeypatch.setattr(linux_view, name, lambda *a, **k: value)
     got = launch.prepare(vault, env)
     assert got.status == status and got.profile == ""
+    assert (value or "bwrap") in got.reason
 
 
 def test_only_runs_get_it(linux: None, env: dict[str, str]) -> None:
