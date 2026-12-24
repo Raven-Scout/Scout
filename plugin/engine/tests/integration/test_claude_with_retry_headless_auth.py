@@ -15,6 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._retry_wrapper import write_retry_wrapper
+from tests._run_failure import engine_scoutctl
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = REPO_ROOT / "templates" / "scripts" / "claude-with-retry.sh.tmpl"
 FAKE = "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000"
@@ -30,20 +33,18 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return h
 
 
+@pytest.fixture(autouse=True)
+def _engine(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wrapper asks the engine whether a failed attempt can be retried (#937)."""
+    monkeypatch.setenv("SCOUTCTL_BIN", str(engine_scoutctl(tmp_path_factory.mktemp("engine") / "scoutctl")))
+
+
 def _store_token(home: Path, text: str = FAKE + "\n") -> Path:
     path = home / ".config" / "scout" / "claude-oauth-token"
     path.parent.mkdir(parents=True, mode=0o700)
     path.write_text(text, encoding="utf-8")
     path.chmod(0o600)
     return path
-
-
-def _render(scout_dir: Path) -> Path:
-    out = scout_dir / "scripts" / "claude-with-retry.sh"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(TEMPLATE.read_text(encoding="utf-8").replace("{{INSTANCE_NAME}}", "Scout"), encoding="utf-8")
-    out.chmod(0o755)
-    return out
 
 
 def _claude(scout_dir: Path, *, output: str = "session complete", exit_code: int = 0) -> tuple[Path, Path]:
@@ -94,7 +95,12 @@ def _setup(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     logs = scout_dir / ".scout-logs"
     logs.mkdir(parents=True)
     fake_bin, record = _notifier(tmp_path)
-    return _render(scout_dir), logs / "scout-1.log", fake_bin, record
+    return (
+        write_retry_wrapper(scout_dir / "scripts" / "claude-with-retry.sh", scout_dir),
+        logs / "scout-1.log",
+        fake_bin,
+        record,
+    )
 
 
 def _read(path: Path) -> str:
@@ -242,7 +248,7 @@ def test_macos_without_an_item_uses_the_login(tmp_path: Path, home: Path, fake_k
         "at": _sign_in(log)["at"],
         "source": "login",
         "token_unreadable": False,
-        "login_refresh": "unavailable",  # the test passes the wrapper no scoutctl
+        "login_refresh": "unavailable",  # the stand-in scoutctl has no such command
     }
     assert "couldn't read" not in log.read_text()
 
@@ -307,3 +313,78 @@ def test_sign_in_record_for_file_and_environment(tmp_path: Path, home: Path) -> 
     _run(script, claude, log, fake_bin, CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-FAKE-FROM-ENVIRONMENT-00000")
     assert _sign_in(log)["source"] == "environment"
     assert FAKE not in (log.parent / ".claude-sign-in.json").read_text()
+
+
+# --- a run whose model is on this machine --------------------------------------------------------------------------
+
+LOCAL = "claude-code-local"
+
+
+@pytest.mark.parametrize("given", ["stored", "environment"])
+def test_a_local_run_is_handed_no_claude_token(tmp_path: Path, home: Path, given: str) -> None:
+    script, log, fake_bin, _ = _setup(tmp_path)
+    env = {"SCOUT_AGENT_RUNTIME": LOCAL}
+    if given == "stored":
+        _store_token(home)
+    else:
+        env |= {"CLAUDE_CODE_OAUTH_TOKEN": FAKE}
+    claude, seen = _claude(tmp_path / "Scout")
+    result = _run(script, claude, log, fake_bin, **env)
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text().strip() == "unset"
+    assert '"source": "local"' in (log.parent / ".claude-sign-in.json").read_text()
+
+
+@pytest.mark.parametrize("line", [AUTH_ERROR, "API Error: 401 unauthorized", "You've hit your limit · resets 6:50pm"])
+def test_a_local_runs_errors_are_never_claudes(tmp_path: Path, home: Path, line: str) -> None:
+    script, log, fake_bin, record = _setup(tmp_path)
+    claude, _ = _claude(tmp_path / "Scout", output=line, exit_code=1)
+    result = _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL, SCOUT_RETRY_MAX="3")
+    assert result.returncode == 1
+    text = _read(log)
+    assert "Failure not classified as transient" in text
+    assert "Authentication failure" not in text and "usage limit" not in text
+    assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "API Error: Connection closed mid-response.",
+        "Claude Code couldn't verify your sign-in with Anthropic yet: the sign-in token was still being refreshed.",
+    ],
+    ids=["dropped", "sign-in-race"],
+)
+def test_a_local_runs_retry_never_refreshes_the_claude_login(tmp_path: Path, home: Path, line: str) -> None:
+    script, log, fake_bin, record = _setup(tmp_path)
+    claude, _ = _claude(tmp_path / "Scout", output=line, exit_code=1)
+    calls = tmp_path / "calls"
+    engine = engine_scoutctl(tmp_path / "engine" / "scoutctl", f'echo "$1 $2" >> "{calls}"\n')
+    env = {"SCOUTCTL_BIN": str(engine), "SCOUT_RETRY_MAX": "2"}
+    assert _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL, **env).returncode == 1
+    assert "retry attempt 2/2" in _read(log)
+    assert "auth refresh-login" not in _read(calls)
+    assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
+    # The same run on Claude does ask for one, so the check above can fail.
+    _run(script, claude, log, fake_bin, **env)
+    assert "auth refresh-login" in _read(calls)
+
+
+def test_without_an_engine_a_local_runs_401_raises_no_alert(tmp_path: Path, home: Path) -> None:
+    script, log, fake_bin, record = _setup(tmp_path)
+    claude, _ = _claude(tmp_path / "Scout", output=AUTH_ERROR, exit_code=1)
+    result = _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL, SCOUTCTL_BIN=str(tmp_path / "none"))
+    assert result.returncode == 1
+    assert "Authentication failure" not in _read(log)
+    assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
+
+
+def test_a_local_success_leaves_the_claude_alerts_marker(tmp_path: Path, home: Path) -> None:
+    script, log, fake_bin, _ = _setup(tmp_path)
+    marker = log.parent / ".auth-alert-sent"
+    marker.write_text("1767225600\n", encoding="utf-8")
+    claude, _ = _claude(tmp_path / "Scout")
+    assert _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL).returncode == 0
+    assert marker.exists()
+    assert _run(script, claude, log, fake_bin).returncode == 0
+    assert not marker.exists()

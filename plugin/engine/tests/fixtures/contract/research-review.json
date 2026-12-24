@@ -18,7 +18,7 @@
     "commit": "c483a1cc9b0be3e558a69e1bd804886e41aba999",
     "note_id": "dddddddddddddddddddddddddddddddd",
     "notes": [
-      "Git history keeps it: git show c483a1cc9b0be3e558a69e1bd804886e41aba999^:./knowledge-base/from-agents/agnes/2026-12-15-dddddddddddddddddddddddddddddddd.md"
+      "Git history keeps it: git -C /Users/alex/Scout show 'c483a1cc9b0be3e558a69e1bd804886e41aba999^:./knowledge-base/from-agents/agnes/2026-12-15-dddddddddddddddddddddddddddddddd.md'"
     ],
     "ok": true,
     "outcome": "rejected",

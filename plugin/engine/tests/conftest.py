@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import gc
 import os
 import shutil
 import subprocess
@@ -98,21 +99,44 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     return True if part_of(collection_path) != part else None
 
 
+# ---- the collected suite stays out of the garbage collector's way (#921) ---------------
+#
+# Every process that runs tests first collects the whole suite: about a million
+# objects that live until it exits. Each full garbage collection walked all of
+# them, 0.4 s of CPU time on an idle 4-core Linux machine and more on a loaded
+# macOS runner, and it was charged to whichever test happened to set it off. The
+# gate stops matching a glob after 1 s of CPU time and refuses the command
+# (``hook_paths.SECRET_GLOB_BUDGET_S``), so now and then a collection turned one
+# test's allowed command into a refused one. A hook's own process holds no such
+# heap. Frozen, what collection made is never walked again; what a test makes
+# still is.
+def pytest_collection_finish() -> None:
+    gc.collect()
+    gc.freeze()
+
+
 def pytest_configure(config: pytest.Config) -> None:
     _FLAKY_RERUN_LINES.clear()
     _FLAKY_PASSES.clear()
     _RETRIES_LEFT[0] = MAX_RETRIES
 
 
+def _reason(message: str) -> str:
+    """A failure's message on one line of at most 300 characters: its start and its end. The first line alone is
+    "Regex pattern did not match." or "Traceback (most recent call last):", and what went wrong comes after it."""
+    line = " ".join(message.split())
+    return line if len(line) <= 300 else f"{line[:147]} ... {line[-148:]}"
+
+
 def _call_failure(reports: list[pytest.TestReport]) -> str | None:
-    """The first line of the call phase's failure, or None when there is nothing to retry: the call didn't fail
+    """The call phase's failure (:func:`_reason`), or None when there is nothing to retry: the call didn't fail
     (or never ran), or the attempt's teardown failed too. A retry would drop that error with the attempt's reports,
     so such an attempt is reported as it is."""
     call = next((r for r in reports if r.when == "call"), None)
     if call is None or not call.failed or any(r.failed for r in reports if r.when != "call"):
         return None
     crash = getattr(call.longrepr, "reprcrash", None)
-    return crash.message.splitlines()[0] if crash and crash.message else "failed"
+    return _reason(crash.message) if crash and crash.message else "failed"
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -150,7 +174,7 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
             reports = attempt_once()
             call = next((r for r in reports if r.when == "call"), None)
             if call is not None and call.passed:
-                properties += [(_FLAKY_PASS_PROPERTY, item.nodeid), (_FIRST_FAILURE_PROPERTY, why[:300])]
+                properties += [(_FLAKY_PASS_PROPERTY, item.nodeid), (_FIRST_FAILURE_PROPERTY, why)]
             break
         properties.append((_FLAKY_RERUN_PROPERTY, f"{item.nodeid} attempt {attempt}/{reruns + 1}: {why} ({issue})"))
         reports = attempt_once()

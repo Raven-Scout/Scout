@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from scout.agent_runtimes import consent
 from scout.agent_runtimes.resolve import resolve_model_for, resolve_runtime, validate_runtime
 from scout.errors import ConfigError
 from scout.models import resolve_model
@@ -172,3 +173,60 @@ def test_validate_model_dispatches_on_runtime() -> None:
             validate_model("sonnet", where="x", runtime="dummy")
     with pytest.raises(ConfigError, match="x: unknown agent runtime 'nope'"):
         validate_model("sonnet", where="x", runtime="nope")
+
+
+# -- a config that doesn't load, where a local model may have been chosen -------------------------------------------
+
+BROKEN = "agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n"
+
+
+def _consent_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vault: Path, how: str) -> None:
+    """The consent record in a HOME of the test's own: none, this vault's or another's, or one that can't be read."""
+    home = tmp_path / "consent-home"
+    monkeypatch.setenv("HOME", str(home))
+    record = consent.record_path()
+    if how == "none":
+        return
+    record.parent.mkdir(parents=True)
+    provider = "google" if how == "another provider" else "local"
+    of = tmp_path / "Elsewhere" if how == "another vault" else vault
+    entry = {"providers": {provider: {"consented_at": "2026-12-12T00:00:00Z"}}}
+    record.write_text(json.dumps({"schema": 1, "vaults": {str(of.resolve()): entry}}), encoding="utf-8")
+    if how == "not json":
+        record.write_text("{", encoding="utf-8")
+    elif how == "another schema":
+        record.write_text('{"schema": 99, "vaults": {}}', encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["this vault", "not json", "another schema"])
+def test_a_config_that_doesnt_load_is_refused_where_a_local_model_may_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("own", "    agent_runtime: claude-code\n"), ("plain", "")), config=BROKEN)
+    _consent_record(monkeypatch, tmp_path, v, how)
+    assert consent.may_run_local(v) is True
+    for slot in ("plain", None):
+        with pytest.raises(ConfigError, match="scout-config.yaml doesn't load"):
+            resolve_runtime(v, slot, environ={})
+    # A slot that names its own runtime, or the environment, needs nothing from that file.
+    assert resolve_runtime(v, "own", environ={}).runtime == "claude-code"
+    assert resolve_runtime(v, "plain", environ={"SCOUT_AGENT_RUNTIME": "claude-code"}).source == "env"
+
+
+@pytest.mark.parametrize("how", ["none", "another vault", "another provider"])
+def test_a_config_that_doesnt_load_still_runs_on_claude_code_without_local_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("plain", "")), config=BROKEN)
+    _consent_record(monkeypatch, tmp_path, v, how)
+    assert consent.may_run_local(v) is False
+    r = resolve_runtime(v, "plain", environ={})
+    assert (r.runtime, r.source) == ("claude-code", "builtin")
+
+
+def test_a_config_that_loads_is_read_as_before_with_local_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("plain", "")), config="models:\n  default: haiku\n")
+    _consent_record(monkeypatch, tmp_path, v, "this vault")
+    assert resolve_runtime(v, "plain", environ={}).runtime == "claude-code"

@@ -11,6 +11,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ import typer
 from typer._click.globals import get_current_context
 from typer.testing import CliRunner
 
+from scout import _spawn
 from scout.cli import app
 from scout.kb import read_log
 from scout.kb.ontology import clear_frontmatter_cache
@@ -52,9 +54,14 @@ class Sent:
     def __init__(self, reply: broker.Reply | Exception) -> None:
         self.reply = reply
         self.reqs: list[dict[str, Any]] = []
+        self.timeouts: list[float] = []
 
-    def __call__(self, sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0) -> broker.Reply:
+    def __call__(
+        self, sock: str, req: dict[str, Any], *, timeout: float, cap: int = 0, total: bool = False
+    ) -> broker.Reply:
         assert sock == "/tmp/fake.sock" and cap == kb_broker.MAX_REPLY_BYTES
+        assert total == (req["path"] == ["label"])  # one limit for the whole answer: the hooks' questions only
+        self.timeouts.append(timeout)
         self.reqs.append(req)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -142,7 +149,7 @@ def test_outside_a_sandbox_nothing_is_sent(monkeypatch: pytest.MonkeyPatch, vaul
 
 
 def test_a_call_it_cant_spell_fails_rather_than_running_here(sent: Sent, monkeypatch: pytest.MonkeyPatch) -> None:
-    def cant(ctx: Any) -> Any:
+    def cant(ctx: Any, **_: Any) -> Any:
         raise kb_broker.NotHandedOver("an odd option")
 
     monkeypatch.setattr(kb_broker, "argv_of", cant)
@@ -325,7 +332,7 @@ def test_output_over_the_cap_is_refused_whole(vault: Path, monkeypatch: pytest.M
 
 def test_a_command_that_doesnt_answer_in_time(vault: Path) -> None:
     result = kb_broker.run_verb(vault, dict(os.environ), _req(["git", "head"], []), None, timeout=0.001, profile=None)
-    assert result.exit == 1 and b"no answer within" in result.stderr
+    assert result.exit == 1 and b"NOT FINISHED" in result.stderr
 
 
 def test_a_timeout_kills_the_commands_children_too(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,7 +342,7 @@ def test_a_timeout_kills_the_commands_children_too(vault: Path, monkeypatch: pyt
     monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", script])
     deadline = time.monotonic() + 5
     result = kb_broker.run_verb(vault, {}, _req(["git", "head"], []), None, timeout=1, profile=None)
-    assert result.exit == 1 and b"no answer within" in result.stderr
+    assert result.exit == 1 and b"NOT FINISHED" in result.stderr
     pid = int(pidfile.read_text())
     while time.monotonic() < deadline:
         try:
@@ -384,7 +391,7 @@ class Canned(broker.Broker):
     body: bytes = b""
     gate: threading.Event | None = None
 
-    def kb(self, req: Any) -> broker.Reply:
+    def kb(self, req: Any, gone: Any = None) -> broker.Reply:
         if self.gate is not None:
             self.gate.wait(30)
         return broker.Reply(0, out_bytes=self.body, err_bytes=b"err\xff\n")
@@ -447,10 +454,146 @@ def test_more_kb_calls_than_slots_are_answered_busy(
     assert got["first"].exit == 0
 
 
+def test_a_label_question_is_answered_while_the_runs_own_calls_hold_every_slot(
+    vault: Path, broker_dir: Path, keep_signals: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(broker, "PARENT_POLL_S", 0.2)
+    pidfile = _slow_lint(vault, monkeypatch)
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    b = broker.Broker(vault=vault, env=env, run_id=broker_dir.name, kb_slots=threading.BoundedSemaphore(1))
+    got: dict[str, Any] = {}
+
+    def client(sock: str) -> None:
+        lint = subprocess.Popen([sys.executable, "-c", CLIENT, sock, json.dumps(_req(["lint"], ["--report"]))])
+        got["started"] = _until(pidfile.exists, 30)
+        ask = lambda path, argv: broker.call(sock, _req(path, argv), timeout=30, cap=1 << 20)  # noqa: E731
+        got["read"] = ask(["git", "head"], [])
+        got["labels"] = [ask(["label"], ["--", PRIYA]) for _ in range(2)]  # the second: the first gave it back
+        lint.kill()
+        lint.wait()
+
+    _serve(vault, broker_dir, b, client)
+    assert got["started"] and "busy" in got["read"].stderr
+    assert [(r.exit, json.loads(r.out_bytes)["visible"]) for r in got["labels"]] == [(0, True)] * 2
+
+
+@pytest.mark.parametrize("path", [["label", "x"], "label", ["lint"], None, [["label"]]])
+def test_only_a_label_question_takes_the_labels_slot(vault: Path, path: Any) -> None:
+    b = broker.Broker(vault=vault, env={}, run_id="r", kb_slots=threading.BoundedSemaphore(1))
+    assert broker._free_slot(b, _req(path, [])) is b.kb_slots
+    assert broker._free_slot(b, _req(path, [])) is None
+    assert broker._free_slot(b, _req(["label"], [])) is b.label_slot
+
+
+def test_a_second_label_question_takes_a_slot_of_the_others(vault: Path) -> None:
+    b = broker.Broker(vault=vault, env={}, run_id="r", kb_slots=threading.BoundedSemaphore(1))
+    assert [broker._free_slot(b, _req(["label"], [])) for _ in range(3)] == [b.label_slot, b.kb_slots, None]
+
+
+def _slow_lint(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``kb lint`` never ends by itself here, every other verb is the real one, and both run without a sandbox.
+    Returns the file a running lint's process id is written to."""
+    pidfile = vault / ".scout-cache" / "lint.pid"
+    pidfile.parent.mkdir(exist_ok=True)
+    real_argv, real_run = _spawn.python_module_argv, kb_broker.run_verb
+
+    def argv(*a: str) -> list[str]:
+        slow = ["/bin/sh", "-c", f"echo $$ > {pidfile}.new && mv {pidfile}.new {pidfile}; exec sleep 120"]
+        return slow if a[:3] == ("scout", "kb", "lint") else real_argv(*a)
+
+    monkeypatch.setattr("scout._spawn.python_module_argv", argv)
+    monkeypatch.setattr(kb_broker, "run_verb", lambda *a, profile, **kw: real_run(*a, profile=None, **kw))
+    return pidfile
+
+
+def _until(true: Any, seconds: float) -> bool:
+    end = time.monotonic() + seconds
+    while not true():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+CLIENT = """
+import json, sys
+from scout.sandbox import broker
+broker.call(sys.argv[1], json.loads(sys.argv[2]), timeout=330, cap=1 << 20)
+"""
+
+
+def test_a_killed_clients_command_is_stopped_and_a_label_question_is_answered(
+    vault: Path, broker_dir: Path, keep_signals: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(broker, "PARENT_POLL_S", 0.2)
+    pidfile = _slow_lint(vault, monkeypatch)
+    # One slot, and the label questions' own is taken: the question is answered only if the killed client's command
+    # gave its slot back.
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    b = broker.Broker(vault=vault, env=env, run_id=broker_dir.name, kb_slots=threading.BoundedSemaphore(1))
+    assert b.label_slot.acquire(blocking=False)
+    got: dict[str, Any] = {}
+
+    def client(sock: str) -> None:
+        killed = subprocess.Popen([sys.executable, "-c", CLIENT, sock, json.dumps(_req(["lint"], ["--report"]))])
+        got["started"] = _until(pidfile.exists, 30)
+        lint = int(pidfile.read_text())
+        got["busy"] = _call(sock, timeout=10).stderr  # while its client waits, the command keeps its slot
+        got["ran_on"] = _running(lint)
+        killed.kill()
+        killed.wait()
+        got["stopped"] = _until(lambda: not _running(lint) and b.kb_slots._value == 1, 5)  # type: ignore[attr-defined]
+        asked = _req(["label"], ["--", PRIYA])
+        got["label"] = broker.call(sock, asked, timeout=30, cap=1 << 20, total=True)
+
+    _serve(vault, broker_dir, b, client)
+    assert got["started"] and "busy" in got["busy"] and got["ran_on"] and got["stopped"]
+    assert got["label"].exit == 0 and json.loads(got["label"].out_bytes)["visible"] is True
+
+
+def test_the_end_of_the_run_stops_a_kb_command_at_once(
+    vault: Path, broker_dir: Path, keep_signals: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(broker, "PARENT_POLL_S", 0.2)
+    pidfile = _slow_lint(vault, monkeypatch)
+    b = broker.Broker(vault=vault, env=dict(os.environ), run_id=broker_dir.name)
+    got: dict[str, Any] = {}
+
+    def client(sock: str) -> None:
+        waiting = threading.Thread(
+            target=lambda: got.update(r=broker.call(sock, _req(["lint"], []), timeout=60, cap=99))
+        )
+        waiting.start()
+        got["started"], got["thread"], got["ended"] = _until(pidfile.exists, 30), waiting, time.monotonic()
+
+    _serve(vault, broker_dir, b, client)
+    took = time.monotonic() - got["ended"]
+    got["thread"].join(30)
+    assert got["started"] and not _running(int(pidfile.read_text()))
+    assert took < broker.WORKER_STOP_GRACE_S and got["r"].exit == 1
+
+
+@pytest.mark.parametrize(("path", "argv", "stopped"), [(["lint"], [], True), (["edit"], ["--", PRIYA], False)])
+def test_only_a_command_that_writes_nothing_is_stopped_when_its_caller_is_gone(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, path: list[str], argv: list[str], stopped: bool
+) -> None:
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", "sleep 1; echo done"])
+    result = kb_broker.run_verb(vault, {}, _req(path, argv), None, profile=None, gone=lambda: True)
+    assert (result.exit, result.stdout) == ((1, b"") if stopped else (0, b"done\n"))
+
+
 def test_the_broker_hands_a_kb_request_to_run_verb(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[Any] = []
 
-    def fake(v: Path, env: Any, req: Any, run_id: Any, *, profile: Path | None) -> kb_broker.Result:
+    def fake(v: Path, env: Any, req: Any, run_id: Any, *, profile: Path | None, gone: Any) -> kb_broker.Result:
         seen.append((v, req["path"], run_id, profile))
         return kb_broker.Result(0, b"out", b"")
 
@@ -586,15 +729,64 @@ def test_killing_falls_back_to_the_process_when_its_group_is_gone(monkeypatch: p
     assert proc.returncode is not None
 
 
+def _waiting() -> bool:
+    return False  # somebody still waits for the answer
+
+
+def test_a_long_draft_is_checked_whole_while_the_caller_waits(vault: Path, tmp_path: Path) -> None:
+    """More than a pipe holds, to a command that takes longer than one look at the caller to start reading."""
+    from scout.kb.outbound import cmd_check_outbound
+
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    draft = tmp_path / "draft.md"
+    for end in ("All good.\n", "See [[sam]].\n"):  # what is held back is at the very end
+        text = "Nothing to see here.\n" * 20_000 + end
+        draft.write_text(text)
+        req = _req(["check-outbound"], ["--surface", "slack", "--json", "--", "-"], stdin=text)
+        got = kb_broker.run_verb(vault, env, req, "run-1", profile=None, timeout=60, gone=_waiting)
+        here = cmd_check_outbound(vault, "autonomous", str(draft), "slack")
+        assert got.exit == here.code and json.loads(got.stdout) == here.data, got.stderr
+    assert got.exit != 0
+
+
+def test_every_byte_of_the_input_reaches_a_command_that_reads_it_late(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", "sleep 0.8; wc -c"])
+    for size in (0, 1_000, 60_000, 300_000, kb_broker.MAX_STDIN_BYTES):
+        req = _req(["check-outbound"], ["--surface", "slack", "--", "-"], stdin="x" * size)
+        got = kb_broker.run_verb(vault, {}, req, None, profile=None, timeout=20, gone=_waiting)
+        assert (got.exit, got.stdout.strip()) == (0, str(size).encode()), got.stderr
+
+
+def test_a_long_drafts_check_is_stopped_when_its_caller_goes_away(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scout._spawn.python_module_argv", lambda *a: ["/bin/sh", "-c", "sleep 60"])  # reads nothing
+    req = _req(["check-outbound"], ["--surface", "slack", "--", "-"], stdin="x" * 300_000)
+    began = time.monotonic()
+    got = kb_broker.run_verb(
+        vault, {}, req, None, profile=None, timeout=50, gone=lambda: time.monotonic() > began + 0.6
+    )
+    assert got.exit == 1 and b"nobody waits" in got.stderr and time.monotonic() - began < 20
+
+
+def test_a_large_edit_finishes_though_its_caller_is_gone(vault: Path) -> None:
+    ops = json.dumps([{"op": "append", "text": "A line of the large edit.\n" * 12_000 + "The last line.\n"}])
+    env = {**os.environ, "SCOUT_READER": "autonomous"}
+    req = _req(["edit"], ["--ops", "-", "--", PRIYA], stdin=ops)
+    got = kb_broker.run_verb(vault, env, req, "run-1", profile=None, timeout=60, gone=lambda: True)
+    assert got.exit == 0, got.stderr
+    assert "The last line." in (vault / PRIYA).read_text()
+
+
 def test_check_outbound_through_the_broker_answers_as_in_session(vault: Path, tmp_path: Path) -> None:
     from scout.kb.outbound import cmd_check_outbound
 
     env = {**os.environ, "SCOUT_READER": "autonomous"}
-    title = "Sam C"  # sam.md (private) is titled after a person: a draft naming them is held back
-    for text in ("Weekly update: all good.\n", f"Lunch with {title} went well.\n"):
+    for text, code in (("Weekly update: all good.\n", 0), ("Lunch with [[sam]] went well.\n", 1)):  # sam.md is private
         draft = tmp_path / "draft.md"
         draft.write_text(text)
         here = cmd_check_outbound(vault, "autonomous", str(draft), "slack")
+        assert here.code == code
         req = _req(["check-outbound"], ["--surface", "slack", "--json", "--", "-"], stdin=text)
         result = kb_broker.run_verb(vault, env, req, "run-1", profile=None)
         assert result.exit == here.code and json.loads(result.stdout) == here.data, result.stderr

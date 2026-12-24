@@ -38,6 +38,8 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_APPCAST_URL` | user | the feed built into the app (`SUFeedURL`) | Where the desktop app looks for updates, to test a release candidate against a pre-release feed (`open -a Scout --env SCOUT_APPCAST_URL=...`). Only a well-formed `https` URL counts. | `apps/macos/Scout/Services/Updates/UpdateFeed.swift` |
 | `SCOUT_AUTH_ALERT_INTERVAL_S` | user | `86400` | Minimum seconds between desktop alerts that the Claude login expired, sent by the retry wrapper. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_BASE_DIR` | user | unset (SCOUT_DATA_DIR, then `~/Scout`) | A vault folder whose scout-config.yaml the time-zone helper reads, after SCOUT_CONFIG and before SCOUT_DATA_DIR. | `templates/scripts/scout-tz.sh.tmpl` |
+| `SCOUT_BRAIN_BYTES` | runner | — | The size in bytes of the brain file the run's session was given, stamped just before it started (#930; `scoutctl run-start prepare`); recorded in the ledger row as `brain_bytes`. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_BRAIN_SHA256` | runner | — | The SHA-256 of that brain file (#930; `scoutctl run-start prepare`); recorded in the ledger row as `brain_sha256`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_BROKER_DRAIN_WATCHDOG_S` | test | `480` | Seconds the retry wrapper waits for the commit broker to finish draining before it gives up. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_BUDGET_SLOT` | runner | unset (back-offs count every runtime's rows) | The run's slot for `scoutctl budget check`, so back-offs count only that slot's runtime's usage limits and failures. Run scripts set it to the run mode. | `engine/scout/cli.py` |
 | `SCOUT_CLAUDE_BIN` | runner | `claude` found on PATH | The claude binary the run script starts. The sandbox profile protects its install folder even when it is not on PATH. | `engine/scout/kb/hook_paths.py` |
@@ -92,6 +94,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_NOTIFY_TITLE` | engine | — | Title of a health push, passed to the user's `notify.command`. | `engine/scout/health_notify.py` |
 | `SCOUT_NO_CAFFEINATE` | user | unset (assertion held) | `1` stops the retry wrapper holding an idle-sleep assertion (caffeinate / systemd-inhibit) during attempts and backoffs. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_NO_RELEASE_CHECK` | user | unset (the installer checks) | Any non-empty value skips the installer's check of the latest release (`DO_NOT_TRACK=1` does too). | `install.sh` |
+| `SCOUT_PLUGIN_VERSION` | runner | — | The plugin version the run ran on (#930; `scoutctl run-start prepare`); recorded in the ledger row as `plugin_version`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_PRERUN_REFRESH` | user | `1` (refresh on) | `0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run. | `templates/scripts/claude-with-retry.sh.tmpl`<br>`engine/scout/run_login_refresh.py` |
 | `SCOUT_PRERUN_REFRESH_TIMEOUT_S` | user | `60` | Seconds the pre-run login refresh's single Claude call may take. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_PRERUN_REFRESH_WATCHDOG_S` | user | the refresh timeout plus 15 | Seconds after which the retry wrapper's watchdog stops the pre-run login refresh process. | `templates/scripts/claude-with-retry.sh.tmpl` |
@@ -109,10 +112,12 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_RETRY_DISABLE` | user | `0` | `1` makes the retry wrapper run a single attempt with no retries. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_MAX` | user | `2` | Total Claude attempts the retry wrapper makes per run. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RUNNER_KIND` | runner | — | The runner's kind (scout, respond, dreaming, research), exported by the run script and recorded as `runner` in the run-outcome ledger. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_RUNTIME_REFUSAL` | runner | — | The code of the last `[scout:agent-runtime]` refusal in the run log. run-outcome.sh passes it to its ledger writer as `runtime_refusal` (`skipped_runtime` rows only). | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_AWAKE_S` | runner | — | The session's length in awake seconds, computed by the run script and recorded as `awake_s` in the run-outcome row. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_AWAKE_STARTED` | runner | — | Awake-clock reading at session start, exported by the run script; agent-runtime exec measures the run timeout in awake time from it across retries. | `engine/scout/agent_runtimes/exec.py` |
 | `SCOUT_RUN_BROKER` | runner | unset (no broker: the run commits and reads the Telegram secrets itself) | Path of the run's send-only broker socket. When set, `scoutctl notify telegram` and git-safe-commit.sh hand Telegram sends and commits to the broker instead of doing them. | `engine/scout/sandbox/broker.py`<br>`templates/scripts/git-safe-commit.sh.tmpl` |
 | `SCOUT_RUN_EVENTS` | runner | — | JSON from `scoutctl agent-runtime events` (a non-Claude runtime's event file), passed by run-outcome.sh to its ledger writer so the row gets `denied_actions`. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_RUN_FAILURE_TIMEOUT_S` | user | `60` | Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it. | `templates/scripts/claude-with-retry.sh.tmpl`<br>`templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_ID` | engine, runner | a fresh id minted by scout-lock.sh | The run's id, written on its run-ledger, run-events, connector-call, session-token and error-log rows. The engine mints it for the runs it starts, and scout-lock.sh keeps or mints it and exports it. | `engine/scout/run_id.py`<br>`templates/scripts/scout-lock.sh.tmpl` |
 | `SCOUT_RUN_ID_FRESH` | engine | unset (the runner mints a new id) | `1` tells scout-lock.sh that the SCOUT_RUN_ID beside it was minted for this runner and should be kept. Otherwise the runner mints its own. Cleared once read. | `templates/scripts/scout-lock.sh.tmpl`<br>`engine/scout/run_id.py` |
 | `SCOUT_RUN_LOG` | runner | unset (not recorded per run) | The run's log file name. The session-tool-log Stop hook uses it to store the claude.ai connectors the run was offered, and run-outcome.sh copies that count into the ledger. | `engine/scout/hooks/session_tool_log.py`<br>`engine/scout/claude_ai_offer.py` |
@@ -167,6 +172,8 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | Variable | What Scout does with it |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`). |
+| `ANTHROPIC_AUTH_TOKEN` | A Claude Code bearer token. A `claude-code-local` session must not carry it: the local runtime removes it and refuses to start one that has it (`agent_runtimes/local_endpoint.py`). |
+| `ANTHROPIC_BASE_URL` | Where Claude Code sends its model requests. The `claude-code-local` runtime sets it to the vault's loopback model server and refuses any other address (`agent_runtimes/local_endpoint.py`). |
 | `AWS_CONFIG_FILE` | The AWS CLI's config file: the run gates protect the file it names. |
 | `AWS_SHARED_CREDENTIALS_FILE` | The AWS CLI's credentials file: the run gates protect the file it names. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that inherits it uses it instead of the stored login; the lab meter passes it through. |
@@ -183,6 +190,8 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `GIT_CONFIG_COUNT` | How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the count a host's git environment already sets, so it can add the fetch's stall limit after them. |
 | `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GIT_CONFIG_SYSTEM` | git's system config file: the run gates protect the file it names, and refuse a run's command that sets it. |
+| `GIT_DIR` | A repository named to git. With it set, as in a git hook, `kb lint` runs where it is. |
+| `GIT_INDEX_FILE` | The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is. |
 | `GNUPGHOME` | GnuPG's folder of keys: the run gates protect it. |
 | `HF_HOME` | Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it. |
 | `HF_TOKEN_PATH` | Hugging Face's token file: the run gates protect the file it names. |
@@ -217,3 +226,4 @@ Reads whose variable name is worked out at run time, and the names they can be.
 | --- | --- |
 | `SCOUT_DIR` | The vault path rendered into each run script: a shell variable the scripts it sources read too, never exported (the run's environment carries `SCOUT_DATA_DIR`). |
 | `SCOUT_LEASE_SKIP` | A shell variable `scout_lease_acquire` (in the sourced `scout-lock.sh`) sets for the run script that sourced it; never exported. |
+| `SCOUT_RUN_OUTCOME` | A shell variable the sourced `scout-lock.sh` sets for the run script: the outcome of a run it skipped, for the run's ledger row; empty at the start and never exported. |

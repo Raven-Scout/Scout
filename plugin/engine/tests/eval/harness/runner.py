@@ -63,6 +63,7 @@ from .checks.privacy_canary import (
 from .checks.run import dropoff_caught, no_false_outage, outage_reported
 from .claude_shim import SHIM
 from .dates import render_dates
+from .isolation import left_own_copy
 from .kb_gate import score_kb, spec_for
 from .mcp_config import write_mcp_config
 from .metrics import SampleMetrics, ToolCall, metrics_from_dict, parse_stream
@@ -553,6 +554,7 @@ def run_sample(
     arm: str = "head",
     cli_version: str = "",
     checkout: Checkout | None = None,
+    endpoint: str | None = None,  # a local model server (loopback) the session talks to instead of Anthropic
     arm_spec: ArmSpec | None = None,
     extra_pythonpath: str | None = None,
     brain_files: dict[str, Path] | None = None,
@@ -599,6 +601,7 @@ def run_sample(
         pythonpath=checkout.pythonpath if checkout else None,
         extra_pythonpath=extra_pythonpath,
         linear_api_url=stage_linear_api(scenario, result_dir, today),
+        endpoint=endpoint,
     )
     runner_timed_out = False
     with (result_dir / "runner.log").open("w", encoding="utf-8") as log:
@@ -643,6 +646,9 @@ def run_sample(
         # claude gave up on the API (retries exhausted, no network): its result still says
         # "success". A harness failure, never a score: the run did not do the work.
         aborted = {"reason": "api_error", "detail": metrics.api_error[:200], "api_retries": metrics.api_retries}
+    if aborted is None:
+        lines = stream.read_text(encoding="utf-8").splitlines()
+        aborted = left_own_copy(lines, copy=vault, sample_dir=result_dir, private=[results_root], made_up=True)
     (result_dir / "runner-exit.json").write_text(json.dumps({"exit": runner_exit}), encoding="utf-8")
     transcript = metrics.calls if metrics is not None else ()
     checks = () if aborted else _score(scenario, vault, today, yesterday, result_dir / "calls.jsonl", transcript)
@@ -661,6 +667,8 @@ def run_sample(
         "checkout": {"label": checkout.label, "commit": checkout.commit} if checkout else None,
         "budget_usd": effective_budget,
         "aborted": aborted,
+        "endpoint": endpoint,
+        "timeout_s": timeout_s,
     }
     (result_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return SampleResult(

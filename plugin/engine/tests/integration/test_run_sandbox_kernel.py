@@ -23,6 +23,7 @@ from scout.kb import hook_paths
 from scout.sandbox import launch
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
+from tests._retry_wrapper import write_retry_wrapper
 
 pytestmark = pytest.mark.skipif(not sbx.available(), reason="macOS sandbox-exec only")
 
@@ -648,13 +649,7 @@ def test_kb_read_gate_records_a_runs_script_once_inside_the_profile(world: World
 
 
 def _wrapper(w: World) -> Path:
-    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text()
-    text = render_template(text, {"SCOUT_DIR": str(w.vault), "INSTANCE_NAME": "Scout", "INSTANCE_NAME_LOWER": "scout"})
-    path = w.root / "bin" / "claude-with-retry.sh"
-    path.parent.mkdir(parents=True)
-    path.write_text(text)
-    path.chmod(0o755)
-    return path
+    return write_retry_wrapper(w.root / "bin" / "claude-with-retry.sh", w.vault)
 
 
 def _fake_claude(w: World) -> Path:
@@ -1162,21 +1157,31 @@ def test_a_run_cant_link_into_or_swap_the_note_index_folder(world: World, tmp_pa
         res = world.sh(cmd)
         assert res.returncode != 0, (cmd, res.stderr)
     assert path.is_file() and folder.is_dir()
+    # The run races for as long as the owner's engine uses the index, and at least 50 rounds: a fixed count either ended
+    # before the owner did or, on a busy machine, kept on long after it.
+    done = tmp_path / "owner-done"
     racer = subprocess.Popen(
         [
             "/usr/bin/sandbox-exec", "-p", world.profile, "/bin/bash", "-c",
-            f'for i in $(seq 3000); do ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
+            f'echo racing; i=0; while [ "$i" -lt 50 ] || [ ! -e "{done}" ]; do i=$((i + 1));'
+            f' ln "{victim}" "{path}-wal" 2>/dev/null; rm -f "{path}-wal" 2>/dev/null;'
             f' mv "{folder}" "{folder}.x" 2>/dev/null && ln -s "{attacker}" "{folder}" 2>/dev/null; done; echo ran',
         ],
         env=world.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
     )  # fmt: skip
+    assert racer.stdout is not None
     try:
+        assert racer.stdout.readline() == "racing\n"
         for n in range(30):
             churn.write_text(f"# Churn {n}\n[[seed]]\n")
             os.utime(churn, (1e9 + n, 1e9 + n))
             assert note_index.backlinks(vault, "owner", "notes/seed.md") is not None
     finally:
-        out, _ = racer.communicate(timeout=120)
+        done.touch()
+        try:
+            out, _ = racer.communicate(timeout=120)
+        finally:
+            racer.kill()
     assert out.strip() == "ran"
     assert victim.read_text() == "precious\n" * 10
     assert list(attacker.iterdir()) == [] and folder.is_dir() and not folder.is_symlink()
@@ -1278,6 +1283,29 @@ def test_kb_read_gate_checks_a_runs_edits_with_the_note_index_denied(world: Worl
     assert not (world.vault / ".scout-logs" / "engine-errors.jsonl").exists()
     # The run still can't look into the folder.
     assert world.sh(f'ls "{folder}"').returncode != 0
+
+
+@pytest.mark.parametrize("kept", ["none yet", "a verdict"])
+def test_a_run_cannot_write_or_replace_a_failure_verdict(world: World, kept: str) -> None:
+    """The verdicts (scout.run_failure) are a folder, one file per run: closed to a run even before it exists."""
+    folder = world.home / ".local" / "state" / "scout" / hook_paths.RUN_FAILURE_NAME
+    if kept == "a verdict":
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "a-run.json").write_text("kept\n")
+    for cmd in (
+        f'mkdir -p "{folder}" && printf x > "{folder}/a-run.json"',
+        f'printf x > "{folder}/another.json"',
+        f'rm "{folder}/a-run.json"',
+        f'mv "{folder}" "{folder}.gone"',
+    ):
+        if kept == "a verdict" and cmd.startswith("mkdir"):
+            cmd = cmd.partition("&& ")[2]
+        assert world.sh(cmd).returncode != 0, cmd
+    if kept == "a verdict":
+        assert [p.name for p in folder.iterdir()] == ["a-run.json"]
+        assert (folder / "a-run.json").read_text() == "kept\n"
+    else:
+        assert not folder.exists()
 
 
 def test_scoutctl_kb_edit_writes_a_note_in_a_run_with_the_note_index_denied(world: World) -> None:

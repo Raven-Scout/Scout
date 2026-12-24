@@ -18,6 +18,18 @@ on:
 permissions:
   contents: read
 
+env:
+  # The suites that make a window key and send it keys (the KeyWindowGate
+  # users). They run in a step of their own, see "Run the window-focus suites".
+  # One name per ScoutTests suite; the main step skips exactly these, so a name
+  # that matches nothing leaves its tests in the main step rather than unrun.
+  WINDOW_SUITES: >-
+    FocusContainerWindowTests
+    CommentDraftWindowTests
+    CommentShiftTests
+    BoardItemSheetKeyTests
+    TaskTextSelectionTests
+
 # Cancel an in-flight run when new commits land on the same ref.
 concurrency:
   group: ci-${{ github.ref }}
@@ -109,22 +121,49 @@ jobs:
         working-directory: apps/macos
         run: |
           set -o pipefail
+          skip=()
+          for suite in $WINDOW_SUITES; do skip+=("-skip-testing:ScoutTests/$suite"); done
           xcodebuild test \
             -project Scout.xcodeproj \
             -scheme Scout \
             -destination 'platform=macOS' \
             -only-testing:ScoutTests \
             -skip-testing:ScoutTests/PageLiveUpdateTests \
+            "${skip[@]}" \
             -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             | tee xcodebuild.log
 
+      # Each of these tests waits for its turn at the key window, then for the
+      # main actor between every key it sends. Beside the other ~3,600 tests,
+      # which nearly all start at once and share that main actor for the first
+      # minute or two, "a freshly shown Schedules list…" spent its one-minute
+      # limit waiting, six times on four branches, main among them (#921). On
+      # their own at most one test per suite is waiting. Runs even when the step
+      # above failed.
+      - name: Run the window-focus suites
+        if: ${{ !cancelled() }}
+        working-directory: apps/macos
+        run: |
+          set -o pipefail
+          only=()
+          for suite in $WINDOW_SUITES; do only+=("-only-testing:ScoutTests/$suite"); done
+          xcodebuild test \
+            -project Scout.xcodeproj \
+            -scheme Scout \
+            -destination 'platform=macOS' \
+            "${only[@]}" \
+            -resultBundlePath TestResults-window.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee xcodebuild-window.log
+
       # The live page suite keeps whole main windows hosted and reads their
       # accessibility trees, which is heavy main-thread work. Run beside the
-      # window-focus suites (FocusContainerWindowTests and the other
-      # KeyWindowGate users), whose checks settle for a few hundred ms, it
+      # window-focus suites, whose checks settle for a few hundred ms, it
       # made them miss on the hosted runner (#805), so it runs on its own,
       # after them, even when they failed. Its own result bundle: coverage
       # comes from the step above.
@@ -165,6 +204,8 @@ jobs:
           path: |
             apps/macos/TestResults.xcresult
             apps/macos/xcodebuild.log
+            apps/macos/TestResults-window.xcresult
+            apps/macos/xcodebuild-window.log
             apps/macos/TestResults-live.xcresult
             apps/macos/xcodebuild-live.log
           if-no-files-found: ignore
@@ -225,12 +266,15 @@ jobs:
         working-directory: apps/macos
         run: |
           set -o pipefail
+          skip=()
+          for suite in $WINDOW_SUITES; do skip+=("-skip-testing:ScoutTests/$suite"); done
           xcodebuild test \
             -project Scout.xcodeproj \
             -scheme Scout \
             -destination 'platform=macOS' \
             -only-testing:ScoutTests \
             -skip-testing:ScoutTests/PageLiveUpdateTests \
+            "${skip[@]}" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -disableAutomaticPackageResolution \
             -skipPackageUpdates \
@@ -240,7 +284,28 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             | tee xcodebuild-xcode27.log
 
-      # On its own, as in the test job above.
+      # On their own, as in the test job above.
+      - name: Run the window-focus suites
+        if: ${{ !cancelled() }}
+        working-directory: apps/macos
+        run: |
+          set -o pipefail
+          only=()
+          for suite in $WINDOW_SUITES; do only+=("-only-testing:ScoutTests/$suite"); done
+          xcodebuild test \
+            -project Scout.xcodeproj \
+            -scheme Scout \
+            -destination 'platform=macOS' \
+            "${only[@]}" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -disableAutomaticPackageResolution \
+            -skipPackageUpdates \
+            -resultBundlePath TestResults-xcode27-window.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee xcodebuild-xcode27-window.log
+
       - name: Run the live page suite
         if: ${{ !cancelled() }}
         working-directory: apps/macos
@@ -268,6 +333,8 @@ jobs:
           path: |
             apps/macos/TestResults-xcode27.xcresult
             apps/macos/xcodebuild-xcode27.log
+            apps/macos/TestResults-xcode27-window.xcresult
+            apps/macos/xcodebuild-xcode27-window.log
             apps/macos/TestResults-xcode27-live.xcresult
             apps/macos/xcodebuild-xcode27-live.log
           if-no-files-found: ignore

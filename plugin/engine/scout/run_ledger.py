@@ -21,7 +21,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scout import health
+from scout import brain_reads, health
 from scout.health import OutcomeRow, iso_z
 
 SCHEMA_VERSION = 1
@@ -47,8 +47,10 @@ def _match(value: str | None, pattern: re.Pattern[str]) -> str | None:
     return value if value is not None and pattern.fullmatch(value) else None
 
 
-def run_dict(row: OutcomeRow) -> dict:
-    """One ledger row as the contract shows it. Every key is always present (null when unknown)."""
+def run_dict(row: OutcomeRow, reads: dict | None = None) -> dict:
+    """One ledger row as the contract shows it. Every key is always present (null when unknown).
+
+    ``reads`` is what the run recorded of its brain-file reads (``brain_reads.for_ledger``)."""
     log = row.log.rsplit("/", 1)[-1] if row.log else None
     return {
         "slot": _match(row.slot, _SLOT_RE) or "unknown",
@@ -63,7 +65,7 @@ def run_dict(row: OutcomeRow) -> dict:
         # ok | failed | skipped_* (health.SKIP_OUTCOMES); a client treats an unknown value as "failed".
         "outcome": row.outcome,
         # Why: "ok", a failure class (timeout, rate_limited, oauth_expired, auth_race, org_settings,
-        # start_timeout, network, budget, git_lock, unknown)
+        # start_timeout, engine_unreachable, network, budget, git_lock, unknown)
         # or a skip's cause (gates_unsafe_*, lease_held, lease_unavailable).
         "failure_class": _match(row.failure_class, _CLASS_RE),
         "resets_at": iso_z(row.resets_at) if row.resets_at else None,
@@ -74,6 +76,15 @@ def run_dict(row: OutcomeRow) -> dict:
         # Tool calls the runtime denied in the run (plan 2F.1); null when none, and for Claude Code.
         "denied_actions": row.denied_actions,
         "model": row.model,
+        # Which brain file the session was given (its SHA-256 and size in bytes) and the plugin version (#930);
+        # null when no session started, and for rows from older runners.
+        "brain_sha256": row.brain_sha256,
+        "brain_bytes": row.brain_bytes,
+        "plugin_version": row.plugin_version,
+        # How much of its brain file the run read, from its transcript (scout.brain_reads): status ok | unknown with
+        # a reason, and per file its line totals and its full, partial and shell reads, a subagent's apart. The
+        # sections are in `scoutctl brain-reads summary --json`. null for a run that recorded nothing.
+        "brain_reads": reads,
         # How the run signed in to Claude (login | token | environment), why it isn't the login when the runner
         # says, and how many claude.ai connector tools and servers it was offered; null for rows from older runners.
         "sign_in": row.sign_in,
@@ -137,6 +148,7 @@ def ledger_report(
     limit = max(1, min(limit, MAX_LIMIT))
     rows = [r for r in health.read_outcomes(vault) if r.finished_at >= since]
     rows.sort(key=lambda r: (r.finished_at, r.started_at), reverse=True)
+    reads = brain_reads.for_ledger(vault, since=since)
     report = health.evaluate(vault, now=now, home=home)
     health_doc = report.to_dict()
     health_doc["findings"] = [_finding_dict(f, vault=vault, home=home) for f in health_doc["findings"]]
@@ -145,6 +157,6 @@ def ledger_report(
         "generated_at": iso_z(now),
         "since": iso_z(since),
         "truncated": len(rows) > limit,
-        "runs": [run_dict(r) for r in rows[:limit]],
+        "runs": [run_dict(r, reads.get(r.run_id or "")) for r in rows[:limit]],
         "health": health_doc,
     }
