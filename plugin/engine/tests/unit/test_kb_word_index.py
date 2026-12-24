@@ -465,3 +465,29 @@ def test_while_busy_or_without_fts5_a_search_reads_the_notes(vault: Path, monkey
     monkeypatch.setattr(word_index, "_TABLES", (*word_index._TABLES[:-1], old))
     out, indexed = _counted(lambda: _search(vault, "widget"))
     assert indexed is None and WIDGET in _paths(out)
+
+
+@pytest.mark.parametrize("asked", ["rollout zzyzx", "how does rollout deploy", "rollout gadget"])
+def test_a_word_no_note_in_scope_holds_does_not_hide_the_notes_that_hold_the_rest(vault: Path, asked: str) -> None:
+    for i in range(60):  # enough notes for "rollout" to be a word that most of them hold
+        _note(vault, f"knowledge-base/topics/t{i}.md", f"# Topic {i}\nPart of the rollout.\n")
+    out, indexed = _counted(lambda: _search(vault, asked, "topics", limit=50))
+    assert indexed is not None and out.extra["total_matching_notes"] == 60
+
+
+def test_a_search_does_not_wait_past_its_deadline_to_clear_a_deleted_note(vault: Path) -> None:
+    _search(vault, "widget")
+    (vault / BUDGET).unlink()
+    lock = word_index._locks[(str(vault.resolve()), DUET)]
+    answers: list[list[str]] = []
+    with lock:  # a batch stuck on a file that can't be read holds it
+        search = threading.Thread(
+            target=lambda: answers.append(_paths(_search(vault, "widget", deadline=time.monotonic() + 1))), daemon=True
+        )
+        search.start()
+        search.join(30)
+        assert answers and BUDGET not in answers[0] and WIDGET in answers[0]
+    _search(vault, "widget")  # the next one takes it out
+    con = sqlite3.connect(_file(vault))
+    assert con.execute("SELECT count(*) FROM notes WHERE path = ?", (BUDGET,)).fetchone() == (0,)
+    con.close()

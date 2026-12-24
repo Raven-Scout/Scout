@@ -9,10 +9,13 @@ notes hold it, so a narrower reader would learn something from an index that cov
 agent's search reads the notes in its own scope, as before.
 
 **What it holds.** The words of the notes that agent may see, and no others: which note, which position, never the
-text itself (the table is contentless). Words and positions say much of what a note says, so the file is as private as
+text itself (the table is contentless), except its path and its names (title, aliases, first heading), which are kept
+as written in lower case. Words and positions say much of what a note says, so the file is as private as
 the notes are. Each agent has its own file, since ``never`` globs and scopes differ. A note is
 labelled from the same bytes its words come from before it goes in. A note that is deleted, or that the agent may no
-longer see, is taken out by the next search, and its words are cleared from the file (:func:`_forget`).
+longer see, is taken out by the next search, and its words are cleared from the file (:func:`_forget`). Words edited
+out of a note that is still there are never matched again, but stay in the file until FTS5 next merges them away or a
+note is taken out.
 
 **What it decides.** Only which notes to look at, in which order. The caller gives every search the files the agent may
 see now, under the policy it has just loaded; a note not among them is never an answer, whatever the index holds. The
@@ -252,8 +255,14 @@ def _catch_up(con: sqlite3.Connection, notes: Notes, want: Iterable[str], deadli
     stored = _stored(con)
     gone = [rel for rel in stored if rel not in notes.keys]
     if gone:
-        with _lock(notes):
-            _forget(con, gone)
+        # A batch stuck on a slow file holds the lock: a search then goes on without this, which only the file needs
+        # (no note outside its scope is ever an answer), and the next one does it.
+        left = _left(deadline)
+        if _lock(notes).acquire(timeout=-1 if left == math.inf else max(0.0, left)):
+            try:
+                _forget(con, gone)
+            finally:
+                _lock(notes).release()
     todo = sorted((rel for rel in want if stored.get(rel) != notes.keys[rel]), key=notes.first)
     reread = 0
     lock = _lock(notes)
@@ -389,8 +398,9 @@ def _rank(
     asked = 0.0
     whole = {t: _matches(con, _phrase(t)) for t in terms}
     rare = [t for t in terms if len(whole[t]) <= total / 2]
-    # A word that most notes hold says nothing about which one was meant, unless there is no other.
-    for term in rare if rare and total >= _COMMON_FROM else terms:
+
+    def add(term: str) -> None:
+        nonlocal asked
         ways = [(_WHOLE, _phrase(term), whole[term])]
         if len(term) >= _MIN_START:
             query = _phrase(start_of(term)) + " *"
@@ -411,12 +421,22 @@ def _rank(
                 value = share * rarity * (bm25 + _IN_NAME * (i in named) + _IN_PATH * (i in in_path))
                 best[i] = max(best.get(i, 0.0), value)
         if not best:
-            continue
+            return
         rarity = _rarity(total, len(best))
         asked += rarity
         for i, value in best.items():
             score[i] = score.get(i, 0.0) + value
             held[i] = held.get(i, 0.0) + rarity
+
+    # A word that most notes hold says nothing about which one was meant, unless no other word of the search is in a
+    # note in scope: a misspelled or unknown word must not hide the notes that hold the rest.
+    common = [t for t in terms if t not in rare] if total >= _COMMON_FROM else []
+    for term in terms:
+        if term not in common:
+            add(term)
+    if not any(rows[i][0] in within for i in score):
+        for term in common:
+            add(term)
     for i, bonus in _by_name(con, text, whole, total).items():
         if i in score:
             score[i] += _IS_ITS_NAME * bonus

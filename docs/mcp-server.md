@@ -338,7 +338,8 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   nothing to set up. The first search after an upgrade has every note to index, so on a slow computer it may answer
   `partial: true`; the server goes on by itself and later searches read only the notes that changed. The index is one
   file per vault and agent in `~/.local/state/scout/scout-note-index/`, readable by the owner alone. It holds the
-  words of the notes that agent may see (which note, which position, not the text), and deleting it is always safe.
+  words of the notes that agent may see (which note, which position, not the text) and those notes' paths, titles,
+  aliases and first headings. Words edited out of a note can stay in the file for a while. Deleting it is always safe.
   Any other agent's search reads the notes in its scope, as does every search when Python's SQLite is older than 3.43.
 - A search that reads the notes uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python
   otherwise, which is much slower on a large vault. The server says at startup when `rg` is missing.
