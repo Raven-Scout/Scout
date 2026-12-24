@@ -158,7 +158,7 @@ def test_timeouts_take_the_vaults_overrides_and_keep_defaults_for_bad_values(
     assert got == {"kb_pre_filter": 120, "pre_session_data": 180, "cc_session_cache": 7, "materialize_daily_file": 60}
     err = capsys.readouterr().err
     assert "kb_pre_filter" in err and "pre_session_data" in err and "materialize_daily_file" in err
-    assert "run_start.hook_timeouts_s.no_such_hook: unknown key" in err
+    assert "an unknown key under run_start; ignored" in err and "no_such_hook" not in err
 
 
 def test_timeouts_ignore_a_section_that_isnt_a_mapping(tmp_path: Path) -> None:

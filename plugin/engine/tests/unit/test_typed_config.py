@@ -441,6 +441,31 @@ def test_a_problem_shows_a_key_safely(tmp_path: Path) -> None:
     assert len(shown[2]) == tc._MAX_KEY_SHOWN and shown[2].endswith("…")
 
 
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [
+        ("ghp_" + "a" * 36, "ghp_<redacted>"),
+        ("github_pat_" + "b" * 30, "github_pat_<redacted>"),
+        ("sk-ant-api03-" + "c" * 20, "sk-ant-<redacted>"),
+        ("4915112345678", "<a number>"),
+        ("user.4915112345678", "user.<a number>"),
+        ("budget.window_hours", "budget.window_hours"),
+        ("v2_settings", "v2_settings"),
+    ],
+)
+def test_a_problem_masks_tokens_and_numbers_in_a_key(key: str, shown: str) -> None:
+    assert tc._shown_key(key) == shown
+
+
+def test_a_long_list_keeps_the_problems_of_keys_read_through_load() -> None:
+    """With 50 or more problems before it, a bad hook budget still makes the list: run_start names it in the log."""
+    layer: dict[str, object] = {f"junk{i}": i for i in range(200)}
+    layer["run_start"] = {"hook_timeouts_s": {"kb_pre_filter": 0}}
+    cfg = tc.build(layer, "f")
+    assert len(cfg.problems) == tc.MAX_PROBLEMS
+    assert cfg.problems[0].key == "run_start.hook_timeouts_s.kb_pre_filter"
+
+
 def test_a_file_of_many_bad_keys_gives_a_bounded_list(tmp_path: Path) -> None:
     cfg = tc.build({f"junk{i}": i for i in range(80_000)}, "f")
     assert len(cfg.problems) == tc.MAX_PROBLEMS
@@ -465,7 +490,7 @@ def test_a_problem_shows_each_kind_of_default() -> None:
 def test_a_key_that_isnt_text_is_named_and_ignored(tmp_path: Path) -> None:
     cfg = tc.load(_vault(tmp_path, "1: x\nbudget:\n  true: 2\n"))
     assert {(p.key, p.message) for p in cfg.problems} == {
-        ("1", "a key must be text; ignored"),
+        ("<a number>", "a key must be text; ignored"),
         ("budget.True", "a key must be text; ignored"),
     }
 

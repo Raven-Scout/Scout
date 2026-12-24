@@ -148,9 +148,14 @@ def timeouts(vault: Path | None) -> dict[str, int]:
         from scout import typed_config
 
         cfg = typed_config.load(vault)
+        known = {f"{CONFIG_SECTION}.{CONFIG_KEY}", *(f"{CONFIG_SECTION}.{CONFIG_KEY}.{h.name}" for h in HOOKS)}
         for problem in cfg.problems:
-            if problem.key.startswith(f"{CONFIG_SECTION}."):
+            if problem.key in known:
                 _warn(f"scout-config.yaml: {problem.key}: {problem.message}")
+            elif problem.key.startswith(f"{CONFIG_SECTION}."):
+                # Never the key's own name: the run log is searched for rate-limit words after a failure, and
+                # `run_start.rate_limit: 5` would hold one.
+                _warn(f"scout-config.yaml: an unknown key under {CONFIG_SECTION}; ignored")
         return {h.name: cfg.get_int(f"run_start.hook_timeouts_s.{h.name}") for h in HOOKS}
     except Exception as e:  # noqa: BLE001 - the defaults stand; a run never stops over its budgets
         _warn(f"couldn't read the hook budgets ({type(e).__name__}); using the defaults")

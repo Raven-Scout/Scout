@@ -33,6 +33,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -553,14 +554,23 @@ def bool_default(key: str) -> bool:
 
 @dataclass(frozen=True)
 class Problem:
-    """Something wrong with one key of one file. Never quotes text from the file: only its type, or a number."""
+    """Something wrong with one key of one file. Never quotes a value from the file, only its type; ``key`` is
+    shown as :func:`_shown_key` makes it safe."""
 
     file: str
     key: str
     message: str
+    setting: str = ""
+    """The canonical key of the :class:`Setting` whose value is wrong; empty for an unknown key, a section that
+    isn't a mapping, or the file itself."""
 
     def __str__(self) -> str:
         return f"{self.file}: {self.key}: {self.message}"
+
+    @property
+    def default_in_use(self) -> bool:
+        """The value is wrong and every reader of its key takes the default instead (:attr:`Setting.typed_reader`)."""
+        return bool(self.setting) and BY_KEY[self.setting].typed_reader
 
 
 def _type_name(value: object) -> str:
@@ -595,15 +605,32 @@ def _shown_default(setting: Setting) -> str:
     return "the default"
 
 
+# Why a key was ignored, when the key itself is the owner's text (any name can be a key): a report meant to be
+# shared shows these with the key replaced (scout.diagnostics).
+UNKNOWN_KEY: Final = "unknown key; ignored"
+DOTTED_KEY: Final = "unknown key (a key can't contain a dot); ignored"
+NOT_TEXT_KEY: Final = "a key must be text; ignored"
+KEY_IS_OWNERS_TEXT: Final = (UNKNOWN_KEY, DOTTED_KEY, NOT_TEXT_KEY)
+
 _MAX_KEY_SHOWN: Final = 80
+_TOKEN_SHAPES: Final = (
+    (re.compile(r"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{10,}"), r"\1<redacted>"),
+    (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{8,}"), "sk-ant-<redacted>"),
+)
+_NUMBER_SEGMENT: Final = re.compile(r"(?<![^.])[+-]?\d[\d_]*(?![^.])")  # a dotted segment that is a number
 
 
 def _shown_key(key: str) -> str:
-    """``key`` as a problem may show it: credentials masked, control characters escaped (a newline in a key can't
+    """``key`` as a problem may show it: credentials masked (scout.redact's shapes, GitHub and Anthropic tokens),
+    a number used as a key (a phone number, an id) masked, control characters escaped (a newline in a key can't
     start a line of its own), and at most :data:`_MAX_KEY_SHOWN` characters."""
     from scout.redact import redact_secrets
 
-    shown = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in redact_secrets(key))
+    masked = redact_secrets(key)
+    for shape, replacement in _TOKEN_SHAPES:
+        masked = shape.sub(replacement, masked)
+    masked = _NUMBER_SEGMENT.sub("<a number>", masked)
+    shown = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in masked)
     return shown if len(shown) <= _MAX_KEY_SHOWN else shown[: _MAX_KEY_SHOWN - 1] + "…"
 
 
@@ -745,21 +772,21 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
     problems: list[Problem] = list(read_problems)
     found: dict[str, object] = {}  # canonical or alias key -> the good value written there
 
-    def problem(key: str, message: str) -> None:
-        problems.append(Problem(file, _shown_key(key), message))
+    def problem(key: str, message: str, setting: str = "") -> None:
+        problems.append(Problem(file, _shown_key(key), message, setting))
 
     def walk(node: Mapping[str, object], prefix: str) -> None:
         parent = prefix.rstrip(".")
         for raw_key, value in node.items():
             if not isinstance(raw_key, str):  # YAML allows `1: x` or `true: x`; the typing doesn't say so
-                problem(f"{prefix}{raw_key!r}", "a key must be text; ignored")
+                problem(f"{prefix}{raw_key!r}", NOT_TEXT_KEY)
                 continue
             key = f"{prefix}{raw_key}"
             if key in RETIRED:
                 continue
             if "." in raw_key:  # `a.b: 1` at the top is a key named "a.b", never the nested a: {b: 1}
                 if parent not in OPEN_SECTIONS:
-                    problem(key, "unknown key (a key can't contain a dot); ignored")
+                    problem(key, DOTTED_KEY)
                 continue
             setting = _BY_ANY_KEY.get(key)
             if setting is not None:
@@ -775,7 +802,7 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
                         if setting.typed_reader
                         else "its reader applies its own fallback"
                     )
-                    problem(key, f"{why}; {applies}")
+                    problem(key, f"{why}; {applies}", setting.key)
                 else:
                     found[key] = good
             elif key in SECTIONS:
@@ -786,10 +813,12 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
                 else:
                     problem(key, f"want a mapping, got {_type_name(value)}; using the defaults")
             elif parent not in OPEN_SECTIONS:
-                problem(key, "unknown key; ignored")
+                problem(key, UNKNOWN_KEY)
 
     walk(layer, "")
     if len(problems) > MAX_PROBLEMS:
+        # The ones about keys read through load() first: the run log names a bad hook budget however long the list.
+        problems.sort(key=lambda p: not p.default_in_use)
         more = len(problems) - MAX_PROBLEMS + 1
         problems[MAX_PROBLEMS - 1 :] = [Problem(file, "…", f"and {more} more problems not listed")]
     values: dict[str, object] = {}
