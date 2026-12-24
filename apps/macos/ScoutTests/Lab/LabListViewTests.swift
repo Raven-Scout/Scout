@@ -516,6 +516,20 @@ struct LabListViewTests {
         #expect(Self.showsRow(nodes))
     }
 
+    /// The click in the Knowledge Base: the list is already read, and the Lab appears after the request.
+    @Test func aRequestMadeBeforeTheLabOpensChoosesItsThread() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        await state.labService.refresh()
+        state.requestOpenLabThread("summary-drift")
+        let reader = LabReader()
+        let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        #expect(try await WindowEvents.wait { reader.base == "summary-drift" })
+        #expect(state.pendingLabThread == nil)
+        let nodes = await live.elements(until: Self.showsRow)
+        #expect(Self.showsRow(nodes))
+    }
+
     /// With the Lab already open: a thread the list doesn't have leaves the page as it was.
     @Test func aRequestForAThreadNotInTheListIsDropped() async throws {
         let vault = try closedThreadVault(); defer { vault.tearDown() }
