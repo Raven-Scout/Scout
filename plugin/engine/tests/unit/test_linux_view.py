@@ -93,6 +93,31 @@ def test_a_secret_is_a_stand_in_and_an_unlisted_home_file_is_absent(
     assert linux_view.nearest(plan, str(home / ".some-tool-login")) == (str(home), "empty")
 
 
+def test_the_links_from_the_virtualenvs_python_to_the_real_one_are_there(
+    vault: Path, home: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As uv installs it. Some Pythons give only the real folder as their prefix, so the link between isn't a root.
+    real, minor = home / "py" / "cpython-3.11.18", home / "py" / "cpython-3.11"
+    (real / "bin").mkdir(parents=True)
+    (real / "bin" / "python3.11").touch()
+    minor.symlink_to(real)
+    exe = home / "venv" / "bin" / "python"
+    exe.parent.mkdir(parents=True)
+    exe.symlink_to(minor / "bin" / "python3.11")
+    for name, value in {
+        "prefix": home / "venv",
+        "base_prefix": real,
+        "base_exec_prefix": real,
+        "executable": exe,
+    }.items():
+        monkeypatch.setattr(f"sys.{name}", str(value))
+    hook_paths._ROOTS_CACHE.clear()
+    plan = _plan(vault, env)
+    hook_paths._ROOTS_CACHE.clear()
+    assert plan.links[str(minor)] == str(real)
+    assert linux_view.decide(plan, str(real / "bin" / "python3.11"), "read") == "allow"
+
+
 def test_a_folder_that_holds_a_read_only_path_is_pinned(vault: Path, env: dict[str, str]) -> None:
     (vault / "notes" / "a" / "b" / ".git").mkdir(parents=True)
     plan = _plan(vault, env)

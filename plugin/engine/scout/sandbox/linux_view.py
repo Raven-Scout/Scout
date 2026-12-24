@@ -197,12 +197,13 @@ class _Builder:
         real = os.path.realpath(spelled)
         if kind in ("ro", "rw", "mask") and not os.path.lexists(real):
             return
-        self._link(spelled)
+        self.link(spelled)
         have = self.entries.get(real)
         if have is None or _STRICTEST.index(kind) < _STRICTEST.index(have):
             self.entries[real] = kind
 
-    def _link(self, spelled: str) -> None:
+    def link(self, spelled: str) -> None:
+        """Remember every symlink on the way to ``spelled``, an absolute path."""
         for _ in range(40):  # as deep as the kernel follows
             at = "/"
             for part in spelled.strip("/").split("/"):
@@ -245,6 +246,7 @@ def build_plan(
         b.entries[os.path.realpath(d)] = "tmp"
     b.put("/etc/resolv.conf", "ro")  # often a link into /run
     _home(b, vault, env, rules)
+    b.link(sys.executable)  # a virtualenv's python leads to its installation, itself protected, over links of its own
     for p in extra.protected:
         b.put(p, "ro")
     for p in extra.writable:
