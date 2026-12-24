@@ -24,8 +24,8 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         /// The last run was held back for safety (`RunStatus.isSafetySkip`):
         /// every run stops the same way until the owner fixes it.
         case heldForSafety
-        /// The last run's agent isn't allowed to run (`skippedRuntime`).
-        case agentNotAllowed
+        /// The last run couldn't start on its agent (`skippedRuntime`): refused, or its model server is down.
+        case agentCouldNotStart
         case ready
     }
 
@@ -36,10 +36,10 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
         /// Finish setup: the main window shows the setup flow.
         case setUp
         /// Settings ▸ Engine has the repair: a broken engine, an unreadable health
-        /// check, an agent that isn't allowed to run.
+        /// check.
         case openSettings
         /// The Health page explains it, with each problem's fix: failing or paused
-        /// runs, a red or warning doctor, a run held back (UI audit T4, as Control
+        /// runs, a red or warning doctor, a run held back or skipped (UI audit T4, as Control
         /// Center's "Open Health").
         case openHealth
 
@@ -153,11 +153,11 @@ nonisolated struct ScoutStatus: Equatable, Sendable {
                 return ScoutStatus(kind: .heldForSafety, title: "Run held back for safety",
                                    detail: "\(name) · \(reason)", tone: .err, fix: .openHealth)
             }
-            // Not routine either: every run on that agent stops until its
-            // permission is changed in Settings ▸ Engine.
+            // Not routine either: every run on that agent stops until the reason is
+            // fixed. The log line doesn't give the reason; the Health card does.
             if latest.status == .skippedRuntime {
-                return ScoutStatus(kind: .agentNotAllowed, title: "Run skipped: agent not allowed",
-                                   detail: "\(name) · \(reason)", tone: .err, fix: .openSettings)
+                return ScoutStatus(kind: .agentCouldNotStart, title: "Run skipped: the agent couldn't start",
+                                   detail: "\(name) · \(reason)", tone: .err, fix: .openHealth)
             }
             return ScoutStatus(kind: .skipped, title: "Last run skipped",
                                detail: "\(name) · \(reason)", tone: .warn)
