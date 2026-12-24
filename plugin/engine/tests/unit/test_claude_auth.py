@@ -422,3 +422,11 @@ def test_has_terminal_needs_stdin_and_stdout(
 ) -> None:
     monkeypatch.setattr(claude_auth.os, "isatty", lambda fd: ttys[fd])
     assert claude_auth._has_terminal() is expected
+
+
+def test_the_last_run_on_a_local_model_signed_in_to_nothing(tmp_path: Path) -> None:
+    logs = tmp_path / ".scout-logs"
+    logs.mkdir()
+    (logs / claude_auth.SIGN_IN_RECORD).write_text('{"at": 1767225600, "source": "local"}', encoding="utf-8")
+    last = claude_auth.last_sign_in(tmp_path)
+    assert last is not None and last.describe().endswith("used a model on this machine and signed in to nothing.")

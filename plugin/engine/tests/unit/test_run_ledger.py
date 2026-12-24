@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from scout import health, run_ledger
+from scout import brain_reads, health, run_ledger
 from scout.cli import app
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
@@ -132,8 +132,24 @@ def test_every_key_is_always_present(tmp_path):
         "slot", "mode", "runner", "trigger", "started_at", "finished_at", "duration_s", "awake_s", "exit_code",
         "outcome", "failure_class", "resets_at", "sandbox", "sandbox_source", "integrity", "agent_runtime",
         "model", "denied_actions", "brain_sha256", "brain_bytes", "plugin_version",
-        "sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers", "log",
+        "brain_reads", "sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers", "log",
         "commits_in_window", "newest_commit",
+    }  # fmt: skip
+
+
+def test_a_run_shows_the_brain_reads_recorded_under_its_id(tmp_path):
+    v = _vault(tmp_path, [_row(20, run_id="run-0001-test"), _row(5)])
+    counts = {"full_reads": 1, "partial_reads": 0, "unplaced_reads": 0, "shell_reads": 2, "shell_mentions": 0}
+    none = dict.fromkeys(counts, 0)
+    file = {"file": "SKILL.md", "given": True, "reason": None, "lines": 9, "lines_read": 9}
+    file |= {"lines_read_by_subagents_only": 0, "session": counts, "subagents": none}
+    row = {"ts": NOW.isoformat(), "run_id": "run-0001-test", "mode": "m", "status": "ok", "attempts": 1}
+    row |= {"subagents_unread": 0, "files": [{**file, "sections": [["core/x › Y", 9, 9, 0]], "other": {}}]}
+    brain_reads.log_path(v).write_text(json.dumps(row) + "\n", encoding="utf-8")
+    newest, older = run_ledger.ledger_report(v, now=NOW, home=tmp_path / "home")["runs"]
+    assert newest["brain_reads"] is None
+    assert older["brain_reads"] == {
+        "status": "ok", "reason": None, "attempts": 1, "subagents_unread": 0, "files": [file],
     }  # fmt: skip
 
 

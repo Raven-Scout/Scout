@@ -271,7 +271,7 @@ def test_every_runner_syncs_the_mirrors_when_it_finishes_and_never_fails_for_it(
     guard = 'if [ -x "$SCOUTCTL_BIN" ] && [ -f "$SCOUT_DIR/.scout-state/delegate-mirrors.json" ]; then'
     call = '    scout_step delegate_sync "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true'
     assert f"{guard}\n{call}\nfi\n" in text
-    # last: after the cost record, so the run's own bookkeeping never waits on a push; never in a trap
+    # after the cost record, so the run's own bookkeeping never waits on a push; never in a trap
     assert text.index("connector-health-report") < text.index("record-run") < text.index("delegate sync --all")
     assert text.rstrip().endswith("fi")
     assert not any(ln.lstrip().startswith("trap ") and "delegate" in ln for ln in text.splitlines())
