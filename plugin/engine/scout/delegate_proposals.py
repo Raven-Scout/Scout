@@ -246,6 +246,13 @@ def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 
     return value
 
 
+def _lines(numbers: list[int]) -> str:
+    """Line numbers as an agent reads them, the first ten: they say where, never what."""
+    listed = [str(n) for n in dict.fromkeys(numbers)]
+    more = f" and {len(listed) - 10} more" if len(listed) > 10 else ""
+    return f"{'line' if len(listed) == 1 else 'lines'} {', '.join(listed[:10])}{more}"
+
+
 def _document_text(value: Any) -> str:
     """A document's Markdown: checked as :func:`_text` checks other text, with what a document may also hold."""
     if not isinstance(value, str):
@@ -253,16 +260,23 @@ def _document_text(value: Any) -> str:
     if not 1 <= len(value) <= DOCUMENT_LIMIT or not value.strip():
         raise ProposalError("bad_field", f"text must be 1-{DOCUMENT_LIMIT} characters, not blank")
     if _hidden(value, keep="\n\t"):
-        raise ProposalError("bad_field", "text holds a control, format, invisible or unassigned character")
-    found = markup.banned_in_document(value)
-    squeezed = re.sub(r"\s+", "", markup.fold(value))
-    if found is None and any(d in squeezed for d in _DIRECTIVES):
-        found = "directive_open"
-    if found is not None:
+        lines = [n for n, line in enumerate(value.split("\n"), 1) if _hidden(line, keep="\t")]
         raise ProposalError(
             "bad_field",
-            f"text holds markup a document may not ({markup.name(found)}): no [[, ]], [#, [!, ][, ]:, <!--, -->, ![, "
-            "%%, [from-agent, HTML tags, scout: user: or owner-directive markers, and only links "
+            f"text holds a control, format, invisible or unassigned character on {_lines(lines)} "
+            "(an emoji can hold one)",
+        )
+    found = markup.refused_in_document(value)
+    squeezed = re.sub(r"\s+", "", markup.fold(value))
+    if not found and any(d in squeezed for d in _DIRECTIVES):
+        found = [(1, "directive_open")]
+    if found:
+        kinds = dict.fromkeys(kind for _line, kind in found)
+        where = "; ".join(f"{markup.name(k)} on {_lines([n for n, kind in found if kind == k])}" for k in kinds)
+        raise ProposalError(
+            "bad_field",
+            f"text holds markup a document may not ({where}): no [[, ]], [#, [!, ][, ]:, <!--, -->, ![, "
+            "%%, [from-agent, HTML tags but <br>, scout: user: or owner-directive markers, and only links "
             "that start with http:// or https://",
         )
     return value

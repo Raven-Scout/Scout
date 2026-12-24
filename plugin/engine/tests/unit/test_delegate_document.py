@@ -21,6 +21,7 @@ from scout import delegate_proposals as dp
 from scout import delegate_review as dr
 from scout import mcp_server as ms
 from scout.cli import app
+from scout.kb.outbound import find_mentions, note_from_text, terms_of
 from scout.kb.privacy import classify, load_policy, visible_to
 from scout.repo_sync import RepoSyncError
 
@@ -30,7 +31,7 @@ from .test_delegate_mirror import vault  # noqa: F401 - the fixture
 
 D = "grok-personal"
 DOC = "garden-plan"
-NOTE = f"knowledge-base/from-agents/{D}/document-{DOC}.md"
+NOTE = dr.document_rel(D, DOC)
 runner = CliRunner()
 TEXT = """# Garden plan
 
@@ -139,7 +140,12 @@ def test_no_field_is_missing_or_unknown() -> None:
         "- [#] x",  # reads as a checkbox and as the start of a tag
         "> [!note] a callout",
         "<b>bold</b>",
-        "<https://example.com>",
+        "<https://>",
+        "<br onclick=x>",
+        "<ftp://example.com>",
+        "[x](<../people/alex.md>)",
+        "[x](<https://example.com",
+        "text[^1]\n\n[^1]: a footnote",
         "<!-- hidden -->",
         "%%privacy:allow%%",
         "[from-agent: delegate-x]",
@@ -158,6 +164,23 @@ def test_what_a_document_may_not_hold(bad: str) -> None:
     _refused("bad_field", _body(f"Fine.\n\n{bad}\n"))
 
 
+@pytest.mark.parametrize(
+    "fine", ["| a<br>b | c<br/>d<br /> |", "<https://example.com/x>", "[x](<https://example.com/a b>)"]
+)
+def test_the_forms_a_markdown_export_writes_are_fine(fine: str) -> None:
+    text = f"Fine.\n\n{fine}\n"
+    assert dp.make(D, "document", _body(text)).body["text"] == text
+
+
+def test_a_refusal_names_every_line_to_mend_and_none_of_the_text() -> None:
+    with pytest.raises(dp.ProposalError) as e:
+        dp.make(D, "document", _body("Secret.\n<b>x</b>\n\nsee [[Garden]]\n<i>y</i>\n"))
+    assert "an HTML tag on lines 2, 5; a wikilink on line 4" in str(e.value) and "Garden" not in str(e.value)
+    with pytest.raises(dp.ProposalError) as e:
+        dp.make(D, "document", _body("Fine.\nWarning \u26a0\ufe0f\n"))
+    assert "on line 2 " in str(e.value)
+
+
 def test_a_title_keeps_the_strict_rules() -> None:
     for title in ("", "two\nlines", "a [link](https://example.com)", "x" * 201):
         _refused("bad_field", _body(title=title))
@@ -169,7 +192,7 @@ def test_a_title_keeps_the_strict_rules() -> None:
 def test_one_accept_files_the_whole_document_as_one_private_note(mirrored: Path) -> None:
     ulid = _send(mirrored, url="https://example.com/docs/garden")
     (item,) = dr.review(mirrored)
-    assert (item.kind, item.status, item.about) == ("document", "waiting", "Garden plan (revision 1)")
+    assert (item.kind, item.status, item.about) == ("document", "waiting", "Garden plan (id garden-plan, revision 1)")
     assert item.source == "https://example.com/docs/garden" and item.text == TEXT
     assert da.apply(mirrored, D).outcomes == {} and not (mirrored / NOTE).exists()  # never applied by itself
 
@@ -199,11 +222,11 @@ def test_a_later_revision_replaces_the_note_and_each_revert_steps_back(mirrored:
     before = (mirrored / NOTE).read_bytes()
     second = _send(mirrored, "# Garden plan\n\nBeans go in last.\n", 4)
     (item,) = dr.review(mirrored)
-    assert item.about == "Garden plan (revision 4); replaces revision 1"
+    assert item.about == "Garden plan (id garden-plan, revision 4); replaces revision 1"
     decision = _accept(mirrored, second)
     assert decision.notes[0] == "It replaced revision 1; git keeps the earlier text."
     assert _fm(mirrored)["document_revision"] == 4 and b"last" in (mirrored / NOTE).read_bytes()
-    assert [p.name for p in (mirrored / NOTE).parent.iterdir()] == [f"document-{DOC}.md"]
+    assert [p.name for p in (mirrored / NOTE).parent.iterdir()] == [NOTE.rpartition("/")[2]]
 
     with pytest.raises(RepoSyncError) as e:
         da.revert(mirrored, first)  # a later revision stands on it
@@ -231,7 +254,17 @@ def test_a_revision_that_isnt_higher_is_refused_and_can_be_rejected(mirrored: Pa
     assert dr.reject(mirrored, late).outcome == "rejected" and dr.review(mirrored) == []
 
 
-@pytest.mark.parametrize(("old", "new"), [("Beans", "Peas"), ("visibility: private", "visibility: normal")])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Beans", "Peas"),
+        ("visibility: private", "visibility: normal"),
+        ("visibility: private", "# my note to self\nvisibility: private"),  # the YAML reads the same
+        ("visibility: private", "visibility: private  # mine"),
+        ("visibility: private", "visibility: 'private'"),
+        ("---\n", "\ufeff---\n"),
+    ],
+)
 def test_a_note_the_owner_edited_is_never_replaced(mirrored: Path, old: str, new: str) -> None:
     _accept(mirrored, _send(mirrored))
     path = mirrored / NOTE
@@ -261,11 +294,27 @@ def test_a_replacement_doesnt_need_the_signed_record_of_the_last_accept(mirrored
     assert _fm(mirrored)["document_revision"] == 2
 
 
+def test_the_agents_id_for_it_is_no_private_term(mirrored: Path) -> None:
+    """A private note's file name hides its words from every delegate, so an agent must not choose it (H10)."""
+    decision = _accept(mirrored, _send(mirrored, document="review"))
+    assert decision.note is not None
+    note = note_from_text(decision.note, (mirrored / decision.note).read_text(encoding="utf-8"))
+    assert not any("review" in term for term in note.terms)
+    assert not find_mentions("The document review is on Friday.\n", terms_of([note]), allow_markers=False)
+
+
+def test_the_review_names_the_other_document_a_reused_id_would_replace(mirrored: Path) -> None:
+    _accept(mirrored, _send(mirrored))
+    _send(mirrored, "Other.\n", 2, title="Tax return")
+    (item,) = dr.review(mirrored)
+    assert item.about == 'Tax return (id garden-plan, revision 2); replaces revision 1, titled "Garden plan"'
+
+
 def test_two_agents_documents_with_one_id_are_two_notes(mirrored: Path) -> None:
     _accept(mirrored, _send(mirrored))
     other = _take(mirrored, "document", _body("Theirs.\n"), delegate="duet").id
     decision = _accept(mirrored, other)
-    assert decision.note == f"knowledge-base/from-agents/duet/document-{DOC}.md"
+    assert decision.note == f"knowledge-base/from-agents/duet/{NOTE.rpartition('/')[2]}"
     assert b"Theirs" not in (mirrored / NOTE).read_bytes()
 
 

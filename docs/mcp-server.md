@@ -47,12 +47,13 @@ see are left out, and text that is only on those lines is refused. A delegate ad
 on every note edit: commit the config first.
 
 A document is known by its own id there (`document`), so one document is one note:
-`knowledge-base/from-agents/<agent>/document-<id>.md`. When the document changes, the agent sends it again
+`knowledge-base/from-agents/<agent>/document-<hash of the id>.md`. When the document changes, the agent sends it again
 with a higher `revision`; accepting that replaces the note, and git keeps the earlier text. Scout refuses a
 revision that isn't higher, and won't replace a note you edited by hand. The note is private, says which
 revision it holds, and is shown to no connected agent, the one that sent it included. Its text may hold web
-links, tables, checklists and code blocks. It may not hold wikilinks, images, HTML tags, `[#TAG]`s or
-anything that reads as your own instruction to a run. Update Scout on the computer that pulls the inbox
+links, tables, checklists and code blocks. It may not hold wikilinks, images, HTML tags (but `<br>`), footnotes, `[#TAG]`s or
+anything that reads as your own instruction to a run: such a document is refused whole, never altered, and the
+error names the lines to mend. Update Scout on the computer that pulls the inbox
 before an agent sends its first document: an older Scout refuses one as an unknown kind.
 
 The push runs after the proposal is committed, without holding up other calls, and has about a

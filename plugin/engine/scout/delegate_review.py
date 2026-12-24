@@ -31,7 +31,7 @@ are listed too, while still within a week, so the owner can reject one.
     so the list and the accept output say who reads it. ``inbox revert`` puts the note back while it is unchanged
     since.
 
-  - a document (``kind: document``) as ``knowledge-base/from-agents/<id>/document-<its id>.md``, labelled as an
+  - a document (``kind: document``) as ``knowledge-base/from-agents/<id>/document-<hash of its id>.md``, labelled as an
     observation's note is (private, hidden from every delegate, its author included), with its Markdown quoted line
     for line. A later revision replaces that note, so one document is one note: only a higher revision, and only while
     the note is still what an accept wrote (:func:`_held_document`). ``inbox revert`` puts the replaced revision back,
@@ -217,7 +217,7 @@ def _item(proposal: dp.Proposal, status: str) -> Item:
     if proposal.kind == "document":
         item = Item(delegate=proposal.delegate, ulid=proposal.id, kind="document", status=status,
                     proposed=di._stamp(dp.ulid_time(proposal.id)), made_at=proposal.made_at, text=shown(body["text"]),
-                    about=f"{shown(body['title'])} (revision {body['revision']})",
+                    about=f"{shown(body['title'])} (id {body['document']}, revision {body['revision']})",
                     source=shown(body["url"]) if "url" in body else None)  # fmt: skip
         item.look_alikes = look_alikes(" ".join(v for v in (body["text"], body["title"], body.get("url")) if v))
         return item
@@ -462,8 +462,11 @@ def _accept_observation(
 
 
 def document_rel(delegate: str, document: str) -> str:
-    """The one note a delegate's document is kept in. No ULID, so no observation's note, holds a hyphen."""
-    return "/".join((*FROM_AGENTS_PARTS, delegate, f"document-{document}.md"))
+    """The one note a delegate's document is kept in. Named by a hash of the document's id, never the id: a private
+    note's file name is a private search term (:func:`scout.kb.outbound.note_from_text`), so an agent that chose it
+    could hide a phrase from every delegate's mirror and get the owner's sends refused (Phase 0 H10). No ULID, so no
+    observation's note, holds a hyphen."""
+    return "/".join((*FROM_AGENTS_PARTS, delegate, f"document-{_sha(document.encode())[:16]}.md"))
 
 
 def _document_note(proposal: dp.Proposal, at: str) -> bytes:
@@ -496,17 +499,20 @@ def _document_sha(fm: Mapping[str, Any], text: str) -> str:
     return _sha(f"{_dump(rest)}\n{text}".encode())
 
 
-def _held_document(data: bytes, delegate: str, document: str) -> int | None:
-    """The revision the note ``data`` holds, when it is still what an accept of this delegate's document wrote."""
+def _held_document(data: bytes, delegate: str, document: str) -> tuple[int, str] | None:
+    """The revision and title the note ``data`` holds, when it is still, byte for byte, what an accept of this
+    delegate's document wrote: a comment or a requoted value in the frontmatter is the owner's edit too, and reading
+    the YAML alone would miss it."""
     try:
         fm, text = _split(data.decode("utf-8"))
         intact = hmac.compare_digest(_document_sha(fm, text), str(fm.get("document_sha256")))
+        intact = intact and f"---\n{_dump(fm)}---\n{text}".encode() == data
     except (UnicodeDecodeError, RepoSyncError, TypeError, ValueError, yaml.YAMLError):
         return None
     held = fm.get("document_revision")
     if not intact or fm.get("source") != f"delegate:{delegate}" or fm.get("document") != document:
         return None
-    return held if isinstance(held, int) and not isinstance(held, bool) else None
+    return (held, str(fm.get("document_title"))) if isinstance(held, int) and not isinstance(held, bool) else None
 
 
 def _replaces(vault: Path, proposal: dp.Proposal) -> str:
@@ -521,9 +527,11 @@ def _replaces(vault: Path, proposal: dp.Proposal) -> str:
     held = None if data is None else _held_document(data, proposal.delegate, proposal.body["document"])
     if held is None:
         return "; you edited the copy Scout has, so this can't replace it"
-    if held >= proposal.body["revision"]:
-        return f"; Scout already has revision {held}, so reject this one"
-    return f"; replaces revision {held}"
+    revision, title = held
+    if revision >= proposal.body["revision"]:
+        return f"; Scout already has revision {revision}, so reject this one"
+    renamed = f', titled "{shown(title)}"' if title != proposal.body["title"] else ""
+    return f"; replaces revision {revision}{renamed}"
 
 
 def _accept_document(
@@ -546,13 +554,14 @@ def _accept_document(
         if not da._clean(vault, rel):
             raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit or discard them first")
         before = path.read_bytes()
-        held = _held_document(before, delegate, body["document"])
-        if held is None:
+        found = _held_document(before, delegate, body["document"])
+        if found is None:
             raise RepoSyncError(
                 "note_changed",
                 "refused: you edited the copy Scout has of this document, so the new version wasn't saved over your "
                 f"edits. To take it, move your edits to another note, delete {rel} and commit that, then accept again",
             )
+        held = found[0]
         if held >= body["revision"]:
             raise RepoSyncError(
                 "older_revision",

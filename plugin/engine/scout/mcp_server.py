@@ -422,7 +422,8 @@ PROPOSE_TOOLS: tuple[dict[str, Any], ...] = (
         "it is one private note of yours in the knowledge base; sending the same `document` again with a higher "
         "`revision` replaces that note once the owner accepts it. Write it in your own words: leave out passages "
         "copied from mail or web pages. Markdown with web links, tables, checklists and code blocks is fine; "
-        "[[wikilinks]], images, HTML tags and [#TAG]s are refused.",
+        "[[wikilinks]], images, HTML tags (but <br>), footnotes and [#TAG]s are refused, "
+        "with the lines to mend.",
         "inputSchema": {
             "type": "object",
             "properties": {

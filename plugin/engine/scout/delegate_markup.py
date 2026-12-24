@@ -189,28 +189,45 @@ def banned(text: str, allow: frozenset[str] = frozenset()) -> str | None:
 # What a whole document (``kind: document``) may hold that other agent text may not: a web link, a checklist, a rule
 # and a code block. Its text is filed as a block quote in the agent's own note, never beside the owner's words.
 DOCUMENT_MARKUP = frozenset({"link_target", "url", "checkbox", "fence", "fm_line"})
-# The other tokens on their own, so an allowed one can't take a refused one's first characters. A link named after an
-# issue ("[#123](https://…)") is no tag: a task's tag always holds a letter.
+# Three forms a document's Markdown export writes, and no others of their kind: a link named after an issue
+# ("[#123](https://…)") is no tag, as a task's tag always holds a letter; and "<br>", "<https://…>" and a link's
+# target in angle brackets (:data:`_WEB_ADDRESS` checks that one) are no other HTML tag.
+_DOCUMENT_PATTERNS = {
+    "tag": r"\[#(?!\d+\]\()",
+    "html": r"(?<!\]\()<(?!br *\/?>|https?://[^\s/()<>\\][^\s<>\\]*>)[a-z/!?]",
+}
+# The other tokens on their own, so an allowed one can't take a refused one's first characters.
 _NOT_IN_DOCUMENTS = tuple(
-    (name, re.compile(pattern + (r"(?!\d+\]\()" if name == "tag" else ""), re.IGNORECASE | re.MULTILINE))
+    (name, re.compile(_DOCUMENT_PATTERNS.get(name, pattern), re.IGNORECASE | re.MULTILINE))
     for name, pattern in _TOKENS
     if name not in DOCUMENT_MARKUP
 )
 _LINK_TARGET = re.compile(r"\]\(")
-_WEB_ADDRESS = re.compile(r"https?://[^\s/()<>\\]", re.IGNORECASE)
+_WEB_ADDRESS = re.compile(r"https?://[^\s/()<>\\]|<https?://[^\s/()<>\\][^\n<>\\]*>", re.IGNORECASE)
+
+
+def refused_in_document(text: str) -> list[tuple[int, str]]:
+    """``(line, kind)`` of each piece of markup a document's ``text`` may not hold (a :data:`KINDS` name), in order:
+    all of them, so its agent can mend them in one go. As :func:`banned`, less :data:`DOCUMENT_MARKUP`; a link's
+    target must be a web address, so a document links no note and no file. The owner's markers are looked for with
+    the characters that show nothing taken out too (:func:`owner_marker`)."""
+    found: set[tuple[int, str]] = set()
+    for folded in _both_folds(text):  # folding adds and removes no line break
+        breaks = [i for i, ch in enumerate(folded) if ch == "\n"]
+        for name_, pattern in _NOT_IN_DOCUMENTS:
+            found |= {(bisect.bisect_left(breaks, m.start()) + 1, name_) for m in pattern.finditer(folded)}
+        for m in _LINK_TARGET.finditer(folded):
+            if not _WEB_ADDRESS.match(folded, m.end()):
+                found.add((bisect.bisect_left(breaks, m.start()) + 1, "link_target"))
+    if not found and (marker := owner_marker(text)) is not None:
+        found.add((1, marker))
+    return sorted(found)
 
 
 def banned_in_document(text: str) -> str | None:
-    """The first kind of markup a document's ``text`` may not hold (a :data:`KINDS` name), or None. As
-    :func:`banned`, less :data:`DOCUMENT_MARKUP`; a link's target must be a web address, so a document links no
-    note and no file. The owner's markers are looked for with the characters that show nothing taken out too."""
-    for folded in _both_folds(text):
-        for name_, pattern in _NOT_IN_DOCUMENTS:
-            if pattern.search(folded):
-                return name_
-        if any(not _WEB_ADDRESS.match(folded, m.end()) for m in _LINK_TARGET.finditer(folded)):
-            return "link_target"
-    return owner_marker(text)
+    """The first kind of markup a document's ``text`` may not hold (:func:`refused_in_document`), or None."""
+    found = refused_in_document(text)
+    return found[0][1] if found else None
 
 
 def _fence_run(line: str) -> str:
