@@ -504,12 +504,14 @@ SCHEMA: Final[tuple[Setting, ...]] = (
     _s("plugin", "mapping", {}, "version stamps: version_at_last_setup, version_at_last_update, applied_migrations"),
     _s("instance", "mapping", {}, "the instance's name and name_lower"),
     _s("instance_name", "str", "", "a probe vault's instance name (agent_runtimes.gate_probe, hook_probe)"),
+    _s("connectors.enabled", "list", [], "the connectors the runs may use"),
+    _s("privacy.local_only_add", "list", [], "more paths that never leave this computer (scout.kb.privacy)"),
     _s("schedule", "mapping", {}, "an older vault's schedule block (the schedule lives in .scout-state/schedule.yaml)"),
 )
 
 # Sections whose other children belong to someone else: only the keys above are checked in them.
 #   plan, thresholds  an older vault's budget block (the aliases above) and other plan state
-#   connectors        enabled, inputs.*: bootstrap's and the connectors' own
+#   connectors        inputs.*: bootstrap's and the connectors' own
 #   privacy           the privacy policy, read and checked by scout.kb.privacy
 #   kb                kb.backend is a name or {kind: name} (scout.kb.backend checks it)
 #   agent_runtimes    agent_runtimes.<runtime id>.model, for each registered runtime

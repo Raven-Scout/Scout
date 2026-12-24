@@ -34,8 +34,7 @@ from zoneinfo import ZoneInfo, available_timezones
 
 import yaml
 
-from scout import __version__, custom_connectors, mcp_handshake, paths
-from scout import config as scout_config
+from scout import __version__, custom_connectors, mcp_handshake, paths, typed_config
 from scout._spawn import python_module_argv
 from scout.errors import ConfigError
 from scout.hosted import output
@@ -252,14 +251,14 @@ def _version_warnings(vault: Path) -> list[str]:
 
 def _config(vault: Path, root: Path) -> BootstrapConfig:
     again = "correct it on your computer and sync the notes again."
-    for block, key, example in (
-        ("connectors", "enabled", "[slack, github]"),
-        ("privacy", "local_only_add", "[old/**]"),
+    settings = typed_config.load(vault)
+    wrong_type = {problem.setting or problem.key for problem in settings.problems}  # load() uses the default there
+    for key, value, example in (
+        ("connectors.enabled", settings.get_list("connectors.enabled"), "[slack, github]"),
+        ("privacy.local_only_add", settings.get_list("privacy.local_only_add"), "[old/**]"),
     ):
-        value = scout_config.user_value(block, vault)
-        value = value.get(key) if isinstance(value, dict) else value
-        if value is not None and not (isinstance(value, list) and all(isinstance(entry, str) for entry in value)):
-            raise HostedError(f"In scout-config.yaml, {block}.{key} must be a list such as {example}: {again}")
+        if {key, key.partition(".")[0]} & wrong_type or not all(isinstance(entry, str) for entry in value):
+            raise HostedError(f"In scout-config.yaml, {key} must be a list such as {example}: {again}")
     try:
         cfg = config_from_vault(vault, plugin_root=root, plugin_version=__version__)
     except (OSError, UnicodeDecodeError, TypeError, ValueError, yaml.YAMLError) as e:
@@ -316,14 +315,14 @@ def _synced_part(document: Path) -> list[str] | None:
 
 def _timezone(vault: Path) -> str:
     """The zone the notes name, where ``scripts/scout-tz.sh`` looks for it too. The sandbox's own clock is UTC."""
-    name = scout_config.load_config(vault)["user"].get("timezone")
+    name = typed_config.load(vault).get_str("user.timezone")
     if not name:
         raise HostedError(
             "scout-config.yaml has no timezone, and Agnes's clock isn't yours: add a line such as "
             "`timezone: Europe/Prague` on your computer and sync the notes again."
         )
     try:
-        ZoneInfo(str(name))
+        ZoneInfo(name)
     except Exception:  # noqa: BLE001 - a folder, a bad path or an unknown name each raise something else
         if not available_timezones():
             raise HostedError(
@@ -333,12 +332,12 @@ def _timezone(vault: Path) -> str:
             f"scout-config.yaml has the timezone {name}, which isn't known here: give it as a name such as "
             "`Europe/Prague`, on your computer, and sync the notes again."
         ) from None
-    if not (SYSTEM_ZONES / str(name)).is_file():
+    if not (SYSTEM_ZONES / name).is_file():
         raise HostedError(
-            f"The sandbox has no {SYSTEM_ZONES / str(name)}, which the briefing takes its dates from: an Agnes admin "
+            f"The sandbox has no {SYSTEM_ZONES / name}, which the briefing takes its dates from: an Agnes admin "
             "has to add the system's time zone data."
         )
-    return str(name)
+    return name
 
 
 def _check_python3(timezone: str) -> None:

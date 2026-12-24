@@ -184,6 +184,11 @@ REFUSALS = {
         _config("instance:", "privacy: {local_only_add: old}\ninstance:"),
         "privacy.local_only_add",
     ),
+    "a local-only list of numbers": (
+        _config("instance:", "privacy: {local_only_add: [5]}\ninstance:"),
+        "privacy.local_only_add",
+    ),
+    "privacy that is text": (_config("instance:", "privacy: old\ninstance:"), "privacy.local_only_add"),
 }
 
 
