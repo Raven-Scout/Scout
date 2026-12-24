@@ -59,6 +59,37 @@ def _utc_today() -> date:
     return datetime.now(UTC).date()
 
 
+# A model a local server names (llama.cpp's --alias, an Ollama tag): free-form, unlike a Claude model.
+_LOCAL_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._:\-]{0,80}$")
+
+
+def _local_target(endpoint: str | None, model: str | None) -> tuple[str, str] | None:
+    """``(endpoint, model)`` for a session on a local model server, None for a Claude session.
+
+    Raises ValueError when only one of the two is given, the endpoint isn't plain http on
+    loopback (the shim checks again), or the model isn't a name a local server could carry.
+    """
+    from .claude_shim import loopback_endpoint
+
+    if not endpoint and not model:
+        return None
+    if not endpoint or not model:
+        raise ValueError("a local model needs both its server (--endpoint) and its name (--model)")
+    name = model.strip().lower()
+    if not _LOCAL_MODEL_RE.match(name):
+        raise ValueError(f"local model {model!r} is not a server model name (letters, digits, . _ : -)")
+    return loopback_endpoint(endpoint), name
+
+
+def _timeout(seconds: int | None) -> dict[str, int]:
+    """``run_sample``'s timeout_s, when --timeout overrides the default. Raises ValueError."""
+    if seconds is None:
+        return {}
+    if seconds < 60:
+        raise ValueError("--timeout is in seconds and must be at least 60")
+    return {"timeout_s": seconds}
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from .plan import PlanRefused, session_plan
     from .report import summarize
@@ -69,10 +100,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         scenarios = [load_scenario(n) for n in args.scenarios]
         plan = session_plan(scenarios, reps=args.reps, opus=args.opus, many=args.many)
+        local = _local_target(args.endpoint, args.model)
+        timeout = _timeout(args.timeout)
         brain_files = parse_brain_files(args.brain_file)
     except (FileNotFoundError, PlanRefused, ValueError) as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
+    if local and args.opus:
+        print("eval: --opus and a local model (--endpoint/--model) are two different models; pass one", file=sys.stderr)
+        return 2
+    endpoint, model = local if local else (None, plan.model)
     weekday_only = [s.name for s in scenarios if s.weekdays_only]
     if today.weekday() >= 5 and weekday_only and not args.allow_weekend:
         print(
@@ -85,7 +122,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not real_claude:
         print("eval: no claude on PATH (or pass --claude PATH)", file=sys.stderr)
         return 2
-    print(plan.describe())
+    if local:
+        print(plan.describe().replace(f"on {plan.model} via your Claude login", f"on {model} at {endpoint} (local)"))
+    else:
+        print(plan.describe())
     if brain_files:
         named = ", ".join(f"{name} from {path}" for name, path in sorted(brain_files.items()))
         print(f"Brain: {named}, in place of the assembled one (results are labelled 'brain').")
@@ -102,11 +142,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
                         scenario,
                         today=today,
                         rep=rep,
-                        model=plan.model,
+                        model=model,
                         results_root=results_root,
                         real_claude=real_claude,
+                        endpoint=endpoint,
                         arm="brain" if brain_files else "head",
                         brain_files=brain_files or None,
+                        **timeout,
                     )
                 )
     except LoginRequired as exc:
@@ -902,10 +944,17 @@ def _cmd_compare_models(args: argparse.Namespace) -> int:
     from .verdicts import compare_arms, hit_limit
 
     model_a, model_b = args.a.strip().lower(), args.b.strip().lower()
-    for model in (model_a, model_b):
+    try:
+        local_b = _local_target(args.b_endpoint, model_b if args.b_endpoint else None)
+        timeout = _timeout(args.timeout)
+    except ValueError as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+    for model in (model_a,) if local_b else (model_a, model_b):
         if not _MODEL_RE.match(model):
             print(f"eval: model {model!r} is not opus, sonnet, haiku or a full claude-… ID", file=sys.stderr)
             return 2
+    endpoints = {model_a: None, model_b: local_b[0] if local_b else None}
     if model_a == model_b:
         print(f"eval: --a and --b are both {model_a}; compare-models needs two different models", file=sys.stderr)
         return 2
@@ -931,10 +980,11 @@ def _cmd_compare_models(args: argparse.Namespace) -> int:
         return 2
     cli_version = args.cli_version or _cli_version(real_claude)
     names = ", ".join(s.name for s in scenarios)
-    print(
-        f"Will start {sessions} sessions ({names}: {model_a} ×{args.reps} and {model_b} ×{args.reps}, "
-        "interleaved) via your Claude login."
-    )
+    plan = f"Will start {sessions} sessions ({names}: {model_a} ×{args.reps} and {model_b} ×{args.reps}, interleaved)"
+    if local_b:
+        print(f"{plan}: {model_a} via your Claude login, {model_b} at {local_b[0]} (local).")
+    else:
+        print(f"{plan} via your Claude login.")
     print(f"Reference: {model_a}. Candidate: {model_b}. A regression means {model_b} did worse.")
     if not args.yes:
         input("Press Enter to start, Ctrl-C to cancel: ")
@@ -949,6 +999,7 @@ def _cmd_compare_models(args: argparse.Namespace) -> int:
                     sample = run_sample(
                         s, today=today, rep=i + 1, model=model, results_root=results_root,
                         real_claude=real_claude, arm=model, cli_version=cli_version,
+                        endpoint=endpoints[model], **(timeout if endpoints[model] else {}),
                     )  # fmt: skip
                     arms[model].append(sample)
                     if sample.aborted and hit_limit(sample):
@@ -992,6 +1043,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--allow-weekend", action="store_true", help="run weekday-only scenarios on a weekend")
     run.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
     run.add_argument("--results", default=str(REPO_ROOT / ".eval-results"), help="where result dirs go")
+    run.add_argument("--endpoint", help="a local model server on loopback, e.g. http://127.0.0.1:9931 (with --model)")
+    run.add_argument("--model", help="the model name that server serves (with --endpoint); uses no Claude login")
+    run.add_argument("--timeout", type=int, help="seconds a session may run (default 1800); a local model is slower")
     run.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
     run.add_argument(
         "--brain-file",
@@ -1033,6 +1087,8 @@ def main(argv: list[str] | None = None) -> int:
     cm.add_argument("--allow-weekend", action="store_true", help="run weekday-only scenarios on a weekend")
     cm.add_argument("--today", help="render fixture dates as if today were YYYY-MM-DD (default: today, UTC)")
     cm.add_argument("--results", default=str(REPO_ROOT / ".eval-results"), help="where result dirs go")
+    cm.add_argument("--b-endpoint", help="a local model server on loopback that serves --b, e.g. http://127.0.0.1:9931")
+    cm.add_argument("--timeout", type=int, help="seconds a local-model session may run (default 1800)")
     cm.add_argument("--claude", help=argparse.SUPPRESS)  # a stand-in claude binary, for tests
     cm.add_argument("--cli-version", help=argparse.SUPPRESS)  # skip `claude --version`, for tests
     cm.set_defaults(func=_cmd_compare_models)
