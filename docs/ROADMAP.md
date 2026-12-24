@@ -20,8 +20,8 @@ differs. There are no dates here, and the order within a section isn't a ranking
   run broker ([decision in #932](https://github.com/Raven-Scout/Scout/issues/932)). A design for a Linux sandbox is
   in review ([#1205](https://github.com/Raven-Scout/Scout/pull/1205)).
 - **Other agent CLIs.** Antigravity, Codex and Gemini CLI have adapters, and every run on them is refused until its
-  checks pass ([what was checked](runtimes.md)). A model server on your own machine is in
-  review ([#1032](https://github.com/Raven-Scout/Scout/pull/1032)).
+  checks pass ([what was checked](runtimes.md)). Runs on a model server on your own machine are on `main` and not in
+  a release yet ([#1032](https://github.com/Raven-Scout/Scout/pull/1032)).
 - **Agents you connect.** Accepting or rejecting their research in the app
   ([#1178](https://github.com/Raven-Scout/Scout/pull/1178)), then managing the agents themselves in Settings
   ([#897](https://github.com/Raven-Scout/Scout/issues/897)).
@@ -46,7 +46,7 @@ differs. There are no dates here, and the order within a section isn't a ranking
   health ([#196](https://github.com/Raven-Scout/Scout/issues/196)).
 - **Engine upkeep** from the [December audit](https://github.com/Raven-Scout/Scout/issues/948). Split `cli.py` once
   the vault layout lands ([#942](https://github.com/Raven-Scout/Scout/issues/942)), one driver for every kind of run
-  ([#935](https://github.com/Raven-Scout/Scout/issues/935)), and typed config
+  ([#935](https://github.com/Raven-Scout/Scout/issues/935)), and the rest of typed config
   ([#943](https://github.com/Raven-Scout/Scout/issues/943)).
 - **Smaller items.** The test suite out of `plugin/` ([#858](https://github.com/Raven-Scout/Scout/issues/858)),
   hosted vaults ([#1156](https://github.com/Raven-Scout/Scout/issues/1156)), and notarizing a release with the screen locked
