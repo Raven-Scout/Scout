@@ -60,7 +60,7 @@ TIMEOUT_S = 120.0
 CHECK_TIMEOUT_S = 300.0  # the KB's own checks (lint, fact check): lint calls git several times for each changed note
 GONE_POLL_S = 0.25  # how often a running command's broker looks whether anyone still waits for the answer
 CLIENT_SLACK_S = 30.0  # the client waits this much longer than the broker lets the command run, so it hears why
-SLOTS = 4  # kb calls a broker answers at once; one more is answered busy
+SLOTS = 4  # kb calls a broker answers at once, and one label question more; one over that is answered busy
 REFUSED_OPTIONS = ("--repo", "--kb-root", "--schema")
 _REFUSED_PARAMS = (
     "repo",
@@ -306,6 +306,11 @@ def command_env(env: Mapping[str, str], vault: Path, run_id: str | None) -> dict
     out["SCOUT_DATA_DIR"] = str(vault)
     out[ENV_RUN] = run_id or "broker"  # always set: it also tells _kb_run a broker runs the call (no --repo)
     return out
+
+
+def asks_label(req: Mapping[str, Any]) -> bool:
+    """Whether ``req`` is a hook's question (:mod:`scout.kb.hook_labels`)."""
+    return req.get("path") == ["label"]
 
 
 def verb_name(path: Any) -> str:
