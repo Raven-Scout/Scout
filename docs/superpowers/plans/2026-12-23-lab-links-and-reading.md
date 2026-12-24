@@ -30,7 +30,7 @@
 - `APP_TEST <classes>`: from `apps/macos`, `../../scripts/build-lock.py -- nice -n 10 xcodebuild test -scheme Scout -destination 'platform=macOS'` with one `-only-testing:ScoutTests/<class>` per class
 - Set up once: `cd plugin/engine && uv venv && uv pip install -e ".[dev,full]"`
 
-**Pull requests.** A: Tasks 1–5 (engine). B: Tasks 6–9 (app; works with an old engine). C: Task 10 (research instructions), merged only after an engine with A is installed.
+**Pull requests.** A: Tasks 1–9, engine and app together, since the root `CLAUDE.md` wants a new command and the app code that calls it in one PR. The app must still work with an old engine. B: Task 10 (research instructions), merged only after an engine with A is installed.
 
 ## Review Focus
 
@@ -443,7 +443,7 @@ nonisolated enum LabLinkRoute: Equatable, Sendable {
 - [ ] **Step 6: Run the whole app suite** (no `-only-testing`) under the build lock. Add `apps/macos/changelog.d/lab-reading.added.md`. Expected: all pass.
 - [ ] **Step 7: Commit** `feat(app): a note says which Lab threads use it`.
 
-### Task 10: Research runs name their sources (PR C, after A is installed)
+### Task 10: Research runs name their sources (PR B, after A is installed)
 
 **Files:**
 - Modify: `plugin/phases/research/knowledge-integration.md:29-32`
