@@ -1,7 +1,7 @@
 # Roadmap
 
 What is being worked on in Scout and what comes next, for the engine, the plugin and the Mac app.
-Checked against `main` and the open issues on 2026-12-22, after v0.18.39.
+Checked against `main` and the open issues on 2026-12-24, after v0.18.40.
 
 The [open issues](https://github.com/Raven-Scout/Scout/issues) hold the detail, and they win where this page
 differs. There are no dates here, and the order within a section isn't a ranking.
@@ -13,15 +13,15 @@ differs. There are no dates here, and the order within a section isn't a ranking
   [#1181](https://github.com/Raven-Scout/Scout/issues/1181)). A Claude sign-in that holds up unattended
   ([#893](https://github.com/Raven-Scout/Scout/issues/893), partly shipped:
   [design](superpowers/specs/2026-12-08-run-login-connectors-design.md)).
-- **Runs that carry less.** Each run now records which instructions it was given. Next is measuring how much of them
-  a run uses, then giving it only that part ([#930](https://github.com/Raven-Scout/Scout/issues/930)), and keeping the
+- **Runs that carry less.** Each run now records which instructions it was given and which sections of them it read.
+  Next is giving it only the part it uses ([#930](https://github.com/Raven-Scout/Scout/issues/930)), and keeping the
   rules from only ever growing ([#931](https://github.com/Raven-Scout/Scout/issues/931)).
 - **The run sandbox as the main guard on notes.** The work moves from judging shell commands to the sandbox and the
   run broker ([decision in #932](https://github.com/Raven-Scout/Scout/issues/932)). A design for a Linux sandbox is
   in review ([#1205](https://github.com/Raven-Scout/Scout/pull/1205)).
 - **Other agent CLIs.** Antigravity, Codex and Gemini CLI have adapters, and every run on them is refused until its
-  checks pass ([what was checked](runtimes.md)). A model server on your own machine is a draft
-  ([#1032](https://github.com/Raven-Scout/Scout/pull/1032)).
+  checks pass ([what was checked](runtimes.md)). A model server on your own machine is in
+  review ([#1032](https://github.com/Raven-Scout/Scout/pull/1032)).
 - **Agents you connect.** Accepting or rejecting their research in the app
   ([#1178](https://github.com/Raven-Scout/Scout/pull/1178)), then managing the agents themselves in Settings
   ([#897](https://github.com/Raven-Scout/Scout/issues/897)).
@@ -46,12 +46,10 @@ differs. There are no dates here, and the order within a section isn't a ranking
   health ([#196](https://github.com/Raven-Scout/Scout/issues/196)).
 - **Engine upkeep** from the [December audit](https://github.com/Raven-Scout/Scout/issues/948). Split `cli.py` once
   the vault layout lands ([#942](https://github.com/Raven-Scout/Scout/issues/942)), one driver for every kind of run
-  ([#935](https://github.com/Raven-Scout/Scout/issues/935)), typed config
-  ([#943](https://github.com/Raven-Scout/Scout/issues/943)), and shorter CI
-  ([#933](https://github.com/Raven-Scout/Scout/issues/933)).
+  ([#935](https://github.com/Raven-Scout/Scout/issues/935)), and typed config
+  ([#943](https://github.com/Raven-Scout/Scout/issues/943)).
 - **Smaller items.** The test suite out of `plugin/` ([#858](https://github.com/Raven-Scout/Scout/issues/858)),
-  refused calls shown in Health ([#618](https://github.com/Raven-Scout/Scout/issues/618)), hosted vaults
-  ([#1156](https://github.com/Raven-Scout/Scout/issues/1156)), and notarizing a release with the screen locked
+  hosted vaults ([#1156](https://github.com/Raven-Scout/Scout/issues/1156)), and notarizing a release with the screen locked
   ([#441](https://github.com/Raven-Scout/Scout/issues/441)).
 
 ## Needs a decision
