@@ -61,7 +61,25 @@ RATE_LIMITED = [
     pytest.param("You're out of extra usage \u00b7 resets 3pm (UTC)\n", id="extra-usage"),
     pytest.param("You\u2019re out of usage credits. Run /usage-credits to continue\n", id="usage-credits"),
     pytest.param("Your organization is out of usage credits. Contact your admin to add more.\n", id="org-credits"),
+    pytest.param(
+        "The organization you're using is out of usage credits for Claude Code\n", id="org-credits-claude-code"
+    ),
     pytest.param("Credit balance is too low\n", id="credit-balance"),
+    pytest.param(
+        "API Error: 400 You have reached your specified API usage limits. "
+        "You will regain access on 2027-01-01 at 00:00 UTC.\n",
+        id="api-usage-limits",
+    ),
+    pytest.param(
+        'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your '
+        'specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}\n',
+        id="api-usage-limits-body",
+    ),
+    pytest.param(
+        'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too '
+        'low to access the Anthropic API."}}\n',
+        id="api-credit-balance-body",
+    ),
     pytest.param("Claude AI usage limit reached|1767625200\n", id="old-usage-limit"),
     pytest.param("Claude AI usage limit reached \u00b7 resets 6:50pm (UTC)\n", id="old-usage-limit-reset"),
     pytest.param("5-hour limit reached \u2219 resets 1am\n", id="5-hour"),
@@ -149,6 +167,8 @@ NOT_LIMITED = [
     "webhook deliveries are throttled",
     "Team capacity for next sprint is 40 points",
     "Request too large (max 32MB)",
+    "API Error: 400 messages: at least one message is required",
+    "The tracker says you have reached your specified API usage limits",
     "token limit exceeded for one tool result",
     "Reminder: the GitHub rate limit resets at 3pm",
     "GitHub rate limit reached, resets at 3pm",
@@ -310,6 +330,27 @@ def test_the_reset_is_the_limits_own(vault: Path, engine: str) -> None:
 
     (row,) = _tracker(vault)
     assert row["resets_at"] == lifts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(
+    ("limit", "named"), [("You've hit your session limit \u00b7 resets {} (UTC)", True), ("API Error: 429 {}", False)]
+)
+def test_the_ledger_and_the_pause_name_the_same_reset(vault: Path, limit: str, named: bool) -> None:
+    """The scheduler offers a held slot again at the ledger's time, and the budget gate holds it until the pause's."""
+    _real_scoutctl(vault)
+    detect = _install(vault, "rate-limit-detect.sh")
+    outcome = _install(vault, "run-outcome.sh", INSTANCE_NAME="Scout")
+    lifts = _in_three_hours()
+    other = lifts + timedelta(hours=2)
+    log = _log(vault, f"{limit.format(f'{lifts:%H:%M}')}\ntracker: API limit resets {other:%H:%M} (UTC)\n")
+
+    subprocess.run([str(detect), str(log), "--write-tracker"], env=_env(), check=True)
+    subprocess.run([str(outcome), "record", "dreaming-nightly", "1", "0", str(log)], env=_env(), check=True)
+
+    (pause,) = _tracker(vault)
+    (row,) = [json.loads(ln) for ln in (vault / ".scout-logs" / "run-outcomes.jsonl").read_text().splitlines()]
+    assert pause.get("resets_at") == (lifts.strftime("%Y-%m-%dT%H:%M:%SZ") if named else None)
+    assert row.get("resets_at") == (int(lifts.timestamp()) if named else None)
 
 
 def test_the_row_is_written_without_scoutctl(vault: Path) -> None:

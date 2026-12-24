@@ -126,7 +126,13 @@ def find_reset(text: str, *, now: datetime, default_zone: tzinfo | None = None) 
 
 
 def reset_from_log(log: Path, *, now: datetime) -> datetime | None:
-    """:func:`find_reset` over the tail of a run log; None if it can't be read."""
+    """When the limit that ended a run lifts, from the tail of its log; None if it can't be read.
+
+    Claude Code's own limit line speaks, by the rules that name the run (``run_failure``): another "limit resets 9pm"
+    in the log may be anybody's. A log with no such line (another runtime's) is read whole.
+    """
+    from scout import run_failure
+
     try:
         with log.open("rb") as fh:
             size = log.stat().st_size
@@ -134,6 +140,13 @@ def reset_from_log(log: Path, *, now: datetime) -> datetime | None:
             text = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return None
+    lines = text.splitlines()
+    named, limits = (
+        [ln for ln in lines if re.search(pattern, ln, re.IGNORECASE)]
+        for pattern in (run_failure.USAGE_LIMIT_PATTERN, run_failure.LIMIT_PATTERN)
+    )
+    if named or limits:
+        return find_reset(named[-1], now=now) if named else None
     return find_reset(text, now=now)
 
 

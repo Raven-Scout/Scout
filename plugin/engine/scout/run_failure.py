@@ -78,6 +78,7 @@ LIMIT_PATTERN = (
     r"^(API Error: |Error: )?("
     r"You(.{1,3}ve| have) (hit|reached) your .{0,60}(limit|budget)"
     r"|You.{1,3}re (now )?out of (extra usage|usage credits)|Your organization is out of usage credits"
+    r"|The organization you.{1,3}re using is out of usage credits"
     r"|Usage credits ran out|Credit balance (is )?too low"
     r"|(Claude (AI )?)?usage limit reached"
     r"|((Claude|AI|Opus|Sonnet|Haiku|Fable|[0-9]+-hour|weekly|daily|monthly|session|spend|usage) ){0,3}"
@@ -87,6 +88,7 @@ LIMIT_PATTERN = (
     r"|(Claude|Opus|Sonnet|Haiku|Fable)[A-Za-z0-9. ]{0,20} is experiencing high load)"
     r"|^(API )?Error: (Repeated )?(429|529)([^0-9]|$)"
     r"|^API Error: .{0,80}(overloaded|too many requests|rate.?limit|throttl|at capacity)"
+    r"|^API Error: .{0,120}(reached your specified .{0,20}usage limits|credit balance is too low)"
 )
 # One of those lines that names its own reset ("You've hit your weekly limit · resets Oct 13 at 2pm"). It lifts hours
 # later: a backoff of seconds would retry into the same limit.
