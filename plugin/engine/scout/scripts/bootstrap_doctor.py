@@ -28,9 +28,10 @@ from scout.doctor_triage import TriageEntry, WarningMeta
 from scout.health import CLI_AUTH_FAILURE_ERE, RunHealth  # noqa: F401  (re-export; test_claude_with_retry pins it)
 from scout.plural import count, noun, were
 from scout.run_progress import ENGINE_WORD
+from scout.schedule import schedule_load_problem
 from scout.scripts.brain_merge import BRAIN_KINDS, PROPOSED_DIR, has_conflict_markers, pending_brain_sidecars
 from scout.scripts.brain_merge import sidecar_name as sidecar_name_for
-from scout.yaml_safe import load_yaml, yaml_problem
+from scout.yaml_safe import load_yaml
 
 
 class Severity(Enum):
@@ -561,8 +562,7 @@ def _scheduled_runtimes(*, vault: Path) -> tuple[dict[str, list[str]], list[str]
     don't inherit it. Claude Code comes first. When the schedule or the config can't be resolved, the answer
     is Claude Code alone, so the doctor checks what it checked before the loop. A ConfigError (an unknown
     ``agent_runtime:`` or ``agent_runtimes.default``, or a schedule the engine rejects) is a warning: the
-    same load refuses the run. The schedule's YAML check only parses the file, so it doesn't catch an unknown
-    runtime. Any other failure is a note.
+    same load refuses the run. A schedule the engine rejects is an error of its own too. Any other failure is a note.
     """
     from scout.agent_runtimes import registry
     from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
@@ -2059,11 +2059,10 @@ def run_doctor(
     if not schedule_path.exists():
         errors.append(f"missing schedule.yaml at {schedule_path}")
     else:
-        schedule_text = schedule_path.read_text(encoding="utf-8")
-        try:
-            load_yaml(schedule_text)
-        except yaml.YAMLError as e:
-            errors.append(f"schedule.yaml invalid: {yaml_problem(e, schedule_text)}")
+        # As the tick loads it: one slot it refuses stops every schedule, though the YAML parses.
+        schedule_problem = schedule_load_problem(schedule_path)
+        if schedule_problem is not None:
+            errors.append(f"schedule.yaml invalid: {schedule_problem}")
 
     # scout-config.yaml must record version stamps.
     config_path = vault / "scout-config.yaml"

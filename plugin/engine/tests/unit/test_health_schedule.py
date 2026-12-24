@@ -135,6 +135,31 @@ def test_the_193_shape_a_slot_missing_from_last_fire_is_never_fired(vault):
     assert _ids(vault) == {"slot.never_fired:weekly-research": "yellow"}
 
 
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        (SCHEDULE + "  bad: [\n", "ParserError at line 28"),
+        (SCHEDULE.replace('"08:00"', "14:30"), "slot morning-briefing: fires_at_local needs quotes, like '14:30'"),
+        (SCHEDULE.replace("[Wed]", "[Wednesday]"), "slot weekly-research: invalid weekday 'Wednesday'"),
+        ("- a\n", "it is not a mapping"),
+    ],
+)
+def test_a_schedule_that_does_not_load_is_red(vault, body, problem):
+    """Every tick fails on it and no run starts, while health had no slot to judge and said nothing."""
+    _healthy(vault)
+    (vault / ".scout-state" / "schedule.yaml").write_text(body, encoding="utf-8")
+    report = health.evaluate(vault, now=NOW)
+    [found] = [f for f in report.findings if f.id == "schedule.unreadable"]
+    assert report.severity == "red" and found.group == "broken"
+    assert problem in found.summary and str(vault) not in found.summary
+
+
+def test_a_vault_with_no_schedule_file_runs_the_defaults_and_is_not_red(vault):
+    _healthy(vault)
+    (vault / ".scout-state" / "schedule.yaml").unlink()
+    assert _ids(vault) == {}
+
+
 def test_a_young_vault_does_not_report_never_fired(vault, monkeypatch):
     _fires(vault, morning_briefing=NOW - _h(4))
     _ledger(vault, ("morning-briefing", NOW - _h(4)))

@@ -2592,6 +2592,26 @@ def _live_session_slot(vault: Path, fires: dict[str, datetime]) -> str | None:
     return max(before, key=lambda k: before[k]) if before else None
 
 
+def _schedule_unreadable(vault: Path) -> list[Finding]:
+    """Red while schedule.yaml is there and doesn't load: every tick fails on it, so no schedule starts, and no slot
+    can be judged to say so."""
+    from scout.schedule import schedule_load_problem
+
+    problem = schedule_load_problem(vault / ".scout-state" / "schedule.yaml")
+    if problem is None:
+        return []
+    return [
+        Finding(
+            id="schedule.unreadable",
+            severity="red",
+            since=None,
+            summary=f"schedule.yaml doesn't load ({problem}), so no scheduled run starts",
+            fix="Fix that in .scout-state/schedule.yaml, then check it with: scoutctl schedule validate",
+            source="schedule",
+        )
+    ]
+
+
 def _schedule_findings(
     vault: Path,
     loaded: tuple[Schedule, datetime] | None,
@@ -2602,7 +2622,7 @@ def _schedule_findings(
 ) -> tuple[list[Finding], tuple[SlotStatus, ...]]:
     statuses: list[SlotStatus] = []
     if loaded is None:
-        return [], ()
+        return _schedule_unreadable(vault), ()
     schedule, schedule_mtime = loaded
 
     birth = vault_birth(vault)

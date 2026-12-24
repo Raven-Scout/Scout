@@ -28,7 +28,7 @@ import yaml
 from scout.agent_runtimes.resolve import validate_runtime
 from scout.errors import ConfigError
 from scout.models import validate_model
-from scout.yaml_safe import load_yaml
+from scout.yaml_safe import load_yaml, yaml_problem
 
 # The only scripts a slot or a trigger may start (review of #642). schedule.yaml and triggers.yaml live in the
 # vault's .scout-state/, and the tick runs the named file outside any run's sandbox, from launchd: a free-form
@@ -247,6 +247,26 @@ def load_schedule(
     return Schedule(slots)
 
 
+def schedule_load_problem(path: Path) -> str | None:
+    """Why the schedule at ``path`` doesn't load, or None when it does (or isn't there: the defaults run then).
+
+    While it doesn't, no schedule starts. For a message: one line without ``path``, and for a YAML error its cause
+    and line only, since those can quote what they choked on.
+    """
+    if not path.exists():
+        return None
+    try:
+        load_schedule(path)
+    except ConfigError as e:
+        if isinstance(e.__cause__, yaml.YAMLError):
+            return yaml_problem(e.__cause__, path.read_text(encoding="utf-8", errors="replace"))
+        text = str(e).replace(f"schedule yaml at {path}", "it").replace(f"schedule.yaml at {path}", "it")
+        return " ".join(text.split())[:200]
+    except OSError as e:
+        return type(e).__name__
+    return None
+
+
 def _load_yaml(path: Path) -> dict[str, Any]:
     try:
         with path.open("r", encoding="utf-8") as f:
@@ -286,7 +306,12 @@ def _build_slot(key: str, raw: dict[str, Any]) -> Slot:
         for wd in weekdays_raw:
             if wd not in _VALID_WEEKDAYS:
                 raise ConfigError(f"slot {key}: invalid weekday {wd!r}; must be one of {sorted(_VALID_WEEKDAYS)}")
-        fires_at_raw = str(raw.get("fires_at_local", ""))
+        fires_at = raw.get("fires_at_local", "")
+        if isinstance(fires_at, int):
+            # YAML reads a bare 14:30 as the base-60 number 870 (08:00 stays text). Converting it back would guess:
+            # a mistyped 1430 is a number too.
+            raise ConfigError(f"slot {key}: fires_at_local needs quotes, like '14:30' (YAML reads it as {fires_at})")
+        fires_at_raw = str(fires_at)
         try:
             hh, mm = fires_at_raw.split(":")
             time(int(hh), int(mm))  # validate via stdlib

@@ -775,6 +775,14 @@ def test_slot_model_is_read_and_normalised(tmp_path):
     assert load_schedule(yaml_file)["midday-consolidation"].model == "sonnet"
 
 
+@pytest.mark.parametrize("bare", ["14:30", "10:00", "23:59", "1430"])
+def test_a_time_yaml_reads_as_a_number_asks_for_quotes(tmp_path, bare):
+    yaml_file = tmp_path / "schedule.yaml"
+    yaml_file.write_text(_MODEL_SLOT.replace("'13:00'", bare))
+    with pytest.raises(ConfigError, match="slot midday-consolidation: fires_at_local needs quotes, like '14:30'"):
+        load_schedule(yaml_file)
+
+
 def test_slot_model_invalid_value_names_the_slot(tmp_path):
     yaml_file = tmp_path / "schedule.yaml"
     yaml_file.write_text(_MODEL_SLOT + "    model: sonet\n")

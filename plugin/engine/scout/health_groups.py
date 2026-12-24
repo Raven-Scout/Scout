@@ -149,6 +149,7 @@ _TABLE: dict[str, _Rule] = {
     "scheduler.stalled": (BROKEN, REPAIR_ENGINE),
     "lane.dark": (BROKEN, INVESTIGATE),
     "lane.silent": (BROKEN, INVESTIGATE),
+    "schedule.unreadable": (BROKEN, INVESTIGATE),
     # Updates.
     "update.failed": (BROKEN, UPDATE_SCOUT),
     "update.held": (WAITING, INVESTIGATE),
