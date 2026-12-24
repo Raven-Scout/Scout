@@ -407,6 +407,25 @@ def test_an_old_git_lock_is_left_alone_while_a_git_process_is_live(
     assert index_lock.exists()
 
 
+@pytest.mark.parametrize(("age", "live_git", "cleared"), [(600, False, True), (0, False, False), (600, True, False)])
+def test_a_branch_lock_is_cleared_by_the_same_rule(
+    repo: Path, helper: Path, path_env: str, stubs: Path, age: int, live_git: bool, cleared: bool
+) -> None:
+    """A commit cut off by a crash can leave its branch's lock too, on a branch name with a slash included."""
+    _pgrep(stubs, live_git=live_git)
+    _git(repo, "checkout", "-q", "-b", "notes/daily")
+    locks = [repo / ".git" / name for name in ("index.lock", "HEAD.lock", "refs/heads/notes/daily.lock")]
+    for lock in locks:
+        lock.touch()
+        _age(lock, age)
+    (repo / "a.md").write_text("mine\n", encoding="utf-8")
+
+    result = _run(helper, path_env, "msg", "a.md")
+
+    assert result.returncode == (0 if cleared else 5), result.stderr
+    assert [lock.exists() for lock in locks] == [not cleared] * 3
+
+
 def test_a_gitignored_path_is_skipped_with_a_clear_message(repo: Path, helper: Path, path_env: str) -> None:
     (repo / ".scout-cache").mkdir()
     (repo / ".scout-cache" / "scratch.md").write_text("cache\n", encoding="utf-8")
