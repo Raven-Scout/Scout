@@ -384,6 +384,18 @@ def test_entries_added_by_one_commit_match_nothing(vault: Path) -> None:
     assert [(m.state, m.notes) for m in backfill.plan(vault)] == [("none", ()), ("none", ())]
 
 
+def test_a_corrected_heading_matches_nothing(vault: Path) -> None:
+    """The commit that corrected the time didn't add the run, so the note it also changed isn't the run's."""
+    _run(vault, "2026-11-01 10:00")
+    timeline = _timeline(vault)
+    text = timeline.read_text(encoding="utf-8")
+    timeline.write_text(text.replace("2026-11-01 10:00", "2026-11-01 11:00"), encoding="utf-8")
+    _note(vault, "a", more="edited")
+    _commit(vault)
+    matches = backfill.plan(vault)
+    assert [(m.stamp, m.state, m.notes) for m in matches] == [("2026-11-01 11:00", "none", ())]
+
+
 def test_an_entry_from_a_merged_branch_is_matched(vault: Path) -> None:
     _git(vault, "checkout", "-q", "-b", "side")
     _run(vault, "2026-11-01 09:00", "a")

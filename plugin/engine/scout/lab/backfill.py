@@ -2,10 +2,10 @@
 
 A ``research run`` entry written without one usually went into a commit that also changed the notes behind it. The
 commit that added the entry's heading is found, and of the files it changed, those the thread's Evidence names are
-the entry's notes. Nothing is guessed: the timeline must have been there before that commit, without the heading,
-and the commit must have added no other run's heading to it. One to :data:`MOST` notes are written; a normal
-thread's private notes are left out first, and only counted. :func:`plan` reads; :func:`apply` writes the bullet and
-nothing else, only where the timeline then reads back with it, and makes no commit.
+the entry's notes. Nothing is guessed: the timeline must have been there before that commit, without the heading, and
+the commit must have added no other run's heading to it and taken none out. One to :data:`MOST` notes are written; a
+normal thread's private notes are left out first, and only counted. :func:`plan` reads; :func:`apply` writes the
+bullet and nothing else, only where the timeline then reads back with it, and makes no commit.
 """
 
 from __future__ import annotations
@@ -113,6 +113,8 @@ def _changed_with(vault: Path, timeline: Path, stamp: str) -> set[str]:
         if before is not None and before[stamp]:
             continue
         if before is None or (after - before).total() > 1:  # new, renamed or imported, or several runs at once
+            break
+        if before - after:  # a run's heading went too: this one may be that heading corrected, not a new run
             break
         out = _git(vault, "show", "--name-only", "--format=", "-z", sha)
         return {name.lstrip("\n") for name in out.split("\0")}

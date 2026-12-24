@@ -74,7 +74,7 @@ def test_lab_thread_contract(tmp_path: Path) -> None:
 
 
 def test_lab_uses_contract(tmp_path: Path) -> None:
-    doc = summary.lab_uses(_vault(tmp_path))
+    doc = summary.lab_uses(_vault(tmp_path), full=True)
     assert doc["schema_version"] == 1 and len(doc["notes"]) == 2
     _check_or_regen(CANONICAL_USES, _text(doc))
 
@@ -84,7 +84,7 @@ def test_contract_carries_no_absolute_paths(tmp_path: Path) -> None:
     docs = (
         summary.lab_list(vault, {"knowledge-base/lab/summary-drift/summary-drift.md": "normal"}, full=False, now=NOW),
         summary.lab_thread(vault, "summary-drift", now=NOW),
-        summary.lab_uses(vault),
+        summary.lab_uses(vault, full=True),
     )
     for doc in docs:
         text = json.dumps(doc)

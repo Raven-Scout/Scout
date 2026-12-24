@@ -557,7 +557,7 @@ def test_uses_prints_json_and_one_line_per_note(vault: Path) -> None:
     assert text.exit_code == 0, text.output
     [line] = text.stdout.splitlines()
     assert line.endswith("/summary-drift-notes.md\tsummary-drift")
-    assert json.loads(_run("uses", "--json").stdout) == summary.lab_uses(vault)
+    assert json.loads(_run("uses", "--json").stdout) == summary.lab_uses(vault, full=True)
     front = paths.front_page(vault, "summary-drift")
     front.write_text(_front(vault).replace("visibility: normal", "visibility: private", 1), encoding="utf-8")
     partial = _run("uses", "--json", "--reader", "elsewhere")

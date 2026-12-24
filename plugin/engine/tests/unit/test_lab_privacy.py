@@ -379,3 +379,23 @@ def test_a_partial_reader_loses_a_row_that_resolves_to_no_note(tmp_path: Path) -
     assert [e["target"] for e in doc["evidence"]] == ["regeneration-cost-notes"] and doc["private_evidence"] == 1
     full = summary.lab_thread(vault, SLUG, now=NOW)
     assert len(full["evidence"]) == 2 and full["private_evidence"] == 0
+
+
+def test_a_partial_reader_gets_no_guess_and_no_hint_of_a_hidden_namesake(tmp_path: Path) -> None:
+    """Two notes share an Evidence name and the reader may see one: the name leads to neither."""
+    vault = add_evidence_notes(_vault(tmp_path))
+    hidden = "knowledge-base/projects/hidden-folder/summary-drift-notes.md"
+    (vault / hidden).parent.mkdir(parents=True)
+    (vault / hidden).write_text("---\nvisibility: private\n---\n# A hidden title\n", encoding="utf-8")
+    front = vault / FRONT
+    text = front.read_text(encoding="utf-8")
+    front.write_text(text.replace("cheap and has not", "cheap (not in summary-drift-notes) and has not"), "utf-8")
+    labels = labels_without("") | {hidden: "private"}
+    doc = summary.lab_thread(vault, SLUG, labels=labels, full=False, now=NOW)
+    assert [e["target"] for e in doc["evidence"]] == ["regeneration-cost-notes"] and doc["private_evidence"] == 1
+    assert all("summary-drift-notes" not in r["path"] for i in doc["feed"] for r in i["refs"])
+    assert "(not in summary-drift-notes)" in doc["understanding"]
+    sent = json.dumps(doc)
+    assert "hidden-folder" not in sent and "A hidden title" not in sent
+    uses = summary.lab_uses(vault, labels, full=False)
+    assert list(uses["notes"]) == [COST]

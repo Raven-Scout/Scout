@@ -569,7 +569,7 @@ def _used_by(doc: dict) -> dict[str, list[str]]:
 
 def test_uses_lists_threads_by_evidence_note(noted: Path) -> None:
     _second_thread(noted, "zzz", "A later slug, an earlier title")
-    doc = summary.lab_uses(noted)
+    doc = summary.lab_uses(noted, full=True)
     assert doc["schema_version"] == 1
     assert list(doc["notes"]) == [COST, DRIFT]
     assert _used_by(doc) == {COST: ["zzz", SLUG], DRIFT: ["zzz", SLUG]}
@@ -579,7 +579,7 @@ def test_uses_lists_threads_by_evidence_note(noted: Path) -> None:
 def test_uses_ignores_a_note_only_mentioned_in_an_answer(noted: Path) -> None:
     _add_note(noted, "knowledge-base/topics/answer-only-notes.md", "# Only mentioned\n")
     _edit_front(noted, "same size; see [[summary-drift-notes]].", "same size; see [[answer-only-notes]].")
-    assert set(summary.lab_uses(noted)["notes"]) == {COST, DRIFT}
+    assert set(summary.lab_uses(noted, full=True)["notes"]) == {COST, DRIFT}
 
 
 def test_uses_hides_private_threads_and_notes_from_a_partial_reader(noted: Path) -> None:
@@ -593,21 +593,21 @@ def test_uses_hides_private_threads_and_notes_from_a_partial_reader(noted: Path)
     assert _used_by(doc) == {DRIFT: [SLUG]}
     text = json.dumps(doc)
     assert "own-private" not in text and "unlisted" not in text and "regeneration-cost" not in text
-    assert set(_used_by(summary.lab_uses(noted))[DRIFT]) == {SLUG, "own-private", "unlisted"}
+    assert set(_used_by(summary.lab_uses(noted, full=True))[DRIFT]) == {SLUG, "own-private", "unlisted"}
 
 
 def test_uses_names_a_note_once_and_skips_an_ambiguous_name(noted: Path) -> None:
     _edit_front(noted, "## Evidence\n", "## Evidence\n- [[topics/summary-drift-notes]] — the same note again\n")
     _add_note(noted, "knowledge-base/notes/regeneration-cost-notes.md", "# Another of that name\n")
-    assert _used_by(summary.lab_uses(noted)) == {DRIFT: [SLUG]}
+    assert _used_by(summary.lab_uses(noted, full=True)) == {DRIFT: [SLUG]}
 
 
 def test_uses_skips_a_thread_it_cant_read(noted: Path) -> None:
     front = paths.front_page(noted, "unreadable")
     front.parent.mkdir(parents=True)
     front.write_bytes(b"\xff\xfe not text")
-    assert _used_by(summary.lab_uses(noted)) == {COST: [SLUG], DRIFT: [SLUG]}
+    assert _used_by(summary.lab_uses(noted, full=True)) == {COST: [SLUG], DRIFT: [SLUG]}
 
 
 def test_uses_with_no_note_in_any_evidence_is_empty(vault_without_notes: Path) -> None:
-    assert summary.lab_uses(vault_without_notes) == {"schema_version": 1, "notes": {}}
+    assert summary.lab_uses(vault_without_notes, full=True) == {"schema_version": 1, "notes": {}}

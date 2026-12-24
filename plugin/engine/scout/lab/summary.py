@@ -450,7 +450,7 @@ def switches(env: Mapping[str, str] | None = None) -> dict[str, bool]:
 # --- uses ------------------------------------------------------------------------------
 
 
-def lab_uses(vault: Path, labels: Mapping[str, str] | None = None, *, full: bool = True) -> dict[str, Any]:
+def lab_uses(vault: Path, labels: Mapping[str, str] | None = None, *, full: bool) -> dict[str, Any]:
     """Which threads rest on each note: ``notes`` maps a note's path to the threads whose Evidence names it, by
     title. ``labels`` and ``full`` are as for :func:`lab_list`. A name that resolves to no note the reader may see
     adds nothing."""
