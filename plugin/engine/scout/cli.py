@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from scout.agent_runtimes.base import AgentRuntime
-    from scout.repo_sync import AgnesHost
+    from scout.repo_sync import Host
     from scout.scripts.bootstrap import BootstrapConfig
 
 # Reserved for non-ScoutError exceptions escaping app(). Kept distinct
@@ -8782,7 +8782,8 @@ def try_cmd(
 
 def _register_repo() -> None:
     repo_app = typer.Typer(
-        help="Sync this vault with your Agnes Personal Knowledge Repository; local-only paths stay on this computer."
+        help="Sync this vault with your Agnes Personal Knowledge Repository, or with a git repository of your own; "
+        "local-only paths stay on this computer."
     )
     app.add_typer(repo_app, name="repo")
 
@@ -8798,7 +8799,7 @@ def _register_repo() -> None:
             typer.echo(e.message, err=True)
         raise typer.Exit(2) from e
 
-    def _done(result: object, as_json: bool) -> None:
+    def _done(result: object, as_json: bool, name: str = "Agnes") -> None:
         import json as _json
 
         from scout.repo_sync import Result
@@ -8810,17 +8811,32 @@ def _register_repo() -> None:
         for note in result.notes:
             typer.echo(note)
         if result.replayed:
-            typer.echo(f"replayed {count(len(result.replayed), 'commit')} from Agnes")
+            typer.echo(f"replayed {count(len(result.replayed), 'commit')} from {name}")
         if result.action in ("link", "sync"):
+            kept = "local-only file" if name == "Agnes" else "private or local-only file"
             typer.echo(
                 f"pushed {count(len(result.pushed), 'commit')}"
                 + (f", {result.skipped} unchanged after filtering" if result.skipped else "")
-                + (f"; {count(result.stripped, 'local-only file')} kept on this computer" if result.stripped else "")
+                + (f"; {count(result.stripped, kept)} kept on this computer" if result.stripped else "")
             )
 
     @repo_app.command("link")
     def cli_repo_link(
-        agnes_url: str = typer.Option(..., "--agnes-url", help="Your Agnes instance, e.g. https://agnes.example.com"),
+        agnes_url: str | None = typer.Option(
+            None, "--agnes-url", help="Your Agnes instance, e.g. https://agnes.example.com"
+        ),
+        git_remote: str | None = typer.Option(
+            None,
+            "--git-remote",
+            help="Instead of Agnes, a git repository only you can read: a private one on GitHub, one on your own "
+            "server, or a local path. It must exist and be empty.",
+        ),
+        confirm_private_remote: bool = typer.Option(
+            False,
+            "--confirm-private-remote",
+            help="With --git-remote on a server that isn't GitHub: nobody but you can read this repository. Scout "
+            "can't ask such a server itself.",
+        ),
         token_file: Path | None = typer.Option(
             None, "--token-file", help="A file holding your Agnes personal access token. Default: ask for it."
         ),
@@ -8830,11 +8846,15 @@ def _register_repo() -> None:
             help="Sync this trading-looking path anyway, exactly as link lists it (e.g. TRADING.md). Repeatable.",
         ),
         replace_remote: bool = typer.Option(
-            False, "--replace-remote", help="The Agnes repository has history: put this vault's HEAD on top of it."
+            False, "--replace-remote", help="The repository has history: put this vault's HEAD on top of it."
         ),
         as_json: bool = typer.Option(False, "--json", help="Print JSON."),
     ) -> None:
-        """Link this vault to your Agnes Personal Knowledge Repository and push its first snapshot.
+        """Link this vault to Agnes or a git repository of your own, and push its first snapshot.
+
+        Give --agnes-url or --git-remote. A git repository can't keep a note
+        from anyone who can read it, so private notes stay on this computer
+        with --git-remote; Agnes gets them, labelled.
 
         Refuses a vault that hasn't been through /scout-update's privacy step, an
         unreadable scout-config.yaml, and trading-looking paths that aren't
@@ -8846,6 +8866,22 @@ def _register_repo() -> None:
 
         vault = _paths.data_dir()
         try:
+            if (agnes_url is None) == (git_remote is None):
+                raise RepoSyncError("bad_flags", "refused: give either --agnes-url or --git-remote")
+            if git_remote is not None:
+                from scout.git_host import GitHost
+
+                if token_file is not None:
+                    raise RepoSyncError(
+                        "bad_flags", "refused: --token-file is for Agnes; git signs in as it does for you"
+                    )
+                host = GitHost.for_link(vault, git_remote, confirmed_private=confirm_private_remote)
+                done = link(vault, host, confirm_sync=confirm_sync, replace_remote=replace_remote)
+                _done(done, as_json, host.kind.name)
+                return
+            assert agnes_url is not None
+            if confirm_private_remote:
+                raise RepoSyncError("bad_flags", "refused: --confirm-private-remote goes with --git-remote")
             if token_file is not None:
                 token = token_file.expanduser().read_text(encoding="utf-8").strip()
             else:
@@ -8878,7 +8914,8 @@ def _register_repo() -> None:
     ) -> None:
         """Replay commits made in Agnes onto this vault, then push this vault's new commits (filtered).
 
-        Refuses while scoutctl kb policy warns privacy-overlay-unreadable.
+        With a git remote it does the same there, except that the vault's new
+        commits go up as one, without private notes. Refuses while scoutctl kb policy warns privacy-overlay-unreadable.
         Never pushes a local-only path: the union of this vault's effective
         policy and the list Agnes keeps for you. Refuses, before changing
         anything, a commit that moves a file out of a path on Agnes's list
@@ -8886,18 +8923,18 @@ def _register_repo() -> None:
         --confirm-sync names its new path for that sync.
         """
         from scout import paths as _paths
-        from scout.repo_sync import AgnesHost, RepoSyncError, load_state, load_token, sync
+        from scout.repo_sync import RepoSyncError, host_for, load_state, sync
 
         vault = _paths.data_dir()
         try:
             state = load_state(vault)
             if state is None:
                 raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
-            host = AgnesHost(state.agnes_url, load_token(vault))
+            host = host_for(vault, state)
             result = sync(vault, host, confirm_sync=confirm_sync, progress=lambda m: typer.echo(m, err=True))
         except RepoSyncError as e:
             _fail(e, as_json)
-        _done(result, as_json)
+        _done(result, as_json, host.kind.name)
 
     @repo_app.command("pull-research")
     def cli_repo_pull_research(
@@ -8920,7 +8957,7 @@ def _register_repo() -> None:
 
         from scout import paths as _paths
         from scout import repo_research as rr
-        from scout.repo_sync import AgnesHost, RepoSyncError, headless_gate, load_state, load_token
+        from scout.repo_sync import RepoSyncError, headless_gate, host_for, load_state
 
         vault = _paths.data_dir()
         try:
@@ -8952,7 +8989,7 @@ def _register_repo() -> None:
             link = load_state(vault)
             if link is None:
                 raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
-            result = rr.run(vault, AgnesHost(link.agnes_url, load_token(vault)))
+            result = rr.run(vault, host_for(vault, link))
         except RepoSyncError as e:
             _fail(e, as_json)
         except OSError as e:
@@ -8974,9 +9011,14 @@ def _register_repo() -> None:
     def cli_repo_preview(
         with_paths: bool = typer.Option(False, "--paths", help="List every file that would upload."),
         depth: int = typer.Option(2, "--depth", help="How many folder levels the counts group by."),
+        git_remote: bool = typer.Option(
+            False, "--git-remote", help="Before linking: what a git repository of your own would get, not Agnes."
+        ),
         as_json: bool = typer.Option(False, "--json", help="Print JSON."),
     ) -> None:
-        """Show what would upload to Agnes from HEAD. Read-only: no network, no token, nothing written.
+        """Show what would upload to Agnes, or to your git remote, from HEAD.
+
+        Read-only: no network, no token, nothing written.
 
         Counts by folder, and with --paths every file. Works before linking and
         after, and follows privacy.sync_only.
@@ -8986,10 +9028,15 @@ def _register_repo() -> None:
 
         from scout import paths as _paths
         from scout.kb.reader import resolve_reader
-        from scout.repo_sync import RepoSyncError, preview
+        from scout.repo_sync import PLAIN_GIT, RepoSyncError, preview
 
         try:
-            result = preview(_paths.data_dir(), depth=depth, reader=resolve_reader(None, _os.environ))
+            result = preview(
+                _paths.data_dir(),
+                depth=depth,
+                reader=resolve_reader(None, _os.environ),
+                kind=PLAIN_GIT if git_remote else None,
+            )
         except RepoSyncError as e:
             _fail(e, as_json)
         if as_json:
@@ -9038,6 +9085,42 @@ def _register_repo() -> None:
         typer.echo("Pinned for this link: " + ("none" if state.sync_only is None else ", ".join(state.sync_only)))
         typer.echo("scout-config.yaml: " + ("no privacy.sync_only" if config is None else ", ".join(config)))
 
+    @repo_app.command("local-only")
+    def cli_repo_local_only(
+        accept: bool = typer.Option(
+            False, "--accept", help="Drop the paths scout-config.yaml no longer keeps local-only."
+        ),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Show the local-only paths a git remote's link keeps home, or accept scout-config.yaml's.
+
+        A path taken out of privacy.local_only_add stays home until you run
+        --accept at the keyboard; a scheduled run is refused. Agnes keeps this
+        list itself, so on a vault linked there, edit it in Agnes.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError, accept_local_only, load_state
+
+        vault = _paths.data_dir()
+        try:
+            if accept:
+                _done(accept_local_only(vault), as_json)
+                return
+            state = load_state(vault)
+            if state is None:
+                raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+            if state.git is None:
+                raise RepoSyncError("wrong_host", "refused: Agnes keeps this vault's Local-Only list; see it in Agnes")
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        entries = [str(entry) for entry in state.git.get("local_only") or ()]
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, "local_only": entries}, indent=2, sort_keys=True))
+            return
+        typer.echo("Kept home by this link: " + (", ".join(entries) or "nothing beyond scout-config.yaml's list"))
+
     @repo_app.command("unlink")
     def cli_repo_unlink(
         delete_remote: bool = typer.Option(
@@ -9047,7 +9130,7 @@ def _register_repo() -> None:
     ) -> None:
         """Forget the link on this computer: the commit map, the stored token and the mirror refs."""
         from scout import paths as _paths
-        from scout.repo_sync import AgnesHost, RepoSyncError, load_state, load_token, unlink
+        from scout.repo_sync import RepoSyncError, host_for, load_state, unlink
 
         vault = _paths.data_dir()
         try:
@@ -9056,7 +9139,7 @@ def _register_repo() -> None:
                 state = load_state(vault)
                 if state is None:
                     raise RepoSyncError("not_linked", "refused: this vault isn't linked")
-                host = AgnesHost(state.agnes_url, load_token(vault))
+                host = host_for(vault, state)
             result = unlink(vault, host, delete_remote=delete_remote)
         except RepoSyncError as e:
             _fail(e, as_json)
@@ -9067,15 +9150,15 @@ def _register_repo() -> None:
     )
     repo_app.add_typer(lease_app, name="lease")
 
-    def _lease_host() -> tuple[Path, AgnesHost]:
+    def _lease_host() -> tuple[Path, Host]:
         from scout import paths as _paths
-        from scout.repo_sync import AgnesHost, RepoSyncError, load_state, load_token
+        from scout.repo_sync import RepoSyncError, host_for, load_state
 
         vault = _paths.data_dir()
         state = load_state(vault)
         if state is None:
             raise RepoSyncError("not_linked", "this vault isn't linked; no lease is needed")
-        return vault, AgnesHost(state.agnes_url, load_token(vault))
+        return vault, host_for(vault, state)
 
     def _run_id(run_id: str) -> str:
         from scout.repo_lease import RUN_ID_RE
@@ -9136,7 +9219,12 @@ def _register_repo() -> None:
         for note in notes:
             typer.echo(f"lease: {note}")
         typer.echo(
-            f"lease: held by {lease.holder_label} (generation {lease.generation}, until {lease.expires_at})"
+            f"lease: held by {lease.holder_label} "
+            + (
+                f"(generation {lease.generation}, until {lease.expires_at})"
+                if lease.expires_at
+                else "(this computer only)"
+            )
             + (", taken over from an expired holder" if lease.took_over else "")
         )
 
@@ -9205,18 +9293,22 @@ def _register_repo() -> None:
             remote = host.lease_status()
         except RepoSyncError as e:
             _fail(e, as_json)
-        doc = {"ok": True, "agnes": remote, "local": local.public() if local else None}
+        agnes = host.kind.grants_lease
+        doc = {"ok": True, "agnes": remote if agnes else None, "local": local.public() if local else None}
         if as_json:
             typer.echo(_json.dumps(doc, indent=2, sort_keys=True, default=str))
             return
-        if remote.get("held") and not remote.get("expired"):
+        if not agnes:
+            typer.echo("A git remote grants no lease: runs and syncs take turns on this computer alone.")
+        elif remote.get("held") and not remote.get("expired"):
             typer.echo(
                 f"Agnes: held by {remote.get('holder_kind')} ({remote.get('holder_label') or '-'}), "
                 f"generation {remote.get('generation')}, until {remote.get('expires_at')}"
             )
         else:
             typer.echo("Agnes: free" + (" (the last lease expired)" if remote.get("expired") else ""))
-        typer.echo(f"Pushes need the lease: {'yes' if remote.get('enforced') else 'not yet'}")
+        if agnes:
+            typer.echo(f"Pushes need the lease: {'yes' if remote.get('enforced') else 'not yet'}")
         if local:
             typer.echo(
                 f"This computer: {local.owner} {local.run_id} (pid {local.pid}){' — LOST' if local.lost else ''}"

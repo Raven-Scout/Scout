@@ -332,7 +332,9 @@ class _Ctx:
                 state = None  # repo sync refuses this state, so it uploads nothing; the config's allowlist still counts
             host_entries: tuple[str, ...] = ()
             unchecked = False
-            if state is not None:
+            if state is not None and state.git is not None:  # a plain git link keeps the list itself: never stale
+                host_entries = tuple(str(e) for e in state.git.get("local_only") or ())
+            elif state is not None:
                 cache = load_host_cache(self.repo, agnes_url=state.agnes_url)
                 host_entries = cache.local_only_paths if cache is not None else ()
                 unchecked = host_cache_problem(cache) is not None

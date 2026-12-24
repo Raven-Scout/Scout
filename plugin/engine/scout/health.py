@@ -1654,9 +1654,21 @@ def broker_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
     return findings
 
 
+def _linked_to_agnes(vault: Path) -> bool:
+    """False only for a vault linked to a plain git remote, whose lease is this computer's alone."""
+    from scout.repo_sync import AGNES, RepoSyncError, load_state
+
+    try:
+        state = load_state(vault)
+    except RepoSyncError:
+        return True
+    return state is None or state.kind == AGNES
+
+
 def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> list[Finding]:
     """Runs a linked vault skipped over the Repository Writer Lease (Agnes R2)."""
     findings: list[Finding] = []
+    agnes = _linked_to_agnes(vault)
     streak = _trailing_lease_unavailable(rows)
     if streak:
         log = _run_log(vault, streak[-1])
@@ -1668,10 +1680,15 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
                 summary=(
                     f"{last_runs_were_skipped(len(streak))}: Agnes couldn't grant the repository "
                     "writer lease, so Scout didn't write the vault."
+                    if agnes
+                    else f"{last_runs_were_skipped(len(streak))}: a run couldn't take this computer's turn to write "
+                    "the vault, so Scout didn't write it."
                 ),
                 fix=(
                     "Check the network and the Agnes login: scoutctl repo lease status. Runs resume on their own "
                     "once Agnes answers; scoutctl repo unlink returns to lease-free runs."
+                    if agnes
+                    else "scoutctl repo lease status says what is wrong with the link or its lease file."
                 ),
                 source="ledger",
                 log=str(log) if log else None,
@@ -1688,8 +1705,15 @@ def lease_findings(rows: list[OutcomeRow], *, vault: Path, cutoff: datetime) -> 
                 summary=(
                     f"{count(len(held), 'run')} skipped in the last 24 h because Agnes held the repository writer "
                     f"lease (an Agnes-hosted run): {slots}."
+                    if agnes
+                    else f"{count(len(held), 'run')} skipped in the last 24 h because a scoutctl repo sync or another "
+                    f"Scout step on this computer was writing the vault: {slots}."
                 ),
-                fix="Nothing to fix if Agnes runs that work. To stop the overlap, give each slot one place to run.",
+                fix=(
+                    "Nothing to fix if Agnes runs that work. To stop the overlap, give each slot one place to run."
+                    if agnes
+                    else "Nothing to fix unless it keeps happening; then look for a sync that never ends."
+                ),
                 source="ledger",
             )
         )

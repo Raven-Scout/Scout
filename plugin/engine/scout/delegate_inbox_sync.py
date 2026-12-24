@@ -148,20 +148,23 @@ def agnes_lease(vault: Path, what: str = "inbox-sync", *, host: Host | None = No
 
     ``what`` names the holder (its run id starts with it) and ``host`` is the Agnes to ask (by default the one the
     link names). Raises ``repository_lease_held`` or another :class:`RepoSyncError` (``lease_unavailable``) when it
-    can't. The lease is renewed once, between the ledger commit and apply. The phase starts no new work after
+    can't. A plain git remote grants no lease, so there this only keeps a sync on this computer out
+    (:mod:`scout.repo_lease`).
+
+    The lease is renewed once, between the ledger commit and apply. The phase starts no new work after
     :data:`APPLY_BUDGET_S`, so it ends at most one commit's timeout (``retitle.COMMIT_TIMEOUT_S``, 5 minutes)
     past that; a TTL shorter than that could expire under a hung commit, which writes nothing to Agnes (this
     phase never pushes). On the way out the lease file here is forgotten first, then Agnes is asked to release
     it: a release that hangs or fails leaves nothing here naming the sync, and Agnes ends the lease at its TTL.
     """
     from scout import repo_lease
-    from scout.repo_sync import AgnesHost, load_state, load_token
+    from scout.repo_sync import host_for, load_state
 
     state = load_state(vault)
     if state is None:
         yield HeldLease()
         return
-    agnes: Host = host or AgnesHost(state.agnes_url, load_token(vault))
+    agnes: Host = host or host_for(vault, state)
     run_id = f"{what}-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
     lease, notes = repo_lease.acquire_for_run(
         vault, agnes, run_id=run_id, what=what, pid=os.getpid(), wait_s=0, owner=repo_lease.STEP_OWNER

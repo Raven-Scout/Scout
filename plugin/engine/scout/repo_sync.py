@@ -35,6 +35,9 @@ entries, commit messages). The list is pinned in the link state, so editing
 it; widening or lifting takes the owner's :func:`accept_sync_only`. This is enforced
 on the laptop alone: the host has no matching check.
 
+A vault can link to a plain git remote instead (:mod:`scout.git_host`). Where this says Agnes, that remote does the
+same, less what only a server can do: see :class:`HostKind`, :func:`leaves` and that module.
+
 Mirror objects live in the vault's own object store under ``refs/scout-mirror/``.
 A push sends only what a mirror commit reaches, so a Local-Only blob is never
 packed. The commit map is ``.scout-state/repo-sync.json`` (gitignored); the
@@ -95,6 +98,7 @@ from scout.kb.privacy import (
     Policy,
     classify,
     decode_head,
+    label_file,
     load_config_yaml,
     load_policy,
     policy_from_overlay,
@@ -102,6 +106,7 @@ from scout.kb.privacy import (
     under_from_agents,
     visible_to,
 )
+from scout.kb.reader import ELSEWHERE_READER
 from scout.kb.unaccepted import unaccepted_paths
 from scout.plural import agree, are, count
 
@@ -205,20 +210,54 @@ SYNC_ONLY_INVALID = "privacy-sync-only-invalid"
 # squash's list of them, can name what the allowlist keeps home.
 SYNC_MESSAGE_PREFIX = "Scout sync: "
 GENERIC_MESSAGE = f"{SYNC_MESSAGE_PREFIX}mirror update\n"
-UNCOMMITTED_PRIVACY_NOTE = (
+UNCOMMITTED_PRIVACY_NOTE = (  # {host}: HostKind.name
     "scout-config.yaml's privacy settings have uncommitted changes, so the stricter of those and HEAD's applies: what "
     "either keeps home stays home, and what either marks private is private. A file only the uncommitted settings "
-    "would upload stays home, and comes off Agnes's current files if an earlier sync uploaded it. Commit the file to "
+    "would upload stays home, and comes off {host}'s current files if an earlier sync uploaded it. Commit the file to "
     "use its settings alone"
+)
+# What a repository keeps can't be taken back from here, on a host that guards no labels least of all.
+UNGUARDED_HISTORY_NOTE = (
+    "{files} on the git remote now stay{s} on this computer (private, local-only or gone from disk), so this sync "
+    "takes {them} off its current files. Its history still has {them}, and whoever can fetch it can read that. To "
+    "remove it for good, make a new empty repository, run scoutctl repo unlink, link the new one, and delete the old"
 )
 SYNC_ONLY_HISTORY_NOTE = (
     "What is already on Agnes stays there: earlier commits and its Local-Only list keep their names. For a clean "
     "start, run scoutctl repo unlink --delete-remote, then link again"
 )
+# The policy file's place on a host that guards no labels. No engine version: an update alone isn't worth a commit.
+UNGUARDED_DOCUMENT = {
+    "schema_version": SCHEMA_VERSION,
+    "generator": "scoutctl repo sync",
+    "note": "A filtered copy of a Scout vault. Local-only and private notes, and scout-config.yaml, are not in it.",
+}
 REPLAY_SKIPPED_SHOWN = 20
 # How many mirror commits one sync reads back for the warning about files outside the allowlist.
 SKIP_WALK_LIMIT = 500
 SYMLINK_MODE = "120000"
+FILE_MODES = frozenset({"100644", "100755"})
+# A copy of a note under another ending (x.md.bak, x.md~, a conflict's x.md.proposed-merge): no note of its own, so
+# there is no header to go by.
+_NOTE_COPY = re.compile(r"\.md[.~]")
+
+
+@dataclass(frozen=True)
+class HostKind:
+    """What a sync has to know about where a vault goes.
+
+    ``name`` is how messages call it. ``guards_labels``: something there keeps a private note from other readers,
+    so one may upload with its label. ``grants_lease``: it lets one place write at a time.
+    """
+
+    name: str
+    guards_labels: bool
+    grants_lease: bool
+
+
+AGNES = HostKind("Agnes", guards_labels=True, grants_lease=True)
+# A git repository the owner has (scout.git_host). Nothing there reads a label: whoever can fetch it reads all of it.
+PLAIN_GIT = HostKind("the git remote", guards_labels=False, grants_lease=False)
 
 
 class RepoSyncError(Exception):
@@ -349,6 +388,10 @@ class LocalOnlyRules:
     ``sync_only`` holds one tuple per allowlist in force: the owner's pinned list,
     the live config's and a mirrored commit's own. A path must be on all of them.
     Empty means no allowlist; a list inside it that is empty allows nothing.
+
+    ``kind`` is where the files go. For one that guards no labels, ``judge`` is the policy each file is
+    labelled under (None: nothing may go) and ``held`` the files kept home for what they are on disk now
+    (:func:`_held_on_disk`); :func:`leaves` reads all three.
     """
 
     globs: tuple[str, ...]
@@ -356,10 +399,20 @@ class LocalOnlyRules:
     sync_allow: tuple[str, ...]
     host_entries: tuple[str, ...]
     sync_only: tuple[tuple[str, ...], ...] = ()
+    kind: HostKind = AGNES
+    judge: Policy | None = None
+    held: frozenset[str] = frozenset()
 
     @classmethod
     def build(
-        cls, policies: Iterable[Policy], host_entries: Iterable[str], *, pinned: Sequence[str] | None = None
+        cls,
+        policies: Iterable[Policy],
+        host_entries: Iterable[str],
+        *,
+        pinned: Sequence[str] | None = None,
+        kind: HostKind = AGNES,
+        judge: Policy | None = None,
+        held: frozenset[str] = frozenset(),
     ) -> LocalOnlyRules:
         policies = list(policies)
         globs: list[str] = []
@@ -375,16 +428,19 @@ class LocalOnlyRules:
             sync_allow=tuple(dict.fromkeys(sync_allow)),
             host_entries=tuple(dict.fromkeys(host_entries)),
             sync_only=_sync_lists([pinned, *(p.sync_only for p in policies)]),
+            kind=kind,
+            judge=judge,
+            held=held,
         )
 
     def with_policy(self, policy: Policy) -> LocalOnlyRules:
         """These rules for one commit: its Local-Only paths are added, and its allowlist can only narrow."""
-        return LocalOnlyRules(
+        return dataclasses.replace(
+            self,
             globs=tuple(dict.fromkeys((*self.globs, *policy.local_only))),
             always=tuple(dict.fromkeys((*self.always, *policy.local_only_always))),
-            sync_allow=self.sync_allow,
-            host_entries=self.host_entries,
             sync_only=_sync_lists([*self.sync_only, policy.sync_only]),
+            judge=None if self.judge is None else _stricter_policy(self.judge, policy),
         )
 
     def outside_sync_only(self, rel: str) -> bool:
@@ -441,7 +497,15 @@ class LocalOnlyRules:
 
     def refused(self, rel: str) -> bool:
         """True when a mirror commit must not contain ``rel``."""
-        return self.local_only(rel) or is_secret_file(rel)
+        return self.local_only(rel) or is_secret_file(rel) or (not self.kind.guards_labels and _unguarded_refused(rel))
+
+    def turned_away(self, rel: str) -> bool:
+        """Whether a file written at ``rel`` on the host is reported when it can't come home.
+
+        Agnes refuses a write to a Local-Only path itself, so only an allowlist's are news. A plain git remote
+        takes any write.
+        """
+        return self.outside_sync_only(rel) or (not self.kind.guards_labels and self.refused(rel))
 
     def link_leaves(self, rel: str, target: bytes) -> bool:
         """Whether a symlink at ``rel`` points outside what may upload. Its blob is the target path, a name.
@@ -458,22 +522,34 @@ class LocalOnlyRules:
         return self.refused(resolved) and self.refused(f"{resolved}/x")
 
 
+def _unguarded_refused(rel: str) -> bool:
+    """What a host that guards no labels is never sent, whatever its label, and never sends home.
+
+    ``scout-config.yaml`` names the folders that stay home, and one written on the host could open them.
+    Scout's state files name notes by id. A copy of a note under another ending (:data:`_NOTE_COPY`) isn't a note.
+    """
+    f = _folded(rel)
+    return (
+        f.startswith(paths.VAULT_MARKER)
+        or (f.startswith(".scout-state/") and rel != POLICY_PATH)
+        or _NOTE_COPY.search(posixpath.basename(f)) is not None
+        or (f.endswith(".md") and not rel.lower().endswith(".md"))  # `x.md `, say
+    )
+
+
 # ----- git -------------------------------------------------------------------------------
 
 
-def _git_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
-    env = dict(os.environ)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env.pop("GIT_INDEX_FILE", None)
-    if extra:
-        env.update(extra)
-    return env
+def _git_env(extra: Mapping[str, str | None] | None = None) -> dict[str, str]:
+    """The environment for git: this process's, with ``extra`` on top (None takes a variable out)."""
+    env: dict[str, str | None] = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_INDEX_FILE": None, **(extra or {})}
+    return {key: value for key, value in env.items() if value is not None}
 
 
 def git(
     vault: Path,
     *args: str,
-    env: Mapping[str, str] | None = None,
+    env: Mapping[str, str | None] | None = None,
     input: str | bytes | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
@@ -693,6 +769,55 @@ def label_blob(rel: str, entry: TreeEntry, policy: Policy, blobs: BlobReader) ->
     return classify(rel, decode_head(blobs.read(entry.sha)[:HEAD_BYTES]), policy)
 
 
+def leaves(rules: LocalOnlyRules, entry: TreeEntry, blobs: BlobReader) -> bool:
+    """Whether a file no path rule keeps home may go to ``rules.kind``, or is on it already under these rules.
+
+    Always, for a host that guards labels. Any other gets plain files alone, and only those the owner would be
+    shown away from the vault (:func:`visible_to`): never a private note, one whose header can't be read, one that
+    may hold someone else's shared text, an agent's unpromoted text or the phone inbox.
+    """
+    if rules.kind.guards_labels:
+        return True
+    if entry.mode not in FILE_MODES or rules.judge is None or entry.path in rules.held:
+        return False
+    return visible_to(label_blob(entry.path, entry, rules.judge, blobs), ELSEWHERE_READER)
+
+
+def _held_on_disk(vault: Path, judge: Policy) -> frozenset[str]:
+    """Files whose uncommitted version is one that may not leave, or that are gone from disk.
+
+    The mirror is built from HEAD, so a note just marked private, or just moved into a private folder, would
+    otherwise go up as it was.
+    """
+    changed = [rel for rel in git(vault, "diff", "--name-only", "--no-renames", "-z", "HEAD").stdout.split("\0") if rel]
+    return frozenset(
+        rel
+        for rel in changed
+        if not (vault / rel).is_file() or not visible_to(label_file(vault, rel, judge), ELSEWHERE_READER)
+    )
+
+
+def rules_for(
+    vault: Path,
+    policy: Policy,
+    host_entries: Iterable[str],
+    *,
+    pinned: Sequence[str] | None,
+    kind: HostKind,
+) -> LocalOnlyRules:
+    """The rules a link, sync or preview to ``kind`` goes by, with ``policy`` the vault's live one."""
+    if kind.guards_labels:
+        return LocalOnlyRules.build([policy], host_entries, pinned=pinned, kind=kind)
+    blobs = BlobReader(vault)
+    try:
+        committed = _committed_policy(vault, _head(vault), blobs)
+    finally:
+        blobs.close()
+    judge = policy if committed is None else _stricter_policy(policy, committed)
+    held = _held_on_disk(vault, judge)
+    return LocalOnlyRules.build([policy], host_entries, pinned=pinned, kind=kind, judge=judge, held=held)
+
+
 def scoped_policy_json(policy: Policy, rules: LocalOnlyRules, mirrored: Sequence[str]) -> dict[str, Any]:
     """``policy.to_json()`` holding no name outside the allowlist, with every mirrored file's label unchanged.
 
@@ -736,7 +861,11 @@ def policy_document(
     The Agnes indexer reads ``policy`` (it accepts the document or its
     ``policy`` key) and the ``labels`` manifest. Under an allowlist (``rules``)
     the policy and the host list are cut down so they name nothing it keeps home.
+    A host that guards no labels reads none of it, so its file only says what the
+    copy is: a policy names folders that stay home.
     """
+    if rules is not None and not rules.kind.guards_labels:
+        return (json.dumps(UNGUARDED_DOCUMENT, indent=2, sort_keys=True) + "\n").encode("utf-8")
     doc: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generator": "scoutctl repo sync",
@@ -759,6 +888,7 @@ class MirrorPlan:
     stripped: int
     labels: tuple[Label, ...]
     document: bytes
+    withheld: int = 0  # of `stripped`, those no path rule keeps home: private notes, mostly (see `leaves`)
 
 
 class MirrorBuilder:
@@ -794,7 +924,7 @@ class MirrorBuilder:
         rules = self.rules.with_policy(policy)
         policy_key = hashlib.sha256(json.dumps(policy.to_json(), sort_keys=True).encode()).hexdigest()
         kept: list[TreeEntry] = []
-        stripped = 0
+        stripped = withheld = 0
         for entry in ls_tree(self.vault, rev):
             if entry.kind != "blob":
                 stripped += 1
@@ -808,6 +938,10 @@ class MirrorBuilder:
             ):
                 stripped += 1
                 continue
+            if not leaves(rules, entry, self.blobs):
+                stripped += 1
+                withheld += 1
+                continue
             kept.append(entry)
         labels: list[Label] = []
         for entry in kept:
@@ -818,7 +952,7 @@ class MirrorBuilder:
                 self._labels[key] = label
             labels.append(label)
         doc = policy_document(policy, labels, host_entries=self.host_entries, rules=rules)
-        return MirrorPlan(tuple(kept), stripped, tuple(labels), doc)
+        return MirrorPlan(tuple(kept), stripped, tuple(labels), doc, withheld)
 
     def tree(self, rev: str, policy: Policy) -> tuple[str, int]:
         """``(tree sha, files stripped)`` for the mirror of vault commit ``rev``."""
@@ -838,22 +972,32 @@ def _write_tree(vault: Path, index_lines: Sequence[str]) -> str:
 
 
 def check_mirror_commits(vault: Path, rules: LocalOnlyRules, revs: Iterable[str]) -> None:
-    """Refuse when any mirror commit about to be pushed holds a Local-Only or secret path."""
+    """Refuse when any mirror commit about to be pushed holds a Local-Only or secret path, or a note that
+    may not go to a host that guards no labels."""
     for rev in revs:
+        blobs = BlobReader(vault)
+        try:
+            entries = [e for e in ls_tree(vault, rev) if e.path != POLICY_PATH]
+            private = [e.path for e in entries if not rules.refused(e.path) and not leaves(rules, e, blobs)]
+        finally:
+            blobs.close()
         bad = sorted(
             e.path
-            for e in ls_tree(vault, rev)
-            if e.path != POLICY_PATH
-            and (
-                rules.refused(e.path)
-                or (rules.sync_only and e.mode == SYMLINK_MODE and rules.link_leaves(e.path, cat_blob(vault, e.sha)))
-            )
+            for e in entries
+            if rules.refused(e.path)
+            or (rules.sync_only and e.mode == SYMLINK_MODE and rules.link_leaves(e.path, cat_blob(vault, e.sha)))
         )
         policy = _blob_at(vault, rev, POLICY_PATH)
         if bad:
             raise RepoSyncError(
                 "local_only_path_in_push",
                 f"refused: mirror commit {rev[:12]} would carry {count(len(bad), 'local-only path')}; "
+                "nothing was pushed",
+            )
+        if private:
+            raise RepoSyncError(
+                "private_note_in_push",
+                f"refused: mirror commit {rev[:12]} would carry {count(len(private), 'private note')}; "
                 "nothing was pushed",
             )
         if policy is None:
@@ -877,6 +1021,19 @@ class HostStatus:
 
 
 class Host(Protocol):
+    """Where a linked vault goes: :class:`AgnesHost`, or a plain git remote (``scout.git_host.GitHost``)."""
+
+    @property
+    def kind(self) -> HostKind: ...
+
+    def check(self, vault: Path) -> None:
+        """Refuse a repository others may read. Asked at link and at every sync, before anything reaches it."""
+        ...
+
+    def git_link(self) -> dict[str, Any] | None:
+        """What the link state keeps for a plain git remote; None for Agnes."""
+        ...
+
     def status(self) -> HostStatus: ...
 
     def create(self) -> HostStatus: ...
@@ -885,7 +1042,7 @@ class Host(Protocol):
 
     def delete(self) -> None: ...
 
-    def git_env(self) -> dict[str, str]: ...
+    def git_env(self) -> Mapping[str, str | None]: ...
 
     def lease_acquire(self, holder_ref: str, holder_label: str) -> dict[str, Any]: ...
 
@@ -893,14 +1050,24 @@ class Host(Protocol):
 
     def lease_release(self, token: str) -> None: ...
 
+    def lease_status(self) -> dict[str, Any]: ...
+
 
 class AgnesHost:
     """The Agnes REST + git smart HTTP contract (Agnes A1/A2), authenticated with the owner's PAT."""
+
+    kind = AGNES
 
     def __init__(self, base_url: str, token: str, *, timeout: float = 30.0) -> None:
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._timeout = timeout
+
+    def check(self, vault: Path) -> None:
+        """Nothing to ask: Agnes lets only its owner fetch or push the repository."""
+
+    def git_link(self) -> dict[str, Any] | None:
+        return None
 
     def _call(self, method: str, path: str, body: Any = None, *, lease_token: str | None = None) -> Any:
         import requests
@@ -997,7 +1164,7 @@ class AgnesHost:
         return dict(self._call("GET", "/api/me/knowledge-repository/lease"))
 
 
-def lease_git_env(env: Mapping[str, str], token: str, generation: int) -> dict[str, str]:
+def lease_git_env(env: Mapping[str, str | None], token: str, generation: int) -> dict[str, str | None]:
     """*env* plus the two lease headers every push to an enforced repository carries (Agnes §5).
 
     They go in as more ``GIT_CONFIG_KEY_n``/``GIT_CONFIG_VALUE_n`` pairs, never
@@ -1027,16 +1194,23 @@ class LinkState:
     confirmed_sync: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
     sync_only: list[str] | None = None  # the owner's pinned allowlist; see accept_sync_only
+    git: dict[str, Any] | None = None  # a plain git remote's settings (scout.git_host.GitLink); agnes_url is then ""
+
+    @property
+    def kind(self) -> HostKind:
+        return AGNES if self.git is None else PLAIN_GIT
 
     def to_json(self) -> dict[str, Any]:
-        """The state file's content, without ``sync_only`` when it is unset.
+        """The state file's content, without ``sync_only`` and ``git`` when they are unset.
 
         An older engine refuses a state file with a key it doesn't know. A pinned
-        allowlist it can't enforce should stop it; no other link should.
+        allowlist it can't enforce should stop it, and so should a git remote it
+        would push private notes to; no other link should.
         """
         data = dataclasses.asdict(self)
-        if self.sync_only is None:
-            del data["sync_only"]
+        for key in ("sync_only", "git"):
+            if data[key] is None:
+                del data[key]
         return data
 
 
@@ -1061,6 +1235,15 @@ def save_state(vault: Path, state: LinkState) -> None:
     p = state_path(vault)
     p.parent.mkdir(parents=True, exist_ok=True)
     safe_write.atomic_write_text(p, json.dumps(state.to_json(), indent=2, sort_keys=True) + "\n")
+
+
+def host_for(vault: Path, state: LinkState) -> Host:
+    """The host ``state`` links ``vault`` to, with what this computer signs in to it with."""
+    if state.git is None:
+        return AgnesHost(state.agnes_url, load_token(vault))
+    from scout.git_host import GitHost
+
+    return GitHost.from_state(vault, state)
 
 
 def pending_path(vault: Path) -> Path:
@@ -1307,7 +1490,7 @@ def trading_gate(vault: Path, rules: LocalOnlyRules, confirmed: Iterable[str]) -
         listed = "\n".join(f"  {p}" for p in pending)
         raise RepoSyncError(
             "trading_paths_unconfirmed",
-            "refused: these look like trading or brokerage data and would sync to Agnes:\n"
+            f"refused: these look like trading or brokerage data and would sync to {rules.kind.name}:\n"
             f"{listed}\n"
             "Keep each on this computer (scoutctl bootstrap privacy-migrate --local-only '<path>', or "
             "'<folder>/**' for a folder), or sync it anyway with --confirm-sync '<path>' as listed",
@@ -1382,6 +1565,7 @@ def fetch_remote(vault: Path, host: Host, clone_url: str) -> str:
 
 _REFUSAL = re.compile(r"\b(local_only_path_pushed|secret_file_pushed|repository_\w+)\b")
 _HTTP_400 = re.compile(r"\bHTTP 400\b")
+_NOT_FAST_FORWARD = re.compile(r"\((?:fetch first|non-fast-forward|incorrect old value provided)|cannot lock ref")
 
 
 def _push_size(vault: Path, rev: str) -> int | None:
@@ -1392,7 +1576,9 @@ def _push_size(vault: Path, rev: str) -> int | None:
 
 
 def push(vault: Path, host: Host, clone_url: str, rev: str, lease: tuple[str, int] | None = None) -> None:
-    env = host.git_env() if lease is None else lease_git_env(host.git_env(), *lease)
+    env = host.git_env()
+    if lease is not None and host.kind.grants_lease:
+        env = lease_git_env(env, *lease)
     proc = git(vault, "push", "--porcelain", clone_url, f"{rev}:{REMOTE_BRANCH}", env=env, check=False)
     if proc.returncode != 0:
         m = _REFUSAL.search(proc.stdout + proc.stderr)
@@ -1407,6 +1593,14 @@ def push(vault: Path, host: Host, clone_url: str, rev: str, lease: tuple[str, in
                     " so git may have sent the bare probe Agnes refuses"
                 )
             raise RepoSyncError("repository_push_malformed", message + ": " + " | ".join(tail))
+        if not host.kind.guards_labels:
+            if _NOT_FAST_FORWARD.search(proc.stdout + proc.stderr):
+                raise RepoSyncError(
+                    "remote_moved",
+                    "refused: someone pushed to the git remote while this sync ran, so nothing was uploaded. Run "
+                    "scoutctl repo sync again to bring that home first",
+                )
+            raise RepoSyncError("push_failed", "refused: the push to the git remote failed: " + " | ".join(tail))
         code = m.group(1) if m else "push_failed"
         raise RepoSyncError(code, "Agnes refused the push" + (f" ({code})" if m else "") + ": " + " | ".join(tail))
     git(vault, "update-ref", MIRROR_REF, rev)
@@ -1441,6 +1635,10 @@ def _head(vault: Path) -> str:
     return head
 
 
+def _repository(kind: HostKind) -> str:
+    return "the repository on Agnes" if kind.guards_labels else kind.name
+
+
 def _host_entries_for(policy: Policy, rules: LocalOnlyRules) -> list[str]:
     """The vault's Local-Only paths the host may be told about (under an allowlist, only the ones in scope)."""
     return rules.in_scope_entries(e for e in (host_entry(g) for g in policy.local_only) if e is not None)
@@ -1465,7 +1663,7 @@ def link(
     vault: Path,
     host: Host,
     *,
-    agnes_url: str,
+    agnes_url: str = "",
     confirm_sync: Sequence[str] = (),
     replace_remote: bool = False,
     env: Mapping[str, str] | None = None,
@@ -1480,8 +1678,10 @@ def link(
     overlay_gate(policy, vault)
     migration_gate(vault)
     head = _head(vault)
-    sharing_gate(vault, policy)
+    if host.kind.guards_labels:
+        sharing_gate(vault, policy)
 
+    host.check(vault)
     status = host.status()
     if not status.exists and not status.can_create:
         raise RepoSyncError(
@@ -1493,7 +1693,7 @@ def link(
     pin = policy.sync_only if policy.sync_only is not None else _committed_sync_only(vault, None)
     scope = LocalOnlyRules.build([policy], (), pinned=pin)
     wanted = tuple(dict.fromkeys((*status.local_only_paths, *_host_entries_for(policy, scope))))
-    rules = LocalOnlyRules.build([policy], wanted, pinned=pin)
+    rules = rules_for(vault, policy, wanted, pinned=pin, kind=host.kind)
     trading_gate(vault, rules, confirm_sync)
     if rules.local_only(POLICY_PATH):
         raise RepoSyncError("policy_path_local_only", f"refused: a Local-Only Path covers {POLICY_PATH}")
@@ -1501,7 +1701,7 @@ def link(
     if existing is not None and not replace_remote:
         raise RepoSyncError(
             "remote_not_empty",
-            "refused: the repository on Agnes already has history (an earlier link?). Link with "
+            f"refused: {_repository(host.kind)} already has history (an earlier link?). Link with "
             "--replace-remote to make this vault's filtered HEAD its new main, on top of that history",
         )
 
@@ -1512,10 +1712,15 @@ def link(
     host_entries = tuple(status.local_only_paths)
     if len(wanted) > len(host_entries):
         host_entries = host.set_local_only(list(wanted))
-        notes.append(f"Agnes now keeps {count(len(host_entries), 'Local-Only Path')} for this vault")
-    rules = LocalOnlyRules.build([policy], host_entries, pinned=pin)
+        keeps = "Agnes now keeps" if host.kind.guards_labels else "this link now keeps"
+        notes.append(f"{keeps} {count(len(host_entries), 'Local-Only Path')} for this vault")
+    rules = rules_for(vault, policy, host_entries, pinned=pin, kind=host.kind)
     if existing is not None:
         fetch_remote(vault, host, status.clone_url)
+        if not host.kind.guards_labels:
+            notes.append(
+                "what was on the git remote before stays in its history, and whoever can fetch it can read that"
+            )
 
     if added := ensure_ignored(vault):
         notes.append(f"added {', '.join(added)} to .gitignore")
@@ -1525,15 +1730,15 @@ def link(
     builder = MirrorBuilder(vault, rules, host_entries)
     try:
         if _uncommitted_privacy_edit(builder, head, policy):
-            notes.append(UNCOMMITTED_PRIVACY_NOTE)
+            notes.append(UNCOMMITTED_PRIVACY_NOTE.format(host=host.kind.name))
         tree, stripped = builder.tree(head, builder.recorded_policy(head, policy))
     finally:
         builder.close()
     meta = commit_meta(vault, head)
     message = f"Scout: link snapshot of {head[:12]}\n\nEarlier history stays on the laptop.\n"
-    if rules.sync_only:
+    if rules.sync_only or not host.kind.guards_labels:
         message = GENERIC_MESSAGE
-        if existing is not None:
+        if existing is not None and host.kind.guards_labels:
             notes.append(SYNC_ONLY_HISTORY_NOTE)
     snapshot = _commit_tree(vault, tree, [existing] if existing else [], message, meta.env())
     check_mirror_commits(vault, rules, [snapshot])
@@ -1553,9 +1758,11 @@ def link(
             pairs=[{"laptop": head, "mirror": snapshot, "kind": "snapshot"}],
             confirmed_sync=sorted(set(confirm_sync)),
             sync_only=None if pin is None else list(pin),
+            git=host.git_link(),
         ),
     )
-    save_host_cache(vault, host_entries, agnes_url=agnes_url)
+    if host.kind.guards_labels:
+        save_host_cache(vault, host_entries, agnes_url=agnes_url)
     return Result(action="link", pushed=[snapshot], stripped=stripped, notes=notes)
 
 
@@ -1623,6 +1830,43 @@ def _replay_message(meta: CommitMeta, rev: str) -> str:
     return meta.message.rstrip("\n") + f"\n\n{REPLAY_TRAILER}: {rev}\n"
 
 
+def _stays_away(rules: LocalOnlyRules, ch: Change) -> bool:
+    """Whether a host's change never comes home: a path a rule keeps here, or, from a host that checks nothing it
+    is sent, anything but a plain file. A symlink there could point a later write outside the vault."""
+    if rules.refused(ch.path):
+        return True
+    return not rules.kind.guards_labels and ch.new is not None and ch.new.mode not in FILE_MODES
+
+
+def _reported(rules: LocalOnlyRules, ch: Change) -> bool:
+    """Whether a change that stays away is told to the owner: a write, not a removal (see ``turned_away``)."""
+    return ch.new is not None and (rules.turned_away(ch.path) or not rules.kind.guards_labels)
+
+
+def _kept_here(vault: Path, rules: LocalOnlyRules, head: str, changes: Sequence[Change]) -> set[str]:
+    """The paths among ``changes`` where this computer's file stands against a host that guards no labels.
+
+    A note that may not leave isn't removed, edited or opened from there, even one that went up while it could. A
+    new path that differs from one here in letter case or Unicode form alone would land on that file on a Mac.
+    None for Agnes.
+    """
+    if rules.kind.guards_labels:
+        return set()
+    at_head = {e.path: e for e in ls_tree(vault, head)}
+    kept: set[str] = set()
+    blobs = BlobReader(vault)
+    try:
+        for ch in changes:
+            ours = at_head.get(ch.path)
+            if ours is not None and ours != ch.new and not _stays_away(rules, ch) and not leaves(rules, ours, blobs):
+                kept.add(ch.path)
+    finally:
+        blobs.close()
+    removed = {ch.path for ch in changes if ch.new is None and ch.path not in kept and not _stays_away(rules, ch)}
+    names = {_folded(rel) for rel in at_head if rel not in removed}
+    return kept | {ch.path for ch in changes if ch.path not in at_head and ch.new and _folded(ch.path) in names}
+
+
 def replay_one(
     vault: Path,
     rules: LocalOnlyRules,
@@ -1639,16 +1883,18 @@ def replay_one(
     three ways; a conflict stops the sync before anything is written, with the
     merge left in ``<path>.proposed-merge``. A file written outside
     ``privacy.sync_only`` is listed in ``skipped``: it can't come home, and the
-    sync's push takes it off the mirror's tip. ``identity`` (``GIT_AUTHOR_NAME`` and the like) replaces the names
+    sync's push takes it off the mirror's tip. From a host that guards no labels
+    that goes for every write that can't come home (:func:`_stays_away`,
+    :func:`_kept_here`). ``identity`` (``GIT_AUTHOR_NAME`` and the like) replaces the names
     and emails the mirror commit carries; its dates are kept.
     """
     head = _head(vault)
     lines: list[str] = []
-    for ch in mirror_changes(vault, parent, rev):
-        if ch.path == POLICY_PATH:
-            continue
-        if rules.refused(ch.path):
-            if skipped is not None and ch.new is not None and rules.outside_sync_only(ch.path):
+    changes = [ch for ch in mirror_changes(vault, parent, rev) if ch.path != POLICY_PATH]
+    kept_here = _kept_here(vault, rules, head, changes)
+    for ch in changes:
+        if _stays_away(rules, ch) or ch.path in kept_here:
+            if skipped is not None and _reported(rules, ch):
                 skipped.append({"path": ch.path, "mirror_commit": rev})
             continue
         ours = _blob_at(vault, head, ch.path)
@@ -1665,7 +1911,7 @@ def replay_one(
                 safe_write.atomic_write_bytes(vault / f"{ch.path}.proposed-merge", merged)
                 raise RepoSyncError(
                     "replay_conflict",
-                    f"refused: {ch.path} changed both here and on Agnes; the merge is in "
+                    f"refused: {ch.path} changed both here and on {rules.kind.name}; the merge is in "
                     f"{ch.path}.proposed-merge. Resolve the file, commit it, then sync",
                 )
             sha = git(vault, "hash-object", "-w", "--stdin", input=merged).stdout.strip()
@@ -1693,8 +1939,8 @@ def replay_one(
     if proc.returncode != 0:
         raise RepoSyncError(
             "replay_dirty",
-            "refused: uncommitted changes on this computer touch files Agnes changed; commit or discard them, then "
-            f"sync ({proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else 'read-tree failed'})",
+            f"refused: uncommitted changes on this computer touch files {rules.kind.name} changed; commit or discard "
+            f"them, then sync ({proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else 'read-tree failed'})",
         )
     git(vault, "update-ref", "-m", "scoutctl repo sync: replay from Agnes", "HEAD", new, head)
     return new
@@ -1733,7 +1979,7 @@ def replay_commits(
             result.replayed.append(new)
             state.pairs.append({"laptop": new, "mirror": rev, "kind": "replay"})
             if progress:
-                progress(f"replayed {rev[:12]} from Agnes as {new[:12]}")
+                progress(f"replayed {rev[:12]} from {rules.kind.name} as {new[:12]}")
         state.last_mirror = rev
         parent = rev
         save_state(vault, state)
@@ -1760,7 +2006,10 @@ def sync(
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
     policy = load_policy(vault)
     overlay_gate(policy, vault)
-    sharing_gate(vault, policy)
+    if state.kind != host.kind:
+        raise RepoSyncError("wrong_host", f"refused: this vault is linked to {state.kind.name}, not {host.kind.name}")
+    if host.kind.guards_labels:
+        sharing_gate(vault, policy)
 
     from scout import repo_lease
 
@@ -1777,6 +2026,7 @@ def _sync_under_lease(
     progress: Callable[[str], None] | None,
     lease: tuple[str, int],
 ) -> Result:
+    host.check(vault)
     status = host.status()
     if not status.exists:
         raise RepoSyncError(
@@ -1792,26 +2042,37 @@ def _sync_under_lease(
 
     host_entries = status.local_only_paths
     scope = LocalOnlyRules.build([policy], (), pinned=state.sync_only)
-    wanted = list(dict.fromkeys((*host_entries, *_host_entries_for(policy, scope))))
+    own = _host_entries_for(policy, scope)
+    wanted = list(dict.fromkeys((*host_entries, *own)))
     if len(wanted) > len(host_entries):
         host_entries = host.set_local_only(wanted)
+        if state.git is not None:
+            state.git = host.git_link()
+            save_state(vault, state)
     if added := ensure_ignored(vault):
         result.notes.append(f"added {', '.join(added)} to .gitignore")
-    save_host_cache(vault, host_entries, agnes_url=state.agnes_url)  # before any refusal: the list is current
-    rules = LocalOnlyRules.build([policy], host_entries, pinned=state.sync_only)
+    if host.kind.guards_labels:
+        save_host_cache(vault, host_entries, agnes_url=state.agnes_url)  # before any refusal: the list is current
+    elif lifted := [e for e in host_entries if fold(e) not in {fold(o) for o in own}]:
+        result.notes.append(
+            f"{count(len(lifted), 'path')} that scout-config.yaml no longer keeps local-only still "
+            f"{agree(len(lifted), 'stays', 'stay')} home. To let what is there upload, run scoutctl repo local-only "
+            "--accept"
+        )
+    rules = rules_for(vault, policy, host_entries, pinned=state.sync_only, kind=host.kind)
     confirmed = sorted(set(state.confirmed_sync) | set(confirm_sync))
     trading_gate(vault, rules, confirmed)
     if rules.local_only(POLICY_PATH):
         raise RepoSyncError("policy_path_local_only", f"refused: a Local-Only Path covers {POLICY_PATH}")
     # Before the replay, so a refusal leaves HEAD and the link state as they were.
-    own_entries = {fold(e) for e in _host_entries_for(policy, scope)}
+    own_entries = {fold(e) for e in own}
     host_moves_gate(vault, state, rules, [e for e in host_entries if fold(e) not in own_entries], confirm_sync)
 
     state.confirmed_sync = confirmed
 
     remote = remote_head(vault, host, status.clone_url)
     if remote is None:
-        raise RepoSyncError("remote_empty", "refused: the repository on Agnes is empty; unlink, then link again")
+        raise RepoSyncError("remote_empty", f"refused: {_repository(host.kind)} is empty; unlink, then link again")
     replayed_to = state.last_mirror
     # Agnes says it wrote on top of the last push: pull before pushing, whatever ls-remote answered.
     if remote != state.last_mirror or status.pending_server_commits > 0:
@@ -1819,7 +2080,7 @@ def _sync_under_lease(
         if _rev(vault, state.last_mirror) is None or not _is_ancestor(vault, state.last_mirror, remote):
             raise RepoSyncError(
                 "mirror_diverged",
-                "refused: the repository on Agnes no longer contains the last synced commit; unlink, then link "
+                f"refused: {_repository(host.kind)} no longer contains the last synced commit; unlink, then link "
                 "again with --replace-remote",
             )
         revs = git(vault, "rev-list", "--reverse", "--first-parent", f"{state.last_mirror}..{remote}").stdout.split()
@@ -1830,10 +2091,10 @@ def _sync_under_lease(
             f"Agnes reported {count(status.pending_server_commits, 'commit')} on top of the last push, so this sync "
             f"fetched first and replayed {len(result.replayed)} before pushing"
         )
-    if rules.sync_only:
+    if rules.sync_only or not host.kind.guards_labels:
         result.replay_skipped[:0] = _skips_since_last_push(vault, rules, state, replayed_to)
     if result.replay_skipped:
-        result.notes.append(_replay_skipped_note(result.replay_skipped))
+        result.notes.append(_replay_skipped_note(result.replay_skipped, host.kind))
 
     head = _head(vault)
     replayed = {p["laptop"] for p in state.pairs if p.get("kind") in REPLAY_KINDS}
@@ -1851,18 +2112,22 @@ def _sync_under_lease(
     pushes: list[tuple[str, str]] = []
     try:
         if _uncommitted_privacy_edit(builder, head, policy):
-            result.notes.append(UNCOMMITTED_PRIVACY_NOTE)
+            result.notes.append(UNCOMMITTED_PRIVACY_NOTE.format(host=host.kind.name))
         # A replay in the span, this sync's or one a sync that stopped short left, means the commits
         # before it lack Agnes's changes: their own trees on top of Agnes's tip would revert them (#609).
+        # A host that guards no labels gets HEAD alone: a commit in between may hold a note that is private by now.
         squash = (
-            len(own) < len(todo) or _replay_awaits_push(vault, state) or any(_broken(builder.policy(c)) for c in own)
+            not host.kind.guards_labels
+            or len(own) < len(todo)
+            or _replay_awaits_push(vault, state)
+            or any(_broken(builder.policy(c)) for c in own)
         )
         subjects = [commit_meta(vault, c).message.splitlines()[0] for c in own]
         refresh_only = not own
         if squash or refresh_only:
             squash = True
             own = [head]
-            if subjects:
+            if subjects and host.kind.guards_labels:
                 result.notes.append("Agnes had new commits, so this computer's commits go up as one")
         tip = state.last_mirror
         tip_tree = git(vault, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
@@ -1874,8 +2139,8 @@ def _sync_under_lease(
                     result.skipped += len(subjects) if squash else 1
                 continue
             meta = commit_meta(vault, c)
-            if rules.sync_only:
-                message = GENERIC_MESSAGE  # a laptop subject can name what the allowlist keeps home
+            if rules.sync_only or not host.kind.guards_labels:
+                message = GENERIC_MESSAGE  # a laptop subject can name what stays home
             elif not squash:
                 message = meta.message
             elif subjects:
@@ -1894,7 +2159,9 @@ def _sync_under_lease(
         check_mirror_commits(vault, rules, [m for _, m in pushes])
         result.dropped = _dropped_from_head(vault, rules, state, pushes[-1][1])
         if result.dropped:
-            result.notes.append(_dropped_note(result.dropped))
+            result.notes.append(_dropped_note(result.dropped, host.kind))
+        if note := _left_in_history(vault, rules, state.last_mirror, pushes[-1][1], head):
+            result.notes.append(note)
         save_pending_pushes(vault, pushes)  # the push can land and this process still never hear of it
         push(vault, host, status.clone_url, pushes[-1][1], lease)
         for c, m in pushes:
@@ -1905,6 +2172,24 @@ def _sync_under_lease(
     save_state(vault, state)
     pending_path(vault).unlink(missing_ok=True)
     return result
+
+
+def _left_in_history(vault: Path, rules: LocalOnlyRules, tip: str, new_tip: str, head: str) -> str | None:
+    """What to tell the owner when a push takes off a plain git remote what this computer still has, or None.
+
+    The vault has it at its path or, moved to one that stays home, as the same content.
+    """
+    if rules.kind.guards_labels:
+        return None
+    goes = {e.path for e in ls_tree(vault, new_tip)}
+    here = ls_tree(vault, head)
+    paths_here, content_here = {e.path for e in here}, {e.sha for e in here if e.path not in goes}
+    gone = [e for e in ls_tree(vault, tip) if e.path not in goes and (e.path in paths_here or e.sha in content_here)]
+    if not gone:
+        return None
+    return UNGUARDED_HISTORY_NOTE.format(
+        files=count(len(gone), "file"), s=agree(len(gone), "s", ""), them=agree(len(gone), "it", "them")
+    )
 
 
 def _unrecorded_replays(vault: Path, state: LinkState) -> dict[str, str]:
@@ -1935,7 +2220,7 @@ def _holds_replay(vault: Path, rules: LocalOnlyRules, commit: str, parent: str, 
     if found != dataclasses.replace(meta, sha=found.sha, tree=found.tree, message=_replay_message(meta, rev)):
         return False
     for ch in mirror_changes(vault, parent, rev):
-        if ch.path == POLICY_PATH or rules.refused(ch.path):
+        if ch.path == POLICY_PATH or _stays_away(rules, ch):
             continue
         ours = _blob_at(vault, commit, ch.path)
         if ours != ch.new and ours == _blob_at(vault, f"{commit}^", ch.path):
@@ -1985,11 +2270,11 @@ def _replay_awaits_push(vault: Path, state: LinkState) -> bool:
 
 
 def _outside_sync_only(vault: Path, rules: LocalOnlyRules, parent: str, rev: str) -> list[dict[str, str]]:
-    """What mirror commit ``rev`` (on ``parent``) wrote outside ``privacy.sync_only``, as ``replay_one`` reports it."""
+    """What mirror commit ``rev`` (on ``parent``) wrote that a path rule turns away, as ``replay_one`` reports it."""
     return [
         {"path": ch.path, "mirror_commit": rev}
         for ch in mirror_changes(vault, parent, rev)
-        if ch.new is not None and rules.outside_sync_only(ch.path)
+        if ch.path != POLICY_PATH and _stays_away(rules, ch) and _reported(rules, ch)
     ]
 
 
@@ -2010,7 +2295,7 @@ def _skips_since_last_push(
     base = next((p["mirror"] for p in reversed(state.pairs) if p.get("kind") not in REPLAY_KINDS), None)
     if base is None:
         return []
-    on_tip = {e.path: e for e in ls_tree(vault, state.last_mirror) if rules.outside_sync_only(e.path)}
+    on_tip = {e.path: e for e in ls_tree(vault, state.last_mirror) if rules.turned_away(e.path)}
     if not on_tip or not _is_ancestor(vault, base, replayed_to):
         return []
     at_head = {e.path: e for e in ls_tree(vault, _head(vault))}
@@ -2107,6 +2392,10 @@ def _on_host_list(rel: str, host_entries: Sequence[str]) -> bool:
     return any(_host_matches(f, e) for e in host_entries)
 
 
+def _keeper(kind: HostKind) -> str:
+    return kind.name if kind.guards_labels else "this link"
+
+
 def host_moves_gate(
     vault: Path, state: LinkState, rules: LocalOnlyRules, host_only: Sequence[str], confirmed: Sequence[str]
 ) -> None:
@@ -2137,16 +2426,17 @@ def host_moves_gate(
             raise RepoSyncError(
                 "local_only_move_unchecked",
                 "refused: no commit this vault last synced is in its history any more, so a file moved out of a "
-                "path Agnes keeps local-only can't be found. Run scoutctl repo unlink, then scoutctl repo link "
-                "--replace-remote",
+                f"path {_keeper(rules.kind)} keeps local-only can't be found. Run scoutctl repo unlink, then "
+                "scoutctl repo link --replace-remote",
             )
         spans = [(base, head)]
     if unconfirmed := [p for p in host_only_moves(vault, rules, host_only, spans) if p not in set(confirmed)]:
         raise RepoSyncError(
             "local_only_move",
-            "refused: a commit since the last sync moves a file out of a path Agnes keeps local-only, so it "
-            f"would upload from {', '.join(unconfirmed)}. If it should, run scoutctl repo sync --confirm-sync "
-            "<path>; if not, add the path to privacy.local_only_add in scout-config.yaml, then sync again",
+            f"refused: a commit since the last sync moves a file out of a path {_keeper(rules.kind)} keeps "
+            f"local-only, so it would upload from {', '.join(unconfirmed)}. If it should, run scoutctl repo sync "
+            "--confirm-sync <path>; if not, add the path to privacy.local_only_add in scout-config.yaml, then sync "
+            "again",
             {"paths": unconfirmed},
         )
 
@@ -2240,8 +2530,15 @@ def _listed_files(files: Sequence[Mapping[str, str]]) -> str:
     return "\n".join(shown)
 
 
-def _replay_skipped_note(skipped: Sequence[Mapping[str, str]]) -> str:
+def _replay_skipped_note(skipped: Sequence[Mapping[str, str]], kind: HostKind = AGNES) -> str:
     n = len(skipped)
+    if not kind.guards_labels:
+        return (
+            f"warning: {count(n, 'file')} written on {kind.name} can't come home (local-only here, a private note's "
+            f"path, a link, or one of Scout's own settings), so this sync removes {agree(n, 'it', 'them')} from its "
+            "current files. Each one is still in the repository's history; to keep one, copy it into the vault:\n"
+            + _listed_files(skipped)
+        )
     they, them = ("it wasn't", "it") if n == 1 else ("they weren't", "them")
     return (
         f"warning: {count(n, 'file')} written in Agnes {are(n)} outside privacy.sync_only, so {they} copied to "
@@ -2251,12 +2548,12 @@ def _replay_skipped_note(skipped: Sequence[Mapping[str, str]]) -> str:
     )
 
 
-def _dropped_note(dropped: Sequence[Mapping[str, str]]) -> str:
+def _dropped_note(dropped: Sequence[Mapping[str, str]], kind: HostKind = AGNES) -> str:
     n = len(dropped)
     return (
         f"warning: {count(n, 'file')} came from commits this vault's history no longer has (a git reset or "
         f"rebase?), so this computer no longer has {agree(n, 'this version', 'these versions')} and this sync "
-        f"removes or replaces {agree(n, 'it', 'them')} in Agnes's "
+        f"removes or replaces {agree(n, 'it', 'them')} in {kind.name}'s "
         "current files. Each one is still in the repository's history; to keep one, copy it into the vault:\n"
         + _listed_files(dropped)
     )
@@ -2299,6 +2596,50 @@ def accept_sync_only(vault: Path, *, env: Mapping[str, str] | None = None) -> Re
     return result
 
 
+def accept_local_only(vault: Path, *, env: Mapping[str, str] | None = None) -> Result:
+    """Make a plain git link's Local-Only list what ``scout-config.yaml`` says now: the one way to shorten it.
+
+    Agnes keeps that list itself, and there the owner edits it in Agnes. The committed config counts too, so a
+    removal is committed first. Refused from a scheduled run.
+    """
+    env = os.environ if env is None else env
+    vault = vault.resolve()
+    headless_gate(env, "Changing what uploads")
+    state = load_state(vault)
+    if state is None:
+        raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+    if state.git is None:
+        raise RepoSyncError("wrong_host", "refused: Agnes keeps this vault's Local-Only list; edit it in Agnes")
+    policy = load_policy(vault)
+    overlay_gate(policy, vault)
+    blobs = BlobReader(vault)
+    try:
+        committed = _committed_policy(vault, _head(vault), blobs)
+    finally:
+        blobs.close()
+    scope = LocalOnlyRules.build([policy], (), pinned=state.sync_only)
+    live = _host_entries_for(policy, scope)
+    unlifted = [e for e in _host_entries_for(committed, scope) if e not in live] if committed is not None else []
+    keep = [*live, *unlifted]
+    old = [str(e) for e in state.git.get("local_only") or ()]
+    state.git = {**state.git, "local_only": list(dict.fromkeys(keep))}
+    save_state(vault, state)
+    gone = [e for e in old if e not in keep]
+    result = Result(action="local-only")
+    if unlifted:
+        result.notes.append(
+            f"HEAD's scout-config.yaml still keeps {', '.join(unlifted)} local-only: commit the change, then run "
+            "this again"
+        )
+    result.notes.append(
+        f"{count(len(gone), 'path')} no longer {agree(len(gone), 'stays', 'stay')} home for this link: "
+        f"{', '.join(gone)}. scoutctl repo preview lists what uploads next"
+        if gone
+        else "this link's Local-Only list already matches scout-config.yaml; nothing to do"
+    )
+    return result
+
+
 # ----- preview ---------------------------------------------------------------------------------------
 
 
@@ -2316,6 +2657,8 @@ class Preview:
     host_local_only_paths: list[str]
     trading_unconfirmed: list[str]
     uncommitted_sharing: bool = False
+    withheld: int = 0  # of `kept`, files a git remote never gets for what they are: private notes, mostly
+    host: str = AGNES.name
 
     @property
     def total(self) -> int:
@@ -2327,10 +2670,21 @@ class Preview:
             del out["paths"]
         return out
 
+    def _plain_git(self) -> bool:
+        return self.host == PLAIN_GIT.name
+
     def lines(self) -> list[str]:
         uploads = count(self.total, "file")
         out = [f"From HEAD {self.head[:12]}, this uploads {uploads} and keeps {self.kept} on this computer."]
-        if self.sync_only is None:
+        if self._plain_git():
+            out.append(
+                f"{count(self.withheld, 'private note')} {are(self.withheld)} among those kept: nothing on a git "
+                "remote keeps a note from whoever can read the repository. A note that uploads and mentions a "
+                "private one goes up with the mention."
+            )
+        if self.sync_only is None and self._plain_git():
+            out.append("There is no privacy.sync_only, so everything that may leave this computer uploads.")
+        elif self.sync_only is None:
             out.append("There is no privacy.sync_only, so the whole vault uploads minus Local-Only Paths.")
         else:
             out.append(f"Only these are allowed (privacy.sync_only): {', '.join(self.sync_only) or '(nothing)'}")
@@ -2351,21 +2705,26 @@ class Preview:
             )
         if "scout-config.yaml" in self.paths:
             out.append("scout-config.yaml is among them, so the server sees its whole privacy: block, names included.")
-        if self.host_local_only_paths:
+        if self.host_local_only_paths and not self._plain_git():
             out.append("Agnes is told these Local-Only Paths: " + ", ".join(self.host_local_only_paths))
         if self.trading_unconfirmed:
             out.append("Link or sync will ask about these trading-looking paths first:")
             out += [f"  {p}" for p in self.trading_unconfirmed]
-        if self.uncommitted_sharing:
+        if self.uncommitted_sharing and not self._plain_git():
             out.append(
                 "scout-config.yaml has uncommitted sharing changes, so link and sync refuse until you commit it."
             )
-        out.append("Agnes's own Local-Only list can keep more home. Nothing was sent; only committed files count.")
+        if not self._plain_git():
+            out.append("Agnes's own Local-Only list can keep more home. Nothing was sent; only committed files count.")
+        else:
+            out.append("Nothing was sent; only committed files count.")
         return out
 
 
-def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
+def preview(vault: Path, *, depth: int = 2, reader: str = "owner", kind: HostKind | None = None) -> Preview:
     """Read-only: no network, no token, nothing written to the vault or its object store.
+
+    For the host the vault is linked to, or ``kind`` before it is (default: Agnes).
 
     An agent's note the owner hasn't accepted, in HEAD or on disk, is counted but not named for a ``reader`` who
     can't see it, and neither is a folder it is in.
@@ -2379,7 +2738,9 @@ def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
         pinned = state.sync_only if state.sync_only is not None else _committed_sync_only(vault, state.last_laptop)
     else:
         pinned = policy.sync_only if policy.sync_only is not None else _committed_sync_only(vault, None)
-    rules = LocalOnlyRules.build([policy], (), pinned=pinned)
+    kind = state.kind if state is not None else kind or AGNES
+    kept_by_link = tuple((state.git or {}).get("local_only") or ()) if state is not None else ()
+    rules = rules_for(vault, policy, kept_by_link, pinned=pinned, kind=kind)
     builder = MirrorBuilder(vault, rules, _host_entries_for(policy, rules))
     try:
         plan = builder.plan(head, builder.recorded_policy(head, policy))
@@ -2410,6 +2771,8 @@ def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
             if p not in set(confirmed) and (reader == "owner" or not under_from_agents(p))
         ],
         uncommitted_sharing=uncommitted_sharing,
+        withheld=plan.withheld,
+        host=kind.name,
     )
 
 
@@ -2432,6 +2795,11 @@ def unlink(
     vault = vault.resolve()
     headless_gate(env, "Unlinking a vault")
     result = Result(action="unlink")
+    try:
+        state = load_state(vault)
+    except RepoSyncError:  # unlinking is how a state that can't be read is mended
+        state = None
+    kind = state.kind if state is not None else AGNES
     if delete_remote:
         if host is None:
             raise RepoSyncError("token_missing", "refused: no Agnes token to delete the repository with")
@@ -2443,7 +2811,9 @@ def unlink(
     host_cache_path(vault).unlink(missing_ok=True)
     pending_path(vault).unlink(missing_ok=True)
     token_path(vault).unlink(missing_ok=True)
-    if not delete_remote:
+    if not kind.guards_labels:
+        result.notes.append("the git remote is kept, with everything pushed to it; delete it where it is hosted")
+    elif not delete_remote:
         result.notes.append("the repository on Agnes is kept; delete it with --delete-remote or in Agnes")
     result.notes.append("OTLP content export stays off for this vault (.claude/settings.json)")
     return result

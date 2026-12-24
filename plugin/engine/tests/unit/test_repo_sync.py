@@ -33,12 +33,20 @@ PERSONAL = "knowledge-base/personal/task-renew-permit.md"
 class FakeHost:
     """Agnes's REST contract over a local bare repository."""
 
+    kind = rs.AGNES
+
     def __init__(self, bare: Path, local_only: Sequence[str] = ()) -> None:
         self.bare = bare
         self.exists = False
         self.local_only: tuple[str, ...] = tuple(local_only)
         self.puts: list[list[str]] = []
         self.deleted = False
+
+    def check(self, vault: Path) -> None:
+        return None
+
+    def git_link(self) -> None:
+        return None
 
     def status(self) -> rs.HostStatus:
         return rs.HostStatus(self.exists, True, str(self.bare), self.local_only)

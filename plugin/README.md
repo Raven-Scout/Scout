@@ -401,6 +401,28 @@ A colleague can share a folder or a note of their Agnes repository with you. You
 
 **What `check-outbound` refuses and what it can't.** It refuses the note's path (a shared folder by its full path only), a title of three words or more, a quote of ten words or more, a close rewording of one of its sentences and the citing form, on every shared surface. It can't see a paraphrase in other words, a single fact, a shorter quote, a translation, or a read made where the hook doesn't run (the `agnes` CLI in a shell, another computer). The phase rule tells a run not to write those, but that is an instruction, not a check. It also can't tell public text from private: when a shared note quotes a public document (product docs, a published page), that public text becomes refusable too, so a scheduled run's Slack draft quoting the same document is blocked and the owner's own send is warned. What you've read can't be recalled, by you or the owner; removing a share stops future reads only.
 
+## Sync with a git repository of your own
+
+`scoutctl repo` can keep the vault in step with an ordinary git repository instead of Agnes. A vault links to one place at a time, and an unlinked vault touches no remote at all.
+
+- `scoutctl repo preview --git-remote --paths` lists what would upload. It asks no server anything.
+- `scoutctl repo link --git-remote <address>` checks the repository and pushes one snapshot of the vault's HEAD. Make an empty repository first: a private one on GitHub in your personal account (Scout asks `gh`, there and before every sync, and refuses one that is public, a fork, an organisation's or shared with anyone), or a folder outside the vault made with `git init --bare`, on a drive or a mounted share. For any other server Scout can't ask who has access, so you say it is yours alone with `--confirm-private-remote`; one that answers without a sign-in is still refused. git signs in as it does for you, and Scout stores no password.
+- `scoutctl repo sync` first brings home commits made there, then pushes the vault's new work as one commit. It never forces a push: if someone pushed meanwhile, it stops, and the next sync brings that home first.
+- `scoutctl repo unlink` forgets the link. The repository and all it holds stay where they are.
+
+**Private notes don't go there.** Agnes gets them with a label and keeps them from other readers. A git repository can't: whoever can fetch it reads everything in it, old versions included. So on top of what never leaves this computer for Agnes (below), a git remote never gets a private note, a note whose frontmatter can't be read, text someone shared with you, an agent's note you haven't promoted, the phone inbox, a symlink, `scout-config.yaml` (it names the folders you keep home) or Scout's own state. A note that is private only in your uncommitted changes counts as private. Commits between two syncs aren't sent one by one, and their messages aren't sent at all, so a note that was normal for an hour never shows up in the history. `privacy.sync_only` narrows it further, as for Agnes.
+
+Two things to know:
+
+- **What went up stays in the history.** If you make a note private later, the next sync takes it off the current files and says that the old version is still there. To remove it for good, make a new empty repository, link that one, and delete the old.
+- **A normal note goes up as it is**, so one that mentions a private note takes the mention along.
+
+**What comes home.** Anyone who can push there can change your normal notes, and files your runs follow such as `SKILL.md`, so give that right only to agents and computers you trust. Nothing written there can change `scout-config.yaml` or `.claude/`, replace or remove a private or local-only note, or add a symlink. Sync reports each such write, names the commit that still has it, and takes it off the current files.
+
+**Local-only paths stay local-only.** A path you take out of `privacy.local_only_add` keeps staying home until you run `scoutctl repo local-only --accept`, which a scheduled run can't do. `scoutctl repo local-only` shows the list.
+
+A git remote has no writer lease. Scheduled runs and syncs on this computer still take turns, without asking the network, so a run never waits for the remote. Sharing notes with colleagues, research pulls and runs hosted elsewhere need Agnes.
+
 ## Budget System
 
 Scout includes a budget tracking and rate limit detection system:

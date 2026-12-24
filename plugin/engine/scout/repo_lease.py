@@ -26,6 +26,11 @@ another process here already holds:
   lease of kind ``step``, which a sync never borrows: the step writes HEAD and
   the link state itself, so the sync is refused (``repository_lease_held``).
 
+**A plain git remote grants no lease** (``HostKind.grants_lease``). A linked vault's runs and syncs still take
+turns by the lease file, on this computer alone, and no run waits for a network. Two computers, or an agent and
+this one, are kept from overwriting each other by git: a push that isn't on top of the remote's newest commit is
+refused, and the next sync brings that commit home first.
+
 **A run killed before it releases.** The keepalive renews the lease every five
 minutes and watches the runner's PID: when the runner is gone it releases the
 lease. If the keepalive dies with it, the next run or sync on this computer
@@ -36,6 +41,7 @@ after its TTL in any case.
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import json
 import os
 import re
@@ -208,6 +214,27 @@ def holder_text(e: RepoSyncError) -> str:
     return f"{kind}" + (f" ({label})" if label else "") + (f" until {until}" if until else "")
 
 
+@contextmanager
+def _deciding(vault: Path, host: Host) -> Iterator[None]:
+    """Held while a process here reads the lease file and takes the lease.
+
+    Agnes decides between two that ask at once. A plain git remote grants no lease: the lease file alone keeps a
+    run and a sync on this computer apart, so only one process at a time may read it and write it.
+    """
+    if host.kind.grants_lease:
+        yield
+        return
+    p = lease_path(vault)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(p.parent, 0o700)
+    fd = os.open(p.with_name(f"{p.name}.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def clear_stale(vault: Path, host: Host) -> str | None:
     """Release the lease a dead process on this computer left behind, from the lease file.
 
@@ -253,12 +280,18 @@ def acquire_for_run(
     notes: list[str] = []
     deadline = clock() + wait_s
     while True:
-        note = clear_stale(vault, host)
-        if note:
-            notes.append(note)
-        local = load(vault)
-        if local is None:
-            break
+        with _deciding(vault, host):
+            note = clear_stale(vault, host)
+            if note:
+                notes.append(note)
+            local = load(vault)
+            if local is None:
+                ref = run_holder_ref(run_id)
+                label = f"{machine_label()} ({what})"
+                grant = host.lease_acquire(ref, label)
+                lease = _from_grant(grant, owner=owner, run_id=run_id, pid=pid, ref=ref, label=label)
+                save(vault, lease)
+                break
         if local.owner == owner and local.run_id == run_id:
             return local, notes
         if clock() >= deadline:
@@ -268,10 +301,6 @@ def acquire_for_run(
                 {"holder": {"holder_kind": "laptop", "holder_label": local.holder_label}},
             )
         sleep(poll_s)
-    ref = run_holder_ref(run_id)
-    label = f"{machine_label()} ({what})"
-    lease = _from_grant(host.lease_acquire(ref, label), owner=owner, run_id=run_id, pid=pid, ref=ref, label=label)
-    save(vault, lease)
     note = refresh_host_cache(vault, host)
     if note:
         notes.append(note)
@@ -287,7 +316,7 @@ def refresh_host_cache(vault: Path, host: Host) -> str | None:
     """
     try:
         state = repo_sync.load_state(vault)
-        if state is None:
+        if state is None or not host.kind.guards_labels:  # a plain git link's list is in its state
             return None
         entries = host.status().local_only_paths
         repo_sync.ensure_ignored(vault)  # a vault linked by an older engine ignores only repo-sync.json
@@ -388,6 +417,31 @@ def keepalive(
         sleep(poll_s)
 
 
+def _live_run(vault: Path) -> LocalLease | None:
+    """The lease of a scheduled run that is live here, or None. Any other live holder is refused."""
+    local = load(vault)
+    if local is None or not pid_alive(local.pid):
+        return None
+    if local.owner == "run":
+        if local.lost:
+            raise RepoSyncError(
+                "repository_lease_lost",
+                f"refused: the scheduled run on this computer ({local.run_id}) lost its lease; "
+                "sync again after it ends",
+            )
+        return local
+    if local.owner == STEP_OWNER:
+        raise RepoSyncError(
+            HELD_CODE,
+            f"refused: a Scout step on this computer ({local.run_id}, pid {local.pid}) is committing; try "
+            "again in a moment",
+        )
+    raise RepoSyncError(
+        HELD_CODE,
+        f"refused: another scoutctl repo sync on this computer (pid {local.pid}) is pushing; try again when it ends",
+    )
+
+
 @contextmanager
 def for_push(vault: Path, host: Host) -> Iterator[tuple[str, int]]:
     """The ``(token, generation)`` a sync or link pushes with.
@@ -397,36 +451,19 @@ def for_push(vault: Path, host: Host) -> Iterator[tuple[str, int]]:
     Another sync's or an engine step's live lease is refused. Otherwise this
     takes a lease of its own and releases it afterwards.
     """
-    local = load(vault)
-    if local is not None and pid_alive(local.pid):
-        if local.owner == "run":
-            if local.lost:
-                raise RepoSyncError(
-                    "repository_lease_lost",
-                    f"refused: the scheduled run on this computer ({local.run_id}) lost its lease; "
-                    "sync again after it ends",
-                )
-            yield local.token, local.generation
-            return
-        if local.owner == STEP_OWNER:
-            raise RepoSyncError(
-                HELD_CODE,
-                f"refused: a Scout step on this computer ({local.run_id}, pid {local.pid}) is committing; try "
-                "again in a moment",
-            )
-        raise RepoSyncError(
-            HELD_CODE,
-            f"refused: another scoutctl repo sync on this computer (pid {local.pid}) is pushing; try again "
-            "when it ends",
-        )
-    clear_stale(vault, host)
-    ref = sync_holder_ref()
-    label = f"{machine_label()} (scoutctl repo sync)"
-    pid = os.getpid()
-    lease = _from_grant(
-        host.lease_acquire(ref, label), owner="sync", run_id=f"sync-{pid}", pid=pid, ref=ref, label=label
-    )
-    save(vault, lease)
+    with _deciding(vault, host):
+        running = _live_run(vault)
+        if running is None:
+            clear_stale(vault, host)
+            ref = sync_holder_ref()
+            label = f"{machine_label()} (scoutctl repo sync)"
+            pid = os.getpid()
+            grant = host.lease_acquire(ref, label)
+            lease = _from_grant(grant, owner="sync", run_id=f"sync-{pid}", pid=pid, ref=ref, label=label)
+            save(vault, lease)
+    if running is not None:
+        yield running.token, running.generation
+        return
     try:
         yield lease.token, lease.generation
     finally:

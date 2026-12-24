@@ -175,16 +175,21 @@ class _StallBounded:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._host, name)
 
-    def git_env(self) -> dict[str, str]:
+    def git_env(self) -> dict[str, str | None]:
         from scout.delegate_mirror import LOW_SPEED
 
         env = dict(self._host.git_env())
-        n = int(env.get("GIT_CONFIG_COUNT", "0"))
+        n = int(env.get("GIT_CONFIG_COUNT") or 0)
         for i, (key, value) in enumerate((("http.lowSpeedLimit", LOW_SPEED[0]), ("http.lowSpeedTime", LOW_SPEED[1]))):
             env[f"GIT_CONFIG_KEY_{n + i}"] = key
             env[f"GIT_CONFIG_VALUE_{n + i}"] = value
         env["GIT_CONFIG_COUNT"] = str(n + 2)
         return env
+
+
+def _needs_agnes(link: rs.LinkState) -> None:
+    if link.kind != rs.AGNES:
+        raise RepoSyncError("wrong_host", "refused: research comes home from Agnes, and this vault is linked elsewhere")
 
 
 def pull(
@@ -203,6 +208,7 @@ def pull(
     state = rs.load_state(vault)
     if state is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+    _needs_agnes(state)
     from scout import research_review
 
     with contextlib.suppress(RepoSyncError, OSError), da._session(vault, "the research pull"):
@@ -435,6 +441,7 @@ def enable(vault: Path, *, env: Mapping[str, str] | None = None) -> None:
     link = rs.load_state(vault)
     if link is None:
         raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+    _needs_agnes(link)
     step = _sync_only_step(vault, link.sync_only)
     if step is not None:
         raise RepoSyncError(

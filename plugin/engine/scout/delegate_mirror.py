@@ -672,7 +672,7 @@ def _push_token(vault: Path) -> str | None:
 _COMMAND_LINE_CONFIG = re.compile(r"^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$")
 
 
-def remote_env(vault: Path, remote: str) -> dict[str, str]:
+def remote_env(vault: Path, remote: str, *, push_token: bool = True) -> dict[str, str]:
     """The environment for git talking to a mirror remote: certificate checks forced on, the push token added.
 
     ``GIT_SSL_NO_VERIFY`` is dropped and ``http.sslVerify`` set true, for every URL and for this remote's own
@@ -680,7 +680,8 @@ def remote_env(vault: Path, remote: str) -> dict[str, str]:
     out over a connection that isn't verified. Inherited command-line config (``GIT_CONFIG_COUNT`` and its
     ``GIT_CONFIG_KEY_<n>``/``GIT_CONFIG_VALUE_<n>`` pairs, ``GIT_CONFIG_PARAMETERS``) is replaced by these;
     which config files git reads (``GIT_CONFIG_GLOBAL``, ``GIT_CONFIG_SYSTEM``, ``GIT_CONFIG_NOSYSTEM``) is
-    kept, and :func:`_check_rewrites` reads them in this same environment.
+    kept, and :func:`_check_rewrites` reads them in this same environment. ``push_token=False`` leaves the token out:
+    it is for the delegates' mirrors, not for a vault's own git remote (:mod:`scout.git_host`).
     """
     env = {k: v for k, v in os.environ.items() if k != "GIT_SSL_NO_VERIFY" and not _COMMAND_LINE_CONFIG.match(k)}
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -688,7 +689,7 @@ def remote_env(vault: Path, remote: str) -> dict[str, str]:
     pairs = [("http.sslVerify", "true"), ("http.lowSpeedLimit", LOW_SPEED[0]), ("http.lowSpeedTime", LOW_SPEED[1])]
     if remote.startswith("https://"):
         pairs.append((f"http.{remote}.sslVerify", "true"))
-    token = auth_env(vault, remote)
+    token = auth_env(vault, remote) if push_token else {}
     if token:
         pairs.append((token["GIT_CONFIG_KEY_0"], token["GIT_CONFIG_VALUE_0"]))
     env["GIT_CONFIG_COUNT"] = str(len(pairs))

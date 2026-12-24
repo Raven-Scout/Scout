@@ -207,7 +207,7 @@ def test_the_real_lease_takes_its_own_holder_and_gives_it_back(
 
     assert [h.notes for h in _drain(dis.agnes_lease(mirrored))] == [[]]  # not linked: nothing to take
     calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(repo_sync, "load_state", lambda w: SimpleNamespace(agnes_url="https://agnes.example"))
+    monkeypatch.setattr(repo_sync, "load_state", lambda w: SimpleNamespace(agnes_url="https://agnes.example", git=None))
     monkeypatch.setattr(repo_sync, "load_token", lambda w: "token")
 
     class Host:

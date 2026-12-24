@@ -1670,7 +1670,7 @@ def _check_repo_sync_host_cache(*, vault: Path, now: datetime | None) -> list[st
         state = load_state(vault)
     except RepoSyncError:
         return []  # repo sync refuses this state, so it uploads nothing
-    if state is None:
+    if state is None or state.git is not None:  # a plain git link keeps the list itself, so there is no cache
         return []
     problem = host_cache_problem(load_host_cache(vault, agnes_url=state.agnes_url), now=now)
     if problem is None:
