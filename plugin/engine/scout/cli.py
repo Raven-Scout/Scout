@@ -3751,6 +3751,12 @@ def mcp_serve(
         help="Serve many vaults, one per account, from this accounts file (re-read when it changes). "
         "Default: $SCOUT_MCP_ACCOUNTS. Takes no --tokens, --inbox or --repo.",
     ),
+    audit_folder: Path | None = typer.Option(
+        None,
+        "--audit-dir",
+        help="With --accounts: the folder that gets each account's log of who called what and when. "
+        "Default: $SCOUT_MCP_AUDIT_DIR, else `audit` beside the accounts file.",
+    ),
 ) -> None:
     """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
 
@@ -3762,11 +3768,13 @@ def mcp_serve(
     With --accounts, one server serves one vault per account: each token belongs to one account and reads
     only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md). With a
     `sign_in` block in that file, people sign in with a hosted provider instead of holding a token, and a token
-    in the URL is no longer taken (docs/superpowers/specs/2026-12-22-hosted-sign-in-design.md).
+    in the URL is no longer taken (docs/superpowers/specs/2026-12-22-hosted-sign-in-design.md). Each account has
+    limits, which a `limits` block in the file changes, and its own log of calls in --audit-dir.
     """
     import os
 
     from scout import mcp_accounts as ma
+    from scout import mcp_audit
     from scout import mcp_server as ms
 
     accounts_file = ma.accounts_path(accounts, os.environ)
@@ -3796,8 +3804,15 @@ def mcp_serve(
             print(f"scoutctl mcp serve: {e}", file=sys.stderr)
             raise typer.Exit(2) from e
         vaults = sorted({(g.account, g.vault) for g in grants.grants()})
-        app_ = ms.ScoutMCP(None, None, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], grants=grants)
+        audit = _mcp_audit(mcp_audit.audit_dir(audit_folder, os.environ, accounts_file), grants.grants())
+        app_ = ms.ScoutMCP(
+            None, None, os.environ, origins=[*ms.DEFAULT_ORIGINS, *allow_origin], grants=grants, audit=audit
+        )
     else:
+        audit = None
+        if audit_folder is not None:
+            print("scoutctl mcp serve: --audit-dir goes with --accounts", file=sys.stderr)
+            raise typer.Exit(2)
         try:
             store = ms.TokenStore.load(tokens, os.environ)
         except ms.TokenError as e:
@@ -3818,6 +3833,10 @@ def mcp_serve(
         print(f"scoutctl mcp serve: {grant.who} {_mcp_view_line(grant)}", file=sys.stderr)
     if isinstance(grants, ma.AccountsFile) and grants.sign_in() is not None:
         print(f"scoutctl mcp serve: {_mcp_sign_in_line(grants)}; a token in the URL isn't taken", file=sys.stderr)
+    if audit is not None:
+        for line in _mcp_limits_lines(grants.grants()):
+            print(f"scoutctl mcp serve: {line}", file=sys.stderr)
+        print(f"scoutctl mcp serve: each account's calls are logged in {audit.folder}", file=sys.stderr)
     server = ms.make_server(app_, host, port)
     bound_host, bound_port = server.server_address[:2]
     where = str(vaults[0][1]) if accounts_file is None else f"{len(vaults)} account vaults"
@@ -3853,12 +3872,44 @@ def mcp_serve(
         pass
     finally:
         server.server_close()
+        if audit is not None:
+            audit.close()
         if status_file is not None:
             mcp_handshake.remove_status(Path.home(), int(bound_port))
 
 
 def _mcp_log(line: str) -> None:
     print(f"scoutctl mcp serve: {line}", file=sys.stderr, flush=True)
+
+
+def _mcp_audit(folder: Path, grants: list[Any]) -> Any:
+    """Each account's log of calls in ``folder``. Exit 2 when it can't be written, or an account's owner could: a
+    vault or an inbox clone holds what they push."""
+    from scout.mcp_audit import AuditError, CallAudit
+
+    real = folder.resolve()
+    for grant in grants:
+        for theirs in (grant.vault, *([grant.inbox] if grant.inbox is not None else [])):
+            if real == theirs or real.is_relative_to(theirs):
+                print(
+                    f"scoutctl mcp serve: the audit folder {folder} is in account {grant.account}'s own files; put it "
+                    "outside every account's vault and inbox (--audit-dir)",
+                    file=sys.stderr,
+                )
+                raise typer.Exit(2)
+    try:
+        return CallAudit(folder).open()
+    except AuditError as e:
+        print(f"scoutctl mcp serve: {e}; name another folder with --audit-dir", file=sys.stderr)
+        raise typer.Exit(2) from e
+
+
+def _mcp_limits_lines(grants: list[Any]) -> list[str]:
+    """Each set of limits and the accounts it holds for: for the startup report and ``mcp check-accounts``."""
+    held: dict[str, set[str]] = {}
+    for grant in grants:
+        held.setdefault(str(grant.limits), set()).add(grant.account)
+    return [f"limits: {limits} ({', '.join(sorted(accounts))})" for limits, accounts in held.items()]
 
 
 def _mcp_new_grants(grants: list[Any]) -> None:
@@ -3929,6 +3980,8 @@ def mcp_check_accounts(
         print(f"  {account}: person={tag} is {subject}{' (revoked)' if gone else ''}")
     for grant in grants:
         print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
+    for line in _mcp_limits_lines(grants):
+        print(f"  {line}")
 
 
 @mcp_app.command("token")

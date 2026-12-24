@@ -254,7 +254,7 @@ Leave WorkOS's Cross App Access (Claude- or OpenAI-issued sign-in) off: it match
 
 ## Out of scope
 
-Getting a person's notes to the server (vault upload), an accounts database, self-service sign-up, quotas, billing, the
+Getting a person's notes to the server (vault upload), an accounts database, self-service sign-up, billing, the
 deployment itself, and a sign-in for single-vault mode.
 
 ## Tests

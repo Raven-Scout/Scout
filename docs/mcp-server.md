@@ -173,6 +173,58 @@ serves an account only while those are plain folders (its token gets a 503 other
 why, once). Check out each hosted clone with `git config core.symlinks false`. Design:
 `docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
 
+### What one account may use
+
+Each account has limits, so one busy or broken client can't crowd out the other accounts:
+
+| Limit | Default | What it counts |
+|---|---|---|
+| `requests_per_minute` | 120 | every request made with the account's tokens or by its people |
+| `calls_at_once` | 2 (at most 4) | reads running at the same time; the account's others wait their turn |
+| `proposals_per_hour` | 60 | proposals, refused ones included |
+
+A `limits` block at the top of the accounts file changes them for every account, and one in an account changes them
+for that account. Name only what differs:
+
+```yaml
+schema_version: 1
+limits:
+  requests_per_minute: 60
+accounts:
+  - id: alex
+    vault: /srv/vaults/alex
+    limits: {requests_per_minute: 300, proposals_per_hour: 200}
+```
+
+An account may use its whole allowance at once; it then refills evenly. Over it, a tool call gets a tool error of kind
+`rate_limited` that says when to try again, and any other request gets a 429 with `Retry-After`. A call that waits 40
+seconds for its account's other calls is refused as `busy`. A change applies to the next request, and a restart starts
+the counts again. Requests without a valid token count for nobody: limit those in the proxy in front of the server.
+`scoutctl mcp check-accounts <file>` prints each account's limits. A server with one vault has none.
+
+### The log of calls
+
+An accounts server keeps one log per account of who called what and when: `<account>.jsonl` in the `audit` folder beside
+the accounts file, or in `--audit-dir <folder>` (`SCOUT_MCP_AUDIT_DIR`). One line is one tool call, or one client
+connecting:
+
+```json
+{"ts":"2026-12-24T09:30:12+00:00","account":"alex","agent":"duet","person":"3f9a61c0d2e4","call":"search","outcome":"ok","results":4,"ms":212}
+```
+
+- `outcome` is `ok`, `nothing_found`, `error` (with the `error`'s kind, such as `denied` or `timed_out`), `refused`
+  (`rate_limited`, or a token or person that is `expired` or `revoked`) or `failed`.
+- `person` is there when someone signed in: the short hash that `scoutctl mcp check-accounts` explains.
+- Refusals of one kind get one line a minute, and `times` says how many there were.
+
+It never holds an argument, a word searched for, a note's name, path or text, or a token. It isn't in the account's
+vault, since the vault's owner could then replace it with a push: the server refuses such a folder. A log that reaches
+16 MB moves to `<account>.1.jsonl` and replaces the one there, so copy them elsewhere if you need to keep more. The
+server doesn't start when it can't write the folder. If a write fails later, calls go on and the server's log says so.
+
+Each vault's `.scout-logs/kb-reads.jsonl` is still kept too. It says how many notes each read returned, and how many
+of them were private.
+
 ### Let people sign in
 
 With a `sign_in` block in the accounts file, a person adds the server's plain URL, `https://<host>/mcp`,
@@ -321,7 +373,8 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   what a connector's backend sends, is checked by token alone.
 - `GET /healthz` needs no token and says only `{"ok": true}`. With `sign_in`,
   `GET /.well-known/oauth-protected-resource/mcp` needs none either and names the provider.
-- Reads run side by side, four at a time; proposals take turns. Bodies over 1 MB are refused.
+- Reads run side by side, four at a time (at most two of one account's, see
+  [What one account may use](#what-one-account-may-use)); proposals take turns. Bodies over 1 MB are refused.
 - A call still running after 40 seconds gets a tool error telling the client to ask again. The call keeps
   running, and its answer goes to the same call from the same agent if it comes within five minutes. The
   same call asked twice at once runs once. A call that never got a worker in time is refused as busy and

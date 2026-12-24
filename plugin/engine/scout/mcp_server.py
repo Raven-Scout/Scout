@@ -22,11 +22,13 @@ or, where it can't set a header, as the last part of the URL path: ``/mcp/<token
 
 One server can also serve many vaults, one per account (``--accounts <file>``, :mod:`scout.mcp_accounts`): a
 token then names an account as well as an agent, and every call takes its vault, environment and inbox from the
-token's grant, never from the process, so no request reaches another account's notes.
+token's grant, never from the process, so no request reaches another account's notes. Each account then has limits
+(:mod:`scout.mcp_limits`), so one can't use up the server, and a log of who called what and when
+(:mod:`scout.mcp_audit`).
 
 The transport is the stateless, JSON-only form of streamable HTTP: every request gets one
 ``application/json`` response, no session id, no server-sent events (``GET`` is 405). Nothing here writes
-the vault; the only file it appends to is the audit log, and the only repository it commits to is an agent's
+the vault; the only files it appends to are the audit logs, and the only repository it commits to is an agent's
 own inbox clone.
 """
 
@@ -54,10 +56,13 @@ from urllib.parse import unquote
 from scout.kb import agent_query as aq
 from scout.kb import timing
 from scout.kb.reader import is_delegate_id
+from scout.mcp_limits import HOUR, MINUTE, Meter, Slots, wait_words
 from scout.plural import noun
 
 if TYPE_CHECKING:
     from scout.mcp_accounts import Grant, GrantStore, Lookup
+    from scout.mcp_audit import CallAudit
+    from scout.mcp_sign_in import SignIn
 
 TOKENS_ENV = "SCOUT_MCP_TOKENS"
 ENDPOINT = "/mcp"
@@ -584,6 +589,24 @@ def _rpc_error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
+def _tool_result(envelope: dict[str, Any], is_error: bool) -> dict[str, Any]:
+    """An envelope as a tool call's result: as text and as structured content."""
+    return {
+        "content": [{"type": "text", "text": json.dumps(envelope, indent=2)}],
+        "structuredContent": envelope,
+        "isError": is_error,
+    }
+
+
+def _audited(method: str, params: Any) -> str:
+    """A request as the audit log names it: a tool, or a method of the protocol. Any other word is the client's own
+    text, so ``?``."""
+    if method == "tools/call":
+        name = params.get("name") if isinstance(params, dict) else None
+        return name if isinstance(name, str) and name in _TOOL_NAMES + _PROPOSE_NAMES else "?"
+    return method if method in ("initialize", "ping", "tools/list") else "?"
+
+
 class _Busy(Exception):
     """The call before this one held the lock for longer than the server waits."""
 
@@ -636,9 +659,12 @@ class ScoutMCP:
         workers: int = WORKERS,
         log: Callable[[str], None] | None = None,
         grants: GrantStore | None = None,
+        audit: CallAudit | None = None,
     ) -> None:
         """One vault (``vault``, ``tokens``, ``env``, ``inboxes``: agent -> its inbox clone, so it may propose), or
-        many: ``grants`` then decides every token's vault, environment and inbox, and the others are None."""
+        many: ``grants`` then decides every token's vault, environment, inbox and limits, and the others are None.
+        ``audit`` keeps each account's log of its calls (a server with one vault has none: its ``kb-reads.jsonl``
+        does)."""
         from scout.mcp_accounts import SingleVaultGrants
 
         if grants is None:
@@ -661,6 +687,10 @@ class ScoutMCP:
         self._running: dict[CallKey, Future[tuple[dict[str, Any], int]]] = {}
         self._waiting: dict[CallKey, int] = {}
         self._late: dict[CallKey, tuple[float, tuple[dict[str, Any], int]]] = {}
+        # What each account has used of its grant's limits, and how many of its reads are running (scout.mcp_limits).
+        self.meter = Meter()
+        self.slots = Slots()
+        self.audit = audit
         # Proposals one at a time within an account: each writes the inbox clone and pushes it. One lock per account
         # (account "" in single-vault mode), made on first use, so one account's slow proposal never makes
         # another account's wait or answer busy.
@@ -699,6 +729,7 @@ class ScoutMCP:
         lookup = self._authenticate(h.get("authorization"), path_token)
         grant = lookup.grant
         if grant is None:
+            self._audit_refusal(lookup, sign_in)
             # The store logs why, once each time that changes: never one line per request.
             if lookup.refused == "unavailable":
                 return Response(503, _rpc_error(None, INVALID_REQUEST, "Scout can't check tokens right now"))
@@ -720,6 +751,9 @@ class ScoutMCP:
         if method != "POST":
             return Response(405, _rpc_error(None, INVALID_REQUEST, "POST JSON-RPC here"), (("Allow", "POST"),))
 
+        wait = 0.0
+        if grant.limits is not None:  # every request counts, whatever it turns out to ask
+            wait = self.meter.take(grant.account, "requests", grant.limits.requests_per_minute, MINUTE)
         version = h.get("mcp-protocol-version")
         if version is not None and version not in PROTOCOL_VERSIONS:
             return Response(400, _rpc_error(None, INVALID_REQUEST, f"unsupported MCP-Protocol-Version {version}"))
@@ -729,16 +763,81 @@ class ScoutMCP:
             return Response(400, _rpc_error(None, PARSE_ERROR, "the body isn't JSON"))
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return Response(400, _rpc_error(None, INVALID_REQUEST, "send one JSON-RPC 2.0 message (no batches)"))
+        if wait:
+            return self._over_limit(grant, message, wait)
         if "method" not in message:  # a response or an error from the client: nothing to answer
             return Response(202)
         if "id" not in message:  # a notification
             return Response(202)
         msg_id = message["id"]
+        rpc_method, params = str(message["method"]), message.get("params") or {}
+        begun = time.monotonic()
+        result: Any = None
+        bad_call = False
         try:
-            result = self.dispatch(grant, str(message["method"]), message.get("params") or {})
+            result = self.dispatch(grant, rpc_method, params)
         except RpcError as e:
+            bad_call = True
             return Response(200, _rpc_error(msg_id, e.code, str(e)))
+        finally:  # a call that failed outright leaves a row too
+            if self.audit is not None:
+                self._audit(self.audit, grant, rpc_method, params, result, bad_call, time.monotonic() - begun)
         return Response(200, {"jsonrpc": "2.0", "id": msg_id, "result": result})
+
+    def _audit_refusal(self, lookup: Lookup, sign_in: SignIn | None) -> None:
+        """A row for a request turned away because of what it signed in with, when that is known to be an account's: a
+        token that has expired or been revoked, a person whose link was, or an account that can't be served."""
+        if self.audit is None or not lookup.account or not lookup.agent or not lookup.refused:
+            return
+        person, why = "", lookup.refused
+        if lookup.refused == "uninvited":  # with an account: they were linked to it once
+            from scout.mcp_accounts import person_tag
+
+            person, why = person_tag(sign_in.issuer, lookup.subject) if sign_in is not None else "", "revoked"
+        self.audit.refused(lookup.account, lookup.agent, person, "request", why)
+
+    def _over_limit(self, grant: Grant, message: Mapping[str, Any], wait: float) -> Response:
+        """The answer to a request over its account's ``requests_per_minute``. A tool call gets a tool error, which the
+        client shows its model with how long to wait; anything else gets 429."""
+        if self.audit is not None:
+            method, params = str(message.get("method", "")), message.get("params")
+            self.audit.refused(grant.account, grant.agent, grant.person, _audited(method, params), "rate_limited")
+        params = message.get("params")
+        if message.get("method") == "tools/call" and "id" in message and isinstance(params, dict):
+            name = params.get("name")
+            shown = name if isinstance(name, str) and name in _TOOL_NAMES + _PROPOSE_NAMES else "tools/call"
+            why = f"this account has reached its limit on requests; try again in {wait_words(wait)}"
+            envelope, _code = self._refusal(shown, grant.agent, "rate_limited", why)
+            return Response(200, {"jsonrpc": "2.0", "id": message["id"], "result": _tool_result(envelope, True)})
+        return Response(
+            429,
+            _rpc_error(message.get("id"), INVALID_REQUEST, "this account has reached its limit on requests"),
+            (("Retry-After", str(int(wait) + 1)),),
+        )
+
+    @staticmethod
+    def _audit(
+        audit: CallAudit, grant: Grant, method: str, params: Any, result: Any, bad_call: bool, took: float
+    ) -> None:
+        """One row for a tool call, or for a client that connects. Lists of tools and pings leave none."""
+        if method not in ("tools/call", "initialize"):
+            return
+        outcome, error, results = "ok", None, None
+        if bad_call:
+            outcome, error = "error", "bad_call"
+        elif result is None:
+            outcome = "failed"
+        elif method == "tools/call":
+            envelope = result["structuredContent"]
+            if result["isError"]:
+                outcome, error = "error", envelope["error"]["kind"]
+            elif not envelope["ok"]:
+                outcome = "nothing_found"
+            if isinstance(envelope.get("results"), list):
+                results = len(envelope["results"])
+        call = _audited(method, params)
+        ms = round(took * 1000)
+        audit.call(grant.account, grant.agent, grant.person, call, outcome, error=error, results=results, ms=ms)
 
     def _authenticate(self, authorization: str | None, path_token: str | None) -> Lookup:
         """The request's grant: the URL path's token when it has one (a header is then ignored), else the
@@ -783,7 +882,7 @@ class ScoutMCP:
                 raise RpcError(INVALID_PARAMS, "arguments must be an object")
             try:
                 if name in _PROPOSE_NAMES:
-                    envelope, code = self.propose(grant, str(name), args)
+                    envelope, code = self._propose_within_limit(grant, str(name), args)
                 else:
                     envelope, code = self.call(grant, str(name), args)
             except _Busy:
@@ -791,12 +890,7 @@ class ScoutMCP:
                     "busy", f"Scout is still answering an earlier call; try {name} again in a minute", 2
                 )
                 envelope, code = aq.envelope(str(name), agent, None, error=busy), busy.code
-            return {
-                "content": [{"type": "text", "text": json.dumps(envelope, indent=2)}],
-                "structuredContent": envelope,
-                # nothing found (1) is an answer; a bad call (2) or a refusal (3) is an error
-                "isError": code >= 2,
-            }
+            return _tool_result(envelope, code >= 2)  # nothing found (1) is an answer; a bad call or a refusal isn't
         raise RpcError(METHOD_NOT_FOUND, f"method {method!r} isn't offered")
 
     def _proposal_lock(self, account: str) -> threading.Lock:
@@ -829,6 +923,9 @@ class ScoutMCP:
         (the owner narrowed the policy, or dropped the agent from ``privacy.delegates``, meanwhile). It holds the
         account and the vault too, so no answer goes to another account's call, whatever its agent is called, and
         the person who signed in, so each one's call is audited as theirs.
+
+        An account with limits runs only ``calls_at_once`` of its reads at a time, and the others wait here, before
+        they take a worker. A read keeps its slot until it ends, also when its client has stopped waiting.
         """
         agent = grant.agent
         who: str | None
@@ -839,21 +936,35 @@ class ScoutMCP:
         policy = _policy_fingerprint(grant.vault)
         args_key = json.dumps(args, sort_keys=True, default=str)
         key: CallKey = (agent, name, args_key, who or "", policy, grant.account, str(grant.vault), grant.person)
-        with self._calls:
-            now = time.monotonic()
-            for k in [k for k, (at, _) in self._late.items() if now - at > LATE_KEEP_S]:
-                del self._late[k]
-            kept = self._late.pop(key, None)
-            if kept is not None:
-                self._log(f"call {name} {grant.who}: the answer kept from an earlier call that ran long")
-                return kept[1]
-            future = self._running.get(key)
-            if future is None:
-                future = self._pool.submit(self._run, key, grant, name, dict(args), now, who)
-                self._running[key] = future
-            self._waiting[key] = self._waiting.get(key, 0) + 1
+        begun = time.monotonic()
+        limits = grant.limits
+        slot = False
+        if limits is not None and not self._answered(key):  # a call that starts no read needs no slot
+            slot = self.slots.acquire(grant.account, limits.calls_at_once, self.call_timeout)
+            if not slot:
+                return self._refusal(name, agent, "busy", "Scout is still answering this account's other calls")
         try:
-            return future.result(timeout=self.call_timeout)
+            with self._calls:
+                now = time.monotonic()
+                for k in [k for k, (at, _) in self._late.items() if now - at > LATE_KEEP_S]:
+                    del self._late[k]
+                kept = self._late.pop(key, None)
+                if kept is not None:
+                    self._log(f"call {name} {grant.who}: the answer kept from an earlier call that ran long")
+                    return kept[1]
+                future = self._running.get(key)
+                if future is None:
+                    future = self._pool.submit(self._run, key, grant, name, dict(args), now, who)
+                    self._running[key] = future
+                    if slot:  # the read's now: given back when it ends, or is cancelled before it began
+                        slot = False
+                        future.add_done_callback(lambda _f: self.slots.release(grant.account))
+                self._waiting[key] = self._waiting.get(key, 0) + 1
+        finally:
+            if slot:  # no read was started for it
+                self.slots.release(grant.account)
+        try:
+            return future.result(timeout=max(0.0, self.call_timeout - (now - begun)))
         except FutureTimeout:
             if future.done():  # finished as the wait ran out
                 return future.result()
@@ -876,6 +987,11 @@ class ScoutMCP:
                     self._waiting[key] = left
                 else:
                     self._waiting.pop(key, None)
+
+    def _answered(self, key: CallKey) -> bool:
+        """Whether this very call is running already, or its answer is kept."""
+        with self._calls:
+            return key in self._running or key in self._late
 
     @staticmethod
     def _refusal(name: str, agent: str, kind: str, why: str) -> tuple[dict[str, Any], int]:
@@ -993,6 +1109,15 @@ class ScoutMCP:
         # through JSON once, so dates and paths come out as the strings the text form shows
         envelope = json.loads(json.dumps(aq.envelope(name, agent, who, result), default=str))
         return envelope, result.code
+
+    def _propose_within_limit(self, grant: Grant, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+        """:meth:`propose`, unless the account has reached its ``proposals_per_hour``. A refused proposal counts too."""
+        if grant.limits is not None:
+            wait = self.meter.take(grant.account, "proposals", grant.limits.proposals_per_hour, HOUR)
+            if wait:
+                why = f"this account has reached its limit on proposals; try again in {wait_words(wait)}"
+                return self._refusal(name, grant.agent, "rate_limited", why)
+        return self.propose(grant, name, args)
 
     def propose(self, grant: Grant, name: str, args: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
         """Write one proposal as ``grant``'s agent in its inbox clone and push it: ``(envelope, exit code)``. A note
@@ -1131,6 +1256,8 @@ def make_server(app: ScoutMCP, host: str, port: int, log: Callable[[str], None] 
     out = log or _stderr
     if app.log is None:
         app.log = out
+    if app.audit is not None and app.audit.log is None:
+        app.audit.log = app.log
     server = ThreadingHTTPServer((host, port), _handler(app, out))
     server.daemon_threads = True
     return server

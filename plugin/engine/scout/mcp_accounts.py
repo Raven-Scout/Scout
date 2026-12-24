@@ -25,6 +25,9 @@ With a ``sign_in`` block, people also sign in with a hosted provider: an account
 provider's issuer and stable subject, and their access token (:mod:`scout.mcp_sign_in`) gives the grant the account's
 own tokens give. Who is linked is looked up on every request, so an unlinked person stops at the next one.
 
+Each account has limits (:mod:`scout.mcp_limits`): the defaults, what a top-level ``limits`` block changes for every
+account, and what the account's own changes for it. An edit applies to the next request, as every other does.
+
 An accounts database later only has to implement :class:`GrantStore`.
 """
 
@@ -47,14 +50,16 @@ import yaml
 
 from scout import paths
 from scout.kb.reader import is_delegate_id
-from scout.mcp_server import TokenStore, token_hash
+from scout.mcp_limits import Limits, LimitsError, parse_limits
+from scout.mcp_server import WORKERS, TokenStore, token_hash
 
 if TYPE_CHECKING:
     from scout.mcp_sign_in import SignIn, Verifier
 
 ACCOUNTS_ENV = "SCOUT_MCP_ACCOUNTS"
 SCHEMA_VERSION = 1
-_ACCOUNT_KEYS = frozenset({"id", "vault", "inboxes", "tokens", "people"})
+_FILE_KEYS = frozenset({"schema_version", "accounts", "sign_in", "limits"})
+_ACCOUNT_KEYS = frozenset({"id", "vault", "inboxes", "tokens", "people", "limits"})
 _TOKEN_KEYS = frozenset({"agent", "sha256", "expires", "revoked"})
 _PERSON_KEYS = frozenset({"issuer", "subject", "revoked"})
 # A grant's own settings in accounts mode: never taken from the server's environment (:func:`_account_env`).
@@ -76,7 +81,8 @@ class Grant:
     """What one token may read: ``account`` (``""`` in single-vault mode), its ``agent``, the resolved ``vault``,
     the ``env`` its calls read under (single-vault mode: the server's as given; an account: :func:`_account_env`)
     and the agent's ``inbox`` clone when it may propose. ``person`` is the short tag (:func:`person_tag`) of whoever
-    signed in, for the logs only; ``""`` for a token."""
+    signed in, for the logs only; ``""`` for a token. ``limits`` is what the account may use, None for no limits
+    (single-vault mode)."""
 
     account: str
     agent: str
@@ -84,6 +90,7 @@ class Grant:
     env: Mapping[str, str] = field(compare=False, hash=False)
     inbox: Path | None = None
     person: str = ""
+    limits: Limits | None = field(default=None, compare=False)
 
     @property
     def who(self) -> str:
@@ -396,6 +403,16 @@ def _parse_people(listed: Any, where: str, sign_in: SignIn | None) -> Iterator[t
         yield (sign_in.issuer, subject), revoked
 
 
+def _limits(block: Mapping[str, Any], base: Limits, where: str) -> Limits:
+    """``base`` with what ``block``'s ``limits`` changes, if it has any."""
+    if "limits" not in block:
+        return base
+    try:
+        return parse_limits(block["limits"], base, where, workers=WORKERS)
+    except LimitsError as e:
+        raise AccountsError(str(e)) from None
+
+
 def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
     """Load and check an accounts file's ``text`` (spec: "The accounts file"). ``AccountsError`` on any problem."""
     from scout.delegate_inbox import inbox_clone
@@ -409,8 +426,10 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         raise AccountsError(f"{source} is nested too deeply") from None
     except (ValueError, OverflowError) as e:  # a date or number YAML recognises and Python can't hold
         raise AccountsError(f"{source} holds a date or number that doesn't exist ({e}); is it missing quotes?") from e
-    if not isinstance(raw, dict) or set(raw) - {"schema_version", "accounts", "sign_in"}:
-        raise AccountsError(f"{source}: expected `schema_version` and `accounts` only (and `sign_in`, to sign in)")
+    if not isinstance(raw, dict) or set(raw) - _FILE_KEYS:
+        raise AccountsError(
+            f"{source}: expected `schema_version` and `accounts` only (and `sign_in`, to sign in, and `limits`)"
+        )
     if raw.get("schema_version") != SCHEMA_VERSION:
         raise AccountsError(f"{source}: schema_version must be {SCHEMA_VERSION}")
     listed = raw.get("accounts")
@@ -424,6 +443,8 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             sign_in = parse_sign_in(raw["sign_in"], source)
         except SignInError as e:
             raise AccountsError(str(e)) from None
+
+    every = _limits(raw, Limits(), source)
 
     rows: list[_Row] = []
     grants: dict[tuple[str, str], Grant] = {}
@@ -525,8 +546,9 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             clones[clone] = f"{account}/{agent}"
             given[agent] = clone
         env_for = _account_env(env, vault, reader)
+        limits = _limits(entry, every, where)
         for agent in sorted(agents):
-            grants[(account, agent)] = Grant(account, agent, vault, env_for, given.get(agent))
+            grants[(account, agent)] = Grant(account, agent, vault, env_for, given.get(agent), limits=limits)
 
     for clone, owner in clones.items():  # a clone inside any vault, or a vault inside a clone, is refused
         for account, vault in vaults.items():

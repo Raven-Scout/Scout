@@ -497,6 +497,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/mcp_accounts.py",),
     ),
     _v(
+        "SCOUT_MCP_AUDIT_DIR",
+        (
+            "Folder where `scoutctl mcp serve --accounts` keeps each account's log of who called what and when, used "
+            "when no `--audit-dir` is given."
+        ),
+        default="`audit` beside the accounts file",
+        set_by=("deploy",),
+        where=("engine/scout/mcp_audit.py",),
+    ),
+    _v(
         "SCOUT_MCP_INBOXES",
         (
             "Comma-separated `<agent>=<clone>` pairs naming each agent's inbox clone for `scoutctl mcp serve`, used "

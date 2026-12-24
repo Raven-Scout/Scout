@@ -236,6 +236,37 @@ Vaults may not overlap (load check above), so "inside vault A" never includes B.
   reload is logged with the account count; a failed reload with its reason.
 - The startup report prints one line per account and agent with the view its tokens get, as it does per agent now.
 
+- Since 2026-12-24 the server also keeps a log of calls per account, outside every vault: see the next section.
+
+## Limits and the log of calls (added 2026-12-24)
+
+**Limits** (`scout.mcp_limits`). A grant carries its account's `Limits`: the defaults, then the file's top-level
+`limits`, then the account's own. They count per account and not per token or person, since it is the account that
+shares the server with others.
+
+- `requests_per_minute` and `proposals_per_hour` are buckets that refill evenly (`Meter`). A request is counted once it
+  is authenticated and before it is read. A refused tool call is a tool error and not a 429, because clients show a
+  model the first and often hide the second.
+- `calls_at_once` is a slot per running read (`Slots`), taken before the read joins the worker pool, so a waiting call
+  holds no worker. The slot is the read's, not the client's: a read whose client gave up still uses a worker and keeps
+  its slot. Asking again for a running or kept answer needs no slot. The most it may be is the size of the pool.
+- There is no "no limit": one account without one can use up the server. A bad `limits` block refuses the file.
+- Counts are in memory. With more than one server process each would count for itself.
+
+**The log of calls** (`scout.mcp_audit`), `<audit folder>/<account>.jsonl`. `kb-reads.jsonl` answers "how much of the
+notes did a read return", for the owner of a vault. This one answers "who used this server, when, and what came of it",
+for whoever runs it, and differs on purpose:
+
+- It is outside the vault. A vault is a clone of what its owner pushes: a log in it can be overwritten by a pull and
+  goes when the clone is made again.
+- It has the calls that never reached a note: over a limit, busy, a token or link that no longer counts.
+- It holds no arguments, not even as a hash, since a short search can be guessed from its hash. Tool and method names
+  the server doesn't have are `?`, and an error is its fixed kind.
+- Refusals that can be repeated at will are written once a minute with a count, and each file is capped with one older
+  copy, so no account can fill the disk.
+- The server won't start without it. A write that fails later doesn't fail the call: a full disk shouldn't cut everyone
+  off, and the server's own log says that rows are missing.
+
 ## Handshake and the doctor
 
 In accounts mode the server runs the engine-version handshake against every account's vault at startup and logs
@@ -251,8 +282,8 @@ hosted multi-account server is neither. Single-vault mode writes it as now.
 
 ## Known limits, for later pieces
 
-- The worker pool is shared: one account's slow searches can make another's calls wait or get `busy`. A
-  per-account cap belongs with quotas.
+- The worker pool is still shared: with the default limits, two accounts that each run two slow searches fill it, and a
+  third account's calls then wait. More workers, or a smaller `calls_at_once`, moves that point.
 - `expires` and `revoked` live in the file; the accounts database will own them.
 - Path tokens (`/mcp/<token>`) remain for clients that can't send a header; OAuth replaces them later.
 - A reload checks every account's vault, so a vault that fails a check then (its manifest, its state folders)
