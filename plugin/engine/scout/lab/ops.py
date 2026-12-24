@@ -372,10 +372,9 @@ def _sources(vault: Path, thread: Thread, names: Sequence[str]) -> list[str]:
         found = notes.candidates(name)
         if not found:
             raise LabError(f"no note named '{name}'")
+        _refuse_private(vault, thread, name, found)  # first: the next refusal lists paths
         if len(found) > 1:
-            _refuse_private(vault, thread, name, found)
             raise LabError(f"'{name}' could be {' or '.join(found)}; give the path")
-        _refuse_private(vault, thread, name, found)
         parts = found[0].removesuffix(".md").split("/")
         spellings = ("/".join(parts[-n:]) for n in range(1, len(parts) + 1))
         links[found[0]] = next((s for s in spellings if notes.resolve(s) == found[0]), "/".join(parts))
