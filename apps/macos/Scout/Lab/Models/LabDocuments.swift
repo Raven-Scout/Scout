@@ -1,8 +1,8 @@
 import Foundation
 
-// Codable mirrors of `scoutctl lab list --json` and `scoutctl lab show <slug> --json`.
+// Codable mirrors of `scoutctl lab list --json`, `lab show <slug> --json` and `lab uses --json`.
 // The engine pins the shape in `plugin/engine/tests/unit/test_lab_contract.py`; the tests
-// decode the three fixtures it generates, `plugin/engine/tests/fixtures/contract/lab-*.json`.
+// decode the four fixtures it generates, `plugin/engine/tests/fixtures/contract/lab-*.json`.
 //
 // Stored properties are `var` on purpose: later tests adjust decoded fixture copies in code.
 // Unknown keys are ignored (Codable skips them), so an additive engine change never breaks
@@ -187,6 +187,8 @@ nonisolated struct LabThreadDocument: Decodable, Equatable, Sendable {
     var feed: [LabFeedItem]
     var inProgress: [LabRunningItem]
     var privateResults: Int
+    /// Evidence rows left out because they name no note this reader may see.
+    var privateEvidence: Int
 
     enum CodingKeys: String, CodingKey {
         case slug, path, title, status, visibility, question, understanding
@@ -194,6 +196,7 @@ nonisolated struct LabThreadDocument: Decodable, Equatable, Sendable {
         case standing, feed
         case inProgress = "in_progress"
         case privateResults = "private_results"
+        case privateEvidence = "private_evidence"
         case schemaVersion = "schema_version"
         case privateExperiments = "private_experiments"
         case unansweredComments = "unanswered_comments"
@@ -201,9 +204,9 @@ nonisolated struct LabThreadDocument: Decodable, Equatable, Sendable {
 }
 
 nonisolated extension LabThreadDocument {
-    /// `standing`, `feed`, `in_progress` and `private_results` came later without a schema
-    /// bump, so a document from an older engine reads them as empty. Every other key is
-    /// required, as before.
+    /// `standing`, `feed`, `in_progress`, `private_results` and `private_evidence` came later
+    /// without a schema bump, so a document from an older engine reads them as empty. Every
+    /// other key is required, as before.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
@@ -227,6 +230,7 @@ nonisolated extension LabThreadDocument {
         feed = try c.decodeIfPresent([LabFeedItem].self, forKey: .feed) ?? []
         inProgress = try c.decodeIfPresent([LabRunningItem].self, forKey: .inProgress) ?? []
         privateResults = try c.decodeIfPresent(Int.self, forKey: .privateResults) ?? 0
+        privateEvidence = try c.decodeIfPresent(Int.self, forKey: .privateEvidence) ?? 0
     }
 }
 
@@ -252,8 +256,16 @@ nonisolated struct LabFeedItem: Decodable, Equatable, Sendable {
     var verdict: String?
     var date: String?
     var ref: String?
+    /// The notes behind the result; nil from an engine that doesn't send them.
+    var refs: [LabNoteRef]?
 
     var key: String { "\(kind):\(id)" }
+}
+
+/// A note a result rests on, as the engine resolved it. The app never resolves names itself.
+nonisolated struct LabNoteRef: Decodable, Equatable, Sendable {
+    var path: String
+    var title: String
 }
 
 /// Something still running: a study in progress or a pre-registration not yet resolved.
@@ -335,6 +347,35 @@ nonisolated struct LabEvidence: Decodable, Equatable, Sendable {
     var target: String
     var why: String
     var line: Int
+    /// The note `target` names, its title and the day it is as of. All nil when it names no
+    /// note, or from an engine that doesn't send them.
+    var title: String?
+    var asOf: String?
+    var path: String?
+
+    enum CodingKeys: String, CodingKey {
+        case target, why, line, title, path
+        case asOf = "as_of"
+    }
+}
+
+// MARK: - lab uses
+
+nonisolated struct LabUsesDocument: Decodable, Equatable, Sendable {
+    var schemaVersion: Int
+    /// The threads that list each note as evidence, by the note's path.
+    var notes: [String: [LabUse]]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case notes
+    }
+}
+
+/// A thread that rests on a note.
+nonisolated struct LabUse: Decodable, Equatable, Sendable {
+    var slug: String
+    var title: String
 }
 
 nonisolated struct LabProblem: Decodable, Equatable, Sendable {
@@ -364,6 +405,10 @@ nonisolated enum LabDecode {
 
     static func thread(_ data: Data) throws -> LabThreadDocument {
         try decode(LabThreadDocument.self, from: data)
+    }
+
+    static func uses(_ data: Data) throws -> LabUsesDocument {
+        try decode(LabUsesDocument.self, from: data)
     }
 
     /// Reads `schema_version` first so a future shape is refused by name rather than

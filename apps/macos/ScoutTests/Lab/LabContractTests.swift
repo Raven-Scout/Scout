@@ -2,9 +2,9 @@ import Testing
 import Foundation
 @testable import Scout
 
-/// `lab-list.json`, `lab-list-detached.json` and `lab-thread.json` are written by the
-/// engine (`scoutctl lab list --json` / `lab show --json`, pinned by
-/// `plugin/engine/tests/unit/test_lab_contract.py`). The test target bundles them from
+/// `lab-list.json`, `lab-list-detached.json`, `lab-thread.json` and `lab-uses.json` are written
+/// by the engine (`scoutctl lab list --json` / `lab show --json` / `lab uses --json`, pinned by
+/// `plugin/engine/tests/unit/test_lab_contract.py`).The test target bundles them from
 /// `plugin/engine/tests/fixtures/contract/`, so these pins break if either side moves.
 @Suite("Lab contract")
 struct LabContractTests {
@@ -111,7 +111,11 @@ struct LabContractTests {
 
         #expect(thread.evidence.count == 2)
         #expect(thread.evidence[0] == LabEvidence(target: "summary-drift-notes",
-                                                  why: "why changed length is a weak staleness signal", line: 42))
+                                                  why: "why changed length is a weak staleness signal", line: 42,
+                                                  title: "Why length misleads", asOf: "2026-11-19",
+                                                  path: "knowledge-base/topics/summary-drift-notes.md"))
+        #expect(thread.evidence[1].asOf == nil)
+        #expect(thread.privateEvidence == 0)
         #expect(thread.timeline.count == 2)
         #expect(thread.timeline[0].tag == "research run")
         #expect(thread.timeline[0].stamp == "2026-11-21 01:11")
@@ -127,6 +131,8 @@ struct LabContractTests {
         #expect(thread.feed.first?.verdict == "PASS")
         #expect(thread.feed.map(\.kind) == ["study", "run", "study", "experiment", "question"])
         #expect(thread.feed[1].ref == nil)
+        #expect(thread.feed[1].refs == [LabNoteRef(path: "knowledge-base/topics/regeneration-cost-notes.md",
+                                                   title: "What a refresh costs")])
         #expect(thread.inProgress.map(\.id) == ["T2", "T3"])
         #expect(thread.inProgress[0].since == "2026-11-21")
         #expect(thread.privateResults == 0)
@@ -159,6 +165,37 @@ struct LabContractTests {
         #expect(doc.inProgress == [])
         #expect(doc.privateResults == 0)
         #expect(doc.slug == "summary-drift")
+    }
+
+    /// The note links came without a schema bump too.
+    @Test func aThreadWithoutLinksDecodesWithDefaults() throws {
+        var thread = try #require(JSONSerialization.jsonObject(with: Self.fixture("lab-thread")) as? [String: Any])
+        thread.removeValue(forKey: "private_evidence")
+        thread["feed"] = (thread["feed"] as! [[String: Any]]).map { $0.filter { $0.key != "refs" } }
+        thread["evidence"] = (thread["evidence"] as! [[String: Any]]).map {
+            $0.filter { !["title", "as_of", "path"].contains($0.key) }
+        }
+        let doc = try LabDecode.thread(JSONSerialization.data(withJSONObject: thread))
+        #expect(doc.feed.count == 5)
+        #expect(doc.feed.allSatisfy { $0.refs == nil })
+        #expect(doc.evidence[0] == LabEvidence(target: "summary-drift-notes",
+                                               why: "why changed length is a weak staleness signal", line: 42))
+        #expect(doc.privateEvidence == 0)
+
+        thread["private_evidence"] = 2
+        #expect(try LabDecode.thread(JSONSerialization.data(withJSONObject: thread)).privateEvidence == 2)
+    }
+
+    @Test func usesFixtureDecodes() throws {
+        let uses = try LabDecode.uses(Self.fixture("lab-uses"))
+        let use = LabUse(slug: "summary-drift", title: "Keeping cached summaries honest")
+        #expect(uses.notes == [
+            "knowledge-base/topics/regeneration-cost-notes.md": [use],
+            "knowledge-base/topics/summary-drift-notes.md": [use],
+        ])
+        #expect(throws: LabDecodeError.unsupportedSchema(2)) {
+            try LabDecode.uses(Data(#"{"schema_version":2,"notes":{}}"#.utf8))
+        }
     }
 
     /// `switches` is what the walkthrough's Experiments step is worded from. The expected

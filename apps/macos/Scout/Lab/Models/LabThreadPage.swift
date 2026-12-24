@@ -17,6 +17,8 @@ nonisolated struct LabChangeLine: Equatable, Sendable {
     let verdict: String?
     /// The note it opens in the Knowledge Base, when it has one.
     let ref: String?
+    /// Its other notes: `ref` is left out, since the label already links it.
+    var refs: [LabNoteRef] = []
 }
 
 /// A piece of "What Scout believes now": a paragraph, or one item of a list. Research runs
@@ -117,23 +119,14 @@ nonisolated extension LabThreadModel {
             .map(changeLine)
         var seen: [LabChangeLine] = []
         for line in results + entries where !seen.contains(line) { seen.append(line) }
-        return seen.enumerated()
-            .map { (key: sortKey($0.element.date), offset: $0.offset, line: $0.element) }
-            .sorted { a, b in
-                switch (a.key, b.key) {
-                case let (x?, y?) where x != y: return x > y
-                case (.some, nil): return true
-                case (nil, .some): return false
-                default: return a.offset < b.offset
-                }
-            }
-            .map(\.line)
+        return newestFirst(seen, by: \.date)
     }
 
     static func changeLine(_ item: LabFeedItem) -> LabChangeLine {
         let headline = item.headline.trimmingCharacters(in: .whitespacesAndNewlines)
         return LabChangeLine(date: item.date, label: feedLabel(item), headline: headline.isEmpty ? nil : headline,
-                             verdict: item.verdict, ref: item.ref)
+                             verdict: item.verdict, ref: item.ref,
+                             refs: (item.refs ?? []).filter { $0.path != item.ref })
     }
 
     /// A timeline entry in words. A research run's says what it did, then what it found.
@@ -194,6 +187,11 @@ nonisolated extension LabThreadModel {
     /// Sources show this many at a time.
     static let sourcesPage = 5
 
+    /// The thread's sources, latest `asOf` first and undated ones last; ties keep the page's order.
+    static func sourcesNewestFirst(_ doc: LabThreadDocument) -> [LabEvidence] {
+        newestFirst(doc.evidence, by: \.asOf)
+    }
+
     /// "Sources (6)".
     static func sourcesHeading(_ count: Int) -> String { "\(sourcesTitle) (\(count))" }
 
@@ -236,6 +234,22 @@ nonisolated extension LabThreadModel {
     /// (`2026-11-21T01:11`) matches its timeline entry (`2026-11-21 01:11`).
     static func moment(_ stamp: String) -> String {
         String(stamp.replacingOccurrences(of: "T", with: " ").prefix(16))
+    }
+
+    /// `items` by their engine date, newest first; ones with no readable date go last, and
+    /// ties stay as given.
+    private static func newestFirst<T>(_ items: [T], by date: (T) -> String?) -> [T] {
+        items.enumerated()
+            .map { (key: sortKey(date($0.element)), offset: $0.offset, item: $0.element) }
+            .sorted { a, b in
+                switch (a.key, b.key) {
+                case let (x?, y?) where x != y: return x > y
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return a.offset < b.offset
+                }
+            }
+            .map(\.item)
     }
 
     /// What an entry's date sorts by; nil for none, or one that can't be read.

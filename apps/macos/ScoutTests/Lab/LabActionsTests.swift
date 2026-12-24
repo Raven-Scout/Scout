@@ -18,9 +18,14 @@ private func makeRunner(
 ) throws -> LabRecordingRunner {
     let list = try listFixture()
     let listArguments = LabService.listArguments
+    let usesArguments = LabService.usesArguments
     return LabRecordingRunner { args in
         if args.starts(with: listArguments) {
             return ProcessResult(exitCode: 0, stdout: list, stderr: Data())
+        }
+        // Read behind each good list read; it is not a verb.
+        if args.starts(with: usesArguments) {
+            return ProcessResult(exitCode: 2, stdout: Data(), stderr: Data("Error: No such command 'uses'.".utf8))
         }
         return try verb(args)
     }
