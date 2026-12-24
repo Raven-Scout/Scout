@@ -42,7 +42,7 @@ import re
 import secrets
 import socket
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -389,13 +389,14 @@ def keepalive(
 
 
 @contextmanager
-def for_push(vault: Path, host: Host) -> Iterator[tuple[str, int]]:
+def for_push(vault: Path, host: Host, *, synced: Sequence[tuple[str, int]] = ()) -> Iterator[tuple[str, int]]:
     """The ``(token, generation)`` a sync or link pushes with.
 
     During a live scheduled run that is the run's own lease, which this leaves
     alone: acquiring again would rotate the token and end the run's lease.
     Another sync's or an engine step's live lease is refused. Otherwise this
-    takes a lease of its own and releases it afterwards.
+    takes a lease of its own and releases it afterwards. A sync that went through
+    puts what Agnes now holds in ``synced`` (``lease_release``'s) before it leaves.
     """
     local = load(vault)
     if local is not None and pid_alive(local.pid):
@@ -431,7 +432,7 @@ def for_push(vault: Path, host: Host) -> Iterator[tuple[str, int]]:
         yield lease.token, lease.generation
     finally:
         try:
-            host.lease_release(lease.token)
+            host.lease_release(lease.token, synced=synced[-1] if synced else None)
         except RepoSyncError:
             pass
         forget(vault, lease.token)

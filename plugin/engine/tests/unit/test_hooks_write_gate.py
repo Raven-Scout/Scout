@@ -1595,6 +1595,7 @@ def test_a_run_cant_change_scouts_secrets_from_the_shell(vault: Path, home: Path
         ".scout-state/delegate-inbox/.state.json.123.tmp",
         ".scout-state/delegate-inbox/fetch-x/inbox.git/HEAD",
         ".scout-state/research-pull.json",
+        ".scout-state/auto-copy.json",
     ],
 )
 def test_a_run_cant_write_the_delegate_state(vault: Path, rel: str) -> None:

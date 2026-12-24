@@ -8884,6 +8884,9 @@ def _register_repo() -> None:
         replace_remote: bool = typer.Option(
             False, "--replace-remote", help="The Agnes repository has history: put this vault's HEAD on top of it."
         ),
+        auto_copy: bool = typer.Option(
+            False, "--auto-copy", help="Keep the copy fresh from now on, as scoutctl repo auto-copy --enable does."
+        ),
         as_json: bool = typer.Option(False, "--json", help="Print JSON."),
     ) -> None:
         """Link this vault to your Agnes Personal Knowledge Repository and push its first snapshot.
@@ -8894,6 +8897,7 @@ def _register_repo() -> None:
         Run scoutctl repo preview first to see what would upload.
         """
         from scout import paths as _paths
+        from scout import repo_autocopy as rac
         from scout.repo_sync import AgnesHost, RepoSyncError, link, save_token
 
         vault = _paths.data_dir()
@@ -8912,10 +8916,17 @@ def _register_repo() -> None:
                 replace_remote=replace_remote,
             )
             save_token(vault, token)
+            if auto_copy:
+                rac.enable(vault)
         except RepoSyncError as e:
             _fail(e, as_json)
         except OSError as e:
             _fail(RepoSyncError("token_missing", f"refused: can't read {token_file}: {e}"), as_json)
+        result.notes.append(
+            "Your notes copy to Agnes every 15 minutes from now on, while this computer is awake"
+            if auto_copy
+            else f"To keep the copy fresh without running scoutctl repo sync: {rac.TURN_ON}"
+        )
         _done(result, as_json)
 
     @repo_app.command("sync")
@@ -9021,6 +9032,113 @@ def _register_repo() -> None:
             typer.echo(rr.stopped_fix(result.stopped, state["last_error"]))
         elif result.skipped:
             typer.echo(f"waited ({result.skipped}): the next tick tries again")
+
+    @repo_app.command("auto-copy")
+    def cli_repo_auto_copy(
+        enable: bool = typer.Option(False, "--enable", help="Turn it on: the schedule tick then copies between runs."),
+        disable: bool = typer.Option(False, "--disable", help="Turn it off."),
+        show: bool = typer.Option(False, "--status", help="Say how copying is going. No network, nothing sent."),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Keep the copy of your notes on Agnes fresh without running scoutctl repo sync.
+
+        Off until you turn it on with --enable. Once on, the schedule tick runs
+        this every 15 minutes while this computer is awake, between runs, and
+        Agnes can tell you how old the notes behind an answer are. It sends what
+        scoutctl repo sync would and never brings anything home, except research
+        notes when you turned those pulls on. When it needs you it stops, and
+        --status and scoutctl health say what to do.
+        """
+        import json as _json
+        import os as _os
+
+        from scout import paths as _paths
+        from scout import repo_autocopy as rac
+        from scout.repo_sync import AgnesHost, RepoSyncError, headless_gate, load_state, load_token
+
+        vault = _paths.data_dir()
+
+        def _show() -> None:
+            now = rac.status(vault)
+            if as_json:
+                typer.echo(_json.dumps({"ok": True, **now.to_json()}, indent=2, sort_keys=True))
+                return
+            typer.echo(now.line)
+            if now.last_ok:
+                typer.echo(f"Last copied: {now.last_ok}")
+            if now.fix:
+                typer.echo(f"Turn on automatic copying with: {now.fix}" if now.state == "off" else now.fix)
+
+        try:
+            if enable + disable + show > 1:
+                raise RepoSyncError("bad_flags", "refused: use one of --enable, --disable and --status")
+            if enable or disable:
+                (rac.enable if enable else rac.disable)(vault)
+            if enable or disable or show:
+                _show()
+                return
+            headless_gate(_os.environ, "Copying the vault to Agnes")
+            if rac.load(vault)["enabled"] is not True:
+                _show()
+                return
+            link = load_state(vault)
+            if link is None:
+                raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+            result = rac.run(vault, AgnesHost(link.agnes_url, load_token(vault)))
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        except OSError as e:
+            _fail(RepoSyncError("copy_failed", f"the copy to Agnes failed: {e}"), as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, "enabled": True, **result.to_json()}, indent=2, sort_keys=True))
+            return
+        for note in result.notes:
+            typer.echo(note)
+        if result.skipped:
+            typer.echo(f"waited ({result.skipped}): the next tick tries again")
+        elif result.sent:
+            typer.echo(f"sent {count(result.sent, 'commit')} to Agnes")
+        else:
+            typer.echo("Agnes already has everything that is saved in the vault's history")
+        if result.uncommitted:
+            typer.echo("Some edits are still only here: they go up once the next run has saved them")
+
+    @repo_app.command("renew-token")
+    def cli_repo_renew_token(
+        token_file: Path | None = typer.Option(
+            None, "--token-file", help="A file holding your new Agnes personal access token. Default: ask for it."
+        ),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Replace this link's Agnes access token, when the old one expired. The link and the copy stay as they are.
+
+        The new token is kept only once Agnes has shown your repository with it.
+        """
+        import json as _json
+
+        from scout import paths as _paths
+        from scout.repo_sync import AgnesHost, RepoSyncError, load_state, renew_token
+
+        vault = _paths.data_dir()
+        try:
+            state = load_state(vault)
+            if state is None:
+                raise RepoSyncError("not_linked", "refused: this vault isn't linked; run scoutctl repo link")
+            if token_file is not None:
+                token = token_file.expanduser().read_text(encoding="utf-8").strip()
+            else:
+                token = typer.prompt("Agnes personal access token", hide_input=True).strip()
+            if not token:
+                raise RepoSyncError("token_missing", "refused: no token given")
+            renew_token(vault, AgnesHost(state.agnes_url, token), token)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        except OSError as e:
+            _fail(RepoSyncError("token_missing", f"refused: can't read {token_file}: {e}"), as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True}, indent=2))
+        else:
+            typer.echo("Agnes accepted the new token. Copying goes on from where it stopped.")
 
     @repo_app.command("preview")
     def cli_repo_preview(

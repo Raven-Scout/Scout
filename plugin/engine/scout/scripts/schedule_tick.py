@@ -1691,14 +1691,60 @@ def _sync_inboxes(
         )
 
 
+# The linked vault's copy on Agnes (repo_autocopy): sent between runs, as the owner, once the owner turned it on.
+_COPY_STATE = ".scout-state/auto-copy.json"
+
+
+def _spawn_auto_copy(vault: Path, log_dir: Path) -> int:
+    from scout.repo_autocopy import LOG_NAME
+
+    return _spawn_repo_step(vault, log_dir, LOG_NAME, "auto-copy")
+
+
+def _auto_copy(
+    *, vault: Path, log_dir: Path, now: _dt.datetime, spawn: Callable[[Path, Path], int] | None = None
+) -> None:
+    """Start a copy to Agnes when the owner turned it on, none started for 15 minutes, no slot fires within the next 5
+    and no run is going. Never raises; a vault that never turned it on costs one stat. Before :func:`_pull_research`,
+    since a copy pulls research itself."""
+    if not (vault / _COPY_STATE).exists() or _in_a_run():
+        return
+    try:
+        from scout import delegate_inbox_sync, repo_autocopy
+
+        schedule = _load_or_default(vault)
+        soon = now + delegate_inbox_sync.SLOT_GUARD
+        targets = [
+            t for slot in schedule.values() for t in (slot.target_today(now=now), slot.target_today(now=soon)) if t
+        ]
+        if not repo_autocopy.due(vault, now=now, slot_times=targets) or _run_busy(vault, log_dir, now):
+            return
+        repo_autocopy.mark_started(vault, now=now)
+        pid = (spawn or _spawn_auto_copy)(vault, log_dir)
+        _emit_event(log_dir, kind="auto_copy.started", source="cli:schedule_tick", payload={"pid": pid})
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="auto_copy.spawn_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+        try:
+            from scout import repo_autocopy
+
+            repo_autocopy.record(vault, last_error=f"spawn_failed: {type(exc).__name__}")
+        except Exception:
+            pass
+
+
 # Research notes from Agnes (repo_research): git hides them on every tick; the owner's pull runs between runs.
 _RESEARCH_STATE = ".scout-state/research-pull.json"
 _RESEARCH_LOG = "research-pull.log"
 
 
-def _spawn_research_pull(vault: Path, log_dir: Path) -> int:
-    """Start ``scoutctl repo pull-research`` detached, as the owner: ``SCOUT_MODE`` and ``SCOUT_READER`` are removed,
-    since the pull refuses a run's reader, and it holds the session lock only for its commits."""
+def _spawn_repo_step(vault: Path, log_dir: Path, log_name: str, command: str) -> int:
+    """Start ``scoutctl repo <command>`` detached, as the owner: ``SCOUT_MODE`` and ``SCOUT_READER`` are removed,
+    since these steps refuse a run's reader."""
     env = os.environ.copy()
     env["SCOUT_DATA_DIR"] = str(vault)
     env.pop("SCOUT_MODE", None)
@@ -1706,9 +1752,9 @@ def _spawn_research_pull(vault: Path, log_dir: Path) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     from scout._spawn import python_module_argv
 
-    with safe_write.open_append(log_dir / _RESEARCH_LOG, on_unsafe=_on_unsafe(log_dir)) as log:
+    with safe_write.open_append(log_dir / log_name, on_unsafe=_on_unsafe(log_dir)) as log:
         proc = subprocess.Popen(
-            python_module_argv("scout", "repo", "pull-research"),
+            python_module_argv("scout", "repo", command),
             cwd=str(Path.home()),  # never the vault: the vault reaches it as SCOUT_DATA_DIR
             env=env,
             start_new_session=True,
@@ -1717,6 +1763,11 @@ def _spawn_research_pull(vault: Path, log_dir: Path) -> int:
             stderr=subprocess.STDOUT,
         )
     return proc.pid
+
+
+def _spawn_research_pull(vault: Path, log_dir: Path) -> int:
+    """The research pull: it holds the session lock only for its commits."""
+    return _spawn_repo_step(vault, log_dir, _RESEARCH_LOG, "pull-research")
 
 
 def _pull_research(
@@ -1914,6 +1965,7 @@ def _do_tick(
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
     _sync_inboxes(vault=vault, log_dir=log_dir, now=_now())
+    _auto_copy(vault=vault, log_dir=log_dir, now=_now())
     _pull_research(vault=vault, log_dir=log_dir, now=_now())
     _drain_brokers(vault=vault, log_dir=log_dir)
 
