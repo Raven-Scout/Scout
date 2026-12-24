@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from scout import safe_write
 from scout.errors import KBError
 from scout.kb import ontology as ontology_mod
 from scout.kb import privacy
@@ -345,6 +346,7 @@ def _watch_kb_reads(monkeypatch: pytest.MonkeyPatch, vault: Path) -> list[str]:
 
     real_builtin, real_io = builtins.open, io.open
     real_path_open, real_bytes, real_text = Path.open, Path.read_bytes, Path.read_text
+    real_open_read = safe_write.open_read
 
     def b_open(file: Any, *a: Any, **k: Any) -> Any:
         note(file)
@@ -358,6 +360,10 @@ def _watch_kb_reads(monkeypatch: pytest.MonkeyPatch, vault: Path) -> list[str]:
         note(self)
         return real_path_open(self, *a, **k)
 
+    def s_open(path: Any, **k: Any) -> Any:
+        note(path)
+        return real_open_read(path, **k)
+
     def p_bytes(self: Path) -> bytes:
         note(self)
         return real_bytes(self)
@@ -369,6 +375,7 @@ def _watch_kb_reads(monkeypatch: pytest.MonkeyPatch, vault: Path) -> list[str]:
     monkeypatch.setattr(builtins, "open", b_open)
     monkeypatch.setattr(io, "open", i_open)
     monkeypatch.setattr(Path, "open", p_open)
+    monkeypatch.setattr(safe_write, "open_read", s_open)
     monkeypatch.setattr(Path, "read_bytes", p_bytes)
     monkeypatch.setattr(Path, "read_text", p_text)
     return reads

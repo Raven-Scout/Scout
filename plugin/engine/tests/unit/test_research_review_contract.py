@@ -23,6 +23,7 @@ import functools
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from .test_research_review import NAME, A, T, add_note, commit, research_note
 REGEN = os.environ.get("SCOUT_REGEN_CONTRACT") == "1"
 CANONICAL = Path(__file__).resolve().parents[1] / "fixtures" / "contract" / "research-review.json"
 STAMP = "2026-12-16T09:00:00Z"
+VAULT = "/Users/alex/Scout"  # stands for the vault's own path, in the command that reject prints
 B, C, D = "b" * 32, "c" * 32, "d" * 32
 
 
@@ -74,7 +76,8 @@ def document(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def render(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    return json.dumps(document(root, monkeypatch), indent=2, sort_keys=True) + "\n"
+    text = json.dumps(document(root, monkeypatch), indent=2, sort_keys=True) + "\n"
+    return text.replace(shlex.quote(str((root / "Scout").resolve())), VAULT)
 
 
 def test_research_review_matches_the_shared_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

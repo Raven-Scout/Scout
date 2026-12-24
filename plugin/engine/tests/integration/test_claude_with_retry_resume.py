@@ -249,6 +249,8 @@ def test_the_resumed_attempt_gets_the_reduced_budget(tmp_path: Path) -> None:
     assert res.returncode == 0, rig.text()
     argv = rig.argv_of(2)
     assert argv[argv.index("--max-budget-usd") + 1] == "1.25"
+    # The same --name: the run's instruction reads (#1207) find its last attempt by it, so a resume is one run.
+    assert argv[argv.index("--name") + 1] == "scout-test"
     assert "RESUMING THIS RUN." in rig.prompt_of(2)
 
 

@@ -636,10 +636,13 @@ def test_a_long_test_is_read_in_linear_time() -> None:
     the C regex engine, where nothing counts it, so the check is the growth on one runner, not a clock: ten times the
     text takes about ten times as long, not a hundred. Each size is timed as its fastest of five runs, the two sizes
     taken in turn so a busy moment on a shared CI runner slows both, with the garbage collector off (a collection
-    costs what the whole test process holds, not this input). The bound, 30 times, leaves a linear pass three times
-    its growth for noise, and a quadratic term that costs even half the linear pass at the small size (measured near
-    40 times) lands over it. The small text takes about 10 ms on a laptop: at 2 ms, a runner's slow stretch can
-    outweigh the 10 ms slack."""
+    costs what the whole test process holds, not this input). The time is this thread's CPU time, not the wall clock:
+    CI runs more test workers than its runner has cores, and only the large size is long enough to be charged the
+    waits for one, which took this linear pass to 42 times on main (#921; test_kb_read_gate_command_after_test's
+    ``_ended_tests_seconds`` has the measurements). The bound, 30 times, leaves a linear pass three times its growth
+    for noise, and a quadratic term that costs even half the linear pass at the small size (measured near 40 times)
+    lands over it. The small text takes about 10 ms on a laptop: at 2 ms, a runner's slow stretch can outweigh the
+    10 ms slack."""
     texts = {size: "[ " * size for size in (800000, 8000000)}
     best = dict.fromkeys(texts, float("inf"))
     gc.collect()
@@ -648,9 +651,9 @@ def test_a_long_test_is_read_in_linear_time() -> None:
     try:
         for _ in range(5):
             for size, text in texts.items():
-                started = time.perf_counter()
+                started = time.thread_time()
                 live_run._eval_reads(text)
-                best[size] = min(best[size], time.perf_counter() - started)
+                best[size] = min(best[size], time.thread_time() - started)
     finally:
         if enabled:
             gc.enable()

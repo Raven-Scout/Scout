@@ -217,6 +217,8 @@ class OutcomeRow:
     agent_runtime: str | None = None
     # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
     agent_runtime_fallback: str | None = None
+    # Why the runtime was refused (skipped_runtime only): the check's code, or the runner's local_unresolved.
+    runtime_refusal: str | None = None
     # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
     # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
     denied_actions: int | None = None
@@ -273,7 +275,8 @@ class Finding:
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
     # slot.stale whose runs were dropped that way). VAULT_WORDS_CAUSE: an engine push refused because the branch
-    # held words from the vault (the names or vault-content check), so clients may say so.
+    # held words from the vault (the names or vault-content check), so clients may say so. agent_runtime.refused: the
+    # newest refusal's code (agent_runtimes.check.REFUSAL_CODES, or the runner's local_unresolved).
     cause: str | None = None
     # Who has to act, and the fix as a verb the app turns into a button (scout.health_groups). A producer sets
     # them when its data decides; build_report fills in the rest from the table and sets severity to match.
@@ -399,6 +402,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
         agent_runtime_fallback=_member(obj.get("agent_runtime_fallback"), _RUNTIME_FALLBACKS),
+        runtime_refusal=_opt_token(obj.get("runtime_refusal"), _FAILURE_CLASS_RE),
         denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=_member(obj.get("runner"), _RUNNERS),
@@ -438,6 +442,17 @@ def _member(value: object, allowed: Collection[str]) -> str | None:
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
 _RUNTIME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 _RUNTIME_FALLBACKS = ("resolve_failed",)
+# What run health says for a refusal code (agent_runtimes.check.REFUSAL_CODES). A code without words here gets the
+# finding's general sentence.
+_REFUSAL_WHY = {
+    "endpoint_unavailable": "the model server on this machine wasn't answering, or its settings are wrong",
+    "local_settings_conflict": "a Claude Code settings file names another model or server, or couldn't be read",
+    "model_not_local": "the model server on this machine didn't confirm that it runs the model itself",
+    "local_target_changed": "a setting names another local model or server than the one you agreed to",
+    "provider_not_consented": "you haven't agreed to its model provider for this vault",
+    "local_unresolved": "it is set to a model on this machine, or may be, and Scout couldn't read that setting",
+    "sandbox_not_enforced": "the run wasn't inside Scout's write sandbox",
+}
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
@@ -1271,6 +1286,13 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
         return []
     streak.reverse()
     log = _run_log(vault, streak[-1])
+    refusal = streak[-1].runtime_refusal
+    why = _REFUSAL_WHY.get(refusal or "")
+    general = (
+        f"last time, {why}"
+        if why
+        else "its privacy gates aren't proven, its provider isn't consented, or the check couldn't run"
+    )
     return [
         Finding(
             id="agent_runtime.refused",
@@ -1278,9 +1300,8 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             since=streak[0].finished_at,
             summary=(
                 f"{last_runs_were_skipped(len(streak))}: Scout refused the agent runtime "
-                f"{'it was' if len(streak) == 1 else 'they were'} set to use here (its privacy gates aren't "
-                "proven, its provider isn't consented, or the check couldn't run). Scout never falls back to "
-                "another runtime on its own."
+                f"{'it was' if len(streak) == 1 else 'they were'} set to use here ({general}). Scout never "
+                "runs a refused slot on another runtime."
             ),
             fix=(
                 "Run `scoutctl agent-runtime check --slot <slot>` to see why. Fix that, or set the slot back to "
@@ -1288,6 +1309,7 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             ),
             source="ledger",
             log=str(log) if log else None,
+            cause=refusal,
         )
     ]
 
@@ -1711,10 +1733,11 @@ KB_EDIT_RUNS = 10  # the runs counted
 KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
 
 
-def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
-    """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[datetime, object]]:
+    """When each ``kind`` record at or after ``since`` was written, and its payload, oldest first (event logs, by
+    file date)."""
     first = since.astimezone(UTC).date().isoformat()
-    found: list[datetime] = []
+    found: list[tuple[datetime, object]] = []
     for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
         if path.name[len("schedule-events-") : -len(".jsonl")] < first:
             continue
@@ -1723,16 +1746,21 @@ def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
         except OSError:  # pragma: no cover - unreadable log
             continue
         for line in text.splitlines():
-            if "kb_edit" not in line:
+            if kind not in line:
                 continue
             try:
                 obj = json.loads(line)
             except ValueError:
                 continue
             ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
-            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
-                found.append(ts)
-    return sorted(found)
+            if ts is not None and ts >= since and obj.get("kind") == kind:
+                found.append((ts, obj.get("payload")))
+    return sorted(found, key=lambda row: row[0])
+
+
+def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
+    """When each `kb_edit` record at or after ``since`` was written, oldest first."""
+    return [ts for ts, _ in _event_rows(vault, KB_EDIT_EVENT, since=since)]
 
 
 def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
@@ -1769,6 +1797,38 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
         )
     return [
         Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# A call in a scheduled run that the gate refused because it skips or redirects the commit hooks, or for another of
+# the gate's own rules (#618): {"form", "mode"}. The form can quote a word of the command, so only its kind is shown.
+REFUSED_EVENT = "kb_read_gate.hook_skip"
+REFUSED_WINDOW = timedelta(days=7)
+
+
+def refused_call_findings(*, vault: Path, now: datetime) -> list[Finding]:
+    """A note while the last week holds refused calls: how many, by fixed kind (scout.kb.refusal_kinds)."""
+    rows = _event_rows(vault, REFUSED_EVENT, since=now - REFUSED_WINDOW)
+    if not rows:
+        return []
+    from scout.kb import refusal_kinds
+
+    seen = Counter(
+        refusal_kinds.kind_of(payload.get("form") if isinstance(payload, dict) else None) for _, payload in rows
+    )
+    kinds = ", ".join(f"{kind} {seen[kind]}" for kind in refusal_kinds.KINDS if seen[kind])
+    return [
+        Finding(
+            id="runs.refused_calls",
+            severity="note",
+            since=rows[-1][0],
+            summary=(
+                f"Scout's gate refused {count(len(rows), 'call')} by scheduled runs in the last {REFUSED_WINDOW.days} "
+                f"days, by what they would have touched or used: {kinds}."
+            ),
+            fix="Nothing to fix: none of these calls ran, and the run was told what to do instead.",
+            source="events",
+        )
     ]
 
 
@@ -3352,9 +3412,10 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
+    refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
+        found + sched + lanes + updates + engine + config + delegates + edits + refused + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

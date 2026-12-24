@@ -45,6 +45,9 @@ SIGNAL_EXITS = frozenset({129, 130, 137, 143})
 _NOT_RESUMABLE_WHY = frozenset(
     {"ok", "login_rejected", "runtime_login", "usage_limit", "budget", "timeout", "no_engine", "permanent"}
 )
+# A run on a model server on this machine that stopped on a line its server printed and isn't retried (a 401, a
+# limit): the same server answers the same way at once, so it isn't resumed either. One that is retried is.
+_LOCAL_SERVER_WHY = "local_server"
 # A failure the verdict doesn't retry, but that a run with commits is resumed from: a crash nothing names, and a
 # network error that isn't the CLI's own line.
 _RESUMABLE_STOPS = frozenset({"unknown", "network"})
@@ -81,6 +84,8 @@ class Commits:
 def resumable(verdict: Verdict, exit_code: int) -> bool:
     """Whether a run that failed this way, with commits, may be continued from them."""
     if exit_code == 0 or exit_code in SIGNAL_EXITS or verdict.why in _NOT_RESUMABLE_WHY:
+        return False
+    if verdict.why == _LOCAL_SERVER_WHY and not verdict.retry:
         return False
     return verdict.retry or verdict.failure_class in _RESUMABLE_STOPS
 

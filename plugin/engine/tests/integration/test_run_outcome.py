@@ -1120,6 +1120,25 @@ def test_a_run_never_resumed_has_no_resume_keys(vault: Path, outcome: Path) -> N
     assert "resumed" not in _ledger(vault)[-1]
 
 
+@pytest.mark.parametrize(
+    ("line", "claudes"),
+    [
+        ("API Error: 401 unauthorized", "oauth_expired"),
+        (AUTH_RACE_LINE, "auth_race"),
+        (ORG_SETTINGS_LINE, "org_settings"),
+        ("API Error: 429 too many requests", "rate_limited"),
+        ("API Error: Connection closed mid-response.", "network"),
+    ],
+)
+def test_a_local_servers_errors_arent_the_claude_logins_or_plans(
+    vault: Path, outcome: Path, line: str, claudes: str
+) -> None:
+    log = _log(vault, line + "\n")
+    _record(outcome, "research", 1, log, SCOUT_AGENT_RUNTIME="claude-code-local")
+    _record(outcome, "research", 1, log)
+    assert [(r["outcome"], r["failure_class"]) for r in _ledger(vault)] == [("failed", "unknown"), ("failed", claudes)]
+
+
 # ---------- the wrapper's verdict (#937) ----------
 
 WRAPPER_BANNER = "=== Authentication failure (HTTP 401/403) \u2014 no retry (exit 1) ===\n"
@@ -1174,6 +1193,17 @@ def test_without_an_engine_a_rejected_login_is_still_named(
     _record(script, "morning-briefing", 1, _log(vault, text), **_env(notifier[0]))
 
     assert _ledger(vault)[-1]["failure_class"] == klass
+
+
+def test_without_an_engine_a_local_servers_401_isnt_a_rejected_login(
+    vault: Path, tmp_path: Path, notifier: tuple[Path, Path]
+) -> None:
+    script = _install(vault, scoutctl=_script(tmp_path / "broken" / "scoutctl", "#!/bin/bash\nexit 1\n"))
+    log = _log(vault, "Failed to authenticate. API Error: 401\n")
+
+    _record(script, "research", 1, log, **{**_env(notifier[0]), "SCOUT_AGENT_RUNTIME": "claude-code-local"})
+
+    assert _ledger(vault)[-1]["failure_class"] == "engine_unreachable"
 
 
 def test_a_hanging_engine_is_stopped_and_the_row_is_still_written(

@@ -62,7 +62,7 @@ Use the user's connected tools to determine what kind of action this is. The mat
 | **GitHub** | `gh` CLI (pr view, pr merge, pr review) | PR #, merge, reviewer, CI, GitHub URL |
 | **Slack** | Slack MCP (slack_send_message, slack_read_channel, etc.) | Slack DM, reply, post, thread, channel name |
 | **Calendar** | Google Calendar MCP (create_event, list_events) | Schedule, meeting, invite, calendar |
-| **Linear** | Linear MCP (save_issue, get_issue) | Linear issue ID, status update, create issue |
+| **Linear** | Linear MCP: read, update or create an issue, comment (RetrieveEntities, UpdateIssue, CreateIssue, PostComment; older installs: get_issue, save_issue, save_comment) | Linear issue ID, status update, create issue |
 | **Email** | Gmail MCP (create_draft, send_message) | Email, reply, draft, follow-up with an email address |
 | **Research** | WebSearch, WebFetch | Research, look up, find out, investigate, compare |
 | **Compound** | Multiple of the above | Item needs several steps in sequence |

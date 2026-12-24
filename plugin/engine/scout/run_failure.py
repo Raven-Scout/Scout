@@ -206,6 +206,27 @@ def _judge_other_runtime(runtime: str, lines: Sequence[str], exit_code: int) -> 
     return _first(_NAMED_ONLY, [ln for ln in lines if not ln.lstrip().startswith("{")], exit_code) or _UNKNOWN
 
 
+# The only classes a run on a local model keeps: Scout's own stops and caps, and a git lock.
+_LOCAL_CLASSES = frozenset({"timeout", "budget", "start_timeout", "git_lock"})
+
+
+def is_local(runtime: str) -> bool:
+    """Whether ``runtime`` is Claude Code on a model server on this machine."""
+    from scout.agent_runtimes import registry
+
+    return runtime in registry.LOCAL_RUNTIMES
+
+
+def _judge_local(lines: Sequence[str], exit_code: int) -> Verdict:
+    """A run whose model is on this machine: the same CLI prints the same lines, but a 401, a limit or a dropped
+    connection in them is its own server's. The other classes tell the owner about their Claude login, their plan or
+    the way to Anthropic, so it is ``unknown``. It is retried when Claude's would be, on the same server."""
+    verdict = _first(claude_rules(), lines, exit_code) or _UNKNOWN
+    if verdict.failure_class in _LOCAL_CLASSES:
+        return verdict
+    return Verdict("unknown", verdict.retry, "local_server" if verdict.line else verdict.why, verdict.line)
+
+
 def judge(
     lines: Sequence[str],
     exit_code: int,
@@ -223,7 +244,9 @@ def judge(
     """
     if exit_code == 0:
         return Verdict("ok", False, "ok")
-    if runtime != "claude-code":
+    if is_local(runtime):
+        verdict = _judge_local(lines, exit_code)
+    elif runtime != "claude-code":
         verdict = _judge_other_runtime(runtime, lines, exit_code)
     else:
         verdict = _first(claude_rules(), lines, exit_code) or _UNKNOWN
@@ -380,7 +403,8 @@ def judge_attempt(
     budget_spent: bool = False,
 ) -> Verdict:
     """The verdict on the attempt whose output is ``log[start:end]``; with no ``start``, on the log's last attempt."""
-    messages = last_messages(vault, name, started=started) if runtime == "claude-code" else []
+    local = is_local(runtime)
+    messages = last_messages(vault, name, started=started) if runtime == "claude-code" or local else []
     lines = own_lines(read_attempt(log, start or 0, end), messages)
     if start is None:
         # No verdict was kept (the store couldn't be written). The line the wrapper ended the run with is all the log
@@ -389,8 +413,10 @@ def judge_attempt(
         # such line, a rejected login on any attempt names the run: no attempt after it could sign in.
         rejected = rejected_login_rule()
         ending = _ending(lines, exit_code)
-        if exit_code != 0 and (
-            ending.startswith("Authentication failure") if ending else rejected.find(lines, exit_code)
+        if (
+            exit_code != 0
+            and not local
+            and (ending.startswith("Authentication failure") if ending else rejected.find(lines, exit_code))
         ):
             return Verdict(rejected.failure_class, rejected.retry, rejected.why)
         banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)

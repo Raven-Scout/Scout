@@ -399,7 +399,7 @@ def test_upgrade_json_refuses_without_vault(tmp_path, monkeypatch):
     assert result.exit_code == 2
     payload = json.loads(result.stdout)
     assert payload["action"] == "refused"
-    assert "run /scout-setup" in payload["error"]
+    assert "scoutctl setup" in payload["error"]
 
 
 # --- Fix round 1 (reviewer findings 1 & 3) -----------------------------------

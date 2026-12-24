@@ -116,10 +116,18 @@ AUTH_FIX="claude auth login"
 # step with scout.claude_auth.default_store.
 TOKEN_FILE="${HOME:+$HOME/.config/scout/claude-oauth-token}"
 KEYCHAIN_SERVICE="scout-claude-oauth-token"
-TOKEN_SOURCE=""       # environment | keychain | file; empty: the interactive login
+TOKEN_SOURCE=""       # environment | keychain | file | local; empty: the interactive login
 TOKEN_STORE=""        # where a stored token lives, for the banner
 TOKEN_UNREADABLE=0    # a stored token exists but couldn't be read
-if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+# A run whose model is on this machine (claude-code-local) signs in to nothing: no token is looked up, and one
+# in the environment is dropped here, before the broker and its Lab experiments start. A 401 or a limit it
+# meets is its own server's, so neither is reported below as Claude's.
+LOCAL_RUN=0
+[ "${SCOUT_AGENT_RUNTIME:-}" = "claude-code-local" ] && LOCAL_RUN=1
+if [ "$LOCAL_RUN" -eq 1 ]; then
+    unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+    TOKEN_SOURCE="local"
+elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     TOKEN_SOURCE="environment"
 elif [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
     TOKEN_STORE="the macOS Keychain (item $KEYCHAIN_SERVICE)"
@@ -200,6 +208,7 @@ LOGIN_REFRESH=""      # off | token | other_runtime | unavailable | ok | rejecte
 RUNNER_REFRESH_TAKEN=0  # 1 once the runner's SCOUT_LOGIN_REFRESH has been used (it covers the first attempt only)
 prerun_refresh() {
     if [ "${SCOUT_PRERUN_REFRESH:-1}" = "0" ]; then LOGIN_REFRESH=off; return 0; fi
+    if [ "$LOCAL_RUN" -eq 1 ]; then LOGIN_REFRESH=other_runtime; return 0; fi
     if [ -n "$TOKEN_SOURCE" ]; then LOGIN_REFRESH=token; return 0; fi
     if [ "${SCOUT_AGENT_RUNTIME:-claude-code}" != "claude-code" ]; then LOGIN_REFRESH=other_runtime; return 0; fi
     # The runner's sign-in check made this same call a moment ago, before the pre-session hooks (#922;
@@ -429,6 +438,24 @@ if [ -n "$BROKER_DIR" ]; then
     unset broker_rc BROKER_PROFILE
 fi
 
+# GIT SIGN-IN. No phase needs git over the network, and the run brokers clone and
+# stage engine changes from outside the run. So what each attempt starts under
+# (SANDBOX, here on) also sets git's own configuration, read after the config
+# files: an empty credential.helper clears the helpers they name, password
+# prompts and ssh are off, and the ordinary push addresses get a scheme no
+# transport serves. GIT_CONFIG_PARAMETERS would be read after these, so an
+# inherited one is dropped. Only the attempt gets this: the brokers, the drain
+# and `budget record-attempt` keep the runner's environment.
+RUN_GIT=(-u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_CONFIG_PARAMETERS GIT_TERMINAL_PROMPT=0)
+GIT_N="$GIT_CONFIG_COUNT"
+for setting in credential.helper= core.askPass=/usr/bin/false core.sshCommand=/usr/bin/false \
+    url.scout-run-no-push://.pushInsteadOf={https://,http://,ssh://,git://,git@}; do
+    RUN_GIT+=("GIT_CONFIG_KEY_$GIT_N=${setting%%=*}" "GIT_CONFIG_VALUE_$GIT_N=${setting#*=}")
+    GIT_N=$((GIT_N + 1))
+done
+SANDBOX=(/usr/bin/env "${RUN_GIT[@]}" "GIT_CONFIG_COUNT=$GIT_N" ${SANDBOX[@]+"${SANDBOX[@]}"})
+unset RUN_GIT GIT_N setting
+
 # ATTEMPT COST (#561). The budget gate runs once, before this wrapper, and the
 # runner's cost row lands after it, so a failed attempt's spend was invisible to
 # the gate and a retry got the full --max-budget-usd again. After every failed
@@ -530,13 +557,13 @@ judge_attempt() {
         back_off
         if ask_engine ""; then return 0; fi
     fi
-    # A rejected login still alerts. Only the attempt's own bytes: a crashing engine's error text follows them in the
-    # log and would push the line out of reach. The tail goes into a variable first: `tail | grep -q` ends the writer with
-    # SIGPIPE, which pipefail would make the pipeline's status. Cloudflare's challenge page also opens "Failed to
-    # authenticate.", but the edge refused that request, not the login.
+    # A rejected login still alerts; a 401 in a local run is its own server's, and doesn't. Only the attempt's own bytes:
+    # a crashing engine's error text follows them in the log and would push the line out of reach. The tail goes into a
+    # variable first: `tail | grep -q` ends the writer with SIGPIPE, which pipefail would make the pipeline's status.
+    # Cloudflare's challenge page also opens "Failed to authenticate.", but the edge refused that request, not the login.
     out="$(tail -c +$(( 10#$attempt_start + 1 )) "$LOG_FILE" 2>/dev/null \
         | head -c $(( attempt_end > attempt_start ? attempt_end - attempt_start : 0 )) | tail -n 50 | grep -vF 'Attention Required! | Cloudflare' || true)"
-    if grep -qE "$AUTH_PATTERNS" <<<"$out"; then F_CLASS="oauth_expired"; F_WHY="login_rejected"; fi
+    if [ "$LOCAL_RUN" -eq 0 ] && grep -qE "$AUTH_PATTERNS" <<<"$out"; then F_CLASS="oauth_expired"; F_WHY="login_rejected"; fi
     return 0
 }
 
@@ -746,7 +773,7 @@ while :; do
     ${POWER[@]+"${POWER[@]}"} ${SANDBOX[@]+"${SANDBOX[@]}"} "$CLAUDE_BIN" "$@" >> "$LOG_FILE" 2>&1 || exit_code=$?
 
     if [ "$exit_code" -eq 0 ]; then
-        rm -f "$AUTH_ALERT_MARKER" 2>/dev/null || true
+        [ "$LOCAL_RUN" -eq 1 ] || rm -f "$AUTH_ALERT_MARKER" 2>/dev/null || true
         exit 0
     fi
 

@@ -141,6 +141,30 @@ def test_another_clis_sign_in_failure_is_never_resumed(runtime: str, lines: list
     assert _decide(verdict).reason == "not_resumable"
 
 
+@pytest.mark.parametrize(
+    "line",
+    ["API Error: 401 unauthorized", "API Error: 429 too many requests"],
+)
+def test_a_local_servers_refusal_is_never_resumed(line: str) -> None:
+    """#1032: its server would answer the same at once."""
+    verdict = run_failure.judge([line], 1, runtime="claude-code-local")
+    assert (verdict.failure_class, verdict.retry, verdict.why) == ("unknown", False, "local_server")
+    assert _decide(verdict).reason == "not_resumable"
+
+
+def test_a_local_servers_dropped_connection_resumes_as_it_retries() -> None:
+    verdict = run_failure.judge(["API Error: Connection closed mid-response."], 1, runtime="claude-code-local")
+    assert (verdict.why, verdict.retry) == ("local_server", True)
+    assert _decide(verdict).action is Action.RESUME
+
+
+def test_a_local_models_crash_resumes_like_claudes() -> None:
+    """Nothing names it: an ``unknown`` crash after a commit, as on Claude's own model."""
+    verdict = run_failure.judge(["Segmentation fault"], 139, runtime="claude-code-local")
+    assert verdict.failure_class == "unknown" and verdict.why != "local_server"
+    assert _decide(verdict).action is Action.RESUME
+
+
 # --- whose commits -----------------------------------------------------------------------------------------------
 
 
@@ -441,3 +465,28 @@ def test_resumed_says_nothing_for_a_run_that_was_not(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, [*args, "--started", "1"])
 
     assert (result.exit_code, result.output) == (0, "")
+
+
+def test_a_resume_that_could_not_be_kept_fails_the_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No record where the run can't write: run-outcome would then show no resume, so the wrapper is told."""
+    vault = tmp_path / "vault"
+    (vault / ".scout-logs").mkdir(parents=True)
+    log = vault / ".scout-logs" / "scout.log"
+
+    def unwritable() -> object:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(run_failure, "_store_folder", unwritable)
+
+    assert run_resume.remember(vault, log, 2) is False
+    assert _record(vault, log, "--event", "resume") == 1
+
+
+def test_no_git_means_no_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(*args: object, **kwargs: object) -> object:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(run_resume.subprocess, "run", missing)
+
+    assert run_resume.commits_since(tmp_path, int(time.time()) - 60) is None
+    assert run_resume.since_of(tmp_path, run_resume.Commits(("a" * 40,), True)) == ""

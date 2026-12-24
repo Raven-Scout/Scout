@@ -7,8 +7,10 @@ audit 2026-10, row 2b). This gate runs the same matcher
 (:func:`scout.kb.outbound.check_outbound`) on the tool call's own input, so the
 check can't be skipped:
 
-  - **Which tools**: an MCP tool whose action writes (send, create, update,
-    post, comment, draft, schedule …; never get/list/search/read …). A Slack
+  - **Which tools**: every MCP tool except one whose name says it only reads
+    (:func:`is_clear_read`: its first word is get, list, search, read …, in any
+    spelling, and no other word writes). A tool with any other name is checked,
+    known or not; being checked only means its input is looked at. A Slack
     tool is checked as surface ``slack``, any other as ``connector_write``.
     Both are shared in the default policy. Every string in the input is
     checked, field by field. Queries (``connector_query``) are not gated here.
@@ -22,7 +24,8 @@ check can't be skipped:
   - **The owner's interactive sessions get a warning, not a block**: a hit
     shows a warning to the owner and to the session and lets the call go on
     (normal permission prompts still apply), with an audit row
-    (``event: privacy.outbound_warned``).
+    (``event: privacy.outbound_warned``). Tools that only act inside the desktop
+    app or draw on this screen (:data:`ON_THIS_SCREEN`) are left out.
 
 Telegram groups are checked at the source (``notify telegram`` refuses a shared
 chat with private content), not here. hooks.json finds the vault in the shell
@@ -47,29 +50,66 @@ GATE = "outbound-gate"
 MARK = f"[scout:{GATE}]"
 DEADLINE_S = 10.0  # hooks.json gives the hook 15 s; a timed-out hook lets the call through
 
-# A service prefix (`slack_read_channel`), then a read verb. Only known prefixes are skipped, so
-# `create_list` and `add_list_record` stay writes.
-_READ_ACTION = re.compile(
-    r"^(?:(?:slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence)_)?"
-    r"(?:get|list|search|read|find|fetch|query|lookup|view|describe|count)(?:_|$)",
-    re.IGNORECASE,
+# Which names are reads: ``is_clear_read`` says how the four patterns are used. hooks/prefilter.sh's
+# ``outbound_patterns`` builds the same four, character for character, and skips a clear read before Python starts;
+# its comment says what each is for.
+_SERVER = r"^mcp__([a-z0-9-]|_[a-z0-9-])+__"
+_SERVICE = "slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence"
+_MORE_SERVICES = "asana|hubspot|clickup"
+_VERB = "get|list|search|read|find|fetch|query|lookup|view|describe|count"
+_MORE_VERBS = "retrieve|aggregate|browse"
+_WRITES = "create|add|delete|remove|send|save|edit|write|insert|append|upsert|replace|modify|destroy|publish|mark"
+_AFTER_AND = (
+    "update|set|post|reply|comment|share|upload|schedule|merge|close|reopen|archive|forward|move|apply|run"
+    "|label|assign|invite|notify|trash|submit|respond|pin"
 )
-_WRITE_ACTION = re.compile(
-    r"(?:^|[_\s-])(?:send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|"
-    r"edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite)",
-    re.IGNORECASE,
+_AFTER_NOUN = "update|set|move|rename|reset|clear|execute"
+_HINTS = (
+    "send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload"
+    "|edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite"
 )
+CLEAR_READ = (
+    rf"{_SERVER}_?((({_SERVICE}|{_MORE_SERVICES})[_-])*({_VERB}|{_MORE_VERBS})([_-][a-z0-9]+)*|related|links|info)$"
+)
+DOUBT = (
+    rf"{_SERVER}(.*[_-])?(({_WRITES})|({_VERB}|{_MORE_VERBS})[_-](and|or|then)|(and|or|then)[_-]({_AFTER_AND})"
+    rf"|(list|view|query|search|count)[_-]({_AFTER_NOUN})"
+    rf"|({_MORE_VERBS})[_-](.*[_-])?({_HINTS}|{_AFTER_AND}))([_-]|$)"
+)
+PLAIN = rf"{_SERVER}(({_SERVICE})_)?({_VERB})(_|$)"
+HINT = rf"{_SERVER}.*[_-]({_HINTS})"
+_CLEAR_READ, _DOUBT, _PLAIN, _HINT = (re.compile(p) for p in (CLEAR_READ, DOUBT, PLAIN, HINT))
+
+# Servers whose tools only act inside the desktop app or draw on this screen, by exact name. The owner isn't warned
+# about them; a run's call is checked like any other. A server that can type into a website, start or message a
+# session, or run a command doesn't belong here.
+ON_THIS_SCREEN = frozenset({"ccd_sidebar", "ccd_turn", "ccd_view", "ccd_window", "visualize"})
+
+
+def is_clear_read(tool_name: str) -> bool:
+    """Whether an MCP tool's name says that it only reads, however it is spelled (``list_issues``, ``ListIssues``,
+    ``list-issues``). A name nobody has seen is not a clear read, so its input is checked."""
+    name = tool_name.lower()
+    if not tool_name.isascii() or (_HINT.search(name) and not _PLAIN.search(name)):
+        return False
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", tool_name)
+    words = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", words).lower()
+    return bool(_CLEAR_READ.fullmatch(words)) and not _DOUBT.search(words)
+
+
+def stays_on_this_screen(tool_name: str) -> bool:
+    """Whether a tool's server is one of :data:`ON_THIS_SCREEN`, exactly. ``__`` separates server and tool, so a name
+    that could be cut in more than one place names no server for certain, and isn't one of them."""
+    parts = tool_name.split("__")
+    return len(parts) == 3 and parts[1] in ON_THIS_SCREEN and not parts[2].startswith("_")
 
 
 def surface_for(tool_name: str) -> str | None:
-    """The shared surface an MCP tool writes to (``slack`` or ``connector_write``), or None for a read."""
+    """The shared surface an MCP tool may write to (``slack`` or ``connector_write``), or None for a read."""
     parts = tool_name.split("__", 2)
-    if len(parts) < 3 or parts[0] != "mcp" or not parts[2]:
+    if len(parts) < 3 or parts[0] != "mcp" or not parts[2] or is_clear_read(tool_name):
         return None
-    server, action = parts[1], parts[2]
-    if _READ_ACTION.search(action) or not _WRITE_ACTION.search(action):
-        return None
-    return "slack" if "slack" in f"{server}__{action}".casefold() else "connector_write"
+    return "slack" if "slack" in tool_name.casefold() else "connector_write"
 
 
 def _strings(value: Any, field: str = "") -> Iterator[tuple[str, str]]:
@@ -181,7 +221,9 @@ def decide(payload: Mapping[str, Any], *, scheduled: bool, reader: str) -> dict[
     tool = payload.get("tool_name")
     surface = surface_for(tool) if isinstance(tool, str) else "unknown"
     if surface is None:
-        return None  # not an MCP write: nothing leaves through it
+        return None  # a clear read, or not an MCP tool: nothing leaves through it
+    if not scheduled and isinstance(tool, str) and stays_on_this_screen(tool):
+        return None  # the owner's own app or screen: nothing leaves through it
     try:
         tool_input = payload.get("tool_input")
         if not isinstance(tool, str) or not isinstance(tool_input, Mapping):

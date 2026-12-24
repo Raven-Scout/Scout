@@ -17,9 +17,7 @@ PHASES = Path(__file__).resolve().parents[3] / "phases"
 
 
 def _section(rel: str, heading: str) -> str:
-    sections = [s for s in parse_phase_file(PHASES / rel)]
-    assert len(sections) == 1
-    body = sections[0].body
+    (body,) = [s.body for s in parse_phase_file(PHASES / rel) if heading in s.body]
     start = body.index(heading)
     nxt = body.find("\n## ", start + len(heading))
     return body[start : nxt if nxt != -1 else len(body)]
@@ -29,10 +27,9 @@ RULE = ("core/git-setup.md", "## Engine Changes: Never in the Live Engine Checko
 
 
 def test_the_rule_reaches_every_scheduled_mode() -> None:
-    (sec,) = parse_phase_file(PHASES / RULE[0])
-    assert sec.requires is None
+    (sec,) = [s for s in parse_phase_file(PHASES / RULE[0]) if RULE[1] in s.body]
+    assert sec.requires is None and sec.runs_in == ["laptop"]
     assert set(sec.mode or []) == {"briefing", "consolidation", "dreaming", "research", "respond"}
-    assert RULE[1] in sec.body
 
 
 def test_the_live_engine_root_comes_from_the_engine_pointer() -> None:
