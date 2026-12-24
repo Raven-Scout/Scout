@@ -956,9 +956,12 @@ def _privacy_failed(repo: Path, env: Mapping[str, str], err: Exception) -> Findi
 
     Names the error class only: an exception's text can quote file content (a
     YAML error does). Also writes the run-health event ``privacy.check_failed``;
-    failing to write it doesn't lift the refusal.
+    failing to write it doesn't lift the refusal. :class:`~scout.kb.lint_privacy.PolicyUnreadable`
+    words its own cause without the file's text, so that one is given in full.
     """
     name = type(err).__name__
+    if name == "PolicyUnreadable":
+        name = f"{name}: {err}"
     try:
         from scout.events import append_event
 

@@ -22,6 +22,7 @@ import pytest
 from scout.kb import hook_paths
 from scout.sandbox import broker
 from scout.scripts.phase_assembly import render_template
+from tests._waits import has_text
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
 GIT_ID = {
@@ -170,7 +171,7 @@ def test_a_helper_stopped_mid_commit_leaves_nothing_staged(vault: Vault) -> None
     )  # fmt: skip
     pid_file = vault.path / ".scout-logs" / "hook.pid"
     deadline = time.monotonic() + 60
-    while not pid_file.exists() and time.monotonic() < deadline:
+    while not has_text(pid_file) and time.monotonic() < deadline:
         time.sleep(0.2)
     assert vault.git("diff", "--cached", "--name-only").strip() == "notes/t.md"  # staged, hook running
     os.killpg(proc.pid, signal.SIGTERM)  # what the drain does to the helper's group
@@ -191,7 +192,7 @@ def test_a_stopped_drain_stops_the_commit_it_was_running(vault: Vault) -> None:
     )  # fmt: skip
     pid_file = vault.path / ".scout-logs" / "hook.pid"
     deadline = time.monotonic() + 60
-    while not pid_file.exists() and time.monotonic() < deadline:
+    while not has_text(pid_file) and time.monotonic() < deadline:
         time.sleep(0.2)
     hook_pid = int(pid_file.read_text().strip())
     proc.send_signal(signal.SIGTERM)  # what the wrapper's watchdog does

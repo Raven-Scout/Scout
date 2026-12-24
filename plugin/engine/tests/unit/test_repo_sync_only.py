@@ -169,7 +169,7 @@ def test_labels_do_not_depend_on_the_key() -> None:
     text = "---\nvisibility: normal\n---\nBody.\n"
     plain, scoped = policy_from_overlay({}), policy_from_overlay({"sync_only": ["notes/**"]})
     assert classify(HOME, text, plain) == classify(HOME, text, scoped)
-    assert CLASSIFIER_VERSION == 7  # sync_only never bumped it; 7: unaccepted agent notes
+    assert CLASSIFIER_VERSION == 10  # sync_only never bumped it
 
 
 # ----- link: what goes up ------------------------------------------------------------------
@@ -904,3 +904,35 @@ def test_repo_sync_labels_an_uppercase_md_note_by_its_frontmatter() -> None:
         for rel in ("knowledge-base/topics/misc/plan.md", "knowledge-base/topics/misc/Plan.MD")
     }
     assert labels == {"private"}
+
+
+@pytest.mark.parametrize(
+    ("rel", "stays"),
+    [
+        (".scout-state/schedule.yaml", False),
+        (".scout-state/Schedule.yaml", True),  # a file let out is let out under its own name only
+        (".Scout-State/id-map.json", True),
+        ("Trading/plan.md", True),
+        ("notes/cafe\u0301/menu.md", True),
+        ("notes/other/menu.md", False),
+        ("notes/dra\u00dft.md", True),  # "?" stands for one character of the name on disk
+        ("notes/dra\ufb01t.md", True),
+        ("notes/DRA\u00dfT.md", True),
+        ("notes/draft.md", True),
+        ("notes/drat.md", False),
+    ],
+)
+def test_the_label_and_the_sync_agree_on_another_spelling(rel: str, stays: bool) -> None:
+    policy = policy_from_overlay({"local_only_add": ["trading/**", "notes/caf\u00e9/**", "notes/dra?t.md"]})
+    assert classify(rel, None, policy).local_only is stays
+    assert rs.LocalOnlyRules.build([policy], ()).local_only(rel) is stays
+
+
+def test_the_uploaded_policy_keeps_an_entry_that_names_a_file_in_another_spelling() -> None:
+    """The indexer labels each file again from this document, so an entry that made one private has to be in it."""
+    glob = "notes/quiet/**"
+    policy = policy_from_overlay({"visibility_defaults": [{"glob": glob, "visibility": "private"}]})
+    rules = rs.LocalOnlyRules.build([policy], ())
+    kept = [e["glob"] for e in rs.scoped_policy_json(policy, rules, ["notes/Quiet/x.md"])["visibility_defaults"]]
+    assert glob in kept
+    assert glob not in [e["glob"] for e in rs.scoped_policy_json(policy, rules, ["notes/x.md"])["visibility_defaults"]]

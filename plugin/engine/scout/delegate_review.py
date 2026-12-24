@@ -79,18 +79,23 @@ WAIT_WARNING = dt.timedelta(days=7)  # health: an item waiting longer than this
 REVIEWED = frozenset({"accepted", "rejected", "reverted"})
 WRAP = 400  # body lines are wrapped below kb-lint's strict line limit
 _LETTERS = re.compile(r"[^\W\d_]+")
+# The letters that draw as blank: the Hangul fillers and the Egyptian hieroglyph blanks.
+_BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\U00013441\U00013442")
 
 
 # ----- showing text --------------------------------------------------------------------------------
 
 
 def shown(text: str) -> str:
-    """``text`` with every character outside printable ASCII and letters as ``\\u{XXXX}`` (a newline kept)."""
+    """``text`` with every character outside printable ASCII and letters, and every letter that draws as blank, as
+    ``\\u{XXXX}`` (a newline kept)."""
     out: list[str] = []
     for ch in text:
         if ch == "\\":
             out.append("\\\\")
-        elif ch == "\n" or " " <= ch <= "~" or unicodedata.category(ch).startswith("L"):
+        elif ch == "\n" or " " <= ch <= "~":
+            out.append(ch)
+        elif ch not in _BLANK_LETTERS and unicodedata.category(ch).startswith("L"):
             out.append(ch)
         else:
             out.append(f"\\u{{{ord(ch):04X}}}")

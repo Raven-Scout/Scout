@@ -140,8 +140,8 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
     # run's model, makes the sign-in check and runs the pre-session hooks (#922) and takes
     # the integrity check's start state (spec 2026-11-15 §13); the
     # session itself starts through `agent-runtime exec`; after it, the integrity check,
-    # the changes-map scan (spec 2026-11-17 §6), the connector-health roll-up and the run's
-    # cost. All against this vault.
+    # the changes-map scan (spec 2026-11-17 §6), the connector-health roll-up, the run's
+    # cost and its brain-file reads. All against this vault.
     # Once it holds the session lock, the runner starts the progress watcher in the
     # background (review of #701), so its call lands anywhere among the others.
     lines = calls.read_text(encoding="utf-8").splitlines()
@@ -168,8 +168,13 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
         f"{vault} connector-health-report",
     ]
     run_type = {"dreaming-nightly": "dreaming", "research": "research"}.get(slot, slot)
-    assert len(lines) == 10 and lines[9].startswith(f"{vault} budget record-run {run_type} --name scout-{slot}-")
+    assert len(lines) == 11 and lines[9].startswith(f"{vault} budget record-run {run_type} --name scout-{slot}-")
     assert lines[9].endswith(f"--cap 25 --exit-code {exit_code}")
+    # Last: which sections of its brain file the session read (#930). This stub printed no brain hash.
+    assert lines[10].startswith(
+        f"{vault} brain-reads record --vault {vault} --runner {runner_kind} --mode {slot} --name scout-{slot}-"
+    )
+    assert lines[10].endswith(f"--started {started} --runtime claude-code --brain-sha256 ")
     assert "connector-health: 2 sessions in window" in _runner_log(vault)
 
 

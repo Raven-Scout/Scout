@@ -141,6 +141,26 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/scout-tz.sh.tmpl",),
     ),
     _v(
+        "SCOUT_BRAIN_BYTES",
+        (
+            "The size in bytes of the brain file the run's session was given, stamped just before it started (#930; "
+            "`scoutctl run-start prepare`); recorded in the ledger row as `brain_bytes`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_BRAIN_SHA256",
+        (
+            "The SHA-256 of that brain file (#930; `scoutctl run-start prepare`); recorded in the ledger row as "
+            "`brain_sha256`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_BROKER_DRAIN_WATCHDOG_S",
         "Seconds the retry wrapper waits for the commit broker to finish draining before it gives up.",
         default="`480`",
@@ -597,6 +617,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
     _v(
+        "SCOUT_PLUGIN_VERSION",
+        (
+            "The plugin version the run ran on (#930; `scoutctl run-start prepare`); recorded in the ledger row as "
+            "`plugin_version`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_PRERUN_REFRESH",
         "`0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run.",
         default="`1` (refresh on)",
@@ -771,6 +801,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="—",
         set_by=("runner",),
         where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_RUN_FAILURE_TIMEOUT_S",
+        "Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it.",
+        default="`60`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl", "templates/scripts/run-outcome.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_ID",
@@ -1164,6 +1201,8 @@ EXTERNAL: dict[str, str] = {
     "GIT_CONFIG_SYSTEM": (
         "git's system config file: the run gates protect the file it names, and refuse a run's command that sets it."
     ),
+    "GIT_DIR": "A repository named to git. With it set, as in a git hook, `kb lint` runs where it is.",
+    "GIT_INDEX_FILE": "The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is.",
     "GNUPGHOME": "GnuPG's folder of keys: the run gates protect it.",
     "HF_HOME": "Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it.",
     "HF_TOKEN_PATH": "Hugging Face's token file: the run gates protect the file it names.",

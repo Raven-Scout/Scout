@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from scout import health
+from tests._run_failure import PY_STATE_DIR
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
 # A hang guard, not a speed check: one slot takes 1-2 s here and 7-15 s on a GitHub macOS runner, and four runs hit
@@ -34,18 +35,22 @@ RUN_TIMEOUT_S = 300
 SLOT = "morning-briefing"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-# Runs this checkout's engine for `scoutctl budget …` and the integrity check's `sandbox snapshot|verify`;
+# Runs this checkout's engine for `scoutctl budget …`, `run-failure …` and the integrity check's `sandbox …`;
 # answers `agent-runtime resolve` as an engine with no runtime set does (else the run records a resolve fallback,
 # which health reports: #652 S7); records every other call.
-SCOUTCTL_STUB = """#!/usr/bin/env python3
+SCOUTCTL_STUB = (
+    """#!/usr/bin/env python3
 import json, os, sys
-if sys.argv[1:3] == ["agent-runtime", "resolve"]:
+"""
+    + PY_STATE_DIR
+    + """if sys.argv[1:3] == ["agent-runtime", "resolve"]:
     print("claude-code")
-if sys.argv[1:2] == ["budget"] or sys.argv[1:3] in (["sandbox", "snapshot"], ["sandbox", "verify"]):
+if sys.argv[1:2] in (["budget"], ["run-failure"]) or sys.argv[1:3] in (["sandbox", "snapshot"], ["sandbox", "verify"]):
     os.execv({python!r}, [{python!r}, "-m", "scout.cli", *sys.argv[1:]])
 with open({calls!r}, "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 """
+)
 
 # The session: count it, print the weekly-limit message into the run log, fail.
 SESSION_STUB = """#!/bin/bash

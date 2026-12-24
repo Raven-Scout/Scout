@@ -24,6 +24,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner, Result
 
+from scout import safe_write
 from scout.cli import app
 from scout.kb import read as kb_read
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
@@ -404,14 +405,19 @@ def test_index_makes_a_warm_listing_read_nothing(own_vault: Path, monkeypatch: p
     index = own_vault / ".scout-cache" / kb_read.INDEX_FILENAME
     assert index.is_file()
     opened: list[str] = []
-    real_open = Path.open
 
-    def spy(self: Path, *a: Any, **k: Any) -> Any:
-        if self.suffix == ".md":
-            opened.append(str(self))
-        return real_open(self, *a, **k)
+    def watch(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
-    monkeypatch.setattr(Path, "open", spy)
+        def spy(path: Path, *a: Any, **k: Any) -> Any:
+            if path.suffix == ".md":
+                opened.append(str(path))
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    watch(Path, "open")
+    watch(safe_write, "open_read")
     warm = kb_read.visible_files(own_vault, "owner")
     monkeypatch.undo()
     assert opened == []
