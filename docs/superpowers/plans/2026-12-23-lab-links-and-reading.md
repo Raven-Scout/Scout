@@ -203,7 +203,7 @@ def test_a_partial_reader_gets_no_link_to_a_private_evidence_note(vault):
 
 **Files:**
 - Modify: `scout/lab/ops.py` (`question_answer`, `evidence_add`, `timeline_add`, `propose`), `scout/lab/cli.py` (the matching commands), `scout/lab/lint.py`
-- Test: `test_lab_ops.py`, `test_lab_cli.py`, and the existing Lab lint test file
+- Test: `test_lab_ops.py`, `test_lab_cli.py`, `test_lab_lint.py`
 
 **Interfaces:**
 - Consumes: Task 1; `migration._classified(vault, rels) -> dict[str, str]`.
@@ -289,7 +289,7 @@ def test_lint_warns_on_a_private_evidence_row_in_a_normal_thread(vault_with_priv
 **Files:**
 - Create: `scout/lab/backfill.py`
 - Modify: `scout/lab/cli.py` (`sources_app` with `backfill`), `scout/kb/live_run.py:685` (`_lab_owner_verb`)
-- Test: `test_lab_backfill.py`, and the test file that already covers `_lab_owner_verb`
+- Test: `test_lab_backfill.py`, `test_hooks_write_gate.py`
 
 **Interfaces:**
 - Consumes: Task 1; `git_io.git(repo, *args, check=False)`; `ops.lab_lock`, `ops._write_files`, `ops.refuse_in_a_run`; `migration._classified`.
@@ -316,7 +316,7 @@ def test_lint_warns_on_a_private_evidence_row_in_a_normal_thread(vault_with_priv
 
 - [ ] **Step 2: Run** `ENGINE_TEST tests/unit/test_lab_backfill.py`. Expected: FAIL, no module.
 - [ ] **Step 3: Implement.** The adding commit is the oldest of `git log --format=%H -S"### <stamp> · research run" -- <timeline>`; its notes come from `git show --name-only --format= <sha>`. The command prints one line per entry (`<slug>  <stamp>  <notes, or why not>`), then `N to write, N with no match, N with too many`, then `Nothing changed. Add --apply to write.`
-- [ ] **Step 4: Run the same command, plus the hook's test file.** Expected: PASS.
+- [ ] **Step 4: Run the same command, plus** `tests/unit/test_hooks_write_gate.py`. Expected: PASS.
 - [ ] **Step 5: Check the whole engine:** `ENGINE_TEST tests/`, then ruff and mypy as CI runs them. Add `plugin/changelog.d/lab-links.added.md`. Expected: all pass.
 - [ ] **Step 6: Commit** `feat(lab): backfill sources for past findings`.
 
@@ -418,7 +418,7 @@ nonisolated enum LabLinkRoute: Equatable, Sendable {
   - `LabListView` calls `knowledgeBaseService.load()` on appear, and sets both `\.openKBNote` and `\.kbWikilinkHandler` for its whole subtree, so every link takes one route.
   - `LabThreadView` uses `openKBNote` wherever it called `appState.requestOpenKBNote`.
   - In the pane, `KBEditorView` gets `onOverview:` back, `onOpenLab: nil`, `onNavigate:` the same route, `onConnections: appState.requestKBConnections`.
-- [ ] **Step 5: Run the same command, plus** `KBLabReadOnlyTests` and `KBInlineEditDraftTests`. Expected: PASS.
+- [ ] **Step 5: Run the same command, plus** `KBLabReadOnlyWriterTests` and `KBInlineEditDraftTests`. Expected: PASS.
 - [ ] **Step 6: Commit** `feat(app): read a finding's notes inside the Lab`.
 
 ### Task 9: "Used in the Lab" on notes
