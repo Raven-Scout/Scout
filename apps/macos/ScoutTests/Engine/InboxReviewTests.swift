@@ -390,6 +390,16 @@ struct InboxReviewTests {
         #expect(svc.researchFailed && svc.researchMessage?.hasPrefix("Nothing was accepted") == true)
     }
 
+    /// The engine lists a note whose file it can't read with no hash, and says in its text what to check.
+    @Test func aNoteTheEngineCouldNotReadSaysSoOnAccept() async throws {
+        let runner = try researchRunner()
+        let svc = service(runner)
+        await svc.loadResearch()
+        #expect(await svc.acceptResearch(try Self.note(Self.first, ["sha256": ""])) == .failed)
+        #expect(runner.calls(to: "scoutctl") == [Self.researchRead])
+        #expect(svc.researchFailed && svc.researchMessage?.contains("Scout can't read this note") == true)
+    }
+
     @Test func rejectingResearchSaysSoWithoutTheGitCommand() async throws {
         let runner = try researchRunner()
         let svc = service(runner)

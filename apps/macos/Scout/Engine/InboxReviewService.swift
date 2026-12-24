@@ -171,7 +171,10 @@ final class InboxReviewService: ObservableObject {
     @discardableResult
     func acceptResearch(_ note: InboxReview.Research) async -> ResearchOutcome {
         guard InboxReview.isSHA256(note.sha256) else {
-            researchMessage = "Nothing was accepted: the engine didn't say which text of the note you read."
+            // No hash: the engine couldn't read the note's file, and its text says why.
+            researchMessage = note.sha256.isEmpty
+                ? "Nothing was accepted: Scout can't read this note. What it shows says what to check."
+                : "Nothing was accepted: the engine didn't say which text of the note you read."
             researchFailed = true
             return .failed
         }
