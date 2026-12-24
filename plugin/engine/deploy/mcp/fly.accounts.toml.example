@@ -7,7 +7,7 @@ primary_region = "ewr"
 [build]
   dockerfile = "Dockerfile"
   [build.args]
-    SCOUT_REF = "v0.18.39" # a release tag: `stable` moves, and going back needs a name that doesn't
+    SCOUT_REF = "v0.18.40" # a release tag: `stable` moves, and going back needs a name that doesn't
 
 [processes]
   app = "accounts"

@@ -17,7 +17,7 @@ scheduled runs for anyone, and as set up here it is read-only: agents can't prop
 | HTTPS | a host that provides it, or a reverse proxy in front of `127.0.0.1:8080` |
 | A mirror per person | the private GitHub repository their Scout pushes with `scoutctl delegate sync` |
 | A GitHub token per mirror | fine-grained, **Contents: read** on that one repository, made by its owner |
-| A release tag | v0.18.39 or later, the first with accounts |
+| A release tag | v0.18.39 or later, the first with accounts. Letting people sign in needs v0.18.40 |
 
 The person who runs the machine can read every note on it, as plain files. Each owner should know that before they
 hand over a token, and can take it back by deleting the token on GitHub.
@@ -35,7 +35,8 @@ makes it run `accounts.sh`, which is `scout-mcp-accounts` inside the container.
 | The notes | `/srv/scout/vaults/<account>` | cloned again from GitHub |
 
 `scout-mcp-accounts` clones each mirror (with git set to check out no symlinks), updates them every ten minutes
-(`SCOUT_MIRROR_REFRESH`, in seconds) and serves them. While something is missing it waits and logs what, so there is
+(`SCOUT_MIRROR_REFRESH`, in seconds) and serves them. After a restart it serves the copies on disk at once and
+updates them behind it. While something is missing it waits and logs what, so there is
 always a running container to put it right in.
 
 ## Set it up
@@ -55,7 +56,7 @@ From `plugin/engine/deploy/mcp/` in a clone of this repository:
 2. Start it, then clone the mirrors:
 
    ```bash
-   export SCOUT_REF=v0.18.39
+   export SCOUT_REF=v0.18.40
    docker compose -f compose.accounts.yaml up -d --build
    docker compose -f compose.accounts.yaml exec -T scout-mcp scout-mcp-accounts sync
    ```
@@ -147,7 +148,7 @@ list of which account reads which mirror. It holds no token and no notes.
    refuses a data folder that already has one.
 3. **Revoke again whatever you revoked after that backup was made.** An older accounts file brings those tokens back.
 
-Try a restore on another machine before you invite anyone, and after you change this setup.
+Try a restore on another machine before you give anyone a token, and after you change this setup.
 
 ## Updating, and going back
 
@@ -179,7 +180,7 @@ Measured on a 4-core machine: twelve accounts, ten of them with 2,000 made-up no
 | Ten people's first searches at the same moment | the last answered after about 20 seconds: four calls run at once, for everyone |
 
 A shared CPU will be slower. Past about 25 people, or with much larger vaults, start with 2 GB and look at the timings
-in the log. One person's slow searches can hold up another's; there is no limit per account yet.
+in the log.
 
 ## Cost
 
@@ -221,8 +222,8 @@ will really be built, a real mirror, Fly.io, HTTPS and a real client are all sti
 
 ## Still open
 
-- **People signing in** instead of holding a token is #1210. It adds a `sign_in` block to the accounts file and a
-  Python package to the image; nothing here has to change for it.
+- **[Letting people sign in](mcp-server.md#let-people-sign-in)** instead of holding a token: the image has the package
+  it needs, but nobody has tried it with this setup.
 - **Refusing a clone that checks out symlinks** is #1208. The clones made here already pass.
 - **Proposing changes** needs an inbox clone per account that can push. The image has no SSH client and the script
   sets up no inbox, and a proposal that hasn't been pushed would have to be in the backup.

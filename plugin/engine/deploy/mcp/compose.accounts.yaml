@@ -1,11 +1,11 @@
 # Several people's mirrors on one machine that runs Docker: docs/hosting.md. From this folder:
-#   SCOUT_REF=v0.18.39 docker compose -f compose.accounts.yaml up -d --build
+#   SCOUT_REF=v0.18.40 docker compose -f compose.accounts.yaml up -d --build
 # Put HTTPS in front of 127.0.0.1:8080. No secret goes in this file: they are in ./secrets, which git ignores.
 name: scout-mcp
 services:
   scout-mcp:
     # One tag per release, so the last one is still here to go back to. A branch or `stable` moves; a release doesn't.
-    image: scout-mcp:${SCOUT_REF:?set SCOUT_REF to a release tag such as v0.18.39}
+    image: scout-mcp:${SCOUT_REF:?set SCOUT_REF to a release tag such as v0.18.40}
     build:
       context: .
       args:

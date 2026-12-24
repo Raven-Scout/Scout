@@ -10,9 +10,11 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,6 +137,39 @@ def test_apply_keeps_the_old_file_unless_the_new_one_loads(host: Host) -> None:
     assert live.read_bytes() == before and [p.name for p in live.parent.iterdir()] == ["accounts.yaml"]
     host.ok("check")
     assert host.run("check", "-1").returncode == 1  # every sync is older than that
+
+
+def test_a_restart_serves_the_last_copies_while_github_hangs(host: Host) -> None:
+    host.ok("sync")
+    host.ok("apply", stdin=host.accounts())
+    served, fetching = host.root / "served", host.root / "fetching"
+    shims = host.root / "slow"
+    shims.mkdir()
+    engine, real_git = host.root / "bin/scoutctl", shutil.which("git")
+    (shims / "scoutctl").write_text(
+        "#!/bin/sh\n"
+        f'[ "$2" != serve ] || {{ echo "$*" >"{served}.new"; mv "{served}.new" "{served}"; exec sleep 60; }}\n'
+        f'exec "{engine}" "$@"\n'
+    )
+    (shims / "git").write_text(
+        f'#!/bin/sh\ncase " $* " in *" fetch "*) : >"{fetching}"; exec sleep 60 ;; esac\nexec "{real_git}" "$@"\n'
+    )
+    for shim in shims.iterdir():
+        shim.chmod(0o755)
+    env = {**host.env, "SCOUT_MCP_DATA": str(host.data), "PATH": f"{shims}{os.pathsep}{host.env['PATH']}"}
+    server = subprocess.Popen(
+        [str(SCRIPT), "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+    )
+    try:
+        deadline = time.monotonic() + 40
+        while not (served.exists() and fetching.exists()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert fetching.exists(), "it never tried to update a mirror"
+        assert served.exists(), "the server waited for a mirror to update"
+        assert f"--accounts {host.data}/config/accounts.yaml" in served.read_text()
+    finally:
+        os.killpg(server.pid, signal.SIGKILL)  # the server, the sync loop and its git
+        server.wait()
 
 
 def _tar(names: dict[str, bytes], link: str | None = None) -> bytes:

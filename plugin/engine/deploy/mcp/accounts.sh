@@ -189,13 +189,15 @@ serve() {
   wait_for lacks_setup
   # Nothing else runs yet, so a git lock in a clone is one a killed container left behind.
   find "$data/vaults" -path '*/.git/*' -name '*.lock' -type f -delete
-  sync || say "not every mirror synced; serving the copies there are"
+  # The clones already on disk are served while they update, so a slow or unreachable GitHub keeps nobody waiting.
   (
-    while sleep "${SCOUT_MIRROR_REFRESH:-600}"; do
-      "$0" sync || true
+    while :; do
+      "$0" sync || say "not every mirror synced; the last copies are served"
+      sleep "${SCOUT_MIRROR_REFRESH:-600}"
     done
   ) &
-  wait_for lacks_accounts # the engine refuses the whole file for one account it can't load
+  # The engine refuses the whole file for one account it can't load, such as one whose first clone isn't done.
+  wait_for lacks_accounts
   exec scoutctl mcp serve --host 0.0.0.0 --port "${PORT:-8080}" --accounts "$accounts"
 }
 
