@@ -334,11 +334,19 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   (from the last hour) to use instead. `listing_age_s` in the answer says how many seconds old the list is: a note
   added since isn't found, and every note returned is read and labelled again first. Only the owner's own agent
   (`profile: owner`, trusted) is answered this way; for any other agent each search lists the vault itself.
-- Search uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python otherwise, which is
-  much slower on a large vault. The server says at startup when `rg` is missing.
+- The owner's own agent is answered from a word index, which Scout makes and keeps up during searches: there is
+  nothing to set up. The first search after an upgrade has every note to index, so on a slow computer it may answer
+  `partial: true`; the server goes on by itself and later searches read only the notes that changed. The index is one
+  file per vault and agent in `~/.local/state/scout/scout-note-index/`, readable by the owner alone. It holds the
+  words of the notes that agent may see (which note, which position, not the text), and deleting it is always safe.
+  Any other agent's search reads the notes in its scope, as does every search when Python's SQLite is older than 3.43.
+- A search that reads the notes uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python
+  otherwise, which is much slower on a large vault. The server says at startup when `rg` is missing.
 - The server's log has one line per call: tool, agent, a few safe arguments (scope, limit), outcome, and
   where the time went, for example
   `call search duet scope=all limit=10: ok in 2140ms (labels 1650ms, grep 410ms, read 30ms; files=3204 reread=3204 index=other-engine:0.18.26 grep=rg searched=3204; results=10)`.
+  With the word index the line has `words=index indexed=3` instead of `grep`: `indexed` is how many notes were read
+  again. The server also logs `indexed 1200 notes in …` when it has gone on by itself.
   `reread` near `files` means the privacy index was thrown away; `index` says why (`missing`,
   `other-engine:<version>` when scheduled runs and the server are different engine versions, `other-policy`
   after a privacy change). It never logs the words searched for or a note's path. A search from the kept list

@@ -250,7 +250,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "search",
         "title": "Search Scout",
         "description": "Find the notes in the owner's Scout knowledge base that best match some plain words "
-        "(not a regex), best first: canonical project, person and topic notes outrank logs and archives. Each "
+        "(not a regex), best first: the page about a thing before the pages that mention it, and canonical project, "
+        "person and topic notes before logs and archives. Each "
         "result has its path, title, freshness and up to three matching lines. Follow up with `get`. A search "
         "that runs out of time answers with what it found so far: `partial` is then true and `searched_notes` "
         "says how many of `notes_in_scope` it read (canonical notes first), so the answer isn't exhaustive; "
