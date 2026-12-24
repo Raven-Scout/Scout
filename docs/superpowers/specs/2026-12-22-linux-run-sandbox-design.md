@@ -1,9 +1,10 @@
 # A run sandbox for Linux
 
-Status: **draft for the owner's approval** (2026-12-22). Design only: no engine code. It follows Phase 1c (spec
-`2026-11-15-run-write-sandbox-design.md`), the run brokers (spec `2026-11-16-run-brokers-design.md`) and the
-backend interface (#946, #1065: `scout/sandbox/backend.py`). It replaces §9 of the 1c spec, and answers the Linux
-part of the note-read spike (#1089).
+Status: **approved by Jordan 2026-12-24** (every §12 recommendation, with the three changes listed there), and
+corrected the same day where building steps 1 to 4 showed something else. Design only: no engine code in this PR. It
+follows Phase 1c (spec `2026-11-15-run-write-sandbox-design.md`), the run brokers (spec
+`2026-11-16-run-brokers-design.md`) and the backend interface (#946, #1065: `scout/sandbox/backend.py`). It replaces
+§9 of the 1c spec, and answers the Linux part of the note-read spike (#1089).
 
 ## 1. The short version
 
@@ -24,7 +25,7 @@ replaced a protected file during the run. The allowlist refused both.
 through the broker and finished normally inside the view. 32 of 34 attempts to change what decides Scout's gates
 were refused. The two that weren't have one cause: Linux can't refuse a *name* everywhere (§6.4).
 
-**What the owner decides** is in §12.
+**What the owner decided** is in §12.
 
 ## 2. Goals, non-goals
 
@@ -77,7 +78,8 @@ mounts) until that is tested.
 - For: covers every kind of change, chmod and xattr included, since the disk is read-only there. Hides files rather
   than refusing them. No root at run time. Packaged by the distributions, and Claude Code's own Linux sandbox uses it.
 - Against: needs unprivileged user namespaces. Ubuntu 24.04 restricts them unless the program has an AppArmor
-  profile [1], and Docker's default seccomp profile blocks them [2]. Mounts can't match names (G4).
+  profile [1] (26.04's `apparmor` package ships one for `bwrap`; 24.04's doesn't), and Docker's default seccomp
+  profile blocks them [2]. Mounts can't match names (G4).
 
 Two ways to build the view, and the test separates them:
 
@@ -101,14 +103,14 @@ An admin sets the limits once: runs under their own user, a systemd unit with `R
 profile. AppArmor comes closest to macOS: it matches names and patterns, missing ones included, and can give a
 program and its children different rules, which is G4 and G12.
 
-- For: the strongest match, and right for a server Scout itself operates.
+- For: the strongest match, and right for a dedicated server.
 - Against: needs root to install and to change. The protected list is rebuilt at every run, so either a root helper
   loads profiles or the list goes stale. AppArmor isn't on every distribution. It can't be the answer for
   "`curl … | sh` on a laptop". Not tested here: the test machine's kernel has no AppArmor.
 
-Worth adding on hosted servers later, *around* A, not instead of it.
+Worth adding on a server later, *around* A, not instead of it.
 
-| | Personal Linux install | Hosted server | Inside someone else's container |
+| | Personal Linux install | Dedicated server | Inside someone else's container |
 |---|---|---|---|
 | A2 bubblewrap view | yes, with one admin step on Ubuntu 24.04 | yes | only if the container allows user namespaces |
 | B Landlock alone | runs, but G1 fails | runs, but G1 fails | runs, but G1 fails |
@@ -210,18 +212,33 @@ On Linux **protection is per folder**: a folder is the run's or the owner's. Mos
 |---|---|
 | `knowledge-base/`, `action-items/`, `.scout-logs/`, `.scout-cache/`, `meetings/`, other note folders | writable, with protected folders inside (`from-agents/`) read-only |
 | the vault root | read-only; the files runs edit there (`inbox.md`, `knowledge-base.md`, the brain files) are editable in place |
-| `.scout-state/` | read-only, except what a run writes: `broker-queue/`, the drift files, `planning-log.jsonl` |
+| `.scout-state/` | read-only, except what a run writes: `broker-queue/`, the drift files, and `planning-log.jsonl`, `id-map.json` and `lab.lock` in place |
 | `scripts/`, `hooks/`, `.git/`, `.claude/`, the runners | read-only |
 
 A new top-level folder the owner makes is read-only to runs until the next launch, which lists the folders again.
 
+**Two state files are written in place.** `scoutctl` run by a session replaces `.scout-state/id-map.json` by rename and
+opens `.scout-state/lab.lock`, and both failed in a read-only `.scout-state/` (tested 2026-12-24: `action-items
+backfill-prefixes` and `lab comment`). They stay where they are, since other hosts sync `id-map.json` by its path. The
+view makes the two files writable, setup creates a missing one, and the engine saves the id map in place when its
+folder refuses a new file. More such files may exist: §10 item 3 is what finds them.
+
+**One instruction changes too.** Runs restore a file with `<file>.restore` and `mv`. That creates a file beside the
+target, so it fails for a file in the vault root (`DREAMING.md`), as `sed -i` does. Until it
+changes, such a restore fails with the file left as it was. Root files get a restore that writes in place from a copy in
+a temp folder, before the view is on by default (§11).
+
 **Four protected paths sit inside folders a run must be able to add files to:** the folder
 `knowledge-base/from-agents/`, and the files `action-items/render.py`, `knowledge-base/ontology/__init__.py` and
-`.scout-cache/research-history.json`. A mount needs them to exist, so setup creates each in a form its reader treats
-as absent, with a test per name. The three files keep A1's weakness: one the owner replaces *during* a run is
-writable for the rest of it (tested). The fix is to move them into owner folders; until then the post-run integrity
-check compares them with the run's start and puts them back. Any other protected path in a writable folder fails the
+`.scout-cache/research-history.json`. A mount needs them to exist, so setup creates a missing one: the first and last in a form their reader treats as absent, the two
+engine-managed files as the plugin's own copy. The three files keep A1's weakness: one the owner replaces *during* a run is
+writable for the rest of it (tested). The fix is to move them into owner folders. Any other protected path in a writable folder fails the
 check in §6.1.
+
+**Every folder on the way to such a path is a mount of its own.** Linux won't rename a mount point, but it will rename a
+folder that has one inside it. In the first build a run moved `knowledge-base/ontology/` away, mount and all, and made a
+new one with its own `__init__.py`. The check in §6.1 covers this too: a folder the macOS rules keep in place must not
+be movable. The same goes for folders above a vault that sits in a private `/tmp`.
 
 **Engine-change clones** (`~/.scout-worktrees/`) are made during a run and written by it. A view is fixed at launch,
 so they stay off on Linux at first: the broker refuses the clone, and the run describes the change instead, as it did
@@ -242,13 +259,21 @@ its own folder. That removes most in-place root files. This design works with ei
 ### 6.4 Names inside writable folders
 
 macOS refuses `.git/hooks/…`, `.git/config`, `.claude/` and `.mcp.json` at any depth. Here a run could create
-`knowledge-base/x/.claude/settings.json`. Nothing that decides Scout's gates reads that file, since a scheduled run
-starts at the vault root. The owner's own session started in that folder might. So:
+`knowledge-base/x/.claude/settings.json`. No scheduled run reads that settings file, since it starts at the vault root;
+the owner's own session started in that folder does. A *skill* in a nested
+`.claude/skills/` reaches further: Claude Code loads it in a session started above, once Claude works on files there
+[5]. Scheduled runs block the Skill tool; the owner's sessions don't. So the whole of `.claude/` counts, not only its
+settings, and so do nested git repositories:
 
-- existing ones are mounted read-only at launch;
-- after the run, before its lock is released, the wrapper looks through the writable folders for new ones, moves
-  them to a quarantine folder in the owner's state, records `integrity: restored` and turns health red. This joins
-  the post-run integrity check (1c §13), which runs outside the sandbox already;
+- the ones there at launch are the owner's: they are recorded in the owner's state and mounted read-only;
+- after the run, before its lock is released, the post-run integrity check (1c §13) looks through the writable folders
+  for new ones, links by such a name included, moves them to a quarantine folder in the owner's state, records
+  `integrity: restored` and turns health red. Nothing is deleted;
+- a run whose clean-up never happened (killed, power cut) leaves a mark in the owner's state. The next launch then
+  moves out what the record doesn't have before it builds the view: a read-only mount would keep it. If it can't be
+  moved, the run is skipped;
+- a repository the owner makes in a note folder *during* a run can't be told from the run's, so it is moved too, and
+  the log says where;
 - the hook layer still refuses them up front, as today.
 
 ### 6.5 The broker is required
@@ -275,9 +300,9 @@ can't call the backend, so it runs `scoutctl sandbox exec`, outside the sandbox,
 `bwrap`. Rules for that step:
 
 - the plan stays in the wrapper's memory and is passed by value to every attempt;
-- each writable source is opened once, before the first attempt, without following links below the vault or home,
-  and passed to `bwrap` as an open folder. A first attempt can't swap a folder for a link before the second;
-- the environment is cleaned before `bwrap` starts, because its first process is visible inside the view.
+- before each attempt it checks that every path in the plan is still there and isn't behind a link. Nothing of an earlier
+  attempt is still running then (its processes end with it), so a first attempt can't swap a folder for a link in time;
+- the environment is what the run itself gets: the runner's own variables are dropped before that.
 
 ## 7. Status, health and the other callers
 
@@ -285,7 +310,7 @@ can't call the backend, so it runs `scoutctl sandbox exec`, outside the sandbox,
 |---|---|---|
 | View built, self-test passes | `enforced` | runs; doctor says `enforced (bubblewrap)`, with what Landlock adds or can't |
 | `bwrap` is there, but the plan or self-test fails | `failed` | **the run is skipped**, health red |
-| No `bwrap`, or the system blocks user namespaces | `unavailable` | runs as today with yellow health, and the fix; skipped where the sandbox is required (§8) |
+| No `bwrap`, or the system blocks user namespaces | `unavailable` | runs as today with yellow health, and the fix (as Q1 of the 1c spec); skipped where the sandbox is required (§8) |
 | Claude Code's own Bash sandbox is on | `conflict` | as on macOS |
 
 The self-test runs the macOS one's two writes, then four more: a new file in the vault root is refused, chmod of a
@@ -293,8 +318,9 @@ protected file is refused, a hidden file can't be read, and an outside process c
 
 **Registering a Linux backend must not switch on the other callers of `backend.current()`.** The Lab, the
 note-read shadow, the `kb` calls' own profile and the gate probe's network limit each assume macOS features or pass
-SBPL. The interface gains `supports(purpose)`; Linux answers yes for runs first, then for `kb` calls and the probe
-as each is built. Until then those callers keep their no-sandbox behaviour.
+SBPL. So `current()` still says there is none on Linux, and those callers keep their no-sandbox behaviour. A run asks
+`for_run()`, and whatever is handed a run's profile (the broker's checks, the `kb` calls it makes for the run) asks
+`for_profile()`, which knows a plan from SBPL.
 
 **Other runtimes.** `sandbox_not_enforced` already refuses a non-Claude runtime outside an enforced sandbox, so
 Codex, Gemini and the local-model runtime (#1032) become possible on Linux only through this. Each needs its data
@@ -310,37 +336,20 @@ folders in the plan and its own test, as on macOS.
   Turning the restriction off for the whole system is never suggested.
 - The Landlock layer switches on by what the kernel reports, so an older kernel loses only what §6.6 lists.
 
-### 8.2 Hosted Scout
+### 8.2 A server
 
-Serving notes to agents (`mcp serve --accounts`) runs no agent, so it **doesn't need this**. Scheduled runs on a
-server do. For those:
+For scheduled runs on a machine nobody watches:
 
 1. **Required, not best effort.** A `required` setting in the owner's switch file makes `unavailable` and
    `conflict` skip the run. No yellow, no unsandboxed run.
-2. **A virtual machine, or a host that allows user namespaces.** A default Docker container isn't enough.
-3. **One system user per account.** The view separates a run from its owner's files. It isn't what separates two
-   customers: that is separate users at least, and separate machines if accounts can run arbitrary code.
-4. **Limits a laptop doesn't need:** memory, processes, disk and time per run, through systemd or cgroups. A
+2. **A virtual machine, or a host that allows user namespaces.** A default Docker container isn't enough. Tested
+   2026-12-24 (Docker 29.10, kernel 6.18): `bwrap` started only as a non-root user with both `seccomp=unconfined` and
+   `systempaths=unconfined`.
+3. **Limits a laptop doesn't need:** memory, processes, disk and time per run, through systemd or cgroups. A
    private `/tmp` in memory counts against them.
-5. **Run credentials made for the server,** that can be revoked alone, since the run must be able to read its own
+4. **Run credentials made for the server,** that can be revoked alone, since the run must be able to read its own
    agent's sign-in (§6.3).
-6. **The admin layer (approach C)** around it, once the servers are Scout's own: G4 and G12 become kernel-enforced.
-
-### 8.3 The Agnes trial
-
-There Scout's work runs on Agnes's own agent engine, not under Scout's wrapper. That engine's code wasn't read for
-this spec, so this is what Scout needs to be true, not a claim about how it works:
-
-1. **If the agent has no shell and only calls tools,** there is no process tree to sandbox, and this backend isn't
-   needed for the trial. G1, G5 and G9 become rules on the tools: which paths a write tool accepts, that `.git`,
-   Scout's settings and instructions aren't among them, and that commits are made by the host.
-2. **If any step starts a shell or a CLI,** that step needs this view, and its container has to allow user
-   namespaces. If it can't, the container itself must mount the protected folders read-only, from outside.
-3. **Either way,** the attack list (§5.2) becomes a small portable check that runs against a folder and a "run this
-   command" or "call this tool" hook. The trial passes it before its first unattended run.
-4. The vault copy there is git-hosted. The run gets no push credential; the host pushes.
-
-So the trial waits for item 3, and for the view only if it turns out to have a shell.
+5. **The admin layer (approach C)** around it: G4 and G12 become kernel-enforced.
 
 ## 9. Note reads (#1089) on Linux
 
@@ -351,21 +360,25 @@ note folders, off by default. On Linux:
   broker.
 - **Sparing the agent's process:** not possible with A or B, which apply to the agent and its children alike. So
   Linux gets the spike's no-exemption shape (its §5.3): notes read and edited through `scoutctl kb`. Approach C
-  could give the exemption on hosted servers.
+  could give the exemption on a server.
 - **Off by default** there too, after the write sandbox, and only once the KB-writing eval passes that way.
 
 ## 10. Test plan
 
 1. **Unit:** plan building from the rules; the check that no denied path is writable; every §6.2 name that setup
-   creates reads as absent; link and odd-path refusals; statuses and `supports()`.
+   creates reads as absent; link and odd-path refusals; statuses.
 2. **Kernel tests on Linux,** in CI on Ubuntu, sharing the attack list and the write-target list with the macOS
    file, so a new attack is tested on both. The job sets up the AppArmor profile the way §8.1 tells an owner to,
    and **fails, never skips,** if the view can't start.
-3. **The wrapper and a real session** against `FakeAnthropic`, with the plugin's hooks and the full `scoutctl`.
+3. **The wrapper and a real session** against `FakeAnthropic`, with the plugin's hooks and the full `scoutctl`. Every
+   `scoutctl` command the phases tell a run to use runs inside the view, and a test fails when a phase names one that
+   isn't covered.
 4. **Replay:** `scoutctl sandbox replay --platform linux` over the newest recorded scheduled runs, counts only: which
    calls would be refused on Linux and not on macOS. It decides the final writable and read lists. The gate is zero
-   refusals without a replacement.
-5. **The e2e container harness** covers "no user namespaces": status `unavailable`, and a skip when required.
+   refusals without a replacement. It is a lower bound: it reads the paths a command names, and can't see what
+   `scoutctl` writes by itself (it reported no writes for the two commands of §6.2). Item 3 covers those.
+5. **Several days of real scheduled runs on one Linux machine,** with the owner's go-ahead, before step 5 turns it on.
+6. **The e2e container harness** covers "no user namespaces": status `unavailable`, and a skip when required.
 
 ## 11. Build order
 
@@ -373,31 +386,35 @@ Each step is its own PR.
 
 | # | Step | Size |
 |---|---|---|
-| 1 | Plan builder, the check against the rules, `supports()`; nothing uses it yet | medium |
+| 0 | The two state files in place, and the restore instruction reworded (§6.2) | small |
+| 1 | Plan builder and the check against the rules; nothing uses it yet | medium |
 | 2 | Replay for Linux over recorded runs; fix the lists | small |
 | 3 | `scoutctl sandbox exec`, self-test, wrapper, doctor and health; Linux kernel tests in CI; **off** behind the switch | large |
 | 4 | The after-run search for names (§6.4) | small |
-| 5 | `install.sh` and docs; on for new Linux installs | small |
-| 6 | The `required` setting and the portable attack check (§8.2, §8.3) | small |
+| 5 | `install.sh` and docs; on for new Linux installs, once §10 items 3 to 5 are clean | small |
+| 6 | The `required` setting (§8.2) | small |
 | 7 | Landlock layer; then other runtimes, one at a time | medium |
 
-Steps 1 and 2 change nothing a run sees, and step 2 could still change this design. The hosted beta needs none of
-this; hosted *runs* need 1 to 4 and 6. The trial's check in step 6 can be built first, on its own.
+Steps 0 to 4 are one PR, off behind the switch, except the restore instruction: it changes what every run reads, macOS
+included, so it goes with step 5. The replay still has to be run over recorded runs, and could still change the lists.
 
-## 12. Decisions for the owner
+## 12. Decisions (Jordan, 2026-12-24; each the recommendation)
+
+Three were approved with a change: D2 (the state files and the restore instruction, §6.2), D3 (also at launch, and the
+wider list, §6.4) and D5 (more proof than the replay, §10).
 
 - **D1. The approach.** The bubblewrap view as an allowlist, with Landlock where the kernel has it *(recommended)*;
-  or wait and do only machine-level protection for hosted servers.
+  or wait and do only machine-level protection for servers.
 - **D2. A stricter vault root on Linux.** Runs can't add files to the vault root or `.scout-state/`, and edit the
   existing root files in place *(recommended)*. The other choice is to wait for vault layout v2, so there are fewer
   such files.
 - **D3. Names inside note folders (G4).** Found and moved out after the run, health red *(recommended)*; or require
   the admin layer, which refuses them but needs root.
 - **D4. When the sandbox can't start.** A personal install runs Claude unsandboxed with yellow health, as Linux does
-  today, and hosted runs are skipped *(recommended)*; or skip everywhere, which stops existing Linux installs until
+  today, and runs are skipped where the sandbox is required *(recommended)*; or skip everywhere, which stops existing Linux installs until
   they add bubblewrap.
-- **D5. Default.** Off until the replay is clean, then on for new Linux installs, then for existing ones
-  *(recommended)*.
+- **D5. Default.** Off until the replay, the commands inside the view and the real runs are clean, then on for new
+  Linux installs, then for existing ones *(recommended)*.
 
 ## Sources
 
@@ -406,3 +423,4 @@ this; hosted *runs* need 1 to 4 and 6. The trial's check in step 6 can be built 
 - [2] Docker, "Seccomp security profiles for Docker": <https://docs.docker.com/engine/security/seccomp/>
 - [3] `landlock(7)`, caveats and the ABI table: <https://man7.org/linux/man-pages/man7/landlock.7.html>
 - [4] Claude Code, "Troubleshoot Bash sandboxing": <https://code.claude.com/docs/en/sandbox-troubleshooting>
+- [5] Claude Code, "Extend Claude with skills", nested discovery: <https://code.claude.com/docs/en/skills>
