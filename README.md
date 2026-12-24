@@ -305,7 +305,7 @@ These are the default times. You can move them, pick each run's model, or turn r
 | 08:00 weekdays · 08:30 weekends | **Morning briefing** | Reads every connected tool and the knowledge base, cross-checks them, and writes today's action items. |
 | 11:00 · 13:00 · 17:00 · 19:00 weekdays | **Consolidation** | Looks only at what changed since the last run (a reply, a merged pull request, a moved meeting) and updates the list. |
 | 14:00 weekdays | **Research** | Answers your comments in the Lab, then moves one or two of your approved research threads forward from the web, docs and your tools. |
-| 18:30 · 22:00 daily | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
+| 18:30 · 22:00 daily, and 07:00 weekends | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
 
 After each run you can get a short summary as a Slack DM or a Telegram message. Reply 👎 with a one-line fix, and the
@@ -444,7 +444,7 @@ run to a cheaper model.
 
 No. There is no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude
 under your own Claude account, and reads your tools under your own sign-ins. On top of that, the Mac app checks
-GitHub for updates once a day, and, only if you turn on sharing, the folders you choose upload to the place you link.
+GitHub for updates about once an hour while it's open, and, only if you turn on sharing, the folders you choose upload to the place you link.
 Scout's website counts page views anonymously, without cookies. See [PRIVACY.md](PRIVACY.md).
 </details>
 

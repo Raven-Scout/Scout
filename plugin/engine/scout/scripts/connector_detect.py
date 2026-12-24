@@ -1,6 +1,6 @@
 """Headless connector detection for Scout.app onboarding (spec E4).
 
-Replaces the LLM-mediated probe loop in /scout-setup: ``bash`` probes run
+Replaces an LLM-mediated probe loop: ``bash`` probes run
 directly; ``mcp_tool`` probes are answered by ``claude mcp list``, whose one
 line per server carries a status glyph. Detection is a hint the user confirms
 in the UI — anything we cannot map is ``unknown``, never ``unavailable``. A
