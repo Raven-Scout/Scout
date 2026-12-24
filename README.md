@@ -96,6 +96,9 @@ or Python. A Mac without Apple's Command Line Tools is asked to install them fir
 curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
 ```
 
+On Linux the runs are started by cron, so it has to be installed and running. If your shell then can't find `scoutctl`,
+add `~/.local/bin` to your `PATH`.
+
 Then, in Claude Code, check that everything is healthy:
 
 ```text
@@ -117,9 +120,6 @@ existing install as-is and never modifies an install it didn't create. You can [
 | **Your tools** | Connected to Claude, for example at [claude.ai/settings/connectors](https://claude.ai/settings/connectors). Any subset works. GitHub is read through its own [`gh`](https://cli.github.com) command, signed in. |
 
 ### See what it finds before you install
-
-> [!NOTE]
-> This needs a release newer than v0.18.39. Until there is one, the command answers `No such command 'try'`.
 
 One command shows what Scout finds before you connect a single tool. It reads three things already on your Mac: your
 recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and unmerged
