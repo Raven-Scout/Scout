@@ -1,6 +1,6 @@
 """`scoutctl setup` — the terminal front end of Scout's setup (spec §4.3, §4.4).
 
-Asks the questions /scout-setup used to ask, then calls `bootstrap auto`
+Asks setup's questions, then calls `bootstrap auto`
 in-process. Every outside effect goes through ``SetupDeps`` so the flow is
 tested without a vault, a terminal or a real `claude`.
 """
@@ -11,6 +11,7 @@ import io
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -185,6 +186,7 @@ class SetupDeps:
     add_custom: Callable[[dict[str, Any], dict[str, str]], dict[str, Any]]
     first_briefing_slot: Callable[[], str | None]
     has_token: Callable[[], bool]  # a long-lived Claude token is stored for scheduled runs (#267)
+    cron_missing: Callable[[], bool] = lambda: False  # Linux with no `crontab`: the schedule can't be installed
 
 
 def invoke_scoutctl(args: list[str]) -> int:
@@ -213,6 +215,10 @@ def _git_identity() -> tuple[str, str]:
         return out.stdout.strip()
 
     return get("user.name"), get("user.email")
+
+
+def _cron_missing() -> bool:
+    return sys.platform.startswith("linux") and shutil.which("crontab") is None
 
 
 def default_deps(claude_bin: str = "") -> SetupDeps:
@@ -281,6 +287,7 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
         add_custom=add_custom,
         first_briefing_slot=first_briefing_slot,
         has_token=has_token,
+        cron_missing=_cron_missing,
     )
 
 
@@ -688,6 +695,12 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
         if opts.no_jobs:
             upgrade_argv.append("--no-jobs")
         return deps.invoke([*upgrade_argv, *_auto_update_flag(opts.auto_update)])
+    if not opts.no_jobs and deps.cron_missing():
+        # Before the questions: the jobs stage would fail with the vault half made and the answers lost.
+        from scout.scripts.install_cron import NO_CRONTAB
+
+        p.say(f"Can't set up Scout yet: {NO_CRONTAB}. To set up without scheduled runs, pass --no-jobs.")
+        return 2
     install_managed_by = opts.managed_by or "claude-code"
     if plan.reason == TRY_FOLDER_REASON:
         p.say(f"Found the Scout folder `scoutctl try` started in {opts.vault}; finishing it.")
