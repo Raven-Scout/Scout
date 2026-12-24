@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 
+from scout.scripts import bootstrap_lock
 from scout.scripts.bootstrap_lock import (
     LockBusyError,
     acquire_lock,
@@ -302,3 +304,41 @@ def test_release_lock_tolerates_a_lock_that_vanished(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap_lock, "_read_lock_pid", read_then_vanish)
     release_lock(lock)  # must not raise
     assert not lock.exists()
+
+
+@pytest.mark.parametrize(
+    ("found", "held"),
+    [
+        ((60, "/Applications/Other.app/Contents/MacOS/Other"), False),
+        ((60, "/bin/bash /Users/alex/Notes/run-dreaming.sh"), True),
+        ((60, "/Users/alex/Scout/.venv/bin/scoutctl bootstrap upgrade"), True),
+        ((60, "/usr/bin/python3 -m x"), True),
+        ((3500, "/Applications/Other.app/Contents/MacOS/Other"), True),  # it started within the margin
+        (None, True),  # ps can't say
+    ],
+)
+def test_a_pid_given_to_another_program_holds_nothing(tmp_path, monkeypatch, found, held):
+    """A killed holder's PID can be given to any program; the lock then looked held for as long as that one ran."""
+    lock = tmp_path / ".scout-session.lock"
+    lock.write_text(str(os.getpid()))
+    written = time.time() - 3600
+    os.utime(lock, (written, written))
+    monkeypatch.setattr(bootstrap_lock, "_process_age_and_command", lambda _pid: found)
+    assert is_lock_held_by_live_pid(lock) is held
+    if held:
+        with pytest.raises(LockBusyError):
+            acquire_lock(lock)
+    else:
+        acquire_lock(lock)
+        assert time.time() - lock.stat().st_mtime < 60
+
+
+def test_ps_gives_a_process_age_and_command():
+    age, command = bootstrap_lock._process_age_and_command(os.getpid())
+    assert 0 <= age < 86400 and "python" in command.lower()
+    assert bootstrap_lock._process_age_and_command(999999) is None
+
+
+def test_the_runners_judge_a_reused_pid_by_the_same_margin():
+    template = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "scout-lock.sh.tmpl"
+    assert f"LOCK_REUSED_MARGIN_SECS={bootstrap_lock._REUSED_MARGIN_S}\n" in template.read_text(encoding="utf-8")

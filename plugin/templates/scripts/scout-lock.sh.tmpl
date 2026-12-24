@@ -94,7 +94,8 @@ unset SCOUT_BRAIN_SHA256 SCOUT_BRAIN_BYTES SCOUT_PLUGIN_VERSION
 # follows its protocol (#331):
 #   - The lock is created atomically. noclobber (`set -C`) opens it with
 #     O_EXCL, so a runner never truncates a lock someone else holds.
-#   - A lock is only ever removed for a dead (or reaped) PID, and only under
+#   - A lock is only ever removed for a dead (or reaped) PID, or one another
+#     program was given since (_scout_pid_reused), and only under
 #     the O_EXCL <lock>.takeover guard, after re-reading the PID under it.
 #     Everyone removing a lock not their own takes the guard first, and
 #     nobody can create the lock while the old one occupies the path, so a
@@ -154,6 +155,9 @@ SCOUT_RUN_MARKED=0
 # A guard older than this was left by a process that died inside the guarded
 # section; it is safe to clear. Matches bootstrap_lock._GUARD_ABANDONED_S.
 LOCK_GUARD_ABANDONED_SECS=30
+# How long after the lock was written a live process with its PID must have started to be another program that was
+# given a dead holder's PID (_scout_pid_reused). Matches bootstrap_lock._REUSED_MARGIN_S.
+LOCK_REUSED_MARGIN_SECS=300
 
 # A busy lock is waited for, not skipped (#218 generation 1): the dispatcher has
 # already stamped the slot as fired, so an immediate skip loses the slot.
@@ -531,6 +535,26 @@ _scout_pid_alive() {
     [ "$1" -gt 0 ] 2>/dev/null && { kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1; }
 }
 
+_scout_pid_reused() {
+    # 0 when the live process $1 can't be the holder that wrote its PID in the lock: that holder is gone and the
+    # system gave its PID to another program. Two things must both hold, or the process counts as the holder: it
+    # started more than LOCK_REUSED_MARGIN_SECS after the lock was written, and its command line names nothing that
+    # takes this lock (a runner, scoutctl, any python). The start time alone could be wrong after the clock was set.
+    # The same rule as bootstrap_lock._pid_reused.
+    local mtime line etime command now
+    mtime=$(_scout_mtime "$LOCK_FILE")
+    _scout_uint "$mtime" || return 1
+    line=$(ps -ww -o etime= -o command= -p "$1" 2>/dev/null) || return 1
+    read -r etime command <<<"$line" || true
+    case "$command" in
+        '' | *[Ss][Cc][Oo][Uu][Tt]* | *run-dreaming.sh* | *run-research.sh* | *run-respond.sh* | *[Pp]ython*) return 1 ;;
+    esac
+    [[ "$etime" =~ ^(([0-9]+)-)?(([0-9]+):)?([0-9]+):([0-9]+)$ ]] || return 1
+    now=$(date +%s)
+    [ $(( now - (10#${BASH_REMATCH[2]:-0} * 86400 + 10#${BASH_REMATCH[4]:-0} * 3600 \
+        + 10#${BASH_REMATCH[5]} * 60 + 10#${BASH_REMATCH[6]}) - mtime )) -gt "$LOCK_REUSED_MARGIN_SECS" ]
+}
+
 _scout_pgid_of() {
     # The process group id of a PID; nothing if it cannot be read.
     local pgid
@@ -823,7 +847,7 @@ _scout_release_lock() {
 
 # One try at the lock: 0 if it is now ours, 1 if someone else holds it.
 _scout_lock_try() {
-    local _lock_attempt lock_mtime lock_age stale_mode
+    local _lock_attempt lock_mtime lock_age stale_mode reused
     # Two attempts: recover a dead or wedged holder at most once, then retry the
     # atomic create. Any other conflict means another session holds the lock.
     for _lock_attempt in 1 2; do
@@ -837,7 +861,11 @@ _scout_lock_try() {
         if [ -z "$LOCK_PID" ] || [ "$_lock_attempt" = 2 ]; then
             break
         fi
-        if _scout_pid_alive "$LOCK_PID"; then
+        reused=""
+        if _scout_pid_alive "$LOCK_PID" && _scout_pid_reused "$LOCK_PID"; then
+            reused="; another program has its PID now"
+        fi
+        if [ -z "$reused" ] && _scout_pid_alive "$LOCK_PID"; then
             # Lock age is wall-clock time and only ever logged: it counts host
             # sleep, so it never decides a reap (#466). The lock's mtime also
             # ties the progress samples to this holder.
@@ -882,7 +910,7 @@ _scout_lock_try() {
                 # A runner releases its lock on EXIT; only a crash or a kill
                 # leaves it behind, so record which (#595).
                 stale_mode=$(head -n 1 "$LOCK_RUN" 2>/dev/null || true)
-                echo "Session PID $LOCK_PID (${stale_mode:-no run marker}) died without releasing the session lock (a crash, or killed) -- found by $MODE at $(date)" >> "$LOG_DIR/failures.log"
+                echo "Session PID $LOCK_PID (${stale_mode:-no run marker}) died without releasing the session lock (a crash, or killed$reused) -- found by $MODE at $(date)" >> "$LOG_DIR/failures.log"
                 rm -f "$LOCK_RUN" "$LOCK_ALIVE"
                 rm -f "$LOCK_FILE"
             fi
