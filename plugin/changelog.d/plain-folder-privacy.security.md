@@ -9,11 +9,13 @@
 - `scoutctl repo sync` keeps home everything a `local_only_add` entry takes in, whatever `sync_only` lists and
   whether or not Agnes can be told the entry. A delegate's mirror does the same.
 - **If your `privacy:` block names a folder without `/**`, its files may be labelled more strictly after this update.**
-  The next sync takes any that are now kept home off Agnes's current files. What was uploaded before stays in the
-  history there; for a clean start, run `scoutctl repo unlink --delete-remote`, then link again. The README says how each form of a path is
+  The next sync takes any that are now kept home off Agnes's current files. The README says how each form of a path is
   read.
 - A note whose header nests lists or maps more than 49 deep, contains itself through an alias, or uses a list or map
   as a key is now unparseable, so private (`engine/scout/yaml_safe.py`). Its own map is level 1, and an alias counts
   as what it repeats, where it is used. Ordinary anchors and aliases read as before.
+- The names and aliases of a private note are protected even when its header can't be read
+  (`engine/scout/kb/{outbound,privacy,shared_reads}.py`), and so is the shared note a `source:` names.
+- An update that changes how notes are classified makes a delegate's mirror due, with no new commit in the vault.
 - The classifier version goes to 11, so cached labels rebuild, and `privacy-corpus.json` gains cases for it. The
   Agnes indexer needs the new corpus and the same matching.

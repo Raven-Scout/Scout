@@ -180,7 +180,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import lru_cache
@@ -194,7 +194,16 @@ from scout import paths, safe_write
 from scout.kb.frontmatter import FENCE, frontmatter_block
 from scout.kb.lint_config import any_covers, any_match, covers, fold_path, glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
-from scout.yaml_safe import _KEY_TAGS, HeaderLoader, MergeKeyError, load_yaml, load_yaml_key, merge_key, yaml_problem
+from scout.yaml_safe import (
+    _KEY_TAGS,
+    HeaderLoader,
+    MergeKeyError,
+    load_yaml,
+    load_yaml_key,
+    merge_key,
+    readable_fields,
+    yaml_problem,
+)
 
 SCHEMA_VERSION = 1
 
@@ -1250,6 +1259,17 @@ def classifier_block(text: str) -> list[str] | None:
     if not lines or lines[0].rstrip() != FENCE:
         return None
     return frontmatter_block(lines)
+
+
+def protective_fields(text: str | None, keys: Collection[str]) -> dict[str, list[Any]]:
+    """What the header of a note whose header can't be loaded still says under ``keys``
+    (:func:`~scout.yaml_safe.readable_fields`); a header that never closes is read as far as it goes.
+
+    Only ever to hide more: the names other notes may not mention, the shared note this one was copied from. Never
+    for a note's visibility, scope, sharing or delegates, which stay what an unparseable header gives.
+    """
+    lines = (text or "").removeprefix("\ufeff").splitlines()
+    return readable_fields("\n".join(frontmatter_block(lines, require_close=False) or ()), keys)
 
 
 def header_merge_key(text: str | None) -> bool:

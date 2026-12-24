@@ -196,13 +196,18 @@ def test_the_note_is_private_and_unshared_whatever_else_it_says(body: str) -> No
 def test_the_other_header_readers_treat_it_as_unparseable() -> None:
     text = _note("name: Widget\ntitle: Widget\nsource: shared:priya@example.com:x.md\n<<: {type: topic}")
     assert note_facts(text).state == "unparseable"
-    assert outbound._frontmatter(text) == {}
     assert privacy_migrate._frontmatter(text) is None
-    assert source_values(text) == []
     assert _declared_names(text) == []
     assert split_page(text)[0] == {}
     with pytest.raises(OpFailed, match="YAML merge key"):
         _parse_block(0, ["name: Widget", "<<: {type: topic}"])
+
+
+def test_its_names_and_source_are_still_kept_from_other_notes() -> None:
+    source = "shared:priya@example.com:x.md"
+    text = _note(f"name: Widget Plan\ntitle: Widget\nsource: {source}\n<<: {{type: topic}}")
+    assert outbound._frontmatter(text) == {"name": ["Widget Plan"], "title": ["Widget"]}
+    assert source_values(text) == [source]
 
 
 def test_the_graph_gives_the_reason_and_the_line(vault: Path) -> None:
