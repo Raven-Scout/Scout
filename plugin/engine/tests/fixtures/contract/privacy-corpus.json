@@ -3100,5 +3100,491 @@
         }
       ]
     }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health/"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "Knowledge-Base/Topics/Health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/*/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "**/health/"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/healthy/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/healthy/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health",
+        "**/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/*"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health-old/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health-old/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health*"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/[old]/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/[old]/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/[old]"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "TRADING.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "TRADING.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "TRADING.md"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/TRADING.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/TRADING.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "TRADING.md"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/topics/health",
+          "visibility": "private"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/*/health",
+          "visibility": "private"
+        },
+        {
+          "glob": "knowledge-base/**",
+          "visibility": "normal"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/personal/open/garden.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/personal/open/garden.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/personal/open",
+          "visibility": "normal"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": [
+        "federation-ceiling"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_ceilings": [
+        {
+          "ceiling": "none",
+          "glob": "knowledge-base/topics/health"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": [
+        "federation-ceiling"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_ceilings": [
+        {
+          "ceiling": "org",
+          "glob": "knowledge-base/topics/health"
+        },
+        {
+          "ceiling": "none",
+          "glob": "knowledge-base/topics/**"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/topics/health",
+          "scope": "none"
+        },
+        {
+          "glob": "knowledge-base/topics/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/*/health",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        },
+        {
+          "glob": "knowledge-base/topics/**",
+          "scope": "org"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/topics/health",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "shared_files_add": [
+        "knowledge-base/topics/health"
+      ]
+    }
   }
 ]

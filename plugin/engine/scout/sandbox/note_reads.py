@@ -47,7 +47,10 @@ class Store:
 
 
 def _glob_regex(root: str, glob: str) -> str:
-    """``glob`` below ``root`` as a regex the kernel and :mod:`re` read alike: ``**`` crosses folders, ``*`` doesn't."""
+    """``glob`` below ``root`` as a regex the kernel and :mod:`re` read alike: ``**`` crosses folders, ``*`` doesn't,
+    and an entry that names a file or folder takes in what is under it (:func:`scout.kb.lint_config.covers`)."""
+    from scout.kb.lint_config import named_path
+
     out: list[str] = []
     for token in re.findall(r"\*\*/|\*\*|\*|\?|[^*?]+", glob):
         if token == "**/":
@@ -60,7 +63,8 @@ def _glob_regex(root: str, glob: str) -> str:
             out.append("[^/]")
         else:
             out.append(sbx._rx_any_case(token))
-    return f"^{sbx._rx_escape(root)}/{''.join(out)}$"
+    below = "" if named_path(glob) is None else "(/.*)?"
+    return f"^{sbx._rx_escape(root)}/{''.join(out)}{below}$"
 
 
 def _policy_stores(vault: Path, env: Mapping[str, str]) -> list[Store]:
@@ -74,9 +78,8 @@ def _policy_stores(vault: Path, env: Mapping[str, str]) -> list[Store]:
     out: list[Store] = []
     for glob in dict.fromkeys(g.strip("/") for g in globs):
         folder = glob.removesuffix("/**")
-        if not re.search(r"[*?\[]", folder):
-            kind = "subpath" if folder != glob else "literal"
-            out += [Store(POLICY, kind, form) for form in sbx._forms(str(vault / folder), env)]
+        if "*" not in folder and "?" not in folder:  # `x` keeps in what is under it, as `x/**` does
+            out += [Store(POLICY, "subpath", form) for form in sbx._forms(str(vault / folder), env)]
         else:
             out += [Store(POLICY, "regex", _glob_regex(form, glob)) for form in sbx._forms(str(vault), env)]
     return out

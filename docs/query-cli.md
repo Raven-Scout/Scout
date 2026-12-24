@@ -123,7 +123,9 @@ config, but not trusted`. `scoutctl delegate untrust duet` takes it back from th
 To demote an agent, run `untrust` as well as removing `profile: owner`: the grant stays until you do,
 and the profile would count again if it came back into the config.
 
-`never:` globs match whatever the case: `Finance/**` also hides `finance/`. A delegate id written
+`never:` globs match whatever the case: `Finance/**` also hides `finance/`. An entry whose last part has
+no wildcard names a file or a folder and hides everything under it: `finance`, `finance/` and
+`*/finance` need no `/**`. `finance/*` hides one level only. A delegate id written
 twice under `privacy.delegates`, or an entry that repeats one of its own keys, drops that agent, with
 a warning: the second value would otherwise replace the first without a word. The
 `privacy-policy.json` that goes to Agnes leaves `delegates` out, and a delegate's mirror names only

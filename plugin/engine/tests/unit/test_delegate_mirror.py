@@ -2468,3 +2468,28 @@ def test_the_mirrors_policy_document_names_no_never_glob_or_profile(vault: Path,
     doc = the_plan.policy_document().decode()
     assert json.loads(doc)["policy"]["delegates"] == {"grok-personal": {"include_private": True}}
     assert "never" not in doc and "profile" not in doc and "knowledge-base/people/**" not in doc
+
+
+@pytest.mark.parametrize("entry", ["knowledge-base/health", "knowledge-base/health/", "*/health", "**/health"])
+@pytest.mark.parametrize("key", ["local_only_add", "never", "visibility_defaults"])
+def test_an_entry_that_names_a_folder_keeps_it_out_of_the_mirror(
+    vault: Path, tmp_path: Path, key: str, entry: str
+) -> None:
+    config = vault / "scout-config.yaml"
+    data = yaml.safe_load(config.read_text(encoding="utf-8"))
+    privacy = data["privacy"]
+    if key == "local_only_add":
+        privacy[key].append(entry)
+    elif key == "never":
+        privacy["delegates"]["grok-personal"] = {"never": [entry]}
+    else:
+        privacy[key] = [{"glob": entry, "visibility": "private"}]
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _commit(vault, "knowledge-base/healthy/lunch.md", "# Lunch\n\nSoup.\n", "a neighbour")
+    _commit(vault, "knowledge-base/health/2026/knee.md", "# Knee\n\nCANARY-KNEE\n", "a note")
+
+    bare = _bare(tmp_path, "grok")
+    _link(vault, "grok-personal", bare)
+    assert "knowledge-base/healthy/lunch.md" in _head_files(bare)
+    for name, text in _all_blobs(bare).items():
+        assert "CANARY-KNEE" not in text and "/health/" not in name, name

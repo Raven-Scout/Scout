@@ -62,6 +62,10 @@ def env(tmp_path: Path) -> dict[str, str]:
         ("diary/2026/a.md", "policy"),
         ("notes/a-secretish.md", "policy"),
         ("notes/deep/a-secretish.md", None),
+        ("journal/2026/a.md", "policy"),
+        ("notes/[old]/a.md", "policy"),
+        ("notes/x/sealed/a.md", "policy"),
+        ("notes/x/sealed-off/a.md", None),
         (".scout-logs/run.log", None),
         ("action-items/today.md", None),
         ("action-items/meetings.md", None),
@@ -70,7 +74,7 @@ def env(tmp_path: Path) -> dict[str, str]:
 )
 def test_the_stores_are_the_trees_git_the_front_page_and_the_policy(vault, env, rel, kind) -> None:
     (vault / "scout-config.yaml").write_text(
-        "privacy:\n  local_only_add: ['diary/**']\n  visibility_defaults:\n"
+        "privacy:\n  local_only_add: ['diary/**', journal, 'notes/[old]/', 'notes/*/sealed']\n  visibility_defaults:\n"
         "    - {glob: 'notes/*-secretish.md', visibility: private}\n"
     )
     where, problem = note_reads.stores(vault, env)
@@ -103,6 +107,10 @@ def test_a_config_that_cant_be_decoded_is_an_unreadable_policy(vault, env) -> No
         ("**/c.md", "a/b/c.md", True),
         ("a?.md", "ab.md", True),
         ("a?.md", "a/.md", False),
+        ("a/*/b", "a/x/b/c.md", True),
+        ("a/*/b", "a/x/b", True),
+        ("a/*/b", "a/x/bc/c.md", False),
+        ("a/b*", "a/bc/c.md", False),
     ],
 )
 def test_a_policy_glob_as_a_regex(glob, path, hit) -> None:

@@ -1,0 +1,16 @@
+- **A privacy rule that keeps a file in now takes in everything under a path it names, with or without `/**`**
+  (`engine/scout/kb/{lint_config,privacy,lint_privacy}.py`, `engine/scout/repo_sync.py`,
+  `engine/scout/sandbox/note_reads.py`, `engine/scout/scripts/privacy_migrate.py`). An entry whose last segment has no
+  `*` or `?` names a file or a folder: `notes/health`, `notes/health/`, `*/health` and `**/health` keep in
+  `notes/health/knee.md`. This covers `local_only_add`, a private `visibility_defaults` entry, `shared_files_add`, a
+  delegate's `never` list, and the entries of `federation_ceilings` and `federation_defaults` that narrow a share. An
+  entry that ends in a wildcard is unchanged: `notes/*` is one level. A rule that lets a file out (a `normal` default,
+  a ceiling, a folder's scope, `allow_unscanned`) still matches only what it spells, so a folder needs `/**` there.
+- `scoutctl repo sync` keeps home everything a `local_only_add` entry takes in, whatever `sync_only` lists and
+  whether or not Agnes can be told the entry. A delegate's mirror does the same.
+- **If your `privacy:` block names a folder without `/**`, its files may be labelled more strictly after this update.**
+  The next sync takes any that are now kept home off Agnes's current files. What was uploaded before stays in the
+  history there; for a clean start, run `scoutctl repo unlink --delete-remote`, then link again. The README says how each form of a path is
+  read.
+- The classifier version goes to 11, so cached labels rebuild, and `privacy-corpus.json` gains cases for it. The
+  Agnes indexer needs the new corpus and the same matching.
