@@ -2,15 +2,13 @@
 
 Nothing here changes how a run starts. ``headless_argv`` is the runners' launch line
 (``--permission-mode auto --model M --max-budget-usd N --name R -p PROMPT``, spec G4),
-and a golden test pins it. ``classify_failure`` uses the retry wrapper's own patterns
-(``templates/scripts/claude-with-retry.sh.tmpl``), and a test reads them out of that
-file so the two can't drift.
+and a golden test pins it. ``classify_failure`` is :mod:`scout.run_failure`'s judgement, the
+one the retry wrapper and the run ledger go by.
 """
 
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,38 +26,6 @@ from scout.agent_runtimes.base import (
     RuntimeAuth,
     SandboxPaths,
 )
-
-# Copied from claude-with-retry.sh.tmpl (grep -E there; the same text is a valid
-# Python regex). test_agent_runtime_claude_code reads the template and fails if these drift.
-TRANSIENT_PATTERNS = (
-    r"socket connection was closed unexpectedly|Unable to connect to API \(ECONNRESET\)|"
-    r"Unable to connect to API \(ConnectionRefused\)|Unable to connect to API \(ENOTFOUND\)|"
-    r"Unable to connect to API \(FailedToOpenSocket\)|Can.t reach the API server|Stream idle timeout|"
-    r"Connection closed mid-response|went to sleep mid-response|529 Overloaded|^API Error: 500 |"
-    r"API Error: 403 Attention Required! \| Cloudflare|"
-    r"^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet|"
-    r"^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed|"
-    r"^(Error: )?Claude Code is still loading your organization.{1,3}s settings|"
-    r"^(Error: )?Claude Code couldn.{1,3}t load your organization.{1,3}s settings"
-    r"( \(timed out\)|: Anthropic (returned an error|asked it to retry shortly))|"
-    r"^(Error: )?Claude Code couldn.{1,3}t reach Anthropic to load your organization.{1,3}s settings"
-)
-# `agent-runtime exec`'s banner when it stops an attempt that started no session; transient only with exit 75.
-START_TIMEOUT_PATTERN = r"^=== Scout session start timeout: "
-START_TIMEOUT_EXIT = 75
-AUTH_PATTERNS = (
-    r"^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API Error: 40[13]|"
-    r"OAuth (session|token)( has)? expired|Not logged in)"
-)
-USAGE_LIMIT_PATTERN = r"limit.{0,20}resets"
-# The CLI's message when --max-budget-usd stops a session (health.py and run-outcome.sh match it too).
-BUDGET_PATTERN = r"Exceeded USD budget"
-
-_TRANSIENT_RE = re.compile(TRANSIENT_PATTERNS, re.MULTILINE)
-_START_TIMEOUT_RE = re.compile(START_TIMEOUT_PATTERN, re.MULTILINE)
-_AUTH_RE = re.compile(AUTH_PATTERNS, re.MULTILINE)
-_USAGE_LIMIT_RE = re.compile(USAGE_LIMIT_PATTERN, re.IGNORECASE)
-_BUDGET_RE = re.compile(BUDGET_PATTERN, re.IGNORECASE)
 
 # Everything Claude Code does for Scout once its hooks are proven to load. Not
 # path_deny (Scout's OS sandbox is Scout's, not the runtime's) and not
@@ -220,23 +186,23 @@ class ClaudeCode:
         return False
 
     def classify_failure(self, log_tail: str, exit_code: int) -> Failure:
-        """The retry wrapper's classification, in its order: transient, then auth, then usage limit."""
+        """:func:`scout.run_failure.judge`'s verdict, in the adapters' terms. ``log_tail`` is judged as it is: a
+        caller that has the session's transcript uses ``run_failure.judge_attempt``."""
+        from scout import run_failure
+        from scout.scripts.rate_limit_reset import find_reset
+
         if exit_code == 0:
             return Failure(FailureKind.OTHER, None, "exit 0")
-        if m := _TRANSIENT_RE.search(log_tail):
-            return Failure(FailureKind.TRANSIENT, None, m.group(0))
-        if exit_code == START_TIMEOUT_EXIT and (m := _START_TIMEOUT_RE.search(log_tail)):
-            return Failure(FailureKind.TRANSIENT, None, m.group(0))
-        if m := _AUTH_RE.search(log_tail):
-            return Failure(FailureKind.AUTH, None, m.group(0))
-        limit_lines = [line for line in log_tail.splitlines() if _USAGE_LIMIT_RE.search(line)]
-        if limit_lines:
-            from scout.scripts.rate_limit_reset import find_reset
-
-            line = limit_lines[-1]
-            return Failure(FailureKind.USAGE_LIMIT, find_reset(line, now=datetime.now(UTC).astimezone()), line)
-        if m := _BUDGET_RE.search(log_tail):
-            return Failure(FailureKind.BUDGET, None, m.group(0))
+        verdict = run_failure.judge(run_failure.own_lines(log_tail), exit_code)
+        detail = verdict.line or f"exit {exit_code}"
+        if verdict.retry:
+            return Failure(FailureKind.TRANSIENT, None, detail)
+        if verdict.why == "login_rejected":
+            return Failure(FailureKind.AUTH, None, detail)
+        if verdict.why == "usage_limit":
+            return Failure(FailureKind.USAGE_LIMIT, find_reset(detail, now=datetime.now(UTC).astimezone()), detail)
+        if verdict.why == "budget":
+            return Failure(FailureKind.BUDGET, None, detail)
         return Failure(FailureKind.OTHER, None, f"exit {exit_code}")
 
     def process_markers(self, req: RunRequest | None = None) -> ProcessMarkers:
@@ -248,15 +214,9 @@ class ClaudeCode:
 
 
 __all__ = [
-    "AUTH_PATTERNS",
-    "BUDGET_PATTERN",
     "DECLARED_CAPABILITIES",
     "FULL_CAPABILITIES",
     "MARKER_ENV",
     "MARKER_WORDS",
-    "START_TIMEOUT_EXIT",
-    "START_TIMEOUT_PATTERN",
-    "TRANSIENT_PATTERNS",
-    "USAGE_LIMIT_PATTERN",
     "ClaudeCode",
 ]

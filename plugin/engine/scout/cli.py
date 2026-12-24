@@ -343,10 +343,14 @@ def cli_sandbox_note_reads(
 ) -> None:
     """Count scheduled runs' reads of the vault's notes outside `scoutctl kb` (shadow), or stop counting (off).
 
-    Shadow refuses nothing. The counts name programs and kinds of store, never a note, and are a minimum: macOS doesn't
-    report every read, and a run can be missing altogether. While it is on, macOS's own system log on this Mac holds
-    the names of the files read; runs can't read that log. The owner only: a scheduled or engine-launched run is
-    refused (exit 2).
+    Shadow refuses nothing. For each run it saves how many reads there were, by kind of store and by file or listing,
+    along with the run's id and times, a status and fixed reasons (one can include an error's type), and the names of
+    programs installed in the Mac's usual program folders (anything else is `other`, and any Python is `python`). It
+    never saves a path, a note's name or a command.
+
+    The counts are a minimum: macOS doesn't report every read, and a run can be missing altogether. While it is on,
+    macOS's own system log on this Mac holds the names of the files read; runs can't read that log. The owner only: a
+    scheduled or engine-launched run is refused (exit 2).
     """
     import json
     import os
@@ -1655,6 +1659,43 @@ def _kb_repo(repo: Path | None) -> Path:
         return repo or paths.data_dir()
 
 
+def _to_run_broker(*, leave_out: tuple[str, ...] = (), **pinned: object) -> None:
+    """In a sandboxed run with a broker, have the broker run this kb command and exit with its code; else return.
+
+    ``pinned``: this call's parameters the broker holds fixed. In the call the broker itself runs, one that is set is
+    refused, however its arguments were spelled."""
+    import os
+
+    from scout.sandbox import kb_broker
+
+    handed = kb_broker.hand_over(os.environ, leave_out=leave_out)
+    if handed is not None:
+        raise typer.Exit(handed)
+    named = [f"--{name.replace('_', '-')}" for name, value in pinned.items() if value is not None]
+    if named and kb_broker.served(os.environ):
+        print(f"kb: {' and '.join(named)} refused in a call a run's broker runs", file=sys.stderr)
+        raise typer.Exit(2)
+
+
+def _lints_the_runs_vault(root: Path) -> bool:
+    """Whether this is a run with a broker, and ``kb lint`` of ``root`` is of its own vault, which the broker can do.
+    Not in a git hook: git names the index of the commit it is making, which may be another one, or another
+    repository's. Always in the call a broker runs, where :func:`_to_run_broker` refuses another vault."""
+    import os
+
+    from scout import paths
+    from scout.sandbox import kb_broker
+
+    if not kb_broker.wanted(os.environ):
+        return kb_broker.served(os.environ)
+    if os.environ.get("GIT_INDEX_FILE") or os.environ.get("GIT_DIR"):
+        return False
+    try:
+        return os.path.samefile(root, _kb_repo(paths.data_dir()))
+    except OSError:
+        return False
+
+
 @kb_app.command("lint")
 def kb_lint(
     staged: bool = typer.Option(
@@ -1676,18 +1717,29 @@ def kb_lint(
     from scout.kb.reader import resolve_reader
 
     root = _kb_repo(repo)
+    if _lints_the_runs_vault(root):
+        _to_run_broker(repo=repo, lossless_rev=None if lossless_rev == "HEAD" else lossless_rev)
     reader = resolve_reader(None, os.environ)
     if lossless_rev or lossless_path:
-        from scout.kb.lossless import lossless_check
-        from scout.kb.privacy import under_from_agents
+        from scout.kb.git_meta import readable_at
+        from scout.kb.lossless import NoOldVersion, lossless_check
+        from scout.kb.read import UsageError
 
         if not (lossless_rev and lossless_path):
             print("--lossless-rev and --lossless-path go together", file=sys.stderr)
             raise typer.Exit(2)
-        if reader != "owner" and under_from_agents(os.path.normpath(lossless_path)):
-            print("--lossless-path: a run never rewrites an agent's note", file=sys.stderr)
-            raise typer.Exit(2)
-        missing = lossless_check(root, lossless_rev, lossless_path)
+        try:
+            rel, rev = lossless_path, lossless_rev
+            if reader != "owner":
+                readable = readable_at(root, reader, lossless_path, lossless_rev)
+                if readable is None:
+                    print(f"--lossless-path: {lossless_path} is not visible to {reader}", file=sys.stderr)
+                    raise typer.Exit(3)
+                rel, rev = readable
+            missing = lossless_check(root, rev, rel)
+        except (NoOldVersion, UsageError) as e:
+            print(f"--lossless-path: {e}", file=sys.stderr)
+            raise typer.Exit(2) from None
         for tok in missing:
             print(f"missing: {tok}")
         print(f"lossless: {count(len(missing), 'token')} missing")
@@ -1784,6 +1836,35 @@ def kb_classify(
         )
 
     _kb_run(args, reader, repo, as_json, body)
+
+
+@kb_app.command("label", hidden=True)
+def kb_label(
+    note: str = typer.Argument(..., help="A vault file (vault-relative)."),
+    knowledge: bool = typer.Option(
+        False, "--knowledge", help="For a project's front page: the notes in its knowledge/ folder instead."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Accepted for symmetry: always JSON."),
+) -> None:
+    """What the session's hooks ask about a note the run's sandbox won't let them read (scout.kb.hook_labels): its
+    label, or a front page's ``knowledge/`` notes. Paths and labels only, never a note's text."""
+
+    def body(who: str, root: Path) -> object:
+        from scout.kb import hook_labels
+        from scout.kb.privacy import FULL_READERS, normalize_rel
+        from scout.kb.read import Output, UsageError
+
+        try:
+            rel = normalize_rel(root, note)
+        except ValueError as e:
+            raise UsageError(str(e)) from e
+        if who not in FULL_READERS:
+            return Output(data={"denied": True}, denied=1)
+        if knowledge:
+            return Output(data=hook_labels.knowledge(root, rel, who))
+        return Output(data=hook_labels.to_json(hook_labels.compute(root, rel, who)[0]))
+
+    _kb_run(_kb_args("label", dict(locals())), None, None, True, body)
 
 
 @kb_app.command("policy")
@@ -2196,15 +2277,7 @@ def _kb_run(
     import json
     import os
 
-    from scout.sandbox import kb_broker
-
-    handed = kb_broker.hand_over(os.environ)
-    if handed is not None:
-        raise typer.Exit(handed)
-    if kb_broker.served(os.environ) and (repo is not None or kb_root is not None):
-        # a call a run's broker runs reads the broker's vault, however its arguments were spelled
-        print("kb: --repo and --kb-root are refused in a call a run's broker runs", file=sys.stderr)
-        raise typer.Exit(2)
+    _to_run_broker(repo=repo, kb_root=kb_root)
 
     from scout.errors import KBError
     from scout.kb.read import Output, UsageError, audit, graph_vault
@@ -3264,6 +3337,22 @@ def kb_structure(
     _kb_run(args, reader, repo, as_json, lambda who, vault: cmd_structure(vault, who, next_))
 
 
+def _fact_check_through_broker(data_dir: Path | None, context: Path | None) -> None:
+    """:func:`_to_run_broker` for the run's own vault. Its own path and its default context aren't sent, since the
+    broker uses them anyway; another vault is checked here, as before."""
+    import os
+
+    from scout import paths
+    from scout.action_items.prefetched import context_path
+    from scout.sandbox import kb_broker
+
+    served = kb_broker.served(os.environ)
+    if not served and data_dir is not None and paths.data_dir(data_dir).resolve() != paths.data_dir().resolve():
+        return
+    same = context is not None and os.path.abspath(context) == os.path.abspath(context_path(None, None))
+    _to_run_broker(leave_out=("data_dir", *(("context",) if same else ())), data_dir=data_dir, context=context)
+
+
 @kb_app.command("check-fact-check")
 def kb_check_fact_check(
     date: str | None = typer.Option(
@@ -3297,6 +3386,7 @@ def kb_check_fact_check(
     from scout.config import today as _today
     from scout.kb.fact_check import SKIP_MARK, check_fact_check
 
+    _fact_check_through_broker(data_dir, context)
     name = "check-fact-check"
     if date is not None:
         try:
@@ -3665,12 +3755,14 @@ def mcp_serve(
     """Serve MCP over streamable HTTP at /mcp until stopped. Exit 2 = no vault, no usable tokens or a bad inbox.
 
     A client authenticates with `Authorization: Bearer <token>`, or with the token as the URL's last part
-    (`https://<host>/mcp/<token>`) where it can't set a header, as a claude.ai custom connector can't.
+    (`https://<host>/mcp/<token>`) where it can't set a header.
     Each call reads as the token's agent: what `scoutctl query --as <agent>` would show it. A delegate's
     agent with an inbox clone here (--inbox) can also propose changes, which the owner reviews.
 
     With --accounts, one server serves one vault per account: each token belongs to one account and reads
-    only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md).
+    only that account's vault (docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md). With a
+    `sign_in` block in that file, people sign in with a hosted provider instead of holding a token, and a token
+    in the URL is no longer taken (docs/superpowers/specs/2026-12-22-hosted-sign-in-design.md).
     """
     import os
 
@@ -3724,6 +3816,8 @@ def mcp_serve(
         grants, vaults = app_.grants, [("", vault)]
     for grant in grants.grants():
         print(f"scoutctl mcp serve: {grant.who} {_mcp_view_line(grant)}", file=sys.stderr)
+    if isinstance(grants, ma.AccountsFile) and grants.sign_in() is not None:
+        print(f"scoutctl mcp serve: {_mcp_sign_in_line(grants)}; a token in the URL isn't taken", file=sys.stderr)
     server = ms.make_server(app_, host, port)
     bound_host, bound_port = server.server_address[:2]
     where = str(vaults[0][1]) if accounts_file is None else f"{len(vaults)} account vaults"
@@ -3777,6 +3871,15 @@ def _mcp_new_grants(grants: list[Any]) -> None:
         _mcp_log(f"{account}: {mcp_handshake.handshake(vault).summary()}")
 
 
+def _mcp_sign_in_line(accounts: Any) -> str:
+    """Where people sign in to an accounts server, and how many are linked: for the startup report and the check."""
+    sign_in = accounts.sign_in()
+    people = accounts.people()
+    revoked = sum(row[3] for row in people)
+    gone = f", {revoked} of them revoked" if revoked else ""
+    return f"sign-in: {sign_in.issuer} for {sign_in.resource}; {len(people)} people linked{gone}"
+
+
 def _mcp_view_line(grant: Any) -> str:
     """What one grant's tokens read, for the startup report and ``mcp check-accounts``."""
     from scout.kb import agent_query as aq
@@ -3818,7 +3921,12 @@ def mcp_check_accounts(
     if problem is not None:  # whoever checks a file may not be the user who serves it: a warning, not a refusal
         print(f"scoutctl mcp check-accounts: warning: {problem}; a server run as you would refuse it", file=sys.stderr)
     grants = store.grants()
-    print(f"{file}: {len({g.account for g in grants})} accounts with tokens, {len(grants)} agents")
+    held = "tokens" if store.sign_in() is None else "tokens or people"
+    print(f"{file}: {len({g.account for g in grants})} accounts with {held}, {len(grants)} agents")
+    if store.sign_in() is not None:
+        print(f"  {_mcp_sign_in_line(store)}")
+    for account, tag, subject, gone in store.people():  # the logs name a person only by their tag
+        print(f"  {account}: person={tag} is {subject}{' (revoked)' if gone else ''}")
     for grant in grants:
         print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
 
@@ -3970,7 +4078,7 @@ def budget_record_attempt_cmd(
         err=True,
     )
     if not outcome.retry:
-        # run-outcome.sh's BUDGET_RE and health.FAILURE_LINE_RES match this line.
+        # run_failure.BUDGET_PATTERN and health.FAILURE_LINE_RES match this line.
         typer.echo(f"budget spent, no retry: {outcome.reason}", err=True)
         raise typer.Exit(EXIT_NO_RETRY)
     if outcome.next_cap is not None:
@@ -4199,6 +4307,65 @@ def cli_run_start_materialize(
 
     _run_start_runner(runner)
     _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
+
+
+brain_reads_app = typer.Typer(help="Which sections of its instructions each run read (#930; scout.brain_reads).")
+app.add_typer(brain_reads_app, name="brain-reads")
+
+
+@brain_reads_app.command("record")
+def cli_brain_reads_record(
+    vault: str = typer.Option(..., "--vault", help="The vault the run was for."),
+    runner: str = typer.Option(..., "--runner", help="The runner kind: scout, dreaming, research or respond."),
+    mode: str = typer.Option(..., "--mode", help="The run's mode (the runner's MODE)."),
+    name: str = typer.Option(..., "--name", help="The --name the runner gave the session."),
+    started: int = typer.Option(..., "--started", help="When the session started, epoch seconds."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    brain_sha256: str = typer.Option("", "--brain-sha256", help="The hash of the brain file the run was given."),
+) -> None:
+    """Record which sections of its brain file the run that just ended read, from its transcript.
+
+    The runner's last step, after the session has exited, never by hand. Keyed by SCOUT_RUN_ID in
+    .scout-logs/brain-reads.jsonl: counts and the names of shipped headings only. Stops reading after 10 seconds
+    and records "unknown" when it can't tell. The runner ignores its exit code.
+    """
+    from datetime import UTC, datetime
+    from pathlib import Path as _Path
+
+    from scout import brain_reads
+
+    row = brain_reads.record(
+        _Path(vault),
+        name=name,
+        started=datetime.fromtimestamp(started, UTC),
+        mode=mode,
+        runner=runner,
+        runtime=runtime,
+        brain_sha256=brain_sha256,
+    )
+    if row is None:
+        typer.echo("brain reads: not recorded")
+    elif row["status"] != brain_reads.OK:
+        typer.echo(f"brain reads: unknown ({row['reason']})")
+    else:
+        for f in row["files"]:
+            read = f"{f['lines_read']} of {f['lines']} lines" if f["reason"] is None else f"not placed ({f['reason']})"
+            typer.echo(f"brain reads: {f['file']}: {read}")
+
+
+@brain_reads_app.command("summary")
+def cli_brain_reads_summary(
+    runs: int = typer.Option(20, "--runs", min=1, max=500, help="The newest runs of each mode to count."),
+    as_json: bool = typer.Option(False, "--json", help="Every section with its counts, as JSON."),
+) -> None:
+    """Which sections of their instructions recent runs read, by mode, and what the record can't show. Read-only."""
+    import json as _json
+
+    from scout import brain_reads
+    from scout import paths as _paths
+
+    doc = brain_reads.summary(_paths.data_dir(), runs=runs)
+    typer.echo(_json.dumps(doc, ensure_ascii=False) if as_json else brain_reads.describe(doc), nl=as_json)
 
 
 progress_app = typer.Typer(help="Is the run holding the vault lock making progress? (scout.run_progress)")
@@ -5424,6 +5591,59 @@ def _register_model() -> None:
 
 
 _register_model()
+
+
+run_failure_app = typer.Typer(help="Why a scheduled run failed, and whether a retry can help (#937).")
+app.add_typer(run_failure_app, name="run-failure")
+
+
+@run_failure_app.command("judge")
+def cli_run_failure_judge(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
+    start: int = typer.Option(0, "--from", help="The byte of the log where the attempt's output starts."),
+    end: int | None = typer.Option(None, "--to", help="The byte where it ends (default: the log's end)."),
+    name: str = typer.Option("", "--name", help="The --name the runner gave claude for this run."),
+    started: int = typer.Option(0, "--started", help="When the run's claude call started, epoch seconds."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+    login_refresh: str = typer.Option("", "--login-refresh", help="What the last login refresh said."),
+    budget_spent: bool = typer.Option(False, "--budget-spent", help="No money is left for another attempt."),
+) -> None:
+    """Judge one failed attempt, and keep the verdict for the run's ledger row.
+
+    claude-with-retry.sh calls this after each failed attempt, outside the write sandbox; never by hand. Prints
+    `class=`, `retry=` (1 or 0), `why=` and `line=` lines. The verdict is kept in an owner store a run can't write,
+    never in the vault. See scout/run_failure.py.
+    """
+    from scout import run_failure
+
+    verdict = run_failure.judge_attempt(
+        vault, log, exit_code=exit_code, start=start, end=end, name=name, started=started, runtime=runtime,
+        login_refresh=login_refresh, budget_spent=budget_spent,
+    )  # fmt: skip
+    run_failure.remember(vault, log, exit_code, verdict, end=end)
+    typer.echo(f"class={verdict.failure_class}")
+    typer.echo(f"retry={int(verdict.retry)}")
+    typer.echo(f"why={verdict.why}")
+    typer.echo(f"line={verdict.line or ''}")
+
+
+@run_failure_app.command("class")
+def cli_run_failure_class(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The run's exit code."),
+    started: int = typer.Option(0, "--started", help="When the run started, epoch seconds."),
+    name: str = typer.Option("", "--name", help="The --name the runner gave claude for this run."),
+    runtime: str = typer.Option("claude-code", "--runtime", help="The run's agent runtime."),
+) -> None:
+    """Print the failure class for the run's ledger row: the retry wrapper's verdict, else the log judged here."""
+    from scout import run_failure
+
+    typer.echo(
+        run_failure.recorded_or_judged(vault, log, exit_code=exit_code, started=started, name=name, runtime=runtime)
+    )
 
 
 def _register_agent_runtime() -> None:
@@ -9799,7 +10019,7 @@ def _register_inbox() -> None:
     inbox_app.add_typer(review_app, name="review")
 
     def _show_item(item: object) -> None:
-        from scout.delegate_review import Item
+        from scout.delegate_review import Item, shown
 
         assert isinstance(item, Item)
         what = item.kind if item.op is None else f"{item.kind} {item.op} [#{item.tag}] {item.date}"
@@ -9815,7 +10035,7 @@ def _register_inbox() -> None:
 
             typer.echo(f"  who reads the note now: {readers_text(item.audience)}")
         if item.look_alikes:
-            typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(item.look_alikes)}")
+            typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(map(shown, item.look_alikes))}")
         for line in item.text.split("\n"):
             typer.echo(f"  | {line}")
 

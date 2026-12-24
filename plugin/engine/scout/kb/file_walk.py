@@ -18,7 +18,7 @@ import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from scout.kb.lint_config import glob_match
+from scout.kb.lint_config import any_covers, any_match, fold_path, glob_match
 from scout.kb.privacy import Policy
 
 
@@ -35,18 +35,20 @@ class Scope:
         self.always = policy.local_only_always
         self.allow = policy.sync_allow
         self.explicit = tuple(g for g in globs if g and g[0] not in "*?")
-        prefixes = tuple(literal_prefix(g) for g in self.always)
+        prefixes = tuple(fold_path(literal_prefix(g)) for g in self.always)
         # A cheap pre-check: a path that starts with none of these can't be plumbing.
         self._always_prefixes = prefixes if all(prefixes) else ("",)
         # Directories a `P/**` entry covers whole: never walked unless needed.
-        self._roots = tuple(g[:-3] for g in self.always if g.endswith("/**") and g[:-3] == literal_prefix(g[:-3]))
-        self._needed = tuple(literal_prefix(g) for g in (*self.allow, *self.explicit))
+        self._roots = tuple(
+            fold_path(g[:-3]) for g in self.always if g.endswith("/**") and g[:-3] == literal_prefix(g[:-3])
+        )
+        self._needed = tuple(fold_path(literal_prefix(g)) for g in (*self.allow, *self.explicit))
 
     def plumbing(self, rel: str) -> bool:
-        """``local_only.always`` and not carved out by ``sync_allow``."""
-        if not rel.startswith(self._always_prefixes):
+        """``local_only.always``, in any letter case, and not carved out by ``sync_allow``."""
+        if not fold_path(rel).startswith(self._always_prefixes):
             return False
-        return any(glob_match(g, rel) for g in self.always) and not any(glob_match(g, rel) for g in self.allow)
+        return any_covers(self.always, rel) and not any_match(self.allow, rel)
 
     def skip_file(self, rel: str) -> bool:
         return self.plumbing(rel) and not any(glob_match(g, rel) for g in self.explicit)
@@ -54,9 +56,10 @@ class Scope:
     def skip_dir(self, rel: str) -> bool:
         if rel.rsplit("/", 1)[-1] == ".git":
             return True
-        if not any(rel == r or rel.startswith(r + "/") for r in self._roots):
+        folded = fold_path(rel)
+        if not any(folded == r or folded.startswith(r + "/") for r in self._roots):
             return False
-        d = rel + "/"
+        d = folded + "/"
         return not any(p.startswith(d) or d.startswith(p) for p in self._needed)
 
     def unwalked(self, rel: str) -> bool:

@@ -116,6 +116,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_RUN_AWAKE_STARTED` | runner | — | Awake-clock reading at session start, exported by the run script; agent-runtime exec measures the run timeout in awake time from it across retries. | `engine/scout/agent_runtimes/exec.py` |
 | `SCOUT_RUN_BROKER` | runner | unset (no broker: the run commits and reads the Telegram secrets itself) | Path of the run's send-only broker socket. When set, `scoutctl notify telegram` and git-safe-commit.sh hand Telegram sends and commits to the broker instead of doing them. | `engine/scout/sandbox/broker.py`<br>`templates/scripts/git-safe-commit.sh.tmpl` |
 | `SCOUT_RUN_EVENTS` | runner | — | JSON from `scoutctl agent-runtime events` (a non-Claude runtime's event file), passed by run-outcome.sh to its ledger writer so the row gets `denied_actions`. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_RUN_FAILURE_TIMEOUT_S` | user | `60` | Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it. | `templates/scripts/claude-with-retry.sh.tmpl`<br>`templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RUN_ID` | engine, runner | a fresh id minted by scout-lock.sh | The run's id, written on its run-ledger, run-events, connector-call, session-token and error-log rows. The engine mints it for the runs it starts, and scout-lock.sh keeps or mints it and exports it. | `engine/scout/run_id.py`<br>`templates/scripts/scout-lock.sh.tmpl` |
 | `SCOUT_RUN_ID_FRESH` | engine | unset (the runner mints a new id) | `1` tells scout-lock.sh that the SCOUT_RUN_ID beside it was minted for this runner and should be kept. Otherwise the runner mints its own. Cleared once read. | `templates/scripts/scout-lock.sh.tmpl`<br>`engine/scout/run_id.py` |
 | `SCOUT_RUN_LOG` | runner | unset (not recorded per run) | The run's log file name. The session-tool-log Stop hook uses it to store the claude.ai connectors the run was offered, and run-outcome.sh copies that count into the ledger. | `engine/scout/hooks/session_tool_log.py`<br>`engine/scout/claude_ai_offer.py` |
@@ -186,6 +187,8 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `GIT_CONFIG_COUNT` | How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the count a host's git environment already sets, so it can add the fetch's stall limit after them. |
 | `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
 | `GIT_CONFIG_SYSTEM` | git's system config file: the run gates protect the file it names, and refuse a run's command that sets it. |
+| `GIT_DIR` | A repository named to git. With it set, as in a git hook, `kb lint` runs where it is. |
+| `GIT_INDEX_FILE` | The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is. |
 | `GNUPGHOME` | GnuPG's folder of keys: the run gates protect it. |
 | `HF_HOME` | Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it. |
 | `HF_TOKEN_PATH` | Hugging Face's token file: the run gates protect the file it names. |

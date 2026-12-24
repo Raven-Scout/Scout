@@ -803,6 +803,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/run-outcome.sh.tmpl",),
     ),
     _v(
+        "SCOUT_RUN_FAILURE_TIMEOUT_S",
+        "Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it.",
+        default="`60`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl", "templates/scripts/run-outcome.sh.tmpl"),
+    ),
+    _v(
         "SCOUT_RUN_ID",
         (
             "The run's id, written on its run-ledger, run-events, connector-call, session-token and error-log rows. "
@@ -1194,6 +1201,8 @@ EXTERNAL: dict[str, str] = {
     "GIT_CONFIG_SYSTEM": (
         "git's system config file: the run gates protect the file it names, and refuse a run's command that sets it."
     ),
+    "GIT_DIR": "A repository named to git. With it set, as in a git hook, `kb lint` runs where it is.",
+    "GIT_INDEX_FILE": "The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is.",
     "GNUPGHOME": "GnuPG's folder of keys: the run gates protect it.",
     "HF_HOME": "Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it.",
     "HF_TOKEN_PATH": "Hugging Face's token file: the run gates protect the file it names.",

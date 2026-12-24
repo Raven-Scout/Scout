@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from scout import __version__, run_start, run_steps
+from tests._gate_probe import runner_state_env
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 TEMPLATES = REPO_ROOT / "templates"
@@ -127,6 +128,7 @@ class Rig:
     def run(self, slot: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_") and k != "CLAUDE_CODE_OAUTH_TOKEN"}
         env.update(PATH=self.path, SCOUT_RUN_SANDBOX="off", SCOUT_LOCK_WAIT_SECS="0", SCOUT_FORCE_MODE=slot, **extra)
+        env.update(runner_state_env(self.root))  # the login refresh's lock stays out of the real owner store
         return subprocess.run([str(self.script)], env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
 
     def hooks_ran(self) -> list[str]:
@@ -343,6 +345,7 @@ def test_ctrl_c_during_a_hook_ends_the_run_and_stops_the_hook(tmp_path: Path) ->
     _exec(rig.vault / "hooks" / "kb-pre-filter.sh", f'#!/bin/bash\necho $$ > "{pid_file}"\nexec sleep 300\n')
     env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_") and k != "CLAUDE_CODE_OAUTH_TOKEN"}
     env.update(PATH=rig.path, SCOUT_RUN_SANDBOX="off", SCOUT_LOCK_WAIT_SECS="0", SCOUT_FORCE_MODE="morning-briefing")
+    env.update(runner_state_env(tmp_path))
     runner = subprocess.Popen(
         [str(rig.script)],
         env=env,

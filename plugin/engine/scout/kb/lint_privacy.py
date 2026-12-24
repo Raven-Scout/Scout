@@ -121,7 +121,7 @@ from scout.kb.git_io import (
     uncommitted_paths,
 )
 from scout.kb.lint import Finding, is_scheduled
-from scout.kb.lint_config import CONFIG_FILE, glob_match, in_privacy_scope
+from scout.kb.lint_config import CONFIG_FILE, any_covers, in_privacy_scope
 from scout.kb.lint_rules import added_line_numbers, changed_blocks
 from scout.kb.outbound import (
     ALLOW_MARKER_RE,
@@ -151,6 +151,7 @@ from scout.kb.privacy import (
     load_config_yaml,
     load_policy,
     note_facts,
+    path_visibility,
     policy_from_config_text,
     read_head,
 )
@@ -242,10 +243,6 @@ def _facts(rel: str, text: str | None) -> NoteFacts:
     return note_facts(_head_window(rel, text))
 
 
-def _path_default(rel: str, policy: Policy) -> str | None:
-    return next((v for g, v in policy.visibility_defaults if glob_match(g, rel)), None)
-
-
 def _same_scope(a: FederationScope, b: FederationScope) -> bool:
     """Whether two scopes admit the same principals (a list's order doesn't count)."""
     if isinstance(a, tuple) and isinstance(b, tuple):
@@ -284,7 +281,7 @@ class _Ctx:
         )
 
     def is_shared(self, rel: str, label: Label) -> bool:
-        return label.shared_file or any(glob_match(g, rel) for g in self.shared_globs)
+        return label.shared_file or any_covers(self.shared_globs, rel)
 
     def index(self) -> tuple[dict[str, tuple[str, str]], dict[str, str], frozenset[str]]:
         """The commit's files and folders, each keyed by :func:`scout.repo_sync.fold` of its path,
@@ -800,7 +797,7 @@ def _provenance_findings(ctx: _Ctx, rel: str, staged: str, facts: NoteFacts, lab
 
 def _head_was_shared(ctx: _Ctx, head_rel: str, head_label: Label) -> bool:
     """Whether the HEAD version was a shared file under HEAD's policy."""
-    return head_label.shared_file or any(glob_match(g, head_rel) for g in ctx.head_policy.shared_files)
+    return head_label.shared_file or any_covers(ctx.head_policy.shared_files, head_rel)
 
 
 def _shared_findings(
@@ -906,7 +903,7 @@ def _widening(
             head_facts.visibility == "private"
             and facts.state == "ok"
             and facts.visibility is None
-            and _path_default(rel, ctx.policy) == "private"
+            and path_visibility(ctx.policy, rel) == "private"
         ):
             block("remove the visibility: private line of a note — leave that to the owner")
     if head is not None and head.delegate_source and not label.delegate_source:

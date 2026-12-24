@@ -138,9 +138,23 @@ def test_gh_json_parses_an_array(monkeypatch: pytest.MonkeyPatch) -> None:
         "null",
     ],
 )
-def test_gh_json_degrades_to_an_empty_list(monkeypatch: pytest.MonkeyPatch, stdout: str) -> None:
+def test_gh_json_degrades_to_an_empty_list_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stdout: str
+) -> None:
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Proc(0, stdout))
-    assert psd._gh_json(["pr", "list"]) == []
+    assert psd._gh_json(["search", "prs", "--author", "@me"]) == []
+    assert "`gh search prs --author` failed" in capsys.readouterr().err
+
+
+def test_a_gh_error_is_told_apart_from_no_pull_requests(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Proc(1, ""))
+    assert psd.get_pr_authored() == []
+    assert "failed" in capsys.readouterr().err
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Proc(0, "[]"))
+    assert psd.get_pr_authored() == []
+    assert capsys.readouterr().err == ""
 
 
 def test_get_pr_authored_queries_open_prs_by_me(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,8 +162,9 @@ def test_get_pr_authored_queries_open_prs_by_me(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(subprocess, "run", lambda cmd, **k: seen.append(cmd) or _Proc(0, "[]"))
     assert psd.get_pr_authored() == []
     argv = seen[0]
-    assert argv[:2] == ["gh", "pr"]
+    assert argv[:3] == ["gh", "search", "prs"]
     assert "--author" in argv and "@me" in argv
+    assert argv[argv.index("--state") + 1] == "open"
     assert argv[argv.index("--limit") + 1] == str(psd.PR_LIST_LIMIT)
 
 

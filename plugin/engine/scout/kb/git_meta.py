@@ -331,6 +331,23 @@ class Shown:
     label: Label | None
 
 
+def readable_at(vault: Path, reader: str, path: str, rev: str) -> tuple[str, str] | None:
+    """``path`` and ``rev`` as the vault-relative path and the commit they name, or None when :func:`cmd_show` would
+    refuse ``reader`` the path, judged by its copy at ``rev`` as well. ``UsageError`` when either names nothing."""
+    if not reads_any(reader):
+        return None
+    root = _repo(vault)
+    (rel,) = _rels(vault, root, [path])
+    sha = _git(root, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}").stdout.decode("ascii", "replace").strip()
+    if not sha:
+        raise UsageError(f"no commit {rev}")
+    with BlobHeads(root) as heads:
+        denial, lab = _gate(root, reader, [rel], heads, "show")
+        if denial is not None or not visible_to(lab.labeller.label(rel, sha), reader, lab.policy):
+            return None
+    return rel, sha
+
+
 def cmd_show(vault: Path, reader: str, path: str) -> Shown:
     """``path``'s content at HEAD, byte for byte (``> path.restore && mv path.restore path`` restores it). Exit 3 when
     ``reader`` may not see it; a path HEAD has no file at (a folder, a symlink, a submodule) or a file over
