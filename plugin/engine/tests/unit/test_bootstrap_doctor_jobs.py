@@ -10,6 +10,7 @@ subprocess.run is faked throughout: no test reaches a real launchctl or crontab.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -19,6 +20,7 @@ from scout.scripts.bootstrap_doctor import DoctorReport, Severity, run_doctor
 def _populate_minimal_vault(vault: Path) -> None:
     """The files a healthy vault has after bootstrap (as in test_bootstrap_doctor.py)."""
     (vault / ".scout-state" / "last-assembled").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
     (vault / ".scout-state" / "schedule.yaml").write_text("schema_version: 1\nslots: {}\n")
     for name in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
         (vault / f"{name}.md").write_text(f"# {name}\n")

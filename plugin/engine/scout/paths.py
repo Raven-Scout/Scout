@@ -16,6 +16,8 @@ from scout.errors import DataDirError
 DEFAULT_DATA_DIR_NAME = "Scout"
 # The file that makes a folder a Scout vault: bootstrap writes it first, and every vault has one.
 VAULT_MARKER = "scout-config.yaml"
+# Where to send someone who has no vault yet. Every "no vault" message says this.
+SETUP_HINT = "open Scout.app or run `scoutctl setup`"
 
 
 def resolve_path(p: str | Path) -> Path:
@@ -147,7 +149,7 @@ def state_dir(data: Path | None = None) -> Path:
 def config_path(data: Path | None = None) -> Path:
     """The vault's config file — ``scout-config.yaml``, NO dot.
 
-    This is the file /scout-setup and bootstrap actually write. The loader
+    This is the file setup and bootstrap actually write. The loader
     historically pointed at ``.scout-config.yaml``, a dotfile no code path
     ever wrote, which silently disabled the whole user-override layer
     (#207/#202). The undotted file holds bootstrap state (version stamps,
