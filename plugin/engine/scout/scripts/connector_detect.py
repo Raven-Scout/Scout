@@ -3,7 +3,9 @@
 Replaces the LLM-mediated probe loop in /scout-setup: ``bash`` probes run
 directly; ``mcp_tool`` probes are answered by ``claude mcp list``, whose one
 line per server carries a status glyph. Detection is a hint the user confirms
-in the UI — anything we cannot map is ``unknown``, never ``unavailable``.
+in the UI — anything we cannot map is ``unknown``, never ``unavailable``. A
+tool Claude Code answered about by leaving it out of its list is
+``not_connected``: it is the one case the user fixes by connecting it.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from scout.scripts.connector_probes import Probe, ProbeKind
 class DetectStatus(Enum):
     CONNECTED = "connected"
     NEEDS_AUTH = "needs_auth"
+    NOT_CONNECTED = "not_connected"
     UNAVAILABLE = "unavailable"
     UNKNOWN = "unknown"
 
@@ -154,7 +157,9 @@ def detect(
             if hit[0] is DetectStatus.CONNECTED:
                 break
         if best is None:
-            out[name] = Detection(name, DetectStatus.UNKNOWN, needs, "no matching MCP server in `claude mcp list`")
+            out[name] = Detection(
+                name, DetectStatus.NOT_CONNECTED, needs, "no matching MCP server in `claude mcp list`"
+            )
         else:
             out[name] = Detection(name, best[0], needs, best[1])
     return out

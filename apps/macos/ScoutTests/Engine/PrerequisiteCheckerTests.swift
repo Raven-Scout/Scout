@@ -33,7 +33,8 @@ struct PrerequisiteCheckerTests {
         #expect(p.auth == .signedIn)
         #expect(p.git == .present(URL(fileURLWithPath: "/usr/bin/git")))
         #expect(p.uv == .present(l.uvURL))
-        #expect(p.canInstallEngine)
+        #expect(p.canInstallEngine && p.canSetUp)
+        #expect(!p.noPaidPlanSeen)
     }
 
     @Test func missingClaudeBlocksInstallAndLeavesAuthUnknown() async throws {
