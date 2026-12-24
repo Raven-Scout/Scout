@@ -350,6 +350,22 @@ def test_a_pull_goes_on_when_the_repair_can_not_take_the_lock(pulling: SimpleNam
     assert result.pulled == [] and result.stopped is None and result.skipped is None
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod-000 folder anyway")
+def test_a_pull_goes_on_when_the_notes_can_not_be_listed(pulling: SimpleNamespace) -> None:
+    other = pulling.vault / "knowledge-base/from-agents/grok-personal"
+    other.mkdir(parents=True)
+    _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
+    pull(pulling.vault, pulling.host)
+    _commit_on_mirror(*pulling.mirror, {NAME("b"): note()}, SUBJECT)
+    other.chmod(0)
+    try:
+        result = pull(pulling.vault, pulling.host)
+    finally:
+        other.chmod(0o755)
+    assert len(result.pulled) == 1 and result.stopped is None and result.skipped is None
+    assert (pulling.vault / NAME("b")).read_text() == note()
+
+
 def test_a_held_lease_makes_the_pull_wait(pulling: SimpleNamespace) -> None:
     _commit_on_mirror(*pulling.mirror, {NAME("a"): note()}, SUBJECT)
     pulling.host.lease = {"holder_ref": "agnes:run", "label": "a run in Agnes", "token": "theirs"}

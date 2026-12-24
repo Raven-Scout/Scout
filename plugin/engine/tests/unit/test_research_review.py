@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,7 @@ from scout.kb.privacy import label_file, load_policy, visible_to
 from scout.kb.unaccepted import unaccepted_paths
 from scout.repo_sync import RepoSyncError
 from scout.research_review import reject, waiting
+from scout.scripts.pre_session_data import get_unaccepted_research
 
 from .privacy_vault_helpers import build_privacy_vault, commit_files, git, git_env
 from .unaccepted_vault_helpers import SUBJECT, pre_session
@@ -1250,19 +1251,50 @@ def test_only_this_commands_own_temporary_files_are_removed(research_vault: Path
     assert sorted(os.listdir(folder)) == before
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod-000 folder anyway")
-def test_a_folder_that_can_not_be_read_never_stops_the_cleanup(research_vault: Path) -> None:
-    folder, head = research_vault / FOLDER, git(research_vault, "rev-parse", "HEAD")
+@pytest.fixture(params=[FOLDER, "knowledge-base/from-agents/grok-personal/"])
+def unlistable(request: pytest.FixtureRequest, research_vault: Path) -> Iterator[Path]:
+    """The vault with a folder of an agent's that can't be listed: the research notes' own, or another."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads a chmod-000 folder anyway")
+    folder = research_vault / request.param
+    folder.mkdir(exist_ok=True)
     (research_vault / TMP).write_bytes(b"")
-    before = sorted(os.listdir(folder))
+    before, head = sorted(os.listdir(research_vault / FOLDER)), git(research_vault, "rev-parse", "HEAD")
     folder.chmod(0)
     try:
-        rr.repair(research_vault)
-        assert waiting(research_vault) == []
-        assert refusal(lambda: reject(research_vault, A)) == "not_waiting"
+        yield research_vault
     finally:
         folder.chmod(0o755)
-    assert sorted(os.listdir(folder)) == before and git(research_vault, "rev-parse", "HEAD") == head
+    assert sorted(os.listdir(research_vault / FOLDER)) == before
+    assert git(research_vault, "rev-parse", "HEAD") == head
+
+
+def test_a_folder_that_can_not_be_read_never_stops_the_cleanup(unlistable: Path) -> None:
+    rr.repair(unlistable)
+    for ask in (
+        waiting,
+        lambda v: rr.preview(v, A),
+        lambda v: accept(v, A, confirm=A, previewed="0" * 64),
+        lambda v: reject(v, A),
+    ):
+        assert refusal(lambda ask=ask: ask(unlistable)) == "notes_unlistable"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [(), ("research",), ("research-accept", A, "--confirm", A, "--previewed", "0" * 64), ("research-reject", A)],
+)
+def test_the_review_says_when_the_notes_can_not_be_listed(unlistable: Path, command: tuple[str, ...]) -> None:
+    code, out = run(*command)
+    assert code == 2 and out.startswith("refused: the agents' folder knowledge-base/from-agents/ can't be listed")
+    assert out.endswith("check the permissions, then try again\n") and out.count("\n") == 1
+    if command:  # the plain list's --json leaves the research out
+        code, said = run(*command, "--json")
+        assert (code, json.loads(said)) == (2, {"ok": False, "code": "notes_unlistable", "message": out.strip()})
+
+
+def test_a_run_counts_no_notes_when_they_can_not_be_listed(unlistable: Path) -> None:
+    assert get_unaccepted_research(unlistable) == 0
 
 
 @pytest.mark.parametrize("edited", [False, True])

@@ -395,6 +395,40 @@ struct HealthCardWordsTests {
         #expect(ids[.guarded] == ["issue:warning.0"])
     }
 
+    /// Why runs on the tool set for them are skipped: the reason the engine gives, in words, and never
+    /// a guess. Each reason a local model's run can be skipped for is listed.
+    @Test(arguments: [
+        ("endpoint_unavailable", "Scout couldn't reach the model on this Mac", "Nothing was sent to another model."),
+        ("model_not_local", "the model set for them may not run on this Mac", "Scout didn't send it your notes"),
+        ("local_target_changed", "names another local model or server than the one you agreed to", "weren't sent to it"),
+        ("local_settings_conflict", "Claude Code's own settings name another model or server", "Scout didn't start"),
+        ("provider_not_consented", "you haven't agreed to let the AI tool set for them read your notes", "weren't sent to it"),
+        ("local_unresolved", "Scout couldn't tell which AI model is set for them", "Scout didn't use Claude Code instead"),
+        ("sandbox_not_enforced", "write protection wasn't on", "only runs with it"),
+        ("mode_needs_connectors", "they may need your claude.ai connectors", "back to Claude Code"),
+    ])
+    func aRefusedToolSaysWhy(cause: String, title: String, line: String) {
+        let words = HealthPlainWords.words(for: W.finding("agent_runtime.refused", "red", cause: cause), context: W.context())
+        #expect(words.title.hasPrefix("Runs are being skipped because "))
+        #expect(words.title.contains(title), "\(words.title)")
+        #expect(words.line?.contains(line) == true, "\(words.line ?? "")")
+        #expect(!W.shown(words).contains("keeps your notes private"))
+        #expect(W.isPlain(W.shown(words)), "\(W.shown(words))")
+    }
+
+    /// "Couldn't confirm that tool keeps your notes private" is said for the reasons that are about that,
+    /// and for no other: not for a reason without words, nor when an older engine gives none.
+    @Test func aRefusedToolIsCalledUnprovenOnlyWhenThatIsWhy() {
+        func shown(_ cause: String?) -> String {
+            W.shown(HealthPlainWords.words(for: W.finding("agent_runtime.refused", "red", cause: cause), context: W.context()))
+        }
+        let unproven = ["tier_too_low", "vault_agent_config", "restrict_tools_unenforceable", "local_only_unenforced"]
+        for cause in unproven { #expect(shown(cause).contains("keeps your notes private"), "\(cause)") }
+        for cause in [nil, "check_failed", "version_unverified", "signed_out", "a_code_from_a_newer_engine"] {
+            #expect(shown(cause) == "Runs are being skipped because Scout won't use the AI tool set for them\nClaude can find out why.")
+        }
+    }
+
     /// "They contained words from your notes" only when the engine says so (its cause), never from
     /// the finding's id alone.
     @Test func aRefusedPushMentionsYourNotesOnlyWhenTheEngineSaysSo() {

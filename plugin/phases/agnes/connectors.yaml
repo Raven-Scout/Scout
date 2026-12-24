@@ -1,0 +1,44 @@
+# The connections a briefing on Agnes reads, and the tools it may name (scout/hosted/assemble.py).
+#
+# connectors:
+#   <connector key in scout-config.yaml>:
+#     connection: the connection's name, as the text gives it
+#     tools:
+#       <the tool's name on Agnes>: [other names the shared sections use for it]
+#
+# A tool the text names must be listed here. No name may appear twice.
+# agnes_tools: Agnes's own tools, which belong to no connection.
+
+schema_version: 1
+
+connectors:
+  calendar:
+    connection: Google Calendar
+    tools:
+      list_events: [gcal_list_events]
+  email:
+    connection: Gmail
+    tools:
+      search_threads: [gmail_search_messages]
+      get_thread: []
+  github:
+    connection: GitHub
+    tools:
+      search_pull_requests: []
+      pull_request_read: []
+      search_issues: []
+      list_commits: []
+  linear:
+    connection: Linear
+    tools:
+      list_issues: []
+      list_comments: []
+      get_status_updates: []
+  slack:
+    connection: Slack
+    tools:
+      slack_search_public_and_private: [slack_search]
+      slack_read_thread: []
+      slack_read_channel: []
+
+agnes_tools: [post_to_conversation]

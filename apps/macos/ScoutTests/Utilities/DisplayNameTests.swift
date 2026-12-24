@@ -95,7 +95,7 @@ struct DisplayNameTests {
         ("failed", "Failed"),
         ("skipped_gates", "Skipped: privacy checks not confirmed"),
         ("skipped_sandbox", "Skipped: couldn't protect this run"),
-        ("skipped_runtime", "Skipped: agent not allowed"),
+        ("skipped_runtime", "Skipped: the agent couldn't start"),
         ("skipped_lease", "Skipped: another app was writing"),
         ("skipped_lock", "Skipped: another run was going"),
         ("skipped_redundant", "Skipped: already done"),

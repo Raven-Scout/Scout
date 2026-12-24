@@ -28,6 +28,10 @@ cost, only tokens: its row comes from the run's events file instead (``scout.age
 2F.1), with ``cost_kind: "unpriced"`` and $0 spent. When that file is missing or holds no usage, the row has no
 tokens and an ``agent_runtime.unparsed`` event says so (spec §9); the run itself stands.
 
+A runtime whose model runs on this machine (``registry.LOCAL_RUNTIMES``) is Claude Code, so it does write a
+transcript, with a cost in it: Claude Code's price for a model it doesn't know, for a run nobody is billed for.
+Its row keeps the tokens and the sessions, and records $0 with ``cost_kind: "unpriced"``.
+
 When an attempt fails, ``claude-with-retry.sh`` calls :func:`record_attempt`
 first: it writes a ``source: "attempt"`` row for each attempt not yet recorded,
 so the attempt's spend reaches the budget gate even if no runner row follows,
@@ -41,7 +45,7 @@ import math
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -108,6 +112,22 @@ def runtime_keys(env: Mapping[str, str] | None = None) -> dict[str, str]:
         return {"agent_runtime": runtime}
 
 
+def _is_local_run() -> bool:
+    """Whether the run's model runs on this machine, by its registered id (as ``exec.is_local``)."""
+    from scout.agent_runtimes import registry
+
+    return runtime_keys().get("agent_runtime") in registry.LOCAL_RUNTIMES
+
+
+def measure_run(vault: Path, name: str, *, started: datetime, home: Path | None = None) -> RunCost:
+    """:func:`measure`, with every dollar figure dropped for a run whose model runs on this machine."""
+    cost = measure(vault, name, started=started, home=home)
+    if not _is_local_run():
+        return cost
+    sessions = tuple(replace(s, usd=0.0, priced_by=None) for s in cost.sessions)
+    return RunCost(usd=0.0, attempts=cost.attempts, measured=0, sessions=sessions, unpriced=True)
+
+
 def _cost_kind(priced_by: str | None) -> str | None:
     return {PRICED_BY_CLAUDE: COST_KIND_REPORTED, PRICED_BY_USAGE: COST_KIND_PRICED}.get(priced_by or "")
 
@@ -151,6 +171,8 @@ class RunCost:
     measured: int  # of those, the ones with claude's cost-state row
     estimated: int = 0  # the ones priced from their usage rows instead
     sessions: tuple[AttemptCost, ...] = ()
+    # The run's model costs nothing (a local runtime): $0 whatever its transcripts say.
+    unpriced: bool = False
 
     @property
     def tokens(self) -> TokenCount | None:
@@ -366,16 +388,19 @@ def tracker_row(
         row["output_tokens"] = tokens.output
         row["cache_read_tokens"] = tokens.cache_read
         row["cache_creation_tokens"] = tokens.cache_creation
-    if cost.estimated:
+    if cost.unpriced:
+        row["cost_kind"] = COST_KIND_UNPRICED
+    elif cost.estimated:
         row["cost_kind"] = COST_KIND_PRICED
     elif cost.measured:
         row["cost_kind"] = COST_KIND_REPORTED
     row["run_started"] = _utc(started)
     row["attempts"] = cost.attempts
-    if cost.priced:
-        # Only a row priced from the transcripts stands in for the session's own row.
+    if cost.priced or (cost.unpriced and cost.sessions):
+        # Only a row measured from the transcripts stands in for the session's own row (a guess at a cost).
         row["cost_source"] = COST_SOURCE_TRANSCRIPT
-        row["measured_attempts"] = cost.measured
+        if cost.priced:  # an unpriced row measured nothing: its $0 isn't a measurement
+            row["measured_attempts"] = cost.measured
         if cost.estimated:
             row["estimated_attempts"] = cost.estimated
     if cost.sessions:
@@ -458,7 +483,7 @@ def record(
             run_type, runtime, name=name, started=started, cap=cap, exit_code=exit_code, vault=target, now=now
         )
         return row, RunCost(usd=0.0, attempts=0, measured=0)
-    cost = measure(target, name, started=started, home=home)
+    cost = measure_run(target, name, started=started, home=home)
     row = tracker_row(
         run_type=run_type,
         cost=cost,
@@ -562,7 +587,7 @@ def record_attempt(
     target = vault or paths.data_dir()
     now = now or datetime.now(UTC)
     tracker = paths.logs_dir(target) / TRACKER_FILENAME
-    cost = measure(target, name, started=started, home=home)
+    cost = measure_run(target, name, started=started, home=home)
 
     seen = _recorded_attempts(tracker)
     new = tuple(s for s in cost.sessions if s.usd > 0 and s.session_id not in seen)

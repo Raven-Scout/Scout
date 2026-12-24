@@ -50,10 +50,13 @@ def build_env(
     pythonpath: Path | None = None,
     extra_pythonpath: str | None = None,
     linear_api_url: str | None = None,
+    endpoint: str | None = None,
 ) -> dict[str, str]:
     """``pythonpath`` is a comparison base arm's engine: the runner's hooks and the session's
     shell import ``scout`` from it. The harness's own stubs keep this checkout's.
-    ``linear_api_url`` is where the Linear pre-fetch reads (a recorded ``file://`` response)."""
+    ``linear_api_url`` is where the Linear pre-fetch reads (a recorded ``file://`` response).
+    ``endpoint`` is a local model server the session talks to instead of Anthropic (the shim
+    checks it is loopback); an inherited ``ANTHROPIC_BASE_URL`` is still dropped."""
     env = {k: v for k, v in base.items() if not k.startswith(_DROPPED_PREFIXES) and k not in SECRETS}
     env.pop("PYTHONPATH", None)
     py_entries = [str(p) for p in (pythonpath, extra_pythonpath) if p]
@@ -99,4 +102,6 @@ def build_env(
     )
     if linear_api_url:
         env["SCOUT_LINEAR_API_URL"] = linear_api_url
+    if endpoint:
+        env["SCOUT_EVAL_ENDPOINT"] = endpoint
     return env

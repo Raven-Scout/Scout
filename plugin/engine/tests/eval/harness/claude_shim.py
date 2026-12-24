@@ -37,6 +37,13 @@ loaded with ``--plugin-dir``, so its skills, commands and every hook are as an
 installed user has them, and each turn goes on stdin as a stream-json message
 once the one before it has its ``result``. The guard also needs the ``scout``
 plugin in the init event.
+
+**A local model** (``SCOUT_EVAL_ENDPOINT``, set by ``eval.sh run --endpoint``). The
+session talks to a model server on loopback instead of Anthropic: the endpoint must be
+plain http on 127.0.0.1/::1/localhost, the key is a dummy, the keychain login is *not*
+shared, and every provider switch is off. The init guard is inverted: the session must
+say it runs on that dummy key, so it can't be on the subscription. ``--max-budget-usd``
+is dropped (Claude Code has no price for a local model; the timeout is the brake).
 """
 
 from __future__ import annotations
@@ -142,19 +149,23 @@ def build_command(
     allowed_tools: str,
     result_dir: str,
     hooks: dict[str, list[dict[str, Any]]] | None = None,
+    local: bool = False,
     extra_allow_write: list[str] | None = None,
     read_limits: dict[str, list[str]] | None = None,
     plugin_dir: str | None = None,
 ) -> tuple[list[str], str]:
     """The isolated claude argv for these runner flags, and the prompt to send on stdin.
-    ``plugin_dir``: a scripted conversation, with this plugin loaded and its turns read from stdin."""
+
+    ``local``: the session runs on a local model, so the runner's ``--max-budget-usd`` is dropped too.
+    ``plugin_dir``: a scripted conversation, with this plugin loaded and its turns read from stdin.
+    """
     kept: list[str] = []
     prompt = ""
     args = iter(runner_argv)
     for arg in args:
         if arg == "-p":
             prompt = next(args, "")
-        elif arg in _DROPPED_WITH_VALUE:
+        elif arg in _DROPPED_WITH_VALUE or (local and arg == "--max-budget-usd"):
             next(args, None)
         elif arg in _KEPT_WITH_VALUE:
             kept += [arg, next(args, "")]
@@ -199,12 +210,19 @@ def pre_init(event: dict[str, Any]) -> bool:
     return key in PRE_INIT_EVENTS and not (key[0] == "active_goal" and event.get("value"))
 
 
-def guard_init(event: dict[str, Any], allowed: set[str]) -> dict[str, Any] | None:
-    """Why an init event must abort the session, or None when it is safe."""
+def guard_init(event: dict[str, Any], allowed: set[str], *, local: bool = False) -> dict[str, Any] | None:
+    """Why an init event must abort the session, or None when it is safe.
+
+    ``local``: the session must run on the dummy key it was given for the local server. Anything else
+    (the subscription login, a helper's key) means it isn't the local model that is answering.
+    """
     if event.get("type") != "system" or event.get("subtype") != "init":
         return {"reason": "no_init", "first_event": f"{event.get('type')}/{event.get('subtype')}"}
     source = event.get("apiKeySource")
-    if source != "none":  # anything but the subscription login would bill (spec §13 Q1)
+    if local:
+        if source != "ANTHROPIC_API_KEY":
+            return {"reason": "not_local", "source": source}
+    elif source != "none":  # anything but the subscription login would bill (spec §13 Q1)
         return {"reason": "api_key", "source": source}
     servers = {s.get("name", ""): s.get("status") for s in event.get("mcp_servers") or []}
     leaked = sorted(set(servers) - allowed)
@@ -239,6 +257,22 @@ def _kill_group(pid: int) -> None:
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def loopback_endpoint(value: str) -> str:
+    """``value`` as a local model server's base URL (plain http on loopback), or ValueError: the engine's rule."""
+    from scout.agent_runtimes import local_endpoint
+
+    return local_endpoint.loopback_endpoint(value)
+
+
+def local_env(endpoint: str, model: str) -> dict[str, str]:
+    """What points a session at a local model server and at nothing else, as for a ``claude-code-local`` run
+    (``scout.agent_runtimes.local_endpoint.session_env``), with the context window the server reports."""
+    from scout.agent_runtimes import local_endpoint
+
+    tokens = local_endpoint.served_context_tokens(endpoint)
+    return local_endpoint.session_env(endpoint, model, context_tokens=tokens)
 
 
 def _is_gate_probe(env: dict[str, str]) -> bool:
@@ -287,6 +321,13 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
     if missing:
         print(f"claude-shim: not an eval run, missing {', '.join(missing)}", file=sys.stderr)
         return EXIT_ENV
+    endpoint: str | None = None
+    if env.get("SCOUT_EVAL_ENDPOINT"):
+        try:
+            endpoint = loopback_endpoint(env["SCOUT_EVAL_ENDPOINT"])
+        except ValueError as exc:
+            print(f"claude-shim: {exc}; refusing", file=sys.stderr)
+            return EXIT_ENV
     result_dir = Path(env["SCOUT_EVAL_RESULT_DIR"]).resolve()  # the sandbox matches real paths
     result_dir.mkdir(parents=True, exist_ok=True)
     (result_dir / "tmp").mkdir(exist_ok=True)
@@ -309,6 +350,7 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
         allowed_tools=env["SCOUT_EVAL_ALLOWED_TOOLS"],
         result_dir=str(result_dir),
         hooks=None if turns else tool_hooks(plugin_root),
+        local=endpoint is not None,
         extra_allow_write=extra_write,
         read_limits=limits,
         plugin_dir=str(plugin_root) if turns else None,
@@ -318,9 +360,14 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
         child_env["PYTHONPATH"] = env["SCOUT_EVAL_SESSION_PYTHONPATH"]
     child_env.update(
         CLAUDE_CONFIG_DIR=str(result_dir / "claude-config"),
-        CLAUDE_SECURESTORAGE_CONFIG_DIR="",
         CLAUDE_CODE_TMPDIR=str(result_dir / "tmp"),  # TMPDIR for Bash: the default, /tmp/claude, is shared
     )
+    if endpoint is None:
+        child_env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = ""  # the keychain login, the only thing shared
+    else:  # a local model: the dummy key, and no way back to the subscription login
+        child_env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        child_env.pop("CLAUDE_SECURESTORAGE_CONFIG_DIR", None)
+        child_env.update(local_env(endpoint, env["SCOUT_EVAL_MODEL"]))
     # claude runs in a process group of its own (so the guard and the timeout can kill it with its
     # MCP stubs), which means signalling the runner's group never reaches it. Whoever stops this
     # shim, the runner on an overrun or Ctrl-C, must take claude down with it, including when the
@@ -396,7 +443,8 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
                     if pre_init(event):
                         continue
                     checked = True
-                    why = guard_init(event, allowed) or (guard_plugin(event) if turns else None)
+                    why = guard_init(event, allowed, local=endpoint is not None)
+                    why = why or (guard_plugin(event) if turns else None)
                     if why:
                         _kill()
                         proc.wait()

@@ -57,8 +57,9 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
-from scout.agent_runtimes import awake, limits, registry, run_events, run_home
+from scout.agent_runtimes import awake, limits, local_endpoint, registry, run_events, run_home
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
+from scout.errors import ConfigError
 
 TIMEOUT_EXIT = 124
 KILL_GRACE_S = 10.0
@@ -79,6 +80,9 @@ START_WATCH_BANNER = "=== Scout session start watch: "
 START_SEEN_BANNER = "=== Scout session start: "
 # After a record-only "would have stopped", how many waits in all the watch goes on looking for a late start.
 LATE_WATCH_FACTOR = 3
+# Written just before a CLI other than Claude Code's own starts, so after every refusal of ours. scout-lock.sh's
+# scout_session_refused counts a run as refused only when the log has no such line.
+AGENT_START_BANNER = "=== Scout agent start: "
 # How far before the launch a transcript's mtime may be and still count as this attempt's (clock granularity).
 START_SLACK_S = 2.0
 
@@ -127,8 +131,31 @@ def is_anthropic(runtime: AgentRuntime) -> bool:
     return runtime.id in registry.ANTHROPIC_RUNTIMES
 
 
+def is_local(runtime: AgentRuntime) -> bool:
+    """Whether the runtime's model runs on this machine, by its registered id (``registry.LOCAL_RUNTIMES``)."""
+    return runtime.id in registry.LOCAL_RUNTIMES
+
+
+# What a local runtime gets of the runner's environment: what another vendor's CLI gets, and the few names a Claude
+# Code session on this machine needs besides (its settings and sessions folder, ssh for git, the git brokers' switch).
+# Everything else is left out, so a variable that names a model, an endpoint or a credential, known today or not,
+# never reaches the session. Its adapter's ``Launch.env`` sets the ones it needs.
+LOCAL_ENV_ALLOW: tuple[str, ...] = (
+    *NON_ANTHROPIC_ENV_ALLOW,
+    "CLAUDE_CONFIG_DIR",
+    "GIT_OPTIONAL_LOCKS",
+    "SSH_AUTH_SOCK",
+)
+
+
 def _matches(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pat) for pat in patterns)
+
+
+def _model_of(launch: Launch) -> str:
+    """The value of the argv's ``--model`` ("" when it has none, which no check accepts)."""
+    argv = launch.argv
+    return argv[argv.index("--model") + 1] if "--model" in argv[:-1] else ""
 
 
 def launch_env(runtime: AgentRuntime, launch: Launch, base: Mapping[str, str]) -> dict[str, str]:
@@ -137,10 +164,22 @@ def launch_env(runtime: AgentRuntime, launch: Launch, base: Mapping[str, str]) -
     Claude Code's is the runner's, minus the adapter's ``env_unset``, plus its ``env``, as before. Any other
     runtime gets only :data:`base.NON_ANTHROPIC_ENV_ALLOW` of the runner's, minus its ``env_unset``, plus its
     ``env`` minus every :data:`base.ANTHROPIC_ENV` name: no adapter can hand it the Claude token.
+
+    A local runtime (spec 2026-12-12) gets only :data:`LOCAL_ENV_ALLOW` of the runner's, minus its ``env_unset``,
+    plus its ``env``. The result must send the session to loopback, to the run's one model, with the dummy key
+    (``local_endpoint.check_session_env``), else ``ConfigError``: nothing starts.
     """
     if is_anthropic(runtime):
         env = {k: v for k, v in base.items() if not _matches(k, launch.env_unset)}
         env.update(launch.env)
+        return env
+    if is_local(runtime):
+        env = {k: v for k, v in base.items() if _matches(k, LOCAL_ENV_ALLOW) and not _matches(k, launch.env_unset)}
+        env.update(launch.env)
+        try:
+            local_endpoint.check_session_env(env, _model_of(launch))
+        except ValueError as e:
+            raise ConfigError(f"{runtime.display_name}'s session isn't held to this machine: {e}") from e
         return env
     env = {k: v for k, v in base.items() if _matches(k, NON_ANTHROPIC_ENV_ALLOW) and not _matches(k, launch.env_unset)}
     env.update({k: v for k, v in launch.env.items() if not _matches(k, ANTHROPIC_ENV)})
@@ -493,6 +532,8 @@ def run(
     # getattr: an adapter written before 2F has no keeps_events, and keeps none (#909 review).
     keeps = bool(getattr(runtime, "keeps_events", False)) and not is_anthropic(runtime)
     events_to = run_events.events_path(req.vault, req.run_name) if keeps else None
+    if not is_anthropic(runtime):
+        _say(f"{AGENT_START_BANNER}{runtime.display_name} ===")
     if probe is None:
         if req.timeout_s is None and events_to is None:
             exec_launch(launch, full_env)
@@ -513,8 +554,10 @@ def run(
 
 
 __all__ = [
+    "AGENT_START_BANNER",
     "DEFAULT_START_TIMEOUT_S",
     "KILL_GRACE_S",
+    "LOCAL_ENV_ALLOW",
     "START_ACTION_ENV",
     "START_CONFIG_KEY",
     "START_RETRIED_ENV",
@@ -532,6 +575,7 @@ __all__ = [
     "spent_s",
     "exec_launch",
     "is_anthropic",
+    "is_local",
     "is_claude_binary",
     "launch_env",
     "run",
