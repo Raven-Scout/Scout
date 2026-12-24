@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scout.lab import parser, paths, summary
+from tests.unit.test_lab_summary import add_evidence_notes
 
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 # Read at import: tests/conftest.py scrubs SCOUT_* from the environment before each test runs.
@@ -38,6 +39,7 @@ def _vault(root: Path) -> Path:
 
     shutil.copytree(FIXTURES / "lab" / "summary-drift", paths.thread_dir(root, "summary-drift"))
     shutil.copytree(FIXTURES / "lab-projects", root / "knowledge-base" / "projects")
+    add_evidence_notes(root)
     thread = parser.load_thread(root, "summary-drift")
     [q3] = [q for q in thread.open if q.qid == "Q3"]
     for c in q3.comments:

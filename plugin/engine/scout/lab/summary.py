@@ -13,6 +13,14 @@ replies and unanswered comments counted on its line. ``lab show`` counts them in
 ``lab.md`` counts private threads; it is 0 for a full reader. An experiment with no note is kept, with
 ``frontmatter`` null.
 
+**Links** (:mod:`scout.lab.refs`): each feed item's ``refs`` and each Evidence row's ``title``, ``as_of`` and
+``path`` name only notes the reader may see. A plain mention of a visible Evidence note comes back as ``[[name]]``
+in ``understanding``, the standing, question notes, Evidence reasons and timeline bullets; nothing is written. A
+full reader gets every Evidence row, with those three null when it resolves to no note. A reader who isn't full
+gets only the rows that resolve to a visible note, since an unresolved name could be a private note's alias, and
+``private_evidence`` counts the rest (0 for a full reader). Text already on the page is left as written, a hidden
+note's name in it included.
+
 **Study notes follow the same rule.** A study note under ``knowledge-base/projects/*/research/`` (a finished study in
 the feed, a running study or pre-registration in ``in_progress``) is left out for a reader whose map doesn't label it
 ``normal``, and so is the experiment note behind a feed item. ``lab show`` counts what it left out in
@@ -68,6 +76,7 @@ from scout.lab.model import (
     TimelineEntry,
 )
 from scout.lab.parser import load_thread, parse_experiment, parse_timeline
+from scout.lab.refs import Notes, link_plain_names
 from scout.lab.studies import StudyNote
 
 SCHEMA_VERSION = 1
@@ -443,13 +452,13 @@ def _comment(c: Comment) -> dict[str, Any]:
     }
 
 
-def _question(q: Question) -> dict[str, Any]:
+def _question(q: Question, names: Mapping[str, str]) -> dict[str, Any]:
     return {
         "qid": q.qid,
         "text": q.text,
         "status": q.status,
         "when": q.when,
-        "note": q.note,
+        "note": None if q.note is None else link_plain_names(q.note, names),
         "line": q.line,
         "comments": [_comment(c) for c in q.comments],
     }
@@ -476,8 +485,20 @@ def _experiment(vault: Path, slug: str, e: ExperimentRef) -> dict[str, Any]:
     }
 
 
-def _evidence(e: EvidenceRef) -> dict[str, Any]:
-    return {"target": e.target, "why": e.why, "line": e.line}
+def _evidence(e: EvidenceRef, links: Notes, names: Mapping[str, str], full: bool) -> dict[str, Any] | None:
+    """One Evidence row, or None when a reader who isn't ``full`` may not be given it: it names no note that
+    reader may see."""
+    ref = links.ref(e.target)
+    if ref is None and not full:
+        return None
+    return {
+        "target": e.target,
+        "why": link_plain_names(e.why, names),
+        "line": e.line,
+        "title": None if ref is None else ref.title,
+        "as_of": None if ref is None else links.as_of(ref.path),
+        "path": None if ref is None else ref.path,
+    }
 
 
 def _problem(p: Problem) -> dict[str, Any]:
@@ -505,14 +526,25 @@ def lab_thread(
 
     ``labels`` is the reader's visibility map and ``full`` whether the reader sees everything. Unless ``full``,
     the experiments whose note isn't labeled ``normal`` in ``labels`` are left out and counted in
-    ``private_experiments`` (the module docstring). Whether the reader may see the thread itself is the caller's
-    check (``lab show``)."""
+    ``private_experiments``, and Evidence rows likewise in ``private_evidence`` (the module docstring). Whether
+    the reader may see the thread itself is the caller's check (``lab show``)."""
     del now  # accepted for symmetry with lab_list; nothing in this document is relative to the clock
     paths.check_slug(slug)
     thread = vouch.annotate(load_thread(vault, slug))
     hidden = _hidden_experiments(vault, thread, labels, full)
     entries = _timeline_entries(vault, slug)
-    built = feed.build(vault, thread, entries, studies.scan(vault), _visible(labels, full))
+    visible = _visible(labels, full)
+    links = Notes(vault, visible)
+    built = feed.build(vault, thread, entries, studies.scan(vault), visible, links)
+    names = built.names
+
+    def linked(text: str) -> str:
+        return link_plain_names(text, names)
+
+    where = feed.standing(thread, built.items)
+    if where is not None:
+        where["text"] = linked(where["text"])
+    evidence = [row for e in thread.evidence if (row := _evidence(e, links, names, full)) is not None]
     return {
         "schema_version": SCHEMA_VERSION,
         "slug": thread.slug,
@@ -522,19 +554,23 @@ def lab_thread(
         "visibility": thread.visibility,
         "frontmatter": _reader_frontmatter(thread, full),
         "question": thread.question,
-        "understanding": thread.understanding,
-        "standing": feed.standing(thread, built.items),
+        "understanding": linked(thread.understanding),
+        "standing": where,
         "feed": [item.as_json() for item in built.items[: feed.FEED_LIMIT]],
         "in_progress": [item.as_json() for item in built.in_progress],
         "private_results": built.private,
-        "open": [_question(q) for q in thread.open],
-        "answered": [_question(q) for q in thread.answered],
+        "open": [_question(q, names) for q in thread.open],
+        "answered": [_question(q, names) for q in thread.answered],
         "experiments": [_experiment(vault, slug, e) for e in thread.experiments if e.eid not in hidden],
         "private_experiments": len(hidden),
-        "evidence": [_evidence(e) for e in thread.evidence],
+        "evidence": evidence,
+        "private_evidence": len(thread.evidence) - len(evidence),
         "comments": [_comment(c) for c in thread.comments],
         "unanswered_comments": _unanswered(thread, hidden),
         "unverified_comments": _unverified(thread, hidden),
-        "timeline": [{"stamp": t.stamp, "tag": t.tag, "bullets": list(t.bullets)} for t in entries[:TIMELINE_LIMIT]],
+        "timeline": [
+            {"stamp": t.stamp, "tag": t.tag, "bullets": [linked(b) for b in t.bullets]}
+            for t in entries[:TIMELINE_LIMIT]
+        ],
         "problems": [_problem(p) for p in thread.problems],
     }

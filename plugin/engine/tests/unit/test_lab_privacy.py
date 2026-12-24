@@ -26,6 +26,7 @@ from scout.lab.lint import index_findings, lab_findings
 from scout.lab.parser import parse_experiment, parse_front_page
 from scout.sandbox import broker
 from tests.unit.lab_vouch_helpers import vouch_owner_comments
+from tests.unit.test_lab_summary import COST, DRIFT, add_evidence_notes
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "lab"
 SLUG = "summary-drift"
@@ -344,3 +345,37 @@ def test_show_json_through_the_cli(cli_vault: Path) -> None:
         doc = json.loads(shown.stdout)
         assert [e["eid"] for e in doc["experiments"]] == ["E1"] and doc["private_experiments"] == 1, reader
         assert E2_DATA not in shown.stdout, reader
+
+
+# --- 4. a note the reader may not see is never named, linked or counted in detail --------------------------------
+
+
+def labels_without(stem: str) -> dict[str, str]:
+    """The reader's map: every file of the thread and its Evidence notes ``normal`` but the note ``stem``."""
+    return {rel: "private" if Path(rel).stem == stem else "normal" for rel in (FRONT, E1, E2, COST, DRIFT)}
+
+
+def test_a_partial_reader_gets_no_link_to_a_private_evidence_note(tmp_path: Path) -> None:
+    vault = add_evidence_notes(_vault(tmp_path))
+    front = vault / FRONT
+    text = front.read_text(encoding="utf-8")
+    assert "cheap and has not" in text
+    front.write_text(text.replace("cheap and has not", "cheap (not in summary-drift-notes) and has not"), "utf-8")
+    labels = labels_without("summary-drift-notes")
+    doc = summary.lab_thread(vault, SLUG, labels=labels, full=False, now=NOW)
+    assert [e["target"] for e in doc["evidence"]] == ["regeneration-cost-notes"]
+    assert doc["private_evidence"] == 1
+    assert "Why length misleads" not in json.dumps(doc) and [e["as_of"] for e in doc["evidence"]] == [None]
+    assert all("summary-drift-notes" not in r["path"] for i in doc["feed"] for r in i["refs"])
+    # the text stays as written: the plain name is not made a link
+    assert "(not in summary-drift-notes)" in doc["understanding"]
+
+
+def test_a_partial_reader_loses_a_row_that_resolves_to_no_note(tmp_path: Path) -> None:
+    """It could be an alias of a private note."""
+    vault = add_evidence_notes(_vault(tmp_path))
+    (vault / DRIFT).unlink()
+    doc = summary.lab_thread(vault, SLUG, labels=labels_without(""), full=False, now=NOW)
+    assert [e["target"] for e in doc["evidence"]] == ["regeneration-cost-notes"] and doc["private_evidence"] == 1
+    full = summary.lab_thread(vault, SLUG, now=NOW)
+    assert len(full["evidence"]) == 2 and full["private_evidence"] == 0

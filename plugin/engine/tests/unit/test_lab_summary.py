@@ -428,3 +428,119 @@ def test_lab_block_respects_visibility(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     assert kbs.lab_block(vault, {}, full=False)["threads"] == []
     assert len(kbs.lab_block(vault, {}, full=True)["threads"]) == 1
+
+
+# --- the notes behind each finding, answer and source ------------------------------------------------------------
+
+SLUG = "summary-drift"
+COST = "knowledge-base/topics/regeneration-cost-notes.md"
+DRIFT = "knowledge-base/topics/summary-drift-notes.md"
+NOTES = {
+    COST: "# What a refresh costs\n\nAbout a cent a page.\n",
+    DRIFT: "---\nlast_verified: 2026-11-19\n---\n# Why length misleads\n\nA rewrite can keep the size.\n",
+}
+
+
+def add_evidence_notes(vault: Path) -> Path:
+    """The two notes the fixture thread's Evidence names."""
+    for rel, text in NOTES.items():
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return vault
+
+
+@pytest.fixture
+def noted(vault: Path) -> Path:
+    return add_evidence_notes(vault)
+
+
+@pytest.fixture
+def vault_without_notes(vault: Path) -> Path:
+    """The fixture thread names two Evidence notes that don't exist."""
+    return vault
+
+
+@pytest.fixture
+def vault_with_plain_names(noted: Path) -> Path:
+    """``see summary-drift-notes`` in plain text wherever ``lab show`` links plain names."""
+    plain = "see summary-drift-notes"
+    _edit_front(noted, "Changed length alone is a weak", f"Changed length alone ({plain}) is a weak")
+    _edit_front(noted, "see [[summary-drift-notes]]. Hashing", f"{plain}. Hashing")
+    _edit_front(noted, "same size; see [[summary-drift-notes]].", f"same size; {plain}.")
+    _edit_front(noted, "what one refresh costs per page", f"what one refresh costs per page; {plain}")
+    _edit_timeline(noted, "- **Found:** the length", f"- **Found:** ({plain}) the length")
+    return noted
+
+
+def _edit_timeline(vault: Path, old: str, new: str) -> None:
+    path = paths.timeline_path(vault, SLUG)
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def item(vault: Path, kind: str, id_: str) -> dict:
+    [found] = [i for i in summary.lab_thread(vault, SLUG)["feed"] if (i["kind"], i["id"]) == (kind, id_)]
+    return found
+
+
+def _run_item(vault: Path) -> dict:
+    [run] = [i for i in summary.lab_thread(vault, SLUG)["feed"] if i["kind"] == "run"]
+    return run
+
+
+def test_run_refs_come_from_the_evidence_bullet(noted: Path) -> None:
+    run = _run_item(noted)
+    assert run["ref"] is None
+    assert run["refs"] == [{"path": COST, "title": "What a refresh costs"}]
+
+
+@pytest.mark.parametrize("label", ["Evidence:", "**Evidence:**"])
+def test_run_refs_read_the_evidence_bullet_then_the_found_line(noted: Path, label: str) -> None:
+    _edit_timeline(noted, "- Evidence: [[regeneration-cost-notes]]", f"- {label} regeneration-cost-notes, {SLUG}")
+    _edit_timeline(noted, "- **Found:** the length", "- **Found:** (see summary-drift-notes) the length")
+    run = _run_item(noted)
+    assert [r["path"] for r in run["refs"]] == [COST, DRIFT]  # the thread's own front page is not one
+    assert "[[" not in run["headline"]
+
+
+def test_an_answer_links_its_note(noted: Path) -> None:
+    assert [r["title"] for r in item(noted, "question", "Q1")["refs"]] == ["Why length misleads"]
+
+
+@pytest.mark.parametrize(("kind", "id_"), [("experiment", "E1"), ("study", "T1")])
+def test_an_experiment_or_study_refs_its_own_note(noted: Path, kind: str, id_: str) -> None:
+    found = item(noted, kind, id_)
+    assert [r["path"] for r in found["refs"]] == [found["ref"]]
+
+
+def test_evidence_rows_carry_title_date_and_path(noted: Path) -> None:
+    doc = summary.lab_thread(noted, SLUG)
+    row = doc["evidence"][0]
+    assert (row["title"], row["as_of"]) == ("Why length misleads", "2026-11-19")
+    assert row["path"] == DRIFT and doc["private_evidence"] == 0
+    assert set(row) == {"target", "why", "line", "title", "as_of", "path"}
+
+
+def test_a_missing_note_keeps_its_row_for_a_full_reader(vault_without_notes: Path) -> None:
+    doc = summary.lab_thread(vault_without_notes, SLUG)
+    row = doc["evidence"][0]
+    assert (row["path"], row["title"], row["as_of"]) == (None, None, None)
+    assert len(doc["evidence"]) == 2 and doc["private_evidence"] == 0
+
+
+def test_plain_names_come_back_as_links(vault_with_plain_names: Path) -> None:
+    doc = summary.lab_thread(vault_with_plain_names, SLUG)
+    for text in (
+        doc["understanding"],
+        doc["standing"]["text"],
+        doc["answered"][0]["note"],
+        doc["evidence"][1]["why"],
+        doc["timeline"][0]["bullets"][1],
+    ):
+        assert "see [[summary-drift-notes]]" in text
+    headlines = [i["headline"] + i["title"] for i in doc["feed"] if i["kind"] in ("run", "question")]
+    assert "[[" not in "".join(headlines)
+    front = paths.front_page(vault_with_plain_names, SLUG).read_text(encoding="utf-8")
+    assert "[[summary-drift-notes]]. Hashing" not in front  # nothing is written
