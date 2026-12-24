@@ -257,7 +257,7 @@ def vault_layer(data_dir: Path | None = None, *, errors: list[str] | None = None
     user_path = paths.config_path(data_dir)
     try:
         user_overrides = _read_yaml(user_path)
-    except (ConfigError, OSError, UnicodeDecodeError) as e:
+    except (ConfigError, OSError) as e:
         if errors is None:
             _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
         else:

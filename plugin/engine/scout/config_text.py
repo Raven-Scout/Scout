@@ -35,4 +35,16 @@ def read_config_text(path: Path) -> str:
     return text
 
 
-__all__ = ["read_config_text"]
+def is_utf8(path: Path) -> bool:
+    """Whether every setting in ``path`` could be read: False when :func:`read_config_text` had to replace a byte.
+    True for a file that isn't there; it has nothing to damage."""
+    try:
+        path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+__all__ = ["is_utf8", "read_config_text"]
