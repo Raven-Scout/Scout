@@ -9612,8 +9612,8 @@ _register_delegate()
 
 def _register_memory() -> None:
     memory_app = typer.Typer(
-        help="A copy of the notes one of your agents may read, kept as files in a folder of its own. One way: nothing "
-        "an agent writes there comes back into the vault."
+        help="A copy of the notes one of your agents may read, kept as files in a folder of its own. What the agent "
+        "writes there comes back only as proposals you review."
     )
     app.add_typer(memory_app, name="memory")
 
@@ -9640,6 +9640,8 @@ def _register_memory() -> None:
         delegate: str = typer.Option(..., "--delegate", help="Whose view it holds, as listed under privacy.delegates."),
         folder: str = typer.Option(..., "--folder", help="The agent's folder, by its full path. It must exist."),
         replace: bool = typer.Option(False, "--replace", help="Start this store over: clear what Scout keeps there."),
+        letta: bool = typer.Option(False, "--letta", help="The folder is a Letta agent's memory repository."),
+        hosted: bool = typer.Option(False, "--hosted", help="With --letta: it has a remote, and that is fine."),
         as_json: bool = typer.Option(False, "--json", help="Print JSON."),
     ) -> None:
         """Tie a folder to one delegate. Scout writes only in its scout/ folder; the first sync fills it."""
@@ -9649,14 +9651,21 @@ def _register_memory() -> None:
         from scout.memory_stores.sync import bind
         from scout.repo_sync import RepoSyncError
 
+        if hosted and not letta:
+            typer.echo("scoutctl memory bind: --hosted goes with --letta", err=True)
+            raise typer.Exit(2)
         try:
-            binding = bind(_paths.data_dir(), name, delegate, folder, replace=replace)
+            binding = bind(_paths.data_dir(), name, delegate, folder, replace=replace, letta=letta, hosted=hosted)
         except RepoSyncError as e:
             _fail(e, as_json)
         if as_json:
             _print(_dataclasses.asdict(binding))
             return
         typer.echo(f"{binding.name}: {binding.folder}/scout is for {binding.delegate}")
+        if letta:
+            typer.echo("Its git history keeps every note it is given, also after a sync deletes one from the files")
+        if hosted:
+            typer.echo("Its agent may send that history to another computer, and Scout can't take it back from there")
         typer.echo(f"See what it would hold with: scoutctl memory sync {binding.name} --dry-run")
 
     @memory_app.command("sync")
@@ -9693,6 +9702,8 @@ def _register_memory() -> None:
             f"{r.name}: {'would hold' if dry_run else 'holds'} {count(r.notes, 'note')} and "
             f"{count(r.entities, 'entity', 'entities')} ({r.added} added, {r.updated} updated, {r.deleted} deleted)"
         )
+        if r.deleted and r.keeps_history and not dry_run:
+            typer.echo("What was deleted is still in that repository's git history")
         if r.ids_added:
             typer.echo(f"Gave {count(r.ids_added, 'note')} a scout_id in the vault")
         if r.needs_id:
@@ -9703,6 +9714,43 @@ def _register_memory() -> None:
             typer.echo(f"{'Would put back' if dry_run else 'Put back'} {ref}: it was changed in the store")
         if r.kept_in:
             typer.echo(f"What those files said is kept in {r.kept_in}")
+
+    @memory_app.command("import")
+    def cli_memory_import(
+        name: str = typer.Argument(..., help="The store's name."),
+        path: str | None = typer.Option(None, "--path", help="Read only this folder inside the agent's folder."),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Say what would be proposed and write nothing."),
+        as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    ) -> None:
+        """Propose what the agent wrote in its own files, for you to review.
+
+        Nothing reaches the vault until you accept it with scoutctl inbox review.
+        """
+        from scout import paths as _paths
+        from scout.memory_stores.returned import bring_back
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            r = bring_back(_paths.data_dir(), name, path=path, dry_run=dry_run)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            _print(r.to_json())
+            return
+        typer.echo(
+            f"{r.name}: {'would propose' if dry_run else 'proposed'} {count(r.new, 'new piece')} of text from "
+            f"{count(r.files, 'file')} ({r.known} seen before, {r.already_there} already in the vault)"
+        )
+        if r.withdrawn:
+            typer.echo(f"Took back {count(r.withdrawn, 'proposal')} whose file has changed since")
+        if r.waiting:
+            typer.echo(f"{count(r.waiting, 'piece')} left for the next import")
+        for item in r.refused:
+            typer.echo(f"Left out {item['file']}, from line {item['line']}: {item['why']}")
+        for rel, why in r.skipped.items():
+            typer.echo(f"Not read {rel}: {why}")
+        if r.proposed:
+            typer.echo("Review them with: scoutctl inbox review")
 
     @memory_app.command("status")
     def cli_memory_status(as_json: bool = typer.Option(False, "--json", help="Print JSON.")) -> None:
@@ -9726,8 +9774,9 @@ def _register_memory() -> None:
                 state = f"synced {s['last_sync']}" + (", behind the vault" if s["behind"] else "")
             if s["unfinished"]:
                 state += ", the last sync didn't finish"
+            where = s["folder"] + (" (Letta)" if s["kind"] == "letta" else "")
             typer.echo(
-                f"{s['name']}: {s['delegate']} in {s['folder']}, {count(s['notes'], 'note')}, "
+                f"{s['name']}: {s['delegate']} in {where}, {count(s['notes'], 'note')}, "
                 f"{count(s['entities'], 'entity', 'entities')}, {state}"
             )
 

@@ -3,7 +3,8 @@
 Some agents keep their memory in a folder of files and read nothing else. `scoutctl memory` keeps a copy of the
 notes one such agent may read in a folder of its own, and brings it up to date when you ask.
 
-It is off until you set a store up, and it goes one way. Nothing an agent writes there comes back into your vault.
+It is off until you set a store up. What the agent writes in its own files can come back only as proposals: nothing
+reaches your vault until you accept it.
 
 An agent that can run a command or use MCP doesn't need this: let it ask Scout directly, so every answer is
 current. See [Query CLI](query-cli.md) and [MCP server](mcp-server.md).
@@ -54,6 +55,46 @@ and writes nothing. Scheduled runs don't sync it, and can't.
 - **Only `knowledge-base/`.** Daily lists, logs and drafts stay out.
 
 Scout writes only inside `scout/`. The rest of the folder is the agent's.
+
+## Bring back what the agent wrote
+
+```bash
+scoutctl memory import helper --dry-run   # what it would propose
+scoutctl memory import helper
+scoutctl inbox review                     # read, accept or reject each one
+```
+
+`import` reads the markdown and `.txt` files in the agent's folder, outside `scout/`, and turns each new one into a
+proposal in the review you already use for agents. `--path notes` reads one folder only. Nothing runs it but you.
+
+- **What you accept** becomes a private note under `knowledge-base/from-agents/`, which no agent sees unless you
+  promote it.
+- **What you decide stays decided.** The same text isn't proposed twice, and Scout's own text is left out. When the
+  agent changes a file, its new text takes the place of a proposal that still waits.
+- **Some text is refused**, by the same rules as every agent's proposal: web addresses, links, code blocks, checkboxes
+  and HTML among them. A file that breaks a rule is taken section by section, and `import` names each section it left
+  out by file and line.
+- **At most 50 proposals an import.** Run it again for the rest.
+
+Not read: dot files, links, files over 256 KB.
+
+## A Letta agent
+
+[Letta](https://docs.letta.com/letta-agent/concepts/memfs) keeps an agent's memory in a git repository. Give `bind`
+that repository, the agent's `$MEMORY_DIR`, and say so:
+
+```bash
+scoutctl memory bind letta --delegate helper --folder "$MEMORY_DIR" --letta
+```
+
+Scout then keeps `scout/` in the layout Letta checks, with an index in each folder, and commits each change on its own.
+It edits none of the agent's files. In `import`, the agent's `skills/` and `MEMORY.md` indexes are left out.
+
+- **History keeps everything.** A sync deletes a note's file, but the repository's git history still holds the text.
+- **A remote needs `--hosted`.** If the repository has one (an agent on Letta's cloud does), the agent sends what is
+  committed there to another computer. `bind` refuses until you add `--hosted`, and `sync` refuses if a remote was
+  added later.
+- **Not while git is busy.** A sync refuses during a merge or a rebase. Run it again afterwards.
 
 ## When something changes
 

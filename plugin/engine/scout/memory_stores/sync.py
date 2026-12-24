@@ -2,7 +2,7 @@
 
 A binding ties one store to one ``delegate:<id>``. A sync makes the store hold exactly that delegate's view of the
 vault's last commit (:mod:`scout.memory_stores.build`), and nothing goes the other way: what an agent writes there
-never reaches the vault.
+reaches the vault only as a proposal the owner accepts (:mod:`scout.memory_stores.returned`, a command of its own).
 
 **In order.** Deletes first, so a note made private, deleted or renamed leaves the store before anything new goes
 in. A delegate the owner took out of ``privacy.delegates`` loses everything. A view that can't be built changes
@@ -38,6 +38,7 @@ from scout.delegate_view import View, ViewError, _git_dir, view
 from scout.kb.privacy import is_delegate_id, load_policy
 from scout.memory_stores import build, ids, state
 from scout.memory_stores.folder import FolderStore
+from scout.memory_stores.letta import LettaStore
 from scout.memory_stores.record import MemoryRecord
 from scout.memory_stores.state import Row, StoreState
 from scout.memory_stores.store import Binding, MemoryStore, StoreError, StoreWrite
@@ -65,6 +66,7 @@ class Result:
     needs_id: list[str] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)
     delegate_removed: bool = False
+    keeps_history: bool = False  # what was deleted can still be found in the store's history
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -82,10 +84,23 @@ def _head(vault: Path) -> str | None:
 # ----- bind, status, unbind ---------------------------------------------------------------------------
 
 
+def store_for(binding: Binding) -> FolderStore:
+    return (LettaStore if binding.kind == "letta" else FolderStore)(Path(binding.folder))
+
+
 def bind(
-    vault: Path, name: str, delegate: str, folder: str, *, replace: bool = False, env: Mapping[str, str] | None = None
+    vault: Path,
+    name: str,
+    delegate: str,
+    folder: str,
+    *,
+    replace: bool = False,
+    letta: bool = False,
+    hosted: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> Binding:
-    """Tie ``<folder>/scout/`` to ``delegate``. Writes the marker and the agent's guide; the first sync fills it."""
+    """Tie ``<folder>/scout/`` to ``delegate``. Writes the marker and the agent's guide; the first sync fills it.
+    ``letta``: the folder is a Letta agent's memory repository. ``hosted``: it may have a remote."""
     headless_gate(os.environ if env is None else env, "scoutctl memory bind")
     vault = vault.resolve()
     state.check_name(name)
@@ -105,11 +120,18 @@ def bind(
         ours = False  # the signed state says this very folder is this store's
         for other in state.names(vault):
             if other == name:
-                ours = _may_replace(vault, name, path, replace)
+                ours = _may_replace(vault, name, path, "letta" if letta else "folder", replace)
             elif dm._overlaps(path, Path(state.load(vault, other).binding.folder)):
                 raise RepoSyncError("folder_taken", f"refused: that folder is {other}'s; each store needs its own")
-        store = FolderStore(path)
-        binding = Binding(name=name, delegate=delegate, folder=str(path), bound_at=dm._now())
+        binding = Binding(
+            name=name,
+            delegate=delegate,
+            folder=str(path),
+            bound_at=dm._now(),
+            kind="letta" if letta else "folder",
+            hosted=hosted,
+        )
+        store = store_for(binding)
         store.check(binding, dm._vault_mark(vault))
         if replace and (ours or store.marker() is not None):
             store.clear()
@@ -121,23 +143,29 @@ def bind(
             )
         state.ensure_ignored(vault)
         store.prepare(binding, dm._vault_mark(vault, create=True))
-        state.save(vault, StoreState(binding))
+        # What the owner already looked at stays looked at when the same agent's store starts over.
+        old = state.load(vault, name) if ours else None
+        same = old is not None and old.binding.delegate == delegate
+        state.save(vault, StoreState(binding, returned=old.returned if old is not None and same else {}))
+        store.finish(())
     return binding
 
 
-def _may_replace(vault: Path, name: str, path: Path, replace: bool) -> bool:
-    """Refuse to bind ``name`` again unless the owner said so and it stays in its folder: moving it would leave the
-    old copy behind with nothing to delete it. False for a state file that can't be read, which says nothing."""
+def _may_replace(vault: Path, name: str, path: Path, kind: str, replace: bool) -> bool:
+    """Refuse to bind ``name`` again unless the owner said so and it stays in its folder, of its kind: moving it
+    would leave the old copy behind with nothing to delete it. False for a state file that
+    can't be read, which says nothing."""
     if not replace:
         raise RepoSyncError("already_bound", f"refused: {name} is already bound; start it over with --replace")
     try:
         old = state.load(vault, name).binding
     except RepoSyncError:
         return False
-    if Path(old.folder) != path:
+    if (Path(old.folder), old.kind) != (path, kind):
         raise RepoSyncError(
             "already_bound",
-            f"refused: {name} is bound to {old.folder}. Run scoutctl memory unbind {name} first: it deletes that copy",
+            f"refused: {name} is bound to {old.folder} as a {old.kind} store. Run "
+            f"scoutctl memory unbind {name} first: it deletes that copy",
         )
     return True
 
@@ -150,10 +178,12 @@ def unbind(vault: Path, name: str, *, keep_files: bool = False, env: Mapping[str
         st = state.load(vault, name)
         result = Result(name=name, delegate=st.binding.delegate, folder=st.binding.folder)
         if not keep_files:
-            store = FolderStore(Path(st.binding.folder))
-            store.check(st.binding, dm._vault_mark(vault))
+            store = store_for(st.binding)
+            # Taking the notes away is never refused for a remote that turned up since.
+            store.check(dataclasses.replace(st.binding, hosted=True), dm._vault_mark(vault))
             _apply(vault, st, store, _Plan(delete=sorted(_ours(st))), result)
             store.release()
+            store.finish(())
         state.forget(vault, name)
     return result
 
@@ -169,12 +199,16 @@ def status(vault: Path) -> list[dict[str, Any]]:
         except RepoSyncError as e:
             out.append({"name": name, "error": e.code, "message": e.message})
             continue
+        store = store_for(st.binding)
         kinds = [key.split(":", 1)[0] for key in st.rows]
         out.append(
             {
                 "name": name,
                 "delegate": st.binding.delegate,
                 "folder": st.binding.folder,
+                "kind": st.binding.kind,
+                "hosted": st.binding.hosted,
+                "keeps_history": store.capabilities.keeps_history,
                 "notes": kinds.count("note"),
                 "entities": kinds.count("entity"),
                 "last_sync": st.last_sync,
@@ -193,6 +227,7 @@ class _Plan:
     delete: list[str] = field(default_factory=list)  # refs, in order
     update: list[StoreWrite] = field(default_factory=list)
     add: list[StoreWrite] = field(default_factory=list)
+    index: list[StoreWrite] = field(default_factory=list)  # the store's own overview, written last and not counted
     rows: dict[str, Row] = field(default_factory=dict)  # the ledger once it is all done
 
 
@@ -216,7 +251,8 @@ def sync(
         st = state.load(vault, name)
         binding = st.binding
         result = Result(name=name, delegate=binding.delegate, folder=binding.folder, dry_run=dry_run)
-        store = store or FolderStore(Path(binding.folder))
+        store = store or store_for(binding)
+        result.keeps_history = store.capabilities.keeps_history
         store.check(binding, dm._vault_mark(vault))
         seen = _view(vault, binding.delegate)
         built = build.Built()
@@ -246,6 +282,7 @@ def sync(
             store.prepare(binding, dm._vault_mark(vault))
         _apply(vault, st, store, plan, result)
         if not dry_run:
+            store.finish([row.ref for row in plan.rows.values()])
             st.rows, st.pending = plan.rows, {}
             st.last_sync = dm._now()
             st.last_head = seen.head if seen is not None else _head(vault)
@@ -273,6 +310,7 @@ def _plan(st: StoreState, records: list[MemoryRecord], store: MemoryStore, seen:
     plan = _Plan()
     commit = seen.head[:12] if seen is not None else ""
     at = git(vault, "show", "-s", "--format=%cI", seen.head).stdout.strip() if seen is not None else ""
+    held: list[tuple[MemoryRecord, StoreWrite]] = []
     for record in records:
         old = st.rows.get(record.key)
         content = record.content_hash
@@ -282,6 +320,7 @@ def _plan(st: StoreState, records: list[MemoryRecord], store: MemoryStore, seen:
             version = old.version + 1 if old is not None else 1
             stamped = dataclasses.replace(record, version=version, recorded_at=at, commit=commit)
         write = store.from_record(stamped)
+        held.append((stamped, write))
         (plan.add if old is None else plan.update).append(write)
         plan.rows[record.key] = Row(
             ref=write.ref,
@@ -291,6 +330,14 @@ def _plan(st: StoreState, records: list[MemoryRecord], store: MemoryStore, seen:
             recorded_at=stamped.recorded_at,
             commit=stamped.commit,
             path=record.path,
+        )
+    for write in store.index(held) if held else ():
+        key = f"index:{write.ref}"
+        old = st.rows.get(key)
+        same = old is not None and old.digest == write.digest
+        plan.index.append(write)
+        plan.rows[key] = Row(
+            write.ref, write.digest, write.digest, (old.version if old else 0) + (not same), at, commit, ""
         )
     plan.delete = sorted(_ours(st) - {row.ref for row in plan.rows.values()})
     return plan
@@ -304,7 +351,7 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
     def foreign(ref: str, now: str) -> bool:
         return now not in (written.get(ref), st.pending.get(ref))
 
-    writes = [(w, store.digest(w.ref)) for w in (*plan.update, *plan.add)]
+    writes = [(w, store.digest(w.ref)) for w in (*plan.update, *plan.add, *plan.index)]
     writes = [(w, now) for w, now in writes if now != w.digest]
     before = dict(st.pending)
     if not result.dry_run and writes:
@@ -322,7 +369,7 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
         if not result.dry_run:
             store.delete(ref)
         result.deleted += 1
-    new = {w.ref for w in plan.add}
+    new, overview = {w.ref for w in plan.add}, {w.ref for w in plan.index}
     for w, now in writes:
         if now is None and w.ref in written and written[w.ref] == w.digest:
             result.changed_there.append(w.ref)  # somebody removed it
@@ -332,7 +379,7 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
                 keep(w.ref, store.read(w.ref))
         elif w.ref in new:
             result.added += 1
-        else:
+        elif w.ref not in overview:
             result.updated += 1
         if not result.dry_run:
             store.upsert(w)

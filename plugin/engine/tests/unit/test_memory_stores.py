@@ -135,6 +135,11 @@ class _Memory:
             data += b"\n" + record.text.encode("utf-8", "surrogateescape")
         return StoreWrite(record.key, data, hashlib.sha256(data).hexdigest())
 
+    def index(self, held: object) -> list[StoreWrite]:
+        return []
+
+    def finish(self, refs: object) -> None: ...
+
     def digest(self, ref: str) -> str | None:
         return hashlib.sha256(self.held[ref]).hexdigest() if ref in self.held else None
 
