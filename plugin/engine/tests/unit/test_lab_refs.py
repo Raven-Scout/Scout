@@ -259,6 +259,80 @@ def test_backticks_around_text_on_one_line_do_not_open_a_fence() -> None:
     assert link_plain_names("```x``` then\ndrift-notes", NAMES) == "```x``` then\n[[drift-notes]]"
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "- ~~~\n  drift-notes\n  ~~~",
+        "1. ```sh\n   a\n\n   drift-notes\n   ```",
+        "- ```\n  a\n\n  drift-notes\n  ```",
+        "* + 2) ```\n        drift-notes\n        ```",
+        "> - ```\n>   drift-notes\n>   ```",
+    ],
+)
+def test_a_fence_on_a_list_line_is_a_fence(block: str) -> None:
+    text = f"{block}\n\ndrift-notes"
+    assert link_plain_names(text, NAMES) == f"{block}\n\n[[drift-notes]]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n> ```\ndrift-notes\n```",
+        "> ```\n> > ```\n> drift-notes\n> ```",
+        "```\n    ```\ndrift-notes\n```",
+        "```\n- ```\ndrift-notes\n```",
+    ],
+)
+def test_a_line_inside_a_fence_that_only_looks_like_its_closer(text: str) -> None:
+    assert link_plain_names(text, NAMES) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "> ```\n> a\n\ndrift-notes",
+        "- ```\n  a\ndrift-notes",
+        "```\na\n   ```\ndrift-notes",
+    ],
+)
+def test_a_fence_ends_with_its_block(text: str) -> None:
+    assert link_plain_names(text, NAMES) == text.replace("drift-notes", "[[drift-notes]]")
+
+
+def test_a_fence_after_a_list_fence_that_ran_out_is_its_own_fence() -> None:
+    text = "- ~~~\n  a\n~~~\ndrift-notes\n~~~"
+    assert link_plain_names(text, NAMES) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a \\` mark, then `drift-notes`",
+        "- a ` mark\n- run `drift-notes`",
+        "1. a ` mark\n2) run `drift-notes`",
+        "# a ` mark\nrun `drift-notes`",
+        "a ` mark\n## run `drift-notes`",
+        "a ` mark\n> run `drift-notes`",
+        "> a ` mark\nrun `drift-notes`",
+        "> a ` mark\n>\n> run `drift-notes`",
+        "\\`` x ` then `drift-notes`",
+        "`a\\` then `drift-notes`",
+    ],
+)
+def test_a_stray_backtick_does_not_mispair_a_code_span(text: str) -> None:
+    assert link_plain_names(text, NAMES) == text
+
+
+def test_an_escaped_backslash_leaves_the_backtick_to_open_a_span() -> None:
+    assert link_plain_names("\\\\`drift-notes`", NAMES) == "\\\\`drift-notes`"
+    assert link_plain_names("\\`a drift-notes b`", NAMES) == "\\`a [[drift-notes]] b`"
+
+
+@pytest.mark.parametrize("text", ["!drift-notes", "see [drift-notes", "drift-notes@a.example"])
+def test_embeds_open_brackets_and_addresses_are_left_alone(text: str) -> None:
+    assert link_plain_names(text, NAMES) == text
+
+
 def test_a_symlinked_knowledge_base_is_not_read(vault: Path, tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()

@@ -26,8 +26,11 @@ from scout.lab.model import Thread
 _KB = "knowledge-base"
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
 
-_FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$")
-_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])+?(?<!`)\1(?!`)")
+# A line's quote markers, then its indent, a list marker if it has one, and the text.
+_LINE_RE = re.compile(r"((?:[ \t]*>)*)([ \t]*)((?:(?:[-*+]|\d+[.)])(?=[ \t]|$)[ \t]*)*)(.*)")
+_FENCE_RE = re.compile(r"(`{3,}|~{3,})(.*)")
+_HEADING_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
+_BACKTICKS_RE = re.compile(r"`+")
 # What else holds text a plain name must not be linked in, masked after the wikilinks, in this order.
 _UNLINKABLE_RES = (
     re.compile(r"\[\[[^\n]*"),  # a wikilink never closed
@@ -163,21 +166,93 @@ def _blank(match: re.Match[str]) -> str:
     return "".join("\n" if ch == "\n" else _MASK for ch in match.group())
 
 
-def _mask_code(text: str) -> str:
-    """``text`` with its fenced blocks and code spans masked. An unclosed fence runs to the end."""
-    lines = text.split("\n")
-    fence = ""
-    for i, line in enumerate(lines):
-        m = _FENCE_RE.match(line)
-        if fence:
-            if m and m.group(1).startswith(fence) and not m.group(2).strip():
-                fence = ""
-        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence = m.group(1)
-        else:
+def _mask_spans(block: str) -> str:
+    """One block's text with its code spans masked: a run of backticks up to the next run of the same length."""
+    runs = [m.span() for m in _BACKTICKS_RE.finditer(block)]
+    i = 0
+    while i < len(runs):
+        start, end = runs[i]
+        i += 1
+        before = block[:start]
+        if (len(before) - len(before.rstrip("\\"))) % 2:
+            start += 1  # an escaped backtick is text; the rest of its run may still open a span
+        if start == end:
             continue
-        lines[i] = _MASK * len(line)
-    return _CODE_SPAN_RE.sub(_blank, "\n".join(lines))
+        for j in range(i, len(runs)):
+            if runs[j][1] - runs[j][0] == end - start:
+                stop = runs[j][1]
+                inside = "".join("\n" if ch == "\n" else _MASK for ch in block[start:stop])
+                block = block[:start] + inside + block[stop:]
+                i = j + 1
+                break
+    return block
+
+
+@dataclass(frozen=True)
+class _Fence:
+    mark: str
+    quotes: int  # how many ">" it is under
+    indent: int  # the column of the fence, after the quote markers
+    in_list: bool  # opened on a list marker's line, so it ends where the list item does
+
+    def closed_by(self, quotes: int, indent: str, marker: str, rest: str) -> bool:
+        m = _FENCE_RE.match(rest)
+        return (
+            m is not None
+            and not marker
+            and quotes == self.quotes
+            and len(indent) <= self.indent + 3
+            and m.group(1).startswith(self.mark)
+            and not m.group(2).strip()
+        )
+
+    def ran_out(self, quotes: int, indent: str, rest: str) -> bool:
+        """Whether the quote or list item holding the fence has ended, and the fence with it."""
+        return quotes < self.quotes or (self.in_list and bool(rest) and len(indent) < self.indent)
+
+
+def _mask_code(text: str) -> str:
+    """``text`` with its fenced blocks and code spans masked. An unclosed fence runs to the end of what holds it.
+
+    A code span is looked for within one block only: a blank line, a list marker, a heading, a fence or a change
+    of quote depth ends it.
+    """
+    out: list[str] = []
+    block: list[str] = []
+    depth = 0
+    fence: _Fence | None = None
+
+    def end_block() -> None:
+        if block:
+            out.append(_mask_spans("\n".join(block)))
+            block.clear()
+
+    for line in text.split("\n"):
+        parts = _LINE_RE.fullmatch(line.rstrip("\r"))
+        assert parts is not None  # every part of the pattern may be empty
+        quote_marks, indent, marker, rest = parts.groups()
+        quotes = quote_marks.count(">")
+        if fence is not None and not fence.ran_out(quotes, indent, marker + rest):
+            if fence.closed_by(quotes, indent, marker, rest):
+                fence = None
+            out.append(_MASK * len(line))
+            continue
+        fence = None
+        opener = _FENCE_RE.match(rest)
+        if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
+            end_block()
+            fence = _Fence(opener.group(1), quotes, len(indent) + len(marker), bool(marker))
+            out.append(_MASK * len(line))
+            continue
+        heading = _HEADING_RE.match(rest) is not None
+        if heading or marker or quotes != depth or not rest:
+            end_block()
+        depth = quotes
+        block.append(line)
+        if heading:
+            end_block()
+    end_block()
+    return "\n".join(out)
 
 
 def _mask_unlinkable(text: str) -> str:
@@ -193,7 +268,7 @@ def _plain_mentions(prose: str, names: Mapping[str, str]) -> list[re.Match[str]]
     if not names:
         return []
     either = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
-    return list(re.finditer(rf"(?<![\w\-./\\#@])(?:{either})(?![\w\-/\\#]|\.\w)", prose))
+    return list(re.finditer(rf"(?<![\w\-./\\#@!\[])(?:{either})(?![\w\-/\\#@]|\.\w)", prose))
 
 
 def evidence_names(thread: Thread, notes: Notes) -> dict[str, str]:
