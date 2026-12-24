@@ -1132,6 +1132,9 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
     if not candidates:
         return {}
 
+    def in_window(c: SlotCandidate) -> bool:
+        return (now - c.target) <= _dt.timedelta(hours=c.slot.missed_window_hours)
+
     # Group collapse candidates by slot type so we can pick the latest target
     # within each group.
     by_type: dict[SlotType, list[SlotCandidate]] = {}
@@ -1139,16 +1142,16 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
         if c.slot.on_miss is OnMissPolicy.COLLAPSE:
             by_type.setdefault(c.slot.type, []).append(c)
 
-    collapse_winner: dict[SlotType, str] = {}
+    # The latest that may still run: a later slot whose own (shorter) window has closed can't stand in for an
+    # earlier one that is still due, or neither would run.
+    collapse_winner: dict[SlotType, SlotCandidate] = {}
     for slot_type, group in by_type.items():
-        latest = max(group, key=lambda c: c.target)
-        collapse_winner[slot_type] = latest.slot_key
+        collapse_winner[slot_type] = max([c for c in group if in_window(c)] or group, key=lambda c: c.target)
 
     decisions: dict[str, Decision] = {}
     for c in candidates:
         policy = c.slot.on_miss
-        window = _dt.timedelta(hours=c.slot.missed_window_hours)
-        within_window = (now - c.target) <= window
+        within_window = in_window(c)
 
         if policy is OnMissPolicy.SKIP:
             # `skip` means "don't fire *late*", not "never fire". Every candidate
@@ -1174,16 +1177,18 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
             continue
 
         if policy is OnMissPolicy.COLLAPSE:
-            winner_key = collapse_winner.get(c.slot.type)
-            if c.slot_key == winner_key:
+            winner = collapse_winner[c.slot.type]
+            if c.slot_key == winner.slot_key:
                 if within_window:
                     decisions[c.slot_key] = Decision(action="fire")
                 else:
                     decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
+            elif c.target > winner.target:  # passed over because its window closed, not collapsed
+                decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
             else:
                 decisions[c.slot_key] = Decision(
                     action="skip",
-                    reason=f"collapsed-into={winner_key}",
+                    reason=f"collapsed-into={winner.slot_key}",
                 )
             continue
 

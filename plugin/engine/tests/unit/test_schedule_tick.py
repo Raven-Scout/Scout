@@ -323,6 +323,26 @@ def test_apply_miss_rules_collapse_respects_window_for_oldest():
 # 3. priority filter: at most one fire per tick.
 
 
+def test_apply_miss_rules_never_collapses_into_a_slot_whose_window_has_closed():
+    """The later slot's shorter window had closed, so it was skipped as stale, and the earlier one, still in its
+    own window, was skipped as collapsed into it: neither ran."""
+    et = ZoneInfo("America/New_York")
+    early = _slot("early", fires_at="11:00", missed_window_hours=8)
+    late = _slot("late", fires_at="13:00", missed_window_hours=1)
+    earliest = _slot("earliest", fires_at="09:00", missed_window_hours=8)
+    decisions = _apply_miss_rules(
+        [
+            SlotCandidate("late", late, datetime(2026, 5, 11, 13, 0, tzinfo=et), None),
+            SlotCandidate("early", early, datetime(2026, 5, 11, 11, 0, tzinfo=et), None),
+            SlotCandidate("earliest", earliest, datetime(2026, 5, 11, 9, 0, tzinfo=et), None),
+        ],
+        now=datetime(2026, 5, 11, 15, 5, tzinfo=et),
+    )
+    assert decisions["early"].action == "fire"
+    assert (decisions["late"].action, decisions["late"].reason) == ("skip", "stale-after-window")
+    assert (decisions["earliest"].action, decisions["earliest"].reason) == ("skip", "collapsed-into=early")
+
+
 def test_filter_winner_by_priority_picks_briefing_over_consolidation():
     sched = load_default_schedule()
     decisions = {
