@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import IO, Any
 
 import yaml
 
@@ -52,7 +53,7 @@ TITLE_SUMMARY_MAX = 60
 LOCK_TIMEOUT_S = 10.0
 LOCK_RETRY_S = 0.2
 
-ChannelResult = dict
+ChannelResult = dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,9 @@ def _wrapper_alert_age_s(vault: Path, now: datetime) -> float | None:
     return now.timestamp() - stamp
 
 
-def desktop_channel(push: Push, *, vault: Path, now: datetime, send: Callable | None = None) -> ChannelResult | None:
+def desktop_channel(
+    push: Push, *, vault: Path, now: datetime, send: Callable[..., Any] | None = None
+) -> ChannelResult | None:
     """Desktop notification; skipped when it is only about auth and a desktop auth
     alert went out in the last AUTH_ALERT_WINDOW_S. A sent auth push stamps the
     wrapper's marker, so the wrapper's daily banner doesn't double it."""
@@ -110,7 +113,7 @@ def desktop_channel(push: Push, *, vault: Path, now: datetime, send: Callable | 
 # ----- telegram ---------------------------------------------------------
 
 
-def telegram_channel(push: Push, *, send: Callable | None = None) -> ChannelResult | None:
+def telegram_channel(push: Push, *, send: Callable[..., Any] | None = None) -> ChannelResult | None:
     """Telegram push; None when Telegram is not configured."""
     send = send or notify_telegram.send
     tier = "action_required" if push.severity == "red" and push.kind in ("new", "reminder") else "info"
@@ -149,7 +152,7 @@ def _configured_command(vault: Path) -> str | None:
     return None
 
 
-def command_channel(push: Push, *, vault: Path, run: Callable | None = None) -> ChannelResult | None:
+def command_channel(push: Push, *, vault: Path, run: Callable[..., Any] | None = None) -> ChannelResult | None:
     """Run the user's ``notify.command`` with the push in SCOUT_NOTIFY_* env vars."""
     command = _configured_command(vault)
     if command is None:
@@ -211,7 +214,7 @@ def fan_out(
 # ----- state machine ----------------------------------------------------
 
 
-def load_state(vault: Path) -> dict:
+def load_state(vault: Path) -> dict[str, Any]:
     """The saved notifier state; ``{}`` when missing, corrupt, or not a mapping."""
     try:
         data = json.loads((vault / STATE_FILE).read_text(encoding="utf-8"))
@@ -220,7 +223,7 @@ def load_state(vault: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def save_state(vault: Path, state: dict) -> None:
+def save_state(vault: Path, state: dict[str, Any]) -> None:
     """Atomically write the state; a write failure must never break a run."""
     path = vault / STATE_FILE
     try:
@@ -299,7 +302,7 @@ def _red_push(listed: list[tuple[str, health.Finding, str | None]], kind: str) -
     return Push(finding_id=keys[0], kind=kind, severity="red", title=title, body=body, finding_ids=keys)
 
 
-def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], dict]:
+def plan(report: RunHealth, state: dict[str, Any], *, now: datetime) -> tuple[list[Push], dict[str, Any]]:
     """Decide which pushes the report earns, and the state that remembers them.
 
     At most one red push per call (every red that is new, being retried, or due a
@@ -310,7 +313,7 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
     prior = state.get("findings")
     prior = prior if isinstance(prior, dict) else {}
     stamp = health.iso_z(now)
-    findings: dict[str, dict] = {}
+    findings: dict[str, dict[str, Any]] = {}
     listed: list[tuple[str, health.Finding, str | None]] = []
     any_new = False
     announced = "green"
@@ -321,7 +324,7 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
         old = prior.get(key)
         old = old if isinstance(old, dict) else {}
         first_seen = _parse_stamp(old.get("first_seen")) or now
-        entry: dict = {"first_seen": health.iso_z(first_seen), "last_pushed": None, "pushes": 0}
+        entry: dict[str, Any] = {"first_seen": health.iso_z(first_seen), "last_pushed": None, "pushes": 0}
         findings[key] = entry
         if f.severity == "yellow" and announced == "green":
             announced = "yellow"
@@ -346,7 +349,11 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
         for key, _, _ in listed:
             findings[key]["last_pushed"] = stamp
             findings[key]["pushes"] += 1
-    new_state: dict = {"findings": findings, "last_overall": announced, "groups_version": health_groups.GROUPS_VERSION}
+    new_state: dict[str, Any] = {
+        "findings": findings,
+        "last_overall": announced,
+        "groups_version": health_groups.GROUPS_VERSION,
+    }
     if "last_recovered" in state:
         new_state["last_recovered"] = state["last_recovered"]
     # The first sweep after a release that moved findings between groups (spec 2026-12-12 §5): a red that is still
@@ -370,7 +377,7 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
     return pushes, new_state
 
 
-def _acquire_lock(vault: Path, *, timeout: float, sleep: Callable[[float], None]):
+def _acquire_lock(vault: Path, *, timeout: float, sleep: Callable[[float], None]) -> IO[bytes] | None:
     """Take the exclusive advisory lock, retrying up to ``timeout`` s; None if it stays held."""
     path = vault / LOCK_FILE
     path.parent.mkdir(exist_ok=True)  # the state dir only, never the vault itself

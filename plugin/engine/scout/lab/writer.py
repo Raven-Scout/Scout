@@ -13,7 +13,7 @@ import functools
 import json
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypeVar, cast
 
 import yaml
 
@@ -49,7 +49,11 @@ _STAMP_RE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d\Z")
 # --- line endings ----------------------------------------------------------------------
 
 
-def keeps_line_endings(fn: Callable[..., Any]) -> Callable[..., Any]:
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def keeps_line_endings(fn: Callable[Concatenate[str, _P], _R]) -> Callable[Concatenate[str, _P], _R]:
     """Run a text transform on LF text and give the result back in the page's own line endings.
 
     A page whose dominant ending is CRLF is edited as LF and written back as CRLF, so the result never mixes the two.
@@ -57,14 +61,14 @@ def keeps_line_endings(fn: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     @functools.wraps(fn)
-    def wrapper(text: str, *args: Any, **kwargs: Any) -> Any:
+    def wrapper(text: str, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         crlf = text.count("\r\n")
         if crlf == 0 or crlf * 2 < text.count("\n"):  # LF page, or LF is the dominant ending
             return fn(text, *args, **kwargs)
-        out = fn(text.replace("\r\n", "\n"), *args, **kwargs)
+        out: Any = fn(text.replace("\r\n", "\n"), *args, **kwargs)
         if isinstance(out, tuple):
-            return (out[0].replace("\n", "\r\n"), *out[1:])
-        return out.replace("\n", "\r\n")
+            return cast(_R, (out[0].replace("\n", "\r\n"), *out[1:]))
+        return cast(_R, out.replace("\n", "\r\n"))
 
     return wrapper
 
@@ -258,7 +262,7 @@ def _put_frontmatter(text: str, rendered: dict[str, str]) -> str:
 
 
 @keeps_line_endings
-def set_frontmatter(text: str, **fields: str | int) -> str:
+def set_frontmatter(text: str, /, **fields: str | int) -> str:
     """Add or replace top-level frontmatter keys, keeping order and every other key."""
     return _put_frontmatter(text, {key: _scalar(value) for key, value in fields.items()})
 

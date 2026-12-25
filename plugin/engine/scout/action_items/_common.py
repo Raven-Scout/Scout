@@ -74,6 +74,10 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
+def _is_tabbed(line: str) -> bool:
+    return "\t" in line[: _indent(line)]
+
+
 def own_sub_lines(lines: list[str], *, task_line_number: int) -> Iterator[tuple[int, str]]:
     """The `(line_number, line)` of each line in the task's own sub-list, in file order.
 
@@ -248,6 +252,21 @@ def resolve_target(
             f"ambiguous subject {by_subject!r}; matched:\n" + "\n".join(f"  - {m.title}" for m in matches)
         )
     match = matches[0]
+    # A sub-task can't be picked here, so when the text fits one too, the task
+    # that is left may not be the one meant: refuse. Only for tab-indented
+    # sub-tasks, which were tasks of their own until a tab counted as a level;
+    # for space-indented ones the text has always picked the task.
+    subtasks = [
+        s
+        for i in items
+        for s in i.subtasks
+        if _is_tabbed(s.raw_line) and s.status == status and needle in s.title.lower()
+    ]
+    if subtasks:
+        raise ActionItemAmbiguous(
+            f"ambiguous subject {by_subject!r}; matched a task and {count(len(subtasks), 'sub-task')}:\n"
+            + "\n".join(f"  - {m.title}" for m in [match, *subtasks])
+        )
     item_ulid = ""
     if match.short_prefix:
         sub_entry = id_map.lookup_by_prefix(match.short_prefix)
