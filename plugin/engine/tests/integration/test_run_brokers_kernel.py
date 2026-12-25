@@ -26,6 +26,8 @@ from scout.kb import hook_paths
 from scout.sandbox import broker, launch
 from scout.sandbox import profile as sbx
 from scout.scripts.phase_assembly import render_template
+from tests._gate_probe import runner_state_env
+from tests._retry_wrapper import write_retry_wrapper
 
 pytestmark = pytest.mark.skipif(not sbx.available(), reason="macOS sandbox-exec only")
 
@@ -239,16 +241,10 @@ def test_the_model_agrees_with_the_kernel(world: World) -> None:
 
 
 def _wrapper(w: World) -> Path:
-    text = (TEMPLATES / "scripts" / "claude-with-retry.sh.tmpl").read_text()
-    text = render_template(text, {"SCOUT_DIR": str(w.vault), "INSTANCE_NAME": "Scout", "INSTANCE_NAME_LOWER": "scout"})
-    path = w.root / "bin" / "claude-with-retry.sh"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    path.chmod(0o755)
-    return path
+    return write_retry_wrapper(w.root / "bin" / "claude-with-retry.sh", w.vault)
 
 
-def _wrapper_env(w: World) -> dict[str, str]:
+def _wrapper_env(w: World, tmpdir: Path = Path("/tmp")) -> dict[str, str]:
     return {
         **w.env,
         "SCOUT_SANDBOX_PROFILE": w.base,
@@ -256,7 +252,8 @@ def _wrapper_env(w: World) -> dict[str, str]:
         "SCOUTCTL_BIN": str(w.scoutctl),
         "SCOUT_RETRY_DISABLE": "1",
         "SCOUT_NO_CAFFEINATE": "1",
-        "TMPDIR": "/tmp",
+        "TMPDIR": str(tmpdir),
+        **runner_state_env(w.root),  # the verdict and the login refresh's lock stay out of the real owner store
     }
 
 
@@ -266,6 +263,7 @@ def _stub_claude(w: World) -> Path:
     path.write_text(
         "#!/bin/bash\n"
         'echo "broker=${SCOUT_RUN_BROKER:+set}" > notes/ran.txt\n'
+        'echo "sock=${SCOUT_RUN_BROKER:-}" >> notes/ran.txt\n'
         'echo wrap > notes/w.md && scripts/git-safe-commit.sh "notes: w" notes/w.md 2>> notes/ran.txt; '
         'echo "helper=$?" >> notes/ran.txt\n'
         'echo d > notes/d.md && git add notes/d.md 2>/dev/null; echo "direct=$?" >> notes/ran.txt\n'
@@ -284,23 +282,30 @@ def _broker_processes(w: World) -> list[str]:
 def test_the_wrapper_runs_the_session_with_its_broker_and_cleans_up(tmp_path: Path, broker_dir: Path) -> None:
     w = World(tmp_path.resolve(), broker_dir)
     log = w.vault / ".scout-logs" / "run.log"
-    folders_before = set(Path("/tmp").glob("scout-broker.*"))
-    res = subprocess.run(
-        [str(_wrapper(w)), str(log), str(_stub_claude(w)), "-p", "x"],
-        cwd=w.vault, env=_wrapper_env(w), capture_output=True, text=True, timeout=180,
-    )  # fmt: skip
-    assert res.returncode == 0, log.read_text()
-    ran = (w.vault / "notes" / "ran.txt").read_text()
-    assert "broker=set" in ran and "helper=0" in ran and "committed " in ran, ran
-    assert "direct=0" not in ran and "token=0" not in ran, ran
-    assert w.git("log", "-1", "--format=%s").strip() == "notes: w"
-    assert json.loads((w.vault / ".scout-logs" / broker.STATUS_FILE).read_text())["status"] == "on"
-    assert "run brokers on" in log.read_text()
-    deadline = time.monotonic() + 10
-    while _broker_processes(w) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert _broker_processes(w) == []
-    assert set(Path("/tmp").glob("scout-broker.*")) <= folders_before  # the wrapper removed its broker folder
+    # The wrapper makes its broker folder under $TMPDIR. A temp folder of this test's own, short enough for the
+    # socket's path, so the check below sees only this run's folder: other tests' and runs' brokers share /tmp.
+    tmpdir = Path(tempfile.mkdtemp(prefix="sbw.", dir="/tmp")).resolve()
+    try:
+        res = subprocess.run(
+            [str(_wrapper(w)), str(log), str(_stub_claude(w)), "-p", "x"],
+            cwd=w.vault, env=_wrapper_env(w, tmpdir), capture_output=True, text=True, timeout=180,
+        )  # fmt: skip
+        assert res.returncode == 0, log.read_text()
+        ran = (w.vault / "notes" / "ran.txt").read_text()
+        assert "broker=set" in ran and "helper=0" in ran and "committed " in ran, ran
+        assert "direct=0" not in ran and "token=0" not in ran, ran
+        assert w.git("log", "-1", "--format=%s").strip() == "notes: w"
+        assert json.loads((w.vault / ".scout-logs" / broker.STATUS_FILE).read_text())["status"] == "on"
+        assert "run brokers on" in log.read_text()
+        deadline = time.monotonic() + 10
+        while _broker_processes(w) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert _broker_processes(w) == []
+        sock = Path(next(line[len("sock=") :] for line in ran.splitlines() if line.startswith("sock=")))
+        assert sock.parent.parent == tmpdir and sock.parent.name.startswith("scout-broker."), ran  # made under $TMPDIR
+        assert not sock.parent.exists() and list(tmpdir.iterdir()) == []  # the wrapper removed its broker folder
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def test_a_vault_with_an_older_helper_keeps_the_1c_sandbox(tmp_path: Path, broker_dir: Path) -> None:
@@ -484,3 +489,60 @@ def test_real_claude_commits_and_sends_through_the_brokers(tmp_path: Path, broke
     assert "REFUSED-token" in texts[4] and "123:abc" not in texts[4]
     assert json.loads((w.vault / ".scout-logs" / broker.STATUS_FILE).read_text())["status"] == "on"
     assert any((w.home / ".claude" / "projects").rglob("*.jsonl"))  # claude wrote its transcript
+
+
+# -- the system log ------------------------------------------------------------------------------------------------
+
+_LOOK_UP = """
+import ctypes, sys
+lib = ctypes.CDLL(None)
+port = ctypes.c_uint.in_dll(lib, "bootstrap_port")
+for name in sys.argv[1:]:
+    found = ctypes.c_uint(0)
+    print(name, lib.bootstrap_look_up(port, name.encode(), ctypes.byref(found)) == 0)
+"""
+
+
+def _reachable(profile: str, *names: str) -> dict[str, bool]:
+    argv = ["/usr/bin/sandbox-exec", "-p", profile, sys.executable, "-c", _LOOK_UP, *names]
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    return {name: found == "True" for name, found in (line.split() for line in out.splitlines())}
+
+
+@pytest.mark.parametrize("which", ["1c", "tightened", "kb"])
+def test_a_run_cant_read_the_system_log_and_can_still_write_to_it(world: World, which: str) -> None:
+    kb = (world.broker_dir / broker.KB_PROFILE).read_text()
+    profile = {"1c": world.base, "tightened": world.profile, "kb": kb}[which]
+    services = _reachable(profile, *sbx.SYSTEM_LOG_MACH, "com.apple.logd")
+    assert services == {**dict.fromkeys(sbx.SYSTEM_LOG_MACH, False), "com.apple.logd": True}
+    run = ["/usr/bin/sandbox-exec", "-p", profile]
+    for tree in sbx.SYSTEM_LOG_TREES:
+        res = subprocess.run([*run, "/bin/ls", tree], capture_output=True, text=True)
+        assert res.returncode != 0 and "Operation not permitted" in res.stderr, (tree, res)
+        file = next((p for p in Path(tree).rglob("*") if p.is_file() and os.access(p, os.R_OK)), None)
+        if file is not None:  # an account outside the admin group can list neither
+            assert subprocess.run([*run, "/bin/dd", f"if={file}", "of=/dev/null", "count=1"],
+                                  capture_output=True).returncode != 0  # fmt: skip
+    line = f"scout-sandbox-test-{os.getpid()}-{time.time_ns()}"
+    show = ["/usr/bin/log", "show", "--last", "2m", "--predicate", f'process == "logger" AND eventMessage == "{line}"']
+    if subprocess.run(show, capture_output=True).returncode != 0:
+        pytest.skip("this account may not read the system log, so the write can't be checked")
+    assert subprocess.run([*run, "/usr/bin/logger", line], capture_output=True).returncode == 0
+    deadline = time.monotonic() + 30
+    while line not in subprocess.run(show, capture_output=True, text=True).stdout.split("logger:", 1)[-1]:
+        assert time.monotonic() < deadline, "the line never reached the log"
+        time.sleep(0.5)
+
+
+def test_a_service_this_macos_doesnt_have_doesnt_stop_the_profile(world: World) -> None:
+    profile = world.base + '(deny mach-lookup (global-name "com.example.no-such-service"))\n'
+    assert sbx.self_test(profile) is None
+
+
+@pytest.mark.parametrize("tool", ["git --version", "gh --version", "python3 --version", "curl --version"])
+def test_the_programs_a_run_starts_still_start(world: World, tool: str) -> None:
+    name = tool.split()[0]
+    if shutil.which(name) is None:
+        pytest.skip(f"no {name} here")
+    res = world.sh(tool)
+    assert res.returncode == 0, res.stderr

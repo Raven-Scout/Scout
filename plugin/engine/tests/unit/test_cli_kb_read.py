@@ -24,6 +24,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner, Result
 
+from scout import safe_write
 from scout.cli import app
 from scout.kb import read as kb_read
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
@@ -404,14 +405,19 @@ def test_index_makes_a_warm_listing_read_nothing(own_vault: Path, monkeypatch: p
     index = own_vault / ".scout-cache" / kb_read.INDEX_FILENAME
     assert index.is_file()
     opened: list[str] = []
-    real_open = Path.open
 
-    def spy(self: Path, *a: Any, **k: Any) -> Any:
-        if self.suffix == ".md":
-            opened.append(str(self))
-        return real_open(self, *a, **k)
+    def watch(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
-    monkeypatch.setattr(Path, "open", spy)
+        def spy(path: Path, *a: Any, **k: Any) -> Any:
+            if path.suffix == ".md":
+                opened.append(str(path))
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    watch(Path, "open")
+    watch(safe_write, "open_read")
     warm = kb_read.visible_files(own_vault, "owner")
     monkeypatch.undo()
     assert opened == []
@@ -446,6 +452,175 @@ def test_index_skips_fresh_files(own_vault: Path) -> None:
     data = json.loads((own_vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8"))
     assert "knowledge-base/fresh.md" not in data["files"]
     assert SAM in data["files"]
+
+
+_AGENT_NOTE = "knowledge-base/from-agents/agnes/2026-12-15-" + "b" * 32 + ".md"
+
+
+def _agent_note(vault: Path, front: str) -> Path:
+    path = vault / _AGENT_NOTE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\n{front}---\nBody\n", encoding="utf-8")
+    return path
+
+
+def _seen_by(vault: Path, reader: str) -> bool:
+    return _AGENT_NOTE in dict(kb_read.visible_files(vault, reader))
+
+
+def _edit_stored_facts(vault: Path, change: Any) -> None:
+    index = vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    change(data["files"][_AGENT_NOTE]["facts"])
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_cached_unaccepted_note_stays_hidden_from_a_run(own_vault: Path) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous") and _seen_by(own_vault, "owner")
+    assert not _seen_by(own_vault, "autonomous")
+
+
+@pytest.mark.parametrize("edit", ["drop", "string", "null"])
+def test_stored_facts_missing_or_mistyped_do_not_make_an_agent_note_visible(own_vault: Path, edit: str) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous")
+    if edit == "drop":
+        _edit_stored_facts(own_vault, lambda f: f.pop("accepted"))
+    else:
+        _edit_stored_facts(own_vault, lambda f: f.update(accepted="true" if edit == "string" else None))
+    assert not _seen_by(own_vault, "autonomous")
+
+
+def test_a_note_changed_since_it_was_cached_is_labelled_again(own_vault: Path) -> None:
+    note = _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous")
+    note.write_text("---\nsource: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n---\nBody\n", encoding="utf-8")
+    _settle(own_vault)
+    assert _seen_by(own_vault, "autonomous")
+    note.write_text("---\nsource: delegate:agnes\n---\nChanged\n", encoding="utf-8")
+    _settle(own_vault)
+    assert not _seen_by(own_vault, "autonomous")
+
+
+def _plant(vault: Path, *, accepted: bool, spelling: str | None = None, omit: bool = False) -> None:
+    index = vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    entry = data["files"].pop(_AGENT_NOTE)
+    entry["facts"]["accepted"] = accepted
+    entry["key"] = kb_read._stat_key((vault / _AGENT_NOTE).stat())
+    if not omit:
+        data["files"][spelling or _AGENT_NOTE] = entry
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["same-path", "other-spelling", "omitted"])
+def test_an_agent_note_is_labelled_from_the_note_not_from_the_stored_index(own_vault: Path, how: str) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    kb_read.visible_files(own_vault, "autonomous")
+    spelling = _AGENT_NOTE.replace("knowledge-base", "Knowledge-Base") if how == "other-spelling" else None
+    _plant(own_vault, accepted=True, spelling=spelling, omit=how == "omitted")
+    assert not _seen_by(own_vault, "autonomous")
+    assert _seen_by(own_vault, "owner")
+    assert _AGENT_NOTE not in kb(own_vault, "files", reader="autonomous").output
+    assert _AGENT_NOTE not in kb(own_vault, "search", "Body", reader="autonomous").output
+    assert kb(own_vault, "read", _AGENT_NOTE, reader="autonomous").exit_code != 0
+    assert kb(own_vault, "read", _AGENT_NOTE, reader="owner").exit_code == 0
+
+
+def test_an_accepted_agent_note_is_seen_by_a_run_with_or_without_a_stored_entry(own_vault: Path) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n")
+    _settle(own_vault)
+    assert _seen_by(own_vault, "autonomous")
+    _plant(own_vault, accepted=False)
+    assert _seen_by(own_vault, "autonomous")
+    assert _AGENT_NOTE in kb(own_vault, "files", reader="autonomous").output
+
+
+_NAMED_AGENT_NOTE = "name: Agent Thing\ntype: person\nsource: delegate:agnes\n"
+
+
+def _graph_store(vault: Path) -> kb_read.IndexStore:
+    root = vault.resolve()
+    return kb_read.IndexStore(root, kb_read.load_policy(root))
+
+
+def _graph_entities(vault: Path, reader: str = "autonomous") -> set[str]:
+    own = vault / "knowledge-base" / "ontology" / "schema.yaml"
+    store = _graph_store(vault)
+    graph = KnowledgeGraph(
+        str(own if own.is_file() else kb_read.ENGINE_SCHEMA),
+        str(vault / "knowledge-base"),
+        reader=reader,
+        vault=vault,
+        store=store,
+    ).load()
+    store.flush()
+    return set(graph.entities)
+
+
+def _plant_promoted(vault: Path) -> None:
+    index = vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    entry = data["files"][_AGENT_NOTE]
+    entry["facts"].update(delegate_source=False, promoted=True, accepted=True)
+    entry["key"] = kb_read._stat_key((vault / _AGENT_NOTE).stat())
+    index.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _warm_agent_note(vault: Path) -> None:
+    _agent_note(vault, _NAMED_AGENT_NOTE)
+    _settle(vault)
+    assert "Agent Thing" not in _graph_entities(vault)
+    assert (
+        _AGENT_NOTE
+        in json.loads((vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8"))["files"]
+    )
+
+
+def test_the_graph_never_makes_an_unaccepted_agent_note_an_entity_from_the_stored_index(own_vault: Path) -> None:
+    _warm_agent_note(own_vault)
+    _plant_promoted(own_vault)
+    clear_frontmatter_cache()
+    assert "Agent Thing" not in _graph_entities(own_vault)
+
+
+def test_a_policy_change_does_not_relabel_a_stored_agent_note(own_vault: Path) -> None:
+    _warm_agent_note(own_vault)
+    _plant_promoted(own_vault)
+    config = own_vault / "scout-config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + "  visibility_defaults:\n    - {glob: 'knowledge-base/**', visibility: private}\n",
+        encoding="utf-8",
+    )
+    assert _AGENT_NOTE not in _graph_store(own_vault).files
+
+
+def test_storing_an_agent_note_reads_its_facts_from_the_note(own_vault: Path) -> None:
+    _warm_agent_note(own_vault)
+    _plant_promoted(own_vault)
+    store = _graph_store(own_vault)
+    path = own_vault / _AGENT_NOTE
+    store.put(_AGENT_NOTE, tuple(kb_read._stat_key(path.stat())), path, None, None)
+    stored = store.files[_AGENT_NOTE]["facts"]
+    assert stored["accepted"] is False and stored["promoted"] is False and stored["delegate_source"] is True
+
+
+def test_an_index_from_an_older_classifier_is_not_trusted_for_an_agent_note(own_vault: Path) -> None:
+    _agent_note(own_vault, "source: delegate:agnes\n")
+    _settle(own_vault)
+    kb_read.visible_files(own_vault, "autonomous")
+    index = own_vault / ".scout-cache" / kb_read.INDEX_FILENAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["classifier"] = kb_read.CLASSIFIER_VERSION - 1
+    data["files"][_AGENT_NOTE]["facts"]["accepted"] = True
+    index.write_text(json.dumps(data), encoding="utf-8")
+    assert not _seen_by(own_vault, "autonomous")
 
 
 @pytest.mark.parametrize("junk", ["{torn", '{"version": 999, "files": {}}', '{"version": 1, "files": []}', "[]"])
@@ -606,6 +781,7 @@ def test_index_rebuilds_after_a_classifier_or_engine_change(own_vault: Path, mon
         "promoted": False,
         "delegate_scope": None,
         "delegate_author": None,
+        "accepted": False,
     }
     stale["label"] = {**stale["label"], "visibility": "normal", "visibility_source": "frontmatter"}
     for header, value in (("classifier", kb_read.CLASSIFIER_VERSION - 1), ("engine", "0.0.1")):
@@ -846,36 +1022,25 @@ def test_a_parse_without_an_exact_json_form_is_not_stored(own_vault: Path) -> No
     assert "nan-note" in kb_read.load_graph(own_vault, "owner").entities
 
 
-@pytest.mark.parametrize(
-    ("alias", "broken"),
-    [
-        ("x: &r [1, *r]", [1, None]),
-        ("x: &r {k: *r, j: 2}", {"k": None, "j": 2}),
-        ("x: &r [[*r]]", [[None]]),
-    ],
-)
-def test_cyclic_alias_entity_does_not_crash(own_vault: Path, alias: str, broken: Any) -> None:
-    """SafeLoader accepts a cyclic alias: every graph command keeps working, cold and warm.
-
-    The back-reference becomes null in the entity (no JSON form has a cycle).
-    """
+@pytest.mark.parametrize("alias", ["x: &r [1, *r]", "x: &r {k: *r, j: 2}", "x: &r [[*r]]"])
+def test_a_note_whose_header_contains_itself_is_private_and_no_entity(own_vault: Path, alias: str) -> None:
+    """Its header doesn't parse: every graph command keeps working, cold and warm."""
     note = own_vault / "knowledge-base" / "topics" / "misc" / "cycle.md"
     note.write_text(f"---\nname: cycle-note\ntype: task\n{alias}\n---\n", encoding="utf-8")
     _settle(own_vault)
     for _ in range(2):  # cold, then warm (from the index)
         clear_frontmatter_cache()
         graph = kb_read.load_graph(own_vault, "owner")
-        assert graph.entities["cycle-note"]["x"] == broken
-        assert graph.label_of("cycle-note")["visibility"] == "normal"
+        assert "cycle-note" not in graph.entities
+        (error,) = [e for e in graph.parse_errors if e["path"].endswith("cycle.md")]
+        assert error["_label"]["visibility"] == "private" and "contains itself" in error["error"]
         for args in (["query", "--type", "task"], ["query", "--type", "task", "--json"], ["export"]):
             result = kb(own_vault, *args, reader="owner")
             assert result.exit_code == 0, (args, result.output)
-            assert "cycle-note" in result.output
-        result = kb(own_vault, "entity", "cycle-note", reader="owner")
-        assert result.exit_code == 0, result.output
+            assert "cycle-note" not in result.output
     data = json.loads((own_vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8"))
     entry = data["files"]["knowledge-base/topics/misc/cycle.md"]
-    assert entry["label"]["visibility"] == "normal"
+    assert entry["label"]["visibility"] == "private"
 
 
 @pytest.mark.parametrize("alias", ["&r [*r]", "&r {k: *r}", "&r [[1, *r]]"])
@@ -919,6 +1084,7 @@ _GOOD_FACTS: dict[str, object] = {
     "promoted": True,
     "delegate_scope": ["helper"],
     "delegate_author": "helper",
+    "accepted": True,
 }
 
 
@@ -943,6 +1109,8 @@ def test_facts_round_trip_through_the_index() -> None:
         {"delegate_scope": "helper"},
         {"delegate_scope": [3]},
         {"delegate_author": 3},
+        {"accepted": "yes"},
+        {"accepted": 1},
         {"declared": 3},
         {"declared": [3]},
     ],
@@ -953,8 +1121,13 @@ def test_malformed_facts_in_the_index_are_not_trusted(bad: dict[str, object]) ->
 
 @pytest.mark.parametrize(
     "stored",
-    [None, [], {"state": "ok", "visibility": None, "declared": "none", "warnings": []}],
-    ids=["null", "a-list", "facts-from-before-stage-2"],
+    [
+        None,
+        [],
+        {"state": "ok", "visibility": None, "declared": "none", "warnings": []},
+        {k: v for k, v in _GOOD_FACTS.items() if k != "accepted"},
+    ],
+    ids=["null", "a-list", "facts-from-before-stage-2", "facts-without-accepted"],
 )
 def test_facts_of_the_wrong_shape_in_the_index_are_not_trusted(stored: object) -> None:
     assert kb_read._facts_from_json(stored) is None

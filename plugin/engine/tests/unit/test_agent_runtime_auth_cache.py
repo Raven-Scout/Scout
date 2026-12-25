@@ -131,6 +131,18 @@ def test_no_account_home_is_no_template(monkeypatch: pytest.MonkeyPatch) -> None
     assert auth_cache.stamp(RID) is None and auth_cache.cached(RID) == auth_cache.no_template(RID)
 
 
+def test_a_link_on_the_way_to_the_store_is_never_followed(tmp_path: Path) -> None:
+    """The owner's write opens each folder from the account's home with no link followed (review of #1154)."""
+    _template()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    state = hook_paths.account_home() / ".local" / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "scout").symlink_to(elsewhere)
+    assert auth_cache.record(RID, IN) is False
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_status_asks_once_then_reads_the_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _template()
     asked = Counting(OUT)
@@ -190,7 +202,8 @@ def test_the_check_refuses_a_run_the_record_says_is_signed_out(tmp_path: Path, m
     r = refusal()
     assert r is not None and (r.code, r.exit_code) == ("signed_out", rt_check.EXIT_REFUSE)
     assert r.reason == (
-        "Dummy CLI isn't signed in for scheduled runs (not signed in (per-run home)); see scoutctl doctor"
+        "Dummy CLI isn't signed in for scheduled runs (not signed in (per-run home)); "
+        f"run scoutctl agent-runtime signin {RID}"
     )
     assert "signed_out" in rt_check.REFUSAL_CODES
     auth_cache.record(RID, OUT, now=time.time() - 30 * auth_cache.TTL_S)

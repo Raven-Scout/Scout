@@ -64,7 +64,7 @@ def _pointer(managed_by, python=THIS_PYTHON):
     )
 
 
-def _deps(tmp_path, *, plan=AutoAction.INSTALL, manager=None, codes=None, pointer=None, has_token=True):
+def _deps(tmp_path, *, plan=AutoAction.INSTALL, manager=None, codes=None, pointer=None, has_token=True, reason="test"):
     calls: list[list[str]] = []
     codes = codes or {}
 
@@ -75,7 +75,7 @@ def _deps(tmp_path, *, plan=AutoAction.INSTALL, manager=None, codes=None, pointe
     if pointer is None and manager is not None:
         pointer = _pointer(manager)
     deps = sw.SetupDeps(
-        plan=lambda vault: Plan(plan, "test"),
+        plan=lambda vault: Plan(plan, reason),
         pointer=lambda: pointer,
         git_identity=lambda: ("Alex", "alex@example.com"),
         host_zone=lambda: "America/New_York",
@@ -110,6 +110,22 @@ def test_fresh_install_asks_and_calls_bootstrap_auto(tmp_path):
     assert "--timezone" not in auto
     assert ["budget", "set", "--daily-usd", "20"] in calls
     assert ["schedule", "fire-now", "briefing-am"] in calls
+
+
+def test_setup_says_finishing_the_try_folder(tmp_path):
+    deps, calls = _deps(tmp_path, reason="finishing the folder scoutctl try started")
+    p = Scripted(["", "", "", "", "", "U0123", "", "20", "", "y"])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
+    line = f"Found the Scout folder `scoutctl try` started in {tmp_path / 'Scout'}; finishing it."
+    assert p.said[0] == line  # before _gather asks anything
+    assert calls[0][:2] == ["bootstrap", "auto"]
+
+
+def test_setup_stays_quiet_about_try_on_a_plain_install(tmp_path):
+    deps, _ = _deps(tmp_path)
+    p = Scripted(["", "", "", "", "", "U0123", "", "20", "", "y"])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
+    assert not any("scoutctl try" in s for s in p.said)
 
 
 def test_setup_names_both_budget_caps_it_set(tmp_path):
@@ -288,6 +304,7 @@ def test_a_red_bootstrap_stops_before_budget_and_first_run(tmp_path):
 def test_cli_without_a_terminal_and_without_yes_exits_2(monkeypatch, tmp_path):
     monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path / "Scout"))
     monkeypatch.setattr(sw.TtyPrompter, "open", classmethod(lambda cls: None))
+    monkeypatch.setattr(sw, "_cron_missing", lambda: False)  # whether this machine has cron or not
     result = CliRunner().invoke(app, ["setup"])
     assert result.exit_code == 2
     assert "--yes" in result.output and "--name" in result.output and "--email" in result.output
@@ -325,6 +342,19 @@ def test_cli_upgrade_without_a_terminal_and_without_yes_proceeds(monkeypatch, tm
 def test_invoke_scoutctl_returns_the_exit_code():
     assert sw.invoke_scoutctl(["connectors", "custom", "remove", "--help"]) == 0
     assert sw.invoke_scoutctl(["no-such-command"]) == 2
+
+
+def test_connectors_help_does_not_contain_stale_version_notes():
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["connectors", "--help"])
+    assert result.exit_code == 0
+    assert "read-only" not in result.output
+    assert "v0.4" not in result.output
+    assert "The connector roster" in result.output
 
 
 def test_cli_setup_yes_wires_flags_into_options_and_runs(monkeypatch, tmp_path):
@@ -1107,3 +1137,44 @@ def test_default_deps_has_token_reads_the_store(monkeypatch, tmp_path):
     assert deps.has_token() is False
     claude_auth.save_token(claude_auth.default_store(), "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000")
     assert deps.has_token() is True
+
+
+def test_setup_help_descriptions():
+    runner = CliRunner()
+    result = runner.invoke(app, ["setup", "--help"], env={"COLUMNS": "400"})
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    assert "Name of the Scout instance." in output
+    assert "Your Slack member ID." in output
+    assert "Your GitHub username." in output
+    assert "GitHub repositories to watch" in output
+    assert "Run the first briefing immediately after setup." in output
+    assert "Path to the Claude CLI executable." in output
+
+
+def test_setup_stops_before_the_questions_when_linux_has_no_cron(tmp_path):
+    deps, calls = _deps(tmp_path)
+    deps.cron_missing = lambda: True
+    p = Scripted([])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 2
+    assert calls == []
+    assert len(p.said) == 1 and "sudo apt install cron" in p.said[0] and "--no-jobs" in p.said[0]
+
+
+def test_no_jobs_setup_needs_no_cron(tmp_path):
+    deps, calls = _deps(tmp_path)
+    deps.cron_missing = lambda: True
+    opts = _opts(tmp_path, yes=True, name="Alex", email="alex@example.com", no_jobs=True)
+    assert sw.run_setup(opts, Scripted([]), deps) == 0
+    assert "--no-jobs" in calls[0]
+
+
+@pytest.mark.parametrize(
+    ("platform", "found", "missing"),
+    [("linux", None, True), ("linux", "/usr/bin/crontab", False), ("darwin", None, False)],
+)
+def test_cron_is_missing_only_on_linux_without_crontab(monkeypatch, platform, found, missing):
+    monkeypatch.setattr(sw.sys, "platform", platform)
+    monkeypatch.setattr(sw.shutil, "which", lambda name: found)
+    assert sw._cron_missing() is missing

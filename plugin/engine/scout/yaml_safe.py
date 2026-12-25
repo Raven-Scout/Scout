@@ -27,15 +27,246 @@ and ``scout.kb.read`` keeps frontmatter in the privacy index.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 import yaml
+from yaml.reader import Reader
 
 _KEY_TAGS = ("tag:yaml.org,2002:str", "tag:yaml.org,2002:value")  # what safe_load builds to a plain str
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 class YAMLValueError(yaml.YAMLError):
     """YAML that scans but holds a value PyYAML can't build. Names the cause, never the text."""
+
+
+class MergeKeyError(yaml.MarkedYAMLError):
+    """A YAML merge key (``<<:``) where none is accepted: PyYAML releases resolve some of them differently."""
+
+    def __init__(self, node: yaml.Node, problem: str | None = None) -> None:
+        super().__init__(
+            problem=problem or "uses a YAML merge key (<<), which YAML versions resolve differently",
+            problem_mark=node.start_mark,
+        )
+
+
+def merge_key(root: yaml.Node | None) -> yaml.Node | None:
+    """A merge key anywhere under a composed ``root`` (complex keys and aliased nodes included), or None.
+
+    By tag, as the constructor finds one: a plain ``<<`` or an explicit ``!!merge``,
+    never a quoted ``"<<"``. Each node is visited once, however many aliases reach it.
+    """
+    seen: set[int] = set()  # ids of nodes the tree under ``root`` keeps alive
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.tag == _MERGE_TAG:
+                    return key
+                todo += (key, value)
+        elif isinstance(node, yaml.SequenceNode):
+            todo += node.value
+    return None
+
+
+class HeaderShapeError(yaml.MarkedYAMLError):
+    """A note's header :class:`HeaderLoader` refuses for how its lists and maps are nested."""
+
+    def __init__(self, problem: str, event: yaml.Event) -> None:
+        mark: Any = event.start_mark
+        super().__init__(problem=problem, problem_mark=mark)
+
+
+MAX_HEADER_DEPTH = 49
+
+
+class HeaderLoader(yaml.SafeLoader):
+    """``SafeLoader`` for a note's header. Before it builds anything it refuses one that holds a merge key, is
+    nested more than :data:`MAX_HEADER_DEPTH` levels deep, contains itself, or uses a list or map as a key.
+
+    The depth of a header, so that another reader can count it alike:
+
+    - The header's own map is level 1. Each list or map inside another is one level deeper than the one it is
+      in, in block or flow style, empty or not. A plain value adds no level.
+    - An alias counts, at the place where it is used, as what it repeats: a list of plain values repeated inside
+      level 5 reaches level 6. A long chain of anchors, each wrapping an alias to the one before, is that deep.
+    - The header's depth is the deepest level reached.
+
+    A list or map that holds an alias to itself, directly or through others, is refused at any depth. So is a map
+    with a key that is a list or map, or an alias to one, wherever the map is (inside ``!!pairs``, ``!!omap`` and
+    ``!!set`` too).
+
+    Counted while composing, so nesting is refused before it can use up the interpreter's stack, and each
+    anchor's depth is kept: an alias costs the same however much it repeats.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._level = 0  # of the list or map being composed
+        self._deepest = 0  # level reached inside it so far
+        self._anchored: dict[str, int | None] = {}  # levels a finished list or map spans; None while it is open
+
+    def _check_depth(self, level: int, event: yaml.Event) -> None:
+        if level > MAX_HEADER_DEPTH:
+            raise HeaderShapeError(f"nests lists or maps more than {MAX_HEADER_DEPTH} deep", event)
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent):
+            node = super().compose_node(parent, index)  # refuses an anchor that isn't there
+            if event.anchor not in self._anchored:  # it repeats a plain value
+                return node
+            spans = self._anchored[event.anchor]
+            if spans is None:
+                raise HeaderShapeError("contains itself through an alias", event)
+            self._refuse_as_key(parent, index, event)
+            self._check_depth(self._level + spans, event)
+            self._deepest = max(self._deepest, self._level + spans)
+            return node
+        if not isinstance(event, yaml.CollectionStartEvent):
+            return super().compose_node(parent, index)
+        self._refuse_as_key(parent, index, event)
+        level, outer = self._level + 1, self._deepest
+        self._check_depth(level, event)
+        self._level = self._deepest = level
+        if event.anchor is not None:
+            self._anchored[event.anchor] = None
+        node = super().compose_node(parent, index)
+        if event.anchor is not None:
+            self._anchored[event.anchor] = self._deepest - level + 1
+        self._level, self._deepest = level - 1, max(outer, self._deepest)
+        return node
+
+    @staticmethod
+    def _refuse_as_key(parent: yaml.Node | None, index: Any, event: yaml.Event) -> None:
+        if isinstance(parent, yaml.MappingNode) and index is None:  # a value comes with its key as ``index``
+            raise HeaderShapeError("uses a list or map as a key", event)
+
+    def get_single_node(self) -> yaml.Node | None:
+        root = super().get_single_node()
+        if (key := merge_key(root)) is not None:
+            raise MergeKeyError(key)
+        return root
+
+
+class _Map:
+    """One map of a header :func:`readable_fields` walks: the wanted keys' values, and what it merges in."""
+
+    def __init__(self) -> None:
+        self.fields: list[tuple[str, _Node]] = []
+        self.merged: list[_Node] = []
+
+
+class _List:
+    def __init__(self) -> None:
+        self.items: list[_Node] = []
+
+
+_Node = _Map | _List | yaml.ScalarEvent | None  # None: an alias to an anchor that isn't there
+
+MAX_READABLE_DEPTH = 500  # where readable_fields stops: PyYAML's scanner slows down with each open flow list
+
+
+def readable_fields(text: str, keys: Collection[str]) -> dict[str, list[Any]]:
+    """The plain values the top-level ``keys`` of ``text`` hold, for a header that :class:`HeaderLoader` refuses or
+    that isn't valid YAML: for each key, its value or the values of its list, from every place that sets it.
+
+    **Only for hiding more**: what must not be named elsewhere, or where a note came from. It says less, and
+    sometimes more, than the header would if it loaded, so nothing that lets a note out may read it.
+
+    It walks the parser's events and builds nothing, so nesting, cycles and odd keys don't matter. An alias stands
+    for the value, list or map it repeats, and a merge key (``<<``) brings in the merged map's keys. Lists and maps
+    inside a value are left out. Reading ends at the first error, or :data:`MAX_READABLE_DEPTH` levels down, and
+    keeps what came before it.
+    """
+    roots: list[_Node] = []
+    anchors: dict[str, _Node] = {}
+    open_nodes: list[_Map | _List] = []
+    waiting: list[tuple[_Node] | None] = []  # for each open node, the key read and not yet given its value
+
+    def place(node: _Node) -> None:
+        if not open_nodes:
+            roots.append(node)
+            return
+        parent = open_nodes[-1]
+        if isinstance(parent, _List):
+            parent.items.append(node)
+            return
+        held = waiting[-1]
+        if held is None:
+            waiting[-1] = (node,)
+            return
+        waiting[-1] = None
+        (key,) = held
+        if isinstance(key, yaml.ScalarEvent):
+            if key.value in keys:
+                parent.fields.append((key.value, node))
+            if key.value == "<<" or key.tag == _MERGE_TAG:
+                parent.merged.append(node)
+
+    try:
+        # A character YAML doesn't allow would refuse the whole text before the first event.
+        for event in yaml.parse(Reader.NON_PRINTABLE.sub("", text), Loader=yaml.SafeLoader):
+            if isinstance(event, yaml.AliasEvent):
+                place(anchors.get(event.anchor or ""))
+            elif isinstance(event, yaml.CollectionEndEvent):
+                open_nodes.pop()
+                waiting.pop()
+            elif isinstance(event, (yaml.ScalarEvent, yaml.CollectionStartEvent)):
+                node: _Node
+                if isinstance(event, yaml.ScalarEvent):
+                    node = event
+                else:
+                    node = _Map() if isinstance(event, yaml.MappingStartEvent) else _List()
+                if event.anchor is not None:
+                    anchors[event.anchor] = node
+                place(node)
+                if isinstance(node, (_Map, _List)):
+                    if len(open_nodes) >= MAX_READABLE_DEPTH:
+                        break
+                    open_nodes.append(node)
+                    waiting.append(None)
+    except Exception:  # noqa: BLE001 - whatever is wrong with the rest, what was read is kept
+        pass
+
+    loader = yaml.SafeLoader("")
+    found: dict[str, list[Any]] = {key: [] for key in keys}
+    seen: set[tuple[str, int]] = set()  # each list or map is read once per key, however many aliases reach it
+    todo = roots[::-1]
+    while todo:
+        top = todo.pop()
+        if not isinstance(top, _Map) or ("", id(top)) in seen:
+            continue
+        seen.add(("", id(top)))
+        for key, value in top.fields:
+            if (key, id(value)) in seen:
+                continue
+            seen.add((key, id(value)))
+            items = value.items if isinstance(value, _List) else [value]
+            found[key] += [_scalar(loader, item) for item in items if isinstance(item, yaml.ScalarEvent)]
+        for merged in top.merged:
+            if isinstance(merged, _List) and ("<<", id(merged)) not in seen:
+                seen.add(("<<", id(merged)))
+                todo += merged.items
+            else:
+                todo.append(merged)
+    return found
+
+
+def _scalar(loader: yaml.SafeLoader, event: yaml.ScalarEvent) -> Any:
+    """The value ``safe_load`` gives a plain value, or its text when it can't be built."""
+    try:
+        tag = event.tag
+        if tag is None or tag == "!":
+            tag = loader.resolve(yaml.ScalarNode, event.value, event.implicit)
+        return loader.construct_object(yaml.ScalarNode(tag, event.value), deep=True)
+    except Exception:  # noqa: BLE001 - as in load_yaml
+        return event.value
 
 
 def load_yaml(stream: Any, *, loader: type[yaml.SafeLoader] = yaml.SafeLoader) -> Any:
@@ -63,7 +294,7 @@ def load_yaml_key(text: str, key: str) -> Any:
             raise YAMLValueError("not a mapping")
         found: yaml.Node | None = None
         for key_node, value_node in root.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
+            if key_node.tag == _MERGE_TAG:
                 raise YAMLValueError("merge key")
             # A key tagged anything else (``!!null privacy:``) builds to something other than ``key``.
             if isinstance(key_node, yaml.ScalarNode) and key_node.value == key and key_node.tag in _KEY_TAGS:
@@ -98,6 +329,8 @@ def error_line(text: str) -> int | None:
 
 def yaml_problem(error: yaml.YAMLError, text: str) -> str:
     """``error`` for a message: its cause and line, never the text, which YAML errors can quote."""
+    if isinstance(error, MergeKeyError) and error.problem_mark:
+        return f"line {error.problem_mark.line + 1}: {error.problem}"
     name = str(error) if isinstance(error, YAMLValueError) else type(error).__name__
     line = error_line(text)
     return f"{name} at line {line}" if line else name

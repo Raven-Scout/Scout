@@ -1,4 +1,4 @@
-"""Bootstrap pipeline — install/upgrade orchestrator for /scout-setup and /scout-update.
+"""Bootstrap pipeline — install/upgrade orchestrator for setup and /scout-update.
 
 8 stages, behavior varies by command:
 1. Pre-flight       — vault state checks, lock acquisition
@@ -33,6 +33,7 @@ from scout.errors import ConfigError, LabError
 from scout.lab import migration as lab_migration
 from scout.lab import ops as lab_ops
 from scout.lab.model import owner_handle
+from scout.paths import SETUP_HINT
 from scout.plural import noun
 from scout.scripts import brain_merge, brain_overlay, vault_drift
 from scout.scripts.bootstrap_doctor import DoctorReport, run_doctor
@@ -71,7 +72,7 @@ class BootstrapConfig:
     connector_inputs: dict[str, str]
     skip_jobs: bool = False
     managed_by: str = "unknown"
-    # Install-time auto-update preference from /scout-setup. None = not asked:
+    # Install-time auto-update preference from setup. None = not asked:
     # leave scout-config.yaml's auto_update block untouched.
     auto_update: bool | None = None
     # scout-config.yaml's notify.wrap_channels: which enabled wrap channels
@@ -219,6 +220,9 @@ _INSTALL_ONLY_TEMPLATES = (
     ("knowledge-base/review-queue.md", "templates/review-queue.md.tmpl"),
     ("inbox.md", "templates/inbox.md.tmpl"),
     ("meetings/meetings.md", "templates/meetings/meetings.md.tmpl"),
+    # The shape meeting-prep.md gives a new meeting's home file. In docs/, not meetings/, so the staleness
+    # ranking and the meetings search never take it for a meeting.
+    ("docs/meeting-home-template.md", "templates/docs/meeting-home-template.md.tmpl"),
     # Layered-KB indexes the write protocol links to.
     ("knowledge-base/topics/topics.md", "templates/knowledge-base/topics/topics.md.tmpl"),
     ("knowledge-base/sources/sources.md", "templates/knowledge-base/sources/sources.md.tmpl"),
@@ -1358,6 +1362,9 @@ _VAULT_MARKERS = ("scout-config.yaml", ".scout-state")
 # Without it, a failure between the first stage (.scout-state/) and the last
 # (scout-config.yaml) looked like a legacy vault to the retry.
 INSTALL_INCOMPLETE_MARKER = ".scout-state/install-incomplete"
+# Root marker `scoutctl try` leaves in the folder it seeds. first_run/write.py keeps its own copy (it must not
+# import this module); a test pins the two together.
+TRY_MARKER = ".scout-try.json"
 
 
 def install_incomplete(vault: Path) -> bool:
@@ -1445,6 +1452,8 @@ def install(cfg: BootstrapConfig) -> InstallResult:
         # After the stamp, so the vault's zone is read from its config. Host state, gitignored with its lock.
         _stage_lab_migration_done(cfg.vault, cfg.now)
         marker.unlink(missing_ok=True)
+        # The folder is a vault now: `scoutctl try`'s marker has done its job (its seed files stay).
+        (cfg.vault / TRY_MARKER).unlink(missing_ok=True)
         # After the stamp and the marker, so the initial commit holds the whole
         # install (scout-config.yaml included) and never the marker.
         _stage_git_init(cfg)
@@ -1555,7 +1564,7 @@ def upgrade(cfg: BootstrapConfig) -> UpgradeResult:
     """Run the upgrade pipeline. Refuses if no vault, an interrupted install, or a legacy (pre-Plan-8) vault."""
     _refuse_interrupted_install(cfg.vault)
     if not _vault_exists(cfg.vault):
-        raise FileNotFoundError(f"no vault at {cfg.vault} — run /scout-setup instead.")
+        raise FileNotFoundError(f"no vault at {cfg.vault} — {SETUP_HINT}.")
     if _is_legacy_vault(cfg.vault):
         raise RuntimeError(
             f"legacy vault detected at {cfg.vault} (no scout-config.yaml). "
@@ -1638,7 +1647,7 @@ def migrate_legacy(cfg: BootstrapConfig) -> MigrateLegacyResult:
     _refuse_interrupted_install(cfg.vault)
     if not (cfg.vault / ".scout-state").exists():
         raise FileNotFoundError(
-            f"no vault at {cfg.vault} (no .scout-state/ directory) — run /scout-setup for a fresh install."
+            f"no vault at {cfg.vault} (no .scout-state/ directory) — {SETUP_HINT} for a fresh install."
         )
     if (cfg.vault / "scout-config.yaml").exists():
         raise FileExistsError(

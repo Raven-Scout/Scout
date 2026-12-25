@@ -2521,6 +2521,35 @@
     "expected_label": {
       "ceiling": "none",
       "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/From-Agents/helper/hand-made.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\ntitle: Hand made\nvisibility: normal\nfederation_scope: org\n---\nBody text.\n",
+    "path": "knowledge-base/From-Agents/helper/hand-made.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
       "federation_scope_declared": "none",
       "federation_source": "ceiling",
       "local_only": false,
@@ -2545,5 +2574,1493 @@
         }
       ]
     }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-top.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {type: topic}\n<<: *base\nname: Widget\nvisibility: normal\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-top.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-nested.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\ndetails:\n  inner:\n    <<: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-nested.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-in-list.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\nitems:\n- one\n- <<: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-in-list.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-in-complex-key.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\nmap:\n  ? {<<: *base}\n  : value\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-in-complex-key.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-tagged.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\n!!merge <<: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-tagged.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-tagged-other-text.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {a: 1}\nname: Widget\n!!merge extra: *base\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-tagged-other-text.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-twice-private-first.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\n<<: {visibility: private}\n<<: {type: topic}\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-twice-private-first.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-inline-visibility-normal.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\n<<: {visibility: normal}\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-inline-visibility-normal.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/quoted-double-angle-key.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n\"<<\": plain text\n'other': 1\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/quoted-double-angle-key.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/anchors-without-merge.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nbase: &base {a: 1}\nagain: *base\nitems: [*base, *base]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/anchors-without-merge.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/merge-key-in-shared-folder.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nbase: &base {type: topic}\n<<: *base\nname: Widget\nvisibility: normal\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/merge-key-in-shared-folder.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "Knowledge-Base/Personal/garden.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "Knowledge-Base/Personal/garden.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": ".Scout-Inbox/2026-12-01.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": ".Scout-Inbox/2026-12-01.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/lab/widget/Experiments/widget-E1-a/out.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/lab/widget/Experiments/widget-E1-a/out.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": ".Scout-State/other.json",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": null,
+    "path": ".Scout-State/other.json",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": ".scout-state/Schedule.yaml",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": null,
+    "path": ".scout-state/Schedule.yaml",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": ".ENV.local",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": null,
+    "path": ".ENV.local",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "Drafts/hello.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "Drafts/hello.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": true,
+      "path": "knowledge-base/Finance/budget.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/Finance/budget.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "local_only_add": [
+        "knowledge-base/finance/**"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/cafe\u0301/menu.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/cafe\u0301/menu.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/caf\u00e9/**"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/caf\u00e9/menu.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/caf\u00e9/menu.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/topics/cafe\u0301/**",
+          "visibility": "private"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/personal/Open/garden.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/personal/Open/garden.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/personal/open/**",
+          "visibility": "normal"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/projects/Widget/plan.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": [
+        "federation-ceiling"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/projects/Widget/plan.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_ceilings": [
+        {
+          "ceiling": "none",
+          "glob": "knowledge-base/projects/widget/**"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/projects/Widget/plan.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/projects/Widget/plan.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/projects/widget/**",
+          "scope": "none"
+        },
+        {
+          "glob": "knowledge-base/projects/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": [
+        "person:priya@example.com"
+      ],
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/projects/widget/plan.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/projects/widget/plan.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/projects/widget/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        },
+        {
+          "glob": "knowledge-base/projects/**",
+          "scope": "org"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health/"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "Knowledge-Base/Topics/Health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/*/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "**/health/"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/healthy/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/healthy/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health",
+        "**/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/*"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health-old/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health-old/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/health*"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "knowledge-base/topics/[old]/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/[old]/knee.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "knowledge-base/topics/[old]"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": true,
+      "path": "TRADING.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "TRADING.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "TRADING.md"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/TRADING.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/TRADING.md",
+    "policy_overlay": {
+      "local_only_add": [
+        "TRADING.md"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/topics/health",
+          "visibility": "private"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/*/health",
+          "visibility": "private"
+        },
+        {
+          "glob": "knowledge-base/**",
+          "visibility": "normal"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/personal/open/garden.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "path_default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/personal/open/garden.md",
+    "policy_overlay": {
+      "visibility_defaults": [
+        {
+          "glob": "knowledge-base/personal/open",
+          "visibility": "normal"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": [
+        "federation-ceiling"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_ceilings": [
+        {
+          "ceiling": "none",
+          "glob": "knowledge-base/topics/health"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "org",
+      "federation_source": "ceiling",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": [
+        "federation-ceiling"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nfederation_scope: org\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_ceilings": [
+        {
+          "ceiling": "org",
+          "glob": "knowledge-base/topics/health"
+        },
+        {
+          "ceiling": "none",
+          "glob": "knowledge-base/topics/**"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/topics/health",
+          "scope": "none"
+        },
+        {
+          "glob": "knowledge-base/topics/**",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/*/health",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        },
+        {
+          "glob": "knowledge-base/topics/**",
+          "scope": "org"
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "default",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "federation": {
+        "enabled": true
+      },
+      "federation_defaults": [
+        {
+          "glob": "knowledge-base/topics/health",
+          "scope": [
+            "person:priya@example.com"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/health/knee.md",
+      "shared_file": true,
+      "visibility": "normal",
+      "visibility_source": "default",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/health/knee.md",
+    "policy_overlay": {
+      "shared_files_add": [
+        "knowledge-base/topics/health"
+      ]
+    }
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[x]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[x]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk:\n  - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - x\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk:\n  - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - x\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: x}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [{a: [x]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &a x\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[*a]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &a [x]\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[*a]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &a [x]\nk: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[*a]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na0: &a0 [x]\na1: &a1 [*a0]\na2: &a2 [*a1]\na3: &a3 [*a2]\na4: &a4 [*a3]\na5: &a5 [*a4]\na6: &a6 [*a5]\na7: &a7 [*a6]\na8: &a8 [*a7]\na9: &a9 [*a8]\na10: &a10 [*a9]\na11: &a11 [*a10]\na12: &a12 [*a11]\na13: &a13 [*a12]\na14: &a14 [*a13]\na15: &a15 [*a14]\na16: &a16 [*a15]\na17: &a17 [*a16]\na18: &a18 [*a17]\na19: &a19 [*a18]\na20: &a20 [*a19]\na21: &a21 [*a20]\na22: &a22 [*a21]\na23: &a23 [*a22]\na24: &a24 [*a23]\na25: &a25 [*a24]\na26: &a26 [*a25]\na27: &a27 [*a26]\na28: &a28 [*a27]\na29: &a29 [*a28]\na30: &a30 [*a29]\na31: &a31 [*a30]\na32: &a32 [*a31]\na33: &a33 [*a32]\na34: &a34 [*a33]\na35: &a35 [*a34]\na36: &a36 [*a35]\na37: &a37 [*a36]\na38: &a38 [*a37]\na39: &a39 [*a38]\na40: &a40 [*a39]\na41: &a41 [*a40]\na42: &a42 [*a41]\na43: &a43 [*a42]\na44: &a44 [*a43]\na45: &a45 [*a44]\na46: &a46 [*a45]\na47: &a47 [*a46]\na48: &a48 [*a47]\na49: &a49 [*a48]\na50: &a50 [*a49]\na51: &a51 [*a50]\na52: &a52 [*a51]\na53: &a53 [*a52]\na54: &a54 [*a53]\na55: &a55 [*a54]\na56: &a56 [*a55]\na57: &a57 [*a56]\na58: &a58 [*a57]\na59: &a59 [*a58]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na0: &a0 [x]\na1: &a1 [*a0, *a0]\na2: &a2 [*a1, *a1]\na3: &a3 [*a2, *a2]\na4: &a4 [*a3, *a3]\na5: &a5 [*a4, *a4]\na6: &a6 [*a5, *a5]\na7: &a7 [*a6, *a6]\na8: &a8 [*a7, *a7]\na9: &a9 [*a8, *a8]\na10: &a10 [*a9, *a9]\na11: &a11 [*a10, *a10]\na12: &a12 [*a11, *a11]\na13: &a13 [*a12, *a12]\na14: &a14 [*a13, *a13]\na15: &a15 [*a14, *a14]\na16: &a16 [*a15, *a15]\na17: &a17 [*a16, *a16]\na18: &a18 [*a17, *a17]\na19: &a19 [*a18, *a18]\na20: &a20 [*a19, *a19]\na21: &a21 [*a20, *a20]\na22: &a22 [*a21, *a21]\na23: &a23 [*a22, *a22]\na24: &a24 [*a23, *a23]\na25: &a25 [*a24, *a24]\na26: &a26 [*a25, *a25]\na27: &a27 [*a26, *a26]\na28: &a28 [*a27, *a27]\na29: &a29 [*a28, *a28]\na30: &a30 [*a29, *a29]\na31: &a31 [*a30, *a30]\na32: &a32 [*a31, *a31]\na33: &a33 [*a32, *a32]\na34: &a34 [*a33, *a33]\na35: &a35 [*a34, *a34]\na36: &a36 [*a35, *a35]\na37: &a37 [*a36, *a36]\na38: &a38 [*a37, *a37]\na39: &a39 [*a38, *a38]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: &a [*a]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: &a {b: *a}\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: &a\n  - b: [1, *a]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &a [1, {b: 2}]\nk: [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &x 1\nb: &x 2\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\n? [a, b]\n: 1\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: {{a: 1}: 2}\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &a [1]\n*a : 2\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: !!pairs [[a]: 1]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: !!omap [{a: 1}: 1]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "org",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "normal",
+      "visibility_source": "frontmatter",
+      "warnings": []
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\nk: !!omap [a: 1, b: 2]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\n&a\nname: Widget\nvisibility: normal\nk: *a\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
+  },
+  {
+    "expected_label": {
+      "ceiling": "none",
+      "federation_scope": "none",
+      "federation_scope_declared": "none",
+      "federation_source": "disabled",
+      "local_only": false,
+      "path": "knowledge-base/topics/misc/plain.md",
+      "shared_file": false,
+      "visibility": "private",
+      "visibility_source": "forced",
+      "warnings": [
+        "frontmatter-unparseable"
+      ]
+    },
+    "frontmatter_text": "---\nname: Widget\nvisibility: normal\na: &x [1]\nk: !!pairs [*x : 1]\n---\n# Note\n\nBody text.\n",
+    "path": "knowledge-base/topics/misc/plain.md",
+    "policy_overlay": null
   }
 ]

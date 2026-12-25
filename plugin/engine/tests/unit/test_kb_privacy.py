@@ -13,7 +13,17 @@ import pytest
 import yaml
 
 from scout.kb import privacy
-from scout.kb.privacy import Label, Policy, classify, load_policy, normalize_rel, surface_class, visible_to
+from scout.kb.lint_config import in_privacy_scope
+from scout.kb.privacy import (
+    Label,
+    Policy,
+    classify,
+    load_policy,
+    normalize_rel,
+    policy_from_overlay,
+    surface_class,
+    visible_to,
+)
 
 
 def _fm(body: str) -> str:
@@ -942,3 +952,80 @@ def test_overlay_for_mirror_builds_the_same_policy_bar_what_no_delegate_reads() 
         got = privacy.policy_from_overlay(mirrored)
         assert got.sync_only is None
         assert {k: got.to_json()[k] for k in _NOT_FOR_DELEGATES[3:]} == {k: default[k] for k in _NOT_FOR_DELEGATES[3:]}
+
+
+FROM = "knowledge-base/from-agents/agnes/2026-12-15-" + "a" * 32 + ".md"
+
+
+@pytest.mark.parametrize(
+    ("rel", "fm", "unaccepted"),
+    [
+        (FROM, "source: delegate:agnes\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: 2026-12-15T10:00:00Z\n", False),
+        (FROM, "source: delegate:agnes\naccepted_at: '2026-12-15T10:00:00Z'\n", False),
+        (FROM, "source: delegate:agnes\naccepted_at: ''\n", True),
+        (FROM, "accepted_at: '2026-12-15'\n", False),
+        (FROM, "accepted_at: 2026-12-15\n", False),
+        (FROM, "accepted_at: ' 2026-12-15T10:00:00Z '\n", False),
+        (FROM, "accepted_at: '2026-12-15T10:00:00+02:00'\n", False),
+        (FROM, "accepted_at: null\n", True),
+        (FROM, "accepted_at: TBD\n", True),
+        (FROM, "accepted_at: pending\n", True),
+        (FROM, "accepted_at: n/a\n", True),
+        (FROM, "accepted_at: yes\n", True),
+        (FROM, "accepted_at: 20261215\n", True),
+        (FROM, "accepted_at: 1.5\n", True),
+        (FROM, 'accepted_at: "\\u200b"\n', True),
+        (FROM, "accepted_at: not-a-date\n", True),
+        (FROM, "promoted_from: accepted\n", True),
+        (FROM, "promoted_from: delegate:Not An Id\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: '   '\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at:\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: [a]\n", True),
+        (FROM, "source: delegate:agnes\naccepted_at: true\n", True),
+        (FROM, "source: delegate:agnes\npromoted_from: ''\n", True),
+        (FROM, "source: delegate:agnes\npromoted_from:\n", True),
+        (FROM, "promoted_from: delegate:agnes\n", False),
+        (FROM, "source: [unclosed\n", True),
+        ("knowledge-base/From-Agents/agnes/x.md", "source: delegate:agnes\n", True),
+        ("knowledge-base/topics/x.md", "source: delegate:agnes\n", False),
+        ("knowledge-base/topics/from-agents/x.md", "source: delegate:agnes\n", False),
+    ],
+)
+def test_a_run_does_not_see_an_unaccepted_note(rel: str, fm: str, unaccepted: bool) -> None:
+    label = classify(rel, f"---\n{fm}---\nBody\n", load_policy(None))
+    assert label.unaccepted is unaccepted and "unaccepted" not in label.to_json()
+    assert visible_to(label, "autonomous") == (not unaccepted)
+    assert visible_to(label, "owner")
+
+
+def test_an_unreadable_note_in_from_agents_is_unaccepted() -> None:
+    label = classify(FROM, None, load_policy(None), unreadable=True)
+    assert label.unaccepted and not visible_to(label, "autonomous") and visible_to(label, "owner")
+
+
+def test_unaccepted_does_not_take_part_in_equality_and_other_readers_are_unchanged() -> None:
+    text = "---\nsource: delegate:agnes\n---\nBody\n"
+    label = classify(FROM, text, load_policy(None))
+    assert label == dataclasses.replace(label, unaccepted=False)
+    assert privacy.holds_unaccepted(FROM, privacy.note_facts(text))
+    assert not privacy.holds_unaccepted(FROM, privacy.note_facts("---\naccepted_at: 2026-12-15\n---\nB\n"))
+    assert not privacy.holds_unaccepted("knowledge-base/topics/x.md", privacy.note_facts(text))
+
+
+def test_normalize_rel_takes_the_spelling_on_disk_of_an_accented_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk that opens a name under either Unicode form lists it under one; a label must not depend on the other."""
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    folder = tmp_path / "notes" / decomposed
+    folder.mkdir(parents=True)
+    assert privacy._on_disk_case(tmp_path, ("notes", composed)) == ("notes", decomposed)
+    assert privacy._on_disk_case(tmp_path, ("Notes", composed.upper())) == ("notes", decomposed)
+
+
+def test_the_commit_check_covers_the_folders_in_any_letter_case() -> None:
+    shared = policy_from_overlay({"shared_files_add": ["out/**"]}).shared_files
+    for rel in ("Knowledge-Base/topics/x.md", "ACTION-ITEMS/x.MD", "Drafts/x.txt", "OUT/x.txt"):
+        assert in_privacy_scope(rel, shared), rel
+    assert not in_privacy_scope("other/x.txt", shared)

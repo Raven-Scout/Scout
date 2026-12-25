@@ -1762,6 +1762,9 @@ def test_git_config_env_vars_are_named_before_what_they_prefix() -> None:
         ("scoutctl inbox sync", True),
         ("scoutctl inbox review", True),  # V4b2: it prints agents' text, which never reaches a run
         ("scoutctl inbox review accept 01JD5Z0000000000000000ABCD --confirm 01JD5Z0000000000000000ABCD", True),
+        ("scoutctl inbox review research --json", True),
+        (f"scoutctl inbox review research-accept {'a' * 32} --confirm {'a' * 32}", True),
+        (f"scoutctl inbox review research-reject {'a' * 32}", True),
         ("scoutctl inbox propose observation --text x", False),  # the agent's side: not on the owner's runs
         ("python3 -Im scout delegate sync", False),
         ("python3 scripts/x.py -m scout delegate link", False),  # a script's own argv
@@ -1775,3 +1778,70 @@ def test_the_owners_delegate_commands_are_a_named_form(command, flagged):
     from scout.kb.live_run import DELEGATE_FORM
 
     assert (run_escape(command) == DELEGATE_FORM) is flagged
+
+
+@pytest.mark.parametrize(
+    ("op", "delimiter", "quoted"),
+    [
+        # Each measured in bash and zsh: the line that ends the body (#911 review, round 8, D1).
+        ("<<EOF", "EOF", False),
+        ("<<-EOF", "EOF", False),
+        ("<< EOF", "EOF", False),
+        ("<<E'O'F", "EOF", True),
+        ('<<"E"OF', "EOF", True),
+        ("<<E\\OF", "EOF", True),
+        ("<<'E'\"OF\"", "EOF", True),
+        ("<<E-'x'", "E-x", True),
+        ("<<$'EOF'", "EOF", True),
+        ("<<EOF''", "EOF", True),
+        ("<<''EOF", "EOF", True),
+        ("<<E$X", "E$X", False),
+        ("<<a.b-c", "a.b-c", False),
+        ("<<1x", "1x", False),
+        ('<<"E O"', "E O", True),
+        ("<<E\\\\F", "E\\F", True),
+        ('<<"a\\"b"', 'a"b', True),
+        # Past what the gate reads: bash and zsh disagree (`$"…"`, `$$'`), or it expands.
+        ('<<$"EOF"', None, True),
+        ("<<$'E\\nF'", None, True),
+        ("<<E`x`", None, False),
+        ("<<$$'x'", None, True),
+    ],
+)
+def test_a_heredoc_delimiter_is_its_whole_word_unquoted(op: str, delimiter: str | None, quoted: bool) -> None:
+    from scout.kb.live_run import heredoc_op
+
+    found = heredoc_op(op + " | x\nbody\n", 0)
+    assert found is not None
+    assert (found[2], found[3]) == (delimiter, quoted), op
+    assert found[1] is op.startswith("<<-")
+    assert found[0] == len(op), op
+
+
+@pytest.mark.parametrize("op", ["<<", "<< ;", "<<'x", "<<-\n"])
+def test_no_heredoc_word_no_heredoc(op: str) -> None:
+    from scout.kb.live_run import heredoc_op
+
+    assert heredoc_op(op, 0) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<EOF\nnever ended",
+        "cat <<E'O'F\nbody\nE",
+        "echo $(cat <<EOF)",
+        "echo $((cat <<EOF) )",  # `$((` opening a subshell, not arithmetic: bash runs `cat <<EOF` in it
+        "echo $$'a\\' <<X b'\nX\nls",  # one reading of `$$'` finds a here-document, the other a string
+    ],
+)
+def test_a_heredoc_with_no_end_line_is_refused(command: str) -> None:
+    from scout.kb.live_run import HEREDOC_UNENDED
+
+    assert run_escape(command, kb_read=lambda _p, _w: None) == HEREDOC_UNENDED
+    assert run_escape(command) is None  # only a run's gate refuses it
+
+
+@pytest.mark.parametrize("command", ["echo $((1 << 3))", "(( n <<= 1 ))", "echo $[1<<2]", "echo ${x:0:1<<1}"])
+def test_a_shift_is_no_heredoc(command: str) -> None:
+    assert run_escape(command, kb_read=lambda _p, _w: None) is None  # arithmetic or an expansion: no body follows

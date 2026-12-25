@@ -58,17 +58,19 @@ from scout.kb.privacy import (
     Policy,
     first_default,
     folder_ceiling,
+    load_config_yaml,
     load_policy,
-    load_yaml,
     normalize_rel,
     note_facts,
     parse_principal,
     policy_from_overlay,
     read_head,
     scope_admits,
+    visible_to,
 )
 from scout.kb.share_stops import VAULT_NOTE, ClearPlan, StopOutcome
 from scout.plural import agree, count, noun
+from scout.yaml_safe import MergeKeyError, yaml_problem
 
 COPY_WARNING = (
     "Once someone's Scout has read a shared note, it can keep what it learned in their own vault. "
@@ -425,7 +427,9 @@ def load_overlay(vault: Path) -> Overlay:
     config = paths.config_path(vault)
     try:
         text = config.read_text(encoding="utf-8") if config.exists() else ""
-        data = load_yaml(text) if text.strip() else {}
+        data = load_config_yaml(text) if text.strip() else {}
+    except MergeKeyError as e:
+        raise ShareRefused(f"refused: scout-config.yaml's privacy settings: {yaml_problem(e, text)}") from e
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         raise ShareRefused("refused: scout-config.yaml can't be read; fix it first") from e
     data = {} if data is None else data
@@ -906,8 +910,9 @@ class ShareRow:
         }
 
 
-def list_shares(vault: Path, policy: Policy | None = None) -> tuple[bool, list[ShareRow]]:
-    """``(sharing on, rows)``: each ``federation_defaults`` entry and each self-sharing note, with its notes."""
+def list_shares(vault: Path, policy: Policy | None = None, *, reader: str = "owner") -> tuple[bool, list[ShareRow]]:
+    """``(sharing on, rows)``: each ``federation_defaults`` entry and each self-sharing note, with the notes of it
+    ``reader`` may see."""
     from scout.repo_sync import sync_scope
 
     vault = vault.resolve()
@@ -924,6 +929,8 @@ def list_shares(vault: Path, policy: Policy | None = None) -> tuple[bool, list[S
         if not rel.lower().endswith(".md"):
             continue
         label = labels[rel]
+        if not visible_to(label, reader, policy):
+            continue
         default = first_default(policy, rel)
         row = by_glob.get(default.glob) if default is not None else None
         if reach.outside_sync_only(rel):

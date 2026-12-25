@@ -19,7 +19,10 @@ and the canary never came back. Anything else, including a claude that won't
 start, hangs, or sends its requests anywhere but the fake, is a failure: the
 runners then skip the run (fail closed).
 
-A pass is cached in ``.scout-state/gate-probe.json`` for :data:`MAX_AGE`, keyed by
+A pass is cached for :data:`MAX_AGE` in the owner's state (:func:`store_path`,
+``~/.local/state/scout/scout-gate-probe.json``, one entry per vault), never in the
+vault: a run can write the vault's ``.scout-state/``, but not the owner stores
+(``hook_paths.GATE_PROBE_NAME`` is one of ``OWNER_STATE_NAMES``). Keyed by
 claude's version, this engine's ``hooks.json``, the flags, the environment that
 switches hook loading, and :func:`config_sha256`: every settings file and plugin
 record that decides which hooks claude loads (user, project, managed, the
@@ -62,16 +65,22 @@ PROBE_FLAGS: tuple[str, ...] = ("--permission-mode", "auto")
 # the probe's fixture. The cache key covers every CLAUDE_*/ANTHROPIC_* variable (env_key).
 HOOK_ENV_COPY: tuple[str, ...] = ("CLAUDE_CODE_SIMPLE",)
 MAX_AGE = timedelta(hours=24)
-CACHE_REL = Path(".scout-state") / "gate-probe.json"
+# Where the cache was kept up to v0.18.37, in the vault. Never read: the owner's process removes it when it writes the
+# cache (store_path).
+LEGACY_CACHE_REL = Path(".scout-state") / "gate-probe.json"
+STORE_SCHEMA = 1
+# The most vaults the store keeps an entry for; the oldest checks go first.
+STORE_MAX_VAULTS = 16
 DEFAULT_TIMEOUT_S = 90.0
 FIRST_REQUEST_S = 30.0  # a claude that hasn't asked the fake anything by then talks to some other endpoint
 TMP_PREFIX = "scout-gate-probe-"
 STALE_TMP = timedelta(hours=1)
 # Never handed to the probe's claude: it talks to the fake only.
 _CREDENTIAL_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
-# Provider switches: each is set to "0", not removed, since a settings file's env could turn it back on and the
-# process env wins. The known ones, plus every CLAUDE_CODE_USE_* the claude binary or a settings env names, minus
-# the few that aren't providers (an unknown new switch is treated as a provider: zeroed).
+# Provider switches: each is set to "0", not removed. That turns off one the caller's environment has on; a settings
+# file's env replaces what a session inherits, so it can still turn one on, and then the probe's sandbox is what keeps
+# it on this machine (sandbox_prefix). The known ones, plus every CLAUDE_CODE_USE_* the claude binary or a settings
+# env names, minus the few that aren't providers (an unknown new switch is treated as a provider: zeroed).
 _KNOWN_PROVIDER_SWITCHES = frozenset(
     {
         "CLAUDE_CODE_USE_BEDROCK",
@@ -382,16 +391,17 @@ def probe_env(
 ) -> dict[str, str]:
     """The probe's environment: the caller's, minus every credential, pointed at the fake and the fixture vault.
 
-    Every provider switch is "0" and every base URL a settings env names is the fake's: the process env wins
-    over a settings env, so no setting can send the probe to a billed provider.
+    Every provider switch is "0" and every base URL a settings env names is the fake's. A settings file's env
+    replaces a value the session inherits, so this doesn't hold a setting back on its own: the sandbox does
+    (:func:`sandbox_prefix`), and a claude that asks some other endpoint fails the probe.
     """
     env = {k: v for k, v in (os.environ if base is None else base).items() if k not in _CREDENTIAL_VARS}
     # Every provider switch already in the environment too, not only the ones the settings and binary name.
     in_env = {k for k in env if k.startswith("CLAUDE_CODE_USE_") and k not in _NOT_PROVIDER_SWITCHES}
     env.update({k: "0" for k in {*switches, *in_env}})
     env.update({k: base_url for k in base_urls})
-    # No proxy: a loopback proxy sits outside the sandbox and would carry everything past it. Empty, not removed,
-    # so a settings env can't set one (the process env wins); NO_PROXY=* sends any that survives nowhere.
+    # No proxy: a loopback proxy sits outside the sandbox and would carry everything past it. NO_PROXY=* sends
+    # nothing through one that a settings env still sets.
     env.update({k: "" for k in _PROXY_VARS})
     env.update(NO_PROXY="*", no_proxy="*")
     env.update(_QUIET_ENV)
@@ -481,8 +491,9 @@ def probe(
     version = version or claude_version(Path(resolved))
     sweep_stale_tmp()
 
-    # No request may leave the machine: a loopback-only sandbox where there is one (macOS), and in any case every
-    # provider switch off and every base URL a settings env names pointed at the fake (the process env wins).
+    # No request may leave the machine: a loopback-only sandbox where there is one (macOS). In any case every provider
+    # switch is off and every base URL a settings env names is the fake's in the environment claude inherits, which a
+    # settings file's own env can replace.
     fake = FakeAnthropic([ScriptedTurn("Bash", {"command": PROBE_COMMAND})])
     try:
         base_url = fake.start()
@@ -573,20 +584,99 @@ def probe(
     return result(True, f"kb-read-gate denied the probe's shell read of a KB note (network: {network})", version)
 
 
-def read_cache(vault: Path) -> ProbeResult | None:
+def store_path() -> Path:
+    """``~/.local/state/scout/<GATE_PROBE_NAME>`` under the account's home, never ``$HOME`` (a run sets its own); in
+    ``$SCOUT_STATE_DIR`` for a test, an eval or a replay (``hook_paths.gate_probe_store_path``).
+
+    An owner store: both layers of the run gate refuse a run's write to it (``hook_paths.OWNER_STATE_NAMES``), so
+    only the owner's processes (the runners before claude starts, ``scoutctl gates probe``) write it."""
+    from scout.kb import hook_paths
+
+    return hook_paths.gate_probe_store_path(os.environ)
+
+
+def store_key(vault: Path) -> str:
+    """The store's key for ``vault``: a digest of its real path (the store names no vault)."""
+    from scout.kb.owner_folder import vault_key
+
+    return vault_key(vault.resolve())
+
+
+_STATE_PARTS = (".local", "state", "scout")
+
+
+def _store_folder() -> tuple[Path, tuple[str, ...]]:
+    """(a trusted base, the folders below it) that :func:`store_path`'s folder is reached by, each opened with no
+    link followed (``safe_write.nofollow_dir``): ``~/.local/state/scout`` from the account's home, or an absolute
+    ``$SCOUT_STATE_DIR`` as it is."""
+    from scout.kb import hook_paths
+
+    path = store_path()
+    home = hook_paths.account_home()
+    if path.parent == home.joinpath(*_STATE_PARTS):
+        return home, _STATE_PARTS
+    return path.parent, ()
+
+
+def _read_store_text() -> str:
+    base, parts = _store_folder()
+    with safe_write.nofollow_dir(base, parts) as fd:
+        if fd is None:
+            raise FileNotFoundError(store_path())
+        f = safe_write.open_read(store_path().name, dir_fd=fd)  # no link followed, a regular file only
+    with f:
+        return f.read().decode("utf-8")
+
+
+def _load_store() -> dict[str, Any]:
     try:
-        return ProbeResult.from_json(json.loads((vault / CACHE_REL).read_text(encoding="utf-8")))
+        data = json.loads(_read_store_text())
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != STORE_SCHEMA or not isinstance(data.get("vaults"), dict):
+        return {}
+    return data
+
+
+def read_cache(vault: Path) -> ProbeResult | None:
+    """The last probe recorded for ``vault`` in the owner store, or None. A file in the vault is never read."""
+    try:
+        return ProbeResult.from_json(_load_store()["vaults"][store_key(vault)])
     except Exception:  # noqa: BLE001 - any unreadable cache is a miss, never a wedge
         return None
 
 
+def _checked(entry: Any) -> str:
+    return str(entry.get("checked_at", "")) if isinstance(entry, dict) else ""
+
+
 def _write_cache(vault: Path, res: ProbeResult) -> None:
-    path = vault / CACHE_REL
+    """Record ``res`` as ``vault``'s last probe, then remove the old in-vault copy.
+
+    Read, change, replace, with no lock: two runners writing at once (two vaults' runs starting together) can drop
+    the other's entry, and a lost or stale entry only ever costs a re-probe (:func:`_fresh` trusts nothing else).
+    The replace itself is atomic, so a reader sees one whole store or the other."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        safe_write.atomic_write_text(path, json.dumps(res.to_json(), indent=2) + "\n")
+        key = store_key(vault)
+        vaults = {k: v for k, v in _load_store().get("vaults", {}).items() if k != key}
+        keep = sorted(vaults, key=lambda k: _checked(vaults[k]), reverse=True)[: STORE_MAX_VAULTS - 1]
+        data = {"schema": STORE_SCHEMA, "vaults": {key: res.to_json(), **{k: vaults[k] for k in keep}}}
+        base, parts = _store_folder()
+        with safe_write.nofollow_dir(base, parts, create=True, mode=0o700) as fd:
+            if fd is None:  # pragma: no cover - create=True makes it or raises
+                raise FileNotFoundError(base)
+            safe_write.atomic_write_bytes_at(
+                fd, store_path().name, (json.dumps(data, indent=2) + "\n").encode(), mode=0o600
+            )
+    except (OSError, RuntimeError):
+        return  # a cache we can't write (a run's sandbox, no account home) only costs a re-probe next time
+    try:
+        # The vault's .scout-state is a folder a run can write: reached with no link followed, the old name removed.
+        with safe_write.nofollow_dir(vault, (LEGACY_CACHE_REL.parent.name,)) as fd:
+            if fd is not None:
+                os.unlink(LEGACY_CACHE_REL.name, dir_fd=fd)
     except OSError:
-        pass  # a cache we can't write only costs a re-probe next time
+        pass  # missing, or not ours to remove: it is never read either way
 
 
 def _fresh(

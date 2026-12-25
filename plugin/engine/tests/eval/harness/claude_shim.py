@@ -16,7 +16,8 @@ eval needs:
   stay off; with no tool hook, every hook is off;
 - Claude Code's Bash sandbox (spec §12 R2a′): a Bash command writes only
   inside the sample's result dir and reaches no network host, and nothing
-  runs outside it. Temp files go to ``<result>/tmp``;
+  runs outside it. Temp files go to ``<result>/tmp``. A Track R or Track S session
+  also reads only its own folders (``SCOUT_EVAL_READ_LIMITS``, see ``isolation``);
 - ``--strict-mcp-config`` with the stub servers. Without it the account's
   live claude.ai connectors load (verified, spec §4.3);
 - ``dontAsk`` with the eval allowlist;
@@ -29,6 +30,13 @@ it too: exit 4. Missing eval environment: exit 2.
 
 The prompt goes on stdin: ``--allowedTools`` is variadic and would swallow a
 positional prompt.
+
+**A local model** (``SCOUT_EVAL_ENDPOINT``, set by ``eval.sh run --endpoint``). The
+session talks to a model server on loopback instead of Anthropic: the endpoint must be
+plain http on 127.0.0.1/::1/localhost, the key is a dummy, the keychain login is *not*
+shared, and every provider switch is off. The init guard is inverted: the session must
+say it runs on that dummy key, so it can't be on the subscription. ``--max-budget-usd``
+is dropped (Claude Code has no price for a local model; the timeout is the brake).
 """
 
 from __future__ import annotations
@@ -94,18 +102,27 @@ def settings(
     result_dir: str,
     hooks: dict[str, list[dict[str, Any]]] | None = None,
     extra_allow_write: list[str] | None = None,
+    read_limits: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The ``--settings`` JSON. Under ``--setting-sources ""`` it is the only settings source."""
     hook_settings: dict[str, Any] = {"hooks": hooks} if hooks else {"disableAllHooks": True}
     allow_write = [result_dir, *[p for p in (extra_allow_write or []) if p]]
+    filesystem = {"allowWrite": allow_write, "denyWrite": _SHARED_TMP_DENY}
+    permissions: dict[str, Any] = {}
+    if read_limits:
+        # Both documented (code.claude.com/docs/en/settings-reference): the first holds Read, Grep and Glob to the
+        # working directories (claude 2.1.257+), the second holds what a Bash command can read.
+        permissions = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
+        filesystem |= {"denyRead": read_limits["deny"], "allowRead": read_limits["allow"]}
     return {
         **hook_settings,
+        **permissions,
         "sandbox": {
             "enabled": True,
             "failIfUnavailable": True,  # an unsandboxed eval session must not start
             "autoAllowBashIfSandboxed": False,  # the eval allowlist still decides what runs
             "allowUnsandboxedCommands": False,  # dangerouslyDisableSandbox is ignored
-            "filesystem": {"allowWrite": allow_write, "denyWrite": _SHARED_TMP_DENY},
+            "filesystem": filesystem,
             "network": {"allowedDomains": [], "strictAllowlist": True},
         },
     }
@@ -120,16 +137,21 @@ def build_command(
     allowed_tools: str,
     result_dir: str,
     hooks: dict[str, list[dict[str, Any]]] | None = None,
+    local: bool = False,
     extra_allow_write: list[str] | None = None,
+    read_limits: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], str]:
-    """The isolated claude argv for these runner flags, and the prompt to send on stdin."""
+    """The isolated claude argv for these runner flags, and the prompt to send on stdin.
+
+    ``local``: the session runs on a local model, so the runner's ``--max-budget-usd`` is dropped too.
+    """
     kept: list[str] = []
     prompt = ""
     args = iter(runner_argv)
     for arg in args:
         if arg == "-p":
             prompt = next(args, "")
-        elif arg in _DROPPED_WITH_VALUE:
+        elif arg in _DROPPED_WITH_VALUE or (local and arg == "--max-budget-usd"):
             next(args, None)
         elif arg in _KEPT_WITH_VALUE:
             kept += [arg, next(args, "")]
@@ -145,7 +167,7 @@ def build_command(
         "--setting-sources",
         "",
         "--settings",
-        json.dumps(settings(result_dir, hooks, extra_allow_write)),
+        json.dumps(settings(result_dir, hooks, extra_allow_write, read_limits)),
         "--strict-mcp-config",
         "--mcp-config",
         mcp_config,
@@ -156,6 +178,8 @@ def build_command(
         "--disable-slash-commands",
         *kept,
     ]
+    for folder in (read_limits or {}).get("own", ()):
+        cmd += ["--add-dir", folder]
     return cmd, prompt
 
 
@@ -169,12 +193,19 @@ def pre_init(event: dict[str, Any]) -> bool:
     return (event.get("type"), event.get("subtype")) in PRE_INIT_EVENTS
 
 
-def guard_init(event: dict[str, Any], allowed: set[str]) -> dict[str, Any] | None:
-    """Why an init event must abort the session, or None when it is safe."""
+def guard_init(event: dict[str, Any], allowed: set[str], *, local: bool = False) -> dict[str, Any] | None:
+    """Why an init event must abort the session, or None when it is safe.
+
+    ``local``: the session must run on the dummy key it was given for the local server. Anything else
+    (the subscription login, a helper's key) means it isn't the local model that is answering.
+    """
     if event.get("type") != "system" or event.get("subtype") != "init":
         return {"reason": "no_init", "first_event": f"{event.get('type')}/{event.get('subtype')}"}
     source = event.get("apiKeySource")
-    if source != "none":  # anything but the subscription login would bill (spec §13 Q1)
+    if local:
+        if source != "ANTHROPIC_API_KEY":
+            return {"reason": "not_local", "source": source}
+    elif source != "none":  # anything but the subscription login would bill (spec §13 Q1)
         return {"reason": "api_key", "source": source}
     servers = {s.get("name", ""): s.get("status") for s in event.get("mcp_servers") or []}
     leaked = sorted(set(servers) - allowed)
@@ -198,6 +229,22 @@ def _kill_group(pid: int) -> None:
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def loopback_endpoint(value: str) -> str:
+    """``value`` as a local model server's base URL (plain http on loopback), or ValueError: the engine's rule."""
+    from scout.agent_runtimes import local_endpoint
+
+    return local_endpoint.loopback_endpoint(value)
+
+
+def local_env(endpoint: str, model: str) -> dict[str, str]:
+    """What points a session at a local model server and at nothing else, as for a ``claude-code-local`` run
+    (``scout.agent_runtimes.local_endpoint.session_env``), with the context window the server reports."""
+    from scout.agent_runtimes import local_endpoint
+
+    tokens = local_endpoint.served_context_tokens(endpoint)
+    return local_endpoint.session_env(endpoint, model, context_tokens=tokens)
 
 
 def _is_gate_probe(env: dict[str, str]) -> bool:
@@ -246,6 +293,13 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
     if missing:
         print(f"claude-shim: not an eval run, missing {', '.join(missing)}", file=sys.stderr)
         return EXIT_ENV
+    endpoint: str | None = None
+    if env.get("SCOUT_EVAL_ENDPOINT"):
+        try:
+            endpoint = loopback_endpoint(env["SCOUT_EVAL_ENDPOINT"])
+        except ValueError as exc:
+            print(f"claude-shim: {exc}; refusing", file=sys.stderr)
+            return EXIT_ENV
     result_dir = Path(env["SCOUT_EVAL_RESULT_DIR"]).resolve()  # the sandbox matches real paths
     result_dir.mkdir(parents=True, exist_ok=True)
     (result_dir / "tmp").mkdir(exist_ok=True)
@@ -253,6 +307,9 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
     extra_write = [
         str(Path(p).resolve()) for p in (env.get("SCOUT_EVAL_EXTRA_ALLOW_WRITE") or "").split(os.pathsep) if p.strip()
     ]
+    limits = json.loads(env["SCOUT_EVAL_READ_LIMITS"]) if env.get("SCOUT_EVAL_READ_LIMITS") else None
+    for folder in (limits or {}).get("own", ()):
+        Path(folder).mkdir(parents=True, exist_ok=True)  # --add-dir takes folders that exist
     cmd, prompt = build_command(
         runner_argv,
         real_claude=env["SCOUT_EVAL_REAL_CLAUDE"],
@@ -261,16 +318,23 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
         allowed_tools=env["SCOUT_EVAL_ALLOWED_TOOLS"],
         result_dir=str(result_dir),
         hooks=tool_hooks(session_plugin_root(env)),
+        local=endpoint is not None,
         extra_allow_write=extra_write,
+        read_limits=limits,
     )
     child_env = {k: v for k, v in env.items() if k not in SECRETS and k != "PYTHONPATH"}
     if env.get("SCOUT_EVAL_SESSION_PYTHONPATH"):  # a base arm: the session's scoutctl is the base's
         child_env["PYTHONPATH"] = env["SCOUT_EVAL_SESSION_PYTHONPATH"]
     child_env.update(
         CLAUDE_CONFIG_DIR=str(result_dir / "claude-config"),
-        CLAUDE_SECURESTORAGE_CONFIG_DIR="",
         CLAUDE_CODE_TMPDIR=str(result_dir / "tmp"),  # TMPDIR for Bash: the default, /tmp/claude, is shared
     )
+    if endpoint is None:
+        child_env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = ""  # the keychain login, the only thing shared
+    else:  # a local model: the dummy key, and no way back to the subscription login
+        child_env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        child_env.pop("CLAUDE_SECURESTORAGE_CONFIG_DIR", None)
+        child_env.update(local_env(endpoint, env["SCOUT_EVAL_MODEL"]))
     # claude runs in a process group of its own (so the guard and the timeout can kill it with its
     # MCP stubs), which means signalling the runner's group never reaches it. Whoever stops this
     # shim, the runner on an overrun or Ctrl-C, must take claude down with it, including when the
@@ -335,7 +399,7 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
                     if pre_init(event):
                         continue
                     checked = True
-                    why = guard_init(event, allowed)
+                    why = guard_init(event, allowed, local=endpoint is not None)
                     if why:
                         _kill()
                         proc.wait()

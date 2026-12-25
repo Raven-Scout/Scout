@@ -8,16 +8,16 @@ library code for the Scout productivity system.
 From this directory:
 
 ```bash
-uv venv
+uv venv --python 3.12
 uv pip install -e ".[dev,full]"
 ```
 
-Verify:
+Verify (bare `scoutctl` is the engine your vault uses, if you have one, not this one):
 
 ```bash
-scoutctl --help
-scoutctl version
-scoutctl manifest show
+.venv/bin/scoutctl --help
+.venv/bin/scoutctl version
+.venv/bin/scoutctl manifest show
 ```
 
 `scripts/install-venv.sh` builds the venv that RUNS Scout and installs the
@@ -27,7 +27,7 @@ want pytest, mypy and ruff in that venv too.
 ## Tests
 
 ```bash
-pytest tests/
+.venv/bin/pytest tests/unit/test_<area>.py   # the tests for what you touched; CI runs them all
 ```
 
 ## Non-canonical install locations
@@ -63,7 +63,7 @@ installs.
 
 How each layer adapts:
 
-- **Slash commands (`/scout-setup`, `/scout-update`)**: use
+- **Slash commands (`/scout-update`, `/scout-connect`)**: use
   `$CLAUDE_PLUGIN_ROOT` (set by Claude Code at slash-command invocation)
   to locate the plugin, install the venv inside it via
   `scripts/install-venv.sh`, and verify the venv is editable-installed
@@ -90,5 +90,4 @@ default — canonical-layout installs see no behavior change.
 ## See also
 
 - `../.claude-plugin/plugin.json` — Claude Code plugin manifest
-- Scout unification design spec lives in the scout-app repo under
-  `docs/superpowers/specs/`.
+- `../../docs/superpowers/specs/` — design specs

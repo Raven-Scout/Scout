@@ -230,7 +230,7 @@ def model_env(base: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-def model_argv(model: str) -> list[str]:
+def model_argv(model: str, max_budget_usd: str = MAX_BUDGET_USD) -> list[str]:
     """No settings files (so no user ``env``, ``apiKeyHelper`` or hooks), hooks off, no tools, no MCP servers.
 
     ``stream-json`` puts the session's init message first, so the call can be
@@ -255,7 +255,7 @@ def model_argv(model: str) -> list[str]:
         '{"mcpServers":{}}',
         "--no-session-persistence",
         "--max-budget-usd",
-        MAX_BUDGET_USD,
+        max_budget_usd,
     ]
 
 
@@ -268,7 +268,7 @@ def _json_object(text: str) -> dict[str, str]:
 
 
 def _stream_claude(
-    argv: list[str], text: str, *, env: Mapping[str, str], cwd: str
+    argv: list[str], text: str, *, env: Mapping[str, str], cwd: str, timeout_s: float = MODEL_TIMEOUT_S
 ) -> tuple[int, list[dict[str, object]], list[str]]:
     """Run ``claude``, reading its stream-json events; stop it at once if its init message isn't on the login.
 
@@ -288,7 +288,7 @@ def _stream_claude(
         env=dict(env),
         start_new_session=True,
     )
-    timer = threading.Timer(MODEL_TIMEOUT_S, _stop_group, args=(proc,))
+    timer = threading.Timer(timeout_s, _stop_group, args=(proc,))
     timer.daemon = True
     timer.start()
     events: list[dict[str, object]] = []

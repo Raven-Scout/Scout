@@ -82,6 +82,10 @@ def test_probe_env_carries_no_key_proxy_or_cli_setting_of_the_callers(runtime: s
         assert env["CODEX_HOME"] == str(tmp_path / "h" / ".codex") and "OPENAI_API_KEY" not in env
     else:
         assert env["GEMINI_API_KEY"] == hook_probe.DUMMY_KEY and env["GOOGLE_GEMINI_BASE_URL"].endswith(":9")
+    # agy's probe gets a run's updater switch and file token store (plan 2C.5); the other CLIs don't read them.
+    assert (env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), env.get("AGY_CLI_DISABLE_AUTO_UPDATE")) == (
+        ("1", "1") if runtime == "antigravity" else (None, None)
+    )
 
 
 def test_the_gemini_home_has_the_gate_and_no_telemetry(tmp_path: Path) -> None:

@@ -589,6 +589,7 @@ REVIEWED: dict[str, str] = {
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
     "scout/repo_sync.py::_merge3::write_bytes": _TMP,
     "scout/scripts/three_way_merge.py::three_way_merge::write_text": _TMP,
+    "scout/replay/cli.py::_show::os.open": "os.devnull, write-only: quiets stdout after a broken pipe",
     "scout/sandbox/broker.py::_open_dir::os.open": "_DIR_FLAGS is O_RDONLY | O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_step::os.open": "_DIR_FLAGS: a read-only folder fd, O_DIRECTORY | O_NOFOLLOW",
     "scout/lab/weights.py::_open_file::os.open": "_READ_FLAGS: read-only, O_NOFOLLOW, under a no-follow folder fd",
@@ -605,6 +606,7 @@ REVIEWED: dict[str, str] = {
     # walked to without following a link (owner_folder), and SQLite's own writes can't go through safe_write.
     "scout/kb/owner_folder.py::open_owner_folder::os.open": "_DIR: the account's home, a read-only folder fd",
     "scout/kb/note_index.py::_check_sides::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a check, never a write",
+    "scout/kb/read.py::read_no_follow::os.open": "_NO_FOLLOW: O_RDONLY | O_NOFOLLOW, a read, never a write",
     "scout/kb/note_index.py::_connect::os.open": "the index, O_NOFOLLOW under a no-follow 0700 folder fd, then fstat",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     # The capped append-only logs (run-events.jsonl, engine-errors.jsonl, #941): O_APPEND | O_NOFOLLOW |

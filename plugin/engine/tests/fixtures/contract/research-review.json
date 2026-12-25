@@ -1,0 +1,59 @@
+{
+  "accept": {
+    "commit": "08c3b3e6fe57614696429faf7725eb71e8e7bb43",
+    "note_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "notes": [
+      "Scheduled runs can read it from now on."
+    ],
+    "ok": true,
+    "outcome": "accepted",
+    "path": "knowledge-base/from-agents/agnes/2026-12-15-how-solar-tariffs-work.md"
+  },
+  "refusal": {
+    "code": "note_unreadable",
+    "message": "refused: knowledge-base/from-agents/agnes/2026-12-15-cccccccccccccccccccccccccccccccc.md can't be marked accepted, because its frontmatter doesn't parse; fix it by hand and commit, or reject it",
+    "ok": false
+  },
+  "reject": {
+    "commit": "c483a1cc9b0be3e558a69e1bd804886e41aba999",
+    "note_id": "dddddddddddddddddddddddddddddddd",
+    "notes": [
+      "Git history keeps it: git -C /Users/alex/Scout show 'c483a1cc9b0be3e558a69e1bd804886e41aba999^:./knowledge-base/from-agents/agnes/2026-12-15-dddddddddddddddddddddddddddddddd.md'"
+    ],
+    "ok": true,
+    "outcome": "rejected",
+    "path": "knowledge-base/from-agents/agnes/2026-12-15-dddddddddddddddddddddddddddddddd.md"
+  },
+  "research": [
+    {
+      "agent_name": "Research helper",
+      "agnes_run": "https://agnes.example.com/runs/1",
+      "created_at": "2026-12-15T11:30:00Z",
+      "note_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "knowledge-base/from-agents/agnes/2026-12-15-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+      "sha256": "23dd178bd12497cc3884fbe3f483447eaa4e3b5d195db58ab8edc15f0ed52ffd",
+      "text": "# How solar\\u{00A0}tariffs work\n\nAn agent wrote this note and nobody has checked it.\n\n## Question\n\nHow solar\\u{00A0}tariffs work?\n\nTariffs pay per kWh.\n\n## Sources\n\n- [A tariff page](<https://example.com/tariffs>)",
+      "title": "How solar\\u{00A0}tariffs work"
+    },
+    {
+      "agent_name": "Research helper",
+      "agnes_run": "https://agnes.example.com/runs/1",
+      "created_at": "2026-12-15T10:00:00Z",
+      "note_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "path": "knowledge-base/from-agents/agnes/2026-12-15-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md",
+      "sha256": "95b7eb46fe8a70271756a1e60708f0b2526c59b4bbf56e7d872b2552dfaca38f",
+      "text": "# Which heat pumps are quiet\n\nAn agent wrote this note and nobody has checked it.\n\n## Question\n\nWhich heat pumps are quiet?\n\nTariffs pay per kWh.\n\n## Sources\n\n- [A tariff page](<https://example.com/tariffs>)",
+      "title": "Which heat pumps are quiet"
+    },
+    {
+      "agent_name": "",
+      "agnes_run": "",
+      "created_at": "",
+      "note_id": "cccccccccccccccccccccccccccccccc",
+      "path": "knowledge-base/from-agents/agnes/2026-12-15-cccccccccccccccccccccccccccccccc.md",
+      "sha256": "b63d7ccc1e58235b92980f3bbeba98a49fc9e3ec526a543f1b1734795f54e2de",
+      "text": "---\ntitle: Broken: \"title\n---\n\nText.",
+      "title": "2026-12-15-cccccccccccccccccccccccccccccccc.md"
+    }
+  ]
+}

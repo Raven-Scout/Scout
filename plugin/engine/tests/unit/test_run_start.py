@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -13,17 +15,20 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
-from scout import claude_auth, health, run_login_refresh, run_start, run_steps
+from scout import __version__, claude_auth, health, run_login_refresh, run_start, run_steps
 from scout.cli import app
+from tests._waits import has_text, wait_until
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 DEFAULTS = REPO_ROOT / "engine" / "scout" / "defaults" / "scout-config.yaml"
-LOCK_LIB = REPO_ROOT / "templates" / "scripts" / "scout-lock.sh.tmpl"
+TEMPLATES = REPO_ROOT / "templates"
+LOCK_LIB = TEMPLATES / "scripts" / "scout-lock.sh.tmpl"
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +75,15 @@ def _wait_gone(pid: int, seconds: float = 10.0) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+def _wait_gone_or_kill(pid: int) -> bool:
+    """As :func:`_wait_gone`, and a process still there is killed, so a failing test leaves nothing running."""
+    gone = _wait_gone(pid)
+    if not gone:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    return gone
 
 
 # ----- the hook table and its budgets ---------------------------------------------
@@ -144,7 +158,7 @@ def test_timeouts_take_the_vaults_overrides_and_keep_defaults_for_bad_values(
     assert got == {"kb_pre_filter": 120, "pre_session_data": 180, "cc_session_cache": 7, "materialize_daily_file": 60}
     err = capsys.readouterr().err
     assert "kb_pre_filter" in err and "pre_session_data" in err and "materialize_daily_file" in err
-    assert "no_such_hook: no such hook" in err
+    assert "an unknown key under run_start; ignored" in err and "no_such_hook" not in err
 
 
 def test_timeouts_ignore_a_section_that_isnt_a_mapping(tmp_path: Path) -> None:
@@ -156,7 +170,7 @@ def test_timeouts_ignore_a_section_that_isnt_a_mapping(tmp_path: Path) -> None:
 def test_timeouts_keep_the_defaults_when_the_loaded_budgets_arent_a_mapping(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: object
 ) -> None:
-    monkeypatch.setattr("scout.config.load_config", lambda _d=None: {"run_start": section})
+    monkeypatch.setattr("scout.config.vault_layer", lambda _d=None, **_kw: {"run_start": section})
     assert run_start.timeouts(tmp_path) == {h.name: h.timeout_s for h in run_start.HOOKS}
 
 
@@ -177,10 +191,10 @@ def test_signals_are_left_alone_off_the_main_thread() -> None:
 
 
 def test_timeouts_survive_a_config_that_cant_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(_d: Path | None = None) -> dict:
+    def boom(_d: Path | None = None, **_kw: object) -> dict:
         raise RuntimeError("broken")
 
-    monkeypatch.setattr("scout.config.load_config", boom)
+    monkeypatch.setattr("scout.config.vault_layer", boom)
     assert run_start.timeouts(tmp_path) == {h.name: h.timeout_s for h in run_start.HOOKS}
 
 
@@ -324,6 +338,61 @@ def test_a_stop_during_the_real_refresh_stops_its_call_too(tmp_path: Path, sig: 
     t.join()
     assert e.value.signum == sig
     assert _wait_gone(int(pid_file.read_text()))
+
+
+@contextlib.contextmanager
+def _stopped_while_starting(monkeypatch: pytest.MonkeyPatch, pid_file: Path, sig: signal.Signals) -> Iterator[None]:
+    """The stop lands while ``Popen`` is still returning: the child runs already, and nothing has its pid yet.
+
+    A loaded machine does this by itself now and then: the child writes its pid, which is what the tests above wait
+    for before they send the stop, sooner than its parent gets a core back."""
+
+    class Popen(subprocess.Popen):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            wait_until(lambda: has_text(pid_file), timeout=60, message="no child")
+            os.kill(os.getpid(), sig)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", Popen)
+        yield
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_stop_while_the_refresh_call_is_starting_stops_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    pid_file = tmp_path / "pid"
+    claude = _script(tmp_path / "claude", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
+    with (
+        _stopped_while_starting(monkeypatch, pid_file, sig),
+        pytest.raises(run_start.Stopped) as e,
+        run_start._stop_on_signals(),
+    ):
+        run_start.sign_in_check(
+            runtime="claude-code",
+            claude_bin=str(claude),
+            environ={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            store=_Store(False),
+        )
+    assert e.value.signum == sig
+    assert _wait_gone_or_kill(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_stop_while_a_hook_is_starting_stops_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    pid_file = tmp_path / "pid"
+    hook = _script(tmp_path / "hook.sh", f'echo $$ > "{pid_file}"\nexec sleep 300\n')
+    with (
+        _stopped_while_starting(monkeypatch, pid_file, sig),
+        pytest.raises(run_start.Stopped) as e,
+        run_start._stop_on_signals(),
+    ):
+        run_start.run_hook([str(hook)], timeout=60)
+    assert e.value.signum == sig
+    assert _wait_gone_or_kill(int(pid_file.read_text()))
 
 
 def test_a_check_that_crashes_never_stops_the_run() -> None:
@@ -634,7 +703,9 @@ def test_prepare_runs_the_hooks_after_a_good_check(tmp_path: Path, capsys: pytes
     )
     assert order == ["sign_in", "hooks"]
     assert got.lines() == ["login=ok", "hooks=ran", "hook_timeouts=cc_session_cache"]
-    assert "=== Claude sign-in: pre-run login refresh done (fine) ===" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "=== Claude sign-in: pre-run login refresh done (fine) ===" in err
+    assert "couldn't read SKILL.md" in err  # this vault has none: no stamp, and the run log says so
     assert _end_rows(tmp_path)["sign_in_check"]["status"] == "ok"
 
 
@@ -657,6 +728,63 @@ def test_prepare_makes_only_todays_file_when_claude_rejects_the_login(tmp_path: 
     )
     assert got.lines() == ["login=rejected", "hooks=skipped_sign_in", "hook_timeouts="]
     assert [kw["only"] for kw in seen] == [run_start.ALWAYS]
+
+
+@pytest.mark.parametrize(
+    ("runner", "name"),
+    [("scout", "SKILL.md"), ("dreaming", "DREAMING.md"), ("research", "RESEARCH.md"), ("respond", "RESPOND.md")],
+)
+def test_prepare_stamps_the_brain_the_session_is_given(tmp_path: Path, runner: str, name: str) -> None:
+    """The runner's own brain file, as it is once the hooks are done (#930)."""
+    (tmp_path / ".scout-logs").mkdir()
+    for other in run_start.BRAIN_FILES.values():
+        (tmp_path / other).write_text(f"before the hooks: {other}\n", encoding="utf-8")
+    brain = f"# {name} — the brain\n".encode()
+
+    def hooks(vault: Path, **_kw: object) -> list[run_start.HookResult]:
+        (vault / name).write_bytes(brain)
+        return []
+
+    got = run_start.prepare(
+        tmp_path,
+        runner=runner,
+        mode="m",
+        runtime="claude-code",
+        claude_bin="c",
+        sign_in=lambda **_kw: ("ok", "fine"),
+        hooks=hooks,
+    )
+    assert got.lines()[3:] == [
+        f"brain_sha256={hashlib.sha256(brain).hexdigest()}",
+        f"brain_bytes={len(brain)}",
+        f"plugin_version={__version__}",
+    ]
+
+
+def test_every_runner_has_a_brain_file_its_prompt_names() -> None:
+    assert set(run_start.BRAIN_FILES) == set(run_start.RUNNER_HOOKS)
+    for runner, name in run_start.BRAIN_FILES.items():
+        text = (TEMPLATES / f"run-{runner}.sh.tmpl").read_text(encoding="utf-8")
+        assert f"Read {{{{SCOUT_DIR}}}}/{name} in full" in text
+
+
+@pytest.mark.parametrize("kind", ["missing", "link", "folder", "fifo", "too big"])
+def test_a_brain_that_isnt_a_plain_file_is_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    brain = tmp_path / "SKILL.md"
+    if kind == "link":
+        (tmp_path / "elsewhere").write_text("x", encoding="utf-8")
+        brain.symlink_to(tmp_path / "elsewhere")
+    elif kind == "folder":
+        brain.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(brain)
+    elif kind == "too big":
+        with brain.open("wb") as fh:
+            fh.truncate(run_start.BRAIN_MAX_BYTES + 1)  # sparse
+    assert run_start.brain_stamp(tmp_path, "scout") is None
+    assert "won't say which brain it read" in capsys.readouterr().err
 
 
 def test_prepare_starts_no_hook_when_the_run_is_stopped_during_the_check(tmp_path: Path) -> None:

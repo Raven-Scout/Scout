@@ -67,7 +67,7 @@ is_run() {
 
 # Sets $d to the vault: SCOUT_DATA_DIR, else the nearest directory at or above this process's cwd
 # that holds scout-config.yaml, else `/`. `${d%/*}` in place of dirname. Only for a payload that could
-# not be read: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
+# not be read, or has no cwd: the Python hooks go by the payload's cwd (each_vault), which need not be this one.
 find_vault() {
     d="$SCOUT_DATA_DIR"
     if [ -z "$d" ]; then
@@ -261,9 +261,11 @@ bash_pattern() {
     # -- A recursive copy, archive or compare from a folder that holds the KB, spelling no path that names
     #    it: `diff -rN . e`, `pax -w .`, `zip -qr - .`, `ditto . x`, `gzip -rc .`, macOS's own archivers
     #    (`xar -cf x.xar .`, `pkgbuild --root . …`, `productbuild --root . / x.pkg`, `pkgutil --flatten . x.pkg`,
-    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`. (cp, rsync, tar, find,
-    #    sed, perl and dd are matched above; any other reader needs a KB name, a glob, a `$` or a cd.)
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
+    #    `hdiutil create -srcfolder . x.dmg`, `aa archive -o x.aar`) and `jar cf x.jar .`; and every sqlite3,
+    #    whose dot commands and SQL read files and run commands no file name shows (#911 review, round 3).
+    #    (cp, rsync, tar, find, sed, perl and dd are matched above; any other reader needs a KB name, a glob,
+    #    a `$` or a cd.)
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
 
     # -- Where the shell looks for a program: PATH, zsh's `path`, and the table `hash`, `rehash` or
@@ -296,6 +298,10 @@ case_pattern() {
     word_or_path='(^|[^A-Za-z0-9_./-]|\\[nt])'
     alt "$word"'(xargs|parallel)([^A-Za-z0-9_.-]|$)'
     alt '(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items'
+    # -- The note graph snapshots: the owner's holds the text of notes a run may not read.
+    alt 'scout-cache[^;&|]*(relate|[*?[])'
+    alt '(^|[^a-z])relate/'
+    alt '(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)'
     # -- `cd -`, `cd +1`, `pushd -2`, `popd +1`: a folder from the directory stack or $OLDPWD, which may be one in
     #    the KB though the command names none (`cd -; cat <note>.md` after an earlier call's `cd`).
     alt "$word"'(cd|chdir|pushd|popd)( |\\[nt])+[-+]'
@@ -315,7 +321,7 @@ case_pattern() {
     # -- A link maker the write rule doesn't name (link, GNU's gln and kin): a link into the KB is a later read.
     alt "$word"'(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)'
     alt "$word_or_path"'(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)'
-    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)'
+    alt "$word"'(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)'
     alt "$word"'g?diff[^;&|]* (-[A-Za-z]*r|--recursive)'
     # -- A gh call that may change the GitHub CLI's own settings (`gh alias set`, `gh config set`, `gh auth
     #    login`, `gh extension install`), or another writer that names no path (`gh skill add` writes the
@@ -324,9 +330,6 @@ case_pattern() {
     #    case (GH runs gh), and once quotes and backslashes are gone (`g''h alias`, `gh 'alias' set`). `.*`,
     #    not `[^;&|]*`: a quoted `|` or `;` may sit between (`gh --clobber 'a|b' alias import`).
     alt "$word"'gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)'
-    # -- sqlite3, any call: the gate refuses one that takes commands from its stdin or runs a program
-    #    (`.shell`), which need not name a KB path (`echo '.shell …' | sqlite3 :memory:`).
-    alt "$word"'sqlite3?([^A-Za-z0-9_.-]|$)'
     # -- A search or pager that hands the files it reads to another program (scout.kb.file_runners), which need
     #    name no KB path (`man -Pbash ./docs/x`, `less --lesskey-src=./docs/k docs/a.md`): any man, less or
     #    more call; a grep (the shell snapshot's ugrep) with --filter, --pager, --view, --config or `---`,
@@ -668,6 +671,41 @@ restricts() {
     return 0
 }
 
+# Whether vault $1 holds agents' notes, which a run may read only once the owner accepts them.
+has_agent_notes() { [ -d "$1/knowledge-base/from-agents" ]; }
+
+# has_agent_notes for the session of payload $p; with no cwd in it, for this process's own, as the gate goes by.
+# Where each_vault cannot tell which "cwd" is the top-level one, every cwd the payload names is checked: when
+# none of their vaults holds agents' notes, the session's does not either. Anything else unclear starts Python.
+agent_notes_here() {
+    case "$p" in
+    *'"cwd"'*) ;;
+    *)
+        find_vault && has_agent_notes "$d"
+        return
+        ;;
+    esac
+    if [ -n "$SCOUT_DATA_DIR" ] || claude_code_cwd; then
+        each_vault has_agent_notes
+        return
+    fi
+    tool grep
+    cws=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"cwd"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|.)') || return 0
+    while IFS= read -r cw; do
+        [ "${#cw}" -le 4096 ] || return 0
+        cw="${cw#\"cwd\"}"
+        cw="${cw#*:}"
+        cw="${cw#"${cw%%[![:space:]]*}"}"
+        case "$cw" in \"*\") ;; *) return 0 ;; esac
+        cw="${cw#\"}"
+        cw="${cw%\"}"
+        cwd_vault has_agent_notes && return 0
+    done <<EOF
+$cws
+EOF
+    return 1
+}
+
 # Runs the restrict_tools gate ($@) on payload $p and ends the filter. The gate always exits 0 (its
 # deny is JSON on stdout), so any other exit means it did not run: 126 for a shim naming a missing
 # interpreter, 127 for no scoutctl, 1 for a crash before the gate, 2 for a Python or typer usage
@@ -693,11 +731,60 @@ mcp_gate() {
     verdict 2
 }
 
+# Sets the four extended regexes that say which MCP tools only read. A tool is a clear read when all of this holds:
+#   - its name in lower case matches $plain, the usual form of a read (one service name at most, a read verb, then
+#     `_` or nothing), or doesn't match $hint, a part that starts like a write word (get-issue-..., asana_get_...);
+#   - with its words split too (`ListIssues` is list_issues), it matches $clear_read: its first word, after any known
+#     service names, is a read verb, or the whole name is related, links or info. No `__` may follow, since a
+#     server's own name can hold one and the verb would be a guess;
+#   - and it doesn't match $doubt, a name that also says it writes: a plain write verb (search_and_replace), a verb
+#     joined to a second one (get_or_...), a noun first (list_update), or a write word after retrieve, aggregate or
+#     browse.
+# The same four, character for character, are in scout/hooks/outbound_gate.py (test_hooks_outbound_gate.py compares
+# them): what this script calls a read the gate never sees, so a word added here must be a read whoever names the tool.
+outbound_patterns() {
+    server='^mcp__([a-z0-9-]|_[a-z0-9-])+__'
+    service='slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence'
+    more_services='asana|hubspot|clickup'
+    verb='get|list|search|read|find|fetch|query|lookup|view|describe|count'
+    more_verbs='retrieve|aggregate|browse'
+    writes='create|add|delete|remove|send|save|edit|write|insert|append|upsert|replace|modify|destroy|publish|mark'
+    after_and='update|set|post|reply|comment|share|upload|schedule|merge|close|reopen|archive|forward|move|apply|run|label|assign|invite|notify|trash|submit|respond|pin'
+    after_noun='update|set|move|rename|reset|clear|execute'
+    hints='send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite'
+    clear_read="${server}_?((($service|$more_services)[_-])*($verb|$more_verbs)([_-][a-z0-9]+)*|related|links|info)\$"
+    doubt="($writes)|($verb|$more_verbs)[_-](and|or|then)|(and|or|then)[_-]($after_and)"
+    doubt="$doubt|(list|view|query|search|count)[_-]($after_noun)"
+    doubt="$doubt|($more_verbs)[_-](.*[_-])?($hints|$after_and)"
+    doubt="$server(.*[_-])?($doubt)([_-]|\$)"
+    plain="$server(($service)_)?($verb)(_|\$)"
+    hint="$server.*[_-]($hints)"
+}
+
+# Whether payload $p is a call of a tool whose name says it only reads: the outbound gate has nothing to check.
+# Exactly one "tool_name" in the payload, and it must be a clear read. A second one (in the tool's input, say), one
+# that isn't a plain string, a letter or `_` written as a \u escape anywhere, a missing or
+# failing grep or sed: anything else is not a clear read, and Python decides.
+names_a_clear_read() {
+    outbound_patterns
+    tool grep
+    names=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"tool_name"([[:space:]]*:[[:space:]]*"[^"]*")?|\\u00[4-7][0-9A-Fa-f]') || return 1
+    tool sed
+    lower='y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/'
+    # The name in lower case first (h keeps the name as it is, g brings it back), then with its words split.
+    names=$(printf '%s\n' "$names" | LC_ALL=C "$t" -E \
+        -e 's/^"tool_name"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' \
+        -e h -e "$lower" -e "/$plain/!s/$hint.*/-/" -e '/^-$/!g' \
+        -e 's/([a-z0-9])([A-Z])/\1_\2/g' -e 's/([A-Z])([A-Z][a-z])/\1_\2/g' -e "$lower" \
+        -e "/$doubt/s/.*/-/" -e "/$clear_read/!s/.*/-/" -e 's/^mcp__.*/a clear read/') || return 1
+    [ "$names" = "a clear read" ]
+}
+
 name="${1-}"
 [ "$#" -gt 0 ] && shift
 filter="$name"
 # Every filter but the test helper needs a program to start.
-[ "$#" -gt 0 ] || [ "$name" = print-bash-pattern ] || filter=
+[ "$#" -gt 0 ] || [ "$name" = print-bash-pattern ] || [ "$name" = print-outbound-patterns ] || filter=
 
 case "$filter" in
 
@@ -717,15 +804,16 @@ mcp-tool-gate)
     mcp_gate "$@"
     ;;
 
-# PreToolUse, MCP write tools. Skipped only for a session that is neither a run nor in a vault (by
-# the payload's cwd, as the gate decides). A run is denied when the check cannot run; the owner is warned.
+# PreToolUse, every MCP call. Skipped for a session that is neither a run nor in a vault (by the payload's
+# cwd, as the gate decides), and for a tool whose name says it only reads (names_a_clear_read, the gate's own
+# rule). Every other name goes to Python, known or not. A run is denied when the check cannot run, or the
+# payload can't be read; the owner is warned.
 outbound-gate)
     run=
     is_run && run=1
-    if [ -n "$run" ]; then
-        "$@" && verdict 0
-    elif read_payload; then
-        may_be_in_a_vault || verdict 0
+    if read_payload; then
+        [ -n "$run" ] || may_be_in_a_vault || verdict 0
+        names_a_clear_read && verdict 0
         printf '%s' "$p" | "$@" && verdict 0
     fi
     if [ -n "$run" ]; then
@@ -764,6 +852,8 @@ kb-read-gate)
     *[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/[Cc][Oo][Nn][Tt][Ee][Xx][Tt]*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]'"'*) ;;
     *'"cwd":'*/[Aa][Cc][Tt][Ii][Oo][Nn]-[Ii][Tt][Ee][Mm][Ss]/*) ;;
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]'"'*) ;; # the cache, which holds the note graph snapshots
+    *'"cwd":'*/.[Ss][Cc][Oo][Uu][Tt]-[Cc][Aa][Cc][Hh][Ee]/*) ;;
     *) bash_needs_python || verdict 0 ;;
     esac
     printf '%s' "$p" | "$@" && verdict 0
@@ -774,8 +864,10 @@ kb-read-gate)
 # PreToolUse, Read. $r: a reader that is neither the owner nor `autonomous` (an agent:* or
 # delegate:<id> reader). $s: the payload names Scout's secrets, the owner's credential files (~/.ssh,
 # ~/.aws, ~/.gnupg, ~/.kube, ~/.config/gcloud, ~/.netrc, ~/.docker, ~/.git-credentials,
-# ~/.config/git/credentials), the owner's keychains or the delegate inbox. Python starts for a run when $s; for a
-# delegate reader always (#550); for another $r reader when the payload names a KB path.
+# ~/.config/git/credentials), the owner's keychains, another agent CLI's folder (~/.codex, ~/.gemini, ~/.agents,
+# ~/.grok, ~/.cursor) or the delegate inbox. Python starts for a run when $s; for a
+# delegate reader always (#550); for another $r reader when the payload names a KB path; for a run also in a vault
+# that holds agents' notes (has_agent_notes), since a link or the cwd may lead to one the payload doesn't name.
 kb-read-gate-read)
     r=
     [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ] && [ "$SCOUT_READER" != autonomous ] && r=1
@@ -788,10 +880,12 @@ kb-read-gate-read)
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ss][Ee][Cc][Rr][Ee][Tt][Ss]*) s=1 ;; esac
     case "$p" in *.[Ss][Ss][Hh]* | *.[Aa][Ww][Ss]* | *.[Gg][Nn][Uu][Pp][Gg]* | *.[Nn][Ee][Tt][Rr][Cc]* | *.[Dd][Oo][Cc][Kk][Ee][Rr]* | *.[Kk][Uu][Bb][Ee]* | *.[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd]* | *[Gg][Cc][Ll][Oo][Uu][Dd]* | *[Gg][Ii][Tt]/[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]*) s=1 ;; esac
     case "$p" in *[Kk][Ee][Yy][Cc][Hh][Aa][Ii][Nn][Ss]*) s=1 ;; esac
+    case "$p" in *.[Cc][Oo][Dd][Ee][Xx]* | *.[Gg][Ee][Mm][Ii][Nn][Ii]* | *.[Aa][Gg][Ee][Nn][Tt][Ss]* | *.[Gg][Rr][Oo][Kk]* | *.[Cc][Uu][Rr][Ss][Oo][Rr]*) s=1 ;; esac
     case "$p" in *[Ss][Cc][Oo][Uu][Tt]-[Ii]* | *[Aa][Gg][Ee][Nn][Tt][Ss]/*) s=1 ;; esac
     [ -n "$SCOUT_SECRETS_DIR" ] && case "$p" in *"$SCOUT_SECRETS_DIR"*) s=1 ;; esac
-    if [ -z "$s" ]; then
-        [ -n "$r" ] || verdict 0
+    if [ -z "$s" ] && [ -z "$r" ]; then
+        agent_notes_here || verdict 0
+    elif [ -z "$s" ]; then
         case "$SCOUT_READER" in
         [Dd][Ee][Ll][Ee][Gg][Aa][Tt][Ee]:*) ;;
         *) case "$p" in *knowledge-base* | *knowledge_base* | *action-items/context*) ;; *) verdict 0 ;; esac ;;
@@ -855,6 +949,12 @@ front-page-reads)
 print-bash-pattern)
     if [ "${1-}" = case ]; then case_pattern; else bash_pattern; fi
     printf '%s\n' "$re"
+    ;;
+
+# For the tests: the four patterns names_a_clear_read goes by, one per line.
+print-outbound-patterns)
+    outbound_patterns
+    printf '%s\n' "$clear_read" "$doubt" "$plain" "$hint"
     ;;
 
 # An unknown filter, or no program to start: hooks.json and this file disagree. Not a verdict, so the

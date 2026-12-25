@@ -50,6 +50,14 @@ symbolic link in the folder it runs from (``cat kk/top.md`` with ``kk -> knowled
 Python, which resolves links; the old command let it through. The world here has no link in any folder a case runs
 from, so the corpus decides as before; ``test_a_command_naming_a_link_in_its_folder_now_reaches_python`` adds one
 and pins the widening, and ``test_kb_read_gate_clobber_negation_links.py`` holds the spellings.
+
+A fourth: in a vault with a ``knowledge-base/from-agents/`` folder every Read of a run reaches Python
+(``has_agent_notes``), which refuses a note there the owner hasn't accepted. The world here has no such folder, so
+the corpus decides as before; ``test_unaccepted_notes.py`` holds that one.
+
+A fifth: outbound-gate's matcher takes every MCP tool, and a tool whose name says it only reads leaves in the shell
+(``names_a_clear_read``). No case here names such a tool, so the corpus decides as before;
+``test_hooks_outbound_gate.py`` runs one table of names through the matcher, the filter and the Python rule.
 """
 
 from __future__ import annotations
@@ -85,6 +93,8 @@ ENTRIES: dict[str, tuple[str, str]] = {
     "shared-read-record": ("PostToolUse", "^mcp__.+__(shared_with_me|"),
     "front-page-reads": ("PostToolUse", "Write|Edit|MultiEdit"),
 }
+# The matchers that changed since the reference: an entry of hooks.json now, by its whole matcher.
+MATCHERS_NOW = {"outbound-gate": "^mcp__.+__.*$"}
 
 # Cases where the new command is meant to differ from the old one: {case id: reason}. Empty on purpose.
 INTENDED_DIFFERENCES: dict[str, str] = {}
@@ -119,7 +129,7 @@ EXPANSION_PATTERN = "|".join(EXPANSION_ALTERNATIVES)
 # perl and dd were matched already; every other new reader needs a KB name, a glob, a `$` or a cd to get there.
 READER_ALTERNATIVES = (
     r"(^|[^A-Za-z0-9_.-]|\\[nt])(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar"
-    r"|zipsplit|zipcloak)([^A-Za-z0-9_.-]|$)",
+    r"|zipsplit|zipcloak|sqlite3?)([^A-Za-z0-9_.-]|$)",
     r"(^|[^A-Za-z0-9_.-]|\\[nt])g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
 )
 READER_PATTERN = "|".join(READER_ALTERNATIVES)
@@ -132,6 +142,9 @@ _W = r"(^|[^A-Za-z0-9_.-]|\\[nt])"
 CASE_RULES = (
     _W + r"(xargs|parallel)([^A-Za-z0-9_.-]|$)",
     r"(cd|pushd|-C|--directory|--git-dir|--work-tree)[^;&|]*action-items",
+    r"scout-cache[^;&|]*(relate|[*?[])",  # the note graph snapshots: the owner's holds notes a run may not read
+    r"(^|[^a-z])relate/",
+    r"(^|[^A-Za-z0-9_.-])relate([^A-Za-z0-9_.-]|$)",
     _W + r"(cd|chdir|pushd|popd)( |\\[nt])+[-+]",  # the directory stack and $OLDPWD: `cd -`, `pushd +1`
     _W + r"scoutctl kb .*(xargs|while |mapfile|readarray)",
     r"(for [A-Za-z_][A-Za-z0-9_]* in |mapfile|readarray).*scoutctl kb ",
@@ -159,13 +172,11 @@ CASE_RULES = (
     _W + r"(link|g(mv|cp|ln|link|install))([^A-Za-z0-9_./-]|$)",  # a link maker the write rule doesn't name (#824)
     r"(^|[^A-Za-z0-9_./-]|\\[nt])(gstdbuf|xcrun|arch|caffeinate)([^A-Za-z0-9_./-]|$)",
     # the readers that reach the KB from a folder holding it (READER_ALTERNATIVES), as PAX, ZIP or DIFF too
-    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak)"
-    r"([^A-Za-z0-9_.-]|$)",
+    _W + r"(pax|zip|cpio|ditto|scp|gzip|zstd|lz4|xar|pkgbuild|productbuild|pkgutil|hdiutil|aa|jar|zipsplit|zipcloak"
+    r"|sqlite3?)([^A-Za-z0-9_.-]|$)",
     _W + r"g?diff[^;&|]* (-[A-Za-z]*r|--recursive)",
     # a gh call that may change the GitHub CLI's own settings: its writers spell no path (GH_FORMS)
     _W + r"gh[^A-Za-z0-9_.-].*(alias|config|auth|ext|skill|copilot|set-default)",
-    # sqlite3, any call: the gate refuses one fed commands on its stdin or running a program (SQLITE_FORMS)
-    _W + r"sqlite3?([^A-Za-z0-9_.-]|$)",
     # a search or pager that hands what it reads to another program: man, less, more, a grep's --filter and kin,
     # and the variables naming a pager, preprocessor or config file (test_kb_read_gate_file_runners' MUST_DENY)
     _W + r"(man|less|more)([^A-Za-z0-9_.-]|$)",
@@ -1091,10 +1102,11 @@ class Case(NamedTuple):
     shell: str = "/bin/sh"  # by path: a case may run with a PATH that has no sh
 
 
-def _commands(path: Path) -> dict[str, str]:
+def _commands(path: Path, matchers: dict[str, str]) -> dict[str, str]:
     hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
     out = {}
     for name, (event, matcher) in ENTRIES.items():
+        matcher = matchers.get(name, matcher)
         (entry,) = [
             e
             for e in hooks[event]
@@ -1105,8 +1117,8 @@ def _commands(path: Path) -> dict[str, str]:
     return out
 
 
-OLD = _commands(OLD_HOOKS)
-NEW = _commands(NEW_HOOKS)
+OLD = _commands(OLD_HOOKS, {})
+NEW = _commands(NEW_HOOKS, MATCHERS_NOW)
 
 
 class World:
@@ -1651,7 +1663,10 @@ def test_the_reader_alternatives_are_what_sends_the_vault_root_forms(world: Worl
     root_forms = ["pax -w .", "mkdir -p e; diff -rN . e", "diff --recursive -N . e", "zip -qr - . | cat", "ditto . x",
                   "xar -cf x.xar --compression=none .", "pkgbuild --root . --identifier x --version 1 x.pkg",
                   "productbuild --root . Applications x.pkg", "pkgutil --flatten . x.pkg",
-                  "hdiutil create -srcfolder . x.dmg", "aa archive -o x.aar", "jar cf x.jar ."]  # fmt: skip
+                  "hdiutil create -srcfolder . x.dmg", "aa archive -o x.aar", "jar cf x.jar .",
+                  "aa archive -d . -o out.aar",  # macOS's archivers (#911 review, B1)
+                  # sqlite3, whose dot commands read files and run commands no name shows (#911 review, round 3)
+                  'sqlite3 :memory: ".sh cat x"', 'echo ".read x" | sqlite3']  # fmt: skip
     values = ['"command": ' + json.dumps(c) for c in root_forms]
     assert _matching_lines(f"{_pattern(OLD['kb-read-gate'])}|{EXPANSION_PATTERN}", values) == set()
     assert _matching_lines(READER_PATTERN, values) == set(range(1, len(root_forms) + 1))
@@ -1861,11 +1876,48 @@ def test_every_piped_compound_form_reaches_python_in_a_run(world: World, shell: 
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_command_after_a_test_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """Every read and write after a `[[ … ]]` the gate must refuse (test_kb_read_gate_command_after_test)."""
+    from tests.unit.test_kb_read_gate_command_after_test import IN_DOUBT, MUST_DENY, WRITES_DENIED
+
+    assert [c for c in [*MUST_DENY, *IN_DOUBT, *WRITES_DENIED] if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
 def test_every_sqlite3_form_reaches_python_in_a_run(world: World, shell: str) -> None:
     """Every sqlite3 call the gate must refuse (test_kb_read_gate_sqlite3_stdin), most of which name no KB path."""
     from tests.unit.test_kb_read_gate_sqlite3_stdin import MUST_DENY
 
     assert [c for c in MUST_DENY if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_9_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-9 forms (arithmetic or `${…}` around `<<`, a `#` after an escaped blank, an unquoted body fed to
+    a shell): the shell must hand each to Python, which refuses it (test_agy_signin_gate)."""
+    from tests.unit.test_agy_signin_gate import ROUND_9
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_9]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_10_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-10 forms (a here-document in a `((` subshell, a `#` inside backticks): each reaches Python."""
+    from tests.unit.test_agy_signin_gate import ROUND_10
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_10]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
+def test_every_round_11_form_reaches_python_in_a_run(world: World, shell: str) -> None:
+    """#911's round-11 forms (a nested backtick's comment, a quote in "$(…)", a `#` in `((…))`, a here-document's `)`
+    in `$(…)`): each reaches Python."""
+    from tests.unit.test_agy_signin_gate import ROUND_11
+
+    forms = [c.format(n="k*/p*/sam.md", t="~/.gemini/antigravity-cli/antigravity-oauth-token") for c in ROUND_11]
+    assert [c for c in forms if not _judged(world, c, shell)] == []
 
 
 @pytest.mark.parametrize("shell", ["sh", "/bin/bash"])
@@ -2189,7 +2241,7 @@ def test_each_entry_names_its_filter_and_the_hook_it_may_start() -> None:
     filters = [
         line[:-1] for line in script.splitlines() if line.endswith(")") and line[:1].isalpha() and " " not in line
     ]
-    assert sorted(filters) == sorted([*ENTRIES, "print-bash-pattern"])
+    assert sorted(filters) == sorted([*ENTRIES, "print-bash-pattern", "print-outbound-patterns"])
 
 
 def test_the_script_ships_inside_the_plugin_and_is_executable() -> None:

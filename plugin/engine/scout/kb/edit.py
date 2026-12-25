@@ -62,6 +62,7 @@ from scout.kb.privacy import (
 from scout.kb.raw_read import is_kb_note_path
 from scout.kb.read import Denied, Output, UsageError, read_file
 from scout.plural import count
+from scout.yaml_safe import MergeKeyError
 
 OPS = ("replace", "regex", "insert", "append", "frontmatter", "patch")
 MAX_OPS = 100
@@ -485,6 +486,8 @@ def _frontmatter(i: int, text: str, op: Mapping[str, Any]) -> tuple[str, str, in
 def _parse_block(i: int, block: Sequence[str]) -> dict[str, Any]:
     try:
         data = load_frontmatter_yaml("\n".join(block)) if block else {}
+    except MergeKeyError as e:
+        raise OpFailed(i, "frontmatter", f"the frontmatter {e.problem}; write the merged keys out first") from None
     except (yaml.YAMLError, ValueError, TypeError):  # a date like 2026-13-45 fails in its constructor
         raise OpFailed(i, "frontmatter", "the frontmatter doesn't parse") from None
     if data is None:
@@ -662,7 +665,7 @@ def _plan(vault: Path, reader: str, path: str, ops: Sequence[Mapping[str, Any]],
         return plan
     try:
         label, data = read_file(vault, reader, path)
-    except Denied:  # pragma: no cover - owner and autonomous see every file; kept so a change there fails closed
+    except Denied:  # an agent's note the owner hasn't accepted, for a run
         plan.denied = f"not visible to {reader}"
         return plan
     plan.rel, plan.label, plan.data = label.path, label, data

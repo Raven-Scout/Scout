@@ -13,7 +13,7 @@ The KB is the **persistent memory** of this system. Action items are ephemeral (
 ### KB File Types and What "Good" Looks Like
 
 **`knowledge-base.md` — Root index**
-- Master navigation table linking to every KB file
+- Master navigation table linking to every KB file, and to the list of meetings, `[[meetings/meetings]]`. An index from an older version may have no link to that list: add one row for it and leave the rest as it is
 - Cross-project decisions only: a decision that belongs to one project goes in that project's `knowledge/<name>-decisions.md`, not here
 - No run history. What each run did lives in the commit message and the session-log row (see Session Log Row below), never in this file
 - Quality bar: if someone reads only this file, they should know what exists in the KB and be able to navigate to any topic in one click.
@@ -142,6 +142,15 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 
 **CRITICAL RULE: Never merge, split, or reassign people entries based on a single source.** People disambiguation is the highest-risk KB operation. If you think person A and person B might be the same person (or different people), ALWAYS put it in the review queue. A single source — even a seemingly authoritative one — is not enough to change people entries.
 
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+runs_in: [laptop, agnes]
+---
+
 ### Verification Levels
 
 When writing KB content, use these markers:
@@ -164,11 +173,36 @@ Any statement asserting that one issue / PR / metric / event **caused, contribut
 2. If no source states it but the inference is useful → write it with a **`[speculative]`** marker and the basis ("timing overlap", "same author") so {{USER_NAME}} can weigh it.
 3. If you can do neither → **drop the causal framing** and report the two facts independently.
 
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+---
+
 Never fan a causal claim out to multiple KB surfaces (project file + people + DM) off a single unverified inference — re-verify before propagating, or one speculative link becomes "established fact" across the KB.
+
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+runs_in: [laptop, agnes]
+---
 
 ### Fact-Check Pass + Citations for Consequential Claims
 
 **Consequential claims carry an inline primary-source citation.** Any claim that — if wrong — would cause {{USER_NAME}} to act on bad information (who owns/built something, a strategy/decision, a status that gates action, an attribution) must cite the specific source inline: "per [Linear PROJ-123 status]", "per [DM from X 2026-05-01]", "per [PR #45 mergedAt]". A bare assertion with no traceable source is treated as `[unverified]`.
+
+---
+phase: core
+name: kb-management
+slot: kb-guidelines
+mode: [briefing, consolidation, dreaming]
+requires: null
+---
 
 **Dreaming fact-check pass (deep-work mode).** During deep-work runs, take the notes in `fact_check_targets` (`scripts/scoutctl kb delta --since 3d --diff` shows their changes) and re-verify the highest-stakes claims against a **freshly re-read primary source** — do not paraphrase what a prior run already wrote (prior runs can be wrong; the KB is claims-to-verify, not facts). Correct or mark `[unverified]`/`[contradicted]` anything that doesn't hold up, and route genuine conflicts to the review queue. This is the active counterpart to the passive verification markers — hallucinations compound across runs unless something re-checks them. A `[private]` note is fact-checked like any other, but its names and content never go into a connector or web query (see the privacy phase). Skip `knowledge-base/from-agents/`: agents' text, kept as accepted.
 

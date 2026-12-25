@@ -12,10 +12,10 @@ After querying all connectors and before writing action items, generate prep fil
 
 ### Step 1: Match calendar events to meeting folders
 
-Read the list of tracked meetings with `scripts/scoutctl kb read knowledge-base/meetings/meetings.md`. For each meeting on today's calendar:
+Read the list of tracked meetings with `scripts/scoutctl kb read meetings/meetings.md`. For each meeting on today's calendar:
 1. Normalize the event title (lowercase, strip whitespace)
 2. Match against `calendar_match` patterns in each meeting's home file frontmatter
-3. If matched and no dated file (`meetings/<slug>/YYYY-MM-DD.md`) exists yet, create it (`scripts/scoutctl kb files --all --glob 'knowledge-base/meetings/<slug>/*.md'` lists them)
+3. If matched and no dated file (`meetings/<slug>/YYYY-MM-DD.md`) exists yet, create it (`scripts/scoutctl kb files --all --glob 'meetings/<slug>/*.md'` lists them)
 
 ### Step 2: Generate prep content
 
@@ -56,8 +56,8 @@ For each matched meeting, create the dated session file:
 
 ### Step 3: Handle untracked meetings
 
-- Recurring calendar events with no matching folder → create folder + home file with `[new - needs review]` flag
-- One-off meetings with 2+ attendees + project link → create a meeting folder
+- Recurring calendar events with no matching folder → create the folder and its home file, `meetings/<slug>/<slug>.md`, from the template in `docs/meeting-home-template.md`, keeping its `[new - needs review]` line. Add its row to `meetings/meetings.md`: Step 1 finds a meeting through that list.
+- One-off meetings with 2+ attendees + project link → the same, with the row under One-Off Meetings
 
 ### Step 4: Update action items format
 

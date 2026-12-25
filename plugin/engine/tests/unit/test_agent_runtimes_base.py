@@ -80,9 +80,12 @@ def test_registry_unknown_id_names_known_ids() -> None:
     assert "claude-code" in str(exc.value)
 
 
-def test_registry_has_claude_code_and_antigravity() -> None:
-    """Phase 2B registers antigravity (plan 2B.3); check refuses it until a probe proves its hooks."""
-    assert registry.ids() == ("antigravity", "claude-code")
+def test_registry_has_claude_code_its_local_model_twin_antigravity_and_the_two_previews() -> None:
+    """Phase 2B registers antigravity (plan 2B.3), and codex and gemini join as preview; check refuses each until a
+    probe proves its hooks. claude-code-local is Claude Code on a model server on this machine."""
+    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "codex", "gemini")
+    assert (registry.get("codex").provider, registry.get("gemini").provider) == ("openai", "google")
+    assert not {"codex", "gemini"} & registry.ANTHROPIC_RUNTIMES
     assert registry.get("antigravity").provider == "google"
     assert "antigravity" not in registry.ANTHROPIC_RUNTIMES
     assert registry.BUILTIN_DEFAULT == "claude-code"
@@ -93,9 +96,9 @@ def test_registry_has_claude_code_and_antigravity() -> None:
 
 def test_register_and_unregister_a_dummy() -> None:
     with registered(DummyRuntime("dummy")) as dummy:
-        assert registry.ids() == ("antigravity", "claude-code", "dummy")
+        assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "codex", "dummy", "gemini")
         assert registry.get("dummy") is dummy
         assert isinstance(dummy, AgentRuntime)
-    assert registry.ids() == ("antigravity", "claude-code")
+    assert registry.ids() == ("antigravity", "claude-code", "claude-code-local", "codex", "gemini")
     with pytest.raises(ValueError):
         registry.unregister("claude-code")

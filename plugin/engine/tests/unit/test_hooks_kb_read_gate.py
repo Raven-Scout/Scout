@@ -987,7 +987,14 @@ def test_the_prefilter_takes_any_space_before_an_inbox_command(vault: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "command", ["scoutctl inbox review", "scoutctl inbox review accept 01JD5Z0000000000000000ABCD"]
+    "command",
+    [
+        "scoutctl inbox review",
+        "scoutctl inbox review accept 01JD5Z0000000000000000ABCD",
+        "scoutctl inbox review research",
+        f"scoutctl inbox review research-accept {'a' * 32} --confirm {'a' * 32}",
+        f"scoutctl inbox review research-reject {'a' * 32}",
+    ],
 )
 def test_the_prefilter_sends_inbox_review_to_the_gate(vault: Path, command: str) -> None:
     """#550 V4b2: the review prints agents' text, which never reaches a run."""
@@ -997,8 +1004,11 @@ def test_the_prefilter_sends_inbox_review_to_the_gate(vault: Path, command: str)
 
 
 def test_a_run_may_read_an_agents_accepted_note(vault: Path) -> None:
-    """#550 V4b2: from-agents/ is write-protected, not hidden: runs read it, marked [from-agent]."""
+    """#550 V4b2: a note in from-agents/ the owner accepted is write-protected, not hidden: runs read it."""
     rel = "knowledge-base/from-agents/grok-personal/01JD5Z0000000000000000ABCD.md"
     (vault / rel).parent.mkdir(parents=True, exist_ok=True)
-    (vault / rel).write_text("---\nsource: delegate:grok-personal\nvisibility: private\n---\nText.\n")
+    note = "---\nsource: delegate:grok-personal\nvisibility: private\n{}---\nText.\n"
+    (vault / rel).write_text(note.format("accepted_at: 2026-12-01\n"))
     assert _decision(vault, "Read", {"file_path": str(vault / rel)}) is None
+    (vault / rel).write_text(note.format(""))
+    assert "until the owner accepts it" in _denied(_decision(vault, "Read", {"file_path": str(vault / rel)}))

@@ -28,6 +28,7 @@ from scout.kb import outbound
 from scout.kb.lint import run_hook
 from scout.kb.lint_privacy import ALLOW_MARKER_RE, privacy_report, privacy_staged
 from scout.kb.ontology import clear_frontmatter_cache
+from scout.kb.privacy import label_file, load_policy
 from tests.unit.privacy_vault_helpers import CANARIES, action_items_rel, build_privacy_vault, git
 
 DRAFT = "drafts/reply-to-priya.md"
@@ -227,6 +228,22 @@ def test_shared_files_add_in_the_overlay_widens_the_lint_scope(vault: Path) -> N
     commit(vault, "outbox is shared")
     stage(vault, "outbox/slack.txt", "Ask Sammy.\n")
     assert checks(vault) == [("outbox/slack.txt", "private-mention", True, 1)]
+
+
+@pytest.mark.parametrize("then", [False, True], ids=["as it was", "shared as spelled"])
+def test_a_file_only_under_a_shared_path_has_every_line_checked_once_it_is_shared(vault: Path, then: bool) -> None:
+    """``shared_files_add: [outbox]`` has new lines checked. An old line is when the file starts to be shared."""
+    config = vault / "scout-config.yaml"
+    before = _read(vault, "scout-config.yaml")
+    config.write_text(before + "  shared_files_add: ['outbox']\n", encoding="utf-8")
+    stage(vault, "outbox/slack.txt", "Ask Sammy.\n")
+    git(vault, "add", "scout-config.yaml")
+    commit(vault, "an old line")
+    if then:
+        config.write_text(before + "  shared_files_add: ['outbox/**']\n", encoding="utf-8")
+        git(vault, "add", "scout-config.yaml")
+    append(vault, "outbox/slack.txt", "Thanks again!")
+    assert checks(vault) == ([("outbox/slack.txt", "private-mention", True, 1)] if then else [])
 
 
 def test_a_long_shared_files_glob_still_blocks_a_private_link(vault: Path) -> None:
@@ -1003,7 +1020,7 @@ def test_shared_edits_refuse_restores_the_freeze(vault: Path) -> None:
     [("checked", "checked", False), ("refuse", "refuse", False), ("sometimes", "refuse", True), (True, "refuse", True)],
 )
 def test_the_shared_edits_switch_parses_and_fails_closed(value: object, expected: str, warned: bool) -> None:
-    from scout.kb.privacy import load_policy, policy_from_overlay
+    from scout.kb.privacy import policy_from_overlay
 
     policy = policy_from_overlay({"shared_edits": value})
     assert policy.shared_edits == expected
@@ -1295,6 +1312,18 @@ def test_a_symlink_into_a_local_only_path_is_reported(vault: Path, rel: str, tar
     stage_link(vault, rel, target)
     assert checks(vault) == ([(rel, _LINK, False, None)] if reported else [])
     assert checks(vault, RUN) == ([(rel, "privacy-widening", True, None)] if reported else [])
+
+
+@pytest.mark.parametrize(("entry", "reported"), [("exports/**", False), ("exports", True), ("**/exports/", True)])
+def test_a_link_leaves_the_share_for_a_file_only_under_a_shared_path(vault: Path, entry: str, reported: bool) -> None:
+    """``shared_files_add: [exports]`` has a file under ``exports/`` checked as a shared one is. It doesn't say the
+    file may go where a shared link goes: that takes ``exports/**``."""
+    _share(vault, f"  shared_files_add: ['{entry}']\n")
+    stage(vault, "exports/report.csv", "a,b\n")
+    commit(vault, "exports")
+    assert label_file(vault, "exports/report.csv", load_policy(vault)).shared_file is True
+    stage_link(vault, "drafts/latest.csv", "../exports/report.csv")
+    assert checks(vault) == ([("drafts/latest.csv", _LINK, False, None)] if reported else [])
 
 
 def test_a_local_only_file_replaced_by_a_symlink_is_listed(vault: Path) -> None:
@@ -1919,7 +1948,7 @@ def test_a_run_rewriting_an_unparseable_config_is_refused(vault: Path) -> None:
     stage(vault, "scout-config.yaml", "privacy: [one\n")
     commit(vault, "broken config")
     stage(vault, "scout-config.yaml", "privacy: [two\n")
-    with pytest.raises(Exception, match="doesn't parse"):
+    with pytest.raises(Exception, match="can't be read in full"):
         privacy_staged(vault, env=RUN)  # the commit policy itself is unreadable: refused (minor f)
     assert ("scout-config.yaml", "privacy-overlay-unreadable", False, None) in checks(vault)
 

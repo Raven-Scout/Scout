@@ -90,9 +90,10 @@ _RUN_LOG_GLOBS = ("scout-*.log", "dreaming-*.log", "research-*.log", "respond-*.
 
 # The Claude CLI's own auth-error phrasing, anchored at the start of a line, so a
 # session that merely *writes about* a 401 or quotes one of these errors can't
-# trip a detector. One definition shared verbatim, as a POSIX ERE, by
-# templates/scripts/claude-with-retry.sh.tmpl (AUTH_PATTERNS) and
-# templates/scripts/run-outcome.sh.tmpl (AUTH_RE); a test keeps the three equal.
+# trip a detector. scout.run_failure judges a failed run by it. Shared verbatim, as a
+# POSIX ERE, by templates/scripts/claude-with-retry.sh.tmpl (AUTH_PATTERNS) and
+# templates/scripts/run-outcome.sh.tmpl (AUTH_RE), which fall back on it when the
+# engine can't answer, so a rejected login still alerts; a test keeps the three equal.
 # Written so Python's re (with MULTILINE) reads it the same way grep -E does.
 CLI_AUTH_FAILURE_ERE = (
     "^(Failed to authenticate([.:]|$)"
@@ -109,13 +110,13 @@ _AUTH_FAILURE_RE = re.compile(r"=== Authentication failure \(HTTP 401/403\)|" + 
 # Cloudflare's bot-challenge page in front of the API. The CLI reports it as
 # "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare", which the
 # auth pattern above matches, but no credential was rejected: telling the user to log in
-# again would be wrong. Same string as run-outcome.sh.tmpl's EDGE_CHALLENGE_RE.
+# again would be wrong. Same string as scout.run_failure.EDGE_CHALLENGE_PATTERN.
 _EDGE_CHALLENGE_RE = re.compile(r"API Error: 403 Attention Required! \| Cloudflare")
 
 _AUTH_FIX = "Open Terminal and run: claude auth login (or scoutctl auth setup-token for unattended runs)"
 
 # The line that names a failed run's error, per ledger failure class, best first (#445). Each is
-# a narrower cut of run-outcome.sh's class pattern (a test holds every pick to it), aimed at the
+# a narrower cut of scout.run_failure's class pattern (a test holds every pick to it), aimed at the
 # CLI's own message rather than the runner's banners, which repeat or merely name the class.
 #
 # Each pattern must match at the START of a (stripped) line, in the shape Claude Code, git or the
@@ -129,7 +130,7 @@ _NET_STREAM = (
 )
 FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
     "oauth_expired": (re.compile(CLI_AUTH_FAILURE_ERE),),
-    # The sign-in race (run-outcome.sh's AUTH_RACE_RE), when Claude Code's sentence opens the line. That line
+    # The sign-in race (run_failure.AUTH_RACE_PATTERN), when Claude Code's sentence opens the line. That line
     # names the account's email, which failure_line() writes as <email>.
     "auth_race": (
         re.compile(
@@ -137,7 +138,7 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
         ),
     ),
-    # Claude Code's managed-settings gate (run-outcome.sh's ORG_SETTINGS_RE). The line goes on to name the
+    # Claude Code's managed-settings gate (run_failure.ORG_SETTINGS_PATTERN). The line goes on to name the
     # organization, so failure_line() quotes only what is matched here (_MATCH_ONLY_CLASSES).
     "org_settings": (
         re.compile(
@@ -153,7 +154,9 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|" + _NET_STREAM + r"|socket hang up"
             # Bun's error object, one field per line: `code: "ConnectionRefused",`
             r'|code: "' + _NET_CODES + r'"'
-            r"|" + _ERR + r"(?:getaddrinfo |connect |read )?" + _NET_CODES + r"\b)",
+            r"|" + _ERR + r"(?:getaddrinfo |connect |read )?" + _NET_CODES + r"\b"
+            r"|API Error: (?:500 |Can.t reach the API server|Your computer went to sleep mid-response)"
+            r"|(?:Failed to authenticate\. )?API Error: 403 Attention Required! \| Cloudflare)",
             re.IGNORECASE,
         ),
     ),
@@ -214,6 +217,8 @@ class OutcomeRow:
     agent_runtime: str | None = None
     # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
     agent_runtime_fallback: str | None = None
+    # Why the runtime was refused (skipped_runtime only): the check's code, or the runner's local_unresolved.
+    runtime_refusal: str | None = None
     # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
     # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
     denied_actions: int | None = None
@@ -242,6 +247,11 @@ class OutcomeRow:
     hook_timeouts: tuple[str, ...] = ()
     # The run's id (SCOUT_RUN_ID, #941), which its events in run-events.jsonl carry too. None for older runners.
     run_id: str | None = None
+    # The brain file the session was given, as it was just before it started: its SHA-256 and size in bytes; and the
+    # plugin version (#930; scout.run_start.brain_stamp). None when no session started, and for older runners.
+    brain_sha256: str | None = None
+    brain_bytes: int | None = None
+    plugin_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -261,7 +271,8 @@ class Finding:
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
     # slot.stale whose runs were dropped that way). VAULT_WORDS_CAUSE: an engine push refused because the branch
-    # held words from the vault (the names or vault-content check), so clients may say so.
+    # held words from the vault (the names or vault-content check), so clients may say so. agent_runtime.refused: the
+    # newest refusal's code (agent_runtimes.check.REFUSAL_CODES, or the runner's local_unresolved).
     cause: str | None = None
     # Who has to act, and the fix as a verb the app turns into a button (scout.health_groups). A producer sets
     # them when its data decides; build_report fills in the rest from the table and sets severity to match.
@@ -387,6 +398,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
         agent_runtime_fallback=_member(obj.get("agent_runtime_fallback"), _RUNTIME_FALLBACKS),
+        runtime_refusal=_opt_token(obj.get("runtime_refusal"), _FAILURE_CLASS_RE),
         denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=_member(obj.get("runner"), _RUNNERS),
@@ -399,6 +411,9 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         claude_ai_servers=_opt_nonneg(obj.get("claude_ai_servers")),
         skip_reason=_member(obj.get("skip_reason"), BUDGET_SKIP_REASONS),
         hook_timeouts=_hook_names(obj.get("hook_timeouts")),
+        brain_sha256=_opt_token(obj.get("brain_sha256"), _SHA256_RE),
+        brain_bytes=_opt_nonneg(obj.get("brain_bytes")),
+        plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
     )
 
 
@@ -421,6 +436,17 @@ def _member(value: object, allowed: Collection[str]) -> str | None:
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
 _RUNTIME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 _RUNTIME_FALLBACKS = ("resolve_failed",)
+# What run health says for a refusal code (agent_runtimes.check.REFUSAL_CODES). A code without words here gets the
+# finding's general sentence.
+_REFUSAL_WHY = {
+    "endpoint_unavailable": "the model server on this machine wasn't answering, or its settings are wrong",
+    "local_settings_conflict": "a Claude Code settings file names another model or server, or couldn't be read",
+    "model_not_local": "the model server on this machine didn't confirm that it runs the model itself",
+    "local_target_changed": "a setting names another local model or server than the one you agreed to",
+    "provider_not_consented": "you haven't agreed to its model provider for this vault",
+    "local_unresolved": "it is set to a model on this machine, or may be, and Scout couldn't read that setting",
+    "sandbox_not_enforced": "the run wasn't inside Scout's write sandbox",
+}
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
@@ -431,6 +457,8 @@ BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", 
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
 _COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]{0,40}")
 
 
 # A failure class that isn't a code (a forged or hand-edited row): never free text, and never a class the code acts
@@ -678,7 +706,16 @@ _SELF_CLEARING_FIX = {
     "start_timeout": _START_TIMEOUT_FIX,
 }
 
+# Scout's engine didn't answer when the run failed (failure_class engine_unreachable), so nothing could say why, or
+# whether another try would help.
+_ENGINE_UNREACHABLE_FIX = (
+    "Scout's engine (scoutctl) didn't answer when the run failed, so Scout couldn't tell why it failed or whether "
+    "to try again. Run scoutctl bootstrap doctor, and update or reinstall Scout if that fails too. The run's log says "
+    "what Claude Code printed"
+)
+
 _RECURRING_FIX = {
+    "engine_unreachable": _ENGINE_UNREACHABLE_FIX,
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
         "in scout-config.yaml). Compare what the runs cost with that cap, then raise it or move those slots "
@@ -847,7 +884,8 @@ def failed_today_finding(
         since=first,
         summary=summary,
         fix=(
-            f"Read the failed run's log{log_hint}. This clears when "
+            (f"{_ENGINE_UNREACHABLE_FIX}. " if newest.failure_class == "engine_unreachable" else "")
+            + f"Read the failed run's log{log_hint}. This clears when "
             f"{'that schedule' if len(found) == 1 else 'each schedule'} next finishes a run, or run it again now."
         ),
         source="ledger",
@@ -964,6 +1002,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     fix=(
                         _SELF_CLEARING_FIX[newest.failure_class]
                         if races
+                        else f"{_ENGINE_UNREACHABLE_FIX}{log_hint}"
+                        if newest.failure_class == "engine_unreachable"
                         else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
                     ),
                     source="ledger",
@@ -1240,6 +1280,13 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
         return []
     streak.reverse()
     log = _run_log(vault, streak[-1])
+    refusal = streak[-1].runtime_refusal
+    why = _REFUSAL_WHY.get(refusal or "")
+    general = (
+        f"last time, {why}"
+        if why
+        else "its privacy gates aren't proven, its provider isn't consented, or the check couldn't run"
+    )
     return [
         Finding(
             id="agent_runtime.refused",
@@ -1247,9 +1294,8 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             since=streak[0].finished_at,
             summary=(
                 f"{last_runs_were_skipped(len(streak))}: Scout refused the agent runtime "
-                f"{'it was' if len(streak) == 1 else 'they were'} set to use here (its privacy gates aren't "
-                "proven, its provider isn't consented, or the check couldn't run). Scout never falls back to "
-                "another runtime on its own."
+                f"{'it was' if len(streak) == 1 else 'they were'} set to use here ({general}). Scout never "
+                "runs a refused slot on another runtime."
             ),
             fix=(
                 "Run `scoutctl agent-runtime check --slot <slot>` to see why. Fix that, or set the slot back to "
@@ -1257,6 +1303,7 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             ),
             source="ledger",
             log=str(log) if log else None,
+            cause=refusal,
         )
     ]
 
@@ -1680,10 +1727,11 @@ KB_EDIT_RUNS = 10  # the runs counted
 KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
 
 
-def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
-    """When each `kb_edit` record at or after ``since`` was written, oldest first (event logs, by file date)."""
+def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[datetime, object]]:
+    """When each ``kind`` record at or after ``since`` was written, and its payload, oldest first (event logs, by
+    file date)."""
     first = since.astimezone(UTC).date().isoformat()
-    found: list[datetime] = []
+    found: list[tuple[datetime, object]] = []
     for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
         if path.name[len("schedule-events-") : -len(".jsonl")] < first:
             continue
@@ -1692,16 +1740,21 @@ def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
         except OSError:  # pragma: no cover - unreadable log
             continue
         for line in text.splitlines():
-            if "kb_edit" not in line:
+            if kind not in line:
                 continue
             try:
                 obj = json.loads(line)
             except ValueError:
                 continue
             ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
-            if ts is not None and ts >= since and obj.get("kind") == KB_EDIT_EVENT:
-                found.append(ts)
-    return sorted(found)
+            if ts is not None and ts >= since and obj.get("kind") == kind:
+                found.append((ts, obj.get("payload")))
+    return sorted(found, key=lambda row: row[0])
+
+
+def kb_edit_times(vault: Path, *, since: datetime) -> list[datetime]:
+    """When each `kb_edit` record at or after ``since`` was written, oldest first."""
+    return [ts for ts, _ in _event_rows(vault, KB_EDIT_EVENT, since=since)]
 
 
 def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
@@ -1738,6 +1791,38 @@ def kb_edit_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> l
         )
     return [
         Finding(id="kb.interpreter_edits", severity="note", since=times[-1], summary=summary, fix=fix, source="events")
+    ]
+
+
+# A call in a scheduled run that the gate refused because it skips or redirects the commit hooks, or for another of
+# the gate's own rules (#618): {"form", "mode"}. The form can quote a word of the command, so only its kind is shown.
+REFUSED_EVENT = "kb_read_gate.hook_skip"
+REFUSED_WINDOW = timedelta(days=7)
+
+
+def refused_call_findings(*, vault: Path, now: datetime) -> list[Finding]:
+    """A note while the last week holds refused calls: how many, by fixed kind (scout.kb.refusal_kinds)."""
+    rows = _event_rows(vault, REFUSED_EVENT, since=now - REFUSED_WINDOW)
+    if not rows:
+        return []
+    from scout.kb import refusal_kinds
+
+    seen = Counter(
+        refusal_kinds.kind_of(payload.get("form") if isinstance(payload, dict) else None) for _, payload in rows
+    )
+    kinds = ", ".join(f"{kind} {seen[kind]}" for kind in refusal_kinds.KINDS if seen[kind])
+    return [
+        Finding(
+            id="runs.refused_calls",
+            severity="note",
+            since=rows[-1][0],
+            summary=(
+                f"Scout's gate refused {count(len(rows), 'call')} by scheduled runs in the last {REFUSED_WINDOW.days} "
+                f"days, by what they would have touched or used: {kinds}."
+            ),
+            fix="Nothing to fix: none of these calls ran, and the run was told what to do instead.",
+            source="events",
+        )
     ]
 
 
@@ -2232,6 +2317,68 @@ def delegate_inbox_findings(
     return found
 
 
+def research_pull_findings(vault: Path, *, now: datetime | None = None) -> list[Finding]:
+    """Yellow when git would print agents' research notes to a run (the vault's history holds some and the line that
+    hides them is missing), at once when a research pull stopped, and when none has reached Agnes for a day, a
+    day of pulls that only waited included (:mod:`scout.repo_research`). Only the first for a vault that never
+    turned pulling on."""
+    from scout import repo_research as rr
+    from scout.kb import agent_git
+
+    found = []
+    if not agent_git.is_hidden(vault) and rr.history_holds_notes(vault):
+        found.append(
+            Finding(
+                id="research_pull.git_not_hidden",
+                severity="yellow",
+                since=None,
+                summary="Git would print agents' research notes to a scheduled run: the vault's history holds some, "
+                "and .git/info/attributes lacks the line that hides them, so runs' whole-patch git show and diff "
+                "are refused",
+                fix="Run scoutctl repo pull-research: it adds the line, or says what stops it (the schedule tick "
+                "tries every five minutes)",
+                source="git",
+            )
+        )
+    state = rr.load(vault)
+    if state["enabled"] is not True:
+        return found
+    if state["stopped"]:
+        found.append(
+            Finding(
+                id="research_pull.stopped",
+                severity="yellow",
+                since=_parse_ts(state["stopped_at"]),
+                summary="Research pulls from Agnes stopped: "
+                + rr.stopped_summary(str(state["stopped"]), int(state["waiting"] or 0)),
+                fix=rr.stopped_fix(str(state["stopped"]), state["last_error"]),
+                source="state",
+            )
+        )
+        return found
+    reached = [t for t in (_parse_ts(state["last_ok"]), _parse_ts(state["enabled_at"])) if t is not None]
+    now = now or datetime.now(UTC)
+    if reached and now - max(reached) > timedelta(days=1):
+        if state["skipped"]:
+            why = f": every pull since then waited ({rr.skipped_summary(str(state['skipped']))})"
+        elif state["last_error"]:
+            why = f" ({state['last_error']})"
+        else:
+            why = ": no pull has finished"
+        found.append(
+            Finding(
+                id="research_pull.unreachable",
+                severity="yellow",
+                since=max(reached),
+                summary=f"Research hasn't been pulled from Agnes for over a day{why}",
+                fix="See why with: scoutctl repo pull-research (the schedule tick's attempts go to "
+                ".scout-logs/research-pull.log; check scoutctl bootstrap doctor too)",
+                source="state",
+            )
+        )
+    return found
+
+
 def delegate_findings(
     vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
 ) -> list[Finding]:
@@ -2354,9 +2501,11 @@ def runtime_auth_findings(vault: Path) -> list[Finding]:
                     "doesn't reach it."
                 ),
                 fix=(
-                    f"Scout can't sign that home in yet. Until it can, set {which} back to claude-code "
-                    "(`agent_runtime:` in .scout-state/schedule.yaml, or agent_runtimes.default in "
-                    "scout-config.yaml)."
+                    f"{how[0].upper()}{how[1:]}."
+                    if (how := run_home.SIGN_IN.get(rid))
+                    else f"In a terminal, run `scoutctl agent-runtime signin {rid}`, sign in in the browser, then "
+                    f"quit {name}. Or set {which} back to claude-code (`agent_runtime:` in .scout-state/schedule.yaml, "
+                    "or agent_runtimes.default in scout-config.yaml)."
                 ),
                 source="config",
             )
@@ -2368,7 +2517,7 @@ def config_findings(vault: Path) -> list[Finding]:
     """Red while scout-config.yaml doesn't load: runs fall back to the defaults, and their commits may be refused."""
     problem = config_load_problem(vault)
     if problem is None:
-        return []
+        return _privacy_config_findings(vault)
     return [
         Finding(
             id="config.unreadable",
@@ -2376,6 +2525,26 @@ def config_findings(vault: Path) -> list[Finding]:
             since=None,
             summary=f"scout-config.yaml doesn't load ({problem}), so runs use the default settings "
             "and their commits may be refused",
+            fix="Fix that line in scout-config.yaml, then check it with: scoutctl bootstrap doctor",
+            source="config",
+        )
+    ]
+
+
+def _privacy_config_findings(vault: Path) -> list[Finding]:
+    """The same finding while the file loads but its ``privacy:`` settings can't be used in full (a YAML merge key)."""
+    from scout.kb.privacy import privacy_config_problem
+
+    problem = privacy_config_problem(vault)
+    if problem is None:
+        return []
+    return [
+        Finding(
+            id="config.unreadable",
+            severity="red",
+            since=None,
+            summary=f"scout-config.yaml's privacy settings can't be read in full ({problem}), so scheduled runs' "
+            "commits, sync and sharing are refused",
             fix="Fix that line in scout-config.yaml, then check it with: scoutctl bootstrap doctor",
             source="config",
         )
@@ -3235,11 +3404,12 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
-    delegates = delegate_findings(vault) + delegate_inbox_findings(vault)
+    delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
+    refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits + pushes,
+        found + sched + lanes + updates + engine + config + delegates + edits + refused + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

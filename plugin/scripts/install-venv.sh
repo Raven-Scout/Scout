@@ -11,18 +11,19 @@
 # Extras:    $SCOUT_VENV_EXTRAS (default: none — the runtime dependencies
 #            only). Scout.app passes `full`. Developer tools (pytest, mypy,
 #            ruff…) are opt-in: pass --dev, or put `dev` in SCOUT_VENV_EXTRAS.
-#            Every install path that only RUNS Scout (install.sh, /scout-setup,
-#            /scout-update, the headless self-update, Scout.app) takes the lean
-#            default; contributors and CI build engine/.venv with `.[dev]`.
+#            Every install path that only RUNS Scout (install.sh, /scout-update,
+#            the headless self-update, Scout.app) takes the lean default;
+#            contributors and CI build engine/.venv with `.[dev]`.
 # Python:    $SCOUT_PYTHON_VERSION (default: 3.12) — uv path only.
 #
 # Usage: [SCOUT_VENV_DIR=…] bash <plugin-root>/scripts/install-venv.sh [--dev] [--if-stale]
 # --if-stale: keep a venv that is installed from this checkout and has every
-#            dependency engine/pyproject.toml declares (extras' packages too);
-#            when one is missing, install them in place, keeping what else the
-#            venv holds (a contributor's [dev] tools); leave a venv installed
-#            from another tree alone (/scout-update reports that). An editable
-#            venv never picks up a new dependency from a `git pull` by itself.
+#            dependency engine/pyproject.toml declares (extras' packages too), in
+#            a version it allows; when one is missing or outside its bounds,
+#            install them in place, keeping what else the venv holds (a
+#            contributor's [dev] tools); leave a venv installed from another tree
+#            alone (/scout-update reports that). An editable venv never picks up a
+#            new dependency, or a raised version, from a `git pull` by itself.
 # The plugin root is derived from this script's own location, so it works
 # whether the script lives under ~/.claude/plugins/…, ~/.local/share/scout/
 # engine/<v>/, or a hand-cloned ~/scout-plugin.
@@ -57,7 +58,7 @@ for arg in "$@"; do
         -h|--help)
             echo "usage: [SCOUT_VENV_DIR=…] [SCOUT_VENV_EXTRAS=…] bash $0 [--dev] [--if-stale]"
             echo "  --dev        also install the developer tools (the engine's [dev] extra)"
-            echo "  --if-stale   keep a current venv; install missing dependencies in place"
+            echo "  --if-stale   keep a current venv; install missing or outdated dependencies in place"
             exit 0 ;;
         *) echo "error: unknown argument: $arg (try --help)" >&2; exit 2 ;;
     esac
@@ -86,8 +87,9 @@ if [ -z "${SCOUT_INSTALL_NO_UV:-}" ]; then
 fi
 
 # --if-stale: exit 0 if the venv is installed from this engine and holds every
-# declared dependency, 3 if it is installed from another tree, else 1 (any error
-# counts as stale: the in-place install is harmless).
+# declared dependency within its >= and < bounds, 3 if it is installed from
+# another tree, else 1 (any error counts as stale: the in-place install is
+# harmless).
 DEPS_CHECK='
 import importlib.metadata as md, os, re, sys, tomllib
 import scout
@@ -98,11 +100,19 @@ def present(name):
         return md.distribution(name)
     except md.PackageNotFoundError:
         return None
+def release(version):
+    parts = [int(n) for n in re.match(r"\d+(?:\.\d+)*", version).group().split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return parts
+def allowed(version, spec):
+    bounds = re.findall(r"(>=|<)\s*(\d[\d.]*)", spec.split(";")[0])
+    return all((release(version) >= release(b)) == (op == ">=") for op, b in bounds)
 with open(sys.argv[1], "rb") as f:
     deps = tomllib.load(f)["project"]["dependencies"]
 for dep in deps:
     dist = present(re.match(r"[A-Za-z0-9._-]+", dep).group())
-    if dist is None:
+    if dist is None or not allowed(dist.version, dep):
         sys.exit(1)
     extras = re.search(r"\[([^\]]*)\]", dep)
     for extra in extras.group(1).split(",") if extras else ():
@@ -119,7 +129,7 @@ if [ -n "$IF_STALE" ] && [ -x "$VENV/bin/scoutctl" ] && [ -x "$VENV/bin/python" 
         0) echo "ok: venv at $VENV is current"; exit 0 ;;
         3) echo "venv at $VENV is installed from another tree: left as is"; exit 0 ;;
     esac
-    echo "venv at $VENV lacks a declared dependency: installing $LABEL in place..."
+    echo "venv at $VENV lacks a declared dependency or holds an outdated one: installing $LABEL in place..."
     if [ -n "$UV" ]; then
         "$UV" pip install --python "$VENV/bin/python" --quiet -e "$SPEC"
     else

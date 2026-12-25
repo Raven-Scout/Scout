@@ -294,6 +294,15 @@ def test_policy_json_includes_overlay_and_warnings(vault: Path) -> None:
     assert data["warnings"] == []
 
 
+def test_policy_shows_declined_proposals_to_the_owner_only(vault: Path) -> None:
+    (vault / "scout-config.yaml").write_text('privacy:\n  local_only_declined: ["trading/**"]\n', encoding="utf-8")
+    data = json.loads(_run(vault, "policy", "--json").stdout)
+    assert data.pop("local_only_declined") == ["trading/**"]
+    assert data == load_policy(None).to_json()  # it changes no label and warns of nothing
+    assert "local_only_declined:  trading/**" in _run(vault, "policy").stdout
+    assert "trading/**" not in _run(vault, "policy", "--json", env={"SCOUT_READER": PRIYA}).stdout
+
+
 def test_policy_text(vault: Path) -> None:
     (vault / "scout-config.yaml").write_text('privacy:\n  local_only_add: ["trading/**"]\n', encoding="utf-8")
     result = _run(vault, "policy")

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -41,17 +43,31 @@ def build_prompt(item: ActionItem) -> str:
     return "\n".join(parts)
 
 
+def can_spawn_terminal() -> bool:
+    """Return True when Terminal.app can be launched via osascript (macOS)."""
+    return sys.platform == "darwin" and shutil.which("osascript") is not None
+
+
+def build_spawn_command(item: ActionItem) -> str:
+    """Build the shell command to launch a Claude Code session for an action item."""
+    from scout.tui.config import SCOUT_DIR
+    from scout.tui.spawn_cmd import build_terminal_applescript
+
+    prompt = build_prompt(item)
+    cmd, _ = build_terminal_applescript(title=item.title, prompt=prompt, vault=SCOUT_DIR)
+    return cmd
+
+
 def spawn_session(item: ActionItem) -> str:
     """Spawn a Claude Code session in a new Terminal window (macOS).
 
     Returns the shell command that was launched. Blocking (fork+exec); call
     off the UI thread — see SpawnConfirmScreen.action_confirm.
     """
+    from scout.tui.config import SCOUT_DIR
     from scout.tui.spawn_cmd import build_terminal_applescript
 
     prompt = build_prompt(item)
-    from scout.tui.config import SCOUT_DIR
-
     cmd, apple_script = build_terminal_applescript(title=item.title, prompt=prompt, vault=SCOUT_DIR)
 
     subprocess.Popen(
@@ -108,6 +124,14 @@ class SpawnConfirmScreen(ModalScreen[bool]):
             yield Label("[Enter] Launch in new terminal  [Esc] Cancel", id="spawn-hint")
 
     def action_confirm(self) -> None:
+        if not can_spawn_terminal():
+            cmd = build_spawn_command(self.item)
+            self.notify(
+                f"Launching a terminal from the TUI requires macOS for now. Run manually:\n{cmd}",
+                severity="warning",
+            )
+            self.dismiss(False)
+            return
         # osascript fork+exec blocks ~tens of ms; run it off the Textual event
         # loop so the UI doesn't freeze, then dismiss (#52).
         self.run_worker(lambda: spawn_session(self.item), thread=True)

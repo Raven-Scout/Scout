@@ -98,7 +98,7 @@ from __future__ import annotations
 
 import posixpath
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -121,7 +121,7 @@ from scout.kb.git_io import (
     uncommitted_paths,
 )
 from scout.kb.lint import Finding, is_scheduled
-from scout.kb.lint_config import CONFIG_FILE, glob_match, in_privacy_scope
+from scout.kb.lint_config import CONFIG_FILE, any_covers, any_match, in_privacy_scope
 from scout.kb.lint_rules import added_line_numbers, changed_blocks
 from scout.kb.outbound import (
     ALLOW_MARKER_RE,
@@ -142,12 +142,16 @@ from scout.kb.privacy import (
     NoteFacts,
     Policy,
     classify,
+    config_text_problem,
     decode_head,
     delegate_flags_on,
+    header_merge_key,
     label_file,
     label_from_facts,
+    load_config_yaml,
     load_policy,
     note_facts,
+    path_visibility,
     policy_from_config_text,
     read_head,
 )
@@ -156,7 +160,6 @@ from scout.kb.read import all_labels, policy_hash
 from scout.kb.shared_reads import parse_shared_source, shared_sources
 from scout.plural import count
 from scout.repo_sync import LocalOnlyRules, RepoSyncError, fold, host_cache_problem, load_host_cache, load_state
-from scout.yaml_safe import load_yaml
 
 __all__ = ["ALLOW_MARKER_RE", "PolicyUnreadable", "format_report", "privacy_report", "privacy_staged"]
 
@@ -180,6 +183,8 @@ _MESSAGES = {
     "or federation_scope doesn't parse (it counts as none)",
     "privacy-contradiction": "visibility: private with a federation_scope other than none",
     "frontmatter-unparseable": "the frontmatter doesn't parse, so the note counts as private",
+    "header-merge-key": "the frontmatter uses a YAML merge key (<<), which YAML versions resolve differently, so "
+    "the note counts as private; write the merged keys out in full",
     "federation-ceiling": "federation_scope is wider than this folder may share (people notes, emails: none; "
     "meetings and threads: named people only), so part of it is dropped",
     "config-widening": "a scheduled run may not change the privacy: block — leave that to the owner",
@@ -211,14 +216,16 @@ _MESSAGES = {
     "privacy: block or is still on this computer — leave that to the owner",
     "config-link": "scout-config.yaml is a symlink: this commit is checked as if the file held the link's target "
     "name, while Scout reads the file behind it. Commit the settings as a regular file",
-    "privacy-overlay-unreadable": "scout-config.yaml doesn't parse, so the engine's default privacy policy applies, "
+    "privacy-overlay-unreadable": "scout-config.yaml's privacy settings can't be read in full, so the "
+    "engine's default privacy policy applies, "
     "plus the stricter settings in its privacy: block if that part reads cleanly; "
     "a scheduled run's commit is refused until it does",
 }
 
 
 class PolicyUnreadable(Exception):
-    """A scheduled run's commit carries a ``scout-config.yaml`` that doesn't parse (fail closed)."""
+    """A scheduled run's commit carries a ``scout-config.yaml`` whose privacy settings can't be read in full
+    (fail closed). Its text gives the cause and line, never the file's words, so the hook may show it."""
 
 
 def _md(rel: str) -> bool:
@@ -234,10 +241,6 @@ def _head_window(rel: str, text: str | None) -> str | None:
 
 def _facts(rel: str, text: str | None) -> NoteFacts:
     return note_facts(_head_window(rel, text))
-
-
-def _path_default(rel: str, policy: Policy) -> str | None:
-    return next((v for g, v in policy.visibility_defaults if glob_match(g, rel)), None)
 
 
 def _same_scope(a: FederationScope, b: FederationScope) -> bool:
@@ -278,7 +281,12 @@ class _Ctx:
         )
 
     def is_shared(self, rel: str, label: Label) -> bool:
-        return label.shared_file or any(glob_match(g, rel) for g in self.shared_globs)
+        return label.shared_file or any_covers(self.shared_globs, rel)
+
+    def named_shared(self, rel: str, label: Label) -> bool:
+        """:meth:`is_shared`, for a check that being shared relaxes: by path only as a glob spells it, and not what
+        merely sits under a path one names (R15, R16)."""
+        return _named_shared(self.shared_globs, rel, label)
 
     def index(self) -> tuple[dict[str, tuple[str, str]], dict[str, str], frozenset[str]]:
         """The commit's files and folders, each keyed by :func:`scout.repo_sync.fold` of its path,
@@ -468,9 +476,11 @@ def privacy_staged(repo: Path, *, env: Mapping[str, str]) -> list[Finding]:
     ctx = _context(repo, env)
     out: list[Finding] = []
     if "privacy-overlay-unreadable" in ctx.policy.warnings:
+        why = config_text_problem(index_text_lossy(repo, CONFIG_FILE) or "") or "it isn't valid text"
         if ctx.scheduled:
-            raise PolicyUnreadable("the commit's scout-config.yaml doesn't parse")
-        out.append(Finding(CONFIG_FILE, "privacy-overlay-unreadable", False, _MESSAGES["privacy-overlay-unreadable"]))
+            raise PolicyUnreadable(f"scout-config.yaml's privacy settings can't be read in full: {why}")
+        message = f"{_MESSAGES['privacy-overlay-unreadable']} ({why})"
+        out.append(Finding(CONFIG_FILE, "privacy-overlay-unreadable", False, message))
     paths = staged_paths(repo)
     for rel in staged_gitlinks(repo):
         if ctx.scheduled:
@@ -664,7 +674,7 @@ def _as_open(ctx: _Ctx, link: Label, rel: str, label: Label) -> bool:
         return True  # a link nobody else reads: the mirror gets its name, as it would the target's own
     if label.visibility == "private":
         return False
-    if link_shared_file and not ctx.is_shared(rel, label):
+    if link_shared_file and not ctx.named_shared(rel, label):
         return False
     return not _widens(label.federation_scope, link.federation_scope)
 
@@ -709,7 +719,12 @@ def _file_findings(ctx: _Ctx, sp: StagedPath, staged: str) -> list[Finding]:
     rel = sp.rel
     facts = _facts(rel, staged)
     label = label_from_facts(rel, facts, ctx.policy)
-    out = [Finding(rel, w, False, _MESSAGES[w]) for w in label.warnings if w in LABEL_WARNINGS and _md(rel)]
+    warnings = [w for w in label.warnings if w in LABEL_WARNINGS and _md(rel)]
+    merged = "frontmatter-unparseable" in warnings and header_merge_key(_head_window(rel, staged))
+    out = [
+        Finding(rel, w, False, _MESSAGES["header-merge-key" if merged and w == "frontmatter-unparseable" else w])
+        for w in warnings
+    ]
     head_text = head_text_lossy(ctx.repo, sp.head_rel) if sp.head_rel else None
     head_facts: NoteFacts | None = None
     head_label: Label | None = None
@@ -722,7 +737,9 @@ def _file_findings(ctx: _Ctx, sp: StagedPath, staged: str) -> list[Finding]:
     if ctx.is_shared(rel, label):
         # A file that wasn't shared at HEAD (or didn't exist) has every line checked.
         was_shared = (
-            head_label is not None and sp.head_rel is not None and _head_was_shared(ctx, sp.head_rel, head_label)
+            head_label is not None
+            and sp.head_rel is not None
+            and _head_was_shared(ctx, sp.head_rel, head_label, named=ctx.named_shared(rel, label))
         )
         base = head_text if was_shared else None
         added = added_line_numbers(base, staged)
@@ -785,9 +802,17 @@ def _provenance_findings(ctx: _Ctx, rel: str, staged: str, facts: NoteFacts, lab
     return out
 
 
-def _head_was_shared(ctx: _Ctx, head_rel: str, head_label: Label) -> bool:
-    """Whether the HEAD version was a shared file under HEAD's policy."""
-    return head_label.shared_file or any(glob_match(g, head_rel) for g in ctx.head_policy.shared_files)
+def _named_shared(globs: tuple[str, ...], rel: str, label: Label) -> bool:
+    scopes = (label.federation_scope, label.federation_scope_declared)
+    return any(s != "none" for s in scopes) or any_match(globs, rel)
+
+
+def _head_was_shared(ctx: _Ctx, head_rel: str, head_label: Label, *, named: bool) -> bool:
+    """Whether the HEAD version was a shared file under HEAD's policy, so that its old lines were checked before.
+    ``named``: the commit's version is one as :meth:`_Ctx.named_shared` has it, so HEAD's must have been too."""
+    if named:
+        return _named_shared(ctx.head_policy.shared_files, head_rel, head_label)
+    return head_label.shared_file or any_covers(ctx.head_policy.shared_files, head_rel)
 
 
 def _shared_findings(
@@ -893,7 +918,7 @@ def _widening(
             head_facts.visibility == "private"
             and facts.state == "ok"
             and facts.visibility is None
-            and _path_default(rel, ctx.policy) == "private"
+            and path_visibility(ctx.policy, rel) == "private"
         ):
             block("remove the visibility: private line of a note — leave that to the owner")
     if head is not None and head.delegate_source and not label.delegate_source:
@@ -1032,7 +1057,8 @@ def _first_new_line(old: str | None, new: str) -> int | None:
 
 
 class _Unparseable:
-    """A ``scout-config.yaml`` that doesn't parse: equal only to the same text."""
+    """A ``scout-config.yaml`` that doesn't parse, or whose privacy settings use a merge key:
+    equal only to the same text."""
 
     def __init__(self, text: str) -> None:
         self.text = text
@@ -1047,7 +1073,7 @@ def _config_data(text: str | None) -> Any:
     if text is None:
         return None
     try:
-        return load_yaml(text)
+        return load_config_yaml(text)
     except yaml.YAMLError:
         return _Unparseable(text)
 
@@ -1099,12 +1125,13 @@ class PrivacyReport:
     problems: list[tuple[str, str, str]] = field(default_factory=list)
 
 
-def privacy_report(repo: Path) -> PrivacyReport:
+def privacy_report(repo: Path, hidden: Collection[str] = ()) -> PrivacyReport:
+    """The report over the tracked files, less those at ``hidden`` (notes whoever reads it may not see)."""
     policy = load_policy(repo)
     terms: PrivateTerms | None = None
     rep = PrivacyReport()
     for rel in tracked_files(repo):
-        if rel == CONFIG_FILE or not in_privacy_scope(rel, policy.shared_files):
+        if rel == CONFIG_FILE or rel in hidden or not in_privacy_scope(rel, policy.shared_files):
             continue
         path = repo / rel
         if not path.is_file():

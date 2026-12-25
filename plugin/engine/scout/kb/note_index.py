@@ -16,7 +16,7 @@ notes that changed since the last one.
   They are resolved when queried, against the notes the reader sees, by
   :func:`~scout.kb.wikilinks.resolve_target`: the resolver the property-graph export uses, so the two
   always agree.
-- ``graphs``: the ontology a full reader (``owner``, ``autonomous``) loads, entities and resolved
+- ``graphs``: the ontology the owner loads, entities and resolved
   relationships, under a fingerprint of every input the load reads: each KB note's path and stat key,
   the schema's bytes, the privacy policy, and the engine's version. It is stored by the second load
   in a row that sees the same inputs, so a vault edited between every call never pays to store one.
@@ -25,8 +25,8 @@ notes that changed since the last one.
 :func:`~scout.kb.read.all_labels` (the privacy index), exactly as the uncached path does, and filters
 sources, targets and candidate notes by what the reader sees. A stored graph does keep each entity's
 ``_label`` as its load computed it; the fingerprint covers what that label is derived from (the
-notes' stat keys, the policy, the classifier's version), and only a full reader, who sees every
-label, is ever given one. A narrowed reader's graph is never stored.
+notes' stat keys, the policy, the classifier's version), and only the owner, who sees every
+label, is ever given one. Any other reader's graph, ``autonomous`` included, is never stored.
 
 **Where it is.** The file holds private notes' link targets and frontmatter, and the owner's engine
 writes it, so it is never in the vault, where a run could link, swap or plant the files it opens.
@@ -57,12 +57,13 @@ import os
 import stat
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from scout import __version__
 from scout.kb import owner_folder, timing
-from scout.kb.privacy import CLASSIFIER_VERSION, FULL_READERS, Label, Policy, visible_to
+from scout.kb.privacy import CLASSIFIER_VERSION, Label, Policy, visible_to
 from scout.kb.wikilinks import (
     LinkAggregate,
     body_links,
@@ -110,19 +111,31 @@ _TABLES = (
 StatKey = tuple[int, int, int, int]
 
 
+@dataclass(frozen=True)
+class Database:
+    """One of the derived SQLite files a vault has in the owner's folder: what its name ends in, and its tables."""
+
+    suffix: str
+    version: int  # its PRAGMA user_version: a file holding another is emptied and rebuilt
+    tables: tuple[str, ...]
+
+
+NOTES = Database("", SCHEMA_VERSION, _TABLES)
+
+
 class Unavailable(Exception):
     """The index can't be used for this call (busy, unwritable, a link in the way): compute uncached."""
 
 
-def index_path(vault: Path) -> Path:
+def index_path(vault: Path, db: Database = NOTES) -> Path:
     """Where ``vault``'s (resolved) index is: in the owner's own folder (:mod:`scout.kb.owner_folder`)."""
     from scout.kb.hook_paths import NOTE_INDEX_NAME
 
-    return owner_folder.folder_path(NOTE_INDEX_NAME) / _file_name(vault)
+    return owner_folder.folder_path(NOTE_INDEX_NAME) / _file_name(vault, db)
 
 
-def _file_name(vault: Path) -> str:
-    return f"{owner_folder.vault_key(vault)}.sqlite"
+def _file_name(vault: Path, db: Database) -> str:
+    return f"{owner_folder.vault_key(vault)}{db.suffix}.sqlite"
 
 
 def stat_key(st: os.stat_result) -> StatKey:
@@ -146,11 +159,11 @@ def _corrupt(e: Exception) -> bool:
     return "malformed" in text or "not a database" in text
 
 
-def _remove(vault: Path) -> bool:
+def _remove(vault: Path, db: Database) -> bool:
     """Delete the index and any journal beside it; False when one of them can't be deleted."""
     from scout.kb.hook_paths import NOTE_INDEX_NAME
 
-    name = _file_name(vault)
+    name = _file_name(vault, db)
     try:
         fd, _path = owner_folder.open_owner_folder(NOTE_INDEX_NAME)
         try:
@@ -193,7 +206,7 @@ def _check_sides(folder: int, name: str) -> None:
             os.close(fd)
 
 
-def _connect(vault: Path) -> sqlite3.Connection:
+def _connect(vault: Path, db: Database = NOTES) -> sqlite3.Connection:
     """An open connection to ``vault``'s index, of this schema version, made or emptied as needed.
 
     The folder is the owner's own, reached without following a link (:func:`~scout.kb.owner_folder.open_owner_folder`);
@@ -208,7 +221,7 @@ def _connect(vault: Path) -> sqlite3.Connection:
 
     from scout.kb.hook_paths import NOTE_INDEX_NAME
 
-    name = _file_name(vault)
+    name = _file_name(vault, db)
     folder, where = owner_folder.open_owner_folder(NOTE_INDEX_NAME)
     try:
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -240,17 +253,19 @@ def _connect(vault: Path) -> sqlite3.Connection:
         con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         # No WAL: its -wal and -shm are opened by name at every statement, past any check (review of #1031).
         con.execute("PRAGMA journal_mode = DELETE")
-        if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        if con.execute("PRAGMA user_version").fetchone()[0] != db.version:
             con.execute("BEGIN IMMEDIATE")
             # Another process may have rebuilt it while this one waited for the lock.
-            if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:  # pragma: no branch
-                names = con.execute("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
+            if con.execute("PRAGMA user_version").fetchone()[0] != db.version:  # pragma: no branch
+                names = con.execute(
+                    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY rowid"
+                ).fetchall()
                 for kind, name in names:
                     if not str(name).startswith("sqlite_"):
                         con.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
-                for stmt in _TABLES:
+                for stmt in db.tables:
                     con.execute(stmt)
-                con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                con.execute(f"PRAGMA user_version = {db.version}")
             con.execute("COMMIT")
     except BaseException:
         con.close()
@@ -259,8 +274,8 @@ def _connect(vault: Path) -> sqlite3.Connection:
 
 
 @contextlib.contextmanager
-def _opened(vault: Path) -> Iterator[sqlite3.Connection]:
-    con = _connect(vault)
+def _opened(vault: Path, db: Database) -> Iterator[sqlite3.Connection]:
+    con = _connect(vault, db)
     try:
         yield con
     finally:
@@ -286,7 +301,7 @@ def in_a_run(env: Mapping[str, str] | None = None) -> bool:
     return is_scheduled(os.environ if env is None else env) or _sandboxed()
 
 
-def _with_index(vault: Path, what: str, run: Any) -> Any:
+def _with_index(vault: Path, what: str, run: Any, db: Database = NOTES) -> Any:
     """``run(connection)``, or None when the index can't answer.
 
     A file SQLite reports damaged is deleted and rebuilt once. Anything else (busy, read-only,
@@ -300,10 +315,10 @@ def _with_index(vault: Path, what: str, run: Any) -> Any:
     rebuilt = False
     while True:
         try:
-            with timing.phase(what), _opened(vault) as con:
+            with timing.phase(what), _opened(vault, db) as con:
                 return run(con)
         except sqlite3.DatabaseError as e:
-            if rebuilt or not _corrupt(e) or not _remove(vault):
+            if rebuilt or not _corrupt(e) or not _remove(vault, db):
                 return None
             rebuilt = True
         except Exception:
@@ -390,11 +405,9 @@ def _backlinks(
     reader: str,
     policy: Policy,
 ) -> list[dict[str, Any]]:
-    full = reader in FULL_READERS
-
     def sees(path: str) -> bool:
         label = labels.get(path)
-        return label is not None and (full or visible_to(label, reader, policy))
+        return label is not None and visible_to(label, reader, policy)
 
     row = con.execute("SELECT ok FROM notes WHERE path = ?", (rel,)).fetchone()
     if row is None or not row[0] or not sees(rel):
@@ -516,17 +529,17 @@ def _settled(notes: Sequence[tuple[str, StatKey]], schema_mtime_ns: int) -> bool
 def load_graph_snapshot(
     vault: Path, reader: str, given: Path, kb: str, schema: str, policy: Policy
 ) -> tuple[Any, Any, list[str] | None]:
-    """``(graph or None, store, listing)`` for a full reader: the stored graph when nothing it was built from changed.
+    """``(graph or None, store, listing)`` for the owner: the stored graph when nothing it was built from changed.
 
     ``vault`` is resolved; ``given`` is the vault as the caller spelled it (the graph keeps it), and
     ``kb`` the KB root as the load is given it (entities' ``_source_path`` start with it).
 
     ``store`` is what :func:`save_graph_snapshot` needs to store the graph the caller then loads; None
-    when it shouldn't be stored (a narrowed reader, a note still being written, an unusable index).
+    when it shouldn't be stored (another reader, a note still being written, an unusable index).
     ``listing`` is the KB's notes as this check walked them, for the load to use instead of walking
     again (``KnowledgeGraph(listing=...)``); None when it made no walk.
     """
-    if reader not in FULL_READERS or in_a_run():
+    if reader != "owner" or in_a_run():
         return None, None, None
     notes = _kb_notes(vault, kb, policy)
     try:

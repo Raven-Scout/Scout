@@ -133,6 +133,7 @@ from typing import IO, Any
 
 from scout import config, plural, safe_write
 from scout import paths as vault_paths
+from scout.agent_runtimes import registry
 from scout.errors import LabError
 from scout.kb import hook_paths
 from scout.kb.read import visibility_map
@@ -149,7 +150,8 @@ TMP_NAME = ".tmp"
 LEDGER_DIR = "lab-meter"
 TAIL_BYTES = 4000
 # The labels are read as a full reader (one of FULL_READERS), the way pre_session_data reads them: the runner
-# must see every private file to deny it.
+# must see every private file to deny it. An agent's note the owner hasn't accepted has no label here, and a file
+# without one is denied too.
 READER = "autonomous"
 # Where a vault keeps private bytes outside knowledge-base/: every note's history (the git objects), the
 # phone-notification inbox (privacy.DELEGATE_NEVER) and the engine's caches (the privacy index holds private
@@ -1486,8 +1488,9 @@ def _run(
         if command and os.sep not in command[0]:
             command[0] = shutil.which(command[0]) or command[0]
         server = MeterServer(
-            sock, ledger_path(vault, slug, eid, source), cap_usd, claude_argv=command, now=lambda: config.now(vault)
-        )
+            sock, ledger_path(vault, slug, eid, source), cap_usd, claude_argv=command,
+            now=lambda: config.now(vault), refuse=registry.is_local_run(source),
+        )  # fmt: skip
         spent_before = server._spent()[0]
         server.start()
 

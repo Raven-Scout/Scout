@@ -108,6 +108,7 @@ _TABLE: dict[str, _Rule] = {
     "runs.broker_unavailable": (FIX, UPDATE_SCOUT),
     "broker.queue_unsafe": (BROKEN, INVESTIGATE),
     "broker.queue_failed": (WAITING, INVESTIGATE),
+    "runs.refused_calls": (GUARDED, None),
     "config.unreadable": (BROKEN, INVESTIGATE),
     # The changes map and the KB.
     "changes.unbrokered_attribution": (FIX, UPDATE_SCOUT),
@@ -135,6 +136,10 @@ _TABLE: dict[str, _Rule] = {
     "delegate.inbox_state": (FIX, INVESTIGATE),
     "delegate.state_unverified": (FIX, INVESTIGATE),
     "delegate.state_unreadable": (FIX, INVESTIGATE),
+    # Research from Agnes (scout.repo_research).
+    "research_pull.stopped": (FIX, INVESTIGATE),
+    "research_pull.unreachable": (FIX, INVESTIGATE),
+    "research_pull.git_not_hidden": (FIX, INVESTIGATE),
     # The schedule.
     "slot.stale": ((BROKEN, FIX), CHECK_AGAIN),
     "slot.never_fired": ((BROKEN, FIX), CHECK_AGAIN),

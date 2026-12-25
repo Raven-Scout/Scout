@@ -5,9 +5,15 @@
 # the vault, the schedule). Re-running it on an existing vault upgrades it.
 #
 # Flags: --check  (verify preconditions only; make no changes)
+#        -h, --help  (print the usage below and exit; keep that text in step with this comment)
 # Anything else goes to `scoutctl setup`, e.g. headless:
 #   curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
-# Environment: SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
+# Environment: SCOUT_SKIP_TRY set to any non-empty value (e.g. SCOUT_SKIP_TRY=1) skips the first look
+# (`scoutctl try`) the installer runs before setup on a first install: at a terminal, with no arguments,
+# no SCOUT_DATA_DIR, no ~/Scout and no Scout engine set up yet. It shows what it found and asks before
+# it sends anything to Claude. Set it on bash, not curl:
+#   curl -fsSL …/install.sh | SCOUT_SKIP_TRY=1 bash
+# SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
 # downloads one public file from GitHub Releases. Set it on bash, not curl:
 #   curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -20,9 +26,35 @@ MARKETPLACE="Raven-Scout/Scout"
 PLUGIN_ID="scout@scout-plugin"
 CHECK_ONLY=0
 if [ "${1:-}" = "--check" ]; then CHECK_ONLY=1; shift; fi
+# Help comes before every precondition and install step: asking for usage
+# must never install anything.
+case "${1:-}" in
+  -h | --help)
+    cat <<'EOF'
+Scout one-command installer.
+  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+Installs the plugin + engine, then runs `scoutctl setup` (your details, connectors,
+the vault, the schedule). Re-running it on an existing vault upgrades it.
+
+Flags: --check  (verify preconditions only; make no changes)
+       -h, --help  (print this usage and exit)
+Anything else goes to `scoutctl setup`, e.g. headless:
+  curl -fsSL …/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
+Environment: SCOUT_SKIP_TRY=1 skips the first look (`scoutctl try`) that a first install
+runs before setup. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_SKIP_TRY=1 bash
+SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check,
+which downloads one public file from GitHub Releases. Set it on bash, not curl:
+  curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
+EOF
+    exit 0
+    ;;
+esac
 
 # The native Claude Code and uv installers both put binaries in ~/.local/bin,
-# which a fresh login shell may not have on PATH yet.
+# which a fresh login shell may not have on PATH yet. Setup puts the `scoutctl` command there
+# too, so remember whether the user's own PATH has it: if not, the closing text says how to add it.
+case ":$PATH:" in *":$HOME/.local/bin:"*) local_bin_on_path=1 ;; *) local_bin_on_path=0 ;; esac
 export PATH="$HOME/.local/bin:$PATH"
 # Then keep only absolute entries. A relative one (`.`, `./bin`, `node_modules/.bin`, or an empty
 # one, which also means the working directory) would let a claude, git, uv or python3 planted in
@@ -140,6 +172,18 @@ fi
 have claude || fail "Claude Code not found. Install it first: https://docs.claude.com/claude-code
        then run \`claude\` once to sign in, and re-run this installer."
 have git    || fail "git is required."
+# On Linux the schedule is a crontab block. Say so here: without `crontab`, setup would ask
+# every question and then stop halfway through creating the vault. --no-jobs schedules nothing.
+no_jobs=0
+for arg in "$@"; do [ "$arg" != "--no-jobs" ] || no_jobs=1; done
+if [ "$(uname -s)" = "Linux" ] && [ "$no_jobs" = 0 ] && ! have crontab; then
+  fail "cron is required: Scout's scheduled runs start from your crontab, and there is no \`crontab\` command.
+       Install it, make sure its service is running, then re-run this installer:
+         Debian, Ubuntu:  sudo apt install cron
+         Fedora, RHEL:    sudo dnf install cronie && sudo systemctl enable --now crond
+         Arch:            sudo pacman -S cronie && sudo systemctl enable --now cronie
+       To install without scheduled runs, pass --no-jobs."
+fi
 if ! have uv; then
   echo "uv not found — installing (https://docs.astral.sh/uv)…"
   [ "$CHECK_ONLY" = 1 ] || curl -fsSL https://astral.sh/uv/install.sh | sh
@@ -252,5 +296,44 @@ echo "✅ Scout plugin + engine installed."
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "   Prefer a Mac app? Download Scout.app from https://raven-scout.github.io/Scout/ — it adopts this install."
 fi
+if [ "$local_bin_on_path" = 0 ] && [ "$no_jobs" = 0 ]; then
+  echo "   Setup adds a \`scoutctl\` command in ~/.local/bin, which isn't on your PATH. To run it by name,"
+  echo "   add this line to your shell's startup file (~/.zshrc or ~/.bashrc) and open a new terminal:"
+  echo "     export PATH=\"\$HOME/.local/bin:\$PATH\""
+fi
 echo
+
+# --- first look ---
+# A first run with a person at the keyboard and no vault yet shows what Scout finds on this machine
+# before it asks any questions. `scoutctl try` needs no connectors and never stops the install.
+# "A person is there" is judged as setup judges it: under `curl | bash` stdin is the pipe, so test that
+# stdout is a terminal and that the controlling terminal (SCOUT_TTY_DEVICE, default /dev/tty; a test seam)
+# can really be opened. SCOUT_SKIP_TRY (any non-empty value) skips it. So does any argument: they are
+# setup's (--yes, --vault, a typo), and setup should answer them first. So does a vault named by
+# SCOUT_DATA_DIR, a ~/Scout of any kind, or an engine already set up here (engine.json; its vault can be
+# anywhere): try only seeds a ~/Scout that doesn't exist. An engine older than `try` skips it too.
+# try's stdin is the terminal, never the piped script: it asks there before it sends anything to Claude,
+# and Enter, end of input or Ctrl-C all mean nothing is sent.
+# The trap covers the moments before try can answer Ctrl-C itself (its Python is still starting): without
+# it, that Ctrl-C would end this script too, and setup would never run. Setup gets the default back.
+run_try=1
+trap 'run_try=0' INT
+[ "$#" = 0 ] || run_try=0
+[ -z "${SCOUT_SKIP_TRY:-}" ] || run_try=0
+[ -z "${SCOUT_DATA_DIR:-}" ] || run_try=0
+[ -t 1 ] || run_try=0
+{ : <"${SCOUT_TTY_DEVICE:-/dev/tty}"; } 2>/dev/null || run_try=0
+for existing in "$HOME/Scout" "$HOME/.local/state/scout/engine.json"; do
+  if [ -e "$existing" ] || [ -L "$existing" ]; then run_try=0; fi
+done
+if [ "$run_try" = 1 ] && "$ROOT/.venv/bin/scoutctl" try --help </dev/null >/dev/null 2>&1; then
+  echo "First, a look at what's already on this Mac. Nothing is sent to Claude unless you say yes."
+  echo "Ctrl-C skips it. To install without it:"
+  echo "  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash"
+  echo
+  [ "$run_try" = 0 ] || "$ROOT/.venv/bin/scoutctl" try --from-installer <"${SCOUT_TTY_DEVICE:-/dev/tty}" || true
+  echo
+fi
+trap - INT
+
 exec "$ROOT/.venv/bin/scoutctl" setup --managed-by install.sh "$@"

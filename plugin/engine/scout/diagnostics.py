@@ -128,6 +128,7 @@ _FAILURE_CLASSES = frozenset(
         "auth_race",
         "org_settings",
         "start_timeout",
+        "engine_unreachable",
         "network",
         "git_lock",
         "rate_limited",
@@ -150,7 +151,12 @@ _FAILURE_CLASSES = frozenset(
         "signed_out",
         "restrict_tools_unenforceable",
         "provider_not_consented",
+        "local_target_changed",
         "local_only_unenforced",
+        "local_unresolved",
+        "endpoint_unavailable",
+        "local_settings_conflict",
+        "model_not_local",
         "token_ceiling",
         "check_failed",
     }
@@ -817,10 +823,22 @@ def _doctor_section(
     return {
         "severity": report.severity.value,
         "errors": list(report.errors),
-        "warnings": list(report.warnings),
-        "notes": list(report.notes),
+        "warnings": [_config_key_hidden(w) for w in report.warnings],
+        "notes": [_config_key_hidden(n) for n in report.notes],
         "run_health": run_health,
     }
+
+
+def _config_key_hidden(line: str) -> str:
+    """A doctor line about a scout-config.yaml key Scout doesn't know, with the key replaced: any name can be a key
+    (a person's, a client's), and this report is meant to be attached to bug reports. A known key stays."""
+    from scout.typed_config import KEY_IS_OWNERS_TEXT
+
+    if line.startswith("scout-config.yaml: "):
+        for why in KEY_IS_OWNERS_TEXT:
+            if line.endswith(f": {why}"):
+                return f"scout-config.yaml: <a key>: {why}"
+    return line
 
 
 def _sandbox_section(vault: Path) -> dict[str, Any]:

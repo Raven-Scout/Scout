@@ -831,6 +831,13 @@ def test_a_shell_fed_from_somewhere_the_gate_cant_read_is_unresolved(vault: Path
     ],
 )
 def test_ordinary_run_commands_with_substitutions_pass(vault: Path, command: str) -> None:
+    """In a real repository whose history never touched knowledge-base/from-agents/: the fixture's bare ``.git``
+    can't answer git, and the read gate refuses a whole-patch ``git diff`` when git can't say."""
+    (vault / "notes" / "a.md").write_text("a\n")
+    git = ["git", "-C", str(vault), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    subprocess.run([*git, "add", "notes/a.md"], check=True)
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "a note"], check=True)
     assert _bash(vault, command) is None, command
 
 
@@ -966,6 +973,28 @@ def test_a_run_cant_write_the_owner_state_folder_names(vault: Path, home: Path, 
     from scout.kb import hook_paths
 
     assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(home / rel))))
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+def test_a_run_cant_write_the_gate_probe_cache(vault: Path, home: Path, tool: str) -> None:
+    """The runners' cached gate probe is the owner's state: a run can't write a pass into it."""
+    from scout.kb import hook_paths
+
+    store = home / ".local" / "state" / "scout" / hook_paths.GATE_PROBE_NAME
+    assert hook_paths.OWNER_STATE in _denied(_decision(vault, tool, _input(tool, str(store))))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '{}' > ~/.local/state/scout/scout-gate-probe.json",
+        "cp /tmp/pass.json ~/.local/state/scout/scout-gate-probe.json",
+        "python3 -c \"import pathlib; pathlib.Path.home().joinpath('.local/state/scout/scout-gate-probe.json')"
+        ".write_text('x')\"",
+    ],
+)
+def test_a_run_cant_write_the_gate_probe_cache_from_the_shell(vault: Path, home: Path, command: str) -> None:
+    _denied(_bash(vault, command))
 
 
 def test_writing_beside_the_owner_state_folder_passes(vault: Path, home: Path) -> None:
@@ -1565,6 +1594,7 @@ def test_a_run_cant_change_scouts_secrets_from_the_shell(vault: Path, home: Path
         ".scout-state/delegate-inbox/state.json",
         ".scout-state/delegate-inbox/.state.json.123.tmp",
         ".scout-state/delegate-inbox/fetch-x/inbox.git/HEAD",
+        ".scout-state/research-pull.json",
     ],
 )
 def test_a_run_cant_write_the_delegate_state(vault: Path, rel: str) -> None:
@@ -2011,3 +2041,52 @@ def test_reading_the_lab_weights_cache_and_writing_beside_it_pass(vault: Path, h
     assert _bash(vault, "ls ~/Library/Caches/Scout/lab-weights/") is None
     other = home / "Library" / "Caches" / "Scout" / "other" / "x.txt"  # the Scout folder's other entries
     assert hook_paths.protected_write(other, vault) is None
+
+
+@pytest.fixture
+def market(home: Path) -> Path:
+    """A plugin marketplace kept in a folder: its list and one plugin."""
+    root = home / "code" / "market"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / "plugins" / "one" / "hooks").mkdir(parents=True)
+    (root / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "market", "plugins": [{"name": "one", "source": "./plugins/one"}]})
+    )
+    entry = {"source": {"source": "directory", "path": str(root)}, "installLocation": str(root)}
+    (home / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps({"market": entry}))
+    return root
+
+
+@pytest.mark.parametrize("tool", WRITE_TOOLS)
+@pytest.mark.parametrize("rel", [".claude-plugin/marketplace.json", "plugins/one/hooks/hooks.json"])
+def test_a_run_cant_write_a_folder_plugins_load_from(vault: Path, market: Path, tool: str, rel: str) -> None:
+    said = _denied(_decision(vault, tool, _input(tool, str(market / rel))))
+    assert "loads plugins from" in said and "takes part in every later run" in said
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x > ~/code/market/plugins/one/hooks/hooks.json",
+        "cp /tmp/x.json ~/code/market/.claude-plugin/marketplace.json",
+        "mv ~/code/market/plugins/one ~/code/market/plugins/two",
+        "rm -rf ~/code/market/plugins",
+        "ln -sfn /tmp/x ~/code/market/plugins/one",
+        "cd ~/code/market/plugins/one && touch new",
+    ],
+)
+def test_a_run_cant_write_a_folder_plugins_load_from_in_the_shell(vault: Path, market: Path, command: str) -> None:
+    _denied(_bash(vault, command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls ~/code/market/plugins/one",
+        "grep -r name ~/code/market/.claude-plugin/marketplace.json",
+        "echo x > ~/code/market/notes.txt",
+        "echo x > notes/a.txt",
+    ],
+)
+def test_a_run_still_reads_plugins_and_writes_beside_them(vault: Path, market: Path, command: str) -> None:
+    assert _bash(vault, command) is None

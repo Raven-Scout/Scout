@@ -116,6 +116,22 @@ def _git_deleted_in(vault: Path, rel: str) -> str | None:
     return proc.stdout.strip() or None
 
 
+def _check_vault_history(*, vault: Path) -> list[str]:
+    """The vault is no git repo: runs can't save what they write, and there is no history to undo from.
+
+    Setup makes the repo (``bootstrap._stage_git_init``) but goes on without git, so this is where a
+    vault made on a host with no git says so. A warning, not an error: an error would hold every
+    self-update of a vault that has run like this for a while.
+    """
+    if (vault / ".git").exists():
+        return []
+    return [
+        "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing when it "
+        "was set up. Runs can't save their changes, and nothing can be undone. Install git (on a Mac: "
+        "xcode-select --install), then run `/scout-update` (or `scoutctl bootstrap upgrade`), which starts the history"
+    ]
+
+
 def _missing_brain_warning(vault: Path, name: str) -> str:
     """A live brain file is missing. Upgrades write it from the assembly, so say so, and say
     when the vault's git history shows someone deleted it (a deletion doesn't switch a run off)."""
@@ -631,12 +647,19 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
     # check read (#904 review). Not on every run: the app runs the doctor every 10 minutes (#904 re-review, N2).
     auth = auth_cache.status(adapter, binary)
 
+    if auth.signed_in is False and (how := run_home.SIGN_IN.get(runtime)):
+        # Each run gets its own HOME, cloned from a template the owner signs in once (#889).
+        return [
+            f"{name} runs each scheduled run in a HOME of its own, cloned from Scout's template, and that template "
+            f"isn't signed in ({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are "
+            f"refused until it is. Signing in to your own {name} doesn't reach it. Fix: {how}."
+        ], []
     if auth.signed_in is False and run_home.uses_run_home(runtime):
         # Each run gets its own HOME (findings §7.4.5): signing in to the owner's own CLI doesn't reach a run.
         return [
-            f"{name} runs each scheduled run in a HOME of its own, and how that home signs in isn't built yet; "
-            f"the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it is. Signing in to "
-            f"your own {name} doesn't change that."
+            f"{name} runs each scheduled run in a HOME of its own, cloned from a template that isn't signed in "
+            f"({auth.detail}); the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused until it "
+            f"is. Signing in to your own {name} doesn't reach it. Fix: scoutctl agent-runtime signin {runtime}"
         ], []
     if auth.signed_in is False:
         return [
@@ -644,9 +667,21 @@ def _check_runtime_auth(*, runtime: str, slots: list[str]) -> tuple[list[str], l
             f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it fail until it is. Sign in to {name}, then "
             "start one of them to check."
         ], []
+    notes = [f"{name} signs in by {auth.mode} ({auth.detail})"]
     if auth.signed_in is None:
-        return [], [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
-    return [], [f"{name} signs in by {auth.mode} ({auth.detail})"]
+        notes = [f"{name} signs in by {auth.mode} ({auth.detail}); only a run can tell whether that still works"]
+    if run_home.uses_run_home(runtime):
+        notes.append(_RUN_HOME_TOKEN_RISK.format(name=name))
+    return [], notes
+
+
+# Plan 2C.5 (the owner's decision): the residual risk of a sign-in each run's HOME carries, said where the owner
+# looks. Never the account or the token.
+_RUN_HOME_TOKEN_RISK = (
+    "Each {name} run gets its own copy of your {name} sign-in, because {name} needs it to work. Scout blocks the "
+    "usual ways a run could read or copy that file, but a run that sets out to can still get at its own copy, for "
+    "example with a program that builds the file's name from pieces. That is the risk you accepted for {name} runs"
+)
 
 
 def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list[str]:
@@ -663,6 +698,19 @@ def _check_runtime_modes(*, vault: Path, runtime: str, slots: list[str]) -> list
         if kind not in limits.CONNECTOR_FREE_KINDS:
             warnings.append(f"{check.needs_connectors(adapter, slot, kind)}; until then its runs are skipped.")
     return warnings
+
+
+def _in_run() -> bool:
+    """Whether this doctor runs inside a scheduled run's sandbox (the runner exports its status)."""
+    import os
+
+    return os.environ.get("SCOUT_SANDBOX_STATUS") == "enforced"
+
+
+def _uses_run_home(runtime: str) -> bool:
+    from scout.agent_runtimes import run_home
+
+    return run_home.uses_run_home(runtime)
 
 
 def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
@@ -682,6 +730,9 @@ def _check_runtime_install(*, runtime: str, slots: list[str]) -> list[str]:
         f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are refused. Fix: scoutctl agent-runtime install "
         f"{runtime}"
     ]
+
+
+MAX_PLUGIN_FOLDER_LINES = 5
 
 
 def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
@@ -747,6 +798,30 @@ def _check_run_sandbox(*, vault: Path, home: Path | None = None) -> tuple[list[s
         notes.append("the last scheduled run ran with the write sandbox turned off (`scoutctl sandbox off`)")
     notes.extend(_run_broker_notes(vault))
     return warnings, notes
+
+
+def _check_plugin_folders(*, vault: Path, home: Path | None = None) -> tuple[list[str], list[str]]:
+    """The folders Claude Code loads plugins from: (what couldn't be read, what each link of the owner's means for
+    where runs write). The owner may mark the second kind reviewed: its text names the link and where it leads, so it
+    is back when either changes."""
+    import os
+
+    def shown(found: list[str], *, name_all: bool = False) -> list[str]:
+        out = [f"plugin folders: {note}" for note in found[:MAX_PLUGIN_FOLDER_LINES]]
+        if rest := found[len(out) :]:  # named when they can be reviewed: a review holds for the text it was given
+            out.append(
+                f"plugin folders: and {len(rest)} more like these" + (f": {'; '.join(rest)}" if name_all else "")
+            )
+        return out
+
+    try:
+        from scout.kb import hook_paths
+
+        scan = hook_paths.plugin_scan(vault, {**os.environ, "HOME": str(home)} if home is not None else os.environ)
+        scan.places()  # its own limit is said too
+        return shown(scan.notes), shown(scan.on_links, name_all=True)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        return [f"plugin folders: couldn't check ({e})"], []
 
 
 def _run_broker_notes(vault: Path) -> list[str]:
@@ -1332,6 +1407,40 @@ def _check_heartbeat_config(*, vault: Path) -> list[str]:
     return load_config_with_issues(vault / "scout-config.yaml")[1]
 
 
+def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
+    """What scout.typed_config finds wrong in scout-config.yaml (#943), as (warnings, notes).
+
+    Runs never print these (setting names hold the words the rate-limit check reads in a failed run's log), so the
+    doctor is where they show.
+
+    - Warnings: a bad value of a key every reader takes from typed_config.load() (the hook budgets,
+      ``budget.per_runtime``): its default is in use, whatever the file says.
+    - Notes, which change neither the status nor the exit code: an unknown key, a section that isn't a mapping, and
+      a bad value of a key whose reader still applies its own fallback, which may accept it.
+    - Nothing for a key a line scanner or another check reads and judges itself (the budget gate's, the
+      heartbeat's, the log cap, vault maintenance): that reader decides what it accepts, and a value it takes
+      (``budget.daily_usd: "50"``) is no problem. Nor for a file that doesn't load, which the doctor reports already.
+    """
+    from scout import typed_config
+    from scout.scripts.budget_check import _SETTINGS as gate_settings
+    from scout.scripts.heartbeat import _SETTINGS as heartbeat_settings
+
+    own_judges = {s.key for s in (*gate_settings.values(), *heartbeat_settings.values())} | {"logs.max_mb"}
+    theirs = own_judges | {k for s in typed_config.SCHEMA if s.key in own_judges for k in s.aliases}
+    theirs |= {s.key for s in typed_config.SCHEMA if s.key.startswith("vault_maintenance.")}
+    warnings: list[str] = []
+    notes: list[str] = []
+    for p in typed_config.load(vault).problems:
+        if p.key == "(the file)" or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+            continue
+        line = f"scout-config.yaml: {p.key}: {p.message}"
+        if p.default_in_use:
+            warnings.append(line)
+        else:
+            notes.append(line)
+    return warnings, notes
+
+
 PRIVACY_WINDOW = timedelta(days=7)
 
 
@@ -1379,6 +1488,19 @@ def privacy_audit_counts(vault: Path, *, now: datetime) -> tuple[int, int]:
 def privacy_blocked_count(vault: Path, *, now: datetime) -> int:
     """Every row :func:`privacy_audit_counts` counts, of both kinds."""
     return sum(privacy_audit_counts(vault, now=now))
+
+
+def _check_privacy_config(*, vault: Path) -> list[str]:
+    """A scout-config.yaml that loads but whose ``privacy:`` settings can't be used in full (a YAML merge key):
+    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own."""
+    from scout.kb.privacy import privacy_config_problem
+
+    if config_load_problem(vault) is not None or (problem := privacy_config_problem(vault)) is None:
+        return []
+    return [
+        f"scout-config.yaml's privacy settings can't be read in full ({problem}). Until then scheduled runs' "
+        "commits, sync and sharing are refused"
+    ]
 
 
 def _check_kb_lint_config(*, vault: Path) -> list[str]:
@@ -1965,6 +2087,8 @@ def run_doctor(
         elif path.stat().st_size == 0:
             errors.append(f"cat-1 file empty: {rel}")
 
+    warnings.extend(_check_vault_history(vault=vault))
+
     # Snapshots present?
     snapshot_dir = vault / ".scout-state" / "last-assembled"
     for name in BRAIN_KINDS:
@@ -2044,6 +2168,12 @@ def run_doctor(
     warnings.extend(_check_custom_connectors(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
+    try:
+        config_warnings, config_notes = _check_config_settings(vault=vault)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        config_warnings, config_notes = [], [f"could not check scout-config.yaml's settings: {type(e).__name__}"]
+    warnings.extend(config_warnings)
+    notes.extend(config_notes)
     warnings.extend(_check_action_items_size(vault=vault))
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))
@@ -2073,6 +2203,7 @@ def run_doctor(
         meta.update(dict.fromkeys(found, PROTECTION))
         return found
 
+    warnings.extend(protection(_check_privacy_config(vault=vault)))
     warnings.extend(protection(_check_privacy_audit(vault=vault, now=now)))
     for line in _check_kb_lint_config(vault=vault):
         # A lint config that can't be read blocks nothing: a run could break it on purpose (#717 review).
@@ -2180,6 +2311,10 @@ def run_doctor(
         sandbox_warnings, sandbox_notes = _check_run_sandbox(vault=vault, home=home)
         warnings.extend(protection(sandbox_warnings))
         notes.extend(sandbox_notes)
+        if "claude-code" in runtimes:
+            folder_warnings, link_warnings = _check_plugin_folders(vault=vault, home=home)
+            warnings.extend(protection(folder_warnings))
+            warnings.extend(link_warnings)
         # How those runs sign in, per runtime. Claude Code: the interactive login or a stored long-lived token.
         for runtime_id, slots in runtimes.items():
             if runtime_id == "claude-code":
@@ -2187,6 +2322,14 @@ def run_doctor(
                     auth_warnings, auth_notes = _check_claude_auth(home=home, vault=vault, now=now)
                 except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
                     auth_warnings, auth_notes = [], [f"could not check how scheduled runs sign in to Claude: {e}"]
+            elif _in_run() and _uses_run_home(runtime_id):
+                # A run can't read any run template (#889 review, B1): the doctor checks it outside runs.
+                auth_notes = [f"{runtime_id}'s run template isn't checked inside a run, which can't read it"]
+                try:
+                    auth_warnings = _check_runtime_modes(vault=vault, runtime=runtime_id, slots=slots)
+                except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+                    auth_warnings = []
+                    auth_notes.append(f"could not check which kinds of run {runtime_id} has: {e}")
             else:
                 try:
                     auth_warnings, auth_notes = _check_runtime_auth(runtime=runtime_id, slots=slots)

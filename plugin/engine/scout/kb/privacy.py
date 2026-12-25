@@ -56,8 +56,8 @@ touch ``visibility_forced_private``: the paths private whatever a file's own
 frontmatter says (``visibility_source == "forced"``; a lab experiment's folder).
 
 Fail-closed everywhere: an unknown ``visibility`` value, an unparseable
-frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``,
-included) and a frontmatter fence that never closes all classify as
+frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``, and
+what R2 lists included) and a frontmatter fence that never closes all classify as
 ``private``; an unparseable ``federation_scope`` counts as ``none``.
 
 Warning rule ids carried on a :class:`Label` (kb-lint ids, spec §8.2):
@@ -82,7 +82,8 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
 - ``visibility-value``: an overlay ``visibility_defaults`` entry has a value
   other than ``normal``/``private``; it is kept as ``private``.
 - ``privacy-overlay-unreadable``: ``scout-config.yaml`` exists but can't be
-  read or parsed (or isn't a mapping). The settings in its ``privacy:`` block that
+  read or parsed (or isn't a mapping), or a YAML merge key (``<<:``) sits at its
+  top level or in its ``privacy:`` block. The settings in its ``privacy:`` block that
   narrow still apply if that part alone can be built; everything else in it is
   dropped and the engine default applies. Later tasks refuse sync while it is set.
 - ``privacy-overlay-invalid``: the ``privacy:`` block or one of its keys has the
@@ -110,6 +111,68 @@ Warning rule ids carried on a :class:`Policy` (from the overlay):
 enforces it). It says nothing about who may read a note, so :func:`classify`
 never looks at it and no label depends on it. Delegate mirrors keep it too,
 except for a delegate set to ``ignore_sync_only: true``.
+
+Rules this module always keeps. ``tests/unit/test_privacy_properties.py`` checks each one on
+thousands of generated cases seeded from the contract corpus; a change that breaks one is a
+privacy bug, not a reason to reword the rule.
+
+- R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
+  policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
+- R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse (a header
+  holding a YAML merge key counts as one that doesn't, and so does one nested more than 49 lists or
+  maps deep, one that contains itself through an alias, and one with a list or map as a key), is private
+  (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
+  ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
+- R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
+  effective ``federation_scope`` and ``ceiling`` ``none``.
+- R4 Sharing stays inside its bounds: the effective scope never passes the label's ceiling,
+  never admits anyone the note (or its folder default) didn't ask for, is ``none`` while
+  ``federation.enabled`` is false, and a note's own ``federation_scope: none`` beats every
+  default. :func:`cap_scope` only narrows.
+- R5 Marking a note ``visibility: private`` or ``federation_scope: none``, or the note becoming
+  unreadable, never lets a reader see it who couldn't before and never widens its scope.
+- R6 Narrowing the overlay never exposes more: adding a ``local_only_add`` glob, a
+  ``visibility_defaults`` private entry in front, a ``federation_ceilings`` ``none`` entry in
+  front or a delegate ``never`` glob; turning ``federation.enabled``, ``include_private`` or
+  ``profile: owner`` off; or removing a delegate.
+- R7 No overlay changes these engine limits: ``local_only.always``, ``sync_allow`` and
+  ``visibility_forced_private`` stay the engine's, ``local_only.default`` only grows, no engine
+  shared surface becomes ``owner_only`` (nor does one the overlay lists in both classes), and no
+  folder ceiling rises above the engine's. (``visibility_defaults`` is the owner's to set either
+  way: an entry there may make an engine path default ``normal``.)
+- R8 Readers nest: ``owner`` sees every file; whatever ``elsewhere`` sees, ``autonomous`` sees; a
+  delegate that doesn't see private notes sees no more than ``elsewhere``; ``include_private``
+  and the owner's trust only add. An unlisted delegate, an ``agent:`` reader, any other id and
+  every delegate when no policy is given see nothing.
+- R9 Some files reach no delegate under any grant, nor ``elsewhere``: machine plumbing
+  (``local_only.always`` less ``sync_allow``), the phone inbox (:data:`DELEGATE_NEVER`), agent
+  text (:data:`AGENT_TEXT_PREFIX`; only ``owner`` sees it), shared-in notes, an agent's
+  unpromoted text, and a delegate's own ``never`` globs in any letter case.
+- R10 A file under ``visibility_forced_private`` is private and unshared whatever it says.
+- R11 Order means nothing where the input is a set: frontmatter key order, the overlay's key
+  order, ``local_only_add``, ``shared_files_add``, the ``delegates`` order and each ``never``
+  list change no label and no reader's view. (``visibility_defaults``, ``federation_defaults``
+  and ``federation_ceilings`` are first-match lists, so their order does matter.)
+- R12 A private note (by its own frontmatter, a path default or a forced folder) is seen by no
+  reader but ``owner``, ``autonomous`` and a listed delegate with ``include_private: true`` or
+  that is the owner's own agent (``profile: owner`` and the owner's grant). Never ``elsewhere``.
+- R13 Every file a ``local_only_add`` entry takes in (R16) is local-only, and a local-only file is seen
+  by no reader but ``owner``, ``autonomous`` and the owner's own agent. Never ``elsewhere``.
+- R14 A note with a ``delegate_scope`` is seen by no delegate it doesn't name, whatever that
+  delegate is granted; an empty or malformed value names none.
+- R15 Respelling a path (another letter case, an accent composed or decomposed) never exposes a note: no
+  reader sees it, and no scope reaches it, that wouldn't under the spelling the rules name. Whatever keeps
+  a file in matches every spelling (:func:`~scout.kb.lint_config.covers`); whatever lets one out (a
+  ``sync_allow`` path, a ``normal`` default, a ceiling, a folder's scope) matches only its own.
+- R16 An entry that keeps a file in and whose last segment holds no wildcard (``*`` or ``?``; trailing
+  slashes don't count) names a file or a folder: it takes in what it names and everything under it.
+  ``notes/health``, ``notes/health/`` and ``*/health`` keep in ``notes/health/knee.md`` as
+  ``notes/health/**`` does. One whose last segment holds a wildcard matches only what it spells
+  (``notes/*`` is one level). That goes for ``local_only``, private and forced-private paths,
+  ``shared_files``, ``never``, a ceiling that lowers and a folder scope that takes one away. An entry that
+  lets a file out never takes in what is under a path it names: ``normal`` needs ``notes/open/**``. Where the
+  first match decides, a ``federation_defaults`` entry that takes a note in only this way (or only in
+  another spelling) gives it no scope, and nothing behind it does either.
 """
 
 from __future__ import annotations
@@ -117,9 +180,9 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
-import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from functools import lru_cache
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -127,11 +190,20 @@ from typing import Any, Literal
 
 import yaml
 
-from scout import paths
+from scout import paths, safe_write
 from scout.kb.frontmatter import FENCE, frontmatter_block
-from scout.kb.lint_config import glob_match
+from scout.kb.lint_config import any_covers, any_match, covers, fold_path, glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
-from scout.yaml_safe import _KEY_TAGS, load_yaml, load_yaml_key
+from scout.yaml_safe import (
+    _KEY_TAGS,
+    HeaderLoader,
+    MergeKeyError,
+    load_yaml,
+    load_yaml_key,
+    merge_key,
+    readable_fields,
+    yaml_problem,
+)
 
 SCHEMA_VERSION = 1
 
@@ -140,7 +212,14 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
-CLASSIFIER_VERSION = 6  # 6: a shared: source caps federation at none; 5: delegate_source/delegate_scope (V4b2)
+# 11: a rule that keeps a file in takes in everything under a path it names (R16); a header nested more than
+#     49 deep, holding itself, or with a list or map as a key is unparseable, so private;
+# 10: a rule that keeps a file in matches its path in any letter case and Unicode form (R15);
+# 9: a header holding a YAML merge key is unparseable, so private;
+# 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
+# 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
+# 5: delegate_source/delegate_scope (V4b2)
+CLASSIFIER_VERSION = 11
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -154,8 +233,56 @@ CLASSIFIER_VERSION = 6  # 6: a shared: source caps federation at none; 5: delega
 # frontmatter parse on the label path (the classifier and ``KnowledgeGraph``)
 # goes through :func:`load_frontmatter_yaml`.
 def load_frontmatter_yaml(text: str) -> Any:
-    """``yaml.safe_load`` of a frontmatter block: pure ``SafeLoader``, never libyaml."""
-    return load_yaml(text)  # pure SafeLoader, never the C loader
+    """``yaml.safe_load`` of a frontmatter block: pure ``SafeLoader``, never libyaml.
+
+    A block holding a YAML merge key (``<<:``, at any depth) raises :class:`~scout.yaml_safe.MergeKeyError`, a
+    ``YAMLError``: YAML versions resolve merge keys differently, and a label must not depend on the version. So does
+    one with lists or maps nested more than 49 deep, one that contains itself through an alias, and one that uses a
+    list or map as a key (:class:`~scout.yaml_safe.HeaderShapeError`); :class:`~scout.yaml_safe.HeaderLoader` says
+    how depth is counted.
+    """
+    return load_yaml(text, loader=HeaderLoader)  # a pure SafeLoader, never the C loader
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a merge key which could set any part of the ``privacy:`` block."""
+
+    def get_single_node(self) -> yaml.Node | None:
+        root = super().get_single_node()
+        if isinstance(root, yaml.MappingNode):
+            for key, value in root.value:
+                # At the top level a merge can supply `privacy:` itself.
+                if key.tag == "tag:yaml.org,2002:merge":
+                    raise MergeKeyError(key, _MERGED_SETTINGS.format("at the top level"))
+                if _key(key) == "privacy" and (found := merge_key(value)) is not None:
+                    raise MergeKeyError(*_merged_setting(value, found))
+        return root
+
+
+_MERGED_SETTINGS = (
+    "the YAML merge key (<<) {} pulls settings in from elsewhere in the file, and YAML versions do that "
+    "differently; replace it with those settings, written out in full"
+)
+
+
+def _merged_setting(block: yaml.Node, found: yaml.Node) -> tuple[yaml.Node, str]:
+    """The first merge key of a ``privacy:`` block that has one (``found``), and words saying which setting it is in."""
+    where = "in the privacy: block"
+    for key, value in block.value if isinstance(block, yaml.MappingNode) else ():
+        if key.tag == "tag:yaml.org,2002:merge":
+            return key, _MERGED_SETTINGS.format(where)
+        if (inner := merge_key(key) or merge_key(value)) is not None:
+            name = _key(key)
+            # Only a setting's own name: the owner's text stays out of a message that reaches logs and pushes.
+            known = isinstance(name, str) and re.fullmatch(r"[a-z_]{1,40}", name)
+            return inner, _MERGED_SETTINGS.format(f"under privacy.{name}" if known else where)
+    return found, _MERGED_SETTINGS.format(where)
+
+
+def load_config_yaml(text: str) -> Any:
+    """``scout-config.yaml`` for a reader of its ``privacy:`` block: a merge key at the top level or inside that
+    block raises :class:`~scout.yaml_safe.MergeKeyError`, for the reason in :func:`load_frontmatter_yaml`."""
+    return load_yaml(text, loader=_ConfigLoader)
 
 
 VISIBILITIES = ("normal", "private")
@@ -187,6 +314,9 @@ DELEGATE_NEVER = (".scout-inbox/**",)
 # here counts as an agent's text (``Label.delegate_source``) unless its frontmatter records the
 # owner's promotion (``promoted_from: delegate:<id>``): a hand-made or broken note here fails closed.
 FROM_AGENTS = "knowledge-base/from-agents/"
+# What the owner's agents proposed (#550 V4b, ``hook_paths.AGENT_TEXT_DIR``): untrusted text no reader but the owner
+# sees, through any verb. A scheduled run's sandbox also denies reading it.
+AGENT_TEXT_PREFIX = ".scout-inbox/agents/"
 _FROM_AGENT = "[from-agent] "
 _DELEGATE_REF_RE = re.compile(r"^delegate:([a-z0-9][a-z0-9-]{0,39})\Z")
 
@@ -210,10 +340,11 @@ class CeilingRule:
     ceiling: CeilingLevel
     kinds: tuple[str, ...] | None = None
 
-    def matches(self, rel: str, kind: str | None) -> bool:
-        if not glob_match(self.glob, rel):
-            return False
+    def takes(self, kind: str | None) -> bool:
         return self.kinds is None or (kind is not None and kind in self.kinds)
+
+    def matches(self, rel: str, kind: str | None) -> bool:
+        return glob_match(self.glob, rel) and self.takes(kind)
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"glob": self.glob, "ceiling": self.ceiling}
@@ -417,6 +548,8 @@ class Label:
     limit; empty: none, as a malformed value reads). ``delegate_author``: the
     agent whose text it is (``source: delegate:<id>`` or ``promoted_from``),
     for the ``[from-agent: …]`` mark ``kb`` prints, promoted or not.
+    ``unaccepted`` is internal too: a note under :data:`FROM_AGENTS` the owner hasn't accepted
+    (:func:`holds_unaccepted`); :func:`visible_to` hides it from ``autonomous``.
     """
 
     path: str
@@ -433,6 +566,7 @@ class Label:
     delegate_source: bool = field(default=False, compare=False)
     delegate_scope: tuple[str, ...] | None = field(default=None, compare=False)
     delegate_author: str | None = field(default=None, compare=False)
+    unaccepted: bool = field(default=False, compare=False)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -772,7 +906,7 @@ def policy_from_config_text(text: str | None) -> Policy:
     if text is None:
         return _engine_default()
     try:
-        data = load_yaml(text)
+        data = load_config_yaml(text)
     except yaml.YAMLError:
         return _unreadable_policy(text)
     if data is None:
@@ -847,9 +981,39 @@ def _unreadable_policy(text: str | None) -> Policy:
         try:
             overlay = load_yaml_key(text, "privacy")
         except yaml.YAMLError:
-            overlay = None
+            overlay = _merged_privacy(text)
     policy = policy_from_overlay(_narrowing_overlay(overlay))
     return dataclasses.replace(policy, warnings=(*policy.warnings, "privacy-overlay-unreadable"))
+
+
+def config_text_problem(text: str) -> str | None:
+    """Why the ``privacy:`` settings in a ``scout-config.yaml`` text can't be used in full (the cases that set
+    ``privacy-overlay-unreadable``), with the line, or None. Never quotes the file."""
+    try:
+        data = load_config_yaml(text)
+    except yaml.YAMLError as e:
+        return yaml_problem(e, text)
+    return None if data is None or isinstance(data, dict) else "not a mapping"
+
+
+def privacy_config_problem(vault: Path) -> str | None:
+    """:func:`config_text_problem` for the vault's own file; None when there is no file."""
+    config = paths.config_path(vault)
+    if not config.exists():
+        return None
+    try:
+        return config_text_problem(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        return type(e).__name__
+
+
+def _merged_privacy(text: str) -> Any:
+    """The ``privacy:`` block of a file that does load, but with a merge key at its top level; else None."""
+    try:
+        data = load_yaml(text)
+    except yaml.YAMLError:
+        return None
+    return data.get("privacy") if isinstance(data, dict) else None
 
 
 def _narrowing_overlay(overlay: Any) -> Any:
@@ -1075,23 +1239,9 @@ def policy_from_overlay(
 # ----- classifier -------------------------------------------------------------
 
 
-def _any(globs: tuple[str, ...], rel: str) -> bool:
-    return any(glob_match(g, rel) for g in globs)
-
-
-def _fold(text: str) -> str:
-    """``text`` as a case-insensitive disk compares a name (NFKC, full case folding, NFKC), as
-    :func:`scout.kb.raw_read.fold` does: ``Finance/`` and ``finance/`` are one folder on APFS."""
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-
-
 def never_matches(rule: DelegateRule, rel: str) -> bool:
-    """Whether ``rel`` is under one of the delegate's ``never`` globs, compared case-folded. ``never`` only
-    narrows, so a fold that matches where the disk wouldn't only hides more."""
-    if not rule.never:
-        return False
-    folded = _fold(rel)
-    return any(glob_match(_fold(g), folded) or glob_match(g, rel) for g in rule.never)
+    """Whether one of the delegate's ``never`` entries takes in ``rel`` (R15, R16)."""
+    return any_covers(rule.never, rel)
 
 
 class _Unparseable(Exception):
@@ -1109,6 +1259,31 @@ def classifier_block(text: str) -> list[str] | None:
     if not lines or lines[0].rstrip() != FENCE:
         return None
     return frontmatter_block(lines)
+
+
+def protective_fields(text: str | None, keys: Collection[str]) -> dict[str, list[Any]]:
+    """What the header of a note whose header can't be loaded still says under ``keys``
+    (:func:`~scout.yaml_safe.readable_fields`); a header that never closes is read as far as it goes.
+
+    Only ever to hide more: the names other notes may not mention, the shared note this one was copied from. Never
+    for a note's visibility, scope, sharing or delegates, which stay what an unparseable header gives.
+    """
+    lines = (text or "").removeprefix("\ufeff").splitlines()
+    return readable_fields("\n".join(frontmatter_block(lines, require_close=False) or ()), keys)
+
+
+def header_merge_key(text: str | None) -> bool:
+    """Whether what makes a note's (leading) text unparseable is a YAML merge key in its header."""
+    block = classifier_block(text) if text else None
+    if block is None:
+        return False
+    try:
+        load_frontmatter_yaml("\n".join(block))
+    except MergeKeyError:
+        return True
+    except yaml.YAMLError:
+        return False
+    return False
 
 
 def _frontmatter(text: str | None) -> dict[str, Any] | None:
@@ -1188,6 +1363,8 @@ class NoteFacts:
     ``promoted_from: delegate:<id>`` key. ``delegate_scope``: the ``delegate_scope``
     ids (None when the key is absent; empty when it isn't a list of delegate ids).
     ``delegate_author``: the id a ``delegate:<id>`` source or ``promoted_from`` names.
+    ``accepted``: the owner accepted the note (a date in ``accepted_at``, or
+    ``promoted``); it only matters under :data:`FROM_AGENTS` (:func:`holds_unaccepted`).
     """
 
     state: Literal["ok", "unparseable", "unreadable"] = "ok"
@@ -1201,6 +1378,7 @@ class NoteFacts:
     promoted: bool = False
     delegate_scope: tuple[str, ...] | None = None
     delegate_author: str | None = None
+    accepted: bool = False
 
 
 def note_facts(text: str | None, *, unreadable: bool = False) -> NoteFacts:
@@ -1250,7 +1428,24 @@ def facts_from_frontmatter(fm: Mapping[str, Any]) -> NoteFacts:
         promoted=promoted,
         delegate_scope=_parse_delegate_scope(fm["delegate_scope"]) if "delegate_scope" in fm else None,
         delegate_author=author,
+        accepted=_accepted(fm, promoted),
     )
+
+
+def _accepted(fm: Mapping[str, Any], promoted: bool) -> bool:
+    """A promoted note, or an ``accepted_at`` that is a YAML date or timestamp, or a string that is an ISO 8601
+    date or timestamp (``Z`` or an offset allowed, surrounding spaces ignored). Placeholders, booleans, numbers
+    and lists are not an acceptance."""
+    at = fm.get("accepted_at")
+    if promoted or isinstance(at, date):
+        return True
+    if not isinstance(at, str):
+        return False
+    try:
+        datetime.fromisoformat(at.strip())
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_delegate_scope(value: Any) -> tuple[str, ...]:
@@ -1268,9 +1463,9 @@ def from_agent(label: Mapping[str, Any] | Label | None) -> str | None:
     if isinstance(label, Label):
         if label.delegate_author is not None:
             return f"[from-agent: delegate-{label.delegate_author}] "
-        return _FROM_AGENT if label.delegate_source or label.path.startswith(FROM_AGENTS) else None
+        return _FROM_AGENT if label.delegate_source or under_from_agents(label.path) else None
     path = label.get("path") if label else None
-    return _FROM_AGENT if isinstance(path, str) and path.startswith(FROM_AGENTS) else None
+    return _FROM_AGENT if isinstance(path, str) and under_from_agents(path) else None
 
 
 def holds_shared(facts: NoteFacts) -> bool:
@@ -1279,28 +1474,53 @@ def holds_shared(facts: NoteFacts) -> bool:
 
 
 def holds_delegate(rel_path: str, facts: NoteFacts) -> bool:
-    """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note not promoted, or unreadable
-    frontmatter (fail closed)."""
-    return facts.state != "ok" or facts.delegate_source or (rel_path.startswith(FROM_AGENTS) and not facts.promoted)
+    """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note (in any letter case, as
+    :func:`under_from_agents` and :func:`holds_unaccepted` read it) not promoted, or unreadable frontmatter (fail
+    closed)."""
+    return facts.state != "ok" or facts.delegate_source or (under_from_agents(rel_path) and not facts.promoted)
+
+
+def under_from_agents(rel_path: str) -> bool:
+    """Whether the vault-relative ``rel_path`` is under :data:`FROM_AGENTS` (case-insensitive)."""
+    return rel_path.casefold().startswith(FROM_AGENTS)
+
+
+def holds_unaccepted(rel_path: str, facts: NoteFacts) -> bool:
+    """``Label.unaccepted``: a note under :data:`FROM_AGENTS` that isn't accepted, or whose frontmatter can't be
+    read (fail closed). Anything but a stored ``accepted`` of exactly True counts as not accepted."""
+    if not under_from_agents(rel_path):
+        return False
+    return facts.state != "ok" or facts.accepted is not True
 
 
 def _level(level: CeilingLevel) -> int:
     return CEILING_LEVELS.index(level)
 
 
+def _first_ceiling(rules: tuple[CeilingRule, ...], rel: str, kind: str | None) -> tuple[bool, CeilingLevel]:
+    """Whether an entry matches ``rel`` as spelled, and the lowest ceiling among the first that does and the
+    entries before it that name ``rel`` in another spelling, or a folder above it (R15, R16)."""
+    lowest: CeilingLevel = CEILING_LEVELS[-1]
+    for rule in rules:
+        if rule.takes(kind) and covers(rule.glob, rel):
+            lowest = min(lowest, rule.ceiling, key=_level)
+            if rule.matches(rel, kind):
+                return True, lowest
+    return False, lowest
+
+
 def folder_ceiling(policy: Policy, rel: str, kind: str | None) -> CeilingLevel:
     """The widest scope a note at ``rel`` with frontmatter ``kind`` may have, before private/local-only.
 
     The engine's first matching entry (``none`` when none matches), lowered to
-    the overlay's first matching entry when there is one.
+    the overlay's first matching entry when there is one. An entry that names
+    ``rel`` only in another spelling, or a folder above it, can lower the
+    ceiling, never set it.
     """
-    engine = next((r for r in policy.federation_ceilings if r.matches(rel, kind)), None)
-    if engine is None:
+    matched, engine = _first_ceiling(policy.federation_ceilings, rel, kind)
+    if not matched:
         return "none"
-    narrowed = next((r for r in policy.federation_ceilings_overlay if r.matches(rel, kind)), None)
-    if narrowed is not None and _level(narrowed.ceiling) < _level(engine.ceiling):
-        return narrowed.ceiling
-    return engine.ceiling
+    return min(engine, _first_ceiling(policy.federation_ceilings_overlay, rel, kind)[1], key=_level)
 
 
 def cap_scope(scope: FederationScope, ceiling: CeilingLevel) -> FederationScope:
@@ -1320,7 +1540,23 @@ def scope_admits(scope: FederationScope, principal: str) -> bool:
 
 
 def first_default(policy: Policy, rel: str) -> ScopeDefault | None:
-    return next((d for d in policy.federation_defaults if glob_match(d.glob, rel)), None)
+    """The ``federation_defaults`` entry that decides ``rel``: the first that names it, if it does so as spelled.
+    One that names it only in another spelling, or only names a folder above it, gives it no scope, and no later,
+    wider entry does either (R15, R16)."""
+    first = next((d for d in policy.federation_defaults if covers(d.glob, rel)), None)
+    return first if first is not None and glob_match(first.glob, rel) else None
+
+
+def path_visibility(policy: Policy, rel: str) -> Visibility | None:
+    """What ``visibility_defaults`` gives ``rel``: the first entry that matches, a private one in any spelling or
+    under a path it names, and a ``normal`` one only as spelled (R15, R16). None when none does."""
+    for glob, value in policy.visibility_defaults:
+        if value == "normal":
+            if glob_match(glob, rel):
+                return "normal"
+        elif covers(glob, rel):  # fail closed for a hand-built Policy carrying an odd value
+            return "private"
+    return None
 
 
 def _federation(
@@ -1343,10 +1579,8 @@ def _federation(
 def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
     """The policy half of :func:`classify`. Pure."""
     rel = rel_path
-    local_only = (_any(policy.local_only_always, rel) and not _any(policy.sync_allow, rel)) or _any(
-        policy.local_only, rel
-    )
-    shared_by_path = _any(policy.shared_files, rel)
+    local_only = _plumbing(policy, rel) or any_covers(policy.local_only, rel)
+    shared_by_path = any_covers(policy.shared_files, rel)
 
     if facts.state != "ok":
         return Label(
@@ -1359,23 +1593,19 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
             warnings=("file-unreadable",) if facts.state == "unreadable" else ("frontmatter-unparseable",),
             shared_source=True,
             delegate_source=True,
+            unaccepted=holds_unaccepted(rel, facts),
         )
 
     visibility: Visibility
     source: VisibilitySource
-    if _any(policy.visibility_forced_private, rel):
+    if any_covers(policy.visibility_forced_private, rel):
         # Before the frontmatter: a file here can't label itself normal (a lab experiment's outputs).
         visibility, source = "private", "forced"
     elif facts.visibility is not None:
         visibility, source = facts.visibility, "frontmatter"
     else:
-        match = next((v for g, v in policy.visibility_defaults if glob_match(g, rel)), None)
-        if match is None:
-            visibility, source = "normal", "default"
-        else:
-            # Fail-closed for a hand-built Policy carrying an odd value.
-            visibility = "normal" if match == "normal" else "private"
-            source = "path_default"
+        by_path = path_visibility(policy, rel)
+        visibility, source = ("normal", "default") if by_path is None else (by_path, "path_default")
 
     warnings = list(facts.warnings)
     declared = facts.declared
@@ -1408,6 +1638,7 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
         delegate_source=by_delegate,
         delegate_scope=facts.delegate_scope,
         delegate_author=facts.delegate_author,
+        unaccepted=holds_unaccepted(rel, facts),
     )
 
 
@@ -1444,7 +1675,8 @@ def read_head(path: Path) -> tuple[str | None, bool]:
 
     Text is :func:`decode_head` of a markdown (``.md``) file. A non-markdown or
     missing file gives ``(None, False)`` (path defaults only); any other
-    failure on an existing ``.md`` (permission, a directory named ``x.md``)
+    failure on an existing ``.md`` (permission, anything but a regular file,
+    such as a directory named ``x.md``)
     gives ``(None, True)``, which ``classify`` treats as private. Every reader
     of vault files labels through this (or :func:`decode_head` on bytes it
     already read), so they all label a file the same way.
@@ -1452,7 +1684,7 @@ def read_head(path: Path) -> tuple[str | None, bool]:
     if path.suffix.lower() != ".md":
         return None, False
     try:
-        with path.open("rb") as fh:
+        with safe_write.open_read(path, follow_symlinks=True) as fh:
             data = fh.read(HEAD_BYTES)
     except FileNotFoundError:
         return None, False
@@ -1473,9 +1705,9 @@ def label_file(vault: Path, rel: str, policy: Policy) -> Label:
 def _on_disk_case(root: Path, parts: tuple[str, ...]) -> tuple[str, ...]:
     """``parts`` with each existing component spelled as its directory entry.
 
-    An exact entry name wins; otherwise a unique case-insensitive match is
-    taken (a case-insensitive disk opens it under either spelling). From the
-    first component that doesn't exist on, the rest stays as typed.
+    An exact entry name wins; otherwise a unique match in another letter case
+    or Unicode form is taken (such a disk opens it under either spelling). From
+    the first component that doesn't exist on, the rest stays as typed.
     """
     out: list[str] = []
     cur = root
@@ -1488,7 +1720,7 @@ def _on_disk_case(root: Path, parts: tuple[str, ...]) -> tuple[str, ...]:
         if part in names:
             real = part
         else:
-            folded = [n for n in names if n.casefold() == part.casefold()]
+            folded = [n for n in names if fold_path(n) == fold_path(part)]
             if len(folded) != 1:
                 return (*out, *parts[i:])
             real = folded[0]
@@ -1509,8 +1741,8 @@ def normalize_rel(vault: Path, path: str | Path) -> str:
     even when the symlink is absent. Raises ``ValueError`` for a path outside
     the vault or the vault root itself.
 
-    Glob matching (``classify``) is case-sensitive, so whether a file such as
-    ``.ENV`` matches ``.env*`` depends on its canonical on-disk name.
+    A rule that lets a file out matches only this spelling; one that keeps it
+    in matches any (R15), and what is under a path it names (R16).
     """
     p = Path(path)
     if str(path) == "":
@@ -1540,10 +1772,16 @@ def reads_any(reader: str) -> bool:
     return reader in FULL_READERS or reader == ELSEWHERE_READER or delegate_id(reader) is not None
 
 
+def agent_text(rel_path: str) -> bool:
+    """Whether the vault-relative ``rel_path`` is in the agent text folder (:data:`AGENT_TEXT_PREFIX`, any case)."""
+    return (rel_path.casefold().rstrip("/") + "/").startswith(AGENT_TEXT_PREFIX)
+
+
 def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     """Whether ``reader`` may see the labelled file at all (spec §4.1; #550 §4.1).
 
-    ``owner`` and ``autonomous`` see every file (labelled); every
+    ``owner`` sees every file (labelled), and ``autonomous`` every file but an
+    agent's note the owner hasn't accepted (``Label.unaccepted``); every
     ``agent:<principal>`` reader sees nothing. A ``delegate:<id>`` listed in
     ``policy`` sees a file that isn't local-only, and a private one only with
     ``include_private``; never a path in :data:`DELEGATE_NEVER` (the phone
@@ -1570,16 +1808,20 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     (``local_only.always``), the phone inbox, a shared-in note or an agent's
     unpromoted text: everything the owner sees, less those.
     """
+    if label.unaccepted and reader == "autonomous":
+        return False
+    if reader != "owner" and agent_text(label.path):
+        return False
     if reader in FULL_READERS:
         return True
     if label.delegate_source:
         return False
     if reader == ELSEWHERE_READER:
-        return not (label.local_only or label.shared_source or _any(DELEGATE_NEVER, label.path)) and (
+        return not (label.local_only or label.shared_source or any_covers(DELEGATE_NEVER, label.path)) and (
             label.visibility == "normal"
         )
     rule = policy.delegate(reader) if policy is not None else None
-    if rule is None or label.shared_source or _any(DELEGATE_NEVER, label.path) or never_matches(rule, label.path):
+    if rule is None or label.shared_source or any_covers(DELEGATE_NEVER, label.path) or never_matches(rule, label.path):
         return False
     if label.local_only and not (rule.owner and not _plumbing(policy, label.path)):
         return False
@@ -1593,7 +1835,7 @@ def _plumbing(policy: Policy | None, rel: str) -> bool:
     even the owner's own agent never sees; a path the owner's overlay keeps home (``local_only_add``) isn't."""
     if policy is None:
         return True
-    return _any(policy.local_only_always, rel) and not _any(policy.sync_allow, rel)
+    return any_covers(policy.local_only_always, rel) and not any_match(policy.sync_allow, rel)
 
 
 def surface_class(policy: Policy, surface: str) -> SurfaceClass:

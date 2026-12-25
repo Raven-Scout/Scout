@@ -29,7 +29,7 @@ struct MenuBarIconTests {
         #expect(safety != MenuBarIcon.symbolName(for: .paused))
         #expect(safety != MenuBarIcon.symbolName(for: .ready))
         // An error-toned skip never wears the routine pause icon.
-        #expect(MenuBarIcon.symbolName(for: .agentNotAllowed) != MenuBarIcon.symbolName(for: .skipped))
+        #expect(MenuBarIcon.symbolName(for: .agentCouldNotStart) != MenuBarIcon.symbolName(for: .skipped))
     }
 
     @Test func badgedImageIsATemplateTheSizeOfTheBaseSymbol() throws {

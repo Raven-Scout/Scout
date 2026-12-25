@@ -177,8 +177,7 @@ nonisolated enum HealthPlainWords {
                                        line: "The run still happened. Claude can find the setting that is wrong.",
                                        offer: .fixWithClaude),
         "agent_runtime.refused": Form(title: "Runs are being skipped because Scout won't use the AI tool set for them",
-                                      line: "Scout couldn't confirm that tool keeps your notes private. Claude can find out why.",
-                                      offer: .fixWithClaude),
+                                      line: "Claude can find out why.", offer: .fixWithClaude),
 
         // Scout's instructions, against the version Scout tests (#929).
         "brain.drift": Form(title: "Much of what your runs follow was changed in place, so Scout's tests don't cover it",
@@ -256,6 +255,45 @@ nonisolated enum HealthPlainWords {
                                       line: "Claude can find out why it isn't updating.", offer: .fixWithClaude),
     ]
 
+    /// What `agent_runtime.refused` says for each reason the engine gives (`cause`: its refusal codes).
+    /// A reason not listed, or none (an older engine or run script), gets the finding's own row, which
+    /// doesn't guess at one.
+    static let refusals: [String: Form] = {
+        let unproven = Form(title: "Runs are being skipped because Scout won't use the AI tool set for them",
+                            line: "Scout couldn't confirm that tool keeps your notes private. Claude can find out why.",
+                            offer: .fixWithClaude)
+        return [
+            "tier_too_low": unproven,
+            "vault_agent_config": unproven,
+            "restrict_tools_unenforceable": unproven,
+            "local_only_unenforced": unproven,
+            // The engine has one code for a server that didn't answer and for wrong settings.
+            "endpoint_unavailable": Form(title: "Runs are being skipped because Scout couldn't reach the model on this Mac",
+                                         line: "Its server didn't answer, or its settings are wrong. Nothing was sent to another model. Start the server, or Claude can check the settings.",
+                                         offer: .fixWithClaude),
+            "model_not_local": Form(title: "Runs are being skipped because the model set for them may not run on this Mac",
+                                    line: "Its server didn't confirm that it runs the model itself, so Scout didn't send it your notes. Claude can help you pick one that runs here.",
+                                    offer: .fixWithClaude),
+            "local_target_changed": Form(title: "Runs are being skipped because a setting names another local model or server than the one you agreed to",
+                                         line: "Your notes weren't sent to it. Claude can find the setting.",
+                                         offer: .fixWithClaude),
+            "local_settings_conflict": Form(title: "Runs are being skipped because Claude Code's own settings name another model or server",
+                                            line: "They could send your notes there, so Scout didn't start. If Scout couldn't read the settings, it stops too. Claude can find the setting.",
+                                            offer: .fixWithClaude),
+            "provider_not_consented": Form(title: "Runs are being skipped because you haven't agreed to let the AI tool set for them read your notes",
+                                           line: "Your notes weren't sent to it. Claude can show you how to agree, or switch those runs back to Claude Code.",
+                                           offer: .fixWithClaude),
+            "local_unresolved": Form(title: "Runs are being skipped because Scout couldn't tell which AI model is set for them",
+                                     line: "It may be the one on this Mac, so Scout didn't use Claude Code instead. Claude can check the setting, and whether Scout needs an update.",
+                                     offer: .fixWithClaude),
+            "sandbox_not_enforced": Form(title: "Runs are being skipped because write protection wasn't on",
+                                         line: "The AI tool set for them only runs with it. Write protection is set in Settings.",
+                                         offer: .openSettings),
+            "mode_needs_connectors": Form(title: "Runs are being skipped because they may need your claude.ai connectors, which only Claude Code can read",
+                                          line: "Claude can switch those runs back to Claude Code.", offer: .fixWithClaude),
+        ]
+    }()
+
     /// The engine's own warnings (its install check), by the kind `issueKind` gives them.
     static let issues: [String: Form] = [
         "privacy.script-raw-kb-read": Form(title: "{n} helper scripts read your notes without Scout's privacy labels",
@@ -287,6 +325,8 @@ nonisolated enum HealthPlainWords {
                                       line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
         "doctor.protection": Form(title: "Scout's protection for scheduled runs needs a look",
                                   line: "Write protection and privacy checks are set in Settings.", offer: .openSettings),
+        "doctor.no-history": Form(title: "Your Scout folder keeps no history of changes",
+                                  line: "Apple's free developer tools were probably missing when Scout set the folder up. Once they're installed, Scout can start the history. How is under Technical details."),
         "doctor.leftover-backup": Form(title: "An update left a backup copy of one of your run scripts behind",
                                        line: "Nothing is broken. It can go once you've checked you don't need it."),
         // The engine's run-health check itself failed: what failed is under Technical details.
@@ -309,6 +349,7 @@ nonisolated enum HealthPlainWords {
         ("", ["scheduled runs are skipped until"], "doctor.protection-off"),
         ("run sandbox", [], "doctor.protection"),
         ("the last scheduled run ran without the write sandbox", [], "doctor.protection"),
+        ("the scout folder keeps no history", [], "doctor.no-history"),
         ("runner backup present:", [], "doctor.leftover-backup"),
         ("run health could not be evaluated", [], "health.unavailable"),
     ]
@@ -332,6 +373,7 @@ nonisolated enum HealthPlainWords {
         "privacy.runner_no_reader": "privacy.runner-no-reader",
         "gates.probe": "doctor.protection-off",
         "sandbox.status": "doctor.protection",
+        "install.vault_history": "doctor.no-history",
         "install.runner_backup": "doctor.leftover-backup",
     ]
 
@@ -422,6 +464,10 @@ nonisolated enum HealthPlainWords {
                 var words = fill(form, count: leadingCount(finding.summary), findingID: finding.id)
                 if vaultWords, let line = words.line { words.line = "They contained words from your notes. \(line)" }
                 return words
+            }
+        case "agent_runtime.refused":
+            if let form = finding.cause.flatMap({ refusals[$0] }) {
+                return fill(form, count: leadingCount(finding.summary), findingID: finding.id)
             }
         case "scheduler.stalled":
             let title = RunLedgerTime.parse(finding.since).map {

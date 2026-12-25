@@ -1,6 +1,6 @@
 [project]
 name = "scout-engine"
-version = "0.18.37"
+version = "0.18.40"
 description = "Scout engine: CLI, hooks, runners, and Python library for the Scout productivity system."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -11,7 +11,8 @@ dependencies = [
     # typer 0.29 depends on pydantic and imports it while parsing options, which
     # adds about 125 modules to every scoutctl call (tests/perf/test_startup.py).
     "typer>=0.12,<0.29",
-    "pyyaml>=6.0",
+    # One known version of YAML's merge rules. Note headers and privacy settings may not use merge keys at all.
+    "pyyaml>=6.0.5",
     "jinja2>=3.1",
     "python-ulid>=2.2",
     "rich>=13.7",
@@ -29,7 +30,13 @@ full = [
 relate = [
     "relate-db>=1.3,<1.4",
 ]
+# `scoutctl mcp serve` with `sign_in` in its accounts file: checks a hosted provider's access tokens
+# (scout.mcp_sign_in). Only a server that signs people in needs it.
+sign-in = [
+    "pyjwt[crypto]>=2.15,<3",
+]
 dev = [
+    "pyjwt[crypto]>=2.15,<3",
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "pytest-xdist>=3.5",
@@ -63,11 +70,30 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "scout/cli.py" = ["B008"]
 "scout/wishlist/cli.py" = ["B008"]
 "scout/lab/cli.py" = ["B008"]
+"scout/replay/cli.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"
 strict = false
 warn_unused_ignores = true
+
+# Strict checking, module by module, starting with new code (#943). Never globally: add a module here once
+# `mypy scout` passes with it listed. These are `--strict`'s per-module flags spelled out: `strict = true` in an
+# override switches strict on for every module (mypy 2.4), and its global-only flags (warn_unused_configs,
+# warn_redundant_casts) can't be set per module.
+[[tool.mypy.overrides]]
+module = ["scout.typed_config"]
+disallow_any_generics = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+warn_return_any = true
+no_implicit_reexport = true
+strict_equality = true
+extra_checks = true
 
 # Textual is in the [full] extras, not [dev]. CI lint runs in a [dev]-only
 # environment to keep that job lean, so its mypy invocation cannot resolve

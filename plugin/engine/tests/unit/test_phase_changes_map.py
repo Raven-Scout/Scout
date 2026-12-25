@@ -211,8 +211,8 @@ def test_governance_routes_to_the_pending_folder(rel: str) -> None:
 
 
 def test_dm_sent_recorded_only_after_an_owner_dm_send() -> None:
-    (section,) = parse_phase_file(PRIVACY)
-    assert section.requires is None  # every mode sends through this step
+    (section,) = [s for s in parse_phase_file(PRIVACY) if "engagement record dm-sent" in s.body]
+    assert section.requires is None and section.mode == []  # every mode sends through this step
     body = section.body
     assert "scripts/scoutctl engagement record dm-sent --surface slack-dm --ref <ts>" in body
     assert "only then" in body

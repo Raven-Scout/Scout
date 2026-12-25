@@ -86,6 +86,8 @@ _SCOUT_RUN_T0=""
 # Set by scout_prepare_session and scout_record_skip for this run's ledger row and its wrapper (#922): never
 # taken from whatever started the runner.
 unset SCOUT_LOGIN_REFRESH SCOUT_PRE_SESSION_HOOKS SCOUT_HOOK_TIMEOUTS
+# The brain file this run's session was given and the plugin version (#930), from scout_prepare_session; the same.
+unset SCOUT_BRAIN_SHA256 SCOUT_BRAIN_BYTES SCOUT_PLUGIN_VERSION
 
 # scoutctl takes this same lock (bootstrap install|upgrade|resolve, connectors
 # custom add|remove — engine/scout/scripts/bootstrap_lock.py), so this file
@@ -170,6 +172,22 @@ LOCK_PID=""
 SCOUT_LOCK_STALLED=0
 SCOUT_LOCK_SESSION_PIDS=""
 
+# scout_session_refused: whether `agent-runtime exec` refused the run (exit 3 and its own `<code>: <reason>`
+# line) before any session started: a model server that stopped, or a setting that changed, since the runner's
+# check. Called once, after the session step. The run is then a skip with that reason, as if the check had
+# refused it: EXIT_CODE goes to 0, so the budget check doesn't back off from it as from a failure. Every step
+# after the session still runs, the integrity check too. `exec` writes its "Scout agent start" line just before it
+# starts the CLI, after its last refusal: a log with that line had a session, so its exit 3 and whatever it printed
+# are a failure, and so is a refusal of its retry. claude-code has no such check and is never judged here.
+scout_session_refused() {
+    [ "${EXIT_CODE:-0}" -eq 3 ] && [ "${SCOUT_AGENT_RUNTIME:-claude-code}" != "claude-code" ] || return 0
+    grep -qE '^=== (Scout agent start: |Claude retry attempt )' "$LOG_FILE" 2>/dev/null && return 0
+    grep -qE '^\[scout:agent-runtime\] [a-z][a-z0-9_]*: ' "$LOG_FILE" 2>/dev/null || return 0
+    echo "=== agent runtime $SCOUT_AGENT_RUNTIME refused before any session started (see above) — skipping this run ===" >> "$LOG_FILE"
+    SCOUT_RUN_OUTCOME=skipped_runtime
+    EXIT_CODE=0
+}
+
 # A deliberate skip still records how the run ended (#401). Without a row in
 # .scout-logs/run-outcomes.jsonl, `scoutctl health` reads the fired slot as
 # silent (slot.fired_silent) for a run that was skipped on purpose.
@@ -186,6 +204,86 @@ scout_record_skip() {
     if [ -x "$outcome_sh" ]; then
         scout_step outcome "$outcome_sh" record "$MODE" 0 "$RUN_START" "$LOG_FILE" "$1" >> "$LOG_FILE" 2>&1 || true
     fi
+}
+
+# ----- a slot set to a model on this machine --------------------------------
+# When the runner can't resolve a run's agent runtime it runs on claude-code, which is billed and sends the
+# vault to Anthropic. For a slot the owner set to a local model that would be a silent switch, so such a run is
+# skipped instead. The engine can't be asked: an older one doesn't know the id, and the config may be what it
+# couldn't read. So this reads the names as text.
+
+# _scout_yaml_child <file> <parent> <key>: the text of `key:` under `parent:`, bare; nothing when it isn't there.
+_scout_yaml_child() {
+    awk -v parent="$2" -v want="$3" '
+        function bare(t) { sub(/[ \t]#.*$/, "", t); gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", t); return t }
+        /^[ \t]*(#|\r?$)/ { next }
+        {
+            match($0, /^[ \t]*/); ind = RLENGTH; rest = substr($0, ind + 1)
+            name = rest; sub(/[ \t]*:.*$/, "", name); name = bare(name)
+            if (inside && ind <= pind) inside = 0
+            if (!inside && name == parent && rest ~ /:/) {
+                inside = 1; pind = ind
+                if (match(rest, "[{,][ \t]*[\"\047]?" want "[\"\047]?[ \t]*:")) {
+                    v = substr(rest, RSTART + RLENGTH); sub(/[,}].*$/, "", v); print bare(v); exit
+                }
+                next
+            }
+            if (inside && name == want) { v = rest; sub(/^[^:]*:/, "", v); print bare(v); exit }
+        }' "$1"
+}
+
+# scout_may_run_local: 0 when this vault may have a run on a local model: the owner's consent record holds one for
+# it, or the record is there and can't be read (consent.may_run_local in the engine answers the same way).
+scout_may_run_local() {
+    local record="${HOME:-}/.local/state/scout/provider-consent.json" answer
+    [ -e "$record" ] || return 1
+    answer="$(python3 -I -S - "$record" "$SCOUT_DIR" 2>/dev/null <<'PY'
+import json, os, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+entry = data["vaults"].get(os.path.realpath(sys.argv[2]), {}) if data["schema"] == 1 else None
+print("yes" if "local" in entry.get("providers", {}) else "no")
+PY
+    )" || return 0
+    [ "$answer" != no ]
+}
+
+# scout_skip_unresolved_local <SCOUT_AGENT_RUNTIME as the run was started with>: records the skip and ends the
+# run when it was meant for a local model; returns when it wasn't, and the runner goes on to claude-code.
+#
+# Meant for one: the name set for it (the environment, the slot, then agent_runtimes.default, as the engine
+# looks) reads like claude-code-local, a typo in it included. When no name can be read, or it is like no
+# runtime's, the owner's consent record decides: with a local model consented to for this vault, this may be its
+# slot, so it is skipped; without one, no local run was ever allowed here, and the runner does what it always did.
+# No name read isn't the same as none set: this reads lines, not YAML (a merge key, a value on the next line).
+scout_skip_unresolved_local() {
+    local name="$1" unread=""
+    local schedule="$SCOUT_DIR/.scout-state/schedule.yaml" config="$SCOUT_DIR/scout-config.yaml"
+    if [ -z "$name" ] && [ -e "$schedule" ]; then
+        name="$(_scout_yaml_child "$schedule" "$MODE" agent_runtime 2>/dev/null)" || unread=1
+        # The slot's own line isn't there, but a local model is named somewhere in the file: maybe for this slot.
+        if [ -z "$name" ] && grep -qiE 'claude[-_]?code[-_]?loc' "$schedule" 2>/dev/null; then unread=1; fi
+    fi
+    if [ -z "$name" ] && [ -e "$config" ]; then
+        name="$(_scout_yaml_child "$config" agent_runtimes default 2>/dev/null)" || unread=1
+    fi
+    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+    case "$name" in
+        *loc*) SCOUT_AGENT_RUNTIME=claude-code-local ;;
+        claude-code | claude_code | claudecode | claude | anti* | agy* | codex* | gemini*)
+            if [ -z "$unread" ] || ! scout_may_run_local; then return 0; fi
+            SCOUT_AGENT_RUNTIME=""
+            ;;
+        *)
+            scout_may_run_local || return 0
+            SCOUT_AGENT_RUNTIME=""
+            ;;
+    esac
+    export SCOUT_AGENT_RUNTIME
+    echo "[scout:agent-runtime] local_unresolved: this slot is set to a model on this machine, or may be, and its agent runtime couldn't be resolved (see above). Skipping this run instead of moving it to Claude Code" >> "$LOG_FILE"
+    scout_record_skip skipped_runtime
+    exit 0
 }
 
 # ----- run events (#941) ----------------------------------------------------
@@ -1009,6 +1107,9 @@ _scout_lease_release() {
 # rejects the login, only today's action-items file is made. Sets and exports, for the run's ledger row:
 #   SCOUT_PRE_SESSION_HOOKS  ran | skipped_sign_in | failed (run-start failed: the hooks ran untimed)
 #   SCOUT_HOOK_TIMEOUTS      the hooks stopped at their budget, comma-separated (usually empty)
+#   SCOUT_BRAIN_SHA256, SCOUT_BRAIN_BYTES, SCOUT_PLUGIN_VERSION
+#                            the brain file the session is about to read, and the plugin version (#930);
+#                            left unset by an older engine, a run-start that failed or a file it couldn't read
 # and SCOUT_LOGIN_REFRESH when the check refreshed the login, so the wrapper doesn't do it again.
 # What `run-start` exiting means:
 #   0 with a `hooks=` line   done
@@ -1033,6 +1134,10 @@ scout_prepare_session() {
             case "$_SCOUT_RS_LOGIN" in
                 ok | rejected | failed | timed_out) export SCOUT_LOGIN_REFRESH="$_SCOUT_RS_LOGIN" ;;
             esac
+            if [ -n "$_SCOUT_RS_BRAIN_SHA256" ]; then
+                export SCOUT_BRAIN_SHA256="$_SCOUT_RS_BRAIN_SHA256" SCOUT_BRAIN_BYTES="$_SCOUT_RS_BRAIN_BYTES"
+                export SCOUT_PLUGIN_VERSION="$_SCOUT_RS_PLUGIN_VERSION"
+            fi
             ;;
         1)
             echo "=== Pre-session hooks: this engine has no \`scoutctl run-start\` — running them untimed ===" >> "$LOG_FILE"
@@ -1074,11 +1179,13 @@ scout_materialize_today() {
 }
 
 # `scoutctl run-start <step> …`, its stderr to the run log. Sets _SCOUT_RS_RC (2 when there is no scoutctl,
-# as an engine without the command says) and the stdout lines' values: _SCOUT_RS_LOGIN, _SCOUT_RS_HOOKS and
-# _SCOUT_RS_TIMEOUTS (hook names only, run_start.HOOK_NAMES: anything else is dropped).
+# as an engine without the command says) and the stdout lines' values: _SCOUT_RS_LOGIN, _SCOUT_RS_HOOKS,
+# _SCOUT_RS_TIMEOUTS (hook names only, run_start.HOOK_NAMES: anything else is dropped), _SCOUT_RS_BRAIN_SHA256,
+# _SCOUT_RS_BRAIN_BYTES and _SCOUT_RS_PLUGIN_VERSION (run-outcome.sh checks their shapes).
 _scout_run_start() {
     local out="" line
     _SCOUT_RS_RC=2 _SCOUT_RS_LOGIN="" _SCOUT_RS_HOOKS="" _SCOUT_RS_TIMEOUTS=""
+    _SCOUT_RS_BRAIN_SHA256="" _SCOUT_RS_BRAIN_BYTES="" _SCOUT_RS_PLUGIN_VERSION=""
     if [ -x "${SCOUTCTL_BIN:-}" ]; then
         _SCOUT_RS_RC=0
         out="$("$SCOUTCTL_BIN" run-start "$@" </dev/null 2>>"$LOG_FILE")" || _SCOUT_RS_RC=$?
@@ -1088,6 +1195,9 @@ _scout_run_start() {
             login=*) _SCOUT_RS_LOGIN="${line#login=}" ;;
             hooks=*) _SCOUT_RS_HOOKS="${line#hooks=}" ;;
             hook_timeouts=*) _SCOUT_RS_TIMEOUTS="${line#hook_timeouts=}" ;;
+            brain_sha256=*) _SCOUT_RS_BRAIN_SHA256="${line#brain_sha256=}" ;;
+            brain_bytes=*) _SCOUT_RS_BRAIN_BYTES="${line#brain_bytes=}" ;;
+            plugin_version=*) _SCOUT_RS_PLUGIN_VERSION="${line#plugin_version=}" ;;
         esac
     done <<<"$out"
     case "$_SCOUT_RS_TIMEOUTS" in *[!a-z_,]*) _SCOUT_RS_TIMEOUTS="" ;; esac

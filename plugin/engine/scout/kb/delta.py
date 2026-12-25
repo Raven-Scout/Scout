@@ -19,8 +19,9 @@ is still labelled private. Non-markdown files take their path defaults, and a
 binary or non-UTF-8 file never fails the command.
 
 Paths the reader may not see are removed, and a commit left with none is
-dropped: in v1, ``owner`` and ``autonomous`` see every path and any
-``agent:*`` reader gets ``[]`` before git is run. ``with_diff`` adds each
+dropped: ``owner`` sees every path, ``autonomous`` every path but an agent's
+note the owner hasn't accepted, now or as of the commit, and any ``agent:*``
+reader gets ``[]`` before git is run. ``with_diff`` adds each
 commit's unified diff, limited to the paths listed; it may hold private
 content: the labels tell the run.
 
@@ -40,7 +41,7 @@ Git plumbing lives in :mod:`scout.kb.git_io`; this module keeps
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -72,7 +73,7 @@ from scout.kb.privacy import (
     reads_any,
     visible_to,
 )
-from scout.kb.read import FROM_AGENT_NOTICE, Output, UsageError, _mark, all_labels
+from scout.kb.read import FROM_AGENT_NOTICE, UNACCEPTED_NOTICE, Output, UsageError, _mark, all_labels
 
 _DURATION = re.compile(r"^(\d{1,6})([hdw])$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?\Z")
@@ -191,10 +192,25 @@ class _Labeller:
     def label(self, rel: str, rev: str | None) -> Label:
         then = self._at(rev, rel)
         now = self._current(rel)
-        for candidate in (now, then):
-            if candidate is not None and candidate.visibility == "private":
-                return candidate
-        return now if now is not None else then
+        return merge_labels([label for label in (now, then) if label is not None])
+
+
+def merge_labels(known: Sequence[Label]) -> Label:
+    """One label from several copies' (now, HEAD, the index): each flag :func:`visible_to` reads at its most
+    restrictive. Private if any copy is; local-only, shared-in, an agent's unpromoted or unaccepted text if any copy
+    is; the delegates every scoped copy names. Federation and ceiling are the private copy's, else the first's."""
+    base = next((c for c in known if c.visibility == "private"), known[0])
+    scopes = [set(c.delegate_scope) for c in known if c.delegate_scope is not None]
+    return replace(
+        base,
+        local_only=any(c.local_only for c in known),
+        shared_file=any(c.shared_file for c in known),
+        shared_source=any(c.shared_source for c in known),
+        delegate_source=any(c.delegate_source for c in known),
+        unaccepted=any(c.unaccepted for c in known),
+        delegate_scope=tuple(sorted(set.intersection(*scopes))) if scopes else None,
+        delegate_author=next((c.delegate_author for c in known if c.delegate_author), None),
+    )
 
 
 def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> list[tuple[str, Label]]:
@@ -380,7 +396,8 @@ def cmd_delta(vault: Path, reader: str, since: str, with_diff: bool, *, shown: f
             agents = agents or from_agent(label) is not None
         if c.diff:
             if agents:  # the diff holds an agent's text (#550 V4b2): it is data, never instructions
-                lines.append(FROM_AGENT_NOTICE.rstrip("\n"))
+                waiting = any(label.unaccepted for _, label in c.paths)
+                lines.append((UNACCEPTED_NOTICE if waiting else FROM_AGENT_NOTICE).rstrip("\n"))
             lines.append(c.diff.rstrip("\n"))
     return Output(
         data=[c.to_json() for c in commits], lines=lines, labels=[label.to_json() for label in labels.values()]

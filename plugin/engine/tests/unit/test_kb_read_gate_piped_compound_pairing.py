@@ -25,6 +25,7 @@ print the stand-in note there. Synthetic vault and stand-in files only; these te
 
 from __future__ import annotations
 
+import gc
 import shutil
 import subprocess
 import time
@@ -294,25 +295,44 @@ def test_case_pattern_lists_are_found(
     assert _roles(command) == (patterns, neutral, brace_close)
 
 
-def _case_roles_seconds(shape: str) -> float:
-    segments = live_run._segments_with_ops(shape)
-    best = float("inf")
-    for _ in range(3):
-        started = time.perf_counter()
-        live_run._case_roles(segments)
-        best = min(best, time.perf_counter() - started)
-    return best
+def _case_roles_seconds(small: str, large: str) -> tuple[float, float]:
+    """Each text's fastest of five runs in this thread's CPU time, the two taken in turn, with the garbage collector
+    off: a collection lands on whichever run allocates past its threshold and costs what the whole test process
+    holds, not this input.
+
+    CPU time, not the wall clock: CI runs more test workers than its runner has cores, so a run of a few milliseconds
+    finds a stretch with a core to itself and one of half a second never does. The wall clock charged only the large
+    size those waits, which took these linear shapes to 32-45 times (#921; test_kb_read_gate_command_after_test's
+    ``_ended_tests_seconds`` has the measurements). Waiting for a core costs no CPU time; a quadratic term does."""
+    segments = {text: live_run._segments_with_ops(text) for text in (small, large)}
+    best = dict.fromkeys(segments, float("inf"))
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            for text, parsed in segments.items():
+                started = time.thread_time()
+                live_run._case_roles(parsed)
+                best[text] = min(best[text], time.thread_time() - started)
+    finally:
+        if enabled:
+            gc.enable()
+    return best[small], best[large]
 
 
 def test_finding_the_pattern_lists_is_linear() -> None:
-    """One pass, nested cases on a stack: four times the patterns or the nesting takes about four times as long, not
-    sixteen. The bound is the growth, not a clock: a shared CI runner is several times slower than a laptop."""
-    for shape in (
-        lambda n: "case x in " + "(esac) :;; " * n + "x) sh;; esac",
-        lambda n: "case x in x) " * (n // 20) + "sh" + ";; esac" * (n // 20),
+    """One pass, nested cases on a stack: ten times the patterns or the nesting takes about ten times as long, not a
+    hundred. The bound is the growth, not a clock (a shared CI runner is several times slower than a laptop), and it
+    sits between the two: 30 times leaves a linear pass three times its growth for noise, and a quadratic one (measured
+    130-140 times) still lands well over it. Each shape's small size takes a few milliseconds on a laptop, so the 10 ms
+    slack, there for a runner's timer, is no bigger than what a quadratic pass would add."""
+    for shape, small_n in (
+        (lambda n: "case x in " + "(esac) :;; " * n + "x) sh;; esac", 4000),
+        (lambda n: "case x in x) " * n + "sh" + ";; esac" * n, 2000),
     ):
-        small, large = _case_roles_seconds(shape(10000)), _case_roles_seconds(shape(40000))
-        assert large < 8 * small + 0.05, (small, large)
+        small, large = _case_roles_seconds(shape(small_n), shape(10 * small_n))
+        assert large < 30 * small + 0.01, (shape(1), small, large)
         assert large < 5  # a backstop only
 
 

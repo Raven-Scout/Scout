@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -414,7 +415,7 @@ def test_a_call_that_never_gets_a_worker_is_told_busy_and_doesnt_run(
 
 def test_a_proposal_behind_a_stuck_one_is_told_busy(server: ms.ScoutMCP) -> None:
     server.busy_wait = 0.05
-    with server._lock, pytest.raises(ms._Busy):  # proposals still go one at a time
+    with server._proposal_lock(""), pytest.raises(ms._Busy):  # proposals still go one at a time
         with server._turn():
             pass
 
@@ -775,6 +776,30 @@ def test_head_health_has_no_body(live: tuple[str, int, list[str]]) -> None:
     resp = conn.getresponse()
     assert resp.status == 200 and resp.read() == b""
     conn.close()
+
+
+def test_the_request_log_shows_the_servers_own_routes(live: tuple[str, int, list[str]]) -> None:
+    host, port, lines = live
+    word = "word-7731"
+    for request, status, shown in (
+        (f"GET {ms.HEALTH}?x={word} HTTP/1.1", 200, f"GET {ms.HEALTH} 200"),
+        (f"GET {ms.ENDPOINT}?x={word} HTTP/1.1", 401, f"GET {ms.ENDPOINT} 401"),
+        (f"GET {ms.ENDPOINT}/{word} HTTP/1.1", 401, f"GET {ms.ENDPOINT}/… 401"),
+        (f"GET /{word}?x={word} HTTP/1.1", 404, "GET /… 404"),
+        (f"PUT {ms.ENDPOINT}/{word} HTTP/1.1", 501, f"PUT {ms.ENDPOINT}/… 501"),
+        (f"{word} {ms.ENDPOINT} HTTP/1.1", 501, f"? {ms.ENDPOINT} 501"),
+        (f"GET {ms.ENDPOINT}/{word} HTTP/9.9", 505, "? /… 505"),
+        (f"GET {ms.ENDPOINT}/{word} x HTTP/1.1", 400, "? /… 400"),
+        (f"{ms.ENDPOINT}/{word}", 400, "? /… 400"),
+    ):
+        del lines[:]
+        answer = b""
+        with socket.create_connection((host, port), timeout=60) as conn:
+            conn.sendall(f"{request}\r\nConnection: close\r\n\r\n".encode())
+            while more := conn.recv(4096):
+                answer += more
+        assert str(status).encode() in answer and word.encode() not in answer, request
+        assert lines == [f"{host} {shown}"], request
 
 
 # ----- the CLI ---------------------------------------------------------------------------

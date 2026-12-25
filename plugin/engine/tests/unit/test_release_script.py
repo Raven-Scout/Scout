@@ -1344,7 +1344,38 @@ def test_a_push_run_of_a_required_workflow_runs_its_suites_in_full(tmp_path):
         changes = workflows[name]["jobs"].get("changes")
         if changes is None:
             continue
-        # The `changes` job decides whether the suites run; nothing but these two scripts may decide it.
+        # The `changes` job decides whether the suites run; nothing but these two scripts may decide it. Two
+        # other steps of plugin-test's can't: `run` reads neither. The test below holds `macos` to every part, and
+        # `subjects` only narrows a pull request's macOS subset.
+        assert "steps.macos" not in changes["outputs"]["run"] and "steps.subjects" not in changes["outputs"]["run"]
         for step in changes["steps"]:
-            if "run" in step:
+            if "run" in step and (name, step.get("id")) not in {("plugin-test", "macos"), ("plugin-test", "subjects")}:
                 assert step["run"].startswith(allowed), (name, step["run"])
+
+
+def test_a_push_run_of_plugin_test_runs_every_part_of_the_suite_on_macos(tmp_path):
+    """macOS's jobs come from the `changes` job, so a push must always get exactly the parts that make up the
+    whole suite: with one missing, `plugin-test` would be green with tests that never ran on macOS."""
+    from tests._suite_parts import PARTS, part_of
+
+    jobs = _workflows()["plugin-test"]["jobs"]
+    (step,) = [s for s in jobs["changes"]["steps"] if s.get("id") == "macos"]
+    assert step == {"id": "macos", "run": ".github/scripts/macos-parts.sh"}
+    assert jobs["changes"]["outputs"]["macos_parts"] == "${{ steps.macos.outputs.parts }}"
+    matrix = jobs["test"]["strategy"]["matrix"]
+    assert matrix["os"] == ["macos-latest"]
+    assert matrix["part"] == "${{ fromJSON(needs.changes.outputs.macos_parts) }}"
+    assert "exclude" not in matrix
+
+    name, _, value = _gate_script(tmp_path, "macos-parts.sh").partition("=")
+    parts = json.loads(value)
+    assert name == "parts" and sorted(parts) == ["gate", "rest"] == sorted(PARTS)
+    # Together they are every test file: each is in one of the parts a push runs, by the rule pytest collects with.
+    tests = REAL_REPO / "plugin" / "engine" / "tests"
+    files = [p.relative_to(tests) for p in tests.rglob("test_*.py")]
+    assert len(files) > 500
+    assert {part_of(p) for p in files} == set(parts)
+    # Both pytest steps run the part the job is named for, and `plugin-test` waits for every one of these jobs.
+    runs = [s for s in jobs["test"]["steps"] if "bin/pytest" in str(s.get("run", ""))]
+    assert [s["env"]["SUITE_PART"] for s in runs] == ["${{ matrix.part != 'all' && matrix.part || '' }}"] * 2
+    assert "test" in jobs["plugin-test"]["needs"]

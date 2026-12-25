@@ -19,11 +19,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+from scout import safe_write
 from scout.agent_runtimes import run_home
 from scout.agent_runtimes.base import AgentRuntime, RuntimeAuth
 from scout.kb import hook_paths
@@ -138,19 +138,14 @@ def record(runtime_id: str, auth: RuntimeAuth, *, now: float | None = None, base
         "mode": auth.mode,
         "detail": auth.detail,
     }
-    path = store_path()
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        # Each folder from the account's home down is opened with no link followed, and a missing one made 0700.
+        with safe_write.nofollow_dir(hook_paths.account_home(), (".local", "state", "scout"), create=True) as fd:
+            if fd is None:  # pragma: no cover - create=True makes it or raises
+                return False
+            safe_write.atomic_write_bytes_at(fd, hook_paths.AGENT_AUTH_NAME, text.encode(), mode=0o600)
     except OSError:
-        return False
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except OSError:
-        Path(tmp).unlink(missing_ok=True)
         return False
     return True
 

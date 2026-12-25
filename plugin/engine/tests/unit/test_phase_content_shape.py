@@ -54,8 +54,8 @@ def test_check_titles_is_a_real_subcommand() -> None:
 
 
 def test_action_items_phase_still_reaches_briefing_and_consolidation() -> None:
-    (section,) = parse_phase_file(ACTION_ITEMS)
-    assert set(section.mode) >= {"briefing", "consolidation"}
+    for section in parse_phase_file(ACTION_ITEMS):
+        assert set(section.mode) >= {"briefing", "consolidation"}, section.body[:60]
 
 
 def test_wishlist_cards_keep_status_and_link_a_progress_note() -> None:
@@ -79,7 +79,10 @@ def test_wishlist_phase_runs_check_log_move_before_commit() -> None:
     assert text.index("### Step 3e: Commit") < text.index(run) < text.index("git-safe-commit.sh")
     assert "Exit 2 (it couldn't check)" in text
     # Bounded: a run can't loop on a line it can't reproduce; it restores the card the way git-setup allows.
-    assert "at most 3 tries" in text and "`git show HEAD:<card> > <card>`" in text
+    restore = (
+        "`scripts/scoutctl kb git show <card> > <card>.restore && mv <card>.restore <card> || rm -f <card>.restore`"
+    )
+    assert "at most 3 tries" in text and restore in text
     # The restore mustn't silently undo the run's status update.
     assert "redo only this run's frontmatter `status:` and `## Status` edits (leave the log on the card)" in text
     assert "`log move deferred: <item>`" in text

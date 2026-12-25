@@ -10,6 +10,7 @@ on:
     branches: [main, "migrate/**"]
     paths:
       - "plugin/**"
+      - "hosted-plugin/**"
       - ".claude-plugin/**"
       - "scripts/**"
       - "apps/macos/Scout.xcodeproj/project.pbxproj"
@@ -17,6 +18,8 @@ on:
       - ".github/workflows/rerun-unacquired.yml"
       - ".github/scripts/rerun_unacquired.py"
       - ".github/scripts/macos_pr_tests.py"
+      - ".github/scripts/macos-parts.sh"
+      - ".github/scripts/macos-subjects.sh"
       - ".github/scripts/changed-paths.sh"
       - ".github/scripts/version-bump-only.sh"
       # The engine parses agent note edits with the reader's options; test_delegate_markup checks they match.
@@ -55,6 +58,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.match.outputs.run == 'true' && steps.release.outputs.version_only != 'true' }}
+      macos_parts: ${{ steps.macos.outputs.parts }}
+      macos_subjects: ${{ steps.subjects.outputs.subjects }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,12 +69,24 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only)\.sh$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: .github/scripts/version-bump-only.sh
+      # Which parts of the suite the macOS leg runs as jobs of their own (see
+      # `test`): one job for a pull request's subset, two where macOS runs the
+      # whole suite (the push to main, a release pull request).
+      - id: macos
+        run: .github/scripts/macos-parts.sh
+      # Whether the pull request touches the release script or the eval harness,
+      # whose tests its macOS leg runs only then (macos_pr_tests.py, SUBJECTS).
+      - id: subjects
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/macos-subjects.sh
 
   # Three legs, not the full os × python grid. Over the 60 runs before this
   # matrix was trimmed (2026-10), every real failure failed on all four legs;
@@ -81,9 +98,16 @@ jobs:
   # the other PreToolUse gates and the shell parser they share) and the rest.
   # A gate change gets its gate tests' answer in a third of the time, the rest
   # stops waiting on the gate suites, and the two jobs together run exactly
-  # what the one job ran (#933). The macOS leg stays one job running both
-  # parts: macOS runners are the scarce ones, and two jobs would hold two of
-  # them and pay set-up and collection twice.
+  # what the one job ran (#933).
+  #
+  # The macOS leg is the matrix's own axes (GitHub adds each `include` entry
+  # below to them as a leg of its own), so that its `part` can come from the
+  # `changes` job. On a pull request it is one job, `all`: macOS runners are
+  # the scarce ones, and a pull request runs only a subset there. Where macOS
+  # runs the whole suite it is two, `rest` and `gate`, as on Ubuntu: main's one
+  # job grew from 39 to 73 minutes in the ten days to 2026-12-22 (79 at worst,
+  # against a cap of 80) as the suite went from 34,000 to 45,000 tests. As two
+  # jobs it took 45 and 28 minutes, on two of the five macOS runners.
   #
   # Coverage rides on the ubuntu/3.12 jobs. They need the `[full]` extra: every
   # scout/tui test is gated on `pytest.importorskip("textual")`, so a
@@ -120,6 +144,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-latest]
+        python: ["3.12"]
+        extras: [dev]
+        workers: [6]
+        part: ${{ fromJSON(needs.changes.outputs.macos_parts) }}
         include:
           - os: ubuntu-latest
             python: "3.11"
@@ -143,11 +172,6 @@ jobs:
             coverage: true
             workers: 8
             part: gate
-          # No `part`: both. A new key here would also rename the job.
-          - os: macos-latest
-            python: "3.12"
-            extras: dev
-            workers: 6
     runs-on: ${{ matrix.os }}
     # The cap is there to stop a hung job, not to bound a healthy one. At 25
     # the macOS leg (23.8-24.9 min over six runs on 2026-11-22) was cancelled
@@ -160,8 +184,9 @@ jobs:
     # perf step done, job cancelled at 50:05) and one pull request three times
     # with every test passed. macOS gets 80; the Ubuntu legs keep 50. The
     # macOS figure is an expression on `matrix.os`, not a matrix key, because
-    # every matrix value is part of the job's name and a new key would rename
-    # `test (macos-latest, 3.12, dev, 6)`.
+    # every matrix value is part of the job's name. By 2026-12-22 main's one
+    # macOS job was at 73-79 minutes: that was fixed by running it as two jobs
+    # (above), not by a higher cap.
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     defaults:
       run:
@@ -217,21 +242,22 @@ jobs:
       # fewer tests than its floors; the check after pytest fails it if the
       # plugin never ran.
       #
-      # SUITE_PART (the matrix's `part`; empty on macOS, which runs both)
-      # picks one part of the suite here and in the perf step
-      # (`--suite-part`, tests/conftest.py).
+      # SUITE_PART (the matrix's `part`; empty for `all`, a pull request's one
+      # macOS job, which runs both) picks one part of the suite here and in the
+      # perf step (`--suite-part`, tests/conftest.py).
       - name: Pytest (parallel)
         env:
           MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
           MACOS_PUSH: ${{ runner.os == 'macOS' && github.event_name == 'push' }}
-          SUITE_PART: ${{ matrix.part }}
+          MACOS_SUBJECTS: ${{ needs.changes.outputs.macos_subjects }}
+          SUITE_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: |
           set --
           if [ "$MACOS_PR" = true ] || [ "$MACOS_PUSH" = true ]; then
             cp ../../.github/scripts/macos_pr_tests.py "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/"
           fi
           if [ "$MACOS_PR" = true ]; then
-            set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt"
+            set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt" --macos-pr-subjects="$MACOS_SUBJECTS"
           elif [ "$MACOS_PUSH" = true ]; then
             set -- -p macos_pr_tests --macos-pr-report --macos-pr-explain="$RUNNER_TEMP/macos-pr-explain.tsv"
           fi
@@ -262,12 +288,15 @@ jobs:
       # (macOS) longer than its tests. A session given its own base folder
       # removes nothing else, and the runner is thrown away after the job.
       #
+      # Only the files that name `perf` are collected (tests/conftest.py): the
+      # other 750 only cost this one process their collection.
+      #
       # The gate part has no perf tests today, and pytest exits 5 when every
       # test is deselected: that, in that part only, is a pass. Anywhere else
       # exit 5 means the selection broke, and fails the job.
       - name: Pytest (perf, serial)
         env:
-          SUITE_PART: ${{ matrix.part }}
+          SUITE_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
         run: |
           .venv/bin/pytest tests/ ${SUITE_PART:+"--suite-part=$SUITE_PART"} -m perf -p no:xdist -rP --basetemp="$RUNNER_TEMP/pytest-perf" --junitxml="$RUNNER_TEMP/junit/perf.xml" --retry-failed-once --flaky-report="$RUNNER_TEMP/flaky/perf.md" ${{ matrix.coverage && '--cov --cov-append --cov-report= --cov-fail-under=0' || '' }} || {
             rc=$?
@@ -297,7 +326,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-${{ matrix.os }}-${{ matrix.python }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
+          name: junit-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.part }}
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
