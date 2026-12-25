@@ -121,6 +121,20 @@
   anything is. That repository is operated by you or your organization, under its own terms, not by us. We never
   receive this data.</p>
 
+  <h3>Other copies and connections you can set up</h3>
+  <p>These are <b>off unless you set them up</b>, and none of them sends anything to us:</p>
+  <ul>
+    <li><b>A private copy of your whole vault on Agnes</b> (<code>scoutctl repo link</code>). It holds your notes,
+    <b>the ones marked private included</b>, and leaves out local-only folders and Scout's own working files.
+    <code>scoutctl repo preview</code> shows what would go before you link it.</li>
+    <li><b>A copy for an agent you name</b>, in a private GitHub repository you choose. It holds private notes only if
+    you allow that agent to see them, and never local-only folders.</li>
+    <li><b>A server on your own computer or host</b> that lets an agent such as Claude Duet read your notes. What the
+    agent asks for goes to that agent's provider. An agent you have marked as fully your own can also read private
+    notes and local-only folders, except the ones you exclude.</li>
+    <li><b>Run summaries by Slack or Telegram</b>, sent through your own account or bot.</li>
+  </ul>
+
   <h3>Scout for iOS</h3>
   <p>The iOS app reads a Scout vault folder that you select on your device &mdash; in practice, the vault inside
   your own iCloud Drive / Obsidian folder &mdash; using a security-scoped bookmark that stays on your device. Edits
