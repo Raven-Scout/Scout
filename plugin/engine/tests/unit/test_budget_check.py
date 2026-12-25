@@ -374,6 +374,30 @@ def test_decide_waits_for_the_newest_named_reset_not_the_latest(tmp_path: Path) 
     assert decide(tracker, BudgetConfig(), now=sooner + timedelta(minutes=1)).exit_code == EXIT_PROCEED
 
 
+def test_decide_takes_the_newest_reset_by_time_not_by_place_in_the_file(tmp_path: Path) -> None:
+    """Two runs that end together can write their rows out of order."""
+    tracker = tmp_path / "tracker.jsonl"
+    sooner = _now() + timedelta(hours=1)
+    tracker.write_text(
+        _row(_now() - timedelta(hours=1), type="rate_limit", resets_at=_z(sooner))
+        + _row(_now() - timedelta(hours=4), type="rate_limit", resets_at=_z(_now() + timedelta(hours=30)))
+    )
+
+    assert f"until {_z(sooner)}" in decide(tracker, BudgetConfig(), now=_now()).reason
+
+
+def test_decide_takes_the_row_written_last_when_two_resets_share_a_time(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    sooner = _now() + timedelta(hours=1)
+    at = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _row(at, type="rate_limit", resets_at=_z(_now() + timedelta(hours=30)))
+        + _row(at, type="rate_limit", resets_at=_z(sooner))
+    )
+
+    assert f"until {_z(sooner)}" in decide(tracker, BudgetConfig(), now=_now()).reason
+
+
 def test_decide_keeps_a_named_reset_when_a_newer_limit_names_none(tmp_path: Path) -> None:
     """A newer limit message the parser couldn't read says nothing about when the named one lifts."""
     tracker = tmp_path / "tracker.jsonl"

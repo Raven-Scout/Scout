@@ -389,7 +389,8 @@ def decide(
     saw_recent_rate_limit = False
     # Each runtime's newest limit row that named its reset: (row ts, reset). Claude Code names the limit that
     # holds when a run hits it, so a newer message is newer news, even when it names an earlier reset (the older
-    # limit lifted early). health.usage_pause reads the newest failure the same way.
+    # limit lifted early). health.usage_pause reads the newest failure's reset too, but finds no pause when that
+    # failure names none; here the one named before it still holds.
     newest_reset: dict[str, tuple[datetime, datetime]] = {}
     in_window: list[tuple[datetime, dict]] = []
 
