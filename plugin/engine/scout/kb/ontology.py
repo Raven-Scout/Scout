@@ -309,7 +309,8 @@ class KnowledgeGraph:
         self.relationships: list[dict[str, str]] = []
         # Files whose frontmatter isn't valid YAML: path (vault-relative), error, _source_path, _label.
         self.parse_errors: list[dict[str, Any]] = []
-        # Entities a later note of the same name replaced in ``entities``.
+        # Entities a later note of the same name replaced in ``entities``. Only load() fills it: a graph restored
+        # from the owner's snapshot (scout.kb.note_index) has none, even when there are some.
         self.same_name: list[dict[str, Any]] = []
         # What load() left out of a note's ``relationships`` because it isn't written as one: entity, message.
         # validate() reports it.
