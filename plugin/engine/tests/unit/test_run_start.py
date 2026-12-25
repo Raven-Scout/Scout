@@ -441,26 +441,39 @@ def test_a_hook_that_cant_start_is_failed(tmp_path: Path, capsys: pytest.Capture
     assert "couldn't start" in capsys.readouterr().err
 
 
-def test_a_hook_past_its_budget_has_its_group_stopped_and_only_its_group(tmp_path: Path) -> None:
+def test_a_hook_past_its_budget_has_its_group_stopped_and_only_its_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The hook and a child it left in its group are stopped; a process outside that group is not."""
     pids = tmp_path / "pids"
+    # Both ignore TERM (the child inherits that), so only the KILL to the whole group ends them.
     hook = _script(
         tmp_path / "slow.sh",
         f"""\
+        trap '' TERM
         sleep 300 &
         echo "$! $$" > "{pids}"
-        trap '' TERM  # a hook that ignores TERM still goes, by KILL
         wait
         """,
     )
+
+    class Popen(subprocess.Popen):
+        """The budget starts once the hook has written its pids: a loaded machine can take over a second to start it."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            wait_until(lambda: has_text(pids), timeout=60, message="the hook never started")
+
     bystander = subprocess.Popen(["sleep", "300"], start_new_session=True)
     try:
-        started = time.monotonic()
-        status, rc, secs = run_start.run_hook([str(hook)], timeout=1, grace=0.5)
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", Popen)
+            status, rc, secs = run_start.run_hook([str(hook)], timeout=0.2, grace=0.5)
         assert (status, rc) == ("timed_out", None)
-        assert secs < 10 and time.monotonic() - started < 10
+        assert secs < 120  # its budget ended it, not its own 300 s
         child, leader = (int(p) for p in pids.read_text(encoding="utf-8").split())
-        assert _wait_gone(child) and _wait_gone(leader)
+        gone = [_wait_gone_or_kill(pid) for pid in (child, leader)]
+        assert gone == [True, True]
         assert bystander.poll() is None  # untouched
         assert os.getpgrp() != leader  # and this process's own group is still here
     finally:
