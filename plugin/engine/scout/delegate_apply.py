@@ -69,6 +69,7 @@ from typing import Any
 from scout import delegate_inbox as di
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout.action_items.edit_lock import edit_lock
 from scout.action_items.parser import ActionItem, parse_lines
 from scout.errors import ActionItemError, ActionItemsBusy
 from scout.plural import agree, count, were
@@ -581,9 +582,15 @@ def _apply_one(
 ) -> tuple[str, dict[str, Any]]:
     body = entry.pop("body")
     rel = _daily_rel(body["date"])
-    saved = _snapshot(vault, [rel, ID_MAP_REL])
     try:
-        _run_op(vault, body)
+        # One hold for the snapshot and the op, or an edit that lands between them is put back with the snapshot, or
+        # committed as the delegate's. One that landed since the proposal was judged isn't committed yet: wait for it.
+        with edit_lock((vault / rel).parent):
+            if not _clean(vault, rel):
+                entry.pop("before", None)
+                return "dirty", entry
+            saved = _snapshot(vault, [rel, ID_MAP_REL])
+            _run_op(vault, body)
     except ActionItemsBusy:  # nothing was changed: tried again at the next apply
         entry.pop("before", None)
         return "busy", entry

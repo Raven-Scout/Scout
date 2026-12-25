@@ -250,8 +250,9 @@ def _signature(body: str) -> list[tuple[str, str, str, str, tuple[str, ...]]]:
     )
 
 
-# How long the day's file waits for another edit to finish. Longer than an edit does: nothing else makes the file.
-_WAIT_SECONDS = 60.0
+# How long the day's file waits for another edit to finish. Longer than an edit does, since nothing else makes the
+# file, and well inside the 60 s the runner gives the whole step (`materialize_daily_file` in scout-config.yaml).
+_WAIT_SECONDS = 30.0
 
 
 def _caught_up_ledger(data_dir: Path | None, today: _dt.date) -> ActivityLedger | None:

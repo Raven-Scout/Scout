@@ -75,6 +75,7 @@ from scout import delegate_inbox as di
 from scout import delegate_markup as markup
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout.action_items.edit_lock import edit_lock
 from scout.errors import ActionItemsBusy
 from scout.kb.privacy import FROM_AGENTS
 from scout.kb.reader import is_delegate_id
@@ -654,21 +655,25 @@ def _accept_comment(
     before = da._task_lines(vault / rel, body["tag"])
     if before is None:  # pragma: no cover - still_visible just found it
         raise RepoSyncError("unknown_item", f"refused: [#{body['tag']}] isn't in {rel}")
-    saved = da._snapshot(vault, [rel, da.ID_MAP_REL])
     try:
-        add_comment(comment=body["args"]["comment"], by_id=body["tag"], author=f"delegate-{delegate}",
-                    date=dt.date.fromisoformat(body["date"]), data_dir=vault)  # fmt: skip
+        # One hold for the snapshot, the comment and any putting back, so none of them can touch another edit.
+        with edit_lock((vault / rel).parent):
+            if not da._clean(vault, rel):  # an edit landed while this one waited
+                raise RepoSyncError("dirty", f"refused: {rel} was edited just now; commit the edit, then accept again")
+            saved = da._snapshot(vault, [rel, da.ID_MAP_REL])
+            try:
+                add_comment(comment=body["args"]["comment"], by_id=body["tag"], author=f"delegate-{delegate}",
+                            date=dt.date.fromisoformat(body["date"]), data_dir=vault)  # fmt: skip
+            except Exception as e:
+                for path, data in saved.items():  # put back whatever it half-wrote
+                    if da._read_plain(vault, str(path.relative_to(vault))) != data:
+                        if data is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            da._write_bytes(path, data)
+                raise RepoSyncError("refused", f"refused: the comment couldn't be added ({type(e).__name__})") from e
     except ActionItemsBusy as e:
-        # It wrote nothing, and what changed since the snapshot is the other edit's: never put the snapshot back.
         raise RepoSyncError("busy", f"refused: {e}") from e
-    except Exception as e:
-        for path, data in saved.items():  # put back whatever it half-wrote
-            if da._read_plain(vault, str(path.relative_to(vault))) != data:
-                if data is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    da._write_bytes(path, data)
-        raise RepoSyncError("refused", f"refused: the comment couldn't be added ({type(e).__name__})") from e
     after = da._task_lines(vault / rel, body["tag"])
     message = f"inbox: add-comment [#{body['tag']}] from delegate-{delegate} ({ulid}), accepted by the owner"
     sha = da._commit_change(vault, message, saved, commit)
