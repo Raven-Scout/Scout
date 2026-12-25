@@ -19,7 +19,9 @@ An account's vault is always a delegate mirror clone, read as the delegate its m
 a hosted server shows each account only what its owner's Scout pushed for that delegate, whatever the server's own
 environment says. Each grant's ``SCOUT_DATA_DIR``, ``SCOUT_READER`` and ``SCOUT_INBOX_DIR`` are the account's own,
 never the process's. The server keeps its logs and caches in each vault's state folders (:data:`STATE_DIRS`) and
-serves an account only while they are plain folders (``unsafe`` otherwise, :class:`_VaultGuard`).
+serves an account only while they are plain folders (``unsafe`` otherwise, :class:`_VaultGuard`). It writes in them
+with no link followed (:mod:`scout.kb.hosted`), and serves only clones where git checks out a committed link as a
+plain file (:func:`checks_out_links`).
 
 With a ``sign_in`` block, people also sign in with a hosted provider: an account's ``people`` names each by the
 provider's issuer and stable subject, and their access token (:mod:`scout.mcp_sign_in`) gives the grant the account's
@@ -46,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import yaml
 
 from scout import paths
+from scout.kb import hosted
 from scout.kb.reader import is_delegate_id
 from scout.mcp_server import TokenStore, token_hash
 
@@ -295,6 +298,15 @@ def mirror_delegate(vault: Path) -> str:
     return delegate
 
 
+def checks_out_links(vault: Path) -> bool:
+    """Whether git may check out a committed symlink in the clone at ``vault`` as a link: true unless its
+    ``core.symlinks`` is false, which makes every one a plain file holding the link's text."""
+    from scout.kb.git_io import git_bytes
+
+    asked = git_bytes(vault, "config", "--bool", "core.symlinks")
+    return asked.returncode != 0 or asked.stdout.strip() != b"false"
+
+
 def state_problem(vault: Path) -> str | None:
     """Why the server mustn't write in ``vault``'s state folders, or None. Each of :data:`STATE_DIRS` that exists
     must be a real folder holding no symlink at any depth, as the server's log, cache and index writes expect."""
@@ -465,6 +477,11 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
             delegate = mirror_delegate(vault)
         except ValueError as e:
             raise AccountsError(f"{where}: {e}") from None
+        if checks_out_links(vault):
+            raise AccountsError(
+                f"{where}: git may check out links in its vault (core.symlinks isn't false); clone it with "
+                "`git clone -c core.symlinks=false`, or see docs/mcp-server.md for a clone you already have"
+            )
         delegates[account] = delegate
         reader = f"delegate:{delegate}"  # the mirror's own delegate, never more
 
@@ -532,6 +549,8 @@ def parse_accounts(text: str, source: str, env: Mapping[str, str]) -> Accounts:
         for account, vault in vaults.items():
             if _overlap(clone, vault):
                 raise AccountsError(f"{source}: {owner}'s inbox and account {account}'s vault are inside one another")
+    for vault in vaults.values():  # from here on, the engine's writers follow no link in their state folders
+        hosted.add(vault)
     return Accounts(tuple(rows), grants, tuple(vaults), delegates, sign_in, people)
 
 
@@ -775,6 +794,7 @@ __all__ = [
     "SingleVaultGrants",
     "STATE_DIRS",
     "accounts_path",
+    "checks_out_links",
     "file_problem",
     "mirror_delegate",
     "parse_accounts",
