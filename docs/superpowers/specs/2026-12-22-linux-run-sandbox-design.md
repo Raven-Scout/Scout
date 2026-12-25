@@ -254,6 +254,11 @@ its own folder. That removes most in-place root files. This design works with ei
   including a credential file nobody thought of, isn't there.
 - Secrets a run may ask about but not read are covered by an unreadable, non-empty stand-in, so `test -s` still
   works (tested).
+- **A folder that holds something hidden is shown entry by entry on an empty one,** never whole with a mount over the
+  hidden path. `~/.config/git` (its `credentials`), Scout's own state folder and `.scout-inbox/` are such folders. A
+  mount alone fails twice while a run is going: when the owner replaces the file (`git credential-store store` renames
+  a new one over it) Linux drops the mount, and a file first made during the run was never covered. The plan's check
+  refuses any view where that could happen. So a run sees those folders as they were at launch (tested).
 - What the agent itself must read, everything it starts can read as well (G12). That includes its own sign-in.
 
 ### 6.4 Names inside writable folders
@@ -272,8 +277,8 @@ settings, and so do nested git repositories:
 - a run whose clean-up never happened (killed, power cut) leaves a mark in the owner's state. The next launch then
   moves out what the record doesn't have before it builds the view: a read-only mount would keep it. If it can't be
   moved, the run is skipped;
-- a repository the owner makes in a note folder *during* a run can't be told from the run's, so it is moved too, and
-  the log says where;
+- a repository the owner makes in a note folder *during* a run, or between a killed run and the next launch, can't be
+  told from the run's, so its `.git` is moved too, and the log says where;
 - the hook layer still refuses them up front, as today.
 
 ### 6.5 The broker is required
