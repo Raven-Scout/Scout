@@ -13,5 +13,9 @@
   a post, or an open item of your previous list that is missing from the new one. An item may be left out only when its
   task is muted, and the answer names it. When all is right, it writes the briefing as the first post and the list as the
   next ones, split between items, with the version of your notes at the end. A refusal leaves no post from an earlier try.
+- **A plugin that lets your agent on Agnes write the briefing: `scout-on-agnes`** (`agnes/skills/scout-briefing/`). It
+  has one skill, which clones your notes, runs the commands above and posts the result, and brings the engine as one
+  file that needs no installation. Each release adds a build of it to the branch `agnes-plugin`, which an Agnes admin
+  registers by commit id; the README says how, under "Briefings written by Agnes".
 - **`scoutctl doctor` names a list setting that isn't a list**: a `connectors.enabled` or `privacy.local_only_add` in
   `scout-config.yaml` with another kind of value (`engine/scout/typed_config.py`).

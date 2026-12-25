@@ -109,6 +109,19 @@ Set up this way and want the app too? [Download `Scout.dmg`](https://github.com/
 
 It is the root manifest with only `scout`, sourced `"./"`. Its version is one of the release's version files (`versioning check` and `scripts/release.sh` cover it), and Scout.app's engine bundle ships the same file. Claude Code users keep the root marketplace.
 
+### Briefings written by Agnes
+
+A second, much smaller plugin, `scout-on-agnes`, lets your own agent on Agnes write the daily briefing from the notes you synced there. It is at the trial stage: a run posts the briefing and the action list to its conversation and changes nothing in your notes. The plugin holds one skill, the text the briefing is put together from, and the engine as one file, `bin/scoutctl.pyz`, which brings its own Python packages.
+
+It is built, not committed here: each release adds a commit to the branch [`agnes-plugin`](https://github.com/Raven-Scout/Scout/tree/agnes-plugin), and `BUILT_FROM` in it names the commit it was built from. The branch only moves forward. No marketplace in this repository lists the plugin. An Agnes admin registers it like this:
+
+- **Pin the full commit id of the build you want** (Agnes: `ref: <40 characters>`), not the branch name, so that a new release reaches your agents only when you change the pin.
+- **Read the manifest from the top folder.** The branch is a marketplace root of its own.
+
+The agent's sandbox needs `git`, Python 3.11 or newer as `python3` with PyYAML, the system's time zone data (`/usr/share/zoneinfo`), and a home folder it can write to, where the engine unpacks itself (about 26 MB).
+
+To build it yourself: `.github/scripts/build-agnes-plugin.sh <new-folder> [<commit>]`.
+
 ## Quick Start
 
 The one-line installer above is the recommended path. Under the hood, Scout is distributed as a Claude Code plugin via a built-in marketplace catalog (`.claude-plugin/marketplace.json`); to install it by hand instead:

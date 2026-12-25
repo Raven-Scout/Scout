@@ -50,7 +50,7 @@ DEV_VENV_CMD="(cd plugin/engine && uv venv --python 3.12 && uv pip install -e '.
 # runs of the matching event count: push for a release, pull_request for an rc. A run is judged by its jobs, not
 # its conclusion, so a failed advisory job (ADVISORY_JOBS in scout/scripts/release_ci.py) doesn't refuse it.
 # Not here: e2e-self-update (runs on release branches, but "not a gate"), workflow-lint (only on workflow
-# changes), and the rerun-unacquired / directory-branch helpers, which test nothing.
+# changes), and the rerun-unacquired / directory-branch / agnes-plugin helpers, which test nothing.
 REQUIRED_CI=(plugin-test contract plugin-lint app-ci)
 # Set by parse_publish_args: --allow-failed-ci's reason ("" without one).
 CI_OVERRIDE=""
