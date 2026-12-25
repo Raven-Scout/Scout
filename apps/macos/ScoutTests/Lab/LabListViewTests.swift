@@ -266,6 +266,41 @@ struct LabListViewTests {
         #expect(LabThreadView.pageKey(slug: "a", attempt: 0) != LabThreadView.pageKey(slug: "b", attempt: 0))
     }
 
+    /// A menu is as wide as its longest choice, and a question is long: one that couldn't
+    /// shrink made the whole page wider than its pane, with Send off the edge. In a window,
+    /// as the menu has no choices until it is in one.
+    @Test func theAboutMenuShrinksToItsPane() async throws {
+        let choices = [LabCommentChoice(target: .thread, label: "The whole thread"),
+                       LabCommentChoice(target: .question("Q1"), label: String(repeating: "a long question ", count: 6))]
+        func width(in pane: CGFloat) async throws -> CGFloat {
+            let page = VStack(alignment: .leading) {
+                LabCommentAboutPicker(choices: choices, aboutID: .constant(LabCommentTarget.thread.flag))
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            let host = NSHostingView(rootView: page)
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: pane, height: 100),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            func menu(in view: NSView) -> NSPopUpButton? {
+                if let menu = view as? NSPopUpButton { return menu }
+                for child in view.subviews { if let found = menu(in: child) { return found } }
+                return nil
+            }
+            _ = try await WindowEvents.wait {
+                host.layoutSubtreeIfNeeded()
+                return (menu(in: host)?.numberOfItems ?? 0) == choices.count
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+            return try #require(menu(in: host)).frame.width
+        }
+        let roomy = try await width(in: 1200)
+        #expect(roomy > 400 && roomy < 1000, "as wide as its choices, not as the pane")
+        #expect(try await width(in: 300) < 300)
+    }
+
     /// A comment's Send waits while another write is in flight, as the verb buttons do.
     @Test func commentSendWaitsForAWriteInFlight() {
         #expect(LabCommentComposer.canSend(canSubmit: true, writing: false))

@@ -132,13 +132,7 @@ struct LabCommentComposer: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 6) {
             if mode == .comment && choices.count > 1 {
-                Picker(Self.aboutLabel, selection: $aboutID) {
-                    ForEach(choices) { choice in
-                        Text(choice.label).tag(choice.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .fixedSize()
+                LabCommentAboutPicker(choices: choices, aboutID: $aboutID)
             }
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
                 .refusesKeysWhenDisabled()
@@ -183,6 +177,29 @@ struct LabCommentComposer: View {
             let landed = await onSubmit(sent.target, sent.text)
             state.finishSubmit(succeeded: landed)
         }
+    }
+}
+
+/// What a comment is about, as a menu: as wide as its longest choice, or as its pane when
+/// that is narrower. One that couldn't shrink pushed the whole page past the pane's edge.
+struct LabCommentAboutPicker: View {
+    let choices: [LabCommentChoice]
+    @Binding var aboutID: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker.fixedSize()
+            picker
+        }
+    }
+
+    private var picker: some View {
+        Picker(LabCommentComposer.aboutLabel, selection: $aboutID) {
+            ForEach(choices) { choice in
+                Text(choice.label).tag(choice.id)
+            }
+        }
+        .pickerStyle(.menu)
     }
 }
 
