@@ -24,7 +24,7 @@ import yaml
 
 from scout import paths, safe_write
 from scout.scripts._config_scan import section_end, top_level_key
-from scout.scripts.budget_check import CONFIG_BOUNDS, config_from_text, load_config_with_source
+from scout.scripts.budget_check import CONFIG_BOUNDS, BudgetConfig, config_from_text, load_config_with_source
 from scout.yaml_safe import load_yaml
 
 # Dataclass field name -> canonical YAML key under `budget:`.
