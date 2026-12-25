@@ -24,11 +24,11 @@ error. Nothing the server does writes the vault. It appends each call to the aud
 ## Proposing changes
 
 An agent never writes the vault from here. A delegate's agent (listed under `privacy.delegates`) that
-has an inbox clone on the server (`--inbox <agent>=<clone>`, or `SCOUT_MCP_INBOXES`) also gets three
+has an inbox clone on the server (`--inbox <agent>=<clone>`, or `SCOUT_MCP_INBOXES`) also gets four
 tools. Each writes one proposal into that clone and pushes it to the delegate's inbox, exactly as
 `scoutctl inbox propose` would. Scout collects them between runs, or when you run `scoutctl inbox pull`.
 
-- **A new fact, a note edit or a comment waits for you.** Nothing changes until you accept it with
+- **A new fact, a document, a note edit or a comment waits for you.** Nothing changes until you accept it with
   `scoutctl inbox review`.
 - **Marking an item done, snoozing it, or setting its estimate or time block doesn't wait.** Scout makes the
   change itself, on today's list only and only for an item that agent can see, up to a daily limit for each
@@ -40,6 +40,7 @@ tools. Each writes one proposal into that clone and pushes it to the delegate's 
 |---|---|---|
 | `propose_note_edit` | `path`, `edits` (1-10 `{old, new}`), `reason` | exact replacements in one note's body; each `old` must be in the note once, as `get` shows it |
 | `propose_observation` | `text`, `about`, `source` | a fact or correction in words, filed as the agent's note once you accept it |
+| `propose_document` | `document`, `title`, `revision`, `text`, `url` | a copy of a whole document the agent keeps elsewhere, up to 100,000 characters, in one proposal; you accept it once, as one note |
 | `propose_task_update` | `op` (mark-done, snooze, add-comment, set-estimate, set-block, clear-block), `tag`, `date`, and the op's own arguments | a change to one action item, by its `[#TAG]` in one day's file. Only `add-comment` waits for your review |
 
 The server checks a note edit against the note before it proposes it, so an edit that couldn't apply
@@ -51,6 +52,16 @@ The `old` text is matched against the note as the agent is shown it: lines that 
 see are left out, and text that is only on those lines is refused. A delegate added to
 `scout-config.yaml` but not yet committed gets "this note can't be shown to you as it is committed"
 on every note edit: commit the config first.
+
+A document is known by its own id there (`document`), so one document is one note:
+`knowledge-base/from-agents/<agent>/document-<hash of the id>.md`. When the document changes, the agent sends it again
+with a higher `revision`; accepting that replaces the note, and git keeps the earlier text. Scout refuses a
+revision that isn't higher, and won't replace a note you edited by hand. The note is private, says which
+revision it holds, and is shown to no connected agent, the one that sent it included. Its text may hold web
+links, tables, checklists and code blocks. It may not hold wikilinks, images, HTML tags (but `<br>`), footnotes, `[#TAG]`s or
+anything that reads as your own instruction to a run: such a document is refused whole, never altered, and the
+error names the lines to mend. Update Scout on the computer that pulls the inbox
+before an agent sends its first document: an older Scout refuses one as an unknown kind.
 
 The push runs after the proposal is committed, without holding up other calls, and has about a
 minute. When it can't finish (the inbox is unreachable, or the push ran out of time) the result says
@@ -341,11 +352,20 @@ claude mcp add --transport http scout https://<host>/mcp --header "Authorization
   (from the last hour) to use instead. `listing_age_s` in the answer says how many seconds old the list is: a note
   added since isn't found, and every note returned is read and labelled again first. Only the owner's own agent
   (`profile: owner`, trusted) is answered this way; for any other agent each search lists the vault itself.
-- Search uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python otherwise, which is
-  much slower on a large vault. The server says at startup when `rg` is missing.
+- The owner's own agent is answered from a word index, which Scout makes and keeps up during searches: there is
+  nothing to set up. The first search after an upgrade has every note to index, so on a slow computer it may answer
+  `partial: true`; the server goes on by itself and later searches read only the notes that changed. The index is one
+  file per vault and agent in `~/.local/state/scout/scout-note-index/`, readable by the owner alone. It holds the
+  words of the notes that agent may see (which note, which position, not the text) and those notes' paths, titles,
+  aliases and first headings. Words edited out of a note can stay in the file for a while. Deleting it is always safe.
+  Any other agent's search reads the notes in its scope, as does every search when Python's SQLite is older than 3.43.
+- A search that reads the notes uses `rg` (ripgrep) when it is on the server's PATH and reads files in Python
+  otherwise, which is much slower on a large vault. The server says at startup when `rg` is missing.
 - The server's log has one line per call: tool, agent, a few safe arguments (scope, limit), outcome, and
   where the time went, for example
   `call search duet scope=all limit=10: ok in 2140ms (labels 1650ms, grep 410ms, read 30ms; files=3204 reread=3204 index=other-engine:0.18.26 grep=rg searched=3204; results=10)`.
+  With the word index the line has `words=index indexed=3` instead of `grep`: `indexed` is how many notes were read
+  again. The server also logs `indexed 1200 notes in …` when it has gone on by itself.
   `reread` near `files` means the privacy index was thrown away; `index` says why (`missing`,
   `other-engine:<version>` when scheduled runs and the server are different engine versions, `other-policy`
   after a privacy change). It never logs the words searched for or a note's path. A search from the kept list

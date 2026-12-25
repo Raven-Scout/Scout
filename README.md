@@ -149,7 +149,7 @@ first install, with no installer options, it also runs `try` for you and asks be
 Scout writes on your machine. Claude Duet, an always-on agent on the web and your phone, reads what it wrote. From a
 chat you can search the vault, open a note, follow its links and ask what changed since yesterday.
 
-Duet can also suggest changes. A new fact, a note edit or a comment waits until you accept it with
+Duet can also suggest changes. A new fact, a document, a note edit or a comment waits until you accept it with
 `scoutctl inbox review`. Four small changes to today's list don't wait: marking an item done, snoozing it, and setting a
 time estimate or a time block. Scout makes those itself, up to a daily limit, and you can undo each one with
 `scoutctl inbox revert`.
@@ -196,7 +196,7 @@ timeline of what each run did.
   answered with the reason, and cites the notes it relied on.
 - **Small experiments, only if you allow them.** Experiments are off until you turn them on. Then Scout can plan a
   small one to settle a question and run it in a sandbox, under a cost cap, hours after it announces it, and you can
-  veto or stop it. Experiments need a Mac: Linux has no sandbox yet.
+  veto or stop it. Experiments need a Mac.
 - **Plain files.** A thread is a folder of Markdown in your vault, and every change to it is in git.
 
 <sub>Example thread: *"Which retrieval approach holds up as my notes grow?"*</sub>
@@ -351,7 +351,7 @@ flowchart LR
 | | What a connected agent can do |
 |---|---|
 | **Read** | `info`, `search`, `get`, `links`, `list`, `related` and `changes`: find a person or project, read its note, follow what it links to, see what changed since a date. |
-| **Propose** | `propose_note_edit`, `propose_observation` and `propose_task_update`. New facts, note edits and comments wait in that agent's own inbox until you accept them with `scoutctl inbox review`. Marking an item on today's list done, snoozing it, or setting its estimate or time block happens without asking, up to a daily limit, and `scoutctl inbox revert` undoes it. |
+| **Propose** | `propose_note_edit`, `propose_observation`, `propose_document` (a whole document in one go) and `propose_task_update`. New facts, documents, note edits and comments wait in that agent's own inbox until you accept them with `scoutctl inbox review`. Marking an item on today's list done, snoozing it, or setting its estimate or time block happens without asking, up to a daily limit, and `scoutctl inbox revert` undoes it. |
 | **See only its own view** | Each agent reads through its own delegate view, set under `privacy.delegates`. It sees private notes only if you allow that for that agent. Every read is logged with the agent's name. |
 
 The query interface comes in two forms over the same verbs. `scoutctl query` is the CLI another agent calls, with
@@ -472,7 +472,7 @@ today's list, your notes and Scout's health, settings, and updates with one clic
 <summary><b>What about Linux and Windows?</b></summary>
 
 The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install, scheduled with cron. On
-Linux, scheduled runs aren't sandboxed yet, and Lab experiments don't run. There's no Windows support.
+Linux, scheduled runs aren't sandboxed by default, and Lab experiments don't run. There's no Windows support.
 </details>
 
 <details>
@@ -594,9 +594,11 @@ because they spend model usage. `release.sh prepare` prints each step.
    --many` writes `plugin/engine/tests/eval/baselines/vX.Y.json` and compares it with the previous minor release's.
    Commit the file and paste the comparison into the release PR. See
    [`plugin/engine/tests/eval/README.md`](plugin/engine/tests/eval/README.md).
-3. **Headless self-update rehearsal (not a gate).** `scripts/e2e/self-update/run.sh --from <last tag> --to
-   release/vX.Y.Z` in a throwaway Linux container, or the manual **e2e-self-update** workflow. The release PR has a
-   checkbox for it. See [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
+3. **Headless self-update rehearsal (not a gate).** The **e2e-self-update** workflow starts by itself on every push to
+   `release/vX.Y.Z`: in a throwaway Linux container, the last release updates itself to the branch. Its `e2e` check
+   shows on the release PR, which has a checkbox for it. To run it locally:
+   `scripts/e2e/self-update/run.sh --from <last tag> --to release/vX.Y.Z`. See
+   [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
 
 </details>
 

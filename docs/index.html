@@ -515,7 +515,7 @@ On track for the December beta.
           <li><b>Any editor</b><span>It's Markdown: search it, diff it, back it up.</span></li>
           <li><b>Claude Code</b><span><code>/scout-ask</code> answers from your notes; <code>/scout-work</code> works today's list.</span></li>
           <li><b>Slack or Telegram</b><span>A short summary after each run, if you set one up. Slack is ready once it's connected; Telegram needs a terminal.</span></li>
-          <li><b>Your team</b><span>Share chosen folders. Everything private stays on your Mac.</span></li>
+          <li><b>Your team</b><span>Share chosen folders. Notes marked private aren't shared.</span></li>
           <li><b>Claude Duet</b><span>An always-on agent on the web and your phone reads your vault over MCP, through a server you run. Duet itself is Anthropic's research preview: <a href="#agents">see how</a>.</span></li>
           <li><b>Other agents</b><span>Any agent that can run a command reads it with <code>scoutctl query</code>. Running Scout's own runs on Antigravity, Codex or Gemini CLI isn't supported yet.</span></li>
         </ul>
@@ -547,7 +547,7 @@ On track for the December beta.
           <div class="layer"><span class="n">1</span><div><b>One engine, one vault</b><span>Scout's scheduled runs keep writing your vault on your machine, as they always have. Nothing about them changes.</span></div></div>
           <div class="layer"><span class="n">2</span><div><b>A query layer other agents can call</b><span><code>scoutctl query</code> for agent CLIs, and <code>scoutctl mcp serve</code>, the same verbs as a remote MCP server that you run yourself and add to Claude as a connector.</span></div></div>
           <div class="layer"><span class="n">3</span><div><b>Read from any device</b><span>Duet searches your notes, reads a note and follows its links, and asks what changed since yesterday.</span></div></div>
-          <div class="layer"><span class="n">4</span><div><b>Your notes wait for your yes</b><span>Duet can suggest a new fact, a note edit or a comment, and each waits until you accept it. Small changes to today's list, such as marking an item done or snoozing it, happen without asking, up to a daily limit, and you can undo them.</span></div></div>
+          <div class="layer"><span class="n">4</span><div><b>Your notes wait for your yes</b><span>Duet can suggest a new fact, a document, a note edit or a comment, and each waits until you accept it. Small changes to today's list, such as marking an item done or snoozing it, happen without asking, up to a daily limit, and you can undo them.</span></div></div>
           <div class="layer"><span class="n">5</span><div><b>A view per agent</b><span>Each agent has its own token and its own view of the vault. It sees private notes only if you allow it, and every read is logged with its name.</span></div></div>
         </div>
         <figure class="mock-fig chat-fig">
@@ -648,7 +648,7 @@ On track for the December beta.
           <div class="card">
             <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="9" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M3 19c.6-2.9 2.6-4.5 5-4.5s4.4 1.6 5 4.5M14 18.5c.4-2 1.6-3.2 3-3.2s2.6 1.2 3 3.2"/></svg></div>
             <h3>Share chosen folders with your team, if you want to</h3>
-            <p>Off unless you set it up. Pick folders or single notes to share with named colleagues or your whole organization, so their AI assistants can search them too. Everything private stays on your Mac, and you can preview exactly what would upload before anything does.</p>
+            <p>Off unless you set it up. Pick folders or single notes to share with named colleagues or your whole organization, so their AI assistants can search them too. Notes marked private aren't shared, and you can preview exactly what would upload before anything does.</p>
           </div>
           <div class="card">
             <div class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h3l2-5 4 10 2-5h5"/></svg></div>
@@ -728,7 +728,7 @@ On track for the December beta.
         </details>
         <details>
           <summary>What about Windows and Linux?</summary>
-          <div><p>The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install, but scheduled runs aren't sandboxed there yet. There's no Windows support.</p></div>
+          <div><p>The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install, but scheduled runs aren't sandboxed there by default. There's no Windows support.</p></div>
         </details>
         <details>
           <summary>Does it only run on Claude Code?</summary>

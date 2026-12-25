@@ -156,7 +156,7 @@
      Under reduced motion it stays on "yours". */
   (function () {
     var rot = $('rot'); if (!rot || reduce) return;
-    var words = ['yours', 'on your Mac', 'plain Markdown', 'readable without us', 'one commit per run'];
+    var words = ['yours', 'on your Mac', 'plain Markdown', 'readable without us', 'saved in git'];
     var i = 0, timer = null;
     function next() {
       rot.classList.add('out');
