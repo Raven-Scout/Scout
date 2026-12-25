@@ -340,7 +340,7 @@ flowchart LR
 | | What a connected agent can do |
 |---|---|
 | **Read** | `info`, `search`, `get`, `links`, `list`, `related` and `changes`: find a person or project, read its note, follow what it links to, see what changed since a date. |
-| **Propose** | `propose_note_edit`, `propose_observation` and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
+| **Propose** | `propose_note_edit`, `propose_observation`, `propose_document` (a whole document in one go) and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
 | **See only its own view** | Each agent reads through its own delegate view, set under `privacy.delegates`. It sees private notes only if you allow that for that agent. Every read is logged with the agent's name. |
 
 The query interface comes in two forms over the same verbs. `scoutctl query` is the CLI another agent calls, with

@@ -24,7 +24,7 @@ error. Nothing the server does writes the vault. It appends each call to the aud
 ## Proposing changes
 
 An agent never writes the vault from here. A delegate's agent (listed under `privacy.delegates`) that
-has an inbox clone on the server (`--inbox <agent>=<clone>`, or `SCOUT_MCP_INBOXES`) also gets three
+has an inbox clone on the server (`--inbox <agent>=<clone>`, or `SCOUT_MCP_INBOXES`) also gets four
 tools. Each writes one proposal into that clone and pushes it to the delegate's inbox, exactly as
 `scoutctl inbox propose` would; you take them with `scoutctl inbox pull` and decide with
 `scoutctl inbox review`. Nothing is applied until you accept it.
@@ -33,6 +33,7 @@ tools. Each writes one proposal into that clone and pushes it to the delegate's 
 |---|---|---|
 | `propose_note_edit` | `path`, `edits` (1-10 `{old, new}`), `reason` | exact replacements in one note's body; each `old` must be in the note once, as `get` shows it |
 | `propose_observation` | `text`, `about`, `source` | a fact or correction in words, filed as the agent's note once you accept it |
+| `propose_document` | `document`, `title`, `revision`, `text`, `url` | a copy of a whole document the agent keeps elsewhere, up to 100,000 characters, in one proposal; you accept it once, as one note |
 | `propose_task_update` | `op` (mark-done, snooze, add-comment, set-estimate, set-block, clear-block), `tag`, `date`, and the op's own arguments | a change to one action item, by its `[#TAG]` in one day's file |
 
 The server checks a note edit against the note before it proposes it, so an edit that couldn't apply
@@ -44,6 +45,16 @@ The `old` text is matched against the note as the agent is shown it: lines that 
 see are left out, and text that is only on those lines is refused. A delegate added to
 `scout-config.yaml` but not yet committed gets "this note can't be shown to you as it is committed"
 on every note edit: commit the config first.
+
+A document is known by its own id there (`document`), so one document is one note:
+`knowledge-base/from-agents/<agent>/document-<hash of the id>.md`. When the document changes, the agent sends it again
+with a higher `revision`; accepting that replaces the note, and git keeps the earlier text. Scout refuses a
+revision that isn't higher, and won't replace a note you edited by hand. The note is private, says which
+revision it holds, and is shown to no connected agent, the one that sent it included. Its text may hold web
+links, tables, checklists and code blocks. It may not hold wikilinks, images, HTML tags (but `<br>`), footnotes, `[#TAG]`s or
+anything that reads as your own instruction to a run: such a document is refused whole, never altered, and the
+error names the lines to mend. Update Scout on the computer that pulls the inbox
+before an agent sends its first document: an older Scout refuses one as an unknown kind.
 
 The push runs after the proposal is committed, without holding up other calls, and has about a
 minute. When it can't finish (the inbox is unreachable, or the push ran out of time) the result says
