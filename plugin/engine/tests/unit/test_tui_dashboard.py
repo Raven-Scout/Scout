@@ -434,6 +434,30 @@ def test_d_flips_the_checkbox_on_disk_and_refreshes(daily: Path) -> None:
     assert "- [x] Land the parser fix" in daily.read_text()
 
 
+@pytest.mark.parametrize("key", ["d", "n"])
+def test_a_list_read_before_the_file_changed_writes_nothing(daily: Path, key: str) -> None:
+    """The row's line number may be another task's by now."""
+    changed = daily.read_text().replace("- [ ] Land the parser fix", "- [ ] A new task\n- [ ] Land the parser fix")
+    assert changed != daily.read_text()
+
+    async def body() -> None:
+        async with ScoutApp().run_test() as pilot:
+            screen = pilot.app.screen
+            assert isinstance(screen, DashboardScreen)
+            _highlight(screen, "Land the parser fix")
+            await pilot.pause()
+            if key == "n":
+                await pilot.press("n")
+                await pilot.pause()
+                pilot.app.screen.query_one("#note-input", Input).value = "looked into it"
+            daily.write_text(changed, encoding="utf-8")
+            await pilot.press("d" if key == "d" else "enter")
+            await pilot.pause()
+
+    _run(body)
+    assert daily.read_text() == changed
+
+
 def test_d_is_a_no_op_on_an_already_done_item(daily: Path) -> None:
     before = daily.read_text()
 
