@@ -25,8 +25,8 @@ def read_config_text(path: Path) -> str:
         text = path.read_text(encoding="utf-8", errors="replace")
     if str(path) not in _warned:
         _warned.add(str(path))
-        # This goes into the run's log, which rate-limit-detect.sh searches for words and numbers such as 429. So no
-        # line number and no path, and never the file's own text.
+        # This goes into the run's log, where a failed run's lines are searched for the words and numbers of a rate
+        # limit, such as 429 (scout.run_failure). So no line number and no path, and never the file's own text.
         print(
             f"scout-config: {path.name} isn't valid UTF-8: the settings that can be read still apply, "
             "a damaged one may not. Save the file as UTF-8 to fix it",
