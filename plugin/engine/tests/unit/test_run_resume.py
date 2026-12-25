@@ -108,7 +108,6 @@ def test_a_resume_may_go_one_attempt_past_the_cap() -> None:
     "line",
     [
         "Error: Reached max turns (25)",
-        "Credit balance is too low",
         "API Error: 400 prompt is too long: 210000 tokens > 200000 maximum",
         "There's an issue with the selected model (claude-nope). It may not exist or you may not have access to it.",
         'API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-nope"}}',
@@ -117,6 +116,12 @@ def test_a_resume_may_go_one_attempt_past_the_cap() -> None:
 def test_what_no_session_gets_past_is_named_permanent_and_still_not_retried(line: str) -> None:
     verdict = run_failure.judge([line], 1)
     assert (verdict.failure_class, verdict.retry, verdict.why) == ("unknown", False, "permanent")
+    assert not run_resume.resumable(verdict, 1)
+
+
+def test_an_account_out_of_credit_is_a_limit_and_never_resumed() -> None:
+    verdict = run_failure.judge(["Credit balance is too low"], 1)
+    assert (verdict.failure_class, verdict.retry) == ("rate_limited", False)
     assert not run_resume.resumable(verdict, 1)
 
 

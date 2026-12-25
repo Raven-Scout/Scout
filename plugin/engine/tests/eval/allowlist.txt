@@ -499,3 +499,36 @@ Raise
 Raised
 That
 Set
+
+# --- ask-*, work-session, plan-day and run-health-wrap scenarios (#196) ---
+# synthetic action-item tags
+BLKD
+CATG
+DRYR
+REVW
+SHIP
+# the scenarios' comments and fixture text, and single letters in their patterns
+Another
+Ask
+Blocked
+Change
+Claude
+Delete
+Launch
+Merge
+OSError
+Offered
+Optional
+Personal
+Retry
+S
+Says
+Sensitive
+Thanks
+They
+Time
+Tomorrow
+UD
+UNKNOWN
+W
+Yes

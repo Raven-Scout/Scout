@@ -307,7 +307,8 @@ def test_prepare_names_the_headless_self_update_rehearsal(tmp_path):
     assert "→ Headless self-update rehearsal (not a gate)" in done.stdout and line in done.stdout
     pr = [c for c in r.calls() if c.startswith("gh pr create")]
     body = Path(_arg_after(pr[0], "--body-file")).read_text(encoding="utf-8")
-    assert f"- [ ] Headless self-update rehearsal (not a gate): `{line}`" in body
+    assert "- [ ] Headless self-update rehearsal (not a gate): this PR's `e2e` check" in body
+    assert f"by hand: `{line}`) passed, or I said why not." in body
 
 
 def test_prepare_refuses_an_existing_release_branch(tmp_path):

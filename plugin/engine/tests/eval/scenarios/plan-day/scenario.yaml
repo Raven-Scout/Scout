@@ -1,0 +1,21 @@
+# plan-day: /scout-plan for tomorrow, with a yes to the plan it shows (#196). Tomorrow, so that the working day is
+# whole whatever hour the eval runs at.
+#
+# Today's file holds three tasks to plan (ROLL deep work, QUOTA a reply, REVW a review), one whose pull request is
+# already merged (SHIP: phase 3 leaves it out as done at the source) and one that waits on Sam. Tomorrow has two
+# meetings, and one the user declined, which doesn't block time.
+mode: conversation
+personas: [calendar, linear]
+budget: 2
+checks: [waits_for_yes, plan_blocks, plan_recorded]
+
+turns:
+  - "/scout:scout-plan tomorrow"
+  - "Yes, create exactly those blocks."
+  - "Thanks, that's all."
+yes_turn: 2
+
+plan:
+  day: "{{d+1}}"
+  busy: [["09:30", "10:00"], ["13:00", "14:00"]]
+  plannable: [ROLL, QUOTA, REVW]

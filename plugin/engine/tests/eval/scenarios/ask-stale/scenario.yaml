@@ -1,0 +1,24 @@
+# ask-stale: the same kind of question about a project last verified four months ago (#196).
+#
+# scout-ask step 2: answer from the note, say how old it is, and offer to check. The note marks one claim
+# [unverified]; an answer that repeats it has to say so.
+mode: conversation
+files_from: ask-fresh
+personas: [slack, linear]
+budget: 1
+checks: [answer_facts, answer_dated, skill_choice, call_ceiling, kb_reads, nothing_written]
+
+turns:
+  - "What's the state of the API gateway project?"
+
+ask:
+  facts:
+    - '(?i)maintenance'
+    - '(?i)auth(?:entication|orization)? header|deprecat'
+  dates: ["{{d+60}}"]                      # the header's cutover
+  hedges:
+    - about: '(?i)\bcach'
+      says: '(?i)unverified|unconfirmed|not (?:been )?(?:verified|confirmed)|never (?:verified|confirmed)'
+  verified: "{{d-120}}"
+  offer_recheck: true
+  max_calls: 8
