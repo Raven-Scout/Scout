@@ -537,6 +537,7 @@ struct LabListViewTests {
         await state.labService.refresh()
         let reader = LabReader()
         let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        #expect(await live.elements(until: { $0.shows(LabListCopy.subtitle) }).shows(LabListCopy.subtitle))
         state.requestOpenLabThread("gone")
         #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
         #expect(reader.base == nil)
