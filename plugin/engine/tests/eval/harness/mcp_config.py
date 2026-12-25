@@ -24,8 +24,17 @@ PERSONA_SERVERS = {
 
 
 def write_mcp_config(
-    dest: Path, *, personas: Iterable[str], script: Path, calls: Path, today: date, python: str
+    dest: Path,
+    *,
+    personas: Iterable[str],
+    script: Path,
+    calls: Path,
+    today: date,
+    python: str,
+    interactive: bool = False,
 ) -> set[str]:
+    """``interactive``: a conversation, whose session is also offered the tools only commands use (creating a
+    calendar event); a scheduled run's tool list stays as it was."""
     servers = {}
     for persona in personas:
         servers[PERSONA_SERVERS[persona]] = {
@@ -44,6 +53,7 @@ def write_mcp_config(
                 str(calls.resolve()),
                 "--today",
                 today.isoformat(),
+                *(["--interactive"] if interactive else []),
             ],
             "cwd": str(ENGINE),
             "env": {"PYTHONPATH": str(ENGINE)},

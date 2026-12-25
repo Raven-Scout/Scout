@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from scout import paths
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.topics import TOPIC_TAG, TOPICS_FILE, topic_tags
 from scout.action_items.writer import _read_lines_with_style, atomic_write_lines
 from scout.errors import ActionItemError
@@ -35,6 +36,7 @@ def parse_topic_names(text: str) -> dict[str, str]:
     return names
 
 
+@exclusive_edit
 def rename_topic(tag: str, name: str, *, data_dir: Path | None = None) -> Event:
     """Set the user's name for topic `tag`; an empty `name` clears it. Names
     of topics no longer in `topics.md` are dropped on the way."""

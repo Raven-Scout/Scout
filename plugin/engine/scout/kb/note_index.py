@@ -57,6 +57,7 @@ import os
 import stat
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -88,7 +89,7 @@ BUSY_TIMEOUT_MS = 1500
 # A note modified this recently is re-read on the next call too (as the privacy index does).
 RACY_WINDOW_NS = 2_000_000_000
 # Bump when what a graph snapshot holds, or how load() builds it, changes without an engine release.
-GRAPH_FORMAT = 1
+GRAPH_FORMAT = 2  # 2: the parsed schema is stored too
 # Stat key stored for a note read inside the racy window: it never matches, so the note is read again.
 _UNSETTLED = (-1, -1, -1, -1)
 # SQLite's default limit on bound parameters is 999 in older builds.
@@ -110,19 +111,31 @@ _TABLES = (
 StatKey = tuple[int, int, int, int]
 
 
+@dataclass(frozen=True)
+class Database:
+    """One of the derived SQLite files a vault has in the owner's folder: what its name ends in, and its tables."""
+
+    suffix: str
+    version: int  # its PRAGMA user_version: a file holding another is emptied and rebuilt
+    tables: tuple[str, ...]
+
+
+NOTES = Database("", SCHEMA_VERSION, _TABLES)
+
+
 class Unavailable(Exception):
     """The index can't be used for this call (busy, unwritable, a link in the way): compute uncached."""
 
 
-def index_path(vault: Path) -> Path:
+def index_path(vault: Path, db: Database = NOTES) -> Path:
     """Where ``vault``'s (resolved) index is: in the owner's own folder (:mod:`scout.kb.owner_folder`)."""
     from scout.kb.hook_paths import NOTE_INDEX_NAME
 
-    return owner_folder.folder_path(NOTE_INDEX_NAME) / _file_name(vault)
+    return owner_folder.folder_path(NOTE_INDEX_NAME) / _file_name(vault, db)
 
 
-def _file_name(vault: Path) -> str:
-    return f"{owner_folder.vault_key(vault)}.sqlite"
+def _file_name(vault: Path, db: Database) -> str:
+    return f"{owner_folder.vault_key(vault)}{db.suffix}.sqlite"
 
 
 def stat_key(st: os.stat_result) -> StatKey:
@@ -146,11 +159,11 @@ def _corrupt(e: Exception) -> bool:
     return "malformed" in text or "not a database" in text
 
 
-def _remove(vault: Path) -> bool:
+def _remove(vault: Path, db: Database) -> bool:
     """Delete the index and any journal beside it; False when one of them can't be deleted."""
     from scout.kb.hook_paths import NOTE_INDEX_NAME
 
-    name = _file_name(vault)
+    name = _file_name(vault, db)
     try:
         fd, _path = owner_folder.open_owner_folder(NOTE_INDEX_NAME)
         try:
@@ -193,7 +206,7 @@ def _check_sides(folder: int, name: str) -> None:
             os.close(fd)
 
 
-def _connect(vault: Path) -> sqlite3.Connection:
+def _connect(vault: Path, db: Database = NOTES) -> sqlite3.Connection:
     """An open connection to ``vault``'s index, of this schema version, made or emptied as needed.
 
     The folder is the owner's own, reached without following a link (:func:`~scout.kb.owner_folder.open_owner_folder`);
@@ -208,7 +221,7 @@ def _connect(vault: Path) -> sqlite3.Connection:
 
     from scout.kb.hook_paths import NOTE_INDEX_NAME
 
-    name = _file_name(vault)
+    name = _file_name(vault, db)
     folder, where = owner_folder.open_owner_folder(NOTE_INDEX_NAME)
     try:
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -240,17 +253,19 @@ def _connect(vault: Path) -> sqlite3.Connection:
         con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         # No WAL: its -wal and -shm are opened by name at every statement, past any check (review of #1031).
         con.execute("PRAGMA journal_mode = DELETE")
-        if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        if con.execute("PRAGMA user_version").fetchone()[0] != db.version:
             con.execute("BEGIN IMMEDIATE")
             # Another process may have rebuilt it while this one waited for the lock.
-            if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:  # pragma: no branch
-                names = con.execute("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
+            if con.execute("PRAGMA user_version").fetchone()[0] != db.version:  # pragma: no branch
+                names = con.execute(
+                    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY rowid"
+                ).fetchall()
                 for kind, name in names:
                     if not str(name).startswith("sqlite_"):
                         con.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
-                for stmt in _TABLES:
+                for stmt in db.tables:
                     con.execute(stmt)
-                con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                con.execute(f"PRAGMA user_version = {db.version}")
             con.execute("COMMIT")
     except BaseException:
         con.close()
@@ -259,8 +274,8 @@ def _connect(vault: Path) -> sqlite3.Connection:
 
 
 @contextlib.contextmanager
-def _opened(vault: Path) -> Iterator[sqlite3.Connection]:
-    con = _connect(vault)
+def _opened(vault: Path, db: Database) -> Iterator[sqlite3.Connection]:
+    con = _connect(vault, db)
     try:
         yield con
     finally:
@@ -281,12 +296,12 @@ def in_a_run(env: Mapping[str, str] | None = None) -> bool:
     third of what the index saves. What gets past this is a run that scrubbed its environment with no sandbox on,
     which can rewrite the notes the index is derived from anyway."""
     from scout.kb.reader import is_scheduled
-    from scout.sandbox.broker import _sandboxed
+    from scout.sandbox import backend  # not the broker, whose module would cost each read more than the index saves
 
-    return is_scheduled(os.environ if env is None else env) or _sandboxed()
+    return is_scheduled(os.environ if env is None else env) or backend.current().inside()
 
 
-def _with_index(vault: Path, what: str, run: Any) -> Any:
+def _with_index(vault: Path, what: str, run: Any, db: Database = NOTES) -> Any:
     """``run(connection)``, or None when the index can't answer.
 
     A file SQLite reports damaged is deleted and rebuilt once. Anything else (busy, read-only,
@@ -300,10 +315,10 @@ def _with_index(vault: Path, what: str, run: Any) -> Any:
     rebuilt = False
     while True:
         try:
-            with timing.phase(what), _opened(vault) as con:
+            with timing.phase(what), _opened(vault, db) as con:
                 return run(con)
         except sqlite3.DatabaseError as e:
-            if rebuilt or not _corrupt(e) or not _remove(vault):
+            if rebuilt or not _corrupt(e) or not _remove(vault, db):
                 return None
             rebuilt = True
         except Exception:
@@ -457,12 +472,23 @@ def backlinks(vault: Path, reader: str, rel: str) -> list[dict[str, Any]] | None
 def _engine_stamp() -> str:
     """The engine's own source files' stat keys, hashed: a checkout edited between releases (a
     dev-managed install) never reads a graph built by other code under the same version."""
-    root = Path(__file__).resolve().parents[1]
-    keys = []
-    for path in sorted(root.rglob("*.py")):
-        with contextlib.suppress(OSError):
-            st = path.stat()
-            keys.append((path.relative_to(root).as_posix(), st.st_mtime_ns, st.st_size))
+    # os.scandir, not Path.rglob: each fresh process pays for this, and pathlib's objects cost most of it.
+    root = str(Path(__file__).resolve().parents[1])
+    keys: list[tuple[str, int, int]] = []
+    folders = [""]
+    while folders:
+        folder = folders.pop()
+        with contextlib.suppress(OSError), os.scandir(os.path.join(root, folder)) as entries:
+            for entry in entries:
+                rel = folder + entry.name
+                with contextlib.suppress(OSError):
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name != "__pycache__":
+                            folders.append(rel + "/")
+                    elif entry.name.endswith(".py"):
+                        st = entry.stat()
+                        keys.append((rel, st.st_mtime_ns, st.st_size))
+    keys.sort()
     return hashlib.sha256(json.dumps(keys, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -575,8 +601,10 @@ def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> Knowl
     from scout.kb.read import _dec
 
     doc = json.loads(data)
-    graph = KnowledgeGraph(schema, kb, reader=reader, vault=vault)
-    entities = _dec(doc["entities"])
+    entities, parsed_schema = _dec(doc["entities"]), _dec(doc["schema"])
+    if not isinstance(parsed_schema, dict):
+        raise ValueError("malformed graph snapshot")
+    graph = KnowledgeGraph(schema, kb, reader=reader, vault=vault, schema=parsed_schema)
     if not isinstance(entities, dict) or not isinstance(doc["relationships"], list):
         raise ValueError("malformed graph snapshot")
     graph.entities = entities
@@ -594,11 +622,16 @@ def save_graph_snapshot(vault: Path, store: Any, graph: KnowledgeGraph) -> None:
         return
     (fingerprint,) = store
     try:
-        entities = _enc(graph.entities)
-        if _dec(entities) != graph.entities:
+        entities, parsed_schema = _enc(graph.entities), _enc(graph.schema)
+        if _dec(entities) != graph.entities or _dec(parsed_schema) != graph.schema:
             return
         data = json.dumps(
-            {"entities": entities, "relationships": graph.relationships, "parse_errors": graph.parse_errors},
+            {
+                "entities": entities,
+                "relationships": graph.relationships,
+                "parse_errors": graph.parse_errors,
+                "schema": parsed_schema,  # its bytes are in the fingerprint
+            },
             separators=(",", ":"),
         )
     except (_NotJSON, RecursionError, ValueError, TypeError, KeyError):

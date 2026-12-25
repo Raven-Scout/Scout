@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from scout import paths
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.writer import _read_lines_with_style, atomic_write_lines
 from scout.errors import ActionItemError
 from scout.events import Event, now_iso
@@ -35,6 +36,7 @@ def dismissed_keys(data_dir: Path | None = None) -> list[str]:
     return parse_dismissed(lines)
 
 
+@exclusive_edit
 def dismiss(key: str, *, data_dir: Path | None = None) -> Event:
     """Record `key` as dismissed. Dismissing a listed key again changes nothing."""
     clean = key.strip()

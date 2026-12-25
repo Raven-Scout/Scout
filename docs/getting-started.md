@@ -10,8 +10,8 @@ two sources disagree, it shows you both and asks.
 ## Before you start
 
 - A Mac with macOS 15.7 or later. To check, choose **About This Mac** in the Apple menu.
-- A paid Claude plan. Max is recommended, because Scout uses your plan every time it runs, about eight times on a
-  weekday.
+- A paid Claude plan. Max is recommended, because Scout uses your plan every time it runs: about eight times on a
+  weekday, plus a few extra runs when its budget allows.
 - Your tools, connected to Claude. Go to [claude.ai/settings/connectors](https://claude.ai/settings/connectors), sign
   in, and connect the ones you use. If you use Slack, connect it: Scout can then send you a short summary there.
 
@@ -74,8 +74,9 @@ work, it sends what it reads to Claude under your own account. Nothing goes to t
 
 ## Stopping Scout
 
-Quitting the app doesn't stop the scheduled runs. To stop one kind of run, open **Schedules**, select it and choose
-**Delete schedule**.
+Quitting the app doesn't stop the scheduled runs. To stop one kind of run, open **Schedules**, select it, open **More**
+and choose **Delete schedule**. Scout can still start an extra evening-review or research run now and then, so to be sure
+nothing runs, stop everything as below.
 
 To stop everything, quit Scout, move it to the Trash, then paste these lines into Terminal. Your notes stay in the Scout folder
 until you delete it.

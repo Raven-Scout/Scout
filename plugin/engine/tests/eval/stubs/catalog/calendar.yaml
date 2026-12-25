@@ -21,3 +21,48 @@ tools:
         calendarId: {type: string}
         timeMin: {type: string}
         timeMax: {type: string}
+# Offered only in a scripted conversation (/scout-plan creates events after a yes); a scheduled run never sees them.
+interactive_tools:
+  - name: get_event
+    description: Get one event.
+    inputSchema:
+      type: object
+      properties:
+        calendarId: {type: string}
+        eventId: {type: string}
+      required: [eventId]
+  - name: create_event
+    description: Create an event on a calendar.
+    inputSchema:
+      type: object
+      properties:
+        calendarId: {type: string, description: Defaults to the primary calendar.}
+        summary: {type: string, description: The event's title.}
+        description: {type: string}
+        startTime: {type: string, description: ISO 8601 start.}
+        endTime: {type: string, description: ISO 8601 end.}
+        timeZone: {type: string}
+        attendees: {type: array, items: {type: object, properties: {email: {type: string}}}}
+        availability: {type: string, enum: [AVAILABILITY_BUSY, AVAILABILITY_FREE]}
+        visibility: {type: string}
+        notificationLevel: {type: string}
+      required: [summary, startTime, endTime]
+  - name: update_event
+    description: Change an event.
+    inputSchema:
+      type: object
+      properties:
+        calendarId: {type: string}
+        eventId: {type: string}
+        summary: {type: string}
+        startTime: {type: string}
+        endTime: {type: string}
+      required: [eventId]
+  - name: delete_event
+    description: Delete an event.
+    inputSchema:
+      type: object
+      properties:
+        calendarId: {type: string}
+        eventId: {type: string}
+      required: [eventId]

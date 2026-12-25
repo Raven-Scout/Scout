@@ -467,6 +467,35 @@ def test_a_long_list_keeps_the_problems_of_keys_read_through_load() -> None:
     assert cfg.problems[0].key == "run_start.hook_timeouts_s.kb_pre_filter"
 
 
+@pytest.mark.parametrize("key", [s.key for s in tc.SCHEMA if s.quoted])
+def test_a_number_in_quotes_counts_where_it_always_did(key: str) -> None:
+    section, name = key.split(".")
+    for written in ("7", " 7 ", 7.0):
+        cfg = tc.build({section: {name: written}}, "f")
+        assert cfg._values[key] == 7 and type(cfg._values[key]) is type(tc.BY_KEY[key].default)
+        assert cfg.problems == () and cfg.from_vault(key)
+    for bad in ("1,500", "seven", "", "-1", float("inf")):
+        cfg = tc.build({section: {name: bad}}, "f")
+        assert cfg._values[key] == tc.BY_KEY[key].default and len(cfg.problems) == 1
+
+
+def test_the_moved_sections_numbers_all_take_quotes() -> None:
+    moved = ("kb_lint", "kb_structure", "agent_sessions")
+    numbers = {s.key for s in tc.SCHEMA if s.kind in ("int", "float") and s.key.split(".")[0] in moved}
+    numbers |= {"lab.max_open_proposals", "lab.experiment_notice_hours", "lab.experiment_cost_cap_usd"}
+    assert {s.key for s in tc.SCHEMA if s.quoted} == numbers
+
+
+def test_a_readers_own_problems_are_never_cut_from_a_long_list() -> None:
+    layer: dict[str, object] = {f"junk{i}": i for i in range(200)}
+    layer["lab"] = {"experiment_cost_cap_usd": "$0.10"}
+    layer["kb_lint"], layer["kb_lint2"] = {"mode": 5, "x": 1}, 1
+    cfg = tc.build(layer, "f")
+    assert [p.key for p in cfg.problems_in("lab.experiment_cost_cap_usd")] == ["lab.experiment_cost_cap_usd"]
+    assert [p.key for p in cfg.problems_in("kb_lint")] == ["kb_lint.mode", "kb_lint.x"]
+    assert cfg.problems_in("lab.max_open_proposals") == ()
+
+
 def test_a_file_of_many_bad_keys_gives_a_bounded_list(tmp_path: Path) -> None:
     cfg = tc.build({f"junk{i}": i for i in range(80_000)}, "f")
     assert len(cfg.problems) == tc.MAX_PROBLEMS

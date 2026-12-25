@@ -92,6 +92,17 @@ enum WriteOp: Sendable, Equatable {
         }
     }
 
+    /// Whether `delta` has the shape of this op's edit. A task has one snooze
+    /// marker, so snoozing it again takes the old one out (or several, from
+    /// engines that stacked them) as it puts the new one in.
+    func hasOwnShape(_ delta: LineDelta) -> Bool {
+        if case .snooze = self {
+            return delta.added == 1 && delta.removedLines.count == delta.removed
+                && delta.removedLines.allSatisfy { $0.localizedCaseInsensitiveContains("- snoozed-until:") }
+        }
+        return delta == expectedLineDelta
+    }
+
     /// Whether the changed lines are this op's own: the checkbox line holds
     /// the task's tag (or text), the inserted line is this snooze marker or
     /// this comment, the deleted line holds the selected text. Closes the
@@ -428,8 +439,8 @@ actor ActionItemsWriter {
         guard let change = VaultChange(actionName: op.actionName, before: [before], after: [after]) else {
             return (nil, nil)
         }
-        guard let expected = op.expectedLineDelta else { return (nil, .multiLineText) }
-        let own = before.exists && change.files.allSatisfy { $0.lineDelta == expected && op.isOwnText($0.lineDelta) }
+        guard op.expectedLineDelta != nil else { return (nil, .multiLineText) }
+        let own = before.exists && change.files.allSatisfy { op.hasOwnShape($0.lineDelta) && op.isOwnText($0.lineDelta) }
         return own ? (change, nil) : (nil, .mixedEdit)
     }
 

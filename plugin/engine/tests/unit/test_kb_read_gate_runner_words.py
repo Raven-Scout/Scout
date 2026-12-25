@@ -620,5 +620,9 @@ def test_a_words_expansions_are_found(word: str, live: list[str]) -> None:
     assert [piece.text for piece in pieces if piece.live] == live
 
 
-def test_words_without_their_shielded_twins_are_read_as_they_are() -> None:
+def test_words_without_their_shielded_twins_are_read_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
+    # What the command judged last set stays in _STATE, and its `X=…` would be read here as this `$X`'s value.
+    empty: dict[str, object] = {"texts": [], "printed": [], "args": [], "words": {}, "sure": {}, "functions": {}}
+    for each, value in empty.items():
+        monkeypatch.setitem(live_run._STATE, each, value)
     assert runner_words.readings(["nice", "-n", "$X", "5", "ls"], []) == [(["nice", "-n", "5", "ls"],) * 2]
