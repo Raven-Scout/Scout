@@ -32,6 +32,7 @@ from typing import Any
 
 from scout import config, paths
 from scout.action_items._common import TASK_LINE_RE, resolve_target
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.parser import ActionItem, parse_file
 from scout.action_items.writer import delete_line, insert_below, replace_line
 from scout.errors import ActionItemError
@@ -222,6 +223,7 @@ def _event(event_kind: str, source: str, item_ulid: str, via: str, match: Action
     return Event(id=new_ulid(), ts=now_iso(), kind=event_kind, source=source, payload=payload)
 
 
+@exclusive_edit
 def set_estimate(
     *,
     minutes: int,
@@ -259,6 +261,7 @@ def set_estimate(
     )
 
 
+@exclusive_edit
 def set_block(
     *,
     day: str,
@@ -296,6 +299,7 @@ def set_block(
     )
 
 
+@exclusive_edit
 def clear_block(
     *,
     by_id: str | None = None,
@@ -312,6 +316,7 @@ def clear_block(
     return _event("action_item.block_cleared", "cli:clear-block", item_ulid, via, match, cleared=cleared)
 
 
+@exclusive_edit
 def clear_plan(
     *,
     by_id: str | None = None,
@@ -333,6 +338,7 @@ def clear_plan(
     return _event("action_item.plan_cleared", "cli:clear-plan", item_ulid, via, match, cleared=cleared)
 
 
+@exclusive_edit
 def set_actual(
     *,
     minutes: int,

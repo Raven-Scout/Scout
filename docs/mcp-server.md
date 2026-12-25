@@ -26,15 +26,22 @@ error. Nothing the server does writes the vault. It appends each call to the aud
 An agent never writes the vault from here. A delegate's agent (listed under `privacy.delegates`) that
 has an inbox clone on the server (`--inbox <agent>=<clone>`, or `SCOUT_MCP_INBOXES`) also gets four
 tools. Each writes one proposal into that clone and pushes it to the delegate's inbox, exactly as
-`scoutctl inbox propose` would; you take them with `scoutctl inbox pull` and decide with
-`scoutctl inbox review`. Nothing is applied until you accept it.
+`scoutctl inbox propose` would. Scout collects them between runs, or when you run `scoutctl inbox pull`.
+
+- **A new fact, a document, a note edit or a comment waits for you.** Nothing changes until you accept it with
+  `scoutctl inbox review`.
+- **Marking an item done, snoozing it, or setting its estimate or time block doesn't wait.** Scout makes the
+  change itself, on today's list only and only for an item that agent can see, up to a daily limit for each
+  kind: 10 done, 10 snoozed, 30 estimates, 10 blocks set and 10 cleared. Each is its own commit.
+  The commit message names the agent, the item and an id, and `scoutctl inbox revert <id>` undoes that change
+  if nothing has changed the item since.
 
 | Tool | Arguments | What it proposes |
 |---|---|---|
 | `propose_note_edit` | `path`, `edits` (1-10 `{old, new}`), `reason` | exact replacements in one note's body; each `old` must be in the note once, as `get` shows it |
 | `propose_observation` | `text`, `about`, `source` | a fact or correction in words, filed as the agent's note once you accept it |
 | `propose_document` | `document`, `title`, `revision`, `text`, `url` | a copy of a whole document the agent keeps elsewhere, up to 100,000 characters, in one proposal; you accept it once, as one note |
-| `propose_task_update` | `op` (mark-done, snooze, add-comment, set-estimate, set-block, clear-block), `tag`, `date`, and the op's own arguments | a change to one action item, by its `[#TAG]` in one day's file |
+| `propose_task_update` | `op` (mark-done, snooze, add-comment, set-estimate, set-block, clear-block), `tag`, `date`, and the op's own arguments | a change to one action item, by its `[#TAG]` in one day's file. Only `add-comment` waits for your review |
 
 The server checks a note edit against the note before it proposes it, so an edit that couldn't apply
 comes back to the agent as an error at once. Your review checks it again, against what the delegate's
@@ -203,10 +210,30 @@ call is audited in its own account's vault, and the server's log names it `accou
 
 The file is the server's configuration: it must belong to the user the server runs as (or root), and
 neither it nor its folder may be writable by anyone else, or the server refuses it (`check-accounts` warns).
-The server keeps its logs and caches in each vault's `.scout-logs`, `.scout-cache` and `.scout-state`, and
-serves an account only while those are plain folders (its token gets a 503 otherwise, and the log says
-why, once). Check out each hosted clone with `git config core.symlinks false`. Design:
-`docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
+Design: `docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
+
+**What a hosted clone needs.** An account's vault is a git clone that its owner's pushes fill, so the server
+doesn't trust what a push may bring:
+
+- **It is a clone of its own**, with a `.git` folder, of a delegate mirror (above).
+- **Git checks out no links in it.** Make it with `core.symlinks=false`, so a symlink someone committed arrives
+  as a small text file:
+
+  ```bash
+  git clone -c core.symlinks=false https://github.com/<owner>/<mirror>.git /srv/vaults/alex
+  ```
+
+  The server refuses an accounts file that lists a clone without the setting, and so does `check-accounts`. For a
+  clone you already have, run `git config core.symlinks false` in it. That doesn't change a link that is
+  already there: delete each one that `find . -name .git -prune -o -type l -print` shows, then run
+  `git reset --hard`, or clone again.
+- **Its `.scout-logs`, `.scout-cache` and `.scout-state` are plain folders**, or not there yet: the server keeps its
+  logs and caches in them. While one is anything else or holds a link, the account's token gets a 503, and the log
+  says why, once. The server also opens those folders without following links each time it writes, so one
+  swapped for a link after the check is not written through.
+
+None of this applies to a server with one vault (`--tokens` and `--repo`), whose owner may keep those folders
+behind links.
 
 ### Let people sign in
 
@@ -273,7 +300,7 @@ Several people may share an account. They see the same notes, and the audit log 
 them apart by `person`, a short hash; `scoutctl mcp check-accounts <file>` prints whose each one is. Design:
 `docs/superpowers/specs/2026-12-22-hosted-sign-in-design.md`.
 
-### B. On your Mac, through Tailscale Funnel (nothing leaves the Mac)
+### B. On your Mac, through Tailscale Funnel (no copy is stored elsewhere)
 
 The server reads the full vault on your Mac, and [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 gives it a public HTTPS address. Each token gets its own view. The connector works only while the Mac is
@@ -328,6 +355,12 @@ Running it again updates the engine and keeps the token and the inbox clone. Oth
   `~/.local/state/scout/mcp-server-<port>.json`, and `scoutctl bootstrap doctor` warns while a running
   server's engine isn't the vault's. To fix that, run the script again with `SCOUT_REF=v<the vault's
   version>`, or upgrade the vault when the server is the newer one.
+- **What is running:** `scoutctl mcp status` lists each server running on this Mac with its port, vault
+  and engine version, and whether that is the vault's engine now. `--json` prints the same for a program:
+  `servers`, each with an `engine_check` of `match`, `mismatch` (`fix` says what to do) or `unknown`
+  (`reason` says why), and `notes` on status files it couldn't read. It reads the files above, so it
+  never sees a token. It skips a file whose process is gone. A server started with `--accounts` writes no
+  such file and isn't listed.
 - **Stop it for now:** `launchctl bootout gui/$(id -u)/com.raven-scout.mcp`. Start it again by running
   the script again.
 - **Remove it:** `sh /tmp/scout-mcp-setup.sh --uninstall`, then `tailscale funnel --https=443 off`.

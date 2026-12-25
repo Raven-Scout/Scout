@@ -41,6 +41,8 @@ from scout import delegate_apply as da
 from scout import delegate_inbox as di
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout.action_items.edit_lock import edit_lock
+from scout.errors import ActionItemsBusy
 from scout.repo_sync import RepoSyncError, git
 
 SCHEMA_VERSION = 1
@@ -200,6 +202,14 @@ def _put_back(vault: Path, intent: Mapping[str, Any]) -> bool:
     """Undo an accept that wrote its file but never committed: only while the file holds exactly the bytes it wrote
     and HEAD still holds what it wrote them over. Else a run's next commit could take the text as its own."""
     rel = str(intent["path"])
+    try:
+        with edit_lock((vault / rel).parent):  # a daily file may be being edited: never write over that
+            return _put_back_held(vault, rel, intent)
+    except ActionItemsBusy as e:  # the intent stays, for the next try
+        raise RepoSyncError("busy", f"refused: {e}") from e
+
+
+def _put_back_held(vault: Path, rel: str, intent: Mapping[str, Any]) -> bool:
     here = da._read_plain(vault, rel)
     head = _blob(vault, f"HEAD:{rel}")
     before = None if head is None else sha256(head)

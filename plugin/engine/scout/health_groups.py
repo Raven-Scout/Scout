@@ -88,6 +88,7 @@ _TABLE: dict[str, _Rule] = {
     "runs.failed_today": (FYI, INVESTIGATE),
     "runs.recurring": (FIX, INVESTIGATE),
     "runs.hollow_ok": (FIX, INVESTIGATE),
+    "runs.budget_check_failed": (BROKEN, INVESTIGATE),
     "lock.skips": (FIX, INVESTIGATE),
     "lease.unavailable": ((BROKEN, FYI), CHECK_AGAIN),
     "lease.held": (FYI, None),
@@ -113,6 +114,7 @@ _TABLE: dict[str, _Rule] = {
     # The changes map and the KB.
     "changes.unbrokered_attribution": (FIX, UPDATE_SCOUT),
     "changes.shallow_vault": (FIX, INVESTIGATE),
+    "vault.merge_unfinished": (BROKEN, INVESTIGATE),
     "kb.interpreter_edits": (FYI, None),
     # Brain files grown in place rather than assembled (#929): runs work; moving the rules to keep into
     # phases.local/ is the fix, and Claude can sort them.
@@ -145,11 +147,13 @@ _TABLE: dict[str, _Rule] = {
     # The schedule.
     "slot.stale": ((BROKEN, FIX), CHECK_AGAIN),
     "slot.never_fired": ((BROKEN, FIX), CHECK_AGAIN),
+    "slot.start_failed": (BROKEN, INVESTIGATE),
     "slot.fired_silent": (FYI, None),
     "slot.asleep_skipped": (FYI, EDIT_SCHEDULE),
     "scheduler.stalled": (BROKEN, REPAIR_ENGINE),
     "lane.dark": (BROKEN, INVESTIGATE),
     "lane.silent": (BROKEN, INVESTIGATE),
+    "schedule.unreadable": (BROKEN, INVESTIGATE),
     # Updates.
     "update.failed": (BROKEN, UPDATE_SCOUT),
     "update.held": (WAITING, INVESTIGATE),

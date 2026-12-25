@@ -88,6 +88,20 @@ or your organization run, so that colleagues and their AI assistants can read th
 preview exactly what would be uploaded before anything is. That repository is operated by you or
 your organization, under its own terms, not by us. We never receive this data.
 
+### Other copies and connections you can set up
+
+These are **off unless you set them up**, and none of them sends anything to us:
+
+- **A private copy of your whole vault on Agnes** (`scoutctl repo link`). It holds your notes, **the ones marked
+  private included**, and leaves out local-only folders and Scout's own working files. `scoutctl repo preview`
+  shows what would go before you link it.
+- **A copy for an agent you name**, in a private GitHub repository you choose. It holds private notes only if you
+  allow that agent to see them, and never local-only folders.
+- **A server on your own computer or host** that lets an agent such as Claude Duet read your notes. What the agent
+  asks for goes to that agent's provider. An agent you have marked as fully your own can also read private notes
+  and local-only folders, except the ones you exclude.
+- **Run summaries by Slack or Telegram**, sent through your own account or bot.
+
 ### Scout for iOS
 
 The iOS app reads a Scout vault folder that you select on your device — in practice, the vault

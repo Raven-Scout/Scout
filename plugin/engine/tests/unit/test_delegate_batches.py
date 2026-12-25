@@ -8,7 +8,9 @@ Built on the apply tests' fixture, like the single review's tests: a real mirror
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -577,6 +579,49 @@ def test_a_change_that_cant_be_recorded_is_put_back(
     assert _daily(warm) == before and git(warm, "rev-parse", "HEAD") == head
     assert git(warm, "status", "--porcelain", "--", "action-items").strip() == ""
     assert dr.accept(warm, ulid, confirm=ulid).outcome in ("accepted", "applied")
+
+
+@pytest.mark.parametrize("make", [_held_comment, _limited])
+def test_an_accept_waits_for_another_edit_and_never_undoes_one(
+    warm: Path, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], str]
+) -> None:
+    ulid, path = make(warm), warm / da._daily_rel(DATE)
+    monkeypatch.setattr("scout.action_items.edit_lock.WAIT_SECONDS", 0.05)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert _refusal(lambda: dr.accept(warm, ulid, confirm=ulid)) == "busy"
+    finally:
+        os.close(fd)
+
+    def fails(*_a: object) -> None:  # an edit lands after the accept's own, then recording it fails
+        path.write_text(path.read_text(encoding="utf-8") + "\nMine.\n", encoding="utf-8")
+        raise OSError("disk full")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rec, "save", fails)
+        with pytest.raises(OSError):
+            dr.accept(warm, ulid, confirm=ulid)
+    assert _daily(warm).endswith("\nMine.\n")
+    assert _refusal(lambda: dr.accept(warm, ulid, confirm=ulid)) == "dirty"
+
+
+def test_a_crashed_accept_isnt_put_back_during_another_edit(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ulid = _limited(warm)
+    before = _daily(warm)
+    with monkeypatch.context() as mp:
+        mp.setattr(da, "_commit_change", lambda *_a: (_ for _ in ()).throw(_Crash()))
+        with pytest.raises(_Crash):
+            dr.accept(warm, ulid, confirm=ulid)
+    monkeypatch.setattr("scout.action_items.edit_lock.WAIT_SECONDS", 0.05)
+    fd = os.open((warm / da._daily_rel(DATE)).parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert _sync(warm).skipped == "busy" and rec.load(warm).intents
+    finally:
+        os.close(fd)
+    dr.reject(warm, ulid)
+    assert _daily(warm) == before and rec.load(warm).intents == {}
 
 
 def test_health_stops_naming_an_old_stray(warm: Path) -> None:

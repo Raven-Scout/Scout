@@ -8,8 +8,13 @@ links a private note, which the mirror redacts. Proposals are taken the way
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import json
+import os
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -18,6 +23,7 @@ from typer.testing import CliRunner
 from scout import delegate_apply as da
 from scout import delegate_inbox as di
 from scout import delegate_proposals as dp
+from scout.action_items import edit_lock
 from scout.cli import app
 from scout.repo_sync import RepoSyncError
 
@@ -644,3 +650,58 @@ def test_an_applied_change_leaves_an_event_with_ids_only(mirrored: Path) -> None
     mine = [r for r in rows if r["kind"] == "delegate_inbox.applied"]
     assert len(mine) == 1 and mine[0]["source"] == f"delegate:{D}"
     assert set(mine[0]["payload"]) == {"ulid", "op", "tag", "date", "commit"} and mine[0]["payload"]["ulid"] == p.id
+
+
+@contextlib.contextmanager
+def other_edit(root: Path, text: str | None) -> Iterator[None]:
+    """Another edit holding the lock: for the whole block, or, given ``text``, until it has written that to the
+    daily file, which it does only once someone is waiting for the lock."""
+    folder = (root / DAILY).parent
+    fd = os.open(folder, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    waiting = threading.Event()
+    real_sleep = edit_lock.time.sleep
+
+    def write() -> None:
+        assert waiting.wait(30)
+        assert text is not None
+        (root / DAILY).write_text(text, encoding="utf-8")
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def sleep(seconds: float) -> None:
+        waiting.set()
+        real_sleep(seconds)
+
+    writer = threading.Thread(target=write)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(edit_lock.time, "sleep", sleep)
+        if text is not None:
+            writer.start()
+        try:
+            yield
+        finally:
+            if text is not None:
+                writer.join()
+            os.close(fd)
+
+
+def test_a_busy_file_leaves_the_proposal_for_the_next_apply(mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edit_lock, "WAIT_SECONDS", 0.05)
+    p = _op(mirrored, "mark-done")
+    with other_edit(mirrored, None):
+        assert da.apply(mirrored, D).outcomes == {p.id: "busy"}
+    assert _daily(mirrored) == TASKS
+    assert da.apply(mirrored, D).outcomes == {p.id: "applied"}
+
+
+def test_an_op_that_waited_for_another_edit_neither_commits_nor_undoes_it(mirrored: Path) -> None:
+    p = _op(mirrored, "mark-done")
+    ticked = TASKS.replace("- [ ] [#EF56]", "- [x] [#EF56]")
+    assert ticked != TASKS
+    head = da._head(mirrored)
+    with other_edit(mirrored, ticked):
+        assert da.apply(mirrored, D).outcomes == {p.id: "dirty"}
+    assert (_daily(mirrored), da._head(mirrored)) == (ticked, head)
+    _commit(mirrored, DAILY, ticked, "the other edit is committed")
+    assert da.apply(mirrored, D).outcomes == {p.id: "applied"}
+    assert "- [x] [#EF56]" in _daily(mirrored)

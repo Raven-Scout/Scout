@@ -113,7 +113,10 @@ def live_holder(vault: Path):
 
 
 def _over_budget(vault: Path) -> None:
-    _script(vault / "scripts" / "budget-check.sh", "#!/bin/bash\necho 'over budget'\nexit 1\n")
+    _script(
+        vault / "scripts" / "budget-check.sh",
+        "#!/bin/bash\necho '[budget-check] over budget'\necho '[budget-check] window: 3h'\nexit 1\n",
+    )
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -183,6 +186,28 @@ def test_a_skip_reason_that_isnt_a_known_code_is_not_recorded(vault: Path, runne
     assert _run(vault, runner, SCOUT_FORCE_MODE=SLOT).returncode == 0
     (row,) = _ledger(vault)
     assert row["outcome"] == "skipped_budget" and "skip_reason" not in row
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Traceback (most recent call last):",
+        "",
+        "[budget-check] ignoring a bad value in scout-config.yaml\nTraceback (most recent call last):",
+    ],
+)
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_a_budget_check_that_crashed_is_not_a_budget_skip_without_a_reason(vault: Path, runner: str, said: str) -> None:
+    """A check that crashed, or found no scoutctl, exits 1 like one that says the budget is spent. The run was
+    skipped as if a cap was reached: never tried again, and nothing said why."""
+    _script(vault / "scripts" / "budget-check.sh", f"#!/bin/bash\necho '{said}' >&2\nexit 1\n")
+
+    assert _run(vault, runner, SCOUT_FORCE_MODE=SLOT).returncode == 0
+
+    assert not (vault / "session-ran").exists()
+    (row,) = _ledger(vault)
+    assert (row["outcome"], row["skip_reason"]) == ("skipped_budget", "check_failed")
+    assert health.read_outcomes(vault)[0].skip_reason == "check_failed"
 
 
 def test_run_outcome_records_exactly_the_reasons_the_ledger_reads() -> None:

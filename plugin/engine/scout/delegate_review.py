@@ -77,6 +77,8 @@ from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
 from scout import delegate_records as records_mod
 from scout import redact
+from scout.action_items.edit_lock import edit_lock
+from scout.errors import ActionItemsBusy
 from scout.kb.privacy import FROM_AGENTS
 from scout.kb.reader import is_delegate_id
 from scout.repo_sync import RepoSyncError, git, headless_gate
@@ -390,13 +392,12 @@ class Accepting:
         after: bytes,
         entry: Mapping[str, Any],
         *,
-        saved: Mapping[Path, bytes | None] | None = None,
+        change: TaskChange | None = None,
     ) -> str | None:
-        """Write ``after`` at ``rel`` (unless ``saved`` says the change is written already), commit it with the
+        """Write ``after`` at ``rel`` (unless an action-items command made the ``change`` already), commit it with the
         trailers, and record ``entry`` as this item's decision. The intent goes first, so a crash anywhere after it
         is settled by the next review or sync (:func:`scout.delegate_records.reconcile`)."""
-        written = saved is not None
-        saved = saved if saved is not None else da._snapshot(self.vault, [rel])
+        saved = change.saved if change is not None else da._snapshot(self.vault, [rel])
         full = {**entry, "landing": landing, "at": di._stamp(self.when)}
         if self.batch is not None:
             full["batch"] = self.batch
@@ -406,9 +407,11 @@ class Accepting:
                                     after=after, entry=full, when=self.when)  # fmt: skip
         except Exception:  # not recorded, so nothing may stay written
             self.records.intents.pop(ulid, None)
-            _put_back(self.vault, saved)
+            if change is not None:
+                with edit_lock((self.vault / rel).parent):
+                    _put_back(self.vault, saved, change.wrote)
             raise
-        if not written:
+        if change is None:
             da._write_bytes(self.vault / rel, after)
         message = records_mod.message(subject, proposal, landing, self.batch)
         try:
@@ -748,24 +751,49 @@ def revert_document(
     di.save_state(vault, state)
 
 
-def _put_back(vault: Path, saved: Mapping[Path, bytes | None]) -> None:
+def _put_back(
+    vault: Path, saved: Mapping[Path, bytes | None], wrote: Mapping[Path, bytes | None] | None = None
+) -> None:
+    """Put each file back as ``saved`` has it. With ``wrote``, only one that still holds what this accept left there:
+    any other holds an edit made since."""
     for path, data in saved.items():
-        if da._read_plain(vault, str(path.relative_to(vault))) != data:
-            if data is None:
-                path.unlink(missing_ok=True)
-            else:
-                da._write_bytes(path, data)
+        now = da._read_plain(vault, str(path.relative_to(vault)))
+        if now == data or (wrote is not None and now != wrote[path]):
+            continue
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            da._write_bytes(path, data)
 
 
-def _run_on_task(ctx: Accepting, rel: str, tag: str, run: Callable[[], object], what: str) -> dict[Path, bytes | None]:
-    """Run an action-items command on ``rel``; what the files held before. One that fails is put back whole."""
-    saved = da._snapshot(ctx.vault, [rel, da.ID_MAP_REL])
+@dataclass
+class TaskChange:
+    """What an action-items command did: its files before and after, and the task's lines after."""
+
+    saved: dict[Path, bytes | None]
+    wrote: dict[Path, bytes | None]
+    lines: list[str] | None
+
+
+def _run_on_task(ctx: Accepting, rel: str, tag: str, run: Callable[[], object], what: str) -> TaskChange:
+    """Run an action-items command on ``rel``. One that fails is put back whole."""
+    vault, rels = ctx.vault, [rel, da.ID_MAP_REL]
     try:
-        run()
-    except Exception as e:
-        _put_back(ctx.vault, saved)  # whatever it half-wrote
-        raise RepoSyncError("refused", f"refused: {what} on [#{tag}] couldn't be made ({type(e).__name__})") from e
-    return saved
+        # One hold for the snapshot, the change and any putting back, so none of them can touch another edit.
+        with edit_lock((vault / rel).parent):
+            if not da._clean(vault, rel):  # an edit landed while this one waited
+                raise RepoSyncError("dirty", f"refused: {rel} was edited just now; commit the edit, then accept again")
+            saved = da._snapshot(vault, rels)
+            try:
+                run()
+            except Exception as e:
+                _put_back(vault, saved)  # whatever it half-wrote
+                raise RepoSyncError(
+                    "refused", f"refused: {what} on [#{tag}] couldn't be made ({type(e).__name__})"
+                ) from e
+            return TaskChange(saved, da._snapshot(vault, rels), da._task_lines(vault / rel, tag))
+    except ActionItemsBusy as e:
+        raise RepoSyncError("busy", f"refused: {e}") from e
 
 
 def _accept_comment(ctx: Accepting, proposal: dp.Proposal) -> Decision:
@@ -793,11 +821,11 @@ def _accept_comment(ctx: Accepting, proposal: dp.Proposal) -> Decision:
         add_comment(comment=body["args"]["comment"], by_id=tag, author=f"delegate-{delegate}",
                     date=dt.date.fromisoformat(body["date"]), data_dir=vault)  # fmt: skip
 
-    saved = _run_on_task(ctx, rel, tag, run, "the comment")
+    change = _run_on_task(ctx, rel, tag, run, "the comment")
     entry = {"op": body["op"], "tag": tag, "date": body["date"], "before": before,
-             "after": da._task_lines(vault / rel, tag), "outcome": "accepted"}  # fmt: skip
+             "after": change.lines, "outcome": "accepted"}  # fmt: skip
     subject = f"inbox: add-comment [#{tag}] from delegate-{delegate} ({ulid}), accepted by the owner"
-    sha = ctx.write(proposal, subject, "comment", rel, (vault / rel).read_bytes(), entry, saved=saved)
+    sha = ctx.write(proposal, subject, "comment", rel, change.wrote[vault / rel] or b"", entry, change=change)
     return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha,
                     notes=[f"Undo it with: scoutctl inbox review undo {ulid}"])  # fmt: skip
 
@@ -830,11 +858,10 @@ def _accept_op(ctx: Accepting, proposal: dp.Proposal, dir_fd: int) -> Decision:
         why = _OP_REFUSALS.get(outcome, "its dates are out of range" if outcome == "refused" else outcome)
         raise RepoSyncError(outcome, f"refused: {op} [#{tag}] can't be applied: {why}")
     rel = da._daily_rel(body["date"])
-    saved = _run_on_task(ctx, rel, tag, lambda: da._run_op(vault, body), op)
-    after = da._task_lines(vault / rel, tag)
+    change = _run_on_task(ctx, rel, tag, lambda: da._run_op(vault, body), op)
     subject = f"inbox: {op} [#{tag}] from delegate-{delegate} ({ulid}), applied by the owner"
-    sha = ctx.write(proposal, subject, "op", rel, (vault / rel).read_bytes(),
-                    {**base, "before": entry["before"], "after": after, "outcome": "applied"}, saved=saved)  # fmt: skip
+    done = {**base, "before": entry["before"], "after": change.lines, "outcome": "applied"}
+    sha = ctx.write(proposal, subject, "op", rel, change.wrote[vault / rel] or b"", done, change=change)
     da._event(vault, {"ulid": ulid, "op": op, "tag": tag, "date": body["date"], "commit": sha}, delegate)
     return Decision(delegate=delegate, ulid=ulid, outcome="applied", commit=sha,
                     notes=[f"Undo it with: scoutctl inbox review undo {ulid}"])  # fmt: skip

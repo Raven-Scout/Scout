@@ -367,7 +367,15 @@ def mark_started(vault: Path) -> None:
 
 # ----- what health and the doctor show --------------------------------------------------------
 
-WAITING = (None, "held", "limited", "dirty", "no_mirror", "not_taken")  # taken, not settled: for the owner or a retry
+WAITING = (
+    None,
+    "held",
+    "limited",
+    "dirty",
+    "busy",
+    "no_mirror",
+    "not_taken",
+)  # taken, not settled: for the owner or a retry
 
 
 def summary(vault: Path, *, now: dt.datetime | None = None) -> dict[str, dict[str, Any]]:
