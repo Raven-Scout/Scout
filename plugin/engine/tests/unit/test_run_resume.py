@@ -16,6 +16,7 @@ from scout.changes import run_commits
 from scout.cli import app
 from scout.run_failure import Verdict
 from scout.run_resume import Action, decide
+from scout.scripts.schedule_tick import REOFFER_FAILURES
 
 CRASH = Verdict("unknown", False, "not_retryable")
 NETWORK = Verdict("network", True, "network", "API Error: Connection closed mid-response.")
@@ -32,7 +33,7 @@ def _decide(verdict: Verdict = CRASH, **kw: object) -> run_resume.Decision:
 # --- decide ------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("verdict", [CRASH, NETWORK, NETWORK_SEEN, AUTH_RACE])
+@pytest.mark.parametrize("verdict", [CRASH, NETWORK, NETWORK_SEEN])
 def test_a_run_with_commits_is_resumed(verdict: Verdict) -> None:
     d = _decide(verdict)
     assert (d.action, d.reason) == (Action.RESUME, "resume")
@@ -55,6 +56,16 @@ def test_already_resumed_once_so_the_run_stops() -> None:
     """Not restarted from the top either: that would redo the commits."""
     d = _decide(NETWORK, resumed=1)
     assert (d.action, d.reason) == (Action.STOP, "resumed_once")
+
+
+@pytest.mark.parametrize("why", sorted(REOFFER_FAILURES))
+def test_an_attempt_that_never_had_a_session_is_resumed_only_from_its_own_commits(why: str) -> None:
+    """Commits that landed while it waited are somebody else's. Resumed, the slot would lose its next offer
+    (schedule_tick). The broker's record can't be somebody else's, and a run resumed before still stops."""
+    verdict = Verdict(why, True, why)
+    assert (_decide(verdict).action, _decide(verdict).reason) == (Action.NONE, "no_session")
+    assert _decide(verdict, exact=True).action is Action.RESUME
+    assert _decide(verdict, resumed=1).action is Action.STOP
 
 
 def test_resuming_off_leaves_the_verdict_alone() -> None:

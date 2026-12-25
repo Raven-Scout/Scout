@@ -39,6 +39,7 @@ exit "${{codes[$((n - 1))]}}"
 TRANSIENT = "API Error: Connection closed mid-response. The response above may be incomplete."
 CRASH = "Error: something else went wrong"
 USAGE_LIMIT = "You've hit your session limit · resets 3pm"
+ORG_SETTINGS = "Claude Code is still loading your organization's settings. Try again in a moment."
 RACE = "Claude Code couldn't verify your sign-in with Anthropic yet: the sign-in token was still being refreshed."
 # `auth refresh-login` answering "rejected" (its exit 5): the login has ended.
 REFRESH_REJECTED = 'if [ "$1 $2" = "auth refresh-login" ]; then echo "Claude rejected the login"; exit 5; fi\n'
@@ -312,6 +313,12 @@ def test_a_hanging_resume_call_is_stopped_and_the_verdict_decides(tmp_path: Path
 def test_a_resume_the_login_refresh_ends_is_never_recorded(tmp_path: Path) -> None:
     """The race's refresh finds the login ended: the run stops before the resumed attempt, so nothing says it ran."""
     rig = Rig(tmp_path, commits=[1, 0], outputs=[RACE, "ok"], codes=[1, 0], scoutctl_body=REFRESH_REJECTED)
+    own_commit = (
+        'if [ "$1 $2" = "run-failure resume" ]; then\n'
+        "  printf 'action=resume\\ncommits=1\\nexact=1\\nsince=\\nshas=abcdef123456\\nwhy=x\\n'; exit 0\n"
+        "fi\n"
+    )
+    _before_engine(rig.scoutctl, own_commit)
 
     res = rig.run(SCOUT_PRERUN_REFRESH="1", SCOUT_LOGIN_REFRESH="ok")
 
@@ -340,6 +347,20 @@ def test_no_commits_so_no_resume(tmp_path: Path) -> None:
     assert res.returncode == 1 and rig.attempts() == 1
     assert "=== Failure not classified as transient — no retry (exit 1) ===" in rig.text()
     assert rig.resume_events() == []
+
+
+@pytest.mark.parametrize("output", [pytest.param(ORG_SETTINGS, id="org-settings"), pytest.param(RACE, id="race")])
+def test_an_attempt_with_no_session_is_not_resumed_from_somebody_elses_commit(tmp_path: Path, output: str) -> None:
+    """The owner or the app committed while it waited. The run starts over, and its row doesn't say it was resumed, so
+    the schedule may still offer the slot again."""
+    rig = Rig(tmp_path, commits=[1, 0], outputs=[output, output], codes=[1, 1])
+
+    res = rig.run()
+
+    assert res.returncode == 1 and rig.attempts() == 2, rig.text()
+    assert rig.prompt_of(2).strip() == "You are Scout."
+    assert rig.text().rstrip().endswith("=== Retry exhausted: 2 attempts, last exit 1 ===")
+    assert rig.resume_events() == [] and rig.recalled() is None
 
 
 def test_a_transient_failure_without_commits_still_starts_over(tmp_path: Path) -> None:

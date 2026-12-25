@@ -5811,6 +5811,7 @@ def cli_run_failure_resume(
         commits=commits,
         resumed=resumed,
         max_attempts=max_attempts,
+        exact=found is not None and found.exact,
         enabled=not off,
     )
     listed = found is not None and d.action is not run_resume.Action.NONE

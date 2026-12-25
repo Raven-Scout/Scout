@@ -649,7 +649,8 @@ log_size() {
 #           counted here too, whatever the engine says), even one attempt past the retry cap.
 #   stop    the run has commits and was resumed already: it isn't started again from the top.
 #   none    no commits, retries off, or a failure another attempt can't get past (a rejected login, a
-#           limit, the budget, a timeout, a signal, the turn cap): the verdict decides alone.
+#           limit, the budget, a timeout, a signal, the turn cap), or an attempt that ended before its
+#           session when only the window says there are commits: the verdict decides alone.
 # The resume line and its records are written as the resumed attempt starts, never before.
 # SCOUT_RETRY_RESUME=0 turns all of it off. No answer from the engine is none.
 RESUME_OFF=()

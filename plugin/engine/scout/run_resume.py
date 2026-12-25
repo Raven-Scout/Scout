@@ -9,11 +9,12 @@ retry wrapper (``claude-with-retry.sh``) asks ``scoutctl run-failure resume``, a
   by sha and says not to redo them. At most once a run (:data:`MAX_RESUMES`), and it may take the run one attempt past
   the retry cap;
 - **stop**: the run has commits and was resumed already. It is not started again from the top, which would redo them;
-- **none**: no opinion (no commits, resuming off, retries off, or a failure another attempt can't get past). The
+- **none**: no opinion (no commits, resuming off, retries off, a failure another attempt can't get past, or an
+  attempt that ended before its session, unless the broker's record shows commits of the run's own). The
   verdict decides alone, exactly as without this module.
 
-:func:`decide` is pure: its inputs are the verdict, the run's commit count and how often it was resumed, so a
-scheduler that finds a dead run later can ask the same question (#1181).
+:func:`decide` is pure: its inputs are the verdict, the run's commit count, whether those commits are surely its own,
+and how often it was resumed, so a scheduler that finds a dead run later can ask the same question (#1181).
 
 **Whose commits.** The run's own, from the run-commit ledger (:func:`scout.changes.run_commits.broker_commits`): what
 its broker committed, which only the broker records. A run with no broker (no tightened profile, a commit the broker
@@ -51,6 +52,10 @@ _LOCAL_SERVER_WHY = "local_server"
 # A failure the verdict doesn't retry, but that a run with commits is resumed from: a crash nothing names, and a
 # network error that isn't the CLI's own line.
 _RESUMABLE_STOPS = frozenset({"unknown", "network"})
+# The attempt ended before a session began (the sign-in race, the organization's settings, the start timeout), so
+# commits that only landed meanwhile are somebody else's: the run starts over, and the schedule may offer its slot
+# again (schedule_tick.REOFFER_FAILURES), which it doesn't for a resumed run.
+_NO_SESSION_WHY = frozenset({"auth_race", "org_settings", "start_timeout"})
 RESUME_STEP = "resume"  # the run-events.jsonl step a resume or a stop is recorded as
 MAX_LISTED_COMMITS = 30  # shas the note lists; kb delta shows them all
 MAX_COMMIT_COUNT = 999  # the most commits any line or row says
@@ -68,7 +73,7 @@ class Action(enum.StrEnum):
 @dataclass(frozen=True)
 class Decision:
     action: Action
-    reason: str  # resume | resumed_once | no_commits | resume_off | retries_off | not_resumable
+    reason: str  # resume | resumed_once | no_commits | resume_off | retries_off | not_resumable | no_session
     why: str
 
 
@@ -97,12 +102,14 @@ def decide(
     commits: int | None,
     resumed: int = 0,
     max_attempts: int,
+    exact: bool = False,
     enabled: bool = True,
 ) -> Decision:
     """What follows a failed attempt, as far as the run's commits go.
 
     ``commits``: the run's commits so far, None when they couldn't be counted. ``resumed``: how often the run was
-    resumed already. ``max_attempts``: the wrapper's cap; 1 means retries are off, and so is resuming.
+    resumed already. ``max_attempts``: the wrapper's cap; 1 means retries are off, and so is resuming. ``exact``: the
+    commits are the run's own (:attr:`Commits.exact`).
     """
     if not enabled:
         return Decision(Action.NONE, "resume_off", "resuming is off (SCOUT_RETRY_RESUME=0)")
@@ -114,6 +121,10 @@ def decide(
         return Decision(Action.NONE, "not_resumable", "another attempt can't get past this failure")
     if resumed >= MAX_RESUMES:
         return Decision(Action.STOP, "resumed_once", "the run was resumed once already")
+    if verdict.why in _NO_SESSION_WHY and not exact:
+        return Decision(
+            Action.NONE, "no_session", "the attempt ended before its session, so the commits aren't its own"
+        )
     return Decision(Action.RESUME, "resume", f"{count(min(commits, MAX_COMMIT_COUNT), 'commit')} before it stopped")
 
 
