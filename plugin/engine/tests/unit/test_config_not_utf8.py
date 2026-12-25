@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from scout import config, config_text, health, models, run_start
+from scout import config, config_text, health, models, run_failure, run_start
 from scout.cli import app
 from scout.scripts import bootstrap_doctor, budget_check, budget_config
 from scout.scripts import heartbeat as hb
@@ -210,11 +210,16 @@ def test_the_warning_in_a_run_log_is_not_taken_for_a_rate_limit(
     def detected(text: str) -> int:
         log = vault / "run.log"
         log.write_text(text, encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if k != "SCOUT_AGENT_RUNTIME"}
+        env = {k: v for k, v in os.environ.items() if k not in ("SCOUT_AGENT_RUNTIME", "SCOUTCTL_BIN")}
+        env["PATH"] = "/usr/bin:/bin"  # no engine on it: the script's own pattern decides
         return subprocess.run(["bash", str(detect), str(log)], env=env, check=False).returncode
 
     assert detected(warning) == 1
     assert detected(warning + "You have hit your usage limit\n") == 0  # the detector does work here
+
+    # The engine's rules, which the script asks first and the retry wrapper uses.
+    assert run_failure.judge([warning.strip(), "something broke"], 1).failure_class != "rate_limited"
+    assert run_failure.judge([warning.strip(), "You have hit your usage limit"], 1).failure_class == "rate_limited"
 
 
 def test_a_valid_file_reads_exactly_as_before_and_says_nothing(vault: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -222,6 +227,13 @@ def test_a_valid_file_reads_exactly_as_before_and_says_nothing(vault: Path, caps
     path = _write(vault, text.encode())
     assert config_text.read_config_text(path) == path.read_text(encoding="utf-8") == text
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("above", [b"# caf\xe9\n", b"user:\n  name: Ren\xe9e\n"], ids=["comment", "name"])
+def test_a_budget_written_on_one_line_applies_below_a_bad_byte(vault: Path, above: bytes) -> None:
+    path = _write(vault, above + b"budget: {daily_usd: 5, window_hours: 2}\n")
+    cfg = budget_check.load_config(path)
+    assert (cfg.daily_budget_usd, cfg.window_hours) == (5.0, 2)
 
 
 # ----- what the owner is told, and what may write the file --------------------

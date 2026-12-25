@@ -281,17 +281,18 @@ def test_a_private_threads_timeline_says_it_is_private(tmp_path: Path) -> None:
     assert paths.timeline_path(tmp_path, "cache-warmup").read_text(encoding="utf-8").startswith("# Cache warmup")
 
 
-def test_shipped_config_default_matches_the_code_default() -> None:
-    """The commented default in defaults/scout-config.yaml and the fallback in code are the same number."""
-    import yaml
-
-    shipped = Path(ops.__file__).resolve().parents[1] / "defaults" / "scout-config.yaml"
-    lab = yaml.safe_load(shipped.read_text(encoding="utf-8"))["lab"]
-    assert lab["max_open_proposals"] == ops.DEFAULT_MAX_OPEN_PROPOSALS
+@pytest.mark.parametrize("value", ["ten", '"-1"', "-1", "2.5"])
+def test_a_bad_open_proposal_limit_is_the_default_with_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    (tmp_path / "scout-config.yaml").write_text(f"lab:\n  max_open_proposals: {value}\n", encoding="utf-8")
+    _propose(tmp_path)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "lab.max_open_proposals" in line and "using 10" in line
 
 
 def test_propose_refuses_one_past_the_default_open_proposal_limit(tmp_path: Path) -> None:
-    cap = ops.DEFAULT_MAX_OPEN_PROPOSALS
+    cap = ops.max_open_proposals(tmp_path)
     assert cap == 10
     for i in range(cap):
         _propose(tmp_path, f"idea-{i}")

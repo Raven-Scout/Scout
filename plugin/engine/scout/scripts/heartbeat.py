@@ -41,7 +41,7 @@ from pathlib import Path
 
 from scout import events, paths, safe_write
 from scout.config_text import read_config_text
-from scout.scripts._config_scan import scan_overrides
+from scout.scripts._config_scan import scan_overrides, section_keys
 from scout.typed_config import BY_KEY, bool_default, int_default
 
 # Each knob's key, default, range and flat spelling are scout.typed_config.SCHEMA's (#943). Field name -> key.
@@ -92,9 +92,8 @@ _NESTED_CONFIG_KEYS = {
 _TRUE = frozenset({"true", "yes", "on"})
 _FALSE = frozenset({"false", "no", "off"})
 
-# A top-level ``heartbeat:`` line that carries a value (a flow mapping).
+# A top-level ``heartbeat:`` line that carries a value.
 _INLINE_HEARTBEAT_RE = re.compile(r"^heartbeat\s*:\s*[^#\s]")
-_KEY_LINE_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:")
 
 
 # ----- config -------------------------------------------------------------
@@ -114,28 +113,6 @@ class HeartbeatConfig:
 def load_config(config_path: Path) -> HeartbeatConfig:
     """The heartbeat's knobs from scout-config.yaml; see :func:`load_config_with_issues`."""
     return load_config_with_issues(config_path)[0]
-
-
-def _heartbeat_block_keys(text: str) -> list[str]:
-    """The keys written directly under the top-level ``heartbeat:`` block."""
-    keys: list[str] = []
-    in_block = False
-    child_indent: str | None = None
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        m = _KEY_LINE_RE.match(line)
-        if not line[0].isspace():
-            in_block = m is not None and m.group(2) == "heartbeat"
-            child_indent = None
-            continue
-        if not in_block or m is None:
-            continue
-        if child_indent is None:
-            child_indent = m.group(1)
-        if m.group(1) == child_indent:
-            keys.append(m.group(2))
-    return keys
 
 
 def _parse(field_name: str, raw: str) -> tuple[int | bool | None, str]:
@@ -190,13 +167,14 @@ def load_config_with_issues(config_path: Path) -> tuple[HeartbeatConfig, list[st
             overrides[field_name] = value
 
     known = ", ".join(HEARTBEAT_KEYS)
-    for key in _heartbeat_block_keys(text):
+    keys = section_keys(text, "heartbeat")
+    for key in keys:
         if key not in HEARTBEAT_KEYS:
             issues.append(f"scout-config.yaml: heartbeat.{key}: unknown key, ignored (known: {known})")
-    if any(_INLINE_HEARTBEAT_RE.match(line) for line in text.splitlines()):
+    if not keys and any(_INLINE_HEARTBEAT_RE.match(line) for line in text.splitlines()):
         issues.append(
             "scout-config.yaml: heartbeat: write one key per line under `heartbeat:` "
-            "(an inline {…} mapping is not read), using the defaults"
+            "(no setting could be read from what follows it on its line), using the defaults"
         )
     return HeartbeatConfig(**overrides), issues  # type: ignore[arg-type]
 
@@ -368,7 +346,7 @@ def research_wanted(vault: Path) -> bool:
         from scout.lab import ops, summary
 
         doc = summary.lab_list(vault, None, full=True)
-        limit = int(ops._lab_settings(vault).get("max_open_proposals", ops.DEFAULT_MAX_OPEN_PROPOSALS))
+        limit = ops.max_open_proposals(vault)
     except Exception as exc:  # noqa: BLE001 - any failure reading the lab allows research
         print(f"heartbeat: lab unreadable ({type(exc).__name__}); research allowed", file=sys.stderr)
         return True

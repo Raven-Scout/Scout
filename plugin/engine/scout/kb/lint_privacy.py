@@ -121,7 +121,7 @@ from scout.kb.git_io import (
     uncommitted_paths,
 )
 from scout.kb.lint import Finding, is_scheduled
-from scout.kb.lint_config import CONFIG_FILE, any_covers, in_privacy_scope
+from scout.kb.lint_config import CONFIG_FILE, any_covers, any_match, in_privacy_scope
 from scout.kb.lint_rules import added_line_numbers, changed_blocks
 from scout.kb.outbound import (
     ALLOW_MARKER_RE,
@@ -282,6 +282,11 @@ class _Ctx:
 
     def is_shared(self, rel: str, label: Label) -> bool:
         return label.shared_file or any_covers(self.shared_globs, rel)
+
+    def named_shared(self, rel: str, label: Label) -> bool:
+        """:meth:`is_shared`, for a check that being shared relaxes: by path only as a glob spells it, and not what
+        merely sits under a path one names (R15, R16)."""
+        return _named_shared(self.shared_globs, rel, label)
 
     def index(self) -> tuple[dict[str, tuple[str, str]], dict[str, str], frozenset[str]]:
         """The commit's files and folders, each keyed by :func:`scout.repo_sync.fold` of its path,
@@ -669,7 +674,7 @@ def _as_open(ctx: _Ctx, link: Label, rel: str, label: Label) -> bool:
         return True  # a link nobody else reads: the mirror gets its name, as it would the target's own
     if label.visibility == "private":
         return False
-    if link_shared_file and not ctx.is_shared(rel, label):
+    if link_shared_file and not ctx.named_shared(rel, label):
         return False
     return not _widens(label.federation_scope, link.federation_scope)
 
@@ -732,7 +737,9 @@ def _file_findings(ctx: _Ctx, sp: StagedPath, staged: str) -> list[Finding]:
     if ctx.is_shared(rel, label):
         # A file that wasn't shared at HEAD (or didn't exist) has every line checked.
         was_shared = (
-            head_label is not None and sp.head_rel is not None and _head_was_shared(ctx, sp.head_rel, head_label)
+            head_label is not None
+            and sp.head_rel is not None
+            and _head_was_shared(ctx, sp.head_rel, head_label, named=ctx.named_shared(rel, label))
         )
         base = head_text if was_shared else None
         added = added_line_numbers(base, staged)
@@ -795,8 +802,16 @@ def _provenance_findings(ctx: _Ctx, rel: str, staged: str, facts: NoteFacts, lab
     return out
 
 
-def _head_was_shared(ctx: _Ctx, head_rel: str, head_label: Label) -> bool:
-    """Whether the HEAD version was a shared file under HEAD's policy."""
+def _named_shared(globs: tuple[str, ...], rel: str, label: Label) -> bool:
+    scopes = (label.federation_scope, label.federation_scope_declared)
+    return any(s != "none" for s in scopes) or any_match(globs, rel)
+
+
+def _head_was_shared(ctx: _Ctx, head_rel: str, head_label: Label, *, named: bool) -> bool:
+    """Whether the HEAD version was a shared file under HEAD's policy, so that its old lines were checked before.
+    ``named``: the commit's version is one as :meth:`_Ctx.named_shared` has it, so HEAD's must have been too."""
+    if named:
+        return _named_shared(ctx.head_policy.shared_files, head_rel, head_label)
     return head_label.shared_file or any_covers(ctx.head_policy.shared_files, head_rel)
 
 

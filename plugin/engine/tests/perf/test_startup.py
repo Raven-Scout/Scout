@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.privacy_vault_helpers import build_privacy_vault
+
 HELP_BUDGET_MS = 250
 # `version` runs the same import path as `--help` (typer + scout.cli) and costs
 # the same: 52-100ms vs 54-109ms best-of-N on macos-latest, ~63ms on
@@ -32,6 +34,12 @@ VERSION_BUDGET_MS = HELP_BUDGET_MS
 # own, a few typer submodules, dataclasses, json). One extra top-level import
 # takes it to: watchdog.observers 31, yaml 38, rich.console 66, textual.app 250+.
 VERSION_MAX_EXTRA_MODULES = 20
+# What a `kb` read must never load outside a scheduled run: the run broker, the shell reader behind the hooks, and
+# the packages other commands use. Every agent lookup is a fresh process, so each import is paid every time.
+KB_BANNED_MODULES = ("scout.sandbox.broker", "scout.kb.live_run", "scout.lab", "scout.tui")
+KB_BANNED_PACKAGES = frozenset({"jinja2", "markdown_it", "requests", "rich", "socket", "textual", "watchdog"})
+# These reads load 34 to 40 of scout's own modules today, 5 of them small ones the CLI always loads.
+KB_MAX_SCOUT_MODULES = 42
 # `budget show` does real file I/O (vault config + the dotfile probe), so it
 # gets a looser budget than --help — but it sits on an interactive scout-app
 # path, so a heavy import creeping in must still show up here.
@@ -132,6 +140,27 @@ def test_scoutctl_version_imports_little_beyond_typer() -> None:
         f"scoutctl version loads {len(extra)} modules beyond `import typer` (limit {VERSION_MAX_EXTRA_MODULES}). "
         f"New packages besides scout/typer: {packages}. Move heavy imports inside the commands that need them."
     )
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize(
+    "args", [["query"], ["neighbors", "priya"], ["search", "gift"], ["files"], ["read", "inbox.md"]], ids=" ".join
+)
+def test_kb_reads_load_only_what_they_use(tmp_path: Path, args: list[str]) -> None:
+    """The modules one `kb` read loads, which no runner's speed can move."""
+    vault = build_privacy_vault(tmp_path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
+    argv = ["scoutctl", "kb", *args, "--repo", str(vault)]
+    modules = _loaded_modules(f"sys.argv = {argv!r}\nrunpy.run_module('scout.cli', run_name='__main__')", env=env)
+    assert "scout.kb.read" in modules
+    banned = sorted(
+        m
+        for m in modules
+        if m.split(".")[0] in KB_BANNED_PACKAGES or any(m == b or m.startswith(b + ".") for b in KB_BANNED_MODULES)
+    )
+    assert banned == [], "Move these imports inside the functions that need them."
+    own = sorted(m for m in modules if m.split(".")[0] == "scout")
+    assert len(own) <= KB_MAX_SCOUT_MODULES, f"{len(own)} of scout's modules (limit {KB_MAX_SCOUT_MODULES}): {own}"
 
 
 def _run_env(vault: Path) -> dict[str, str]:

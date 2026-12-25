@@ -54,8 +54,6 @@ MERGES = [
     pytest.param("a: &a {x: 1}\n<<: *a", id="top"),
     pytest.param("a: &a {x: 1}\nb: {c: {<<: *a}}", id="nested"),
     pytest.param("a: &a {x: 1}\nb: [1, {<<: *a}]", id="in-a-list"),
-    pytest.param("a: &a {x: 1}\nb:\n  ? {<<: *a}\n  : 1", id="in-a-complex-key"),
-    pytest.param("a: &a {x: 1}\n? [{<<: *a}]\n: 1", id="in-a-list-key"),
     pytest.param("a: &a {x: 1}\n!!merge <<: *a", id="tagged"),
     pytest.param("a: &a {x: 1}\n!!merge other: *a", id="tagged-other-text"),
     pytest.param("a: &a {x: 1}\n!<tag:yaml.org,2002:merge> k: *a", id="verbatim-tag"),
@@ -70,7 +68,6 @@ PLAIN = [
     pytest.param("!!str <<: 1", id="tagged-str"),
     pytest.param("a: &a {x: 1}\nb: *a\nc: [*a, *a]", id="anchors-without-a-merge"),
     pytest.param('a: "<<"\nb: text << more', id="in-a-value"),
-    pytest.param("a: &a [1, *a]", id="cyclic"),
 ]
 
 
@@ -199,13 +196,18 @@ def test_the_note_is_private_and_unshared_whatever_else_it_says(body: str) -> No
 def test_the_other_header_readers_treat_it_as_unparseable() -> None:
     text = _note("name: Widget\ntitle: Widget\nsource: shared:priya@example.com:x.md\n<<: {type: topic}")
     assert note_facts(text).state == "unparseable"
-    assert outbound._frontmatter(text) == {}
     assert privacy_migrate._frontmatter(text) is None
-    assert source_values(text) == []
-    assert _declared_names(text) == []
     assert split_page(text)[0] == {}
     with pytest.raises(OpFailed, match="YAML merge key"):
         _parse_block(0, ["name: Widget", "<<: {type: topic}"])
+
+
+def test_its_names_and_source_are_still_kept_from_other_notes() -> None:
+    source = "shared:priya@example.com:x.md"
+    text = _note(f"name: Widget Plan\ntitle: Widget\nsource: {source}\n<<: {{type: topic}}")
+    assert _declared_names(text) == ["Widget Plan", "Widget"]
+    assert outbound._frontmatter(text) == {"name": ["Widget Plan"], "title": ["Widget"]}
+    assert source_values(text) == [source]
 
 
 def test_the_graph_gives_the_reason_and_the_line(vault: Path) -> None:

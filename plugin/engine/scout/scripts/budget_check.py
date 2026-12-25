@@ -189,6 +189,11 @@ def load_config_with_source(config_path: Path) -> tuple[BudgetConfig, str]:
     except OSError:
         return BudgetConfig(), SOURCE_DEFAULTS
 
+    return config_from_text(text)
+
+
+def config_from_text(text: str) -> tuple[BudgetConfig, str]:
+    """:func:`load_config_with_source` for text already read: what the gate makes of it."""
     legacy = _coerce(
         scan_overrides(
             text,
@@ -535,6 +540,7 @@ __all__ = [
     "USAGE_LIMIT",
     "BudgetConfig",
     "BudgetDecision",
+    "config_from_text",
     "decide",
     "iter_tracker_rows",
     "load_config",
