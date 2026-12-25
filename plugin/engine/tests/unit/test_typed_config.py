@@ -466,6 +466,16 @@ def test_a_long_list_keeps_the_problems_of_keys_read_through_load() -> None:
     assert cfg.problems[0].key == "run_start.hook_timeouts_s.kb_pre_filter"
 
 
+def test_a_readers_own_problems_are_never_cut_from_a_long_list() -> None:
+    layer: dict[str, object] = {f"junk{i}": i for i in range(200)}
+    layer["lab"] = {"experiment_cost_cap_usd": "0.10"}
+    layer["kb_lint"], layer["kb_lint2"] = {"mode": 5, "x": 1}, 1
+    cfg = tc.build(layer, "f")
+    assert [p.key for p in cfg.problems_in("lab.experiment_cost_cap_usd")] == ["lab.experiment_cost_cap_usd"]
+    assert [p.key for p in cfg.problems_in("kb_lint")] == ["kb_lint.mode", "kb_lint.x"]
+    assert cfg.problems_in("lab.max_open_proposals") == ()
+
+
 def test_a_file_of_many_bad_keys_gives_a_bounded_list(tmp_path: Path) -> None:
     cfg = tc.build({f"junk{i}": i for i in range(80_000)}, "f")
     assert len(cfg.problems) == tc.MAX_PROBLEMS

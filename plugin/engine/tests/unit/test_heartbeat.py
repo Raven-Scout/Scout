@@ -26,6 +26,7 @@ from scout.scripts.heartbeat import (
     read_tracker_stats,
     research_wanted,
 )
+from scout.typed_config import int_default
 from tests.unit.lab_vouch_helpers import vouch_owner_comments
 
 # ----- helpers ------------------------------------------------------------
@@ -150,7 +151,7 @@ def _proposal(vault: Path, slug: str, *, status: str = "proposed", visibility: s
 
 def _full_proposal_queue(vault: Path) -> None:
     """As many open proposals as the default ``lab.max_open_proposals`` allows."""
-    for n in range(ops.DEFAULT_MAX_OPEN_PROPOSALS):
+    for n in range(int_default("lab.max_open_proposals")):
         _proposal(vault, f"idea-{n}")
 
 
@@ -164,7 +165,7 @@ def test_research_not_wanted_with_a_full_proposal_queue_and_nothing_else(tmp_pat
 
 
 def test_research_wanted_below_the_proposal_limit(tmp_path: Path) -> None:
-    for n in range(ops.DEFAULT_MAX_OPEN_PROPOSALS - 1):
+    for n in range(int_default("lab.max_open_proposals") - 1):
         _proposal(tmp_path, f"idea-{n}")
     assert research_wanted(tmp_path) is True
 
@@ -207,8 +208,14 @@ def test_private_active_thread_alone_does_not_want_research(tmp_path: Path) -> N
 
 def test_research_wanted_honours_the_configured_proposal_limit(tmp_path: Path) -> None:
     _full_proposal_queue(tmp_path)
-    (tmp_path / "scout-config.yaml").write_text(f"lab:\n  max_open_proposals: {ops.DEFAULT_MAX_OPEN_PROPOSALS + 1}\n")
+    (tmp_path / "scout-config.yaml").write_text("lab:\n  max_open_proposals: 11\n")
     assert research_wanted(tmp_path) is True
+
+
+def test_research_wanted_uses_the_default_for_a_bad_proposal_limit(tmp_path: Path) -> None:
+    _full_proposal_queue(tmp_path)
+    (tmp_path / "scout-config.yaml").write_text("lab:\n  max_open_proposals: ten\n")
+    assert research_wanted(tmp_path) is False
 
 
 def test_lab_read_error_allows_research(

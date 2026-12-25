@@ -1414,12 +1414,13 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     doctor is where they show.
 
     - Warnings: a bad value of a key every reader takes from typed_config.load() (the hook budgets,
-      ``budget.per_runtime``): its default is in use, whatever the file says.
+      ``budget.per_runtime``, ``kb_structure``, ``agent_sessions``): its default is in use, whatever the file says.
     - Notes, which change neither the status nor the exit code: an unknown key, a section that isn't a mapping, and
       a bad value of a key whose reader still applies its own fallback, which may accept it.
     - Nothing for a key a line scanner or another check reads and judges itself (the budget gate's, the
       heartbeat's, the log cap, vault maintenance): that reader decides what it accepts, and a value it takes
-      (``budget.daily_usd: "50"``) is no problem. Nor for a file that doesn't load, which the doctor reports already.
+      (``budget.daily_usd: "50"``) is no problem. Nor for ``kb_lint`` and ``kb_budgets``, which
+      :func:`_check_kb_lint_config` reports, or for a file that doesn't load, which the doctor reports already.
     """
     from scout import typed_config
     from scout.scripts.budget_check import _SETTINGS as gate_settings
@@ -1431,7 +1432,9 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     notes: list[str] = []
     for p in typed_config.load(vault).problems:
-        if p.key == "(the file)" or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+        if p.key == typed_config.THE_FILE or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+            continue
+        if p.key.split(".")[0] in ("kb_lint", "kb_budgets"):
             continue
         line = f"scout-config.yaml: {p.key}: {p.message}"
         if p.default_in_use:
