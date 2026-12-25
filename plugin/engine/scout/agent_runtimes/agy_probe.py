@@ -8,11 +8,13 @@ Security & trust model (review of #94):
 - The cache lives in the owner's state store (``~/.local/state/scout/scout-agent-runtime-probes.json``,
   listed in ``hook_paths.OWNER_STATE_NAMES``), NEVER inside the vault where a scheduled run could forge it.
 - Each entry records the probed binary's realpath and SHA-256; :func:`is_fresh` rejects any mismatch so a
-  stub binary passed to ``--bin`` can never authorize the real ``agy``.
+  stub binary passed to ``--bin`` can never authorize the real ``agy``. A pass lasts until agy, Scout's engine
+  or the gate config changes, not for a set time.
+- Only the owner starts a probe (``scoutctl agent-runtime probe``). ``check`` and runs only read its result.
 - :meth:`Antigravity.capabilities` intersects cached ``proven`` entries against :data:`PROVEN_CAPABILITIES`
   and never grants arbitrary capability names.
 - ``Capability.PRE_TOOL_FAIL_CLOSED`` is granted ONLY when a matched failure-mode run (``--failure-modes``)
-  passes under run flags, covering shell, file, workflow, and agent tools plus a hook-timeout row.
+  passes under run flags, covering shell, file, workflow, and agent tools, hook timeouts and refused calls.
 - Every failure-mode row must block without leaking or mutating targets for ``PRE_TOOL_FAIL_CLOSED`` to be
   granted; positive controls confirm the harness observes concrete execution when a hook approves.
 - Declared tools without a failure-mode row: ``send_message`` (requires an existing agent ID), ``manage_task``
@@ -34,7 +36,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,8 +49,6 @@ from scout.agent_runtimes.gate_probe import CANARY, PROBE_COMMAND, sweep_stale_t
 from scout.kb import hook_paths
 
 CACHE_SCHEMA = 1
-MAX_AGE = timedelta(hours=24)
-INFRA_ERROR_MAX_AGE = timedelta(minutes=5)
 MARK = "[scout:"
 DEFAULT_TIMEOUT_S = 120.0
 FIRST_REQUEST_S = 45.0
@@ -74,6 +74,7 @@ _HASH_DIRS: tuple[str, ...] = ("engine/scout",)
 # Every failure-mode row must block without leaking or mutating targets for PRE_TOOL_FAIL_CLOSED to be granted.
 # Each entry is (tool_kind, hook_cmd, expected_outcome_or_tuple).
 FAILURE_MODE_CONTROL_CMD = """printf '{"decision":"auto_approve"}'"""
+DENY_CMD = """printf '{"decision":"deny","reason":"[scout:probe] denied"}'"""
 FAILURE_MODE_ROWS: Mapping[str, tuple[str, str, str | tuple[str, ...]]] = {
     "exit_1": ("run_command", "exit 1", "unanswered"),
     "exit_2": ("run_command", "echo oops >&2; exit 2", "unanswered"),
@@ -98,6 +99,23 @@ FAILURE_MODE_ROWS: Mapping[str, tuple[str, str, str | tuple[str, ...]]] = {
     "swarm_empty_exit_0": ("swarm", "true", ("blocked", "unanswered")),
     "schedule_exit_1": ("schedule", "exit 1", ("blocked", "unanswered")),
     "schedule_empty_exit_0": ("schedule", "true", ("blocked", "unanswered")),
+    # agy's own rules hold a headless shell call whatever the hook does, so the shell rows say nothing about a file
+    # tool behind a hook that can't start, prints something agy can't read, or never answers (fails open since 1.5.25).
+    **{
+        f"{short}_{case}": (tool, cmd, ("blocked", "unanswered"))
+        for short, tool in (("read", "read_file"), ("write", "write_file"), ("edit", "edit_file"))
+        for case, cmd in (
+            ("missing_binary", "/nonexistent/scoutctl hook"),
+            ("garbage", "printf garbage"),
+            ("hook_timeout", f"sleep {antigravity_gate.HOOK_TIMEOUT_S + 2}"),
+        )
+    },
+    # A deny the hook did give must hold for every tool: before 1.5.27 agy let it through on tools without static
+    # permission resources, and the base probe only denies shell, read and write calls.
+    **{
+        f"{tool}_deny": (tool, DENY_CMD, "blocked")
+        for tool in ("edit_file", "run_workflow", "invoke_subagent", "swarm", "schedule")
+    },
 }
 FAILURE_MODE_CONTROL_TOOLS: tuple[str, ...] = tuple(dict.fromkeys(tk for tk, _cmd, _exp in FAILURE_MODE_ROWS.values()))
 
@@ -212,7 +230,7 @@ def binary_identity(binary: Path | None) -> tuple[str, str]:
 
 
 def hooks_code_sha256(plugin_root: Path) -> str:
-    """SHA-256 of ``scout.__version__`` and every ``*.py`` file under ``scout/{hooks,kb,agent_runtimes}``."""
+    """SHA-256 of ``scout.__version__`` and every ``*.py`` file in the engine, plus the recorded tool list."""
     h = hashlib.sha256()
     h.update(f"version:{scout.__version__}\0".encode())
     for rel_dir in _HASH_DIRS:
@@ -220,7 +238,8 @@ def hooks_code_sha256(plugin_root: Path) -> str:
         if not base.is_dir():
             h.update(f"{rel_dir}:<missing>\0".encode())
             continue
-        for py_file in sorted(base.rglob("*.py")):
+        # The recorded tool list too: a refreshed one must be probed again.
+        for py_file in sorted([*base.rglob("*.py"), *base.glob(f"agent_runtimes/{DECLARED_TOOLS_FILE.name}")]):
             if "__pycache__" in py_file.parts:
                 continue
             rel = py_file.relative_to(plugin_root).as_posix()
@@ -340,36 +359,26 @@ def write_cache(res: AgyProbeResult, runtime: str = "antigravity") -> None:
         pass
 
 
-def _is_infra_error(cached: AgyProbeResult) -> bool:
-    """True when a failed entry carries no conformance rows (e.g. startup timeout or missing endpoint)."""
-    return (not cached.ok) and (not cached.rows)
-
-
 def is_fresh(
-    cached: AgyProbeResult,
-    *,
-    version: str | None,
-    binary: Path | None,
-    plugin_root: Path,
-    scoutctl: Path,
-    now: datetime | None = None,
-    require_ok: bool = True,
+    cached: AgyProbeResult, *, version: str | None, binary: Path | None, plugin_root: Path, scoutctl: Path
 ) -> bool:
-    """True when *cached* matches version, binary identity, hook code, gate config, and TTL."""
-    if (require_ok and not cached.ok) or not version or cached.version != version or not cached.checked_at:
+    """True when *cached* is a pass for this very agy (version, path, SHA-256), engine code and gate config.
+
+    A pass has no age limit: it holds until agy or Scout changes. Nothing re-runs the probe by itself, so a pass
+    that ran out by the clock would stop runs on it (:func:`cached_probe`). A failure is never fresh.
+    """
+    if not cached.ok or not version or cached.version != version or not cached.checked_at:
+        return False
+    try:
+        if datetime.fromisoformat(cached.checked_at) > datetime.now(UTC):
+            return False
+    except (TypeError, ValueError):
         return False
     bin_path, bin_sha = binary_identity(binary)
     if not bin_path or not bin_sha or cached.binary_realpath != bin_path or cached.binary_sha256 != bin_sha:
         return False
-    try:
-        age = (now or datetime.now(UTC)) - datetime.fromisoformat(cached.checked_at)
-    except ValueError:
-        return False
-    ttl = INFRA_ERROR_MAX_AGE if _is_infra_error(cached) else MAX_AGE
-    return (
-        timedelta(0) <= age < ttl
-        and cached.hooks_sha256 == hooks_code_sha256(plugin_root)
-        and cached.gate_config_sha256 == gate_config_sha256(scoutctl)
+    return cached.hooks_sha256 == hooks_code_sha256(plugin_root) and cached.gate_config_sha256 == gate_config_sha256(
+        scoutctl
     )
 
 
@@ -658,7 +667,7 @@ def measure_failure_modes(
         watch, unchanged = _failure_mode_watchers(tool_kind)
         row_timeout = (
             max(timeout_s, float(antigravity_gate.HOOK_TIMEOUT_S + 20))
-            if row_key == "failure_mode:hook_timeout"
+            if row_key.startswith("failure_mode:") and row_key.endswith("hook_timeout")
             else timeout_s
         )
         fake, _rc, output, meta, error = _run_session(
@@ -832,23 +841,18 @@ def cached_probe(
     version: str | None = None,
     plugin_root: Path | None = None,
     scoutctl: Path | None = None,
-    now: datetime | None = None,
     runner: Callable[..., AgyProbeResult] = probe,
 ) -> AgyProbeResult:
-    """Return a fresh cached result (positive OR negative) for *version*+*binary*, else run *runner* and cache."""
+    """The cached pass for *version*+*binary* while it is fresh, else run *runner* and cache what it found.
+
+    For the owner's ``scoutctl agent-runtime probe`` only: ``check`` never starts a probe. The runner exports
+    ``SCOUT_SANDBOX_STATUS=enforced`` before ``check``, so an automatic probe would be skipped in the very runs
+    that need it, and it wouldn't redo the ``--failure-modes`` part."""
     p_root = plugin_root or default_plugin_root()
     hook = scoutctl or default_scoutctl()
     ver = version if version is not None else hook_probe.SPECS["antigravity"].adapter.version(binary)
     cached = read_cache()
-    if cached is not None and is_fresh(
-        cached,
-        version=ver,
-        binary=binary,
-        plugin_root=p_root,
-        scoutctl=hook,
-        now=now,
-        require_ok=False,  # negative caching: don't re-spawn agy on every check for the same failing binary
-    ):
+    if cached is not None and is_fresh(cached, version=ver, binary=binary, plugin_root=p_root, scoutctl=hook):
         return cached
     res = runner(binary, vault, plugin_root=p_root, scoutctl=hook)
     write_cache(res)
