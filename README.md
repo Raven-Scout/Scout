@@ -580,9 +580,11 @@ because they spend model usage. `release.sh prepare` prints each step.
    --many` writes `plugin/engine/tests/eval/baselines/vX.Y.json` and compares it with the previous minor release's.
    Commit the file and paste the comparison into the release PR. See
    [`plugin/engine/tests/eval/README.md`](plugin/engine/tests/eval/README.md).
-3. **Headless self-update rehearsal (not a gate).** `scripts/e2e/self-update/run.sh --from <last tag> --to
-   release/vX.Y.Z` in a throwaway Linux container, or the manual **e2e-self-update** workflow. The release PR has a
-   checkbox for it. See [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
+3. **Headless self-update rehearsal (not a gate).** The **e2e-self-update** workflow starts by itself on every push to
+   `release/vX.Y.Z`: in a throwaway Linux container, the last release updates itself to the branch. Its `e2e` check
+   shows on the release PR, which has a checkbox for it. To run it locally:
+   `scripts/e2e/self-update/run.sh --from <last tag> --to release/vX.Y.Z`. See
+   [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
 
 </details>
 
