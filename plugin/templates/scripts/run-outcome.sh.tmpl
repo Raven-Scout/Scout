@@ -80,6 +80,10 @@ AUTH_RE='^(Failed to authenticate([.:]|$)|Invalid authentication credentials|API
 # would ever have ended a working session.
 START_SEEN_RE='^=== Scout session start: .* within [0-9]+ s of awake time'
 START_LATE_RE='^=== Scout session start watch: .* would have stopped this attempt'
+# The retry wrapper's line when it resumes a run from its commits (#937; scout/run_resume.py). Only a hint that it
+# may have: a session can print it too, so the row's values come from the wrapper's own record, which it can't write
+# (`scoutctl run-failure resumed`).
+RESUME_RE='^=== Scout resume: attempt [0-9]+ continues the run from its [0-9]+ commit'
 # Why `scoutctl agent-runtime check` (or the runner) refused the run: `[scout:agent-runtime] <code>: <reason>`.
 # Only the code goes into the ledger row (runtime_refusal); run health has the words for it.
 RUNTIME_REFUSAL_RE='^\[scout:agent-runtime\] [a-z][a-z0-9_]*: '
@@ -252,6 +256,23 @@ cmd_record() {
         grep -qE "$START_LATE_RE" <<<"$start_txt" && start_late=1
     fi
 
+    # Whether the retry wrapper resumed the run, and from how many commits: by its record in the owner's state
+    # folder, asked only when the log has its line.
+    local resume_commits="" resume_file resume_limit="${SCOUT_RUN_FAILURE_TIMEOUT_S:-}"
+    if [ -n "$log" ] && [ -f "$log" ] && [ -n "$SCOUTCTL" ] && [ -x "$SCOUTCTL" ] && grep -qE "$RESUME_RE" "$log" 2>/dev/null; then
+        case "$resume_limit" in ''|*[!0-9]*|??????*) resume_limit=60 ;; esac
+        resume_limit=$(( 10#$resume_limit ))
+        [ "$resume_limit" -gt 0 ] || resume_limit=60
+        resume_file="$(mktemp "${TMPDIR:-/tmp}/scout-run-resumed.XXXXXX" 2>/dev/null || mktemp /tmp/scout-run-resumed.XXXXXX 2>/dev/null)" || resume_file=""
+        if [ -n "$resume_file" ]; then
+            bounded "$resume_limit" "$resume_file" \
+                "$SCOUTCTL" run-failure resumed --vault "$SCOUT_DIR" --log "$log" --started "$started" 2>/dev/null
+            [ "$BOUNDED_RC" -eq 0 ] && resume_commits="$(head -n 1 "$resume_file" 2>/dev/null || true)"
+            rm -f "$resume_file" 2>/dev/null || true
+        fi
+        case "$resume_commits" in ''|*[!0-9]*|????*) resume_commits="" ;; esac
+    fi
+
     local runtime_refusal=""
     if [ "$outcome" = "skipped_runtime" ] && [ -n "$log" ] && [ -f "$log" ]; then
         runtime_refusal="$(grep -E "$RUNTIME_REFUSAL_RE" "$log" 2>/dev/null | tail -n 1 | sed -E 's/^\[scout:agent-runtime\] ([a-z0-9_]+): .*/\1/' || true)"
@@ -270,6 +291,7 @@ cmd_record() {
 
     mkdir -p "$LOG_DIR"
     SCOUT_SESSION_START_S="$start_s" SCOUT_SESSION_START_LATE="$start_late" SCOUT_RUN_EVENTS="$run_events" \
+    SCOUT_RESUME_COMMITS="$resume_commits" \
     SCOUT_RUNTIME_REFUSAL="$runtime_refusal" \
     python3 -I - "$LEDGER" "$mode" "$code" "$started" "$finished" "$duration" "$klass" "$log" "$outcome" "$resets_at" \
         "$commits" "$newest" "$(run_trigger)" <<'PY' || true
@@ -308,6 +330,12 @@ if start_s.isdigit():
     row["session_start_s"] = int(start_s)
 if os.environ.get("SCOUT_SESSION_START_LATE", "") == "1":
     row["session_start_late"] = True
+# The retry wrapper resumed the run from its commits after an attempt died midway (#937): how many commits that
+# attempt had made. Left out when it wasn't resumed.
+resume_commits = os.environ.get("SCOUT_RESUME_COMMITS", "")
+if resume_commits.isdigit() and 0 < int(resume_commits) <= 999:
+    row["resumed"] = True
+    row["resume_commits"] = int(resume_commits)
 agent_runtime = os.environ.get("SCOUT_AGENT_RUNTIME", "")
 if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", agent_runtime):
     row["agent_runtime"] = agent_runtime

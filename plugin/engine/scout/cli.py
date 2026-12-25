@@ -5791,6 +5791,90 @@ def cli_run_failure_class(
     )
 
 
+@run_failure_app.command("resume")
+def cli_run_failure_resume(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    started: int = typer.Option(..., "--started", help="When the run's first attempt started, epoch seconds."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
+    failure_class: str = typer.Option(..., "--class", help="`run-failure judge`'s class for the attempt."),
+    why: str = typer.Option(..., "--why", help="`run-failure judge`'s why for the attempt."),
+    retry: int = typer.Option(0, "--retry", help="`run-failure judge`'s retry (1 or 0)."),
+    max_attempts: int = typer.Option(..., "--max-attempts", help="The wrapper's cap on attempts."),
+    resumed: int = typer.Option(0, "--resumed", help="How often the run was resumed already."),
+    broker_run: str = typer.Option("", "--broker-run", help="The run's broker run (its folder's name), if it has one."),
+    off: bool = typer.Option(False, "--off", help="Resuming is off (SCOUT_RETRY_RESUME=0)."),
+) -> None:
+    """Whether a failed attempt's run is resumed from its commits (#937); see scout/run_resume.py.
+
+    claude-with-retry.sh calls this after `run-failure judge`; never by hand. Records nothing. Prints `action=`
+    (resume, stop or none), `reason=`, `commits=` (empty when they couldn't be counted), `exact=` (1: the broker's
+    record names them; 0: the commits that landed while the run ran), `since=` (the full sha `scoutctl kb delta
+    --since` takes to show them, or empty), `shas=` (at most 30 short shas, oldest first) and `why=` lines.
+    """
+    from scout import run_resume
+    from scout.run_failure import Verdict
+
+    found = run_resume.run_commits(vault, started, broker_run)
+    commits = None if found is None else len(found.shas)
+    d = run_resume.decide(
+        Verdict(failure_class, retry == 1, why),
+        exit_code=exit_code,
+        commits=commits,
+        resumed=resumed,
+        max_attempts=max_attempts,
+        exact=found is not None and found.exact,
+        enabled=not off,
+    )
+    listed = found is not None and d.action is not run_resume.Action.NONE
+    typer.echo(f"action={d.action}")
+    typer.echo(f"reason={d.reason}")
+    typer.echo(f"commits={'' if commits is None else min(commits, run_resume.MAX_COMMIT_COUNT)}")
+    typer.echo(f"exact={1 if found is not None and found.exact else 0}")
+    typer.echo(f"since={run_resume.since_of(vault, found) if listed and found is not None else ''}")
+    shas = found.shas[: run_resume.MAX_LISTED_COMMITS] if listed and found is not None else ()
+    typer.echo(f"shas={' '.join(s[:12] for s in shas)}")
+    typer.echo(f"why={d.why}")
+
+
+@run_failure_app.command("resume-record")
+def cli_run_failure_resume_record(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    event: str = typer.Option(..., "--event", help="resume (as the resumed attempt starts) or stop."),
+    failure_class: str = typer.Option(..., "--class", help="The failed attempt's class."),
+    why: str = typer.Option(..., "--why", help="The failed attempt's why."),
+    attempt: int = typer.Option(..., "--attempt", help="The failed attempt's number."),
+    commits: int = typer.Option(..., "--commits", help="The run's commits."),
+) -> None:
+    """Record a resume or a stop: run-events.jsonl's `resume` step, and for a resume the record run-outcome.sh reads
+    (`run-failure resumed`). claude-with-retry.sh calls this; never by hand. Exit 2 for an unknown event, 1 when
+    nothing could be written."""
+    from scout import run_resume
+
+    if event not in ("resume", "stop"):
+        typer.echo(f"--event must be resume or stop: {event!r}", err=True)
+        raise typer.Exit(2)
+    kept = event != "resume" or run_resume.remember(vault, log, commits)
+    rows = run_resume.record(vault, event=event, failure_class=failure_class, why=why, attempt=attempt, commits=commits)
+    if not (kept and rows):
+        raise typer.Exit(1)
+
+
+@run_failure_app.command("resumed")
+def cli_run_failure_resumed(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    started: int = typer.Option(..., "--started", help="When the run started, epoch seconds."),
+) -> None:
+    """Print how many commits the retry wrapper resumed this run from, by its own record; nothing when it wasn't
+    resumed. For run-outcome.sh's ledger row."""
+    from scout import run_resume
+
+    n = run_resume.recalled(vault, log, started=started)
+    if n is not None:
+        typer.echo(str(n))
+
+
 def _register_agent_runtime() -> None:
     """scoutctl agent-runtime {list,show,resolve,check,exec} — which agent CLI runs a session (spec 2026-11-13 §8).
 
