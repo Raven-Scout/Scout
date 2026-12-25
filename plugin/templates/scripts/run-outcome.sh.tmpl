@@ -351,7 +351,7 @@ runner = os.environ.get("SCOUT_RUNNER_KIND")
 if runner in ("scout", "dreaming", "research", "respond"):
     row["runner"] = runner
 skip_reason = os.environ.get("SCOUT_SKIP_REASON", "")
-if outcome == "skipped_budget" and skip_reason in ("usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"):
+if outcome == "skipped_budget" and skip_reason in ("usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", "check_failed"):
     row["skip_reason"] = skip_reason
 if resets_at:
     row["resets_at"] = int(resets_at)

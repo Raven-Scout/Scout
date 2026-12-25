@@ -114,7 +114,7 @@ NETWORK_SEEN_PATTERN = (
     r"ENOTFOUND|ECONNRESET|ECONNREFUSED|ConnectionRefused|ETIMEDOUT|socket hang up|FailedToOpenSocket"
     r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
 )
-GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock"
+GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock|refs/heads/\S+\.lock"
 # What no further session can get past, the CLI's own words: the turn cap, a prompt over the model's window, a model
 # that doesn't exist or isn't open to the account (an account out of credit is a limit: LIMIT_PATTERN). Named only
 # (``unknown``, no retry, as before), so that a run with commits isn't resumed into it (scout.run_resume).

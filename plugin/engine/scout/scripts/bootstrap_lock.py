@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -51,6 +53,56 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+# How long after the lock was written a live process with its PID must have started to be another program that was
+# given a dead holder's PID. Matches scout-lock.sh's LOCK_REUSED_MARGIN_SECS.
+_REUSED_MARGIN_S = 300
+# What a holder's command line names: a runner, scoutctl, or any python (an engine started another way).
+_HOLDER_COMMAND_RE = re.compile(r"scout|run-(dreaming|research|respond)\.sh|python", re.IGNORECASE)
+_ETIME_RE = re.compile(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)")  # ps's [[dd-]hh:]mm:ss
+
+
+def _process_age_and_command(pid: int) -> tuple[int, str] | None:
+    """How long ``pid`` has run, in seconds, and its command line; None when ``ps`` can't say. A seam for tests."""
+    try:
+        out = subprocess.run(
+            ["/bin/ps", "-ww", "-o", "etime=", "-o", "command=", "-p", str(pid)],
+            capture_output=True, text=True, errors="replace", timeout=5, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    etime, _, command = out.stdout.strip().partition(" ")
+    match = _ETIME_RE.fullmatch(etime)
+    if out.returncode != 0 or match is None or not command.strip():
+        return None
+    days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds, command.strip()
+
+
+def _pid_reused(lock_path: Path, pid: int) -> bool:
+    """Whether the live ``pid`` can't be the holder that wrote it in the lock: that holder is gone, and the system
+    gave its PID to another program.
+
+    Both must hold, or it counts as the holder: it started well after the lock was written, and its command line
+    names nothing that takes this lock. The start time alone could be wrong after the clock was set. The same rule
+    as scout-lock.sh's _scout_pid_reused.
+    """
+    try:
+        written = lock_path.stat().st_mtime
+    except OSError:
+        return False
+    if time.time() - written <= _REUSED_MARGIN_S:
+        return False  # nothing can have started that long after it
+    found = _process_age_and_command(pid)
+    if found is None or _HOLDER_COMMAND_RE.search(found[1]):
+        return False
+    return time.time() - found[0] - written > _REUSED_MARGIN_S
+
+
+def _holds(lock_path: Path, pid: int) -> bool:
+    """Whether ``pid``, read from the lock, is a live holder of it."""
+    return _pid_alive(pid) and not _pid_reused(lock_path, pid)
+
+
 def is_lock_held_by_live_pid(lock_path: Path) -> bool:
     """Return True iff the lock file exists and its PID is alive.
 
@@ -64,7 +116,7 @@ def is_lock_held_by_live_pid(lock_path: Path) -> bool:
     pid = _read_lock_pid(lock_path)
     if pid is None:
         return False
-    return _pid_alive(pid)
+    return _holds(lock_path, pid)
 
 
 # A takeover guard older than this was left by a process that died inside the
@@ -136,7 +188,7 @@ def acquire_lock(lock_path: Path) -> None:
             # Clear and retry once only for a parseable, dead PID. Empty /
             # unparseable (racing winner mid-write or corrupt) or a live
             # holder is busy — never unlink it.
-            if pid is not None and not _pid_alive(pid) and attempt == 0 and _discard_stale_lock(lock_path, pid):
+            if pid is not None and not _holds(lock_path, pid) and attempt == 0 and _discard_stale_lock(lock_path, pid):
                 continue
             raise LockBusyError(lock_path, pid if pid is not None else -1) from e
         else:
@@ -165,12 +217,12 @@ def release_lock(lock_path: Path) -> None:
 
 
 def remove_stale_lock(lock_path: Path) -> None:
-    """Remove the lock file iff it holds a dead PID. No-op otherwise.
+    """Remove the lock file iff its holder is gone. No-op otherwise.
 
     An empty or unparseable lock is left alone, as in :func:`acquire_lock`.
     """
     pid = _read_lock_pid(lock_path)
-    if pid is not None and not _pid_alive(pid):
+    if pid is not None and not _holds(lock_path, pid):
         _discard_stale_lock(lock_path, pid)
 
 
