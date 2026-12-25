@@ -65,6 +65,9 @@ class Setting:
     """Every reader takes it from :func:`load`, so a problem can say which value applies. A key still read by a line
     scanner or the raw dict keeps that reader's own handling of a bad value, which may differ: its problem says only
     what is wrong."""
+    quoted: bool = False
+    """A number written as text (``"2000"``), or a whole number as ``3.0``, counts as that number: these keys'
+    readers took both before they read the typed view, and a vault that works must keep its limits."""
 
     def describe(self) -> str:
         """What a good value is, for a problem's message."""
@@ -105,8 +108,9 @@ def _s(
     nullable: bool = False,
     aliases: tuple[str, ...] = (),
     typed_reader: bool = False,
+    quoted: bool = False,
 ) -> Setting:
-    return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, typed_reader)
+    return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, typed_reader, quoted)
 
 
 # ----- the schema ---------------------------------------------------------------------------------------------
@@ -189,9 +193,21 @@ _REQUIRED_SECTIONS: Final[list[str]] = [
 ]
 
 
-def _ints(section: str, doc: str, low: float | None, high: float | None, **defaults: int) -> tuple[Setting, ...]:
+def _ints(
+    section: str,
+    doc: str,
+    low: float | None,
+    high: float | None,
+    *,
+    typed_reader: bool = False,
+    quoted: bool = False,
+    **defaults: int,
+) -> tuple[Setting, ...]:
     """Several whole-number keys of one section that share a range and a kind of meaning."""
-    return tuple(_s(f"{section}.{k}", "int", v, f"{doc}: {k}", low=low, high=high) for k, v in defaults.items())
+    return tuple(
+        _s(f"{section}.{k}", "int", v, f"{doc}: {k}", low=low, high=high, typed_reader=typed_reader, quoted=quoted)
+        for k, v in defaults.items()
+    )
 
 
 SCHEMA: Final[tuple[Setting, ...]] = (
@@ -396,6 +412,8 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "agent-session index",
         0,
         None,
+        typed_reader=True,
+        quoted=True,
         stale_after_days=3,
         running_window_seconds=120,
         pr_refresh_minutes=10,
@@ -404,15 +422,23 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         done_visible_hours=24,
         render_max_per_bucket=15,
     ),
-    _s("agent_sessions.use_gh", "bool", True, "agent-session index: ask gh about pull requests"),
+    _s("agent_sessions.use_gh", "bool", True, "agent-session index: ask gh about pull requests", typed_reader=True),
     _s(
         "agent_sessions.desktop_support_dir",
         "str",
         None,
         "agent-session index: the desktop app's folder",
         nullable=True,
+        typed_reader=True,
     ),
-    _s("agent_sessions.claude_home", "str", None, "agent-session index: Claude Code's home folder", nullable=True),
+    _s(
+        "agent_sessions.claude_home",
+        "str",
+        None,
+        "agent-session index: Claude Code's home folder",
+        nullable=True,
+        typed_reader=True,
+    ),
     # --- the daily action-items file's shape (scout.action_items.budget)
     _s(
         "action_items.fit",
@@ -433,61 +459,189 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         hard_open=100,
         prose_sub_bullets=1,
     ),
-    # --- the Lab (scout.lab; target_threads, max_proposals_per_run and stale_runs are read by the research phase)
-    *_ints("lab", "the Lab", 0, None, target_threads=5, max_proposals_per_run=2, max_open_proposals=10, stale_runs=6),
-    _s("lab.experiment_notice_hours", "float", 6.0, "the Lab: default notice before an experiment runs", low=0),
-    _s("lab.experiment_cost_cap_usd", "float", 1.0, "the Lab: default model-call cost cap of an experiment", low=0),
+    # --- the Lab (scout.lab; target_threads, max_proposals_per_run and stale_runs are read by the research phase).
+    # A bad experiment_* value refuses the plan (scout.lab.experiments) instead of taking the default.
+    *_ints("lab", "the Lab", 0, None, target_threads=5, max_proposals_per_run=2, stale_runs=6),
+    *_ints("lab", "the Lab", 0, None, typed_reader=True, quoted=True, max_open_proposals=10),
+    _s(
+        "lab.experiment_notice_hours",
+        "float",
+        6.0,
+        "the Lab: default notice before an experiment runs",
+        low=0,
+        quoted=True,
+    ),
+    _s(
+        "lab.experiment_cost_cap_usd",
+        "float",
+        1.0,
+        "the Lab: default model-call cost cap of an experiment",
+        low=0,
+        quoted=True,
+    ),
     # --- KB lint (scout.kb.lint_config, which also checks each rule)
-    _s("kb_lint.mode", "str", "report", "report logs findings; block refuses the commit", choices=("report", "block")),
-    _s("kb_lint.path_modes", "list", [], "mode per path: the first matching {glob, mode, …} rule decides"),
-    _s("kb_lint.max_line_chars", "int", 1500, "the longest line outside strict files", low=1),
-    _s("kb_lint.max_line_chars_strict", "int", 500, "the longest line in strict files", low=1),
+    _s(
+        "kb_lint.mode",
+        "str",
+        "report",
+        "report logs findings; block refuses the commit",
+        choices=("report", "block"),
+        typed_reader=True,
+    ),
+    _s(
+        "kb_lint.path_modes",
+        "list",
+        [],
+        "mode per path: the first matching {glob, mode, …} rule decides",
+        typed_reader=True,
+    ),
+    _s(
+        "kb_lint.max_line_chars",
+        "int",
+        1500,
+        "the longest line outside strict files",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s(
+        "kb_lint.max_line_chars_strict",
+        "int",
+        500,
+        "the longest line in strict files",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
     _s(
         "kb_lint.exclude_globs",
         "list",
         ["action-items/archive/**", "**/extracted/**", "knowledge-base/projects/**/archive/**"],
         "paths lint skips",
+        typed_reader=True,
     ),
     _s(
         "kb_lint.strict_line_globs",
         "list",
         ["action-items/action-items-*.md", "knowledge-base/session-log/**"],
         "paths held to max_line_chars_strict",
+        typed_reader=True,
     ),
     _s(
         "kb_lint.topic_globs",
         "list",
         ["knowledge-base/topics/**", "knowledge-base/projects/*/knowledge/**"],
         "topic notes",
+        typed_reader=True,
     ),
-    _s("kb_lint.report_exclude_globs", "list", _KB_LINT_REPORT_EXCLUDE, "files `kb lint --report` never ranks"),
-    _s("kb_lint.log_globs", "list", _KB_LINT_LOG_GLOBS, "log files, which some rules exclude"),
-    _s("kb_lint.budgets", "list", _KB_LINT_BUDGETS, "size budgets: the first matching {glob, bytes} wins"),
-    _s("kb_budgets", "mapping", {}, "the vault's own size budgets, {glob: bytes}, checked before kb_lint.budgets"),
+    _s(
+        "kb_lint.report_exclude_globs",
+        "list",
+        _KB_LINT_REPORT_EXCLUDE,
+        "files `kb lint --report` never ranks",
+        typed_reader=True,
+    ),
+    _s("kb_lint.log_globs", "list", _KB_LINT_LOG_GLOBS, "log files, which some rules exclude", typed_reader=True),
+    _s(
+        "kb_lint.budgets",
+        "list",
+        _KB_LINT_BUDGETS,
+        "size budgets: the first matching {glob, bytes} wins",
+        typed_reader=True,
+    ),
+    _s(
+        "kb_budgets",
+        "mapping",
+        {},
+        "the vault's own size budgets, {glob: bytes}, checked before kb_lint.budgets",
+        typed_reader=True,
+    ),
     # --- the KB structure check (scout.kb.structure)
-    _s("kb_structure.projects_dir", "str", "knowledge-base/projects", "where project folders live"),
-    _s("kb_structure.skip_projects", "list", ["archived"], "folders under projects_dir that aren't projects"),
+    _s("kb_structure.projects_dir", "str", "knowledge-base/projects", "where project folders live", typed_reader=True),
+    _s(
+        "kb_structure.skip_projects",
+        "list",
+        ["archived"],
+        "folders under projects_dir that aren't projects",
+        typed_reader=True,
+    ),
     _s(
         "kb_structure.allowed_dirs",
         "list",
         ["knowledge", "documents", "research", "archive"],
         "subfolders a project folder may hold",
+        typed_reader=True,
     ),
-    _s("kb_structure.page_target_bytes", "int", 8192, "a front page's target size", low=1),
-    _s("kb_structure.page_budget_bytes", "int", 15360, "a front page's budget", low=1),
-    _s("kb_structure.stale_days", "int", 3, "days after as_of a folder's later commits make its page stale", low=0),
+    _s(
+        "kb_structure.page_target_bytes",
+        "int",
+        8192,
+        "a front page's target size",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s("kb_structure.page_budget_bytes", "int", 15360, "a front page's budget", low=1, typed_reader=True, quoted=True),
+    _s(
+        "kb_structure.stale_days",
+        "int",
+        3,
+        "days after as_of a folder's later commits make its page stale",
+        low=0,
+        typed_reader=True,
+        quoted=True,
+    ),
     _s(
         "kb_structure.linked_dirs",
         "list",
         ["knowledge-base/sources", "knowledge-base/topics"],
         "notes there that link to a project count toward its staleness",
+        typed_reader=True,
     ),
-    _s("kb_structure.nightly_max_bytes", "int", 12288, "the largest front page the nightly pass rebuilds", low=1),
-    _s("kb_structure.required_sections", "list", _REQUIRED_SECTIONS, "sections every front page has"),
-    _s("kb_structure.max_bullet_chars", "int", 300, "the longest entry in a bullet section", low=1),
-    _s("kb_structure.max_bullets", "int", 6, "the most entries in a bullet section", low=1),
-    _s("kb_structure.bullet_sections", "list", ["Where it stands"], "sections held to the bullet limits"),
-    _s("kb_structure.narration_markers", "list", _NARRATION_MARKERS, "run narration a page body mustn't carry"),
+    _s(
+        "kb_structure.nightly_max_bytes",
+        "int",
+        12288,
+        "the largest front page the nightly pass rebuilds",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s(
+        "kb_structure.required_sections", "list", _REQUIRED_SECTIONS, "sections every front page has", typed_reader=True
+    ),
+    _s(
+        "kb_structure.max_bullet_chars",
+        "int",
+        300,
+        "the longest entry in a bullet section",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s(
+        "kb_structure.max_bullets",
+        "int",
+        6,
+        "the most entries in a bullet section",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s(
+        "kb_structure.bullet_sections",
+        "list",
+        ["Where it stands"],
+        "sections held to the bullet limits",
+        typed_reader=True,
+    ),
+    _s(
+        "kb_structure.narration_markers",
+        "list",
+        _NARRATION_MARKERS,
+        "run narration a page body mustn't carry",
+        typed_reader=True,
+    ),
     # --- the KB backend and graph context (scout.kb.backend, scout.scripts.session_context_kb)
     _s("kb.precompute_graph_context", "bool", False, "precompute graph context for session start"),
     # --- notifications (scout.scripts.phase_assembly, scout.health_notify)
@@ -605,6 +759,9 @@ def _shown_default(setting: Setting) -> str:
     return "the default"
 
 
+THE_FILE: Final = "(the file)"
+"""The ``key`` of a problem with the whole file."""
+
 # Why a key was ignored, when the key itself is the owner's text (any name can be a key): a report meant to be
 # shared shows these with the key replaced (scout.diagnostics).
 UNKNOWN_KEY: Final = "unknown key; ignored"
@@ -634,12 +791,24 @@ def _shown_key(key: str) -> str:
     return shown if len(shown) <= _MAX_KEY_SHOWN else shown[: _MAX_KEY_SHOWN - 1] + "…"
 
 
+def _as_number(kind: Kind, value: object) -> object:
+    """``value`` as the number it spells (:attr:`Setting.quoted`), or as it is when it spells none."""
+    if isinstance(value, str):
+        try:
+            return int(value) if kind == "int" else float(value)
+        except ValueError:
+            return value
+    return int(value) if kind == "int" and isinstance(value, float) and value.is_integer() else value
+
+
 def check_value(setting: Setting, value: object) -> tuple[object, str]:
     """``(value, "")`` when ``value`` is good for ``setting`` (ints widened to float for a float key), else
     ``(None, why)``. ``None`` is good only for a nullable key. ``why`` names the value's type, never the value."""
     if value is None:
         return (None, "") if setting.nullable else (None, "is empty")
     kind = setting.kind
+    if setting.quoted:
+        value = _as_number(kind, value)
     good: int | float
     if kind == "bool":
         if not isinstance(value, bool):
@@ -695,7 +864,14 @@ class ScoutConfig:
         self.file = file
         self._values = dict(values)
         self._set = frozenset(set_by_vault)
-        self.problems: tuple[Problem, ...] = tuple(problems)
+        self._all_problems = tuple(problems)
+        self.problems: tuple[Problem, ...] = _bounded(self._all_problems, file)
+        """At most :data:`MAX_PROBLEMS`, for showing. A reader looking for its own uses :meth:`problems_in`."""
+
+    def problems_in(self, *keys: str) -> tuple[Problem, ...]:
+        """Every problem of these keys and what is under them (``kb_lint``, ``lab.max_open_proposals``), however
+        many the file has: a reader that acts on one can't miss it because the list was cut."""
+        return tuple(p for p in self._all_problems if any(p.key == k or p.key.startswith(f"{k}.") for k in keys))
 
     def _get(self, key: str, kind: Kind, *, optional: bool = False) -> object:
         setting = BY_KEY.get(key)
@@ -763,6 +939,15 @@ class ScoutConfig:
 MAX_PROBLEMS: Final = 50
 
 
+def _bounded(problems: tuple[Problem, ...], file: str) -> tuple[Problem, ...]:
+    if len(problems) <= MAX_PROBLEMS:
+        return problems
+    # The ones about keys read through load() first: the run log names a bad hook budget however long the list.
+    first = sorted(problems, key=lambda p: not p.default_in_use)[: MAX_PROBLEMS - 1]
+    more = len(problems) - len(first)
+    return (*first, Problem(file, "…", f"and {more} more problems not listed"))
+
+
 def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Problem] = ()) -> ScoutConfig:
     """Check ``layer`` (the vault's file as a mapping) against the schema; every key gets a typed value.
 
@@ -816,11 +1001,6 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
                 problem(key, UNKNOWN_KEY)
 
     walk(layer, "")
-    if len(problems) > MAX_PROBLEMS:
-        # The ones about keys read through load() first: the run log names a bad hook budget however long the list.
-        problems.sort(key=lambda p: not p.default_in_use)
-        more = len(problems) - MAX_PROBLEMS + 1
-        problems[MAX_PROBLEMS - 1 :] = [Problem(file, "…", f"and {more} more problems not listed")]
     values: dict[str, object] = {}
     set_by_vault: list[str] = []
     for setting in SCHEMA:
@@ -866,7 +1046,7 @@ def load(data_dir: Path | None = None) -> ScoutConfig:
         layer = raw_config.vault_layer(data_dir, errors=errors)
     except Exception as e:  # noqa: BLE001 - never raises
         layer, errors = {}, [type(e).__name__]
-    read_problems = [Problem(str(path), "(the file)", f"can't be read ({why}); using the defaults") for why in errors]
+    read_problems = [Problem(str(path), THE_FILE, f"can't be read ({why}); using the defaults") for why in errors]
     cfg = build(layer, str(path), read_problems=read_problems)
     if stat is not None and not errors:
         _CACHE[cache_key] = cfg

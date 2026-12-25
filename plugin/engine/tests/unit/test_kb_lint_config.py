@@ -303,7 +303,51 @@ def test_a_rooted_glob_warns(tmp_path: Path, glob: str) -> None:
 
 def test_path_modes_as_a_mapping_warns(tmp_path: Path) -> None:
     _path_modes(tmp_path, "  path_modes: {knowledge-base/**: block}\n")
-    assert "not a list of rules" in load_lint_config(tmp_path).warnings[0]
+    assert "kb_lint.path_modes: want a list" in load_lint_config(tmp_path).warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("line", "says"),
+    [
+        ('max_line_chars: "1,500"', "kb_lint.max_line_chars: want a whole number of at least 1, got text; using 1500"),
+        ("max_line_chars_strict: 0", "kb_lint.max_line_chars_strict: want"),
+        ("exclude_globs: knowledge-base/**", "kb_lint.exclude_globs: want a list, got text; using the default"),
+        ("budgets: 5", "kb_lint.budgets: want a list"),
+    ],
+)
+def test_a_bad_value_is_its_default_with_a_warning(tmp_path: Path, line: str, says: str) -> None:
+    default = load_lint_config(tmp_path / "no-config")
+    _path_modes(tmp_path, f"  mode: block\n  {line}\n")
+    cfg = load_lint_config(tmp_path)
+    assert cfg.warnings and cfg.warnings[0].startswith(says) and len(cfg.warnings) == 1
+    assert dataclasses.replace(cfg, warnings=(), mode="report") == default
+
+
+def test_an_empty_value_is_its_default_without_a_warning(tmp_path: Path) -> None:
+    _path_modes(tmp_path, "  max_line_chars:\n  budgets:\n")
+    assert load_lint_config(tmp_path) == load_lint_config(tmp_path / "no-config")
+
+
+@pytest.mark.parametrize("size", ["10k", "true", "[1]", ".inf"])
+def test_a_budget_that_isnt_a_number_is_dropped_with_a_warning(tmp_path: Path, size: str) -> None:
+    rel = "knowledge-base/topics/a.md"
+    (tmp_path / "scout-config.yaml").write_text(
+        f"kb_budgets:\n  'knowledge-base/topics/**': {size}\n", encoding="utf-8"
+    )
+    cfg = load_lint_config(tmp_path)
+    assert cfg.budget_for(rel) == 10240  # the packaged budget, next in line
+    assert (
+        len(cfg.warnings) == 1 and "kb_budgets" in cfg.warnings[0] and "'knowledge-base/topics/**'" in cfg.warnings[0]
+    )
+
+
+def test_bad_entries_in_kb_lint_budgets_are_dropped_with_a_warning(tmp_path: Path) -> None:
+    _path_modes(
+        tmp_path, "  budgets: [5, {bytes: 1}, {glob: 'knowledge-base/a/**', bytes: x}, {glob: '**', bytes: 7}]\n"
+    )
+    cfg = load_lint_config(tmp_path)
+    assert cfg.budgets == (lint_config.Budget("**", 7),)
+    assert ["entry 1" in cfg.warnings[0], "entry 2" in cfg.warnings[1], "entry 3" in cfg.warnings[2]] == [True] * 3
 
 
 def test_a_rule_matching_no_linted_file_is_named(tmp_path: Path) -> None:
@@ -324,13 +368,13 @@ def test_a_rule_matching_no_linted_file_is_named(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("config", "said"),
     [
-        ("kb_lint:\n  path_mode: []\n", "unknown key ['path_mode']"),
-        ("kb_lint:\n  pathmodes: []\n", "unknown key ['pathmodes']"),
+        ("kb_lint:\n  path_mode: []\n", "kb_lint.path_mode: unknown key"),
+        ("kb_lint:\n  pathmodes: []\n", "kb_lint.pathmodes: unknown key"),
         ("kb-lint:\n  mode: block\n", "top-level key 'kb-lint'"),
         ("KB_Lint:\n  mode: block\n", "top-level key 'KB_Lint'"),
-        ("kb_lint: nonsense\n", "kb_lint is a str, not a mapping"),
-        ("kb_lint: [a]\n", "kb_lint is a list, not a mapping"),
-        ("kb_lint: []\n", "kb_lint is a list, not a mapping"),
+        ("kb_lint: nonsense\n", "kb_lint: want a mapping, got text"),
+        ("kb_lint: [a]\n", "kb_lint: want a mapping, got a list"),
+        ("kb_lint: []\n", "kb_lint: want a mapping, got a list"),
     ],
 )
 def test_a_misspelt_or_misshapen_kb_lint_is_named(tmp_path: Path, config: str, said: str) -> None:
