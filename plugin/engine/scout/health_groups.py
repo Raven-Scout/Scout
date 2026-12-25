@@ -136,6 +136,9 @@ _TABLE: dict[str, _Rule] = {
     "delegate.inbox_state": (FIX, INVESTIGATE),
     "delegate.state_unverified": (FIX, INVESTIGATE),
     "delegate.state_unreadable": (FIX, INVESTIGATE),
+    # The automatic copy to Agnes (scout.repo_autocopy).
+    "auto_copy.stopped": (FIX, INVESTIGATE),
+    "auto_copy.quiet": (FIX, INVESTIGATE),
     # Research from Agnes (scout.repo_research).
     "research_pull.stopped": (FIX, INVESTIGATE),
     "research_pull.unreachable": (FIX, INVESTIGATE),

@@ -571,7 +571,7 @@ def test_releases_agnes_cannot_hear(
     host: FakeHost,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def unreachable(token: str) -> None:
+    def unreachable(token: str, **_synced: object) -> None:
         raise rs.RepoSyncError("host_unreachable", "down")
 
     rl.acquire_for_run(linked, host, run_id="r1", what="b", pid=_dead_pid())

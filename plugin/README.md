@@ -337,7 +337,18 @@ Agnes can host a private copy of the vault, which Agnes calls your **Personal Kn
 - `scoutctl repo sync` replays commits made in Agnes onto the vault, one vault commit each, then pushes one Agnes commit per new vault commit.
 - `scoutctl repo unlink` forgets the link here (`--delete-remote` also deletes the repository on Agnes).
 - `scoutctl repo preview` shows what would upload from HEAD, without network or token: counts by folder, and every path with `--paths`. Run it before you link.
+- `scoutctl repo auto-copy --enable` keeps the copy fresh without running `scoutctl repo sync` (below).
 - `scoutctl repo pull-research` brings home the research an Agnes agent saved for you, and nothing else (below).
+- `scoutctl repo renew-token` replaces an expired access token and keeps the link.
+
+**The copy stays fresh on its own (`scoutctl repo auto-copy`).** It is off until you turn it on with `--enable`, or link with `scoutctl repo link --auto-copy`; `--disable` turns it off. The schedule tick then copies every 15 minutes while your computer is awake, between runs and never in the 5 minutes before one.
+
+- **It sends what `scoutctl repo sync` sends,** through the same checks. A file that looks like trading data, or privacy settings it can't read, stop it until you settle them.
+- **It only sends.** When Agnes holds a change of its own, it stops and leaves that for `scoutctl repo sync`. Research notes come home first when you turned `pull-research` on.
+- **It sends commits.** An edit you made by hand goes up once the next run has committed it.
+- **It says how old the copy is.** Each copy that goes through tells Agnes up to when it holds your notes, also when there was nothing to send. With an uncommitted edit waiting, that is when you made the oldest one.
+
+`scoutctl repo auto-copy --status` says how it is going, and with `--json` gives the app the same words. `scoutctl health` reports copying that stopped at once, and copying that hasn't gone through for a day. The state is in `.scout-state/auto-copy.json`, which a scheduled run can't change.
 
 **Research from Agnes comes home on its own (`scoutctl repo pull-research`).** An agent you ask for research in Agnes saves it as one new note under `knowledge-base/from-agents/agnes/` in the hosted copy. Pulling is off until you run `scoutctl repo pull-research --enable` yourself (a scheduled run is refused). That needs the link and `knowledge-base/from-agents/agnes/**` in `privacy.sync_only`; when the list leaves the folder out, `--enable` names the `scoutctl repo sync-only` step to take, and never widens the list itself. Once it's on, the schedule tick pulls every 15 minutes, between runs and never in the 5 minutes before one; `scoutctl repo pull-research` on its own pulls once, and `--disable` turns it off.
 

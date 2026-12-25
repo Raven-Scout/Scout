@@ -65,15 +65,18 @@ be undone. The note is only a claim, tested like a replay's trailer.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import posixpath
 import re
 import shlex
 import subprocess
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -147,6 +150,9 @@ LEASE_GENERATION_HEADER = "X-Agnes-Lease-Generation"
 # slack sends every pack it would accept in one request.
 GIT_DEFAULT_POST_BUFFER = 1024 * 1024
 POST_BUFFER_BYTES = (500 + 100) * 1024 * 1024
+
+# The oldest age uncommitted_age reports, in seconds: a file dated 1970 mustn't make Agnes refuse the number.
+MAX_COPY_AGE = 365 * 24 * 3600
 
 # A real vault syncs only once the engine has the per-note privacy guard that
 # stops a scheduled run from un-privating a note right before it syncs (#504:
@@ -904,7 +910,7 @@ class Host(Protocol):
 
     def lease_renew(self, token: str) -> dict[str, Any]: ...
 
-    def lease_release(self, token: str) -> None: ...
+    def lease_release(self, token: str, *, synced: tuple[str, int] | None = None) -> None: ...
 
 
 class AgnesHost:
@@ -1003,8 +1009,11 @@ class AgnesHost:
     def lease_renew(self, token: str) -> dict[str, Any]:
         return dict(self._call("POST", "/api/me/knowledge-repository/lease/renew", lease_token=token))
 
-    def lease_release(self, token: str) -> None:
-        self._call("DELETE", "/api/me/knowledge-repository/lease", lease_token=token)
+    def lease_release(self, token: str, *, synced: tuple[str, int] | None = None) -> None:
+        """Give the lease back. ``synced`` tells Agnes its copy at this commit holds everything written here up to so
+        many seconds ago, so an unchanged vault doesn't look old there. An Agnes that doesn't know it ignores it."""
+        query = f"?synced_head={synced[0]}&synced_age_seconds={synced[1]}" if synced else ""
+        self._call("DELETE", f"/api/me/knowledge-repository/lease{query}", lease_token=token)
 
     def lease_status(self) -> dict[str, Any]:
         return dict(self._call("GET", "/api/me/knowledge-repository/lease"))
@@ -1172,6 +1181,18 @@ def save_token(vault: Path, token: str) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(p.parent, 0o700)
     safe_write.atomic_write_text(p, token.strip() + "\n", mode=0o600)
+
+
+def renew_token(vault: Path, host: Host, token: str, *, env: Mapping[str, str] | None = None) -> None:
+    """Keep ``token``, which ``host`` uses, once Agnes has answered it with the linked repository."""
+    headless_gate(os.environ if env is None else env, "Replacing the Agnes token")
+    state = load_state(vault)
+    status = host.status()
+    if state is None or not status.exists:
+        raise RepoSyncError(
+            "remote_missing", "refused: that token's account has no repository on Agnes; is it another account's?"
+        )
+    save_token(vault, token)
 
 
 def load_token(vault: Path) -> str:
@@ -1361,12 +1382,12 @@ def otlp_content_off(vault: Path) -> bool:
     return True
 
 
-def ensure_ignored(vault: Path) -> list[str]:
-    """Add the link state, the host cache and the pending note to the vault's .gitignore unless already ignored.
+def ensure_ignored(vault: Path, rels: Sequence[str] = (STATE_REL, HOST_CACHE_REL, PENDING_REL)) -> list[str]:
+    """Add ``rels`` (the link state, the host cache and the pending note) to the vault's .gitignore unless already
+    ignored.
 
     Returns the paths it added.
     """
-    rels = (STATE_REL, HOST_CACHE_REL, PENDING_REL)
     missing = [rel for rel in rels if git(vault, "check-ignore", "-q", rel, check=False).returncode]
     if not missing:
         return []
@@ -1762,7 +1783,10 @@ def sync(
     confirm_sync: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
     progress: Callable[[str], None] | None = None,
+    push_only: bool = False,
 ) -> Result:
+    """One sync. ``push_only`` refuses (``agnes_ahead``), before the vault changes, when Agnes has a commit that would
+    change a file here: the automatic copy (:mod:`scout.repo_autocopy`) only sends."""
     env = os.environ if env is None else env
     vault = vault.resolve()
     if confirm_sync:
@@ -1777,8 +1801,15 @@ def sync(
 
     from scout import repo_lease
 
-    with repo_lease.for_push(vault, host) as lease:
-        return _sync_under_lease(vault, host, state, policy, confirm_sync, progress, lease)
+    synced: list[tuple[str, int]] = []
+    began = time.monotonic()
+    with repo_lease.for_push(vault, host, synced=synced) as lease:
+        result = _sync_under_lease(vault, host, state, policy, confirm_sync, progress, lease, push_only)
+        with contextlib.suppress(RepoSyncError):  # the sync went through; Agnes only doesn't hear how fresh it is
+            waiting = uncommitted_age(vault, sync_scope(vault, policy))
+            took = math.ceil(time.monotonic() - began)  # a commit made meanwhile didn't go up
+            synced.append((state.last_mirror, max(waiting, took)))
+        return result
 
 
 def _sync_under_lease(
@@ -1789,6 +1820,7 @@ def _sync_under_lease(
     confirm_sync: Sequence[str],
     progress: Callable[[str], None] | None,
     lease: tuple[str, int],
+    push_only: bool = False,
 ) -> Result:
     status = host.status()
     if not status.exists:
@@ -1836,6 +1868,13 @@ def _sync_under_lease(
                 "again with --replace-remote",
             )
         revs = git(vault, "rev-list", "--reverse", "--first-parent", f"{state.last_mirror}..{remote}").stdout.split()
+        if push_only and (ahead := _would_change_vault(vault, rules, state, revs)):
+            raise RepoSyncError(
+                "agnes_ahead",
+                f"refused: {count(ahead, 'commit')} made in Agnes would change this vault. Run scoutctl repo sync to "
+                "bring them home",
+                {"commits": ahead},
+            )
         agent_git.hide_before_replay(vault, state.last_mirror, remote)
         replay_commits(vault, rules, state, revs, result, progress)
     if status.pending_server_commits > 0:
@@ -1918,6 +1957,50 @@ def _sync_under_lease(
     save_state(vault, state)
     pending_path(vault).unlink(missing_ok=True)
     return result
+
+
+def _would_change_vault(vault: Path, rules: LocalOnlyRules, state: LinkState, revs: Sequence[str]) -> int:
+    """How many of ``revs`` (as :func:`replay_commits` takes them) would change a file in the vault.
+
+    Not a push of this vault's that landed, nor a replay already here, nor a commit that only takes a Local-Only
+    Path off the mirror, which is how Agnes answers a path the vault has just added to that list."""
+    head = _head(vault)
+    unrecorded, noted = _unrecorded_replays(vault, state), load_pending_pushes(vault)
+    found, parent = 0, state.last_mirror
+    for rev in revs:
+        held = (rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev)) or (
+            rev in noted and _holds_push(vault, rules, noted[rev], parent, rev)
+        )
+        found += not held and any(
+            ch.path != POLICY_PATH and not rules.refused(ch.path) and _blob_at(vault, head, ch.path) != ch.new
+            for ch in mirror_changes(vault, parent, rev)
+        )
+        parent = rev
+    return found
+
+
+def uncommitted_age(vault: Path, rules: LocalOnlyRules) -> int:
+    """How many seconds ago the oldest uncommitted change that would upload was made; 0 when there is none.
+
+    A sync sends commits, so an edit nobody has committed isn't in the copy, however recent the sync. A file that is
+    gone counts from when its folder last changed."""
+    out = git(vault, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all").stdout
+    oldest: float | None = None
+    for entry in out.split("\0"):
+        rel = entry[3:]
+        if not rel or rules.refused(rel):
+            continue
+        path = vault / rel
+        while not os.path.lexists(path) and path != vault:
+            path = path.parent
+        try:
+            changed = os.lstat(path).st_mtime
+        except OSError:
+            continue
+        oldest = changed if oldest is None else min(oldest, changed)
+    if oldest is None:
+        return 0
+    return min(MAX_COPY_AGE, max(1, math.ceil(datetime.now(UTC).timestamp() - oldest)))
 
 
 def _unrecorded_replays(vault: Path, state: LinkState) -> dict[str, str]:
@@ -2456,6 +2539,9 @@ def unlink(
     host_cache_path(vault).unlink(missing_ok=True)
     pending_path(vault).unlink(missing_ok=True)
     token_path(vault).unlink(missing_ok=True)
+    from scout import repo_autocopy
+
+    repo_autocopy.forget(vault)
     if not delete_remote:
         result.notes.append("the repository on Agnes is kept; delete it with --delete-remote or in Agnes")
     result.notes.append("OTLP content export stays off for this vault (.claude/settings.json)")

@@ -628,9 +628,10 @@ def _deny_credential_config(form: str) -> str:
 def _deny_delegate_state(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't change {form} (.scout-state/delegate-mirrors.json, "
-        ".scout-state/delegate-scan/, .scout-state/delegate-inbox/, .scout-state/research-pull.json): they decide "
-        "what each delegate's mirror holds, which of its proposals were taken and whether research from Agnes "
-        "comes home. Use `scoutctl delegate`, `scoutctl inbox` or `scoutctl repo pull-research`, outside a run."
+        ".scout-state/delegate-scan/, .scout-state/delegate-inbox/, .scout-state/research-pull.json, "
+        ".scout-state/auto-copy.json): they decide what each delegate's mirror holds, which of its proposals were "
+        "taken, whether research from Agnes comes home and whether the vault is copied there. Use `scoutctl "
+        "delegate`, `scoutctl inbox` or `scoutctl repo`, outside a run."
     )
 
 
