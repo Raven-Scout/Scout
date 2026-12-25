@@ -222,6 +222,9 @@ def find_vault(kb_root: str | Path) -> Path:
     )
 
 
+_CONTAINERS = (list, dict, set, tuple)
+
+
 class _Labeller:
     """The KB root's place in the vault, and its policy, for one ``load()``: the policy is loaded once.
 
