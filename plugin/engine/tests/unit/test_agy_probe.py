@@ -589,10 +589,10 @@ def test_declared_tools_drift_and_missing_fail_the_probe(tmp_path: Path, monkeyp
 
     # Added tool, removed tool, removed arg.
     diffs = agy_probe.diff_declared_tools(
-        [{"name": "brand_new", "args": []}, {"name": "read_file", "args": []}],
+        [{"name": "brand_new", "args": ["b", "a"], "required": ["b"]}, {"name": "read_file", "args": []}],
         [{"name": "read_file", "args": ["Path"]}, {"name": "gone_tool", "args": []}],
     )
-    assert "added tool brand_new" in diffs
+    assert "added tool brand_new (args=a,b required=b)" in diffs
     assert "removed tool gone_tool" in diffs
     assert "read_file (-args=Path)" in diffs
 

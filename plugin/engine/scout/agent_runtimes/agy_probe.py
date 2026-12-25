@@ -398,7 +398,11 @@ def diff_declared_tools(observed: Sequence[Mapping[str, Any]], expected: Sequenc
     diffs: list[str] = []
     for name in sorted(set(obs_by) | set(exp_by)):
         if name not in exp_by:
-            diffs.append(f"added tool {name}")
+            # In full: the recorded list is refreshed from this output.
+            new = next(t for t in observed if isinstance(t, Mapping) and t.get("name") == name)
+            args = ",".join(sorted(str(x) for x in new.get("args") or ())) or "none"
+            required = ",".join(sorted(str(x) for x in new.get("required") or ())) or "none"
+            diffs.append(f"added tool {name} (args={args} required={required})")
         elif name not in obs_by:
             diffs.append(f"removed tool {name}")
         else:
