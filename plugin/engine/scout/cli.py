@@ -3413,7 +3413,7 @@ def kb_structure(
     as_json: bool = typer.Option(False, "--json", help="Print the table (or, with --next, the target) as JSON."),
     repo: Path | None = _REPO,
 ) -> None:
-    """Check each project folder against the KB page standard. Report-only: exit 0, or 20 on a bad setting.
+    """Check each project folder against the KB page standard. Report-only: exit 0, or 20 on an unusable setting.
 
     Loose files, odd subfolders, front-page size, required sections, run
     narration, `as_of` and staleness; worst first. A private front page shows
@@ -4017,6 +4017,17 @@ def mcp_check_accounts(
         print(f"  {account}: person={tag} is {subject}{' (revoked)' if gone else ''}")
     for grant in grants:
         print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
+
+
+@mcp_app.command("status")
+def mcp_status(as_json: bool = typer.Option(False, "--json", help="Print the servers as versioned JSON.")) -> None:
+    """List the MCP servers running on this machine: port, vault, engine, and whether that is the vault's engine."""
+    import json
+
+    from scout import mcp_handshake
+
+    report = mcp_handshake.running_servers(Path.home())
+    print(json.dumps(report, indent=2) if as_json else mcp_handshake.running_text(report))
 
 
 @mcp_app.command("token")

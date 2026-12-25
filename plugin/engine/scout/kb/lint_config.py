@@ -26,7 +26,9 @@ the hook prints them on every commit, and ``kb lint --report`` and the doctor
 show them too. A rule whose fields have the wrong type is dropped, because
 guessing could widen it (``checks: 5`` reading as "every check"). A dropped rule
 sends the path on to the next rule, which may block: that fails closed, and the
-warning says what happened.
+warning says what happened. Every other setting of the wrong type or out of
+range is its default (:mod:`scout.typed_config`), and a budget that isn't a
+number is dropped, each with a warning: one typo never turns the checks off.
 """
 
 from __future__ import annotations
@@ -40,8 +42,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from scout.config import config_load_problem, load_config, user_value
+from scout import typed_config
+from scout.config import config_load_problem
 from scout.plural import noun
+from scout.typed_config import ScoutConfig
 
 _MODES = frozenset({"report", "block"})
 _SCOPE_PREFIXES = ("knowledge-base/", "action-items/")
@@ -428,12 +432,34 @@ class LintConfig:
 Warn = Callable[[str], None]
 
 
-def _bytes(value: Any) -> int | None:
-    return None if value is None else int(value)
+def _budget(glob: Any, value: Any, where: str, warn: Warn) -> Budget | None:
+    """One size budget; ``None`` bytes is no limit. An entry that can't be read is dropped with a warning."""
+    if value is None:
+        return Budget(str(glob), None)
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        return Budget(str(glob), int(value))
+    except (TypeError, ValueError, OverflowError):
+        warn(
+            f"{where} for {str(glob)!r} isn't a number of bytes, so it is dropped and the next matching budget applies"
+        )
+        return None
 
 
-def _globs(raw: dict[str, Any], key: str) -> tuple[str, ...]:
-    return tuple(str(g) for g in (raw.get(key) or []))
+def _budgets(own: dict[str, object], listed: list[object], warn: Warn) -> tuple[Budget, ...]:
+    """``kb_budgets`` (``{glob: bytes}``), then ``kb_lint.budgets``' ``{glob, bytes}`` entries, in order."""
+    out = [_budget(glob, value, "the kb_budgets budget", warn) for glob, value in own.items()]
+    for i, entry in enumerate(listed, 1):
+        if not isinstance(entry, dict) or "glob" not in entry:
+            warn(f"kb_lint.budgets entry {i} isn't {{glob, bytes}}, so it is dropped")
+            continue
+        out.append(_budget(entry["glob"], entry.get("bytes"), f"kb_lint.budgets entry {i}", warn))
+    return tuple(b for b in out if b is not None)
+
+
+def _globs(cfg: ScoutConfig, name: str) -> tuple[str, ...]:
+    return tuple(str(g) for g in cfg.get_list(f"kb_lint.{name}"))
 
 
 def _mode(value: Any, where: str, warn: Warn) -> str:
@@ -509,48 +535,23 @@ def _path_mode(d: Any, where: str, warn: Warn) -> PathMode | None:
     return PathMode(glob, _mode(d.get("mode"), where, warn), exclude, exclude_logs, checks)
 
 
-def _path_modes(raw: Any, warn: Warn) -> tuple[PathMode, ...]:
+def _path_modes(raw: list[object], warn: Warn) -> tuple[PathMode, ...]:
     """``kb_lint.path_modes`` in order, minus the rules that can't be read as written."""
-    if raw is None:
-        return ()
-    if not isinstance(raw, list):
-        warn(f"path_modes is a {type(raw).__name__}, not a list of rules, so every rule is ignored")
-        return ()
     rules = (_path_mode(d, f"path_modes rule {i}", warn) for i, d in enumerate(raw, 1))
     return tuple(r for r in rules if r is not None)
 
 
-_KB_LINT_KEYS = frozenset(
-    {
-        "mode",
-        "path_modes",
-        "max_line_chars",
-        "max_line_chars_strict",
-        "budgets",
-        "log_globs",
-        "strict_line_globs",
-        "exclude_globs",
-        "topic_globs",
-        "report_exclude_globs",
-    }
-)
-
-
-def _section_mistakes(cfg: dict[str, Any], data_dir: Path | None, warn: Warn) -> None:
-    """A misspelt or misshapen ``kb_lint``: it reads as applied and enforces nothing.
-
-    The shape comes from the vault's own file, because the merge has already
-    swapped a non-mapping ``kb_lint`` for the defaults by the time ``cfg`` exists."""
-    written = user_value("kb_lint", data_dir)
-    if written is not None and not isinstance(written, dict):
-        warn(f"kb_lint is a {type(written).__name__}, not a mapping, so it is ignored and the defaults apply")
-    for key in cfg:
-        if key != "kb_lint" and re.sub(r"[-_\s]", "", str(key)).lower() == "kblint":
-            warn(f"top-level key {key!r} isn't kb_lint, so it is ignored")
-    raw = cfg.get("kb_lint")
-    unknown = sorted(str(k) for k in raw if k not in _KB_LINT_KEYS) if isinstance(raw, dict) else []
-    if unknown:
-        warn(f"kb_lint has unknown {noun(len(unknown), 'key')} {unknown}, ignored; known: {sorted(_KB_LINT_KEYS)}")
+def _setting_mistakes(cfg: ScoutConfig, warn: Warn) -> None:
+    """Every ``kb_lint`` and ``kb_budgets`` setting that isn't applied as written: a bad value (its default is in
+    use), an unknown key, a section that isn't a mapping, a misspelt ``kb_lint``."""
+    for p in cfg.problems_in("kb_lint", "kb_budgets"):
+        if p.setting == "kb_lint.mode":
+            warn("kb_lint has a mode that is not report or block, so it reports and blocks nothing")
+        else:
+            warn(f"{p.key}: {p.message}")
+    for p in cfg.problems:
+        if p.key != "kb_lint" and re.sub(r"[-_\s]", "", p.key).lower() == "kblint":
+            warn(f"top-level key {p.key!r} isn't kb_lint, so it is ignored")
 
 
 def _fail_closed(cfg: LintConfig, problem: str) -> LintConfig:
@@ -564,26 +565,21 @@ def _fail_closed(cfg: LintConfig, problem: str) -> LintConfig:
 
 def load_lint_config(data_dir: Path | None = None) -> LintConfig:
     problem = config_load_problem(data_dir)
-    cfg = load_config(data_dir)
-    raw = cfg.get("kb_lint") or {}
-    if not isinstance(raw, dict):
-        raw = {}
-    user_budgets = cfg.get("kb_budgets") or {}
-    budgets = [Budget(str(g), _bytes(b)) for g, b in user_budgets.items()] if isinstance(user_budgets, dict) else []
-    budgets += [Budget(str(d["glob"]), _bytes(d.get("bytes"))) for d in raw.get("budgets") or []]
+    cfg = typed_config.load(data_dir)
     warnings: list[str] = []
-    _section_mistakes(cfg, data_dir, warnings.append)
+    warn = warnings.append
+    _setting_mistakes(cfg, warn)
     lint_cfg = LintConfig(
-        mode=_mode(raw.get("mode", "report"), "kb_lint", warnings.append),
-        path_modes=_path_modes(raw.get("path_modes"), warnings.append),
-        max_line_chars=int(raw.get("max_line_chars", 1500)),
-        max_line_chars_strict=int(raw.get("max_line_chars_strict", 500)),
-        budgets=tuple(budgets),
-        log_globs=_globs(raw, "log_globs"),
-        strict_line_globs=_globs(raw, "strict_line_globs"),
-        exclude_globs=_globs(raw, "exclude_globs"),
-        topic_globs=_globs(raw, "topic_globs"),
-        report_exclude_globs=_globs(raw, "report_exclude_globs"),
+        mode=cfg.get_str("kb_lint.mode"),
+        path_modes=_path_modes(cfg.get_list("kb_lint.path_modes"), warn),
+        max_line_chars=cfg.get_int("kb_lint.max_line_chars"),
+        max_line_chars_strict=cfg.get_int("kb_lint.max_line_chars_strict"),
+        budgets=_budgets(cfg.get_mapping("kb_budgets"), cfg.get_list("kb_lint.budgets"), warn),
+        log_globs=_globs(cfg, "log_globs"),
+        strict_line_globs=_globs(cfg, "strict_line_globs"),
+        exclude_globs=_globs(cfg, "exclude_globs"),
+        topic_globs=_globs(cfg, "topic_globs"),
+        report_exclude_globs=_globs(cfg, "report_exclude_globs"),
     )
     lint_cfg = dataclasses.replace(lint_cfg, warnings=tuple(warnings))
     return lint_cfg if problem is None else _fail_closed(lint_cfg, problem)

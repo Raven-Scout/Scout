@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from scout import config, plural
+from scout import config, plural, typed_config
 from scout.errors import LabError
 from scout.lab import ops, paths, writer
 from scout.lab.model import (
@@ -70,18 +70,16 @@ def _check_eid(eid: str) -> None:
         raise LabError(f"'{eid}' is not an experiment ID (E<n>)")
 
 
-def _lab_setting(vault: Path, key: str, default: float, *, positive: bool) -> float:
-    """A numeric ``lab:`` setting: finite, and greater than 0 (``positive``) or at least 0."""
-    raw = ops._lab_settings(vault).get(key, default)
-    if isinstance(raw, bool):
-        raise LabError(f"lab.{key} is {raw!r}; it must be a number")
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        raise LabError(f"lab.{key} is {raw!r}; it must be a number") from None
-    if not math.isfinite(value) or (value <= 0 if positive else value < 0):
-        bound = "greater than 0" if positive else "0 or more"
-        raise LabError(f"lab.{key} is {raw!r}; it must be a finite number {bound}")
+def _lab_setting(vault: Path, name: str, *, positive: bool) -> float:
+    """A numeric ``lab:`` setting: finite, and greater than 0 (``positive``) or at least 0. A bad one refuses the
+    plan instead of taking the default: the default could cost more, or give less notice, than the owner meant."""
+    key = f"lab.{name}"
+    cfg = typed_config.load(vault)
+    if cfg.problems_in(key):
+        raise LabError(f"scout-config.yaml: {key} must be {typed_config.BY_KEY[f'lab.{name}'].describe()}")
+    value = cfg.get_float(f"lab.{name}")
+    if positive and value <= 0:
+        raise LabError(f"scout-config.yaml: {key} must be a number greater than 0")
     return value
 
 
@@ -200,9 +198,9 @@ def plan(
             raise LabError(f"cost cap is {cap_usd!r}; it must be a finite number greater than 0")
         cap = float(cap_usd)
     else:
-        cap = _lab_setting(vault, "experiment_cost_cap_usd", 1.0, positive=True)
+        cap = _lab_setting(vault, "experiment_cost_cap_usd", positive=True)
     ml_lines = _ml_frontmatter(timeout_hours, models or [], disk_budget_bytes)
-    notice = _lab_setting(vault, "experiment_notice_hours", 6.0, positive=False)
+    notice = _lab_setting(vault, "experiment_notice_hours", positive=False)
     planned = _moment(vault, now)
     not_before = planned + _dt.timedelta(hours=notice)
     clean_title = writer._norm(title, "experiment title", dot=True)
