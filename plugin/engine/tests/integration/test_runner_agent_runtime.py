@@ -387,8 +387,18 @@ def test_a_consent_record_that_cant_be_read_may_hold_one(tmp_path: Path, record:
     _assert_skipped_local(scout_dir, calls, argv_file)
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        b"agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n",
+        b"agent_runtim\xe9s:\n  default: claude-code-local\n",  # not UTF-8: loads, without that setting
+    ],
+    ids=["not yaml", "not utf-8"],
+)
 @pytest.mark.parametrize("consent", ["local", "openai", None])
-def test_a_config_that_doesnt_load_never_moves_a_local_slot_to_claude_code(tmp_path: Path, consent: str | None) -> None:
+def test_a_config_that_doesnt_load_never_moves_a_local_slot_to_claude_code(
+    tmp_path: Path, consent: str | None, broken: bytes
+) -> None:
     """The real engine's resolver: a file that doesn't load used to give the packaged default, claude-code."""
     scout_dir = tmp_path / "Scout"
     scout_dir.mkdir()
@@ -397,8 +407,7 @@ def test_a_config_that_doesnt_load_never_moves_a_local_slot_to_claude_code(tmp_p
     scoutctl = _engine_scoutctl(tmp_path, scout_dir, claude)
     script = _render(TEMPLATES / "run-research.sh.tmpl", scout_dir, str(scoutctl), str(claude))
     argv_file = _stub_wrapper(scout_dir)
-    broken = "agent_runtimes:\n  default: claude-code-local\nbudget: [1, {\n"
-    (scout_dir / "scout-config.yaml").write_text(broken, encoding="utf-8")
+    (scout_dir / "scout-config.yaml").write_bytes(broken)
     if consent:
         _consent(tmp_path, scout_dir, consent)
     env = {"PYTHONPATH": str(ENGINE), **runner_state_env(tmp_path)}

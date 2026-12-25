@@ -23,6 +23,7 @@ from typing import IO, Any
 import yaml
 
 from scout import events, health, health_groups, notify_desktop, safe_write
+from scout.config_text import read_config_text
 from scout.errors import ConfigError
 from scout.health import RunHealth
 from scout.scripts import notify_telegram
@@ -137,8 +138,8 @@ def telegram_channel(push: Push, *, send: Callable[..., Any] | None = None) -> C
 
 def _configured_command(vault: Path) -> str | None:
     try:
-        text = (vault / "scout-config.yaml").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = read_config_text(vault / "scout-config.yaml")
+    except OSError:
         return None
     try:
         data = load_yaml(text)
@@ -150,7 +151,7 @@ def _configured_command(vault: Path) -> str | None:
         except yaml.YAMLError:
             return None
     command = notify.get("command") if isinstance(notify, dict) else None
-    if isinstance(command, str) and command.strip():
+    if isinstance(command, str) and command.strip() and "\ufffd" not in command:  # never run a damaged command
         return command
     return None
 

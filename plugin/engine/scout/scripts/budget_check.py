@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import paths
+from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides
 from scout.typed_config import BY_KEY, float_default, int_default
 
@@ -184,7 +185,7 @@ def load_config_with_source(config_path: Path) -> tuple[BudgetConfig, str]:
     if not config_path.exists():
         return BudgetConfig(), SOURCE_DEFAULTS
     try:
-        text = config_path.read_text(encoding="utf-8")
+        text = read_config_text(config_path)
     except OSError:
         return BudgetConfig(), SOURCE_DEFAULTS
 
