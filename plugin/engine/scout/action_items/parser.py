@@ -68,6 +68,12 @@ SECTION_STATUS_MAP = {
 }
 
 
+def _indent_width(whitespace: str) -> int:
+    """The indent in columns, a tab counting as two: one level, as in the app
+    (`ActionItemsParser.indentLevelFor`)."""
+    return len(whitespace) + whitespace.count("\t")
+
+
 def parse_file(path: Path) -> list[ActionItem]:
     """Parse `path` into a list of ActionItem records.
 
@@ -148,7 +154,7 @@ def parse_lines(lines: list[str]) -> list[ActionItem]:
         if not bullet_match:
             continue
 
-        indent = len(bullet_match.group(1))
+        indent = _indent_width(bullet_match.group(1))
         content = bullet_match.group(2)
 
         # Sub-bullets (indented) belong to current item
