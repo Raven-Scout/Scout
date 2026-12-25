@@ -323,6 +323,26 @@ def test_apply_miss_rules_collapse_respects_window_for_oldest():
 # 3. priority filter: at most one fire per tick.
 
 
+def test_apply_miss_rules_never_collapses_into_a_slot_whose_window_has_closed():
+    """The later slot's shorter window had closed, so it was skipped as stale, and the earlier one, still in its
+    own window, was skipped as collapsed into it: neither ran."""
+    et = ZoneInfo("America/New_York")
+    early = _slot("early", fires_at="11:00", missed_window_hours=8)
+    late = _slot("late", fires_at="13:00", missed_window_hours=1)
+    earliest = _slot("earliest", fires_at="09:00", missed_window_hours=8)
+    decisions = _apply_miss_rules(
+        [
+            SlotCandidate("late", late, datetime(2026, 5, 11, 13, 0, tzinfo=et), None),
+            SlotCandidate("early", early, datetime(2026, 5, 11, 11, 0, tzinfo=et), None),
+            SlotCandidate("earliest", earliest, datetime(2026, 5, 11, 9, 0, tzinfo=et), None),
+        ],
+        now=datetime(2026, 5, 11, 15, 5, tzinfo=et),
+    )
+    assert decisions["early"].action == "fire"
+    assert (decisions["late"].action, decisions["late"].reason) == ("skip", "stale-after-window")
+    assert (decisions["earliest"].action, decisions["earliest"].reason) == ("skip", "collapsed-into=early")
+
+
 def test_filter_winner_by_priority_picks_briefing_over_consolidation():
     sched = load_default_schedule()
     decisions = {
@@ -993,6 +1013,43 @@ def _events(tmp_path: Path, kind: str) -> list[dict]:
     return [r["payload"] for r in rows if r["kind"] == kind]
 
 
+@pytest.mark.parametrize(
+    ("at", "day", "fired_for"),
+    [
+        ("01:30", datetime(2026, 11, 1), "2026-11-01T01:30:00-04:00"),
+        ("02:30", datetime(2027, 3, 14), "2027-03-14T03:30:00-04:00"),
+    ],
+)
+def test_a_slot_fires_once_on_a_day_the_clocks_change(tmp_path, monkeypatch, at, day, fired_for):
+    """A slot in the hour that comes twice fired in both, and one in the hour that never comes fired on every
+    tick after its cooldown until 03:30: seven paid runs with a five-minute one."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("nightly", "dreaming", at, 4))
+    start = day.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
+    for minutes in range(0, 8 * 60, 5):
+        fired = _tick_at(tmp_path, (start + timedelta(minutes=minutes)).astimezone(ZoneInfo("America/New_York")))
+    assert [f["target_local"] for f in fired] == [fired_for]
+
+
+@pytest.mark.parametrize(
+    ("at", "window", "due", "tick", "fires"),
+    [
+        ("01:55", 1, datetime(2027, 3, 14, 6, 55, tzinfo=UTC), 15, True),  # 03:10 by the clock, 15 minutes later
+        ("22:00", 6, datetime(2027, 3, 14, 3, 0, tzinfo=UTC), 330, True),  # past midnight: 04:30, five and a half hours
+        ("22:00", 6, datetime(2027, 3, 14, 3, 0, tzinfo=UTC), 365, False),
+        ("22:00", 6, datetime(2026, 11, 1, 2, 0, tzinfo=UTC), 355, True),
+        ("22:00", 6, datetime(2026, 11, 1, 2, 0, tzinfo=UTC), 365, False),  # 03:05 by the clock, six hours later
+    ],
+)
+def test_a_missed_window_is_real_hours_on_a_night_the_clocks_change(
+    tmp_path, monkeypatch, at, window, due, tick, fires
+):
+    """The window was measured on the clock face: when the clocks went forward a slot 15 minutes late counted as an
+    hour and a quarter late, and was dropped as stale."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("nightly", "briefing", at, window))
+    now = (due + timedelta(minutes=tick)).astimezone(ZoneInfo("America/New_York"))
+    assert bool(_tick_at(tmp_path, now)) is fires
+
+
 def test_a_stale_slot_is_reported_once_not_on_every_tick(tmp_path, monkeypatch):
     """#919: a slot past its window logged a slot.skipped event on every tick until
     its target moved on: 1,384 skip events against 284 fires in a month."""
@@ -1065,6 +1122,15 @@ def test_a_cost_capped_or_unexplained_budget_skip_never_fires_again(tmp_path, mo
     _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", **extra)
     for minutes in (15, 60, 125, 230):
         assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=minutes))) == 1
+
+
+def test_a_slot_whose_budget_check_crashed_is_offered_again_after_the_backoff(tmp_path, monkeypatch):
+    """The check decided nothing, so the slot isn't settled as it is by a cap."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 6, cooldown=60))
+    assert len(_tick_at(tmp_path, _FROZEN_NOW)) == 1
+    _record_outcome(tmp_path, _FROZEN_NOW + timedelta(minutes=1), "skipped_budget", "", skip_reason="check_failed")
+    assert len(_tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=55))) == 1
+    assert [p.get("attempt") for p in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=65))] == [None, 2]
 
 
 def test_a_reoffer_waits_while_another_run_holds_the_lock(tmp_path, monkeypatch):
@@ -1583,3 +1649,94 @@ def test_local_tz_name_not_symlink_warns_and_falls_back_to_utc(monkeypatch, tmp_
     regular.write_text("not a symlink")
     assert st._local_tz_name(localtime=regular) == "UTC"
     assert "not a symlink" in capsys.readouterr().err
+
+
+def test_a_slot_that_cannot_start_gives_its_turn_to_the_next(tmp_path, monkeypatch):
+    """A briefing set to runtime: remote, or whose runner is gone, failed on every tick until its window closed, and
+    each slot below it waited all that time."""
+    remote = _slot_yaml("remote-briefing", "briefing", "08:00", 4) + "    runtime: remote\n"
+    _vault(
+        tmp_path,
+        monkeypatch,
+        remote,
+        _slot_yaml("due", "consolidation", "08:00", 1),
+        _slot_yaml("later", "research", "08:00", 1),
+    )
+    assert [f["slot_key"] for f in _tick_at(tmp_path, _FROZEN_NOW)] == ["due"]
+    assert [p["slot_key"] for p in _events(tmp_path, "slot.fire_failed")] == ["remote-briefing"]
+    [tick] = _events(tmp_path, "schedule.tick.completed")
+    assert tick["deferred"] == ["later"]  # still one start per tick
+    assert [f["slot_key"] for f in _tick_at(tmp_path, _FROZEN_NOW + timedelta(minutes=5))] == ["due", "later"]
+
+
+def test_a_missing_runner_starts_the_next_slot(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch, _slot_yaml("gone", "briefing", "08:00", 4), _slot_yaml("due", "research", "08:00", 4))
+    runner = tmp_path / "run-research.sh"
+    runner.write_text("#!/bin/sh\nexit 0\n")
+    runner.chmod(0o755)
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+    ):
+        tick_run()
+    assert [f["slot_key"] for f in _events(tmp_path, "slot.fired")] == ["due"]
+    [failed] = _events(tmp_path, "slot.fire_failed")
+    assert failed["slot_key"] == "gone" and failed["error"].startswith("FileNotFoundError")
+
+
+def _collapse_vault(tmp_path: Path, slots: dict[str, tuple[str, str]]) -> None:
+    """Four-hour collapse slots of one type: key -> (time, runtime)."""
+    (tmp_path / ".scout-state").mkdir()
+    (tmp_path / ".scout-logs").mkdir()
+    body = "".join(
+        f"  {key}:\n    type: research\n    runner: run-research.sh\n    fires_at_local: '{at}'\n"
+        "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
+        f"    missed_window_hours: 4\n    on_miss: collapse\n    cooldown_minutes: 5\n    runtime: {runtime}\n"
+        for key, (at, runtime) in slots.items()
+    )
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(f"schema_version: 1\nslots:\n{body}")
+
+
+@pytest.mark.parametrize(
+    ("slots", "fired", "failed", "collapsed"),
+    [
+        ({"early": ("10:00", "local"), "late": ("11:00", "remote")}, ["early"], ["late"], []),
+        (
+            {"first": ("09:00", "local"), "early": ("10:00", "local"), "late": ("11:00", "remote")},
+            ["early"],
+            ["late"],
+            [("first", "collapsed-into=early")],
+        ),
+        (
+            {"first": ("09:00", "local"), "early": ("10:00", "remote"), "late": ("11:00", "remote")},
+            ["first"],
+            ["late", "early"],
+            [],
+        ),
+        (
+            {"early": ("10:00", "local"), "late": ("11:00", "local")},
+            ["late"],
+            [],
+            [("early", "collapsed-into=late")],
+        ),
+    ],
+)
+def test_a_slot_is_not_collapsed_into_one_that_cant_start(tmp_path, monkeypatch, slots, fired, failed, collapsed):
+    """The later slot stands in for the earlier ones only when it runs. One that can't start did so on every
+    tick until its window closed, so none of them ran."""
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _collapse_vault(tmp_path, slots)
+    now = datetime(2026, 5, 4, 11, 30).astimezone()
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=now),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+        patch("scout.scripts.schedule_tick._spawn", return_value=4242),
+    ):
+        ev = tick_run()
+
+    assert ev.payload["fired"] == fired
+    log = next((tmp_path / ".scout-logs").glob("schedule-events-*.jsonl"))
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    assert [r["payload"]["slot_key"] for r in rows if r["kind"] == "slot.fire_failed"] == failed
+    skipped = [(r["payload"]["slot_key"], r["payload"]["reason"]) for r in rows if r["kind"] == "slot.skipped"]
+    assert skipped == collapsed

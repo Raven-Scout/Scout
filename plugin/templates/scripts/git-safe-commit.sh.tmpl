@@ -9,7 +9,8 @@
 #                and a bare `git commit` writes the whole index, so a file a
 #                peer left staged rides along under this run's message.
 #   stale locks  a session killed mid-commit leaves .git/index.lock (or
-#                HEAD.lock) behind, and every later commit fails on it.
+#                HEAD.lock, or its branch's lock) behind, and every later
+#                commit fails on it.
 #
 # This helper stages and commits ONLY the paths it is given, serialises the
 # stage→commit step across sessions behind a mutex, and clears a git lock only
@@ -181,6 +182,12 @@ fi
 
 clear_stale_git_lock "$GIT_DIR_PATH/index.lock"
 clear_stale_git_lock "$GIT_DIR_PATH/HEAD.lock"
+# A commit holds its branch's lock too, so a session killed (or a Mac that lost
+# power) mid-commit can leave that one as well: refs/heads/<branch>.lock.
+BRANCH_REF="$(git symbolic-ref -q HEAD 2>/dev/null || true)"
+if [ -n "$BRANCH_REF" ]; then
+  clear_stale_git_lock "$(git rev-parse --git-path "$BRANCH_REF").lock"
+fi
 
 # The vault's commit identity, set here rather than by a script in the brain
 # that a run's permission rules can refuse (#545). Written only when it differs;

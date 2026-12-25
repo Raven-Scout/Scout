@@ -193,6 +193,19 @@ def test_invalid_schedule_yaml_is_red(tmp_path):
     assert any("schedule.yaml invalid" in e for e in report.errors)
 
 
+def test_a_slot_the_scheduler_refuses_is_red(tmp_path):
+    """The YAML parses, but the tick refuses the whole file over one slot, so no schedule starts."""
+    _populate_minimal_vault(tmp_path)
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(
+        "schema_version: 1\nslots:\n  morning-briefing:\n    type: briefing\n    runner: run-scout.sh\n"
+        "    fires_at_local: '08:00'\n    weekdays: [Monday]\n    missed_window_hours: 4\n    on_miss: fire\n"
+        "    cooldown_minutes: 60\n"
+    )
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert report.severity is Severity.RED
+    assert any("schedule.yaml invalid: slot morning-briefing: invalid weekday 'Monday'" in e for e in report.errors)
+
+
 # ---------------------------------------------------------------------------
 # Run health (D2): an expired login is a run-health finding, never an install error
 # ---------------------------------------------------------------------------

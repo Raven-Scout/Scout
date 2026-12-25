@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from _pytest.runner import runtestprotocol
 
+from tests import _stop_signals
 from tests._suite_parts import PARTS, part_of
 
 # ---- reruns: quarantined flakes, and CI's one retry of any failed test ----------------
@@ -251,6 +252,13 @@ def _no_leftovers_in_shared_tmp() -> Iterator[None]:
     yield
     new = sorted(_shared_tmp_entries() - before)
     assert not new, f"tests left these in {_SHARED_TMP} (stage in tmp_path and remove them): {new}"
+
+
+@pytest.fixture(autouse=True)
+def _stop_signals_restored() -> Iterator[None]:
+    """A command run in a test's own process may ignore SIGHUP for good; the next test must not inherit that."""
+    with _stop_signals.restored():
+        yield
 
 
 @pytest.fixture(autouse=True)
