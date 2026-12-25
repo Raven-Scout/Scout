@@ -50,8 +50,8 @@ _NOT_READ = re.compile(
 _ASIDE = re.compile(r"\((?:[^()\n]|\([^()\n]*\))*\)|https?://\S*[^\s.,;:!?)]")  # a reason, a web address
 _LEFTOVER = re.compile(r"\.(\d{2,}\.md)\.[0-9a-f]{12}\.tmp")  # as safe_write names a file it is still writing
 _CANT_WRITE = (
-    "make room if the disk is full, and run finish again. If that doesn't help, end the run, report this message and "
-    "post nothing from posts/."
+    "make room if the disk is full, and run finish again. If that doesn't help, post this message here, post nothing "
+    "from posts/, and stop."
 )
 _CODE = re.compile(r"(`+)[^`\n]*\1")
 _CHECKBOX = re.compile(r"\s*[-*+] \[[ xX]\]\s")
@@ -308,8 +308,8 @@ def _previous(vault: Path, today: str) -> tuple[str, str] | None:
             return max(dates), _text(file.read())
     except (OSError, UnicodeDecodeError):
         raise HostedError(
-            f"action-items{name} in the notes can't be read, so nothing shows whether an item was dropped: end the run "
-            "and report this message. The owner has to correct it on their computer and sync the notes again."
+            f"action-items{name} in the notes can't be read, so nothing shows whether an item was dropped: post this "
+            "message here and stop. The owner has to correct it on their computer and sync the notes again."
         ) from None
 
 

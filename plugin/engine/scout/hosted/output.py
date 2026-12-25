@@ -37,7 +37,7 @@ def answer(step: str, act: Callable[[], str], *, following: str | None = None) -
     except Exception as e:  # noqa: BLE001 - the agent gets a sentence; the error's own text could quote a note
         message = (
             f"The {step} step stopped on an unexpected error ({error_site(e)}): run it once more, and if it stops "
-            "again, end the run and report this message."
+            "again, post this message here and stop."
         )
         return {"ok": False, "step": step, "next": None, "message": message}
     return {"ok": True, "step": step, "next": following, "message": one_line(message)}

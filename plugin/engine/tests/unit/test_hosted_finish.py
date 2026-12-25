@@ -79,6 +79,7 @@ def _finish(vault: Path | str, out: Path | str, *, trial: bool = True) -> dict[s
     assert set(answer) == {"ok", "step", "next", "message"}
     assert answer["step"] == "finish" and answer["next"] is None and answer["message"]
     assert result.exit_code == (0 if answer["ok"] else 2)
+    assert "report" not in answer["message"], "the agent posts a message: SKILL.md doesn't say what reporting is"
     return dict(answer)
 
 
@@ -395,6 +396,7 @@ def test_a_previous_list_that_cannot_be_read_is_an_error(vault: Path, out: Path,
     UNREADABLE_LISTS[name](vault / "action-items" / f"action-items-{_day(0)}.md")
     message = _refused(vault, out)
     assert f"action-items-{_day(0)}.md" in message and "can't be read" in message
+    assert "post this message here and stop" in message
 
 
 def test_a_folder_of_lists_that_cannot_be_read_is_an_error(vault: Path, out: Path) -> None:
@@ -673,7 +675,7 @@ def test_a_write_that_fails_halfway_leaves_no_posts(vault: Path, out: Path, monk
 
     monkeypatch.setattr(safe_write, "atomic_write_text", full_disk)
     message = _refused(vault, out)
-    assert "full disk" in message and "report this message" in message
+    assert "full disk" in message and "post this message here, post nothing from posts/, and stop" in message
     assert "another folder" not in message, "there is no run.json in another folder"
     monkeypatch.undo()
     _posts(vault, out)
@@ -749,4 +751,5 @@ def test_an_unexpected_error_is_one_sentence_without_the_errors_text(
     monkeypatch.setattr("scout.hosted.finish.split", broken)
     message = _finish(vault, out)["message"]
     assert "RuntimeError" in message and "private line" not in message
+    assert "post this message here and stop" in message
     assert not list((out / "posts").iterdir())

@@ -124,6 +124,7 @@ def _prepare(step: str, vault: Path | str, out: Path | str, *extra: str, trial: 
     assert set(answer) == {"ok", "step", "next", "message"} and answer["step"] == step
     assert (result.exit_code == 0) is answer["ok"], result.output
     assert answer["message"] and "\n" not in answer["message"]
+    assert "report" not in answer["message"], "the agent posts a message: SKILL.md doesn't say what reporting is"
     return dict(answer)
 
 
@@ -544,7 +545,8 @@ def test_files_of_another_run_are_never_used(vault: Path, tmp_path: Path, monkey
 
     _all(vault, out)
     monkeypatch.setattr("scout.scripts.pre_session_data.gather", lambda *a, **k: 1 / 0)
-    assert "ZeroDivisionError" in _refused("context", vault, out)
+    message = _refused("context", vault, out)
+    assert "ZeroDivisionError" in message and "post this message here and stop" in message
     assert not (out / "session-context.json").exists()
 
 
