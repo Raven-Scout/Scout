@@ -137,6 +137,7 @@ def _pause(until: str = "2026-10-15T12:00:00Z") -> health.Finding:
         summary=f"Claude usage limit — runs paused until {until}. The last scheduled run failed on the limit.",
         fix="Nothing to fix: the first scheduled run after the reset picks up.",
         source="ledger",
+        until=datetime.fromisoformat(until.replace("Z", "+00:00")),
     )
 
 
@@ -183,6 +184,99 @@ def test_a_pause_push_that_reached_no_channel_is_tried_again(tmp_path, monkeypat
     sent = health_notify.notify(vault, now=NOW + timedelta(minutes=5), report=report, channels=[lambda p: {"ok": True}])
     assert [p.kind for p, _ in sent] == ["info"]
     assert health_notify.notify(vault, now=NOW + timedelta(minutes=10), report=report, channels=[]) == []
+
+
+def test_a_new_limit_hit_right_after_the_reset_pushes_again():
+    """A 5-hour limit lifts, and the next run hits the weekly one before any sweep saw runs resume: the pause never
+    left the report, and the owner still believes the first time."""
+    _, _, state = _run(_report(_pause("2026-10-11T15:00:00Z")), {}, NOW)
+
+    weekly = _report(_pause("2026-10-15T12:00:00Z"))
+    kinds, pushes, state = _run(weekly, state, datetime(2026, 10, 11, 15, 6, tzinfo=UTC))
+
+    assert kinds == ["info"]
+    assert "2026-10-15T12:00:00Z" in pushes[0].body
+    assert state["findings"][health.PAUSED_FINDING_ID]["pushes"] == 2
+    assert _run(weekly, state, NOW + timedelta(days=1))[0] == []
+
+
+@pytest.mark.parametrize(
+    ("until", "expected"),
+    [
+        ("2026-10-15T12:00:00Z", ["info"]),  # days later
+        ("2026-10-11T15:30:00Z", ["info"]),
+        ("2026-10-11T15:29:00Z", []),  # the same reset, read a little differently
+        ("2026-10-11T14:00:00Z", []),  # sooner: nothing to plan around
+    ],
+)
+def test_a_pause_pushes_again_only_when_its_end_moves_later(until, expected):
+    _, _, state = _run(_report(_pause("2026-10-11T15:00:00Z")), {}, NOW)
+    assert _run(_report(_pause(until)), state, NOW + timedelta(hours=1))[0] == expected
+
+
+def test_an_unrelated_red_that_clears_does_not_announce_the_pause_again():
+    _, _, state = _run(_report(_finding("a"), _pause()), {}, NOW)
+
+    kinds, pushes, state = _run(_report(_pause()), state, NOW + timedelta(hours=1))
+
+    assert kinds == ["recovered"]
+    assert pushes[0].title == "Scout: runs still paused"
+    assert pushes[0].body == f"{_pause().summary}\nNothing else needs attention."
+    assert pushes[0].finding_ids == ()
+    assert _run(_report(_pause()), state, NOW + timedelta(hours=2))[0] == []
+
+
+@pytest.mark.parametrize("other", [_finding("b", "yellow"), _finding("scheduler.stalled")])
+def test_still_paused_counts_what_else_is_wrong(other):
+    """A warning, or a red still in its grace: the message must not say nothing else needs attention."""
+    _, _, state = _run(_report(_finding("a"), _pause()), {}, NOW)
+
+    kinds, pushes, _ = _run(_report(_pause(), other), state, NOW + timedelta(hours=1))
+
+    assert kinds == ["recovered"]
+    assert pushes[0].body == f"{_pause().summary}\nRemaining warnings: 1"
+
+
+def test_a_stamp_without_a_zone_does_not_silence_the_notifier():
+    _, _, state = _run(_report(_finding("a"), _pause()), {}, NOW)
+    for entry in state["findings"].values():
+        for key in ("first_seen", "last_pushed", "until"):
+            if entry.get(key):
+                entry[key] = entry[key].removesuffix("Z")
+
+    assert _run(_report(_finding("a"), _pause()), state, NOW + timedelta(hours=1))[0] == []
+
+
+@pytest.mark.parametrize("first", ["red", "pushed pause"])
+def test_a_pause_push_nobody_got_is_owed_whatever_kind_it_was(tmp_path, monkeypatch, first):
+    """Red to pause is a "recovered" push, which is not retried; the pause it told of still is. So is the push of a
+    pause whose end moved, which gives back the end that was pushed."""
+    vault = _vault(tmp_path, monkeypatch)
+    before = _report(_finding("runs.failing") if first == "red" else _pause("2026-10-11T15:00:00Z"))
+
+    def ok(push):
+        return {"channel": "x", "ok": True}
+
+    def down(push):
+        return {"channel": "x", "ok": False}
+
+    def sweep(report, minutes, channel):
+        sent = health_notify.notify(vault, now=NOW + timedelta(minutes=minutes), report=report, channels=[channel])
+        return [(p.kind, p.title) for p, _ in sent]
+
+    title = "Scout: runs paused (Claude usage limit)"
+    sweep(before, 0, ok)
+    assert sweep(_report(_pause()), 5, down) == [("recovered" if first == "red" else "info", title)]
+    assert sweep(_report(_pause()), 10, ok) == [("info", title)]
+    assert sweep(_report(_pause()), 15, ok) == []
+
+
+def test_a_lifted_pause_is_not_a_red_that_recovered():
+    """The first sweep after a groups change says nothing for a red that is only graded lower. A pause pushed
+    before it, and lifted since, doesn't make that a recovery."""
+    _, _, state = _run(_report(_finding("a"), _pause()), {}, NOW)
+    state = {**state, "groups_version": -1}
+    assert _run(_report(_finding("a", "yellow")), state, NOW + timedelta(hours=1))[0] == []
 
 
 def test_reminder_elapsed_wording():
