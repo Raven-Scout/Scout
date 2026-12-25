@@ -1,10 +1,16 @@
 # Vault note reads denied by the run sandbox, with a kb broker (spike)
 
-Status: **partly shipped.** The spike of 2026-12-17, with a throwaway prototype in #1089 (closed, not
-merged). On `main`: the broker side of §5.4 (#1147, #1151, #1189) and counting direct note reads, off by
-default (#1165, #1218). Not built: the read denial itself (§5.1, §5.2; `run_only_rules` in
-`scout/sandbox/broker.py` returns no rules yet). The four decisions in §12 were answered yes on 2026-12-18.
-The text below is the spike's own, unchanged.
+Status: **partly shipped** (checked against `main` on 2026-12-25). The spike of 2026-12-17, with a throwaway
+prototype in #1089 (closed, not merged). The text below is the spike's own, unchanged but for the answers in §12.
+
+- **On `main`:** §8 steps 1 and 2, the run broker's `kb` verbs and the phases' move from vault git to
+  `scoutctl kb` (#1147, #1151, #1189), and counting direct note reads, off by default (#1165, #1218).
+- **Not built:** the read denial itself (§5.1, §5.2; `run_only_rules` in `scout/sandbox/broker.py` returns no
+  rules yet).
+- **Where `main` differs from the text, `main` is right.** The broker runs a `kb` verb in a fresh process under the
+  run's own sandbox profile, not outside the sandbox (§5.4), and also refuses `--schema`. The switch takes
+  `off` or `shadow`, not `deny` (§5.5). The counting also covers `meetings/` and `action-items/meeting-prep/`
+  (§5.1). `scout/sandbox/note_reads.py` on `main` holds the counting rules, not the prototype's (§11).
 
 Follows Phase 1c (spec `2026-11-15-run-write-sandbox-design.md`) and Phase 1d (spec
 `2026-11-16-run-brokers-design.md`), and the brokers that came after them (engine push #837, engine
