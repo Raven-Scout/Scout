@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -32,11 +33,13 @@ NAMED_WITHIN = 600  # the characters of the briefing that name what could not be
 FILE_MAX = 1_000_000  # bytes
 STATUSES = ("read", "failed", "not_connected")
 
-# The same three as in the script of phases/agnes/briefing.md, "Before You Run Finish". A comment that is never closed
+# The same four as in the script of phases/agnes/briefing.md, "Before You Run Finish". Signs may stand between the box
+# and an item's tag (`⬜`, `🔴`, `**`), but no word: a tag further on is only mentioned. A comment that is never closed
 # hides nothing, and one quoted in backticks is text (the first group, which stays): neither may make open items
 # disappear.
-OPEN_TAG = re.compile(r"^[ \t]*- \[ \]\s+(\[#\w+\])", re.MULTILINE)
-KEPT_TAG = re.compile(r"^[ \t]*- \[[ xX]\]\s+(\[#\w+\])", re.MULTILINE)
+OPEN_TAG = re.compile(r"^[ \t]*- \[ \][^\w\[\n]*(\[#\w+\])", re.MULTILINE)
+KEPT_TAG = re.compile(r"^[ \t]*- \[[ xX]\][^\w\[\n]*(\[#\w+\])", re.MULTILINE)
+UNTAGGED = re.compile(r"^[ \t]*- \[ \](?![^\w\[\n]*\[#\w+\]).*", re.MULTILINE)
 COMMENT = re.compile(r"(?s)((`+)[^`\n]*\2)|<!--.*?-->")
 
 # "Not read:" at the start of a line or a sentence, up to the end of either.
@@ -52,6 +55,11 @@ _CANT_WRITE = (
 )
 _CODE = re.compile(r"(`+)[^`\n]*\1")
 _CHECKBOX = re.compile(r"\s*[-*+] \[[ xX]\]\s")
+_BOX = re.compile(r"\s*[-*+] \[[ xX]\]\s*")
+_OWN_TAG = re.compile(r"^([^\w\[\n]*)\[#\w+\]\s*")
+_TITLE_ENDS = re.compile(r"\s[—–·]\s")
+_LINK = re.compile(r"\[\[(?:[^\[\]|\n]*\|)?([^\[\]\n]*)\]\]|\[([^\[\]\n]*)\]\([^()\n]*\)")
+_MARKUP = re.compile(r"~~|[*`<>|\\\[\]]|(?<!\w)_+|_+(?!\w)")
 _ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])\s")
 _HEADING = re.compile(r"(#{1,6})(?:\s|$)")
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
@@ -97,12 +105,17 @@ def _finish(out: str, trial: bool) -> str:
     if briefing is not None:
         _check_briefing(briefing, unread, problems)
     remarks: list[str] = []
+    not_found = ""
     posts: list[str] = []
     if actions is not None:
+        ending = _about_the_notes(run)
         if previous is not None:
-            remarks = _check_dropped(previous[0], previous[1], actions, _tasks(folder), problems)
+            remarks, not_found = _check_dropped(previous[0], previous[1], actions, _tasks(folder), problems)
+            if not_found:
+                ending = f"{not_found}\n\n{ending}"
+                remarks.append(not_found)
         _check_comments(actions, problems)
-        posts, too_long = split(actions, _about_the_notes(run))
+        posts, too_long = split(actions, ending)
         problems += too_long
         if 1 + len(posts) > POSTS_MAX:
             problems.append(
@@ -123,6 +136,8 @@ def _finish(out: str, trial: bool) -> str:
             _remove_old(folder)
         raise
     done = f"Wrote {count(len(files), 'post')} to {folder}. Post them here, in this order: {', '.join(files)}."
+    if not_found:
+        remarks.append("The last post says so: if you dropped one, put it back and run finish again before you post.")
     return " ".join([done, *remarks])
 
 
@@ -322,35 +337,85 @@ def _tasks(folder: Path) -> list[_Task] | None:
 
 
 def _folded(text: str) -> str:
-    return " ".join(text.split()).casefold()
+    """The words of ``text``: what two spellings of a title have in common."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold()))
 
 
-def _check_dropped(date: str, previous: str, actions: str, tasks: list[_Task] | None, problems: list[str]) -> list[str]:
-    """Every open tag of the previous list has to be in ``actions``, as often as there, unless its items are about
-    muted tasks. Returns what the answer has to say about muted tasks."""
-    kept = Counter(KEPT_TAG.findall(COMMENT.sub(r"\1", actions)))
+def _title(line: str) -> str:
+    """The title of the item ``line``, as plain text: what is bold at its start, or else what comes before a dash."""
+    text = _OWN_TAG.sub(r"\1", _BOX.sub("", line, count=1), count=1)
+    bold = _BOLD.search(text)
+    # `**Urgent:** Call Sam` has a label there, not its title.
+    if bold and not _folded(text[: bold.start()]) and _folded(bold[1]) and not bold[1].rstrip().endswith(":"):
+        text = bold[1]
+    else:
+        text = _TITLE_ENDS.split(text, maxsplit=1)[0]
+    text = _MARKUP.sub("", _LINK.sub(lambda link: link[1] or link[2] or "", text))
+    return "".join(c if c.isprintable() else " " for c in text).strip()
+
+
+def _check_dropped(
+    date: str, previous: str, actions: str, tasks: list[_Task] | None, problems: list[str]
+) -> tuple[list[str], str]:
+    """Every open item of the previous list has to be in ``actions``, unless it is about a muted task: one with a tag by
+    its tag, as often as there, and one without by its title. A title may have been reworded, so a missing one is no
+    problem, only named. Returns what the answer has to say, and the sentence that names those titles."""
     lines = COMMENT.sub(r"\1", previous).split("\n")
-    items: dict[str, list[int]] = {}  # tag -> the lines of its items
+    known = {found[1] for line in lines if (found := KEPT_TAG.match(line))}
+    kept: Counter[str] = Counter()
+    for line in COMMENT.sub(r"\1", actions).split("\n"):
+        tag = KEPT_TAG.match(line)
+        if tag:
+            kept[tag[1]] += 1
+        if _CHECKBOX.match(line) and not (tag and tag[1] in known):  # that one is the item of its tag
+            kept[_folded(_title(line))] += 1
+
+    items: dict[str, list[int]] = {}  # tag, or the words of the title -> the lines of its items
+    above: int | None = None  # the indent of the open item that has the line under it
     for i, line in enumerate(lines):
-        if found := OPEN_TAG.match(line):
-            items.setdefault(found[1], []).append(i)
-    dropped: list[str] = []
-    muted: list[str] = []
-    for tag, starts in items.items():
-        if kept[tag] >= len(starts):
+        if not line.strip():
             continue
-        if all(_is_muted(_own_lines(lines, start), tasks or []) for start in starts):
-            muted.append(tag)
+        # As Scout's own parser has it: two columns further in, a line belongs to the item above. The agent may
+        # shorten that one, so a part without a tag isn't looked for.
+        part = above is not None and _indent(line) >= above + 2
+        if not part:
+            above = None
+        if tag := OPEN_TAG.match(line):
+            key = tag[1]
+        elif not part and UNTAGGED.match(line):
+            key = _folded(_title(line))
         else:
-            dropped.append(tag if len(starts) == 1 else f"{tag} ({len(starts)} items there, {kept[tag]} here)")
+            continue
+        if not part:
+            above = _indent(line)
+        if key:
+            items.setdefault(key, []).append(i)
+
+    dropped: list[str] = []
+    not_found: list[str] = []
+    muted: list[str] = []
+    for key, starts in items.items():
+        if kept[key] >= len(starts):
+            continue
+        tagged = key.startswith("[#")
+        name = key if tagged else f"“{_short(_title(lines[starts[0]]))}”"
+        if all(_is_muted(_own_lines(lines, start), tasks or []) for start in starts):
+            muted.append(name)
+            continue
+        if len(starts) > 1:
+            name += f" ({len(starts)} items there, {kept[key]} here)"
+        (dropped if tagged else not_found).append(name)
     if dropped:
         problems.append(
             f"actions.md lacks {', '.join(dropped)}, open in the list of {date}: put each one back, open or finished, "
             f"with the tag right after the box, as in `- [ ] {dropped[0].split()[0]}`."
         )
+    remarks = [f"Left out of the list, because the task is muted: {', '.join(muted)}."] if muted else []
     if tasks is None:
-        return ["session-context.json doesn't say which tasks are muted, so none was taken as muted."]
-    return [f"Left out of the list, because the task is muted: {', '.join(muted)}."] if muted else []
+        remarks = ["session-context.json doesn't say which tasks are muted, so none was taken as muted."]
+    if not not_found:
+        return remarks, ""
+    return remarks, f"Open in the list of {date}, but not in this one under the same title: {_listed(not_found)}."
 
 
 def _own_lines(lines: Sequence[str], start: int) -> list[str]:
@@ -381,8 +446,8 @@ def _is_muted(item: Sequence[str], tasks: Sequence[_Task]) -> bool:
         if not hits and link.target.rpartition("/")[2].casefold().startswith("task-"):
             return False  # a finished task, or one that isn't known
         found += hits
-    if title := _BOLD.search(item[0]):
-        found += [task.muted for task in tasks if _folded(title[1]) in task.names]
+    if title := _folded(_title(item[0])):
+        found += [task.muted for task in tasks if title in task.names]
     return bool(found) and all(found)
 
 

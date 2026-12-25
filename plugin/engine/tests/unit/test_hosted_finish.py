@@ -433,6 +433,103 @@ def test_only_an_item_about_a_muted_task_may_be_left_out(vault: Path, out: Path,
         assert "[#ODD]" in _refused(vault, out)
 
 
+# An open item with its tag further on, and one in the new list that keeps it or doesn't.
+TAG_FURTHER_ON = {
+    "after a sign": ("⬜ [#ODD] **Wait for Sam**", "[#ODD] **Wait for Sam**", True),
+    "after a color": ("🔴 [#ODD] **Pay the tax**", "🔴 [#ODD] **Pay the tax**", True),
+    "in the bold title": ("**[#ODD] Pay the tax** — soon", "**[#ODD] Another title**", True),
+    "now further on": ("[#ODD] **Pay the tax**", "⬜ **[#ODD] Pay the tax**", True),
+    "dropped after a sign": ("⬜ [#ODD] **Wait for Sam**", "**Wait for Sam**", False),
+    "dropped after a color": ("🔴 [#ODD] **Pay the tax**", "**Pay the tax**", False),
+    "dropped from the title": ("**[#ODD] Pay the tax**", "**Pay the tax**", False),
+    "only mentioned now": ("🔴 [#ODD] **Pay the tax**", "🔴 **Ask Sam about [#ODD]**", False),
+    "only the second tag now": ("🔴 [#ODD] **Pay the tax**", "[#OTHER] [#ODD] **Ask Sam**", False),
+}
+
+
+@pytest.mark.parametrize("name", TAG_FURTHER_ON)
+def test_signs_may_stand_before_a_tag_and_words_may_not(vault: Path, out: Path, name: str) -> None:
+    before, now, kept = TAG_FURTHER_ON[name]
+    _daily(vault, 0, f"- [ ] {before}\n")
+    _files(out, actions=f"- [ ] {now}\n")
+    assert _posts(vault, out) if kept else "[#ODD]" in _refused(vault, out)
+
+
+# An open item without a tag, the new list, and the title that the last post names (None: nothing).
+UNTAGGED = {
+    "kept": ("**No tag here** — soon", "- [ ] **No tag here** — still open", None),
+    "finished": ("**No tag here**", "- [x] **No tag here** — sent today", None),
+    "kept with a tag": ("**No tag here**", "- [ ] [#NEW] **No tag here**", None),
+    "kept without markup": (
+        "🔴 **No _tag_  here:** see [the `list`](https://example.com)",
+        "- [ ] no tag here: see the list",
+        None,
+    ),
+    "kept from plain words": (
+        "Ask [[people/sam|Sam]] about the lease — today",
+        "- [ ] **Ask Sam about the lease**",
+        None,
+    ),
+    "a tag mentioned": ("**Ask about [#ODD]**", "- [ ] **Ask about [#ODD]**", None),
+    "a part of another item": ("[#ODD] **Big**\n  - [ ] **Its part**", "- [ ] [#ODD] **Big**", None),
+    "a line in a comment": ("[#ODD] **Big**\n<!--\n- [ ] **Gone**\n-->", "- [ ] [#ODD] **Big**", None),
+    "dropped": ("**No tag here** — soon", "- [ ] **Another**", "“No tag here”"),
+    "reworded": ("**No tag here**", "- [ ] **Still no tag here**", "“No tag here”"),
+    "only in a text": ("**No tag here**", "- [ ] **Another** — no tag here", "“No tag here”"),
+    "only a heading": ("**No tag here**", "## No tag here\n- [ ] **Another**", "“No tag here”"),
+    "plain words": ("⬜ Call `Sam` [#555] · by noon", "- [ ] **Another**", "“⬜ Call Sam #555”"),
+    "a label first": ("**Urgent:** Call Sam — by noon", "- [ ] **Urgent:** Pay", "“Urgent: Call Sam”"),
+    "one of two": ("**Call**\n- [ ] **Call**", "- [ ] **Call**", "“Call” (2 items there, 1 here)"),
+    "the title of a tagged one": ("**Call**\n- [ ] [#ODD] **Call**", "- [ ] [#ODD] **Call**", "“Call”"),
+    "under a finished one": (
+        "[#ODD] **Big**\n- [x] **Done**\n  - [ ] **Its part**",
+        "- [ ] [#ODD] **Big**",
+        "“Its part”",
+    ),
+    "a comment never closed": ("**Ask <!-- Sam**", "- [ ] **Another**", "“Ask !-- Sam”"),
+    "a long one": (f"**{'x' * 100}**", "- [ ] **Another**", f"“{'x' * 60}…”"),
+    "another muted task": ("**Renew the passport** [[task-launch]]", "- [ ] **Another**", "“Renew the passport”"),
+}
+
+
+@pytest.mark.parametrize("name", UNTAGGED)
+def test_an_item_without_a_tag_is_looked_for_by_its_title(vault: Path, out: Path, name: str) -> None:
+    before, now, named = UNTAGGED[name]
+    _daily(vault, 0, f"- [ ] {before}\n")
+    _files(out, actions=now + "\n")
+    message, last = _finish(vault, out)["message"], _posts(vault, out)[-1]
+    assert last.splitlines()[-1].startswith("Notes: ")
+    if named is None:
+        assert "same title" not in message + last
+    else:
+        line = f"Open in the list of {_day(0)}, but not in this one under the same title: {named}."
+        assert line in message and f"\n\n{line}\n\nNotes: " in last
+
+
+def test_a_muted_item_without_a_tag_may_be_left_out(vault: Path, out: Path) -> None:
+    _daily(vault, 0, "- [ ] **Renew the passport**\n- [ ] 🟢 **Passport photo** [[task-passport]]\n")
+    _files(out, actions="- [ ] **Another**\n")
+    assert "is muted: “Renew the passport”, “Passport photo”." in _finish(vault, out)["message"]
+    assert "same title" not in _posts(vault, out)[-1]
+
+
+def test_many_lost_titles_still_fit_in_a_post(vault: Path, out: Path) -> None:
+    _daily(vault, 0, "".join(f"- [ ] **Item {n} {'x' * 100}**\n" for n in range(30)))
+    for spare in (0, 200, 900):
+        [item] = _items(1, LIMIT - spare)
+        _files(out, actions=item)
+        posts = _posts(vault, out)
+        assert "Item 9 x" in posts[-1] and "Item 10 " not in posts[-1] and "and 20 more." in posts[-1]
+        assert len(posts) == (2 if spare == 900 else 3)
+
+
+def test_a_refusal_names_a_lost_title_too(vault: Path, out: Path) -> None:
+    _daily(vault, 0, "- [ ] [#ODD] **Pay**\n- [ ] **No tag here**\n")
+    _files(out, actions="- [ ] **Another**\n")
+    message = _refused(vault, out)
+    assert "[#ODD]" in message and "“No tag here”" in message and "last post" not in message
+
+
 def _context(change: Callable[[dict[str, Any]], object]) -> Callable[[Path], object]:
     """session-context.json as prepare would have written it with other content."""
 
@@ -472,7 +569,8 @@ def test_the_text_and_the_command_look_for_the_same_tags() -> None:
 
     text = (PLUGIN_ROOT / "phases/agnes/briefing.md").read_text(encoding="utf-8")
     patterns = re.findall(r're\.(?:findall|sub)\(r"(.+?)", (?:before|now|r"\\1")', text)
-    assert patterns == [finish.COMMENT.pattern, finish.OPEN_TAG.pattern, finish.KEPT_TAG.pattern]
+    ours = (finish.COMMENT, finish.OPEN_TAG, finish.KEPT_TAG, finish.UNTAGGED)
+    assert patterns == [pattern.pattern for pattern in ours]
 
 
 COMMENTS = {

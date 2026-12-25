@@ -10,8 +10,9 @@
 - **`scoutctl hosted finish` checks the briefing an agent wrote on Agnes and makes the posts from it**
   (`engine/scout/hosted/finish.py`). It names everything that has to be corrected at once: a source without an entry in
   `sources.json`, one that could not be read and isn't in a `Not read:` line at the start of the briefing, a text that is too long for
-  a post, or an open item of your previous list that is missing from the new one. An item may be left out only when its
-  task is muted, and the answer names it. When all is right, it writes the briefing as the first post and the list as the
+  a post, or an open item of your previous list whose tag is missing from the new one. An item may be left out only when
+  its task is muted, and the answer names it. An open item without a tag is looked for by its title; since the title may
+  have been reworded, the last post names what wasn't found, and nothing is refused. When all is right, it writes the briefing as the first post and the list as the
   next ones, split between items, with the version of your notes at the end. A refusal leaves no post from an earlier try.
 - **A plugin that lets your agent on Agnes write the briefing: `scout-on-agnes`** (`agnes/skills/scout-briefing/`). It
   has one skill, which clones your notes, runs the commands above and posts the result, and brings the engine as one
