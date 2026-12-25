@@ -610,6 +610,7 @@ def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> Knowl
     graph.entities = entities
     graph.relationships = doc["relationships"]
     graph.parse_errors = doc["parse_errors"]
+    graph.bad_relationships = doc["bad_relationships"]
     graph._build_indexes()
     return graph
 
@@ -630,6 +631,7 @@ def save_graph_snapshot(vault: Path, store: Any, graph: KnowledgeGraph) -> None:
                 "entities": entities,
                 "relationships": graph.relationships,
                 "parse_errors": graph.parse_errors,
+                "bad_relationships": graph.bad_relationships,
                 "schema": parsed_schema,  # its bytes are in the fingerprint
             },
             separators=(",", ":"),

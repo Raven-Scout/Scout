@@ -671,6 +671,7 @@ def _graph_state(graph: Any) -> tuple[Any, ...]:
         graph.entities,
         graph.relationships,
         graph.parse_errors,
+        graph.bad_relationships,
         graph._slug_index,
         graph._alias_index,
         graph.reader,
@@ -690,8 +691,9 @@ def _load(vault: Path, reader: str = OWNER) -> tuple[Any, str]:
 def test_a_full_readers_graph_comes_from_the_snapshot_until_a_note_changes(vault: Path) -> None:
     _write(vault, "knowledge-base/topics/broken.md", "---\nname: [unclosed\n---\n# Broken\n")
     _write(vault, "knowledge-base/topics/dated.md", "---\nname: Dated\ntype: topic\nsince: 2026-01-02\n---\n")
+    _write(vault, "knowledge-base/people/odd.md", "---\nname: Odd\ntype: person\nrelationships: Priya\n---\n")
     first, how = _load(vault)
-    assert how == "loaded" and first.parse_errors and "Dated" in first.entities
+    assert how == "loaded" and first.parse_errors and first.bad_relationships and "Dated" in first.entities
     assert _load(vault)[1] == "loaded"  # the second load with the same inputs stores the graph
     second, how = _load(vault)
     assert how == "snapshot"
