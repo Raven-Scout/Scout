@@ -189,6 +189,16 @@ REFUSALS = {
         "privacy.local_only_add",
     ),
     "privacy that is text": (_config("instance:", "privacy: old\ninstance:"), "privacy.local_only_add"),
+    "two privacy blocks": (
+        _config("instance:", "privacy: {local_only_add: [old]}\nprivacy: {local_only_add: []}\ninstance:"),
+        "has privacy more than once",
+    ),
+    "two local-only lists": (
+        _config("instance:", "privacy:\n  local_only_add: [old]\n  local_only_add: [new]\ninstance:"),
+        "has privacy.local_only_add more than once",
+    ),
+    "a time zone that is a number": (_config(ZONE, "timezone: 5"), "The timezone in"),
+    "a wrong time zone of the user": (_config("user:", "user:\n  timezone: 5"), "The user.timezone in"),
 }
 
 
@@ -198,6 +208,22 @@ def test_a_vault_the_run_cannot_use_is_refused(vault: Path, tmp_path: Path, name
     change(vault)
     assert named in _refused("check", vault, tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["one connector instead of a list", "an unusable local-only list", "privacy that is text"]
+)
+def test_a_wrong_setting_is_refused_however_much_else_is_wrong(vault: Path, tmp_path: Path, name: str) -> None:
+    """The typed config lists only the first 50 problems."""
+    with (vault / "scout-config.yaml").open("a", encoding="utf-8") as config:
+        config.write("".join(f"unknown_{n}: x\n" for n in range(60)))
+    test_a_vault_the_run_cannot_use_is_refused(vault, tmp_path, name)
+
+
+def test_an_empty_local_only_list_is_no_mistake(vault: Path, tmp_path: Path) -> None:
+    _config("instance:", "privacy:\n  local_only_add:\ninstance:")(vault)
+    _commit(vault)
+    assert _prepare("check", vault, tmp_path / "out")["ok"]
 
 
 @pytest.mark.parametrize("folder", ["my notes", "notes;x", "notes$(x)", "notes'x", "notes&x"])
@@ -256,6 +282,9 @@ LOCAL_ONLY: dict[str, tuple[str, str | None, str]] = {
     "in other letters": (f"{HEALTH}/**", "knowledge-base/Health/knee.md", HEALTH),
     "a folder": (HEALTH, f"{HEALTH}/knee.md", HEALTH),
     "a folder with a slash": (f"{HEALTH}/", f"{HEALTH}/knee.md", HEALTH),
+    "a name": ("old", "old/knee.md", "old"),
+    "a name with a slash": ("old/", "old/knee.md", "old"),
+    "a name as a pattern": ("old/**", "old/knee.md", "old"),
     "from here": (f"./{HEALTH}/**", f"{HEALTH}/knee.md", HEALTH),
     "a file": (f"{HEALTH}/knee.md", f"{HEALTH}/knee.md", ""),
     "a pattern without a folder": ("**/knee*", f"{HEALTH}/knee.md", ""),

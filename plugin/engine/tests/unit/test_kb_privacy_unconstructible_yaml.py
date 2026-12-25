@@ -178,6 +178,10 @@ def test_load_policy_drops_the_overlay(tmp_path: Path, body: str) -> None:
     assert load_policy(tmp_path).warnings == ("privacy-overlay-unreadable",)
 
 
+def test_a_privacy_block_that_holds_itself_still_gives_a_policy() -> None:
+    assert policy_from_config_text("privacy: &p {x: *p, local_only_add: [old]}\n").local_only[-1] == "old"
+
+
 @pytest.mark.parametrize("body", UNCONSTRUCTIBLE)
 def test_lint_reads_the_config_as_unparseable(body: str) -> None:
     assert policy_from_config_text(body).warnings == ("privacy-overlay-unreadable",)

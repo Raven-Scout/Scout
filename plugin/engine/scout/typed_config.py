@@ -692,12 +692,18 @@ class ScoutConfig:
     """The vault's settings, each of its declared type. Build it with :func:`load`; never mutate what it gives."""
 
     def __init__(
-        self, file: str, values: Mapping[str, object], set_by_vault: Iterable[str], problems: Iterable[Problem]
+        self,
+        file: str,
+        values: Mapping[str, object],
+        set_by_vault: Iterable[str],
+        problems: Iterable[Problem],
+        wrong: Iterable[str],
     ):
         self.file = file
         self._values = dict(values)
         self._set = frozenset(set_by_vault)
         self.problems: tuple[Problem, ...] = tuple(problems)
+        self._wrong = frozenset(wrong)
 
     def _get(self, key: str, kind: Kind, *, optional: bool = False) -> object:
         setting = BY_KEY.get(key)
@@ -708,6 +714,15 @@ class ScoutConfig:
         if setting.nullable and not optional:
             raise TypeError(f"{key} can be unset: read it with get_optional_{kind}")
         return self._values[key]
+
+    def is_wrong(self, key: str) -> bool:
+        """Whether the vault has something at ``key`` (or an alias of a setting), or at a section above it, that can't
+        be used. Ask this, not :attr:`problems`, when the default must not pass for what the owner wrote: that list is
+        for showing, and is cut at :data:`MAX_PROBLEMS`."""
+        if key not in _BY_ANY_KEY:
+            raise UnknownSettingError(key)
+        parts = key.split(".")
+        return any(".".join(parts[:n]) in self._wrong for n in range(1, len(parts) + 1))
 
     def from_vault(self, key: str) -> bool:
         """Whether the vault (or a ``SCOUT_USER_*`` variable) gave ``key`` a good value."""
@@ -773,8 +788,10 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
     """
     problems: list[Problem] = list(read_problems)
     found: dict[str, object] = {}  # canonical or alias key -> the good value written there
+    wrong: set[str] = set()  # every key a problem is about, as written
 
     def problem(key: str, message: str, setting: str = "") -> None:
+        wrong.add(key)
         problems.append(Problem(file, _shown_key(key), message, setting))
 
     def walk(node: Mapping[str, object], prefix: str) -> None:
@@ -833,7 +850,7 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
                 break
         else:
             values[setting.key] = copy.deepcopy(setting.default)
-    return ScoutConfig(file, values, set_by_vault, problems)
+    return ScoutConfig(file, values, set_by_vault, problems, wrong)
 
 
 # ----- one per process ------------------------------------------------------------------------------------------

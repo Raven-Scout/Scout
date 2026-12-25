@@ -252,12 +252,11 @@ def _version_warnings(vault: Path) -> list[str]:
 def _config(vault: Path, root: Path) -> BootstrapConfig:
     again = "correct it on your computer and sync the notes again."
     settings = typed_config.load(vault)
-    wrong_type = {problem.setting or problem.key for problem in settings.problems}  # load() uses the default there
     for key, value, example in (
         ("connectors.enabled", settings.get_list("connectors.enabled"), "[slack, github]"),
         ("privacy.local_only_add", settings.get_list("privacy.local_only_add"), "[old/**]"),
     ):
-        if {key, key.partition(".")[0]} & wrong_type or not all(isinstance(entry, str) for entry in value):
+        if settings.is_wrong(key) or not all(isinstance(entry, str) for entry in value):
             raise HostedError(f"In scout-config.yaml, {key} must be a list such as {example}: {again}")
     try:
         cfg = config_from_vault(vault, plugin_root=root, plugin_version=__version__)
@@ -284,8 +283,13 @@ def _check_privacy(vault: Path, tracked: Sequence[str]) -> list[str]:
     """Refuse a copy with files the owner keeps home, as the sync decides it: a scheduled run on their computer may
     read those, so the labels hide none of them here."""
     from scout import repo_sync
-    from scout.kb.privacy import load_policy
+    from scout.kb.privacy import load_policy, repeated_privacy_key
 
+    if repeated := repeated_privacy_key(paths.config_path(vault).read_text(encoding="utf-8")):
+        raise HostedError(
+            f"scout-config.yaml has {output.one_line(repeated)} more than once, and only the last one counts, "
+            "so what the others say is lost: put it all under one, on your computer, and sync the notes again."
+        )
     policy = load_policy(vault)
     synced = _synced_part(vault / repo_sync.POLICY_PATH)
     kept_home, folder = repo_sync.kept_home_in_copy(policy, tracked, pinned=synced)
@@ -315,7 +319,14 @@ def _synced_part(document: Path) -> list[str] | None:
 
 def _timezone(vault: Path) -> str:
     """The zone the notes name, where ``scripts/scout-tz.sh`` looks for it too. The sandbox's own clock is UTC."""
-    name = typed_config.load(vault).get_str("user.timezone")
+    settings = typed_config.load(vault)
+    name = settings.get_str("user.timezone")
+    wrong = [key for key in ("user.timezone", "timezone") if settings.is_wrong(key)]
+    if wrong and (wrong[0] == "user.timezone" or not name):  # scout-tz.sh wouldn't take the other one either
+        raise HostedError(
+            f"The {wrong[0]} in scout-config.yaml can't be used: write it as a line such as `timezone: Europe/Prague`, "
+            "on your computer, and sync the notes again."
+        )
     if not name:
         raise HostedError(
             "scout-config.yaml has no timezone, and Agnes's clock isn't yours: add a line such as "
