@@ -19,6 +19,13 @@ nonisolated enum ClaudeCodeCLI {
         let loggedIn: Bool
         let authMethod: String?
         let subscriptionType: String?
+
+        /// A Claude account (not an API key or another provider) with no plan named, or the free one.
+        var noPaidPlanSeen: Bool {
+            guard loggedIn, authMethod == "claude.ai" else { return false }
+            let plan = (subscriptionType ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            return plan.isEmpty || plan == "free"
+        }
     }
 
     static func parseAuthStatus(_ data: Data) -> AuthStatus? { try? JSONDecoder().decode(AuthStatus.self, from: data) }

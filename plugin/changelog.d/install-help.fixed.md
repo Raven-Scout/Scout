@@ -1,1 +1,0 @@
-- `install.sh --help` (and `-h`) now prints usage and exits 0 before any precondition check or install step, instead of installing the plugin and engine first.

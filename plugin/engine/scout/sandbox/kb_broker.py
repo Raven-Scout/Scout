@@ -49,6 +49,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from scout import sandbox
 from scout.kb.read_log import ENV_RUN  # the run a broker's kb command is for: its audit line records it
 from scout.sandbox import backend
 
@@ -60,7 +61,7 @@ TIMEOUT_S = 120.0
 CHECK_TIMEOUT_S = 300.0  # the KB's own checks (lint, fact check): lint calls git several times for each changed note
 GONE_POLL_S = 0.25  # how often a running command's broker looks whether anyone still waits for the answer
 CLIENT_SLACK_S = 30.0  # the client waits this much longer than the broker lets the command run, so it hears why
-SLOTS = 4  # kb calls a broker answers at once; one more is answered busy
+SLOTS = 4  # kb calls a broker answers at once, and one label question more; one over that is answered busy
 REFUSED_OPTIONS = ("--repo", "--kb-root", "--schema")
 _REFUSED_PARAMS = (
     "repo",
@@ -167,9 +168,11 @@ def served(env: Mapping[str, str]) -> bool:
 
 def wanted(env: Mapping[str, str]) -> bool:
     """Whether this ``scoutctl kb`` call is a sandboxed run's, with a broker to ask."""
+    if not env.get(sandbox.ENV_SOCKET):  # every kb call asks: outside a run, the broker's module isn't loaded
+        return False
     from scout.sandbox import broker
 
-    return bool(env.get(broker.ENV_SOCKET)) and broker._sandboxed()
+    return broker._sandboxed()
 
 
 def _spell(value: Any) -> str:
@@ -308,6 +311,11 @@ def command_env(env: Mapping[str, str], vault: Path, run_id: str | None) -> dict
     return out
 
 
+def asks_label(req: Mapping[str, Any]) -> bool:
+    """Whether ``req`` is a hook's question (:mod:`scout.kb.hook_labels`)."""
+    return req.get("path") == ["label"]
+
+
 def verb_name(path: Any) -> str:
     """``kb <verb>`` for a request's path, for the broker's messages; ``kb`` when the path isn't one."""
     ok = isinstance(path, list) and 0 < len(path) <= 2 and all(isinstance(p, str) and p.isprintable() for p in path)
@@ -343,8 +351,8 @@ def run_verb(
         try:
             if not profile.is_file():
                 raise backend.SandboxUnavailable(f"no profile at {profile.name}")
-            cmd = backend.current().wrap_file(str(profile), cmd)
-        except backend.SandboxUnavailable as e:
+            cmd = backend.for_profile(profile.read_text(encoding="utf-8")).wrap_file(str(profile), cmd)
+        except (backend.SandboxUnavailable, OSError, UnicodeDecodeError) as e:
             why = f"{verb_name(path)} refused by the run broker: it can't run it in the run's sandbox ({e})\n"
             return Result(2, stderr=why.encode())
     with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -441,11 +449,11 @@ def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None, *, leave_ou
     """In-session: send this kb call to the run's broker and print its reply. Its exit code, or None when the call
     isn't one the broker runs (not a sandboxed run with a broker, or a verb not in :data:`ALLOWED`). ``leave_out``:
     parameters that say what the broker holds fixed anyway, so they aren't sent."""
-    from scout.sandbox import broker
-
     env = os.environ if env is None else env
     if not wanted(env):
         return None
+    from scout.sandbox import broker
+
     if ctx is None:
         from typer._click.globals import get_current_context
 

@@ -178,6 +178,7 @@ fi
 # skipped_budget when the runtime is past its daily token ceiling. For claude-code the check is
 # the gate probe below and nothing more. An engine without the command (exit 2) launches claude
 # directly, as before.
+SCOUT_RUNTIME_ASKED="${SCOUT_AGENT_RUNTIME:-}"
 SCOUT_AGENT_RUNTIME="$(scout_step runtime_resolve "$SCOUTCTL_BIN" agent-runtime resolve --slot "$MODE" 2>>"$LOG_FILE" || true)"
 # Anything but one runtime id (lower-case letters, digits, dashes) is a failed resolve.
 case "$SCOUT_AGENT_RUNTIME" in
@@ -187,6 +188,8 @@ esac
 # didn't run where it was set to (agent_runtime.fallback), not only this log.
 SCOUT_AGENT_RUNTIME_FALLBACK=""
 if [ -z "$SCOUT_AGENT_RUNTIME" ]; then
+    # A slot set to a model on this machine is skipped, never moved to claude-code (scripts/scout-lock.sh).
+    scout_skip_unresolved_local "$SCOUT_RUNTIME_ASKED"
     echo "=== agent runtime resolve failed — running on claude-code ===" >> "$LOG_FILE"
     SCOUT_AGENT_RUNTIME=claude-code
     SCOUT_AGENT_RUNTIME_FALLBACK=resolve_failed
@@ -417,6 +420,7 @@ else
         -p "$PROMPT" \
         || EXIT_CODE=$?
 fi
+scout_session_refused
 END_TIME=$(date +%s)
 DURATION=$((END_TIME - START_TIME))
 # The run's awake length, for the run-outcome row (the doctor compares it with the
@@ -464,7 +468,8 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} Respond run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
+        if SCOUT_RUN_NAME="$RUN_NAME" SCOUT_RUN_STARTED="$START_TIME" \
+            "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi
@@ -485,7 +490,7 @@ OUTCOME="$SCOUT_DIR/scripts/run-outcome.sh"
 if [ -x "$OUTCOME" ]; then
     # SCOUT_RUN_NAME: the run's events file, for a runtime that keeps one (its denied calls, plan 2F.1).
     export SCOUT_RUN_NAME="$RUN_NAME"
-    scout_step outcome "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" >> "$LOG_FILE" 2>&1 || true
+    scout_step outcome "$OUTCOME" record "$MODE" "$EXIT_CODE" "$START_TIME" "$LOG_FILE" ${SCOUT_RUN_OUTCOME:+"$SCOUT_RUN_OUTCOME"} >> "$LOG_FILE" 2>&1 || true
 fi
 
 # Regenerate the connector-health surface from the runner, for the same reason:
@@ -513,10 +518,21 @@ elif [ -x "$COST_TRACKER" ]; then
 fi
 
 # Delegate mirrors (#550 V2c): push what this run changed to the owner's agents' mirrors.
-# Last, after the cost record, so the run's own bookkeeping never waits on a push. Only a vault
+# After the cost record, so the run's own bookkeeping never waits on a push. Only a vault
 # that links one has the state file, and `--if-moved` skips a mirror HEAD hasn't moved for.
 # A failure is recorded for run health and `scoutctl bootstrap doctor`; it never changes this
 # run's exit code.
 if [ -x "$SCOUTCTL_BIN" ] && [ -f "$SCOUT_DIR/.scout-state/delegate-mirrors.json" ]; then
     scout_step delegate_sync "$SCOUTCTL_BIN" delegate sync --all --if-moved >> "$LOG_FILE" 2>&1 || true
+fi
+
+# Which sections of its brain file the session read (#930), from its transcript, for `scoutctl brain-reads
+# summary`: counts and the names of headings Scout ships, never the file's text. Last, so nothing waits on
+# it; it stops reading after 10 seconds and says "unknown" in its row when it can't tell. Its exit code is
+# ignored. Silent: an engine older than this runner has no such command, and its usage error has no place in
+# the run log.
+if [ -x "$SCOUTCTL_BIN" ]; then
+    scout_step brain_reads "$SCOUTCTL_BIN" brain-reads record --vault "$SCOUT_DIR" --runner respond --mode "$MODE" \
+        --name "$RUN_NAME" --started "$START_TIME" --runtime "${SCOUT_AGENT_RUNTIME:-claude-code}" \
+        --brain-sha256 "${SCOUT_BRAIN_SHA256:-}" >/dev/null 2>&1 || true
 fi

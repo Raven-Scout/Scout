@@ -116,9 +116,10 @@ C4Dynamic
 10. **Post-session bookkeeping is deterministic.** `backfill-prefixes` gives
     every new action item a stable `[#XXXX]` prefix from
     `.scout-state/id-map.json` and commits it separately, so the companion apps
-    can key on IDs. On a non-zero exit, `rate-limit-detect.sh` scans the log
-    and may append a `rate_limit` row, with `resets_at` when the log names the
-    reset (`scoutctl budget resets-at`). `run-outcome.sh` records how the run
+    can key on IDs. On a non-zero exit, `rate-limit-detect.sh` asks the engine
+    whether the last attempt hit a Claude limit (`scoutctl run-failure limit`:
+    only a line of Claude Code's own counts) and then appends a `rate_limit`
+    row, with `resets_at` when that line names the reset. `run-outcome.sh` records how the run
     ended in `run-outcomes.jsonl` (with the failure class the engine
     gave the last attempt, kept where a run can't write; the same reset as
     `resets_at` for a `rate_limited` run; and which brain file the session was
@@ -127,7 +128,12 @@ C4Dynamic
     runner calls `scoutctl connector-health-report`, so `connector-health.md`
     refreshes even after a run that died before its phases. The runner then
     appends its own `usage-tracker.jsonl` row (`source=runner`, exit code),
-    which is what the next tick and the heartbeat read.
+    which is what the next tick and the heartbeat read. Last, `scoutctl brain-reads
+    record` reads the session's transcript for which sections of its brain file
+    it opened, and appends counts and shipped section names to
+    `brain-reads.jsonl` under the run's id. It stops reading after 10
+    seconds, writes `unknown` when it can't tell, and the runner ignores its exit
+    code. `scoutctl brain-reads summary` shows the last runs by mode.
 
 ## The weekly vault maintenance
 

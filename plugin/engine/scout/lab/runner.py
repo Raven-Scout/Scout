@@ -133,6 +133,7 @@ from typing import IO, Any
 
 from scout import config, plural, safe_write
 from scout import paths as vault_paths
+from scout.agent_runtimes import registry
 from scout.errors import LabError
 from scout.kb import hook_paths
 from scout.kb.read import visibility_map
@@ -1487,8 +1488,9 @@ def _run(
         if command and os.sep not in command[0]:
             command[0] = shutil.which(command[0]) or command[0]
         server = MeterServer(
-            sock, ledger_path(vault, slug, eid, source), cap_usd, claude_argv=command, now=lambda: config.now(vault)
-        )
+            sock, ledger_path(vault, slug, eid, source), cap_usd, claude_argv=command,
+            now=lambda: config.now(vault), refuse=registry.is_local_run(source),
+        )  # fmt: skip
         spent_before = server._spent()[0]
         server.start()
 

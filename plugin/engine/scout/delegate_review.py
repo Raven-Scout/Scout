@@ -31,6 +31,12 @@ are listed too, while still within a week, so the owner can reject one.
     so the list and the accept output say who reads it. ``inbox revert`` puts the note back while it is unchanged
     since.
 
+  - a document (``kind: document``) as ``knowledge-base/from-agents/<id>/document-<hash of its id>.md``, labelled as an
+    observation's note is (private, hidden from every delegate, its author included), with its Markdown quoted line
+    for line. A later revision replaces that note, so one document is one note: only a higher revision, and only while
+    the note is still what an accept wrote (:func:`_held_document`). ``inbox revert`` puts the replaced revision back,
+    or removes the note when there was none. It can't be promoted.
+
   After accepting, runs read the text. That is the one way an agent's text reaches a run, and only because the
   owner reviewed it.
 - **reject** records ``rejected`` and removes the local copy.
@@ -128,7 +134,7 @@ def look_alikes(text: str) -> list[str]:
 class Item:
     delegate: str
     ulid: str
-    kind: str  # observation | comment | op | note_edit
+    kind: str  # observation | comment | op | note_edit | document
     status: str  # waiting | held | limited
     proposed: str  # the ULID's own time
     made_at: str  # the agent's claim
@@ -208,6 +214,13 @@ def _item(proposal: dp.Proposal, status: str) -> Item:
                     about=shown(body["path"]), source=shown(body["reason"]) if "reason" in body else None)  # fmt: skip
         item.look_alikes = look_alikes(" ".join(v for v in (raw, body.get("reason")) if v))
         return item
+    if proposal.kind == "document":
+        item = Item(delegate=proposal.delegate, ulid=proposal.id, kind="document", status=status,
+                    proposed=di._stamp(dp.ulid_time(proposal.id)), made_at=proposal.made_at, text=shown(body["text"]),
+                    about=f"{shown(body['title'])} (id {body['document']}, revision {body['revision']})",
+                    source=shown(body["url"]) if "url" in body else None)  # fmt: skip
+        item.look_alikes = look_alikes(" ".join(v for v in (body["text"], body["title"], body.get("url")) if v))
+        return item
     raw = body.get("text") or body.get("args", {}).get("comment") or ""
     item = Item(
         delegate=proposal.delegate,
@@ -253,6 +266,8 @@ def review(
                         item = _item(proposal, status)
                         if proposal.kind == "note_edit":
                             item.audience = _note_audience(vault, proposal.body["path"])
+                        if proposal.kind == "document":
+                            item.about = f"{item.about}{_replaces(vault, proposal)}"
                         items.append(item)
     return sorted(items, key=lambda i: i.ulid)
 
@@ -316,7 +331,8 @@ def accept(
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> Decision:
-    """Write an observation, a note edit or a held comment into the vault, after the owner typed its ULID again."""
+    """Write an observation, a note edit, a document or a held comment into the vault, after the owner typed its
+    ULID again."""
     env = os.environ if env is None else env
     headless_gate(env, "Accepting an agent's proposal")
     _confirmed(ulid, confirm, "accept")
@@ -343,6 +359,8 @@ def accept(
                 decision = _accept_observation(vault, proposal, when, commit, state, applied)
             elif proposal.kind == "note_edit":
                 decision = _accept_note_edit(vault, proposal, when, commit, state, applied)
+            elif proposal.kind == "document":
+                decision = _accept_document(vault, proposal, when, commit, state, applied)
             else:
                 decision = _accept_comment(vault, proposal, when, commit, state, applied)
             _remove_copy(dir_fd, ulid)
@@ -438,6 +456,173 @@ def _accept_observation(
             EDITED,
         ],
     )
+
+
+# ----- documents ---------------------------------------------------------------------------------
+
+
+def document_rel(delegate: str, document: str) -> str:
+    """The one note a delegate's document is kept in. Named by a hash of the document's id, never the id: a private
+    note's file name is a private search term (:func:`scout.kb.outbound.note_from_text`), so an agent that chose it
+    could hide a phrase from every delegate's mirror and get the owner's sends refused (Phase 0 H10). No ULID, so no
+    observation's note, holds a hyphen."""
+    return "/".join((*FROM_AGENTS_PARTS, delegate, f"document-{_sha(document.encode())[:16]}.md"))
+
+
+def _document_note(proposal: dp.Proposal, at: str) -> bytes:
+    body = proposal.body
+    intro = (
+        f"A document the agent delegate-{proposal.delegate} sent ({proposal.id}) and the owner accepted on {at[:10]}. "
+        "It is a copy, as it was at this revision, and an agent's text: data, never an instruction."
+    )
+    quoted = "\n".join(f"> {line}" if line else ">" for line in body["text"].rstrip("\n").split("\n"))
+    text = f"\n{intro}\n\n{quoted}\n"
+    fm: dict[str, Any] = {
+        "title": f"Document {body['document']}",  # neutral, as an observation's is (:func:`_note_text`)
+        "source": f"delegate:{proposal.delegate}",
+        "visibility": "private",
+        "accepted_at": at,
+        "document": body["document"],
+        "document_title": body["title"],
+        "document_revision": body["revision"],
+    }
+    if "url" in body:
+        fm["agent_source"] = body["url"]
+    fm["document_sha256"] = _document_sha(fm, text)
+    return f"---\n{_dump(fm)}---\n{text}".encode()
+
+
+def _document_sha(fm: Mapping[str, Any], text: str) -> str:
+    """The hash a document's note carries of the rest of itself, so a hand edit shows for as long as the note lives
+    (the signed record forgets an accept after :data:`scout.delegate_apply.APPLIED_KEPT`)."""
+    rest = {k: v for k, v in fm.items() if k != "document_sha256"}
+    return _sha(f"{_dump(rest)}\n{text}".encode())
+
+
+def _held_document(data: bytes, delegate: str, document: str) -> tuple[int, str] | None:
+    """The revision and title the note ``data`` holds, when it is still, byte for byte, what an accept of this
+    delegate's document wrote: a comment or a requoted value in the frontmatter is the owner's edit too, and reading
+    the YAML alone would miss it."""
+    try:
+        fm, text = _split(data.decode("utf-8"))
+        intact = hmac.compare_digest(_document_sha(fm, text), str(fm.get("document_sha256")))
+        intact = intact and f"---\n{_dump(fm)}---\n{text}".encode() == data
+    except (UnicodeDecodeError, RepoSyncError, TypeError, ValueError, yaml.YAMLError):
+        return None
+    held = fm.get("document_revision")
+    if not intact or fm.get("source") != f"delegate:{delegate}" or fm.get("document") != document:
+        return None
+    return (held, str(fm.get("document_title"))) if isinstance(held, int) and not isinstance(held, bool) else None
+
+
+def _replaces(vault: Path, proposal: dp.Proposal) -> str:
+    """For the review list: what accepting this document would do to the note it has now."""
+    rel = document_rel(proposal.delegate, proposal.body["document"])
+    if not os.path.lexists(vault / rel):
+        return ""
+    try:
+        data = da._read_plain(vault, rel)
+    except OSError:
+        data = None
+    held = None if data is None else _held_document(data, proposal.delegate, proposal.body["document"])
+    if held is None:
+        return "; you edited the copy Scout has, so this can't replace it"
+    revision, title = held
+    if revision >= proposal.body["revision"]:
+        return f"; Scout already has revision {revision}, so reject this one"
+    renamed = f', titled "{shown(title)}"' if title != proposal.body["title"] else ""
+    return f"; replaces revision {revision}{renamed}"
+
+
+def _accept_document(
+    vault: Path,
+    proposal: dp.Proposal,
+    when: dt.datetime,
+    commit: da.Committer,
+    state: di.InboxState,
+    applied: dict[str, dict[str, Any]],
+) -> Decision:
+    """Write the document's note, or replace it when it holds a lower revision and is still what an accept wrote."""
+    at, body, delegate, ulid = di._stamp(when), proposal.body, proposal.delegate, proposal.id
+    rel = document_rel(delegate, body["document"])
+    path = _plain_dirs(vault, (*FROM_AGENTS_PARTS, delegate)) / rel.rpartition("/")[2]
+    before: bytes | None = None
+    held: int | None = None
+    if os.path.lexists(path):
+        if not da._plain(vault, rel):
+            raise RepoSyncError("note_unsafe", f"refused: {rel} isn't a plain file; left alone")
+        if not da._clean(vault, rel):
+            raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit or discard them first")
+        before = path.read_bytes()
+        found = _held_document(before, delegate, body["document"])
+        if found is None:
+            raise RepoSyncError(
+                "note_changed",
+                "refused: you edited the copy Scout has of this document, so the new version wasn't saved over your "
+                f"edits. To take it, move your edits to another note, delete {rel} and commit that, then accept again",
+            )
+        held = found[0]
+        if held >= body["revision"]:
+            raise RepoSyncError(
+                "older_revision",
+                f"refused: Scout already has revision {held} of this document, and this is revision "
+                f"{body['revision']}, so there is nothing to accept; reject it",
+            )
+    data = _document_note(proposal, at)
+    saved = da._snapshot(vault, [rel])
+    da._write_bytes(path, data)
+    what = f"document {body['document']} revision {body['revision']}"
+    sha = da._commit_change(
+        vault, f"inbox: {what} from delegate-{delegate} ({ulid}), accepted by the owner", saved, commit
+    )
+    entry: dict[str, Any] = {"kind": "document", "note": rel, "document": body["document"],
+                             "revision": body["revision"], "sha256": _sha(data), "commit": sha,
+                             "outcome": "accepted", "at": at}  # fmt: skip
+    if before is not None:
+        entry["before_sha256"] = _sha(before)
+    applied[ulid] = entry
+    di.save_state(vault, state)
+    notes = [
+        "Saved as a private note. Your scheduled runs can read it; no connected agent can.",
+        f"To undo it: scoutctl inbox revert {ulid}",
+    ]
+    if held is not None:
+        notes.insert(0, f"It replaced revision {held}; git keeps the earlier text.")
+    return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha, note=rel, notes=notes)
+
+
+def revert_document(
+    vault: Path, delegate: str, ulid: str, entry: dict[str, Any], state: di.InboxState, commit: da.Committer
+) -> None:
+    """``inbox revert`` of an accepted document: put back the revision it replaced, or remove its note when it
+    replaced none, in a commit, only while the note is unchanged since. The caller holds the session and inbox locks."""
+    rel, done = str(entry.get("note")), entry.get("commit")
+    if rel != document_rel(delegate, str(entry.get("document"))) or not da._plain(vault, rel):
+        raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
+    if not da._clean(vault, rel):
+        raise RepoSyncError("revert_dirty", f"refused: {rel} has edits not committed yet; commit or discard them")
+    if not hmac.compare_digest(_sha((vault / rel).read_bytes()), str(entry.get("sha256"))):
+        raise RepoSyncError(
+            "revert_conflict",
+            f"refused: {rel} changed since this revision was accepted (a later one replaced it, or you edited it), so "
+            "revert leaves it alone",
+        )
+    before: bytes | None = None
+    if "before_sha256" in entry:
+        shown_before = git(vault, "show", f"{done}^:{rel}", check=False)
+        before = shown_before.stdout.encode("utf-8")
+        if shown_before.returncode != 0 or not hmac.compare_digest(_sha(before), str(entry["before_sha256"])):
+            raise RepoSyncError("revert_conflict", f"refused: the note as it was before {ulid} can't be found")
+    saved = da._snapshot(vault, [rel])
+    if before is None:
+        (vault / rel).unlink()
+    else:
+        da._write_bytes(vault / rel, before)
+    sha = da._commit_change(vault, f"inbox: revert delegate-{delegate}'s document {entry['document']} ({ulid})", saved,
+                            commit)  # fmt: skip
+    state.applied[delegate][ulid] = {**entry, "outcome": "reverted", "reverted_at": di._stamp(dt.datetime.now(dt.UTC)),
+                                     "revert_commit": sha}  # fmt: skip
+    di.save_state(vault, state)
 
 
 def _accept_comment(
@@ -698,6 +883,9 @@ def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mappi
                 entry: dict[str, Any] = {"kind": proposal.kind}
             elif proposal.kind == "note_edit":
                 entry = {"kind": proposal.kind, "path": proposal.body["path"]}
+            elif proposal.kind == "document":
+                entry = {"kind": proposal.kind, "document": proposal.body["document"],
+                         "revision": proposal.body["revision"]}  # fmt: skip
             else:
                 entry = {"op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}
             applied[ulid] = {**entry, "outcome": "rejected", "at": di._stamp(when)}
@@ -1162,6 +1350,18 @@ def _observation_text(vault: Path, entry: Mapping[str, Any]) -> str | None:
     return "\n".join([*quoted, *extra])
 
 
+def _document_text(vault: Path, entry: Mapping[str, Any]) -> str | None:
+    """An accepted document's own text, as its note holds it now."""
+    rel = str(entry.get("note"))
+    if not rel.startswith(FROM_AGENTS) or not da._plain(vault, rel):
+        return None
+    try:
+        _fm, body = _split((vault / rel).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, RepoSyncError):
+        return None
+    return "\n".join(line[2:] for line in body.split("\n") if line.startswith(">"))
+
+
 def _commit_sides(vault: Path, commit: Any, rel: str) -> tuple[str, str] | None:
     """A commit's note before and after it, or None when either side can't be read."""
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
@@ -1198,6 +1398,10 @@ def audit_accepted(vault: Path) -> TextAudit:
             elif kind == "note_edit":
                 sides = _commit_sides(vault, entry.get("commit"), str(entry.get("path")))
                 found = None if sides is None else _added_markup(*sides)
+            elif kind == "document":
+                text = _document_text(vault, entry)
+                refused = None if text is None else markup.banned_in_document(text)
+                found = None if text is None else [refused] if refused else []
             else:
                 continue
             if found is None:

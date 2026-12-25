@@ -582,7 +582,7 @@ On track for the December beta.
         <div>
           <ul class="checks">
             <li><b>Onboarding sets up everything.</b> It checks for Claude Code and opens Anthropic's installer if it's missing, installs and registers the Scout engine, asks for your name, email, tools and daily budget, creates your vault (<code>~/Scout</code> by default) and schedules the runs.</li>
-            <li><b>Updates itself.</b> The app checks for signed updates once a day, and updating the app updates the engine it installed.</li>
+            <li><b>Updates itself.</b> The app checks for signed updates about once an hour, and updating the app updates the engine it installed.</li>
             <li><b>Tells you when runs stop working.</b> An expired Claude sign-in, runs that keep failing, or a run type that has quietly stopped producing anything gets a desktop notification or a Telegram message with the fix, a reminder while it lasts, and a note when it recovers. At your plan's usage limit, runs pause until it resets instead of failing.</li>
             <li><b>The Lab and the Changes tab.</b> Follow Scout's research threads, approve or reject the ones it proposes, and comment on a single open question. See every change Scout made to itself and whether it helped, and ask it to undo one.</li>
             <li><b>Your model and your budget.</b> Opus, Sonnet or Haiku for each scheduled run. A daily cap, a cap per run and a rolling five-hour limit skip runs before you hit your plan's ceiling, and Scout backs off after failures.</li>
@@ -721,7 +721,7 @@ On track for the December beta.
           <summary>Does my data go to you?</summary>
           <div>
             <p>No. There's nothing for it to go to: no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude under your own Claude account, and reads the tools you connect under your own sign-ins.</p>
-            <p>Two things go out over the network on top of that: the Mac app checks GitHub for updates once a day, and, only if you turn on team sharing, the folders you choose upload to the place you link. This website counts page views anonymously, without cookies. Details are in the <a href="privacy.html">privacy policy</a>.</p>
+            <p>Two things go out over the network on top of that: the Mac app checks GitHub for updates about once an hour while it's open, and, only if you turn on team sharing, the folders you choose upload to the place you link. This website counts page views anonymously, without cookies. Details are in the <a href="privacy.html">privacy policy</a>.</p>
           </div>
         </details>
         <details>

@@ -20,7 +20,7 @@ from outside the laptop**, and so is anything a scheduled run can write
   transport, no submodules, no lazy fetch, no replace refs, no credential
   helper but gh's, a remote name no config can target, a file-size limit, and
   a timeout that kills git's whole process group). ``main`` only, read by sha,
-  blobs over 16 KiB filtered, only ``inbox/<id>/`` listed (at most 2000
+  blobs over 256 KiB filtered, only ``inbox/<id>/`` listed (at most 2000
   entries a pull), nothing ever checked out. ``main`` must descend from the last commit this computer saw
   (a bounded ``--deepen`` looks for it), or the pull refuses
   (``inbox_rewritten``) until the owner runs ``delegate inbox <id> --reset``.
@@ -966,7 +966,7 @@ class _Sandbox:
             ("extensions.partialClone", self.name),
             (f"remote.{self.name}.url", remote),
             (f"remote.{self.name}.promisor", "true"),
-            (f"remote.{self.name}.partialclonefilter", f"blob:limit={dp.MAX_BYTES}"),
+            (f"remote.{self.name}.partialclonefilter", f"blob:limit={dp.MAX_DOCUMENT_BYTES}"),
         ):
             self.git("config", key, value)
 
@@ -1027,7 +1027,7 @@ class _Sandbox:
         self._still_here()
         self.git(
             "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-            f"--filter=blob:limit={dp.MAX_BYTES}", *depth, self.name, f"+{REMOTE_MAIN}:{FETCHED}",
+            f"--filter=blob:limit={dp.MAX_DOCUMENT_BYTES}", *depth, self.name, f"+{REMOTE_MAIN}:{FETCHED}",
         )  # fmt: skip
 
     def head(self) -> str:
@@ -1090,9 +1090,9 @@ class _Sandbox:
         return out, more
 
     def blob(self, sha: str) -> bytes | None:
-        """The blob's bytes, or None when it is over :data:`MAX_BYTES` (or was filtered out for being so)."""
+        """The blob's bytes, or None when it is over :data:`MAX_DOCUMENT_BYTES` (or was filtered out for being so)."""
         size = self._run(["cat-file", "-s", sha])
-        if size.returncode != 0 or int(size.stdout.strip() or 0) > dp.MAX_BYTES:
+        if size.returncode != 0 or int(size.stdout.strip() or 0) > dp.MAX_DOCUMENT_BYTES:
             return None
         return self.git("cat-file", "blob", sha)
 
