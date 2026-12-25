@@ -281,7 +281,7 @@ def test_a_private_threads_timeline_says_it_is_private(tmp_path: Path) -> None:
     assert paths.timeline_path(tmp_path, "cache-warmup").read_text(encoding="utf-8").startswith("# Cache warmup")
 
 
-@pytest.mark.parametrize("value", ["ten", '"12"', "-1", "2.5"])
+@pytest.mark.parametrize("value", ["ten", '"-1"', "-1", "2.5"])
 def test_a_bad_open_proposal_limit_is_the_default_with_a_warning(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
 ) -> None:

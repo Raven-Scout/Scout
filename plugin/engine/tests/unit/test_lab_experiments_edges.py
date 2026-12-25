@@ -76,7 +76,7 @@ def test_a_bad_next_e_refuses_a_plan(vault: Path, value: str) -> None:
         ("experiment_notice_hours: soon", "must be a number"),
         ("experiment_notice_hours: -1", "of at least 0"),
         ("experiment_notice_hours: .inf", "must be a number"),
-        ("experiment_cost_cap_usd: '0.10'", "experiment_cost_cap_usd must be a number"),
+        ("experiment_cost_cap_usd: '$0.10'", "experiment_cost_cap_usd must be a number"),
         ("experiment_cost_cap_usd: 0", "greater than 0"),
     ],
 )

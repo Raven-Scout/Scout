@@ -47,7 +47,7 @@ def test_settings_come_from_the_vault(fake_data_dir: Path, capsys: pytest.Captur
     ("line", "default"),
     [
         ("stale_after_days: soon", "using 3"),
-        ('stale_after_days: "5"', "using 3"),
+        ('stale_after_days: "5 days"', "using 3"),
         ("pr_fetch_cap: -4", "using 25"),
         ('use_gh: "false"', "using true"),
         ("claude_home: 5", "using unset"),

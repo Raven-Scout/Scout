@@ -65,6 +65,9 @@ class Setting:
     """Every reader takes it from :func:`load`, so a problem can say which value applies. A key still read by a line
     scanner or the raw dict keeps that reader's own handling of a bad value, which may differ: its problem says only
     what is wrong."""
+    quoted: bool = False
+    """A number written as text (``"2000"``), or a whole number as ``3.0``, counts as that number: these keys'
+    readers took both before they read the typed view, and a vault that works must keep its limits."""
 
     def describe(self) -> str:
         """What a good value is, for a problem's message."""
@@ -105,8 +108,9 @@ def _s(
     nullable: bool = False,
     aliases: tuple[str, ...] = (),
     typed_reader: bool = False,
+    quoted: bool = False,
 ) -> Setting:
-    return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, typed_reader)
+    return Setting(key, kind, default, doc, low, high, choices, nullable, aliases, typed_reader, quoted)
 
 
 # ----- the schema ---------------------------------------------------------------------------------------------
@@ -190,11 +194,18 @@ _REQUIRED_SECTIONS: Final[list[str]] = [
 
 
 def _ints(
-    section: str, doc: str, low: float | None, high: float | None, *, typed_reader: bool = False, **defaults: int
+    section: str,
+    doc: str,
+    low: float | None,
+    high: float | None,
+    *,
+    typed_reader: bool = False,
+    quoted: bool = False,
+    **defaults: int,
 ) -> tuple[Setting, ...]:
     """Several whole-number keys of one section that share a range and a kind of meaning."""
     return tuple(
-        _s(f"{section}.{k}", "int", v, f"{doc}: {k}", low=low, high=high, typed_reader=typed_reader)
+        _s(f"{section}.{k}", "int", v, f"{doc}: {k}", low=low, high=high, typed_reader=typed_reader, quoted=quoted)
         for k, v in defaults.items()
     )
 
@@ -402,6 +413,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         0,
         None,
         typed_reader=True,
+        quoted=True,
         stale_after_days=3,
         running_window_seconds=120,
         pr_refresh_minutes=10,
@@ -450,9 +462,23 @@ SCHEMA: Final[tuple[Setting, ...]] = (
     # --- the Lab (scout.lab; target_threads, max_proposals_per_run and stale_runs are read by the research phase).
     # A bad experiment_* value refuses the plan (scout.lab.experiments) instead of taking the default.
     *_ints("lab", "the Lab", 0, None, target_threads=5, max_proposals_per_run=2, stale_runs=6),
-    *_ints("lab", "the Lab", 0, None, typed_reader=True, max_open_proposals=10),
-    _s("lab.experiment_notice_hours", "float", 6.0, "the Lab: default notice before an experiment runs", low=0),
-    _s("lab.experiment_cost_cap_usd", "float", 1.0, "the Lab: default model-call cost cap of an experiment", low=0),
+    *_ints("lab", "the Lab", 0, None, typed_reader=True, quoted=True, max_open_proposals=10),
+    _s(
+        "lab.experiment_notice_hours",
+        "float",
+        6.0,
+        "the Lab: default notice before an experiment runs",
+        low=0,
+        quoted=True,
+    ),
+    _s(
+        "lab.experiment_cost_cap_usd",
+        "float",
+        1.0,
+        "the Lab: default model-call cost cap of an experiment",
+        low=0,
+        quoted=True,
+    ),
     # --- KB lint (scout.kb.lint_config, which also checks each rule)
     _s(
         "kb_lint.mode",
@@ -469,8 +495,24 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "mode per path: the first matching {glob, mode, …} rule decides",
         typed_reader=True,
     ),
-    _s("kb_lint.max_line_chars", "int", 1500, "the longest line outside strict files", low=1, typed_reader=True),
-    _s("kb_lint.max_line_chars_strict", "int", 500, "the longest line in strict files", low=1, typed_reader=True),
+    _s(
+        "kb_lint.max_line_chars",
+        "int",
+        1500,
+        "the longest line outside strict files",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s(
+        "kb_lint.max_line_chars_strict",
+        "int",
+        500,
+        "the longest line in strict files",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
     _s(
         "kb_lint.exclude_globs",
         "list",
@@ -530,8 +572,16 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "subfolders a project folder may hold",
         typed_reader=True,
     ),
-    _s("kb_structure.page_target_bytes", "int", 8192, "a front page's target size", low=1, typed_reader=True),
-    _s("kb_structure.page_budget_bytes", "int", 15360, "a front page's budget", low=1, typed_reader=True),
+    _s(
+        "kb_structure.page_target_bytes",
+        "int",
+        8192,
+        "a front page's target size",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s("kb_structure.page_budget_bytes", "int", 15360, "a front page's budget", low=1, typed_reader=True, quoted=True),
     _s(
         "kb_structure.stale_days",
         "int",
@@ -539,6 +589,7 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "days after as_of a folder's later commits make its page stale",
         low=0,
         typed_reader=True,
+        quoted=True,
     ),
     _s(
         "kb_structure.linked_dirs",
@@ -554,12 +605,29 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "the largest front page the nightly pass rebuilds",
         low=1,
         typed_reader=True,
+        quoted=True,
     ),
     _s(
         "kb_structure.required_sections", "list", _REQUIRED_SECTIONS, "sections every front page has", typed_reader=True
     ),
-    _s("kb_structure.max_bullet_chars", "int", 300, "the longest entry in a bullet section", low=1, typed_reader=True),
-    _s("kb_structure.max_bullets", "int", 6, "the most entries in a bullet section", low=1, typed_reader=True),
+    _s(
+        "kb_structure.max_bullet_chars",
+        "int",
+        300,
+        "the longest entry in a bullet section",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
+    _s(
+        "kb_structure.max_bullets",
+        "int",
+        6,
+        "the most entries in a bullet section",
+        low=1,
+        typed_reader=True,
+        quoted=True,
+    ),
     _s(
         "kb_structure.bullet_sections",
         "list",
@@ -723,12 +791,24 @@ def _shown_key(key: str) -> str:
     return shown if len(shown) <= _MAX_KEY_SHOWN else shown[: _MAX_KEY_SHOWN - 1] + "…"
 
 
+def _as_number(kind: Kind, value: object) -> object:
+    """``value`` as the number it spells (:attr:`Setting.quoted`), or as it is when it spells none."""
+    if isinstance(value, str):
+        try:
+            return int(value) if kind == "int" else float(value)
+        except ValueError:
+            return value
+    return int(value) if kind == "int" and isinstance(value, float) and value.is_integer() else value
+
+
 def check_value(setting: Setting, value: object) -> tuple[object, str]:
     """``(value, "")`` when ``value`` is good for ``setting`` (ints widened to float for a float key), else
     ``(None, why)``. ``None`` is good only for a nullable key. ``why`` names the value's type, never the value."""
     if value is None:
         return (None, "") if setting.nullable else (None, "is empty")
     kind = setting.kind
+    if setting.quoted:
+        value = _as_number(kind, value)
     good: int | float
     if kind == "bool":
         if not isinstance(value, bool):
