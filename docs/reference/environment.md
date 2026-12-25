@@ -108,7 +108,7 @@ To list every file that names a variable: `python -m scout.scripts.env_reference
 | `SCOUT_REF` | deploy | `stable` | Engine branch or tag the Mac MCP setup script installs into its own venv. | `engine/deploy/mcp/mac-setup.sh` |
 | `SCOUT_RELEASE_MANIFEST_URL` | test | the latest GitHub release's `scout-release.json` | The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub. | `install.sh` |
 | `SCOUT_REPO_SYNC_TEST_VAULT` | test | unset | Resolved path of a test vault that may skip repo sync's privacy widening-guard gate; never applies to the live vault. | `engine/scout/repo_sync.py` |
-| `SCOUT_RESUME_COMMITS` | runner | — | How many commits the run had when the retry wrapper resumed it, parsed from the run log. run-outcome.sh passes it to its ledger writer as `resumed` and `resume_commits`. | `templates/scripts/run-outcome.sh.tmpl` |
+| `SCOUT_RESUME_COMMITS` | runner | — | How many commits the run had when the retry wrapper resumed it, by the wrapper's own record. run-outcome.sh passes it to its ledger writer as `resumed` and `resume_commits`. | `templates/scripts/run-outcome.sh.tmpl` |
 | `SCOUT_RETRY_BACKOFF_S` | user | `60` | Base backoff in seconds between Claude attempts in the retry wrapper; scales linearly per attempt. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_DISABLE` | user | `0` | `1` makes the retry wrapper run a single attempt with no retries. | `templates/scripts/claude-with-retry.sh.tmpl` |
 | `SCOUT_RETRY_MAX` | user | `2` | Total Claude attempts the retry wrapper makes per run. | `templates/scripts/claude-with-retry.sh.tmpl` |

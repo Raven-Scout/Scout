@@ -734,8 +734,8 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_RESUME_COMMITS",
         (
-            "How many commits the run had when the retry wrapper resumed it, parsed from the run log. run-outcome.sh"
-            " passes it to its ledger writer as `resumed` and `resume_commits`."
+            "How many commits the run had when the retry wrapper resumed it, by the wrapper's own record."
+            " run-outcome.sh passes it to its ledger writer as `resumed` and `resume_commits`."
         ),
         default="—",
         set_by=("runner",),
