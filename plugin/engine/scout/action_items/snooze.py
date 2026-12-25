@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 from scout import config, paths
-from scout.action_items._common import own_sub_lines, resolve_target, sub_bullet_indent
+from scout.action_items._common import TASK_LINE_RE, own_sub_lines, resolve_target, sub_bullet_indent
 from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.parser import parse_file
 from scout.action_items.writer import insert_below, replace_lines_with_one
@@ -93,7 +93,10 @@ def snooze(
     if from_kind:
         marker += f" (from-kind: {from_kind})"
     if old:
-        replace_lines_with_one(target_path, line_numbers=old, text=marker)
+        # Below a child task the app would read the marker as the child's.
+        after_child = any(TASK_LINE_RE.match(line) for line in lines[match.line_number : min(old) - 1])
+        below = match.line_number if after_child else None
+        replace_lines_with_one(target_path, line_numbers=old, text=marker, below=below)
     else:
         insert_below(target_path, line_number=match.line_number, text=marker)
 

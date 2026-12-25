@@ -70,7 +70,7 @@ from scout import delegate_inbox as di
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
 from scout.action_items.parser import ActionItem, parse_lines
-from scout.errors import ActionItemError
+from scout.errors import ActionItemError, ActionItemsBusy
 from scout.plural import agree, count, were
 from scout.repo_sync import RepoSyncError, git, headless_gate
 
@@ -80,7 +80,7 @@ SNOOZE_HORIZON = dt.timedelta(days=60)
 STALE_AFTER = dt.timedelta(days=7)
 HELD_OPS = frozenset({"add-comment"})
 BLOCK_HORIZON = dt.timedelta(days=60)
-RETRIED = frozenset({"no_mirror", "not_taken", "dirty"})  # and `limited`, on a later day
+RETRIED = frozenset({"no_mirror", "not_taken", "dirty", "busy"})  # and `limited`, on a later day
 APPLIED_KEPT = dt.timedelta(days=90)  # how long the signed record keeps what an op changed (for revert)
 Committer = Callable[[Path, str, list[str]], str]  # (vault, message, paths) -> the new HEAD
 
@@ -584,6 +584,9 @@ def _apply_one(
     saved = _snapshot(vault, [rel, ID_MAP_REL])
     try:
         _run_op(vault, body)
+    except ActionItemsBusy:  # nothing was changed: tried again at the next apply
+        entry.pop("before", None)
+        return "busy", entry
     except ActionItemError:
         entry.pop("before", None)
         return "refused", {**entry, "why": "command"}

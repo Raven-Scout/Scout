@@ -644,3 +644,19 @@ def test_an_applied_change_leaves_an_event_with_ids_only(mirrored: Path) -> None
     mine = [r for r in rows if r["kind"] == "delegate_inbox.applied"]
     assert len(mine) == 1 and mine[0]["source"] == f"delegate:{D}"
     assert set(mine[0]["payload"]) == {"ulid", "op", "tag", "date", "commit"} and mine[0]["payload"]["ulid"] == p.id
+
+
+def test_a_busy_file_leaves_the_proposal_for_the_next_apply(mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import fcntl
+    import os
+
+    monkeypatch.setattr("scout.action_items.edit_lock.WAIT_SECONDS", 0.05)
+    p = _op(mirrored, "mark-done")
+    fd = os.open((mirrored / DAILY).parent, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert da.apply(mirrored, D).outcomes == {p.id: "busy"}
+    finally:
+        os.close(fd)
+    assert _daily(mirrored) == TASKS
+    assert da.apply(mirrored, D).outcomes == {p.id: "applied"}

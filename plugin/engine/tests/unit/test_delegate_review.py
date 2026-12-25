@@ -748,3 +748,23 @@ def test_the_cli_lists_accepts_and_refuses_without_confirmation(
     )  # shown with --confirm too
     assert runner.invoke(app, ["inbox", "review", "unpromote", ulid]).exit_code == 0
     assert runner.invoke(app, ["inbox", "review", "reject", ulid]).exit_code == 2
+
+
+def test_a_comment_refused_as_busy_leaves_the_other_edit_alone(mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.errors import ActionItemsBusy
+
+    v = mirrored
+    p = _op(v, "add-comment", args={"comment": "The numbers came in"})
+    da.apply(v, D)
+    daily = v / DAILY
+    ticked = daily.read_text(encoding="utf-8").replace("- [ ] [#AB12]", "- [x] [#AB12]")
+
+    def busy(**_kw: object) -> None:
+        daily.write_text(ticked, encoding="utf-8")  # the edit that held the lock
+        raise ActionItemsBusy("another edit is still going")
+
+    monkeypatch.setattr("scout.action_items.add_comment.add_comment", busy)
+    with pytest.raises(RepoSyncError) as e:
+        dr.accept(v, p.id, confirm=p.id)
+    assert e.value.code == "busy"
+    assert daily.read_text(encoding="utf-8") == ticked

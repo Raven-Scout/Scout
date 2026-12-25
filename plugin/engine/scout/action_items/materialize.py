@@ -42,12 +42,17 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from scout import paths, safe_write
+from scout.action_items.edit_lock import edit_lock
 from scout.action_items.parser import parse_lines
 from scout.config import pinned_eval_day, resolve_timezone
 from scout.errors import ConfigError
 from scout.kb.lint_rules import is_diary_heading
+
+if TYPE_CHECKING:
+    from scout.action_items.stale import ActivityLedger
 
 LOOKBACK_DAYS = 7
 ARCHIVE_AFTER_DAYS = 7  # Step 0: "older than 7 days", by the date in the file name
@@ -245,7 +250,25 @@ def _signature(body: str) -> list[tuple[str, str, str, str, tuple[str, ...]]]:
     )
 
 
-def _archive_stale(data_dir: Path | None, today: _dt.date, body: str) -> tuple[str, str]:
+# How long the day's file waits for another edit to finish. Longer than an edit does: nothing else makes the file.
+_WAIT_SECONDS = 60.0
+
+
+def _caught_up_ledger(data_dir: Path | None, today: _dt.date) -> ActivityLedger | None:
+    """The stale archive's ledger, replayed up to ``today``: read before the edit lock is taken, since the first
+    replay reads every daily file there is. None when it fails, and then nothing is archived."""
+    from scout.action_items import stale
+
+    try:
+        vault = paths.data_dir() if data_dir is None else data_dir
+        ledger = stale.ActivityLedger.load(vault)
+        ledger.catch_up(vault, before=today)
+    except Exception:  # noqa: BLE001 — housekeeping must never block the copy
+        return None
+    return ledger
+
+
+def _archive_stale(data_dir: Path | None, today: _dt.date, body: str, ledger: ActivityLedger | None) -> tuple[str, str]:
     """Move items untouched for STALE_AFTER_DAYS out of the carried body.
 
     Returns the body to write and a banner suffix naming what moved. Once a
@@ -255,10 +278,10 @@ def _archive_stale(data_dir: Path | None, today: _dt.date, body: str) -> tuple[s
     """
     from scout.action_items import stale
 
+    if ledger is None:
+        return body, ""
     try:
         vault = paths.data_dir() if data_dir is None else data_dir
-        ledger = stale.ActivityLedger.load(vault)
-        ledger.catch_up(vault, before=today)
         result = stale.split_stale(body.splitlines(), ledger, today=today)
         daily_tags = frozenset(b.tag for b in stale.task_blocks(body.splitlines()))
         backlog = stale.split_backlog(vault, ledger, today=today, skip=daily_tags)
@@ -456,6 +479,25 @@ def materialize(
     if not target.parent.is_dir():
         return None
 
+    ledger = _caught_up_ledger(data_dir, target_date)
+    with edit_lock(target.parent, wait=_WAIT_SECONDS):
+        # Again, now that nothing else is writing: another run may have made the file, and an edit may be in it.
+        content = None if target.exists() else _write_day(data_dir, target_date, target, now, ledger)
+    if content is None:
+        return None
+    _record_red_carried(data_dir, target_date, content, now)
+    _fit(data_dir, target_date)
+    return target
+
+
+def _write_day(
+    data_dir: Path | None,
+    target_date: _dt.date,
+    target: Path,
+    now: _dt.datetime,
+    ledger: ActivityLedger | None,
+) -> str | None:
+    """Write ``target`` from the last good day and return its text, or None when there is no day to carry."""
     picked = _pick_source(data_dir, target_date)
     if picked is not None:
         prev_date, prev, skipped = picked
@@ -478,15 +520,13 @@ def materialize(
         body = _mark_carried_day_headings(body, prev_date)
         # Archive before compacting: the ledger fingerprinted the prior file as
         # written, and compaction drops whatever headings the archive emptied.
-        body, archived_note = _archive_stale(data_dir, target_date, body)
+        body, archived_note = _archive_stale(data_dir, target_date, body, ledger)
         body = _drop_dismissed(data_dir, body)
         compacted = compact(body)
         if _signature(compacted) == _signature(body):
             body = "\n" + compacted
         content = f"# Action Items — {_human_date(target_date)}\n{banner}{archived_note}\n{body}"
         safe_write.atomic_write_text(target, content)
-        _record_red_carried(data_dir, target_date, content, now)
-        _fit(data_dir, target_date)
-        return target
+        return content
 
     return None

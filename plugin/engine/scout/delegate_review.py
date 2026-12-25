@@ -75,6 +75,7 @@ from scout import delegate_inbox as di
 from scout import delegate_markup as markup
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout.errors import ActionItemsBusy
 from scout.kb.privacy import FROM_AGENTS
 from scout.kb.reader import is_delegate_id
 from scout.repo_sync import RepoSyncError, git, headless_gate
@@ -657,6 +658,9 @@ def _accept_comment(
     try:
         add_comment(comment=body["args"]["comment"], by_id=body["tag"], author=f"delegate-{delegate}",
                     date=dt.date.fromisoformat(body["date"]), data_dir=vault)  # fmt: skip
+    except ActionItemsBusy as e:
+        # It wrote nothing, and what changed since the snapshot is the other edit's: never put the snapshot back.
+        raise RepoSyncError("busy", f"refused: {e}") from e
     except Exception as e:
         for path, data in saved.items():  # put back whatever it half-wrote
             if da._read_plain(vault, str(path.relative_to(vault))) != data:

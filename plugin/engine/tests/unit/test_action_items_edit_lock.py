@@ -22,9 +22,10 @@ from scout.action_items.delete_comment import delete_comment
 from scout.action_items.dismissed import dismiss
 from scout.action_items.edit_comment import edit_comment
 from scout.action_items.mark_done import mark_done
+from scout.action_items.materialize import materialize
 from scout.action_items.snooze import snooze
 from scout.action_items.writer import flip_checkbox
-from scout.errors import ActionItemError
+from scout.errors import ActionItemError, ActionItemsBusy
 
 DAY = dt.date(2026, 4, 26)
 TAGS = [f"T{n}" for n in range(10, 22)]
@@ -115,7 +116,7 @@ def test_an_edit_that_cant_get_the_lock_says_so_and_writes_nothing(
     before = daily.read_bytes()
     fd = _hold(daily.parent)
     try:
-        with pytest.raises(ActionItemError, match="nothing was changed, try again"):
+        with pytest.raises(ActionItemsBusy, match="nothing was changed, try again"):
             EDITS[name](fake_data_dir, daily)
     finally:
         os.close(fd)
@@ -184,3 +185,72 @@ def test_a_file_system_without_flock_still_edits(
 def test_a_missing_folder_reports_the_missing_task(fake_data_dir: Path) -> None:
     with pytest.raises(ActionItemError, match="not found"):
         mark_done(by_id="T10", date=DAY, data_dir=fake_data_dir / "nowhere")
+
+
+DRY_RUNS: dict[str, Callable[[Path, Path], object]] = {
+    "backfill": lambda v, f: backfill_prefixes(target=f, data_dir=v, dry_run=True),
+    "fit": lambda v, f: fit.fit(date=DAY, data_dir=v, apply=False),
+    "archive_stale": lambda v, f: stale.archive_stale(date=DAY, data_dir=v, dry_run=True),
+}
+
+
+@pytest.mark.parametrize("name", DRY_RUNS)
+def test_a_dry_run_doesnt_wait_for_the_lock(
+    name: str, daily: Path, fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(el, "WAIT_SECONDS", 0.05)
+    fd = _hold(daily.parent)
+    try:
+        DRY_RUNS[name](fake_data_dir, daily)
+    finally:
+        os.close(fd)
+
+
+def test_the_slow_replay_runs_before_the_lock_is_taken(
+    daily: Path, fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replays: list[bool] = []
+    catch_up = stale.ActivityLedger.catch_up
+
+    def spy(self: stale.ActivityLedger, data_dir: Path, before: dt.date) -> None:
+        os.close(_hold_now(daily.parent))
+        replays.append(True)
+        catch_up(self, data_dir, before)
+
+    monkeypatch.setattr(stale.ActivityLedger, "catch_up", spy)
+    stale.archive_stale(date=DAY, data_dir=fake_data_dir)
+    materialize(data_dir=fake_data_dir, date=DAY + dt.timedelta(days=1))
+    assert len(replays) >= 2
+
+
+def _hold_now(folder: Path) -> int:
+    """The lock, or BlockingIOError when someone has it."""
+    fd = os.open(folder, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def test_a_second_materialize_keeps_a_tick_made_since_the_first(daily: Path, fake_data_dir: Path) -> None:
+    """Both saw the day's file missing. The one that waits looks again and leaves the file alone."""
+    tomorrow = DAY + dt.timedelta(days=1)
+    made = daily.with_name(f"action-items-{tomorrow}.md")
+    fd = _hold(daily.parent)
+    results: list[Path | None] = []
+    second = threading.Thread(target=lambda: results.append(materialize(data_dir=fake_data_dir, date=tomorrow)))
+    second.start()
+    time.sleep(0.3)  # it is past its first look, waiting
+    assert not made.exists()
+    made.write_text(daily.read_text().replace("- [ ] [#T10]", "- [x] [#T10]"))
+    os.close(fd)
+    second.join()
+    assert results == [None]
+    assert "- [x] [#T10]" in made.read_text()
+
+
+def test_a_folder_it_cant_open_is_a_plain_error(daily: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a: object, **_kw: object) -> int:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(el.os, "open", refuse)
+    with pytest.raises(ActionItemError, match="permission denied; nothing was changed"), el.edit_lock(daily.parent):
+        pass

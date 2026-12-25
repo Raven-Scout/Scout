@@ -196,3 +196,11 @@ def test_snoozing_again_keeps_the_kind_unless_given_a_new_one(
 def test_a_kind_with_a_line_break_is_refused(fake_data_dir: Path) -> None:
     with pytest.raises(ActionItemError, match="one line"):
         _snooze(fake_data_dir, "- [ ] [#A3F7] task\n", "2026-06-01", from_kind="x)\n- [ ] y")
+
+
+def test_a_date_found_below_a_child_task_moves_up_to_its_own_task(fake_data_dir: Path) -> None:
+    """The app gives a marker to the last task above it, so left there it would snooze the child."""
+    before = "- [ ] [#A3F7] task\n  - [ ] [#C3D5] child\n  - snoozed-until: 2026-05-01\n  - alex: note\n"
+    assert _snooze(fake_data_dir, before, "2026-06-01") == (
+        "- [ ] [#A3F7] task\n  - snoozed-until: 2026-06-01\n  - [ ] [#C3D5] child\n  - alex: note\n"
+    )

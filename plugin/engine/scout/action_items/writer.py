@@ -153,15 +153,19 @@ def replace_line(target: Path, *, line_number: int, text: str) -> None:
 
 
 @_one_edit
-def replace_lines_with_one(target: Path, *, line_numbers: Collection[int], text: str) -> None:
-    """Put `text` where the first of the 1-indexed `line_numbers` is, and remove the others."""
+def replace_lines_with_one(target: Path, *, line_numbers: Collection[int], text: str, below: int | None = None) -> None:
+    """Remove the 1-indexed `line_numbers` and put `text` where the first of them was, or directly below the
+    line `below` (one above them all) when given."""
     _require_one_line("replace_lines_with_one", text)
     lines, newline, trailing = _read_lines_with_style(target)
     if not line_numbers or not all(1 <= n <= len(lines) for n in line_numbers):
         raise ActionItemError(f"replace_lines_with_one: lines {sorted(line_numbers)} out of range (1..{len(lines)})")
-    lines[min(line_numbers) - 1] = text
-    for n in sorted(line_numbers, reverse=True)[:-1]:
+    first = min(line_numbers)
+    if below is not None and not 1 <= below < first:
+        raise ActionItemError(f"replace_lines_with_one: line {below} isn't above line {first}")
+    for n in sorted(line_numbers, reverse=True):
         del lines[n - 1]
+    lines.insert(first - 1 if below is None else below, text)
     atomic_write_lines(target, lines, newline=newline, trailing_newline=trailing)
 
 
