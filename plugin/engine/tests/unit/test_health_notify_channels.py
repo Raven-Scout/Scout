@@ -233,6 +233,14 @@ def test_command_channel_failure_is_recorded(tmp_path):
     assert res["ok"] is False and res["detail"] == "exit 3"
 
 
+def test_the_command_still_works_when_another_setting_isnt_utf8(tmp_path):
+    config = tmp_path / "scout-config.yaml"
+    config.write_bytes(b"user:\n  name: Ren\xe9e\nnotify:\n  command: echo hi\n")
+    assert hn._configured_command(tmp_path) == "echo hi"
+    config.write_bytes(b"notify:\n  command: echo h\xe9\n")
+    assert hn._configured_command(tmp_path) is None  # a damaged command is never run
+
+
 @pytest.mark.parametrize(
     "text",
     [

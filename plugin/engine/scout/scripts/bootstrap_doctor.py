@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 
 from scout.config import config_load_problem
+from scout.config_text import read_config_text
 from scout.doctor_triage import TriageEntry, WarningMeta
 from scout.health import CLI_AUTH_FAILURE_ERE, RunHealth  # noqa: F401  (re-export; test_claude_with_retry pins it)
 from scout.plural import count, noun, were
@@ -2074,7 +2075,7 @@ def run_doctor(
     elif problem := config_load_problem(vault):
         errors.append(f"scout-config.yaml invalid: {problem}")
     else:
-        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        cfg = yaml.safe_load(read_config_text(config_path)) or {}
         plugin = cfg.get("plugin") or {}
         if not plugin.get("version_at_last_setup"):
             errors.append("scout-config.yaml: plugin.version_at_last_setup missing")

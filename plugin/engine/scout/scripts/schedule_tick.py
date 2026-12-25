@@ -1127,8 +1127,42 @@ WINDOW_CLOSED_WHILE_HELD = "window-closed-while-held"  # slot.skipped reason of 
 COLLAPSED_INTO = "collapsed-into="  # Decision.reason of a slot a later one of its type stands in for, and its key
 
 
-def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> dict[str, Decision]:
+@dataclass(frozen=True)
+class StandIn:
+    """A collapse slot that has fired for ``target``, so the ones of its type due before then are not run."""
+
+    slot_key: str
+    type: SlotType
+    target: _dt.datetime  # UTC
+
+
+def _stand_ins(
+    schedule: Schedule, last_fire: Mapping[str, _dt.datetime], now: _dt.datetime, *, without: Collection[str] = ()
+) -> list[StandIn]:
+    """The collapse slots that fired for today's or yesterday's target. Once it has fired, a slot is no longer a
+    candidate, and the older ones it stood in for would each run on the next ticks. ``without`` leaves out the
+    slots whose start failed on this very tick. Any other fire counts, also one whose run then did not happen or
+    failed: a slot has its own further tries (REOFFER_MAX), and those are enough for one kind of run."""
+    found: list[StandIn] = []
+    for key, slot in schedule.items():
+        fired = last_fire.get(key)
+        if fired is None or slot.on_miss is not OnMissPolicy.COLLAPSE or key in without:
+            continue
+        for days_ago in (0, 1):
+            target = slot.target_on(now=now, days_ago=days_ago)
+            if target is not None and target.astimezone(_dt.UTC) <= fired:
+                found.append(StandIn(slot_key=key, type=slot.type, target=target.astimezone(_dt.UTC)))
+                break
+    return found
+
+
+def _apply_miss_rules(
+    candidates: list[SlotCandidate], *, now: _dt.datetime, stand_ins: Iterable[StandIn] = ()
+) -> dict[str, Decision]:
     """Apply per-slot ``on_miss`` policy and collapse-within-type semantics.
+
+    A collapse candidate due no later than one of ``stand_ins`` of its type is collapsed into it: that slot has
+    fired already, on an earlier tick.
 
     Returns a dict ``slot_key -> Decision``. Decisions are either ``fire``
     (the slot will be considered for the priority filter) or ``skip``
@@ -1140,11 +1174,22 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
     def in_window(c: SlotCandidate) -> bool:
         return now.astimezone(_dt.UTC) <= c.slot.closes(c.target)
 
+    collapsed: dict[str, StandIn] = {}
+    stand_ins = list(stand_ins)
+    for c in candidates:
+        later = [
+            s
+            for s in stand_ins
+            if s.type is c.slot.type and s.slot_key != c.slot_key and s.target >= c.target.astimezone(_dt.UTC)
+        ]
+        if later and c.slot.on_miss is OnMissPolicy.COLLAPSE:
+            collapsed[c.slot_key] = max(later, key=lambda s: s.target)
+
     # Group collapse candidates by slot type so we can pick the latest target
     # within each group.
     by_type: dict[SlotType, list[SlotCandidate]] = {}
     for c in candidates:
-        if c.slot.on_miss is OnMissPolicy.COLLAPSE:
+        if c.slot.on_miss is OnMissPolicy.COLLAPSE and c.slot_key not in collapsed:
             by_type.setdefault(c.slot.type, []).append(c)
 
     # The latest that may still run: a later slot whose own (shorter) window has closed can't stand in for an
@@ -1179,6 +1224,10 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
                 decisions[c.slot_key] = Decision(action="fire")
             else:
                 decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
+            continue
+
+        if c.slot_key in collapsed:
+            decisions[c.slot_key] = Decision(action="skip", reason=f"{COLLAPSED_INTO}{collapsed[c.slot_key].slot_key}")
             continue
 
         if policy is OnMissPolicy.COLLAPSE:
@@ -1946,7 +1995,7 @@ def _do_tick(
     asleep_already = _read_asleep_skips(state_dir)
     candidates, asleep = _asleep_skips(candidates, gap=gap, now=now, already=asleep_already)
     _record_asleep_skips(state_dir, asleep_already, asleep, cand_index)
-    decisions = _apply_miss_rules(candidates, now=now)
+    decisions = _apply_miss_rules(candidates, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
 
     result = _TickResult()
@@ -2007,7 +2056,11 @@ def _do_tick(
             )
             result.skipped.append({"slot_key": key, "reason": "fire_failed"})
             cant_start.add(key)
-            again = _apply_miss_rules([c for c in candidates if c.slot_key not in cant_start], now=now)
+            again = _apply_miss_rules(
+                [c for c in candidates if c.slot_key not in cant_start],
+                now=now,
+                stand_ins=_stand_ins(schedule, last_fire, now, without=cant_start),
+            )
             collapsed = {k: again[k] for k in collapsed}
             for k in _hold_reoffers(collapsed, cand_index, busy):
                 result.deferred.append(k)
@@ -2481,7 +2534,7 @@ def explain() -> str:
     kept, asleep = _asleep_skips(
         candidates, gap=_asleep_gap(_read_tick_seen(state), now), now=now, already=_read_asleep_skips(state)
     )
-    decisions = _apply_miss_rules(kept, now=now)
+    decisions = _apply_miss_rules(kept, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
     _hold_reoffers(decisions, cand_index, busy)
     winner = _filter_winner_by_priority(schedule, decisions)

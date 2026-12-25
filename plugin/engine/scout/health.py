@@ -2103,6 +2103,9 @@ _STALLED_FIX = (
 # A tick that couldn't start a slot's runner logs this and tries again on the next, until the slot's missed window
 # closes. No run starts, so no ledger row says so.
 START_FAILED_EVENT = "slot.fire_failed"
+# The tick's reason for a slot dropped for a later one of its type, then that slot's key (schedule_tick's own is
+# COLLAPSED_INTO).
+COLLAPSED_PREFIX = "collapsed-into="
 _TICK_SOURCE = "cli:schedule_tick"  # Run now logs the same event under its own source, and tells the person there
 START_FAILED_LOOKBACK = timedelta(days=8)  # a weekly slot's gap, and a day
 _START_FAILED_FIX = (
@@ -2783,6 +2786,7 @@ def _schedule_findings(
     judged = 0
     asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
     start_failures = _start_failures(vault, now=now)
+    stood_in = _stood_in_for(vault, schedule, fires, now=now)
     for slot in schedule.values():
         failed = start_failures.get(slot.key)
         # Until it starts, or its next turn has come and gone without another failure.
@@ -2809,8 +2813,15 @@ def _schedule_findings(
             skip = None  # the slot has run since
         if skip is not None and now - skip.at <= ASLEEP_SKIP_NOTE_WINDOW:
             slot_findings.append(_asleep_skip_finding(key, skip))
+        # Dropped on purpose for a later one of its type that did fire: not missed, however long it goes on.
+        if key in stood_in and now - stood_in[key] <= timedelta(hours=2 * gap + mw):
+            overdue = False
+        elif fire is None:
+            overdue = ref is not None and now - ref > timedelta(hours=gap + mw)
+        else:
+            overdue = now - fire > timedelta(hours=2 * gap + mw)
         if fire is None:
-            if ref is not None and now - ref > timedelta(hours=gap + mw):
+            if overdue:
                 never_fired += 1
                 slot_findings.append(
                     Finding(
@@ -2823,7 +2834,7 @@ def _schedule_findings(
                     )
                 )
             continue
-        if now - fire > timedelta(hours=2 * gap + mw):
+        if overdue:
             stale.append(
                 Finding(
                     id=f"slot.stale:{key}",
@@ -2868,6 +2879,24 @@ def _schedule_findings(
         stale = [replace(f, severity="red", group=None, action=None) for f in stale]
     stalled = _scheduler_stalled(vault, now=now, ref=ref) if judged else None
     return ([stalled] if stalled else []) + slot_findings + stale, tuple(statuses)
+
+
+def _stood_in_for(vault: Path, schedule: Schedule, fires: dict[str, datetime], *, now: datetime) -> dict[str, datetime]:
+    """Each collapse slot's newest target the tick dropped for a later slot of its type, when that slot did fire
+    since. A slot that was dropped for one that never ran was missed, and stays so."""
+    slots = [s for s in schedule.values() if s.on_miss is OnMissPolicy.COLLAPSE]
+    if not slots:
+        return {}
+    lookback = max(2 * longest_gap_hours(s.weekdays) + s.missed_window_hours for s in slots)
+    found: dict[str, datetime] = {}
+    for _, payload in _event_rows(vault, "slot.skipped", since=now - timedelta(hours=lookback), source=_TICK_SOURCE):
+        if not isinstance(payload, dict) or not isinstance(reason := payload.get("reason"), str):
+            continue
+        key, target = payload.get("slot_key"), _parse_ts(payload.get("target_local"))
+        fired = fires.get(reason.removeprefix(COLLAPSED_PREFIX)) if reason.startswith(COLLAPSED_PREFIX) else None
+        if isinstance(key, str) and target is not None and fired is not None and fired >= target:
+            found[key] = max(target, found.get(key, target))
+    return found
 
 
 def _start_failures(vault: Path, *, now: datetime) -> dict[str, tuple[datetime, str]]:
