@@ -454,6 +454,26 @@ def test_more_kb_calls_than_slots_are_answered_busy(
     assert got["first"].exit == 0
 
 
+class SlowToFree(threading.BoundedSemaphore):
+    """A slot whose release takes a moment, as when the worker's thread isn't scheduled."""
+
+    def release(self, n: int = 1) -> None:
+        time.sleep(0.5)
+        super().release(n)
+
+
+@pytest.mark.parametrize("body", [b"", b"line\n" * 40_000])
+def test_a_client_with_its_answer_finds_the_slot_free(
+    vault: Path, broker_dir: Path, keep_signals: None, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    monkeypatch.setattr(broker, "PARENT_POLL_S", 0.2)
+    b = Canned(vault=vault, env=dict(os.environ), run_id=broker_dir.name, kb_slots=SlowToFree(1))
+    b.body = body
+    got: list[broker.Reply] = []
+    _serve(vault, broker_dir, b, lambda sock: got.extend(_call(sock, timeout=20) for _ in range(3)))
+    assert [(r.exit, r.out_bytes) for r in got] == [(0, body)] * 3
+
+
 def test_a_label_question_is_answered_while_the_runs_own_calls_hold_every_slot(
     vault: Path, broker_dir: Path, keep_signals: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
