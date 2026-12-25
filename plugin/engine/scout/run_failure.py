@@ -115,11 +115,11 @@ NETWORK_SEEN_PATTERN = (
     r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
 )
 GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock"
-# What no further session can get past, the CLI's own words: the turn cap, an account out of credit, a prompt over the
-# model's window, a model that doesn't exist or isn't open to the account. Named only (``unknown``, no retry, as
-# before), so that a run with commits isn't resumed into it (scout.run_resume).
+# What no further session can get past, the CLI's own words: the turn cap, a prompt over the model's window, a model
+# that doesn't exist or isn't open to the account (an account out of credit is a limit: LIMIT_PATTERN). Named only
+# (``unknown``, no retry, as before), so that a run with commits isn't resumed into it (scout.run_resume).
 PERMANENT_PATTERN = (
-    r"Reached max turns|Credit balance is too low|prompt is too long|issue with the selected model"
+    r"Reached max turns|prompt is too long|issue with the selected model"
     r"|not_found_error.{0,80}\bmodel\b"
 )
 # Another runtime's CLI words its limits its own way. Its adapter names the ones it knows; this only labels the rest.
@@ -197,7 +197,7 @@ _NAMED_ONLY = (
 _LIMIT_RULE = Rule(
     "rate_limited", False, "not_retryable", LIMIT_PATTERN, ignore_case=True, unless=NETWORK_RETRY_PATTERN
 )
-# Last of every list: it names only what no other rule does, so no verdict moves.
+# Last in every list: it names only what nothing before it does, so no verdict moves.
 _PERMANENT_RULE = Rule("unknown", False, "permanent", PERMANENT_PATTERN, ignore_case=True)
 _OTHER_NAMED_ONLY = (
     *_NAMED_ONLY,
