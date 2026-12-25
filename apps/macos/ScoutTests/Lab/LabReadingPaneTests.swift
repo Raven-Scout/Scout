@@ -277,6 +277,27 @@ struct LabReadingPaneTests {
         #expect(try await WindowEvents.wait { opened.last == "summary-drift-notes" })
     }
 
+    /// A title that wraps: its second line starts where the first does.
+    @Test func aWrappedTitleIsLeftAligned() throws {
+        let source = LabEvidence(target: "b", why: "", line: 1, title: "Measuring summaries of long notes again",
+                                 path: "knowledge-base/topics/b.md")
+        let renderer = ImageRenderer(content: LabSourceRow(evidence: source, now: Date()) { _ in }
+            .frame(width: 215, alignment: .leading).environment(\.colorScheme, .light))
+        let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        // The leftmost drawn pixel of each line of text; blank rows of pixels part the lines.
+        var lines: [Int] = []
+        var inLine = false
+        for y in 0..<image.pixelsHigh {
+            let left = (0..<image.pixelsWide).first { (image.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.3 }
+            if let left {
+                if inLine { lines[lines.count - 1] = min(lines[lines.count - 1], left) } else { lines.append(left) }
+            }
+            inLine = left != nil
+        }
+        try #require(lines.count == 2, "the title didn't wrap once: \(lines)")
+        #expect(abs(lines[0] - lines[1]) <= 3, "the lines start at \(lines)")
+    }
+
     /// A title is a note's heading as written: its markdown is not shown in a link.
     @Test func titlesShowNoMarkdown() async throws {
         let ref = LabNoteRef(path: "knowledge-base/topics/a.md", title: "Why **length** misleads")

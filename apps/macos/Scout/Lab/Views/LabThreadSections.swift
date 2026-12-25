@@ -17,6 +17,18 @@ struct LabSectionHeading: View {
     }
 }
 
+/// A link button's title that may wrap: its lines start together. The button style centres
+/// them, which suits a filled button.
+private struct LabLinkTitle: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title).multilineTextAlignment(.leading)
+    }
+}
+
 /// A ▸/▾ disclosure header, like the list's group headers.
 struct LabDisclosure: View {
     let title: String
@@ -283,7 +295,7 @@ struct LabChangeRow: View {
                 .foregroundStyle(DS.Ink.p3)
             ForEach(Array(line.refs.enumerated()), id: \.offset) { _, ref in
                 let title = PlainText.strippingInlineMarkdown(ref.title)
-                Button(title) { open(ref.path) }
+                Button { open(ref.path) } label: { LabLinkTitle(title) }
                     .buttonStyle(.ds(.link, size: .small))
                     .accessibilityLabel("Open \(title)")
             }
@@ -293,7 +305,7 @@ struct LabChangeRow: View {
     @ViewBuilder
     private var label: some View {
         if let ref = line.ref {
-            Button(line.label) { open(ref) }
+            Button { open(ref) } label: { LabLinkTitle(line.label) }
                 .buttonStyle(.ds(.link, size: .small))
                 .accessibilityLabel("Open \(line.label)")
         } else {
@@ -316,7 +328,7 @@ struct LabRunningRow: View {
                 .frame(minWidth: 84, alignment: .leading)
             let label = LabThreadModel.runningLabel(item)
             if let ref = item.ref {
-                Button(label) { open(ref) }
+                Button { open(ref) } label: { LabLinkTitle(label) }
                     .buttonStyle(.ds(.link, size: .small))
                     .accessibilityLabel("Open \(item.title)")
             } else {
@@ -348,7 +360,7 @@ struct LabSourceRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let link = evidence.link ?? (isVaultFile(evidence.target) ? evidence.target : nil) {
-                    Button(name) { open(link) }
+                    Button { open(link) } label: { LabLinkTitle(name) }
                         .buttonStyle(.ds(.link, size: .small))
                         .accessibilityLabel("Open \(name)")
                         .help(evidence.target)
