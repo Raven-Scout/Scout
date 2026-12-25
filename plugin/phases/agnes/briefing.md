@@ -395,7 +395,8 @@ If `run.json` lists no connectors, write `{}`.
    kept = re.findall(r"^[ \t]*- \[[ xX]\][^\w\[\n]*(\[#\w+\])", now, re.M)
    lost = [x for x in sorted(set(tags)) if kept.count(x) < tags.count(x)]
    print(len(tags), "open tags before, missing now:", *(lost or ["none"]))
-   print("Open before, without a tag:", *re.findall(r"^[ \t]*- \[ \](?![^\w\[\n]*\[#\w+\]).*", before, re.M), sep="\n")
+   rest = re.findall(r"^[ \t]*- \[ \](?![^\w\[\n]*\[#\w+\]).*", before, re.M)
+   print("Open before, without a tag:", *(rest or ["none"]), sep="\n")
    PY
    ```
 

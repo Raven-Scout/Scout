@@ -349,6 +349,11 @@ def test_the_start_of_the_run_follows_the_previous_list(full: AssembledBriefing,
         ),
         ("- [ ] [#KEPT] **One**\n- [ ] [#KEPT] **Again**\n", "2 open tags before, missing now: [#KEPT]"),
         ("- [ ] [#AFTER] **Eight**\n", "1 open tags before, missing now: none"),
+        ("- [ ] 🔴 [#LOST] **Two**\n- [ ] **[#KEPT] One**\n", "2 open tags before, missing now: [#LOST]"),
+        (
+            "- [ ] [#KEPT] **One**\n- [ ] **Nine** [#AFTER]\n- [x] **Ten**\n",
+            "1 open tags before, missing now: none\nOpen before, without a tag:\n- [ ] **Nine** [#AFTER]",
+        ),
         ("", "0 open tags before, missing now: none"),
     ],
 )
@@ -366,6 +371,8 @@ def test_the_check_before_finish_names_a_dropped_item(tmp_path: Path, previous: 
     text = assemble_briefing(_cfg(tmp_path, set()), plugin_root=PLUGIN_ROOT, out_dir=out, scoutctl=SCOUTCTL).text
     command = textwrap.dedent("   " + _block(text, "### Before You Run Finish").strip())
     done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True, cwd=tmp_path)
+    if "without a tag" not in expected:
+        expected += "\nOpen before, without a tag:\nnone"
     assert done.stdout.strip() == expected
 
 
