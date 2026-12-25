@@ -3932,6 +3932,17 @@ def mcp_check_accounts(
         print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
 
 
+@mcp_app.command("status")
+def mcp_status(as_json: bool = typer.Option(False, "--json", help="Print the servers as versioned JSON.")) -> None:
+    """List the MCP servers running on this machine: port, vault, engine, and whether that is the vault's engine."""
+    import json
+
+    from scout import mcp_handshake
+
+    report = mcp_handshake.running_servers(Path.home())
+    print(json.dumps(report, indent=2) if as_json else mcp_handshake.running_text(report))
+
+
 @mcp_app.command("token")
 def mcp_token(agent: str = typer.Argument(..., help="The agent this token is for: duet, codex, claude-ai...")) -> None:
     """Make a token for one agent. Prints the token (give it to the client) and the hash line the server keeps."""
