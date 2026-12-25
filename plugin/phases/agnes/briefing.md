@@ -143,7 +143,7 @@ runs_in: [agnes]
 
 ## Read the sources
 
-Take the sources in `run.json` one at a time, Linear and GitHub first if you have them. For each, keep a short list of what you found, with a link and a time, and note whether you could read it: `sources.json` needs that at the end. A tool may have a longer name than the one used here, with the connection's name in front, or another name for the same job, such as `ListIssues`: use the one that only reads. A source is `not_connected` only when there is no tool at all for its connection.
+Take the sources in `run.json` one at a time, Linear and GitHub first if you have them. For each, keep a short list of what you found, with a link and a time, and note whether you could read it: `sources.json` needs that at the end. A tool may have a longer name than the one used here, with the connection's name in front, or another name for the same job: use the one that only reads. A source is `not_connected` only when there is no tool at all for its connection.
 
 If `run.json` lists no sources, the briefing comes from the notes alone, and its first line says so.
 
@@ -188,7 +188,7 @@ runs_in: [agnes]
 
 ### {{USER_NAME}}'s Own Linear Activity
 
-What {{USER_NAME}} did in Linear since the last run is the best sign of what is already handled. Find the issues updated in that time with `list_issues`, read their comments with `list_comments`, and keep what {{USER_NAME}} did: created, moved, commented on or edited. If the tools don't show who made a change, write what changed, not that {{USER_NAME}} did it. Give it a block of its own in `briefing.md`, `### Your Linear activity`, one line per issue: its identifier, what {{USER_NAME}} did, where it stands now. If the search worked and found nothing, write `None since <when>`. If Linear could not be read, write that.
+What {{USER_NAME}} did in Linear since the last run is the best sign of what is already handled. Find the issues updated in that time with `ListIssues` or `list_issues`, read their comments with `QueryIssueActivity` or `list_comments`, and keep what {{USER_NAME}} did: created, moved, commented on or edited. If the tools don't show who made a change, write what changed, not that {{USER_NAME}} did it. Give it a block of its own in `briefing.md`, `### Your Linear activity`, one line per issue: its identifier, what {{USER_NAME}} did, where it stands now. If the search worked and found nothing, write `None since <when>`. If Linear could not be read, write that.
 
 Every open issue assigned to {{USER_NAME}} that has a due date is an item on the list, with `due <date>` and the identifier on its `- Refs:` line. Read an issue again just before you write that it is "in review" or "blocked".
 

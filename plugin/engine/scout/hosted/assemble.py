@@ -60,7 +60,7 @@ UNQUOTABLE = re.compile(r'["$`\\\r\n]')  # what a path between double quotes in 
 _VAR = re.compile(r"\{\{(\w+)\}\}")
 _CALL = r"(?:\([^`\n]*\))?"
 # A tool by its first word. The words in the second group also start field names (`read_at`, `label_ids`), so a last
-# part that only a field has doesn't count.
+# part that only a field has doesn't count. The last group is for names like `ListIssues`.
 _TOOL_LIKE = re.compile(
     r"(?<![\w-])(?:"
     r"(?:gcal|list|get|save|send|create|update|delete|fetch|find|respond|suggest|add|remove|trash|upload|download|copy"
@@ -68,7 +68,9 @@ _TOOL_LIKE = re.compile(
     r"|(?:slack|gmail|search|read|pull|query|post|merge|label|unlabel|mark|reply|forward|edit|move|archive|schedule)_"
     r"(?!(?:ids?|at|by|to|to_text|url|key|names?|date|time|type|count|number|only|state|state_status|status"
     r"|channels|user_id|confirmation|\d+)(?!\w))[a-z0-9_]+"
-    r"|issue_(?:read|write)(?!\w))"
+    r"|issue_(?:read|write)(?!\w)"
+    r"|(?:Bulk)?(?:Add|Aggregate|Create|Delete|Describe|Edit|Enable|Extract|Fetch|Find|Get|List|Merge|Pin|Post|Query|Read"
+    r"|Remove|Resolve|Restore|Retire|Retrieve|Save|Search|Send|Set|Share(?!Point)|Submit|Update|Upsert)[A-Z][a-z]\w*)"
 )
 _LAPTOP_ONLY = re.compile(
     r"mcp__\w+|\b(?:ToolSearch|WebSearch|WebFetch|materialize-daily-file|precommit|osascript)\b|(?<![\w-])gh(?![\w-])"

@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from scout.errors import ConfigError
+from scout.hooks.outbound_gate import is_clear_read
 from scout.hosted.assemble import MAX_BYTES, AssembledBriefing, assemble_briefing
 from scout.scripts.bootstrap import BootstrapConfig
 from scout.scripts.phase_assembly import parse_phase_file
@@ -99,6 +100,7 @@ def test_every_tool_the_text_names_is_listed(full: AssembledBriefing) -> None:
     listed |= set(CONNECTORS["agnes_tools"])
     verbs = "list|get|search|read|pull|send|create|update|save|fetch|post"
     named = set(re.findall(rf"`((?:slack|{verbs})_[a-z_]+)", full.text))
+    named |= set(re.findall(r"`((?:List|Get|Query|Retrieve|Search|Create|Update|Post)[A-Z]\w+)", full.text))
     fields = {"linear_own_activity", "post_to_conversation"}
     assert named - fields - listed == set()
     assert listed <= named | {"post_to_conversation"}, "a listed tool the text never names"
@@ -185,6 +187,23 @@ def test_tool_names_carry_their_connection(full: AssembledBriefing) -> None:
         for tool in entry["tools"]:
             for m in re.finditer(rf"`{tool}(?:\([^`\n]*\))?`", full.text):
                 assert full.text[m.end() :].startswith(f" of the {entry['connection']} connection"), m.group(0)
+
+
+def test_linears_tools_are_named_by_both_their_sets_of_names(full: AssembledBriefing) -> None:
+    for new, old in (
+        ("ListIssues", "list_issues"),
+        ("QueryIssueActivity", "list_comments"),
+        ("QueryProjectActivity", "get_status_updates"),
+    ):
+        for name in (new, old):
+            assert f"`{name}` of the Linear connection" in full.text, name
+
+
+def test_every_listed_tool_only_reads() -> None:
+    """By the rule that decides it on the laptop, which knows a read by its first word: that can't tell for
+    ``pull_request_read``, GitHub's one tool for reading a pull request."""
+    listed = {tool for entry in CONNECTORS["connectors"].values() for tool in entry["tools"]}
+    assert {tool for tool in listed if not is_clear_read(f"mcp__connection__{tool}")} == {"pull_request_read"}
 
 
 def test_the_text_says_what_the_finish_step_checks(full: AssembledBriefing) -> None:
@@ -423,6 +442,7 @@ def test_laptop_tools_in_the_owners_rules_are_kept_with_a_warning(tmp_path: Path
         ),
         ("Use the Edit tool and osascript.", "Edit tool, osascript"),
         ("Accept with `respond_to_event`.", "respond_to_event"),
+        ("Use `ListIssues`, then PostComment.", "ListIssues, PostComment"),
         ("Read {{SCOUT_DIR}}/.scout-cache/session-context.json.", ".scout-cache"),
     ],
 )
@@ -435,7 +455,9 @@ def test_every_way_of_writing_a_laptop_tool_in_the_owners_rules_warns(tmp_path: 
 
 def test_ordinary_words_in_the_owners_rules_do_not_warn(tmp_path: Path) -> None:
     _overlay(
-        tmp_path, "Call list_events. Commit to one plan, push back on meetings, materialized views, a tool to edit."
+        tmp_path,
+        "Call list_events. Commit to one plan, push back on meetings, materialized views, a tool to edit.\n"
+        "Look in SharePoint, PostgreSQL, OpenSearch, GitHub and LinkedIn. Listen, Get Ready, Update THIS.",
     )
     assert _assemble(tmp_path, {"calendar"}).warnings == []
 
@@ -498,6 +520,12 @@ _SECTION = "\n---\nphase: core\nname: extra\nslot: action-items\nmode: [briefing
         ("Use `slack_send_message` of the Slack connection.", "slack_send_message"),
         ("Use `merge_pull_request(x)` of the GitHub connection.", "merge_pull_request"),
         ("Look in `shared_with_me`.", "shared_with_me"),
+        ("Call ListIssues now.", "ListIssues"),
+        ("Then `UpdateIssue`.", "UpdateIssue"),
+        ("Then `PostComment(x)` of the Linear connection.", "PostComment"),
+        ("Fetch it with `RetrieveEntities`.", "RetrieveEntities"),
+        ("Ask `GetCurrentUser`.", "GetCurrentUser"),
+        ("Then `BulkUpdateIssue`.", "BulkUpdateIssue"),
         (
             "Call `shared_knowledge_search`, then shared_knowledge_read.",
             "shared_knowledge_read, shared_knowledge_search",
