@@ -145,10 +145,17 @@ def test_a_nested_mapping_under_heartbeat_is_an_unknown_key(tmp_path: Path) -> N
     assert "heartbeat.gaps: unknown key" in issues[0]
 
 
-def test_an_inline_heartbeat_mapping_is_reported(tmp_path: Path) -> None:
-    """The hot-path reader takes block style only; a flow mapping would
-    otherwise be dropped as silently as the original bug."""
-    cfg, issues = load_config_with_issues(_write(tmp_path, "heartbeat: {dreaming_signal_hours: 12}\n"))
+def test_an_inline_mapping_counts_and_is_checked_like_a_block(tmp_path: Path) -> None:
+    text = "off_peak: {start: 22, end: 7}\nheartbeat: {dreaming_signal_hours: 12, min_gap_minutes: -1, gaps: 5}\n"
+    cfg, issues = load_config_with_issues(_write(tmp_path, text))
+    assert cfg == HeartbeatConfig(off_peak_start=22, off_peak_end=7, dreaming_signal_hours=12)
+    assert len(issues) == 2
+    assert "heartbeat.min_gap_minutes: -1 is out of range" in issues[0]
+    assert "heartbeat.gaps: unknown key" in issues[1]
+
+
+def test_a_heartbeat_line_with_no_settings_in_it_is_reported(tmp_path: Path) -> None:
+    cfg, issues = load_config_with_issues(_write(tmp_path, "heartbeat: often\n"))
     assert cfg == HeartbeatConfig()
     assert len(issues) == 1
     assert "heartbeat: write one key per line" in issues[0]

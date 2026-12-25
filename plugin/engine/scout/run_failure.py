@@ -115,6 +115,13 @@ NETWORK_SEEN_PATTERN = (
     r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
 )
 GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock|refs/heads/\S+\.lock"
+# What no further session can get past, the CLI's own words: the turn cap, a prompt over the model's window, a model
+# that doesn't exist or isn't open to the account (an account out of credit is a limit: LIMIT_PATTERN). Named only
+# (``unknown``, no retry, as before), so that a run with commits isn't resumed into it (scout.run_resume).
+PERMANENT_PATTERN = (
+    r"Reached max turns|prompt is too long|issue with the selected model"
+    r"|not_found_error.{0,80}\bmodel\b"
+)
 # Another runtime's CLI words its limits its own way. Its adapter names the ones it knows; this only labels the rest.
 OTHER_RATE_LIMIT_PATTERN = (
     r"rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit"
@@ -178,6 +185,7 @@ def claude_rules() -> tuple[Rule, ...]:
         Rule("network", True, "network", NETWORK_RETRY_PATTERN),
         _LIMIT_RULE,
         *_NAMED_ONLY,
+        _PERMANENT_RULE,
     )
 
 
@@ -189,9 +197,12 @@ _NAMED_ONLY = (
 _LIMIT_RULE = Rule(
     "rate_limited", False, "not_retryable", LIMIT_PATTERN, ignore_case=True, unless=NETWORK_RETRY_PATTERN
 )
+# Last in every list: it names only what nothing before it does, so no verdict moves.
+_PERMANENT_RULE = Rule("unknown", False, "permanent", PERMANENT_PATTERN, ignore_case=True)
 _OTHER_NAMED_ONLY = (
     *_NAMED_ONLY,
     Rule("rate_limited", False, "not_retryable", OTHER_RATE_LIMIT_PATTERN, ignore_case=True),
+    _PERMANENT_RULE,
 )
 _UNKNOWN = Verdict("unknown", False, "not_retryable")
 # The engine didn't answer when the attempt failed, so it was neither named nor retried. run-outcome.sh writes the same
@@ -227,7 +238,8 @@ def _judge_other_runtime(runtime: str, lines: Sequence[str], exit_code: int) -> 
     if failure.kind is FailureKind.TRANSIENT:
         return Verdict("network", True, "network", (failure.detail or "")[:300] or None)
     if failure.kind is FailureKind.AUTH:
-        return _UNKNOWN
+        # Still unknown and not retried; the why says the CLI couldn't sign in, so that it isn't resumed either.
+        return Verdict("unknown", False, "runtime_login", (failure.detail or "")[:300] or None)
     # Not its stream-json events (lines that open with "{"): they carry the model's text.
     return _first(_OTHER_NAMED_ONLY, [ln for ln in lines if not ln.lstrip().startswith("{")], exit_code) or _UNKNOWN
 
@@ -293,7 +305,8 @@ RETRY_BANNER = "=== Claude retry attempt "
 # is written once the last session has exited, so no session's output comes after it.
 _ENDING_RE = re.compile(
     r"^=== (?:(?P<why>Authentication failure \(HTTP 401/403\)|Claude usage limit|Budget spent|Engine gave no answer"
-    r"|Failure not classified as transient) \u2014 no retry \(exit (?P<code>\d+)\)"
+    r"|Failure not classified as transient|Resumed once already|No resume prompt)"
+    r" \u2014 no retry \(exit (?P<code>\d+)\)"
     r"|Retry exhausted: \d+ attempts, last exit (?P<last>\d+)) ===$"
 )
 

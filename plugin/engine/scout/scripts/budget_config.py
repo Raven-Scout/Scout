@@ -18,8 +18,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from scout import paths, safe_write
-from scout.scripts.budget_check import CONFIG_BOUNDS, BudgetConfig, load_config_with_source
+from scout.scripts._config_scan import section_end, top_level_key
+from scout.scripts.budget_check import CONFIG_BOUNDS, config_from_text, load_config_with_source
+from scout.yaml_safe import load_yaml
 
 # Dataclass field name -> canonical YAML key under `budget:`.
 FIELD_TO_YAML_KEY = {
@@ -90,8 +94,7 @@ class BudgetWriteError(Exception):
 
 
 _BLOCK_HEADER = "budget:"
-_TOP_LEVEL_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*:")
-_INDENTED_KEY_RE = re.compile(r"^(\s+)([A-Za-z_][A-Za-z0-9_]*)\s*:")
+_INDENTED_KEY_RE = re.compile(r"""^(\s+)(["']?)([A-Za-z_][A-Za-z0-9_]*)\2\s*:""")
 _APPENDED_BLOCK_COMMENT = (
     "# Budget gating for scheduled runs — inspect with `scoutctl budget show`.\n"
     "# Written by `scoutctl budget set`; safe to edit by hand.\n"
@@ -124,55 +127,79 @@ def _fmt(value: float | int) -> str:
 
 
 def _find_block_start(lines: list[str]) -> int | None:
-    """Index of the top-level ``budget:`` header line, or None.
+    """Index of the line that opens the top-level ``budget:`` key, or None.
 
     Matched at zero indent only — a `budget:` key nested under some other
-    subtree is a different key, the same rule the read-side scanner follows.
+    subtree is a different key, the same rule the read-side scanner follows. The
+    last one when the file has several: that is the one every reader takes.
     """
+    found = None
     for i, line in enumerate(lines):
-        if line.rstrip() == _BLOCK_HEADER and not line.startswith((" ", "\t")):
-            return i
-    return None
+        if (opened := top_level_key(line)) and opened[0] == "budget":
+            found = i
+    return found
 
 
 def _find_block_end(lines: list[str], start: int) -> int:
     """Index one past the block's last content line.
 
-    The block ends where the next top-level key opens (or at EOF). Trailing
-    blank lines are excluded so an inserted key lands beside its siblings
-    rather than after the blank separator.
+    Blank lines and left-margin comments before the next top-level key are
+    excluded, so an inserted key lands beside its siblings.
     """
-    end = len(lines)
-    for i in range(start + 1, len(lines)):
-        if _TOP_LEVEL_KEY_RE.match(lines[i]):
-            end = i
-            break
-    while end > start + 1 and not lines[end - 1].strip():
+    end = section_end(lines, start)
+    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1][0] == "#"):
         end -= 1
     return end
 
 
 def _block_indent(lines: list[str], start: int, end: int) -> str:
-    for i in range(start + 1, end):
-        if match := _INDENTED_KEY_RE.match(lines[i]):
-            return match.group(1)
+    """The indent of the block's own keys: its first content line's."""
+    for line in lines[start + 1 : end]:
+        content = line.lstrip()
+        if content and content[0] != "#":
+            return line[: len(line) - len(content)]
     return "  "
 
 
+def _expand_inline(lines: list[str], start: int) -> list[str]:
+    """``lines`` with a ``budget: {…}`` written as a block, one key per line, holding the same values.
+
+    Only a plain mapping (or nothing) is rewritten; a comment after it stays. Raises :class:`BudgetWriteError` for
+    anything else, which has no key this writer could change.
+    """
+    refuse = BudgetWriteError(
+        "the `budget:` line in scout-config.yaml can't be edited safely, so nothing was written. "
+        "Put each budget setting on its own line under `budget:`, then try again"
+    )
+    chunk = "".join(lines[start : section_end(lines, start)])
+    try:
+        root = yaml.compose(chunk, Loader=yaml.SafeLoader)
+        held = load_yaml(chunk)["budget"]
+    except (yaml.YAMLError, RecursionError) as e:
+        raise refuse from e
+    if not isinstance(root, yaml.MappingNode) or not isinstance(held, dict | None):
+        raise refuse
+    mark = root.value[0][1].end_mark
+    last = start + mark.line
+    rest = lines[last][mark.column :].strip() if last < len(lines) else ""
+    if rest and not rest.startswith("#"):
+        raise refuse
+    header = f"{_BLOCK_HEADER}  {rest}\n" if rest else f"{_BLOCK_HEADER}\n"
+    body = yaml.safe_dump(held, sort_keys=False, allow_unicode=True) if held else ""
+    return [*lines[:start], header, *(f"  {line}" for line in body.splitlines(keepends=True)), *lines[last + 1 :]]
+
+
 def _append_block(text: str, yaml_updates: dict[str, float | int]) -> str:
-    """Append a complete ``budget:`` block, defaulting the unspecified knobs.
+    """Append a complete ``budget:`` block, filling the unspecified knobs with the values in effect.
 
     Writing all four rather than only what was passed means the file states the
     whole gate, so the next reader (human or `budget show`) sees the real
-    configuration instead of a partial override plus invisible defaults.
+    configuration instead of a partial override plus invisible defaults. A value
+    an older `plan:`/`thresholds:` block sets is carried over: this block wins
+    over those, so a default here would silently undo it.
     """
-    defaults = BudgetConfig()
-    complete: dict[str, float | int] = {
-        "daily_usd": defaults.daily_budget_usd,
-        "window_hours": defaults.window_hours,
-        "skip_at_pct": defaults.skip_threshold_pct,
-        "failure_backoff_minutes": defaults.failure_backoff_min,
-    }
+    config, _ = config_from_text(text)
+    complete: dict[str, float | int] = {key: getattr(config, field) for field, key in FIELD_TO_YAML_KEY.items()}
     complete.update(yaml_updates)
     body = "".join(f"  {key}: {_fmt(value)}\n" for key, value in complete.items())
     prefix = text if not text or text.endswith("\n") else text + "\n"
@@ -184,8 +211,8 @@ def apply_updates(text: str, updates: dict[str, float | int]) -> str:
 
     Only the scalar lines for keys in ``updates`` are rewritten. Every other byte
     — other subtrees, comments, blank lines, the trailing-newline convention —
-    is preserved. Pure: no filesystem, so the byte-preservation guarantee is
-    testable directly.
+    is preserved, except that a ``budget: {…}`` on one line becomes a block. Pure:
+    no filesystem, so the byte-preservation guarantee is testable directly.
     """
     yaml_updates = {FIELD_TO_YAML_KEY[field]: value for field, value in updates.items()}
     lines = text.splitlines(keepends=True)
@@ -193,22 +220,54 @@ def apply_updates(text: str, updates: dict[str, float | int]) -> str:
     start = _find_block_start(lines)
     if start is None:
         return _append_block(text, yaml_updates)
+    if (opened := top_level_key(lines[start])) and opened[1]:
+        lines = _expand_inline(lines, start)
 
     end = _find_block_end(lines, start)
+    block_indent = _block_indent(lines, start, end)
     remaining = dict(yaml_updates)
     for i in range(start + 1, end):
         match = _INDENTED_KEY_RE.match(lines[i])
-        if match is None or match.group(2) not in remaining:
+        # A key at another indent belongs to a block inside this one.
+        if match is None or match.group(1) != block_indent or match.group(3) not in yaml_updates:
             continue
-        indent, key = match.group(1), match.group(2)
+        key = match.group(3)
+        remaining.pop(key, None)
         newline = "\n" if lines[i].endswith("\n") else ""
-        lines[i] = f"{indent}{key}: {_fmt(remaining.pop(key))}{newline}"
+        lines[i] = f"{block_indent}{key}: {_fmt(yaml_updates[key])}{newline}"
 
     if remaining:
-        indent = _block_indent(lines, start, end)
-        lines[end:end] = [f"{indent}{key}: {_fmt(value)}\n" for key, value in remaining.items()]
+        if not lines[end - 1].endswith("\n"):
+            lines[end - 1] += "\n"
+        lines[end:end] = [f"{block_indent}{key}: {_fmt(value)}\n" for key, value in remaining.items()]
 
     return "".join(lines)
+
+
+def _check_edit(before: str, after: str, updates: dict[str, float | int]) -> None:
+    """Raise :class:`BudgetWriteError` unless the gate reads every update back from ``after`` and nothing else in the
+    file changed. A file that isn't valid YAML to begin with gets the first check only."""
+    config, _ = config_from_text(after)
+    wrong = [FIELD_TO_YAML_KEY[field] for field, value in updates.items() if getattr(config, field) != value]
+    if not wrong:
+        try:
+            old = load_yaml(before) or {}
+        except yaml.YAMLError:
+            return
+        try:
+            new = load_yaml(after)
+        except yaml.YAMLError:
+            new = None
+        if isinstance(old, dict) and isinstance(new, dict):
+            named = {FIELD_TO_YAML_KEY[field]: value for field, value in updates.items()}
+            old_budget, new_budget = old.pop("budget", None) or {}, new.pop("budget", None) or {}
+            if old == new and new_budget == {**new_budget, **old_budget, **named}:
+                return
+    raise BudgetWriteError(
+        "scout-config.yaml is written in a way this command can't edit safely"
+        + (f" (the budget check wouldn't use the new {', '.join(wrong)})" if wrong else "")
+        + ", so nothing was written. Put each budget setting on its own line under `budget:`, then try again"
+    )
 
 
 def _mtime_ns(path: Path) -> int | None:
@@ -245,6 +304,7 @@ def write_budget(
         mtime_at_read = _mtime_ns(config_path)
 
         updated = apply_updates(text, updates)
+        _check_edit(text, updated, updates)
         if updated == text:
             return show_payload(target)
 

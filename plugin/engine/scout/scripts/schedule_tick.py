@@ -116,7 +116,8 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 # budget check's backoff (``_budget_backoff``). A cap the owner set (cost_cap, token_cap) is never
 # re-offered, nor is a budget skip from a runner that recorded no reason. A run that did start a
 # session, or that only a person can unblock (an expired login, the gates, the sandbox), is not
-# offered again.
+# offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
+# first attempt had a session, and a new run would start from the top and redo those commits.
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
@@ -493,6 +494,8 @@ def _clears_at(
     with no reset for twice the backoff, a recent failure for the backoff. A cost cap, a token cap
     or no reason (an older runner) is final.
     """
+    if row.resumed:
+        return None
     if row.outcome in REOFFER_SKIPS or (row.outcome == "failed" and row.failure_class in REOFFER_FAILURES):
         return row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
@@ -511,7 +514,8 @@ def _clears_at(
 def _ended_as(row: OutcomeRow) -> str:
     """How ``row`` ended, in the ledger's words."""
     if row.outcome == "failed" and row.failure_class:
-        return f"failed ({row.failure_class})"
+        resumed = ", after it was resumed from its commits" if row.resumed else ""
+        return f"failed ({row.failure_class}{resumed})"
     return row.outcome
 
 
