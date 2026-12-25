@@ -214,9 +214,10 @@ def test_a_vault_the_run_cannot_use_is_refused(vault: Path, tmp_path: Path, name
     "name", ["one connector instead of a list", "an unusable local-only list", "privacy that is text"]
 )
 def test_a_wrong_setting_is_refused_however_much_else_is_wrong(vault: Path, tmp_path: Path, name: str) -> None:
-    """The typed config lists only the first 50 problems."""
-    with (vault / "scout-config.yaml").open("a", encoding="utf-8") as config:
-        config.write("".join(f"unknown_{n}: x\n" for n in range(60)))
+    """The typed config's list of problems is cut after the first 49, so here the wrong setting isn't on it."""
+    config = vault / "scout-config.yaml"
+    unknown = "".join(f"unknown_{n}: x\n" for n in range(60))
+    config.write_text(unknown + config.read_text(encoding="utf-8"), encoding="utf-8")
     test_a_vault_the_run_cannot_use_is_refused(vault, tmp_path, name)
 
 
