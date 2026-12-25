@@ -577,6 +577,8 @@ def flagged_writes(root: Path) -> list[tuple[str, int]]:
 _TMP = "a fresh temp directory of its own (mkdtemp / TemporaryDirectory): nothing else can name it"
 _RELEASE = "release tooling: writes this repo's checkout at a maintainer's command, never in a run or the tick"
 REVIEWED: dict[str, str] = {
+    "scout/agent_runtimes/agy_probe.py::_run_session::open": _TMP,
+    "scout/agent_runtimes/agy_probe.py::_run_session::write_text": _TMP,
     "scout/agent_runtimes/gate_probe.py::_fixture_vault::write_text": _TMP,
     "scout/delegate_inbox_sync.py::_op_result::write_text": _TMP,  # a fresh TemporaryDirectory, 0700
     "scout/delegate_inbox_sync.py::_op_result::shutil.copyfile": _TMP,
@@ -620,6 +622,7 @@ REVIEWED: dict[str, str] = {
     "scout/scripts/release_ci.py::check::write_text": _RELEASE,  # ci-summary.md beside release.sh's release notes
     "scout/scripts/release_notes.py::main::write_text": _RELEASE,
     "scout/scripts/schedule_snapshot.py::write_snapshot::write_text": _RELEASE,
+    "scout/scripts/verified_runtimes.py::main::write_text": _RELEASE,
     "scout/scripts/versioning.py::set_version::write_text": _RELEASE,
 }
 

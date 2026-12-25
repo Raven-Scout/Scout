@@ -860,6 +860,7 @@ def test_cli_agent_runtime_probe_flags(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(hook_paths, "account_home", lambda: tmp_path / "account_home")
 
     # Hidden --real-login -> exit 3, not_implemented.
+    monkeypatch.delenv("CI", raising=False)  # set in CI, where the real-login probe refuses first
     rl = CliRunner().invoke(
         app, ["agent-runtime", "probe", "antigravity", "--bin", str(stub), "--real-login", "--json"]
     )
