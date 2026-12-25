@@ -394,15 +394,20 @@ class Accepting:
     ) -> str | None:
         """Write ``after`` at ``rel`` (unless ``saved`` says the change is written already), commit it with the
         trailers, and record ``entry`` as this item's decision. The intent goes first, so a crash anywhere after it
-        is settled by the next review (:func:`scout.delegate_records.reconcile`)."""
+        is settled by the next review or sync (:func:`scout.delegate_records.reconcile`)."""
         written = saved is not None
         saved = saved if saved is not None else da._snapshot(self.vault, [rel])
         full = {**entry, "landing": landing, "at": di._stamp(self.when)}
         if self.batch is not None:
             full["batch"] = self.batch
         ulid = proposal.id
-        records_mod.open_intent(self.vault, self.records, ulid, rel=rel, before=saved[self.vault / rel], after=after,
-                                entry=full, when=self.when)  # fmt: skip
+        try:
+            records_mod.open_intent(self.vault, self.records, ulid, rel=rel, before=saved[self.vault / rel],
+                                    after=after, entry=full, when=self.when)  # fmt: skip
+        except Exception:  # not recorded, so nothing may stay written
+            self.records.intents.pop(ulid, None)
+            _put_back(self.vault, saved)
+            raise
         if not written:
             da._write_bytes(self.vault / rel, after)
         message = records_mod.message(subject, proposal, landing, self.batch)
@@ -743,18 +748,22 @@ def revert_document(
     di.save_state(vault, state)
 
 
+def _put_back(vault: Path, saved: Mapping[Path, bytes | None]) -> None:
+    for path, data in saved.items():
+        if da._read_plain(vault, str(path.relative_to(vault))) != data:
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                da._write_bytes(path, data)
+
+
 def _run_on_task(ctx: Accepting, rel: str, tag: str, run: Callable[[], object], what: str) -> dict[Path, bytes | None]:
     """Run an action-items command on ``rel``; what the files held before. One that fails is put back whole."""
     saved = da._snapshot(ctx.vault, [rel, da.ID_MAP_REL])
     try:
         run()
     except Exception as e:
-        for path, data in saved.items():  # put back whatever it half-wrote
-            if da._read_plain(ctx.vault, str(path.relative_to(ctx.vault))) != data:
-                if data is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    da._write_bytes(path, data)
+        _put_back(ctx.vault, saved)  # whatever it half-wrote
         raise RepoSyncError("refused", f"refused: {what} on [#{tag}] couldn't be made ({type(e).__name__})") from e
     return saved
 

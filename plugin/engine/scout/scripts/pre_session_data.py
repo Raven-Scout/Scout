@@ -149,7 +149,7 @@ class SessionContext:
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
     # And what the owner accepted in `inbox review` today or yesterday, with "review": true:
-    # {"delegate", "landing", "path", "subject", "batch", "commit", "ulid", "at"}.
+    # {"delegate", "landing", "path", "visibility", "subject", "batch", "commit", "ulid", "at"}.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
     # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
     # may not read the notes, nor be told what they are about.
@@ -655,6 +655,11 @@ def get_delegate_changes(scout_dir: Path, day: date) -> list[dict[str, Any]]:
             elif entry.get("outcome") == "accepted" and _decided_on(scout_dir, entry.get("at")) in (since, day):
                 landing = {"landing": _landing(entry), "path": _path(entry), "subject": entry.get("subject")}
                 rows.append({**row, "review": True, **landing, "batch": entry.get("batch")})
+    reviewed = sorted({str(r["path"]) for r in rows if r.get("path")})
+    labels = visibility_map(scout_dir, "autonomous", reviewed, who="pre-session-data") if reviewed else {}
+    for r in rows:
+        if r.get("review"):
+            r["visibility"] = labels.get(str(r["path"]), "private")
     return rows
 
 

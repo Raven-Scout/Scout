@@ -7,7 +7,7 @@ entry carries its ``batch``. This file is the index beside it, and holds what an
 
 - ``batches``: each bulk step, with its filter, its digest, its items and what came of each;
 - ``intents``: an accept that is about to commit (:func:`open_intent`), so a crash between the commit and the state
-  save is noticed and put right (:func:`reconcile`);
+  save is noticed and put right (:func:`reconcile`) by the next review or inbox sync;
 - ``strays``: commits that said they accepted a proposal and failed that check, for health;
 - ``warm``: when each delegate's items were first past the warm-up (:mod:`scout.delegate_holds`).
 
@@ -52,6 +52,9 @@ STRAYS_KEPT = dt.timedelta(days=30)
 MAX_STRAYS = 20
 SEARCHED = 200  # commits looked at for a leftover intent's commit
 TRAILER = "Scout-Proposal"
+# What the owner (or a limit they set) decided, or apply wrote. Any other outcome is apply's note on an item it
+# couldn't apply, such as ``stale``: it says nothing about an accept that had committed already.
+DECIDED = frozenset({"accepted", "applied", "rejected", "reverted", "expired"})
 
 
 @dataclass
@@ -120,11 +123,17 @@ def save(vault: Path, records: Records) -> None:
         os.close(dir_fd)
 
 
+def recent_strays(records: Records, when: dt.datetime) -> list[dict[str, str]]:
+    """The strays health still shows. Read this way because nothing may rewrite the file for months."""
+    old = di._stamp(when - STRAYS_KEPT)
+    return [s for s in records.strays if s.get("at", "") >= old]
+
+
 def prune(records: Records, when: dt.datetime) -> None:
     """Forget batches and strays past their time (in memory; the caller saves)."""
-    old, older = di._stamp(when - STRAYS_KEPT), di._stamp(when - KEPT)
+    older = di._stamp(when - KEPT)
     records.batches = {k: b for k, b in records.batches.items() if str(b.get("at", "")) >= older}
-    records.strays = [s for s in records.strays if s.get("at", "") >= old]
+    records.strays = recent_strays(records, when)
 
 
 def sha256(data: bytes) -> str:
@@ -215,7 +224,7 @@ def reconcile(vault: Path, state: di.InboxState, records: Records, when: dt.date
         for ulid, intent in sorted(records.intents.items()):
             owners = [d for d, t in state.taken.items() if ulid in t]
             applied = state.applied.setdefault(owners[0], {}) if len(owners) == 1 else {}
-            if len(owners) != 1 or (applied.get(ulid) or {}).get("outcome") not in (None, "held", "limited"):
+            if len(owners) != 1 or (applied.get(ulid) or {}).get("outcome") in DECIDED:
                 del records.intents[ulid]  # decided: only the intent's own removal was lost
                 continue
             since = int(dt.datetime.fromisoformat(intent["at"]).timestamp())

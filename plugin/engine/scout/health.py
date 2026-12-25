@@ -2259,13 +2259,13 @@ def _waiting_words(box: Mapping[str, Any]) -> str:
     return words
 
 
-def _stray_findings(vault: Path) -> list[Finding]:
+def _stray_findings(vault: Path, now: datetime) -> list[Finding]:
     """A commit that says it accepted a proposal, which Scout's own record of that accept doesn't match."""
-    from scout.delegate_records import load
+    from scout.delegate_records import load, recent_strays
     from scout.repo_sync import RepoSyncError
 
     try:
-        strays = load(vault).strays
+        strays = recent_strays(load(vault), now)
     except RepoSyncError as e:
         return [
             Finding(
@@ -2324,7 +2324,7 @@ def delegate_inbox_findings(
             )
         ]
     now = now or datetime.now(UTC)
-    found = _stray_findings(vault)
+    found = _stray_findings(vault, now)
     for key, box in inboxes.items():
         if box["last_error"]:
             found.append(

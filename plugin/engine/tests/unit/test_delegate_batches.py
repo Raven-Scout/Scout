@@ -20,6 +20,7 @@ from scout import delegate_apply as da
 from scout import delegate_batches as db
 from scout import delegate_holds as dh
 from scout import delegate_inbox as di
+from scout import delegate_inbox_sync as dis
 from scout import delegate_proposals as dp
 from scout import delegate_records as rec
 from scout import delegate_review as dr
@@ -513,6 +514,82 @@ def test_a_commit_that_only_looks_like_the_accept_settles_nothing(warm: Path, mo
     assert "3 commits" in found.summary and other[:12] in found.summary
 
 
+def _sync(v: Path, now: dt.datetime | None = None) -> dis.SyncResult:
+    offline = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network"))  # noqa: E731
+    return dis.sync(v, gh=offline, commit=_git_commit, now=now)
+
+
+def test_a_sync_the_next_day_settles_a_crashed_accept_before_apply_calls_it_stale(
+    warm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ulid = _limited(warm)
+    before = _daily(warm)
+    _crash_after_commit(warm, ulid, monkeypatch)
+    monkeypatch.setattr(da, "_today", lambda _v: "2026-11-20")
+    _sync(warm)
+    assert _entry(warm, ulid)["outcome"] == "applied" and rec.load(warm).intents == {}
+    assert _undo(warm, ulid=ulid).outcomes == {ulid: "reverted"} and _daily(warm) == before
+
+
+def test_an_apply_by_hand_after_a_crash_doesnt_lose_the_accept(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ulid = _limited(warm)
+    _crash_after_commit(warm, ulid, monkeypatch)
+    monkeypatch.setattr(da, "_today", lambda _v: "2026-11-20")
+    da.apply(warm, D)
+    assert _entry(warm, ulid)["outcome"] == "stale"
+    other = _obs(warm, "One.")
+    dr.accept(warm, other, confirm=other)
+    assert _entry(warm, ulid)["outcome"] == "applied" and rec.load(warm).strays == []
+
+
+def test_a_sync_puts_back_what_a_crash_before_the_commit_left(warm: Path) -> None:
+    ulid = _obs(warm, "One.")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(da, "_commit_change", lambda *_a: (_ for _ in ()).throw(_Crash()))
+        with pytest.raises(_Crash):
+            dr.accept(warm, ulid, confirm=ulid)
+    assert (warm / dr.note_rel(D, ulid)).exists()
+    _sync(warm)
+    assert not (warm / dr.note_rel(D, ulid)).exists() and [i.ulid for i in dr.review(warm)] == [ulid]
+
+
+@pytest.mark.parametrize("limit", [True, False])
+def test_a_damaged_record_is_a_note_and_the_sync_still_applies(warm: Path, limit: bool) -> None:
+    if limit:
+        delegate_expiry.set_limit(warm, D, 30, {})
+    rec.save(warm, rec.Records())
+    path = warm / rec.REL
+    path.write_text(path.read_text(encoding="utf-8").replace('"warm": {}', '"warm": {"x": "y"}'), encoding="utf-8")
+    ulid = _op(warm, "mark-done", "AB12").id
+    r = _sync(warm)
+    assert any("inbox_batches_unverified" in n for n in r.notes) and _entry(warm, ulid)["outcome"] == "applied"
+
+
+@pytest.mark.parametrize("make", [_held_comment, _limited])
+def test_a_change_that_cant_be_recorded_is_put_back(
+    warm: Path, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], str]
+) -> None:
+    ulid, before, head = make(warm), _daily(warm), git(warm, "rev-parse", "HEAD")
+    with monkeypatch.context() as mp:
+        mp.setattr(rec, "save", lambda *_a: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError):
+            dr.accept(warm, ulid, confirm=ulid)
+    assert _daily(warm) == before and git(warm, "rev-parse", "HEAD") == head
+    assert git(warm, "status", "--porcelain", "--", "action-items").strip() == ""
+    assert dr.accept(warm, ulid, confirm=ulid).outcome in ("accepted", "applied")
+
+
+def test_health_stops_naming_an_old_stray(warm: Path) -> None:
+    from scout import health
+
+    now = dt.datetime.now(dt.UTC)
+    ages = ((1, "a" * 40), (31, "b" * 40))
+    strays = [{"ulid": "x", "commit": c, "at": di._stamp(now - dt.timedelta(days=d))} for d, c in ages]
+    rec.save(warm, rec.Records(strays=strays))
+    (found,) = [f for f in health.delegate_inbox_findings(warm, env={}) if f.id == "delegate.inbox_stray"]
+    assert "a" * 12 in found.summary and "b" * 12 not in found.summary
+
+
 def test_a_batch_cut_short_reads_as_interrupted(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     a, b = sorted([_obs(warm, "One."), _obs(warm, "Two.")])
     real = dr.accept_one
@@ -831,8 +908,6 @@ def test_only_the_owner_sets_a_limit_and_a_broken_record_expires_nothing(warm: P
 
 
 def test_the_sync_expires(warm: Path) -> None:
-    from scout import delegate_inbox_sync as dis
-
     delegate_expiry.set_limit(warm, D, 30, {})
     ulid = _obs(warm, "One.")
     _age(warm, ulid, 31)
@@ -845,7 +920,6 @@ def test_the_sync_expires(warm: Path) -> None:
 
 
 def test_health_names_what_waits_and_how_much_goes_together(warm: Path) -> None:
-    from scout import delegate_inbox_sync as dis
     from scout import health
 
     ulids = [_obs(warm, "One."), _obs(warm, "Two."), _obs(warm, "Look\u00a0here."), _held_comment(warm)]
@@ -868,7 +942,9 @@ def test_a_run_is_told_what_the_owner_accepted_never_the_text(warm: Path) -> Non
     for day in (today, today + dt.timedelta(days=1)):
         (row,) = psd.get_delegate_changes(warm, day)
         assert row["review"] is True and row["batch"] == r.batch and row["path"] == dr.note_rel(D, ulid)
-        assert row["landing"] == "private_note" and "secret plan" not in json.dumps(row)
+        assert (
+            row["landing"] == "private_note" and row["visibility"] == "private" and "secret plan" not in json.dumps(row)
+        )
     assert psd.get_delegate_changes(warm, today + dt.timedelta(days=2)) == []
     _undo(warm, batch=r.batch)
     assert psd.get_delegate_changes(warm, today) == []
