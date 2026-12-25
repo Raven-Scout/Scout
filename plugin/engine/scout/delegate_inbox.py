@@ -101,6 +101,7 @@ TAKEN_KEPT = dt.timedelta(days=90)  # how long the signed record keeps a taken p
 REFUSED_KEPT = 100  # the last refusals kept per delegate, by reason and a hash of the path
 GIT_TIMEOUT = 120  # seconds for one git call in a pull
 FILE_LIMIT = 64 * 1024 * 1024  # RLIMIT_FSIZE for git in a pull: no file it writes grows past this
+FROM_MEMORY = "memory"  # a taken record's "from": Scout made it here from a copy it had sent (take_local)
 REMOVAL_MESSAGE = "Scout: took proposals from the inbox\n"
 SCOUT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Scout",
@@ -181,7 +182,8 @@ class InboxLink:
 class InboxState:
     """Everything signed in :data:`STATE_REL`.
 
-    ``taken``: ``{delegate: {ULID: {"mac": HMAC of the proposal's bytes, "at": when}}}``.
+    ``taken``: ``{delegate: {ULID: {"mac": HMAC of the proposal's bytes, "at": when}}}``, with
+    ``"from": "memory"`` on one :func:`take_local` made.
     ``refused``: ``{delegate: [{"entry": hash of the path, "code", "at"}, …]}``, the last :data:`REFUSED_KEPT`.
     ``applied``: what ``inbox apply`` did, with each line's prior state for ``inbox revert`` (V4a2).
     """
@@ -1259,6 +1261,48 @@ def ledger(vault: Path, delegate: str) -> set[str]:
 
 def copy_path(vault: Path, delegate: str, ulid: str) -> Path:
     return vault.joinpath(*INBOX_DIR, delegate, f"{ulid}.json")
+
+
+# ----- proposals made on this computer ------------------------------------------------------------
+
+
+def take_local(
+    vault: Path,
+    delegate: str,
+    proposals: Sequence[dp.Proposal],
+    *,
+    withdraw: Collection[str] = (),
+    now: dt.datetime | None = None,
+) -> set[str]:
+    """Put ``proposals`` Scout made here from ``delegate``'s own files (``scoutctl memory import``) in the review the
+    owner reads, recorded and copied as a pull does. No inbox need be linked, and the pull's marks (its newest id, its
+    daily count, the ledger that keeps another computer from taking a proposal twice) are left alone: none of these
+    was ever in an inbox. ``withdraw`` takes back earlier ones that still wait; returns those it took back."""
+    vault = vault.resolve()
+    at = _stamp(now or _now())
+    with locked(vault):
+        state = load_state(vault)
+        taken, applied = state.taken.setdefault(delegate, {}), state.applied.get(delegate, {})
+        gone = {u for u in withdraw if u in taken and u not in applied}
+        if not proposals and not gone:
+            return gone
+        ensure_ignored(vault)  # no link did it before
+        _ensure_copies_ignored(vault)
+        fd = _open_folder(vault, (*INBOX_DIR, delegate))  # opened first: if it isn't safe, nothing is recorded
+        try:
+            for ulid in gone:
+                del taken[ulid]
+            for p in proposals:
+                taken[p.id] = {"mac": proposal_mac(delegate, p.id, p.to_bytes()), "at": at, "from": FROM_MEMORY}
+            save_state(vault, state)
+            for ulid in gone:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(f"{ulid}.json", dir_fd=fd)
+            for p in proposals:
+                _write_new(fd, f"{p.id}.json", p.to_bytes())
+        finally:
+            os.close(fd)
+    return gone
 
 
 # ----- pull ------------------------------------------------------------------------------------

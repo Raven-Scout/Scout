@@ -816,14 +816,16 @@ def _accept_note_edit(
         raise _refuse("the note isn't UTF-8 text", rel) from e
     seen = da._Seen(vault, delegate)
     mirrored = [p.stdout for c in seen.commits if (p := git(vault, "show", f"{c}:{rel}", check=False)).returncode == 0]
-    if not mirrored:
+    # Scout made this one from the copy it had sent the agent, and checked it against that copy (signed record).
+    from_copy = state.taken[delegate][ulid].get("from") == di.FROM_MEMORY
+    if not mirrored and not from_copy:
         raise _refuse(f"{delegate}'s mirror never showed this note", rel)
     scanner, visible = seen._load()
     if rel not in visible:
         raise _refuse(f"the note isn't visible to {delegate} any more", rel)
     redacted = dm.redact_lines(text, scanner, markdown=True, rel=rel)
     for n, edit in enumerate(edits, 1):
-        if not any(edit["old"] in m for m in mirrored):
+        if not from_copy and not any(edit["old"] in m for m in mirrored):
             raise _refuse(f"edit {n}'s old text wasn't in what {delegate}'s mirror showed", rel)
         if redacted is None or edit["old"] not in redacted[0]:
             raise _refuse(f"edit {n}'s old text isn't in what {delegate} would see now", rel)

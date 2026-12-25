@@ -9,6 +9,7 @@ note that stopped being visible leaves before anything new is written), then cha
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -24,6 +25,8 @@ class Binding:
     delegate: str
     folder: str
     bound_at: str
+    kind: str = "folder"  # or "letta" (:mod:`scout.memory_stores.letta`)
+    hosted: bool = False  # the owner said its text may go to another computer
 
     @property
     def audience(self) -> str:
@@ -35,6 +38,7 @@ class Capabilities:
     """What the sync has to do differently for this store."""
 
     facts: bool  # keeps a fact as a record of its own; without it, facts are lines in the entity they are about
+    keeps_history: bool = False  # a deleted record can still be found in the store's own history
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,9 @@ class MemoryStore(Protocol):
     def from_record(self, record: MemoryRecord) -> StoreWrite:
         """``record`` as this store keeps it. Pure: the same record always gives the same write."""
 
+    def index(self, held: Sequence[tuple[MemoryRecord, StoreWrite]]) -> list[StoreWrite]:
+        """What the store writes about all it will hold, besides the records themselves. Pure, as ``from_record``."""
+
     def digest(self, ref: str) -> str | None:
         """The digest of what the store holds at ``ref`` now, "" when it can't be read as Scout wrote it, None when
         nothing is there."""
@@ -74,3 +81,6 @@ class MemoryStore(Protocol):
 
     def delete(self, ref: str) -> None:
         """Remove ``ref`` for good. Nothing there is not an error."""
+
+    def finish(self, refs: Collection[str]) -> None:
+        """Called once everything is written and deleted: ``refs`` is what Scout keeps there now."""

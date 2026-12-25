@@ -55,8 +55,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     commit_files(v, "list delegates")
     privacy_migrate.accept(v)
 
-    def commit(vault: Path, message: str, rels: object) -> None:  # the vault's own helper isn't in the fixture
+    def commit(vault: Path, message: str, rels: object) -> str:  # the vault's own helper isn't in the fixture
         commit_files(vault, message, *(str(r) for r in rels))  # type: ignore[attr-defined]
+        return git(vault, "rev-parse", "HEAD").strip()
 
     monkeypatch.setattr(da, "_default_commit", commit)
     return v
@@ -134,6 +135,11 @@ class _Memory:
         if record.kind == "note":
             data += b"\n" + record.text.encode("utf-8", "surrogateescape")
         return StoreWrite(record.key, data, hashlib.sha256(data).hexdigest())
+
+    def index(self, held: object) -> list[StoreWrite]:
+        return []
+
+    def finish(self, refs: object) -> None: ...
 
     def digest(self, ref: str) -> str | None:
         return hashlib.sha256(self.held[ref]).hexdigest() if ref in self.held else None

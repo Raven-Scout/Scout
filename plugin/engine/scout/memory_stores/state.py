@@ -53,6 +53,9 @@ class StoreState:
     pending: dict[str, str] = field(default_factory=dict)
     last_sync: str | None = None
     last_head: str | None = None
+    # What came back from the agent's own files (:mod:`scout.memory_stores.returned`): the digest of a piece of text
+    # -> {"file": where it was, "ulid": the proposal it became, "at": when}. Never the text.
+    returned: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def check_name(name: str) -> None:
@@ -91,11 +94,12 @@ def load(vault: Path, name: str) -> StoreState:
 
 def _from_json(body: Mapping[str, Any]) -> StoreState:
     return StoreState(
-        binding=Binding(**{f.name: str(body[f.name]) for f in dataclasses.fields(Binding)}),
+        binding=Binding(**{f.name: body[f.name] for f in dataclasses.fields(Binding) if f.name in body}),
         rows={k: Row(**v) for k, v in body["rows"].items()},
         pending=dict(body["pending"]),
         last_sync=body["last_sync"],
         last_head=body["last_head"],
+        returned={str(k): dict(v) for k, v in body.get("returned", {}).items()},
     )
 
 
@@ -109,6 +113,7 @@ def save(vault: Path, state: StoreState) -> None:
         "pending": state.pending,
         "last_sync": state.last_sync,
         "last_head": state.last_head,
+        "returned": state.returned,
     }
     doc["mac"] = dm._sign(key, SIGN_KIND, doc)
     path = _path(vault, state.binding.name)
