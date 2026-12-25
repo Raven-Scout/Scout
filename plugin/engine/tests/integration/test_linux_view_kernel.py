@@ -56,6 +56,7 @@ class World:
         for d in ("notes", ".scout-logs", ".scout-state", ".claude", "scripts", "knowledge-base/people"):
             (self.vault / d).mkdir(parents=True)
         (self.vault / "inbox.md").write_text("inbox\n")
+        (self.vault / "scout-config.yaml").write_text("user: {}\n")  # what makes it a run's vault for kb
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SCOUT_", "GIT_", "CLAUDE_"))}
         env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"), **GIT_ID)
         env.update(SCOUT_DATA_DIR=str(self.vault), SCOUT_MODE="consolidation")
