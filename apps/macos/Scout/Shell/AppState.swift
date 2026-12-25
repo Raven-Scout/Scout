@@ -41,6 +41,9 @@ final class AppState: ObservableObject {
     /// The path of a note whose connections another tab asked the Knowledge
     /// Base to map; the KB clears it once handled.
     @Published var pendingKBConnections: String? = nil
+    /// A tag another tab asked the Knowledge Base to search for, without its `#`;
+    /// the KB clears it once handled.
+    @Published var pendingKBTag: String? = nil
     /// The slug of a thread a note asked the Lab to show; the Lab clears it once handled.
     @Published var pendingLabThread: String? = nil
     @Published private(set) var firingSlotKeys: Set<String> = []
@@ -1271,6 +1274,12 @@ final class AppState: ObservableObject {
     /// (a note's "Connections", from the Lab).
     func requestKBConnections(_ path: String) {
         pendingKBConnections = path
+        requestedSidebar = .knowledgeBase
+    }
+
+    /// Switch to the Knowledge Base and search for `tag` (a `[#TAG]` chip, from the Lab).
+    func requestKBTag(_ tag: String) {
+        pendingKBTag = tag
         requestedSidebar = .knowledgeBase
     }
 

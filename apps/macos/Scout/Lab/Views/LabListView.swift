@@ -33,6 +33,9 @@ nonisolated enum LabListCopy {
     // Notes opened inside the Lab (`LabReadingPane`).
     static let openInKB = "Open in Knowledge Base"
     static let noteMissing = "This note doesn't exist yet"
+    /// A link in text that no note answers to. It may be another name (an alias) of a note
+    /// that exists, so it doesn't say the note is missing.
+    static func noteNotFound(_ name: String) -> String { "Couldn't find a note named “\(name)”." }
     /// Before the links to the notes behind a finding.
     static let read = "Read:"
     /// Before the threads that rest on a note (`KBEditorView`).
@@ -100,6 +103,8 @@ struct LabListView: View {
         // Every link in the Lab takes one route: over the page it was clicked on.
         .environment(\.openKBNote, StableAction { [reader, knowledgeBase] in reader.follow($0, in: knowledgeBase) })
         .environment(\.kbWikilinkHandler, { [reader, knowledgeBase] in reader.handleWikilink($0, in: knowledgeBase) })
+        // A [#TAG] chip searches the Knowledge Base for the tag, as it does there.
+        .environment(\.kbTagHandler, { [appState] in appState.requestKBTag($0) })
         // The Lab may be the first page opened: links need the note index.
         .onAppear {
             knowledgeBase.load()

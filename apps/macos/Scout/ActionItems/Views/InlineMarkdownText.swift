@@ -19,7 +19,7 @@ extension EnvironmentValues {
 }
 
 /// Optional handler for `[#TAG]` chip clicks. Set by the Knowledge Base to run
-/// a tag search; nil everywhere else, where a tag renders as a chip but stays
+/// a tag search, and by the Lab to ask it for one; nil everywhere else, where a tag renders as a chip but stays
 /// inert rather than opening something unexpected.
 private struct KBTagHandlerKey: EnvironmentKey {
     static let defaultValue: ((String) -> Void)? = nil

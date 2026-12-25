@@ -282,9 +282,10 @@ struct LabChangeRow: View {
                 .font(DS.font(.label))
                 .foregroundStyle(DS.Ink.p3)
             ForEach(Array(line.refs.enumerated()), id: \.offset) { _, ref in
-                Button(ref.title) { open(ref.path) }
+                let title = PlainText.strippingInlineMarkdown(ref.title)
+                Button(title) { open(ref.path) }
                     .buttonStyle(.ds(.link, size: .small))
-                    .accessibilityLabel("Open \(ref.title)")
+                    .accessibilityLabel("Open \(title)")
             }
         }
     }
@@ -333,20 +334,27 @@ struct LabRunningRow: View {
 }
 
 /// One source: the note by its title (else a readable name), which opens it, the day it is
-/// as of, and why it counts.
+/// as of, and why it counts. A name the engine found no one note for is plain text.
 struct LabSourceRow: View {
     let evidence: LabEvidence
     let now: Date
     let open: (String) -> Void
 
     var body: some View {
-        let name = evidence.title ?? LabThreadModel.sourceName(evidence.target)
+        let name = PlainText.strippingInlineMarkdown(evidence.title ?? LabThreadModel.sourceName(evidence.target))
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Button(name) { open(evidence.path ?? evidence.target) }
-                    .buttonStyle(.ds(.link, size: .small))
-                    .accessibilityLabel("Open \(name)")
-                    .help(evidence.target)
+                if let link = evidence.link {
+                    Button(name) { open(link) }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityLabel("Open \(name)")
+                        .help(evidence.target)
+                } else {
+                    Text(name)
+                        .font(DS.font(.label))
+                        .foregroundStyle(DS.Ink.p2)
+                        .help(evidence.target)
+                }
                 if let day = LabListModel.relativeDay(evidence.asOf, now: now) {
                     Text(day)
                         .font(DS.font(.caption))

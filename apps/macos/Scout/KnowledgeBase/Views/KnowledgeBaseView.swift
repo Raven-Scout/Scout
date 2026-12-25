@@ -18,6 +18,9 @@ struct KnowledgeBaseView: View {
     /// (`AppState.requestKBConnections`), mapped once the index is built, then
     /// cleared.
     var pendingConnections: Binding<String?> = .constant(nil)
+    /// A tag another tab asked to search for (`AppState.requestKBTag`), then
+    /// cleared.
+    var pendingTag: Binding<String?> = .constant(nil)
     /// Privacy labels for the tree's lock badge (#453); nil shows no badges.
     var privacy: KBPrivacyLabelService? = nil
     /// Opens the Lab tab, from a Lab page's read-only notice (`KBLabPages`).
@@ -93,7 +96,7 @@ struct KnowledgeBaseView: View {
         // Clicking a [#TAG] chip searches the KB for that tag: drive the same
         // search field a typed query uses, so the query is visible, the results
         // list is the familiar one, and clearing it returns to the tree.
-        .environment(\.kbTagHandler, { tag in search.query = "#\(tag)" })
+        .environment(\.kbTagHandler, { tag in searchTag(tag) })
         .onAppear {
             search.attach(service)
             // With no note open the page starts on what changed, never the map.
@@ -102,6 +105,7 @@ struct KnowledgeBaseView: View {
             service.load()
             openPendingNote()
             openPendingConnections()
+            openPendingTag()
         }
         .onChange(of: service.state) { _, _ in
             openPendingNote()
@@ -109,11 +113,13 @@ struct KnowledgeBaseView: View {
         }
         .onChange(of: pendingNote.wrappedValue) { _, _ in openPendingNote() }
         .onChange(of: pendingConnections.wrappedValue) { _, _ in openPendingConnections() }
+        .onChange(of: pendingTag.wrappedValue) { _, _ in openPendingTag() }
         // A request still waiting on the index when the user leaves is
         // dropped, so it can't fire on some later visit.
         .onDisappear {
             pendingNote.wrappedValue = nil
             pendingConnections.wrappedValue = nil
+            pendingTag.wrappedValue = nil
         }
     }
 
@@ -336,6 +342,15 @@ struct KnowledgeBaseView: View {
         case .fallback: break
         }
         pendingConnections.wrappedValue = nil
+    }
+
+    private func searchTag(_ tag: String) { search.query = "#\(tag)" }
+
+    /// Searches for the requested tag. It needs no wait: the hits follow the index.
+    private func openPendingTag() {
+        guard let tag = pendingTag.wrappedValue else { return }
+        searchTag(tag)
+        pendingTag.wrappedValue = nil
     }
 
     /// Opens the requested note when the index can say where it is; a note

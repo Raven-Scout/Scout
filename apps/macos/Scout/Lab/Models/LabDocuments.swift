@@ -348,14 +348,33 @@ nonisolated struct LabEvidence: Decodable, Equatable, Sendable {
     var why: String
     var line: Int
     /// The note `target` names, its title and the day it is as of. All nil when it names no
-    /// note, or from an engine that doesn't send them.
+    /// one note, or from an engine that doesn't send them.
     var title: String?
     var asOf: String?
     var path: String?
+    /// The engine sent `path` as null: it looked, and `target` names no note, or more than one.
+    var namesNoNote = false
 
     enum CodingKeys: String, CodingKey {
         case target, why, line, title, path
         case asOf = "as_of"
+    }
+
+    /// What a click opens: the note's path, or the name itself from an engine that sends no
+    /// path. Nil when the engine found no one note: the app never guesses between two.
+    var link: String? { namesNoNote ? nil : path ?? target }
+}
+
+nonisolated extension LabEvidence {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        target = try c.decode(String.self, forKey: .target)
+        why = try c.decode(String.self, forKey: .why)
+        line = try c.decode(Int.self, forKey: .line)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        asOf = try c.decodeIfPresent(String.self, forKey: .asOf)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        namesNoNote = c.contains(.path) && path == nil
     }
 }
 

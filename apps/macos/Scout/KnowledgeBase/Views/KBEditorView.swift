@@ -36,6 +36,8 @@ struct KBEditorView: View {
     var labUses: [LabUse] = []
     /// Opens one of those threads (nil: no "Used in the Lab" line).
     var onOpenLabThread: ((String) -> Void)? = nil
+    /// False while another page is open over the note (`LabReadingPane`).
+    var isShown: Bool = true
 
     @EnvironmentObject private var vaultUndo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
@@ -47,7 +49,7 @@ struct KBEditorView: View {
     struct Access: Equatable {
         /// Comments, in-place fixes and ticked tasks, each saved at once.
         let canEdit: Bool
-        /// The "Lab pages are changed from the Lab tab" notice.
+        /// The "Lab pages are read-only" notice (`KBLabPages.notice`).
         let showsLabNotice: Bool
 
         /// `isLabPage`: `KnowledgeBaseService.isLabPage`, the writer's own test.
@@ -222,6 +224,8 @@ struct KBEditorView: View {
         // Leaving the note finishes an edit still open: it is saved, as a
         // finished one is. There are no drafts to come back to.
         .onDisappear { save() }
+        // So does covering it; the edit stays open for the way back.
+        .onChange(of: isShown) { _, shown in if !shown { save() } }
         // Service reparses on FSEvents; re-check whether our open file moved
         // out from under us.
         .onReceive(service.objectWillChange) { _ in
@@ -500,9 +504,10 @@ struct KBEditorView: View {
                 .font(DS.font(.caption))
                 .foregroundStyle(DS.Ink.p3)
             ForEach(uses, id: \.slug) { use in
-                Button(use.title) { open(use.slug) }
+                let title = PlainText.strippingInlineMarkdown(use.title)
+                Button(title) { open(use.slug) }
                     .buttonStyle(.ds(.link, size: .small))
-                    .accessibilityLabel("Open \(use.title)")
+                    .accessibilityLabel("Open \(title)")
             }
         }
     }

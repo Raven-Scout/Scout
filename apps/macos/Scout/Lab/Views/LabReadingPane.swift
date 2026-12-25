@@ -36,9 +36,9 @@ struct LabReadingPane<Base: View>: View {
         }
         .overlay(alignment: .bottom) {
             if let click = reader.missedClick {
-                LabMissedLinkMessage()
+                LabMissedLinkMessage(name: click.name)
                     .task(id: click) {
-                        ListCursorAnnouncement.post(LabListCopy.noteMissing)
+                        ListCursorAnnouncement.post(LabListCopy.noteNotFound(click.name))
                         try? await Task.sleep(for: .seconds(LabMissedLinkMessage.seconds))
                         if !Task.isCancelled { reader.clearMissed(click) }
                     }
@@ -104,7 +104,8 @@ struct LabReadingPane<Base: View>: View {
     }
 
     private func threadTitle(_ slug: String) -> String {
-        lab.list?.threads.first { $0.slug == slug }?.title ?? lab.cachedThread(slug)?.title ?? slug
+        PlainText.strippingInlineMarkdown(
+            lab.list?.threads.first { $0.slug == slug }?.title ?? lab.cachedThread(slug)?.title ?? slug)
     }
 
     private func title(_ page: LabReadingPage) -> String {
@@ -144,7 +145,8 @@ struct LabReadingPane<Base: View>: View {
                     privacy: privacy,
                     changes: privacy?.changes,
                     labUses: lab.uses[path] ?? [],
-                    onOpenLabThread: { [reader] in reader.openThread($0) }
+                    onOpenLabThread: { [reader] in reader.openThread($0) },
+                    isShown: isShown
                 )
             } else if KnowledgeBaseView.showsLoading(knowledgeBase.state, treeIsEmpty: knowledgeBase.tree.isEmpty) {
                 KnowledgeBaseView.LoadingState()
@@ -175,12 +177,14 @@ private struct LabPageLayer: ViewModifier {
     }
 }
 
-/// A click on a link to no note: says so for a moment, at the foot of the page.
+/// A click on a link no note answers to: says so for a moment, at the foot of the page.
 private struct LabMissedLinkMessage: View {
     static let seconds = 4
 
+    let name: String
+
     var body: some View {
-        Text(LabListCopy.noteMissing)
+        Text(LabListCopy.noteNotFound(name))
             .font(DS.font(.label))
             .foregroundStyle(DS.Ink.p1)
             .padding(.horizontal, 14)

@@ -204,6 +204,7 @@ struct MainWindowView: View {
             Observing(appState.labService) {
                 KnowledgeBaseView(pendingNote: $appState.pendingKBNote,
                                   pendingConnections: $appState.pendingKBConnections,
+                                  pendingTag: $appState.pendingKBTag,
                                   privacy: appState.knowledgeBasePrivacy,
                                   openLab: { [appState] in appState.requestedSidebar = .lab },
                                   labUses: appState.labService.uses,

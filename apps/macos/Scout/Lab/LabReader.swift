@@ -9,11 +9,17 @@ import Foundation
 /// opened, and that handler has to act on the pages as they are at the click.
 @MainActor
 final class LabReader: ObservableObject {
+    /// A click on a link no note answers to: a new number for each click, and the link's name.
+    nonisolated struct Missed: Equatable, Sendable {
+        let number: Int
+        let name: String
+    }
+
     @Published private(set) var base: String?
     @Published private(set) var stack = LabReadingStack()
-    /// Set by a click on a note that doesn't exist, a new number for each such click. The
-    /// pane shows its message until this clears.
-    @Published private(set) var missedClick: Int?
+    /// Set by a click on a link no note answers to by file name. The pane shows its message
+    /// until this clears.
+    @Published private(set) var missedClick: Missed?
     /// The one click waiting for the note index; a newer one replaces it.
     private(set) var waiting: String?
 
@@ -71,7 +77,8 @@ final class LabReader: ObservableObject {
             openInObsidian(target)
         case .missing:
             misses += 1
-            missedClick = misses
+            let name = target.prefix { $0 != "#" && $0 != "|" }.trimmingCharacters(in: .whitespaces)
+            missedClick = Missed(number: misses, name: LabThreadModel.noteName(name))
         }
     }
 
@@ -98,7 +105,7 @@ final class LabReader: ObservableObject {
     }
 
     /// The message for `click` has been up long enough.
-    func clearMissed(_ click: Int) {
+    func clearMissed(_ click: Missed) {
         if missedClick == click { missedClick = nil }
     }
 

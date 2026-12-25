@@ -180,7 +180,7 @@ struct KBLabReadOnlyWriterTests {
     func problemWording() {
         let problem = WriteProblem.from(KBWriterError.labPage("x.md"), action: "change the note")
         #expect(problem.title == "Couldn't change the note")
-        #expect(problem.message == "x.md is in the Lab. Lab pages are changed from the Lab tab.")
+        #expect(problem.message == "x.md is in the Lab. Lab pages are read-only. To ask for a change, comment on the thread in the Lab.")
         #expect(!problem.retryable)
     }
 }
@@ -227,7 +227,7 @@ struct KBLabReadOnlyEditorTests {
         #expect(A.for(isLabPage: false, isMarkdown: true) == A(canEdit: true, showsLabNotice: false))
         // A file that isn't a note is shown as text, read-only.
         #expect(A.for(isLabPage: false, isMarkdown: false) == A(canEdit: false, showsLabNotice: false))
-        #expect(KBLabPages.notice == "Lab pages are changed from the Lab tab.")
+        #expect(KBLabPages.notice == "Lab pages are read-only. To ask for a change, comment on the thread in the Lab.")
     }
 
     @Test("the reader drops every change a read-only page asks for")

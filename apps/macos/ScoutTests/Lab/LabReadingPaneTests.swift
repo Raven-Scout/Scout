@@ -53,26 +53,27 @@ private struct ReadingVault {
     let answers = Answers()
 
     /// `show`, when given, runs before each `lab show` is answered. `uses` is what `lab uses`
-    /// answers, if anything.
-    init(show: (@Sendable () async -> Void)? = nil, uses: String? = nil) throws {
+    /// answers, if anything. `extra` adds notes by path, and `thread` replaces the thread's page.
+    init(show: (@Sendable () async -> Void)? = nil, uses: String? = nil,
+         extra: [String: String] = [:], thread page: String? = nil) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lab-reading-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
         let filler = (1...150).map { "Line \($0) of the note." }.joined(separator: "\n\n")
         let notes = [
             Self.alex: "---\ntype: person\n---\n# Alex\n\nWorks on [[the-demo]], not on [[no-such-note]].\n\n\(filler)\n",
-            Self.demo: "---\ntype: project\n---\n# The demo\n\nOwned by [[alex]], studied in [[summary-drift]].\n",
+            Self.demo: "---\ntype: project\n---\n# The demo\n\nOwned by [[alex]], studied in [[summary-drift]]. Tracked as [#XI7391].\n",
             Self.cost: "# What a refresh costs\n\nMeasured by [[alex]].\n",
             "action-items/action-items-2026-04-27.md": "# A day\n",
             Self.front: "# Keeping cached summaries honest\n\nA thread.\n",
         ]
-        for (path, text) in notes {
+        for (path, text) in notes.merging(extra, uniquingKeysWith: { $1 }) {
             let url = root.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
         }
         let answers = answers
-        let list = try labFixture("lab-list"), thread = try labFixture("lab-thread")
+        let list = try labFixture("lab-list"), thread = try page ?? labFixture("lab-thread")
         runner.on({ _, args in args == LabService.listArguments }) { _, _, _ in answers.withReplies(list) }
         runner.on({ _, args in args.starts(with: ["kb", "classify"]) }) { _, args, _ in try answers.labels(args) }
         runner.on({ _, args in args == LabService.showArguments(Self.thread) }) { _, _, _ in
@@ -130,7 +131,25 @@ private enum NotePage {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        return try #require(nil as WKWebView?, "no note page came to show \(text)")
+        var states: [String] = []
+        for web in all(in: window) { states.append(await state(of: web)) }
+        let seen = states.isEmpty ? "no web page in the window" : states.joined(separator: "\n")
+        return try #require(nil as WKWebView?, "no note page came to show \(text):\n\(seen)")
+    }
+
+    /// Where a page is, for a test that timed out waiting for it.
+    private static func state(of web: WKWebView) async -> String {
+        let reader: String
+        do {
+            let answer = try await web.evaluateJavaScript("""
+            window.kbReaderState ? JSON.stringify(window.kbReaderState()).slice(0, 300)
+                                 : 'no kbReaderState, document ' + document.readyState
+            """)
+            reader = answer as? String ?? "nothing"
+        } catch {
+            reader = "JavaScript error: \(error)"
+        }
+        return "url \(web.url?.absoluteString ?? "none"), isLoading \(web.isLoading), reader: \(reader)"
     }
 
     static func click(_ link: String, in web: WKWebView) async throws {
@@ -219,6 +238,79 @@ struct LabReadingPaneTests {
         #expect(try await WindowEvents.wait { opened.last == "summary-drift-notes" })
     }
 
+    /// A title is a note's heading as written: its markdown is not shown in a link.
+    @Test func titlesShowNoMarkdown() async throws {
+        let ref = LabNoteRef(path: "knowledge-base/topics/a.md", title: "Why **length** misleads")
+        let line = LabChangeLine(date: "2026-11-21", label: "A finding", headline: nil, verdict: nil, ref: nil, refs: [ref])
+        let source = LabEvidence(target: "b", why: "", line: 1, title: "What a `refresh` costs",
+                                 path: "knowledge-base/topics/b.md")
+        var opened: [String] = []
+        let live = await LiveAccessibilityTree(VStack {
+            LabChangeRow(line: line, now: Date()) { opened.append($0) }
+            LabSourceRow(evidence: source, now: Date()) { opened.append($0) }
+            KBEditorView.labUsesView([LabUse(slug: "s", title: "Keeping *caches* honest")]) { opened.append($0) }
+        }, size: CGSize(width: 600, height: 300))
+        defer { live.close() }
+        #expect(await live.press("Open Why length misleads", timeout: .seconds(5)))
+        #expect(await live.press("Open What a refresh costs", timeout: .seconds(5)))
+        #expect(await live.press("Open Keeping caches honest", timeout: .seconds(5)))
+        #expect(try await WindowEvents.wait { opened == [ref.path, "knowledge-base/topics/b.md", "s"] })
+    }
+
+    /// The fixture thread with its second source's `path` null (as the engine sends for a name
+    /// two notes share), or with no `path` key at all (as an older engine does).
+    private func page(sourcePathIsNull: Bool) throws -> String {
+        var thread = try #require(JSONSerialization.jsonObject(with: Data(labFixture("lab-thread").utf8)) as? [String: Any])
+        var rows = try #require(thread["evidence"] as? [[String: Any]])
+        for key in ["title", "as_of", "path"] { rows[1][key] = sourcePathIsNull ? NSNull() : nil }
+        thread["evidence"] = rows
+        return String(decoding: try JSONSerialization.data(withJSONObject: thread), as: UTF8.self)
+    }
+
+    private static let namesake = "knowledge-base/projects/regeneration-cost-notes.md"
+
+    /// Two notes answer to the source's name: neither is opened, and the name is still there to read.
+    @Test func aSourceNameTwoNotesShareIsPlainText() async throws {
+        let vault = try ReadingVault(extra: [Self.namesake: "# Another note\n"], thread: page(sourcePathIsNull: true))
+        defer { vault.tearDown() }
+        await vault.loadNotes()
+        await vault.state.labService.refresh()
+        let reader = LabReader(base: ReadingVault.thread)
+        let live = await vault.openLab(reader); defer { live.close() }
+        let name = LabThreadModel.sourceName("regeneration-cost-notes")
+        let nodes = await live.elements(until: { $0.shows(name) })
+        #expect(nodes.contains { $0.label == name || $0.value == name })
+        #expect(nodes.shows("Open Why length misleads"))
+        #expect(!nodes.shows("Open \(name)"))
+        #expect(await !live.press("Open \(name)", timeout: .seconds(3)))
+        #expect(reader.stack.pages.isEmpty)
+    }
+
+    /// An older engine sends no path: the app finds the note by its name.
+    @Test func aSourceWithoutAPathOpensByName() async throws {
+        let vault = try ReadingVault(thread: page(sourcePathIsNull: false)); defer { vault.tearDown() }
+        await vault.loadNotes()
+        await vault.state.labService.refresh()
+        let reader = LabReader(base: ReadingVault.thread)
+        let live = await vault.openLab(reader); defer { live.close() }
+        #expect(await live.press("Open \(LabThreadModel.sourceName("regeneration-cost-notes"))"))
+        #expect(try await WindowEvents.wait { reader.stack.pages == [.note(ReadingVault.cost)] })
+    }
+
+    /// A row with a date and no note still says its date.
+    @Test func aPlainSourceKeepsItsDate() async throws {
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-20T12:00:00Z"))
+        let row = try JSONDecoder().decode(LabEvidence.self, from: Data(
+            #"{"target":"length-notes","why":"","line":1,"title":null,"as_of":"2026-11-19","path":null}"#.utf8))
+        let live = await LiveAccessibilityTree(LabSourceRow(evidence: row, now: now) { _ in },
+                                               size: CGSize(width: 600, height: 200))
+        defer { live.close() }
+        let day = try #require(LabListModel.relativeDay("2026-11-19", now: now))
+        let nodes = await live.elements(until: { $0.shows(day) })
+        #expect(nodes.shows("Length notes") && nodes.shows(day))
+        #expect(!nodes.shows("Open Length notes"))
+    }
+
     // MARK: - Opening and going back
 
     /// From a source on the thread page, through a link inside the note, and back again.
@@ -294,13 +386,16 @@ struct LabReadingPaneTests {
         await vault.loadNotes()
         let reader = LabReader()
         let live = await vault.openLab(reader); defer { live.close() }
+        // The name may be another name of a note that exists, so it isn't called missing.
+        let message = "Couldn't find a note named “no-such-note”."
         // Clicked again while it reads: a slow reader could otherwise find it already gone.
         let nodes = await live.elements(until: { nodes in
-            if nodes.shows(LabListCopy.noteMissing) { return true }
-            reader.follow("no-such-note", in: vault.state.knowledgeBaseService)
+            if nodes.shows(message) { return true }
+            reader.follow("topics/no-such-note#Part", in: vault.state.knowledgeBaseService)
             return false
         })
-        #expect(nodes.shows(LabListCopy.noteMissing))
+        #expect(nodes.shows(message))
+        #expect(!nodes.shows(LabListCopy.noteMissing))
         #expect(reader.stack.pages.isEmpty)
     }
 
@@ -495,6 +590,35 @@ struct LabReadingPaneTests {
         #expect(state.knowledgeBaseService.overviewPane == .map)
     }
 
+    /// A `[#TAG]` chip in a note opened here searches the Knowledge Base for the tag.
+    @Test func aTagLeadsOnToTheKnowledgeBaseSearch() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        reader.follow("the-demo", in: vault.state.knowledgeBaseService)
+        let web = try await NotePage.showing("Owned by", in: live.window)
+        let clicked = try await web.evaluateJavaScript(
+            "(() => { const a = document.querySelector('#doc a.tag'); if (!a) return false; a.click(); return true; })()")
+        try #require(clicked as? Bool == true, "no tag in the note")
+        #expect(try await WindowEvents.wait { vault.state.requestedSidebar == .knowledgeBase })
+        #expect(vault.state.pendingKBTag == "XI7391")
+        #expect(reader.stack.pages == [.note(ReadingVault.demo)])
+    }
+
+    @Test func theKnowledgeBaseSearchesForARequestedTag() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        let state = vault.state
+        state.requestKBTag("XI7391")
+        let live = await LiveAccessibilityTree(vault.environment(KnowledgeBaseView(
+            pendingTag: Binding(get: { state.pendingKBTag }, set: { state.pendingKBTag = $0 }))))
+        defer { live.close() }
+        live.window.orderBack(nil)
+        #expect(try await WindowEvents.wait { state.pendingKBTag == nil })
+        let nodes = await live.elements(until: { $0.contains { $0.value == "#XI7391" } })
+        #expect(nodes.contains { $0.value == "#XI7391" })
+    }
+
     // MARK: - Nothing lost
 
     /// A half-typed comment and the scroll position are there after another note and Back.
@@ -537,19 +661,48 @@ struct LabReadingPaneTests {
         await vault.loadNotes()
         let reader = LabReader()
         let live = await vault.openLab(reader); defer { live.close() }
+        _ = try await openFix("Measured twice.", in: live, reader, vault)
+        #expect(await live.press(LabListCopy.back))
+        #expect(try await saved("Measured twice.", vault))
+        #expect(reader.stack.pages.isEmpty)
+    }
+
+    /// Another page over the note ("Linked from", "Used in the Lab") saves an open fix too, and
+    /// the fix is still open on the way back.
+    @Test func coveringANoteSavesAnInPlaceFix() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        let web = try await openFix("Measured twice.", in: live, reader, vault)
+        reader.follow("alex", in: vault.state.knowledgeBaseService)
+        #expect(try await saved("Measured twice.", vault))
+        #expect(reader.stack.pages == [.note(ReadingVault.cost), .note(ReadingVault.alex)])
+
+        reader.back()
+        #expect(try await WindowEvents.wait { NotePage.all(in: live.window).count == 1 })
+        #expect(try await web.evaluateJavaScript("document.querySelector('.block-editor textarea')?.value ?? ''")
+            as? String == "Measured twice.")
+    }
+
+    private func saved(_ text: String, _ vault: ReadingVault) async throws -> Bool {
+        try await WindowEvents.wait(upTo: 15_000) {
+            (try? String(contentsOf: vault.url(ReadingVault.cost), encoding: .utf8))?.contains(text) == true }
+    }
+
+    /// Opens the cost note and types `text` over its paragraph, leaving the edit open.
+    private func openFix(_ text: String, in live: LiveAccessibilityTree, _ reader: LabReader,
+                         _ vault: ReadingVault) async throws -> WKWebView {
         reader.follow("regeneration-cost-notes", in: vault.state.knowledgeBaseService)
         let web = try await NotePage.showing("Measured by", in: live.window)
         let typed = try await web.evaluateJavaScript("""
         (() => { document.querySelector('#doc p').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
                  const t = document.querySelector('.block-editor textarea'); if (!t) return false;
-                 t.value = 'Measured twice.'; t.dispatchEvent(new Event('input')); return true; })()
+                 t.value = '\(text)'; t.dispatchEvent(new Event('input')); return true; })()
         """)
         #expect(typed as? Bool == true)
         try await Task.sleep(for: .milliseconds(500))
-        #expect(await live.press(LabListCopy.back))
-        #expect(try await WindowEvents.wait(upTo: 15_000) {
-            (try? String(contentsOf: vault.url(ReadingVault.cost), encoding: .utf8))?.contains("Measured twice.") == true })
-        #expect(reader.stack.pages.isEmpty)
+        return web
     }
 
     @Test func aNoteThatIsGoneSaysSoWithBack() async throws {

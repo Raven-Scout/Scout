@@ -177,7 +177,7 @@ The Lab's right pane keeps a stack: Progress or a thread at the bottom, then wha
 - **Back** (button and ⌘[) returns one step with the scroll position kept. Choosing a thread in the list clears the
   stack.
 - **Open in Knowledge Base** switches tabs with that note selected. "Connections" does the same and opens the map.
-- **A link that resolves to nothing** shows "This note doesn't exist yet", and stays where it was.
+- **A link that resolves to nothing** shows "Couldn't find a note named “X”.", and stays where it was.
 
 **From the Knowledge Base to the Lab.** A note that is in any thread's Evidence shows a line under its trust line:
 `Used in the Lab: Agent caching, Search ranking`. Each name opens that thread in the Lab. It means Evidence only, not any

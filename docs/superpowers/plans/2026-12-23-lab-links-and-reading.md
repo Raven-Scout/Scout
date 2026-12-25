@@ -42,7 +42,7 @@
 
 ## Decisions this plan makes
 
-- **Links resolve by file name or path, not by a note's aliases.** That needs file names only, so `lab show` doesn't read the whole knowledge base. An Evidence row linked by alias has `path: null`; the app then resolves the name itself.
+- **Links resolve by file name or path, not by a note's aliases.** That needs file names only, so `lab show` doesn't read the whole knowledge base. An Evidence row linked by alias, or by a name two notes share, has `path: null`; the app shows its name as plain text and opens nothing. Only a row with no `path` key at all (an older engine) has its name resolved by the app, which doesn't know aliases either: a link in text it can't match says "Couldn't find a note named “X”.", not that the note doesn't exist.
 - **For partial readers, an Evidence row that resolves to no note is also left out**, since an alias could name a private one.
 - **A run's `refs` also come from its Found line** (wikilinks and plain Evidence names), after the Evidence bullet's.
 - **Opening a page already in the stack returns to it**, dropping what was above. The stack stays small and one note never has two live editors.
@@ -404,7 +404,7 @@ nonisolated enum LabLinkRoute: Equatable, Sendable {
   - a change row with two refs shows both titles after `Read:`, each opening its own path; with none, no `Read:`;
   - a source row shows its title and date, or `LabThreadModel.sourceName(target)` when `title` is nil;
   - inside the Lab, `openKBNote` pushes a page and leaves `appState.requestedSidebar` nil;
-  - a missing target shows `noteMissing` and leaves the stack as it was;
+  - a target no note answers to shows `noteNotFound` and leaves the stack as it was;
   - a target clicked while the index loads opens once the state is `.loaded` (Review Focus 3);
   - choosing a thread clears the stack, even the thread already chosen;
   - Open in Knowledge Base sets `pendingKBNote` and `requestedSidebar == .knowledgeBase`; Connections sets `pendingKBConnections`;

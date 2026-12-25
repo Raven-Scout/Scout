@@ -186,6 +186,18 @@ struct LabContractTests {
         #expect(try LabDecode.thread(JSONSerialization.data(withJSONObject: thread)).privateEvidence == 2)
     }
 
+    /// `path: null` is the engine saying the name leads to no one note; no `path` is an engine
+    /// that never looked, whose names the app still tries.
+    @Test func aSourceIsGuessedOnlyWhenTheEngineSaysNothing() throws {
+        func row(_ path: String) throws -> LabEvidence {
+            try JSONDecoder().decode(LabEvidence.self, from: Data(#"{"target":"a","why":"","line":1\#(path)}"#.utf8))
+        }
+        #expect(try row("").link == "a")
+        #expect(try row(#","path":null"#).link == nil)
+        #expect(try row(#","path":"knowledge-base/a.md""#).link == "knowledge-base/a.md")
+        #expect(LabEvidence(target: "a", why: "", line: 1).link == "a")
+    }
+
     @Test func usesFixtureDecodes() throws {
         let uses = try LabDecode.uses(Self.fixture("lab-uses"))
         let use = LabUse(slug: "summary-drift", title: "Keeping cached summaries honest")

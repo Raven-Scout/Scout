@@ -49,8 +49,8 @@ final class LabService: ObservableObject {
     /// fails any other way keeps the last good value.
     @Published private(set) var uses: [String: [LabUse]] = [:]
 
-    static let listArguments = ["lab", "list", "--json"]
-    static let usesArguments = ["lab", "uses", "--json"]
+    nonisolated static let listArguments = ["lab", "list", "--json"]
+    nonisolated static let usesArguments = ["lab", "uses", "--json"]
 
     static func showArguments(_ slug: String) -> [String] { ["lab", "show", slug, "--json"] }
 
