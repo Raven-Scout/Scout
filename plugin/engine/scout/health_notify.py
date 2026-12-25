@@ -48,6 +48,7 @@ AUTH_ALERT_WINDOW_S = AUTH_REMIND_AFTER.total_seconds()
 GRACE = timedelta(minutes=20)
 GRACED_PREFIXES = ("scheduler.stalled", "slot.stale:")
 TITLE_SUMMARY_MAX = 60
+_PAUSED_TITLE = "Scout: runs paused (Claude usage limit)"
 LOCK_TIMEOUT_S = 10.0
 LOCK_RETRY_S = 0.2
 
@@ -324,6 +325,10 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
         findings[key] = entry
         if f.severity == "yellow" and announced == "green":
             announced = "yellow"
+        if key == health.PAUSED_FINDING_ID:
+            # Pushed once per pause (below): remember that it was, for as long as the pause lasts.
+            entry["last_pushed"] = old.get("last_pushed") if _parse_stamp(old.get("last_pushed")) else None
+            entry["pushes"] = old["pushes"] if isinstance(old.get("pushes"), int) else 0
         if f.severity != "red":
             continue
         last_pushed = _parse_stamp(old.get("last_pushed"))
@@ -355,18 +360,41 @@ def plan(report: RunHealth, state: dict, *, now: datetime) -> tuple[list[Push], 
     present = set(findings) | {old for old, new in _RENAMED.items() if any(n in findings for n in new)}
     regrouped = state.get("groups_version") != health_groups.GROUPS_VERSION
     downgraded = regrouped and bool(prior_red) and prior_red <= present
+    pause = next((f for f in report.findings if f.id == health.PAUSED_FINDING_ID), None)
+    pause_entry = findings.get(health.PAUSED_FINDING_ID) if pause is not None else None
+    pause_due = pause_entry is not None and pause_entry["last_pushed"] is None
     if state.get("last_overall") == "red" and announced != "red" and not downgraded:
-        pause = next((f for f in report.findings if f.id == health.PAUSED_FINDING_ID), None)
         warnings = sum(1 for f in report.findings if f.severity == "yellow")
         title, body = "Scout: runs recovered", "Scout runs are healthy again."
         if pause is not None:
             # Out of red because the usage limit's reset is now known (#424): not
-            # healthy, just waiting. The pause is yellow, so this is its one push.
-            title, body = "Scout: runs paused (Claude usage limit)", f"{pause.summary}\nFix: {pause.fix}"
+            # healthy, just waiting. This push is the pause's own when it hasn't had one.
+            title, body = _PAUSED_TITLE, _paused_body(pause)
         elif warnings:
             body = f"Scout runs are healthy again; remaining warnings: {warnings}"
         pushes.append(Push(finding_id="recovered", kind="recovered", severity=announced, title=title, body=body))
+    elif pause is not None and pause_due:
+        # A failure that named its reset is a pause from its first sweep, never red, so the push above never
+        # comes: say once that runs stopped and when they start again. A push no channel delivered is tried
+        # again on the next call (notify restores the stamp).
+        pushes.append(
+            Push(
+                finding_id=health.PAUSED_FINDING_ID,
+                kind="info",
+                severity="yellow",  # runs are stopped: the app's "Runs paused" is a warning too
+                title=_PAUSED_TITLE,
+                body=_paused_body(pause),
+                finding_ids=(health.PAUSED_FINDING_ID,),
+            )
+        )
+    if pause_entry is not None and pause_due:
+        pause_entry["last_pushed"] = stamp
+        pause_entry["pushes"] += 1
     return pushes, new_state
+
+
+def _paused_body(pause: health.Finding) -> str:
+    return f"{pause.summary}\nFix: {pause.fix}"
 
 
 def _acquire_lock(vault: Path, *, timeout: float, sleep: Callable[[float], None]):

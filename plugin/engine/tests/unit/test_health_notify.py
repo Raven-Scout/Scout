@@ -129,6 +129,62 @@ def test_red_to_a_usage_limit_pause_says_paused_not_recovered():
     assert _run(_report(pause), state, NOW + timedelta(days=2))[0] == []
 
 
+def _pause(until: str = "2026-10-15T12:00:00Z") -> health.Finding:
+    return health.Finding(
+        id=health.PAUSED_FINDING_ID,
+        severity="yellow",
+        since=None,
+        summary=f"Claude usage limit — runs paused until {until}. The last scheduled run failed on the limit.",
+        fix="Nothing to fix: the first scheduled run after the reset picks up.",
+        source="ledger",
+    )
+
+
+def test_a_pause_that_starts_paused_pushes_once():
+    """A failure that names its reset is a pause from the start, never red, so the red-to-pause push never
+    came: runs stopped for a day and a half with no push at all. Its first sweep says so, once."""
+    kinds, pushes, state = _run(_report(_pause()), {}, NOW)
+
+    assert kinds == ["info"]
+    assert pushes[0].title == "Scout: runs paused (Claude usage limit)"
+    assert pushes[0].body == f"{_pause().summary}\nFix: {_pause().fix}"
+    assert pushes[0].severity == "yellow"  # runs are stopped: the app's "Runs paused" is a warning too
+    assert pushes[0].finding_ids == (health.PAUSED_FINDING_ID,)
+    entry = state["findings"][health.PAUSED_FINDING_ID]
+    assert entry["last_pushed"] == health.iso_z(NOW) and entry["pushes"] == 1
+    # Never again for the same pause, however long it lasts, and never as a reminder.
+    assert _run(_report(_pause()), state, NOW + timedelta(hours=1))[0] == []
+    assert _run(_report(_pause()), state, NOW + timedelta(days=3))[0] == []
+
+
+def test_a_new_pause_after_one_lifted_pushes_again():
+    _, _, paused = _run(_report(_pause()), {}, NOW)
+    _, _, lifted = _run(_report(), paused, NOW + timedelta(days=1))
+    assert health.PAUSED_FINDING_ID not in lifted["findings"]
+
+    kinds, pushes, _ = _run(_report(_pause("2026-10-22T12:00:00Z")), lifted, NOW + timedelta(days=2))
+
+    assert kinds == ["info"]
+    assert "2026-10-22T12:00:00Z" in pushes[0].body
+
+
+def test_a_pause_beside_a_red_pushes_both():
+    kinds, pushes, _ = _run(_report(_finding("a"), _pause()), {}, NOW)
+    assert kinds == ["new", "info"]
+    assert pushes[0].finding_ids == ("a",)
+    assert pushes[1].finding_ids == (health.PAUSED_FINDING_ID,)
+
+
+def test_a_pause_push_that_reached_no_channel_is_tried_again(tmp_path, monkeypatch):
+    vault = _vault(tmp_path, monkeypatch)
+    report = _report(_pause())
+    failed = health_notify.notify(vault, now=NOW, report=report, channels=[lambda p: {"ok": False}])
+    assert [p.kind for p, _ in failed] == ["info"]
+    sent = health_notify.notify(vault, now=NOW + timedelta(minutes=5), report=report, channels=[lambda p: {"ok": True}])
+    assert [p.kind for p, _ in sent] == ["info"]
+    assert health_notify.notify(vault, now=NOW + timedelta(minutes=10), report=report, channels=[]) == []
+
+
 def test_reminder_elapsed_wording():
     state = _AFTER_RED_A
     # 3 days later
