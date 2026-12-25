@@ -131,7 +131,8 @@ struct LabReadingPane<Base: View>: View {
             LabThreadView(slug: slug,
                           initialPhase: LabThreadRefresh.openingPhase(cached: lab.cachedThread(slug)),
                           onBack: { reader.back() },
-                          isShown: isShown)
+                          isShown: isShown,
+                          isVaultFile: { [index = knowledgeBase.index] in index.namesOnlyAVaultFile($0) })
         case .note(let path):
             if let node = KnowledgeBaseView.findNode(path: path, in: knowledgeBase.tree), node.isEditable {
                 KBEditorView(

@@ -415,7 +415,8 @@ struct LabListView: View {
             LabThreadView(slug: selection,
                           initialPhase: LabThreadRefresh.openingPhase(cached: lab.cachedThread(selection)),
                           onBack: { choose(nil) },
-                          isShown: isShown)
+                          isShown: isShown,
+                          isVaultFile: { [index = knowledgeBase.index] in index.namesOnlyAVaultFile($0) })
                 .id(selection)
         } else if showsWalkthrough {
             ScrollView {

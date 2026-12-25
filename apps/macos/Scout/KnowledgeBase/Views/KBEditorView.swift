@@ -710,9 +710,12 @@ struct KBEditorView: View {
     }
 
     private func save() {
-        guard access.canEdit, isDirty, !isUnreadable else { return }
-        // One save at a time; what was finished meanwhile is saved after it.
+        guard access.canEdit, !isUnreadable else { return }
+        // One save at a time; what was finished meanwhile is saved after it. Asked before
+        // `isDirty`: text put back as it was differs from what is being written, not from
+        // `originalText`.
         guard !isSaving else { saveWanted = true; return }
+        guard isDirty else { return }
         performSave(baseline: baselineContents)
     }
 
@@ -735,10 +738,7 @@ struct KBEditorView: View {
                 await MainActor.run {
                     markSaved(contents)
                     registerUndo(change)
-                    if saveWanted {
-                        saveWanted = false
-                        save()
-                    }
+                    saveIfWanted()
                 }
             } catch KBWriterError.conflict {
                 await MainActor.run { isSaving = false; saveWanted = false; showConflict = true }
@@ -746,16 +746,24 @@ struct KBEditorView: View {
                 await MainActor.run {
                     // A commit failure means the file itself was written —
                     // reflect the saved state, then surface the git problem.
+                    errorMessage = WriteProblem.from(error, action: "change the note").message
                     if case KBWriterError.commitFailed = error {
                         markSaved(contents)
+                        saveIfWanted()
                     } else {
                         isSaving = false
+                        saveWanted = false
                     }
-                    saveWanted = false
-                    errorMessage = WriteProblem.from(error, action: "change the note").message
                 }
             }
         }
+    }
+
+    /// Runs the save asked for while the last one was being written.
+    private func saveIfWanted() {
+        guard saveWanted else { return }
+        saveWanted = false
+        save()
     }
 
     private func registerUndo(_ change: VaultChange?) {

@@ -37,6 +37,8 @@ struct LabThreadView: View {
     var onVerb: ((LabVerb, String?) -> Void)? = nil
     /// False while another page is open over this one: Scout's replies stay unread.
     let isShown: Bool
+    /// Whether a source's name is a vault file's and no note's (`LabSourceRow`).
+    let isVaultFile: (String) -> Bool
 
     /// `isShown` as it is now. A load that started before a note opened over the page reads
     /// this when it lands; its own copy of `isShown` would be out of date.
@@ -63,11 +65,12 @@ struct LabThreadView: View {
     /// tests also use it to render a state without running `lab show`.
     init(slug: String, initialPhase: LabThreadPhase = .loading,
          onBack: @escaping () -> Void = {}, onVerb: ((LabVerb, String?) -> Void)? = nil,
-         isShown: Bool = true) {
+         isShown: Bool = true, isVaultFile: @escaping (String) -> Bool = { _ in false }) {
         self.slug = slug
         self.onBack = onBack
         self.onVerb = onVerb
         self.isShown = isShown
+        self.isVaultFile = isVaultFile
         _shownNow = State(initialValue: isShown)
         _phase = State(initialValue: initialPhase)
     }
@@ -490,7 +493,7 @@ struct LabThreadView: View {
             section(LabThreadModel.sourcesHeading(doc.evidence.count)) {
                 let now = Date()
                 ForEach(Array(LabThreadModel.sourcesNewestFirst(doc).prefix(shown).enumerated()), id: \.offset) { _, ev in
-                    LabSourceRow(evidence: ev, now: now) { openKBNote?($0) }
+                    LabSourceRow(evidence: ev, now: now, isVaultFile: isVaultFile) { openKBNote?($0) }
                 }
                 if let more = LabThreadModel.moreSourcesLabel(total: doc.evidence.count, shown: shown) {
                     Button(more) { sourcePages += 1 }

@@ -334,17 +334,20 @@ struct LabRunningRow: View {
 }
 
 /// One source: the note by its title (else a readable name), which opens it, the day it is
-/// as of, and why it counts. A name the engine found no one note for is plain text.
+/// as of, and why it counts. A name the engine found no one note for is plain text, unless it
+/// is a vault file outside the notes, such as a day's action items.
 struct LabSourceRow: View {
     let evidence: LabEvidence
     let now: Date
+    /// Whether a name is a vault file's and no note's (`KBIndex.namesOnlyAVaultFile`).
+    var isVaultFile: (String) -> Bool = { _ in false }
     let open: (String) -> Void
 
     var body: some View {
         let name = PlainText.strippingInlineMarkdown(evidence.title ?? LabThreadModel.sourceName(evidence.target))
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let link = evidence.link {
+                if let link = evidence.link ?? (isVaultFile(evidence.target) ? evidence.target : nil) {
                     Button(name) { open(link) }
                         .buttonStyle(.ds(.link, size: .small))
                         .accessibilityLabel("Open \(name)")

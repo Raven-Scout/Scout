@@ -35,6 +35,38 @@ private final class Answers: @unchecked Sendable {
     }
 }
 
+/// Git for the note writer, counting its commits. It can keep the first one waiting until
+/// `release`: the note is on disk by then, and its save isn't over. That commit can also fail.
+private actor HeldCommits: GitServiceProtocol {
+    struct Refused: Error {}
+
+    private(set) var count = 0
+    private let holdsFirst: Bool
+    private let failsFirst: Bool
+    private var held: CheckedContinuation<Void, Never>?
+
+    init(holdsFirst: Bool = false, failsFirst: Bool = false) {
+        self.holdsFirst = holdsFirst
+        self.failsFirst = failsFirst
+    }
+
+    func commitPaths(_ relPaths: [String], message: String) async throws {
+        count += 1
+        guard count == 1 else { return }
+        if holdsFirst { await withCheckedContinuation { held = $0 } }
+        if failsFirst { throw Refused() }
+    }
+
+    /// Lets the first commit go; false when it never began.
+    func release() async -> Bool {
+        for _ in 0..<100 where held == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        guard let held else { return false }
+        self.held = nil
+        held.resume()
+        return true
+    }
+}
+
 /// A vault with the fixture thread and a few notes that link to each other, and an app
 /// state whose `scoutctl` answers the Lab's reads from the fixtures.
 @MainActor
@@ -49,13 +81,15 @@ private struct ReadingVault {
 
     let root: URL
     let state: AppState
+    let writerBox: KnowledgeBaseWriterBox
     let runner = RuleBasedRunner()
     let answers = Answers()
 
     /// `show`, when given, runs before each `lab show` is answered. `uses` is what `lab uses`
     /// answers, if anything. `extra` adds notes by path, and `thread` replaces the thread's page.
+    /// `git` takes the commits of saved notes.
     init(show: (@Sendable () async -> Void)? = nil, uses: String? = nil,
-         extra: [String: String] = [:], thread page: String? = nil) throws {
+         extra: [String: String] = [:], thread page: String? = nil, git: HeldCommits? = nil) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lab-reading-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
@@ -86,6 +120,11 @@ private struct ReadingVault {
             }
         }
         state = AppState(configuration: .testing(scoutDirectory: root, runner: runner))
+        if let git {
+            writerBox = KnowledgeBaseWriterBox(writer: KnowledgeBaseFileWriter(scoutDirectory: root, gitService: git))
+        } else {
+            writerBox = state.knowledgeBaseWriterBox
+        }
     }
 
     func url(_ path: String) -> URL { root.appendingPathComponent(path) }
@@ -109,7 +148,7 @@ private struct ReadingVault {
             .environmentObject(state.labService)
             .environmentObject(state.vaultUndo)
             .environmentObject(state.knowledgeBaseService)
-            .environmentObject(state.knowledgeBaseWriterBox)
+            .environmentObject(writerBox)
     }
 
     func tearDown() { try? FileManager.default.removeItem(at: root) }
@@ -258,25 +297,30 @@ struct LabReadingPaneTests {
     }
 
     /// The fixture thread with its second source's `path` null (as the engine sends for a name
-    /// two notes share), or with no `path` key at all (as an older engine does).
-    private func page(sourcePathIsNull: Bool) throws -> String {
+    /// two notes share), or with no `path` key at all (as an older engine does). `target`
+    /// replaces the name it links.
+    private func page(sourcePathIsNull: Bool, target: String? = nil) throws -> String {
         var thread = try #require(JSONSerialization.jsonObject(with: Data(labFixture("lab-thread").utf8)) as? [String: Any])
         var rows = try #require(thread["evidence"] as? [[String: Any]])
         for key in ["title", "as_of", "path"] { rows[1][key] = sourcePathIsNull ? NSNull() : nil }
+        if let target { rows[1]["target"] = target }
         thread["evidence"] = rows
         return String(decoding: try JSONSerialization.data(withJSONObject: thread), as: UTF8.self)
     }
 
     private static let namesake = "knowledge-base/projects/regeneration-cost-notes.md"
 
-    /// Two notes answer to the source's name: neither is opened, and the name is still there to read.
+    /// Two notes answer to the source's name: neither is opened, and the name is still there to
+    /// read. A vault file of that name outside the notes changes nothing.
     @Test func aSourceNameTwoNotesShareIsPlainText() async throws {
-        let vault = try ReadingVault(extra: [Self.namesake: "# Another note\n"], thread: page(sourcePathIsNull: true))
+        let vault = try ReadingVault(extra: [Self.namesake: "# Another note\n",
+                                              "action-items/regeneration-cost-notes.md": "# A list\n"], thread: page(sourcePathIsNull: true))
         defer { vault.tearDown() }
         await vault.loadNotes()
         await vault.state.labService.refresh()
         let reader = LabReader(base: ReadingVault.thread)
         let live = await vault.openLab(reader); defer { live.close() }
+        #expect(vault.state.knowledgeBaseService.index.existsInVault("regeneration-cost-notes"))
         let name = LabThreadModel.sourceName("regeneration-cost-notes")
         let nodes = await live.elements(until: { $0.shows(name) })
         #expect(nodes.contains { $0.label == name || $0.value == name })
@@ -284,6 +328,20 @@ struct LabReadingPaneTests {
         #expect(!nodes.shows("Open \(name)"))
         #expect(await !live.press("Open \(name)", timeout: .seconds(3)))
         #expect(reader.stack.pages.isEmpty)
+    }
+
+    /// A source outside the notes has no path either, and opens in Obsidian as its link in a
+    /// note does. The Lab reads the notes itself here, so the row also has to catch up with them.
+    @Test func aSourceOutsideTheNotesOpensInObsidian() async throws {
+        let day = "action-items-2026-04-27"
+        let vault = try ReadingVault(thread: page(sourcePathIsNull: true, target: day)); defer { vault.tearDown() }
+        await vault.state.labService.refresh()
+        var opened: [String] = []
+        let reader = LabReader(base: ReadingVault.thread, openInObsidian: { opened.append($0) })
+        let live = await vault.openLab(reader); defer { live.close() }
+        #expect(await live.press("Open \(LabThreadModel.sourceName(day))"))
+        #expect(try await WindowEvents.wait { opened == [day] })
+        #expect(reader.stack.pages.isEmpty && reader.missedClick == nil)
     }
 
     /// An older engine sends no path: the app finds the note by its name.
@@ -683,6 +741,79 @@ struct LabReadingPaneTests {
         #expect(try await WindowEvents.wait { NotePage.all(in: live.window).count == 1 })
         #expect(try await web.evaluateJavaScript("document.querySelector('.block-editor textarea')?.value ?? ''")
             as? String == "Measured twice.")
+
+        // Discard takes back what covering the note saved.
+        try await press("discard", in: web)
+        #expect(try await onDisk(Self.costText, vault))
+    }
+
+    private static let costText = "# What a refresh costs\n\nMeasured by [[alex]].\n"
+
+    /// Discard with nothing saved yet leaves the file alone.
+    @Test func discardingAFixWritesNothing() async throws {
+        let git = HeldCommits()
+        let vault = try ReadingVault(git: git); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        let before = try FileManager.default.attributesOfItem(atPath: vault.url(ReadingVault.cost).path)
+        let web = try await openFix("Measured twice.", in: live, reader, vault)
+        try await press("discard", in: web)
+        _ = try await NotePage.showing("Measured by", in: live.window)
+        try await Task.sleep(for: .milliseconds(500))
+        let after = try FileManager.default.attributesOfItem(atPath: vault.url(ReadingVault.cost).path)
+        // A save replaces the file, so its number would change with its date.
+        #expect(after[.systemFileNumber] as? Int == before[.systemFileNumber] as? Int)
+        #expect(after[.modificationDate] as? Date == before[.modificationDate] as? Date)
+        #expect(await git.count == 0)
+    }
+
+    /// The original text comes back while the covering save is still being written: by Discard,
+    /// or typed again and finished with Done. It is saved after that save, even one whose
+    /// commit failed.
+    @Test(arguments: ["discard", "done"], [false, true])
+    func theOriginalPutBackDuringASaveIsSavedAfterIt(button: String, commitFails: Bool) async throws {
+        let git = HeldCommits(holdsFirst: true, failsFirst: commitFails)
+        let vault = try ReadingVault(git: git); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        let web = try await openFix("Measured twice.", in: live, reader, vault)
+        reader.follow("alex", in: vault.state.knowledgeBaseService)
+        #expect(try await saved("Measured twice.", vault))
+        reader.back()
+        #expect(try await WindowEvents.wait { NotePage.all(in: live.window).count == 1 })
+
+        if button == "done" { try await type("Measured by [[alex]].", in: web) }
+        try await press(button, in: web)
+        _ = try await NotePage.showing("Measured by", in: live.window)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try String(contentsOf: vault.url(ReadingVault.cost), encoding: .utf8).contains("Measured twice."))
+        #expect(await git.release())
+        #expect(try await onDisk(Self.costText, vault))
+    }
+
+    private func onDisk(_ text: String, _ vault: ReadingVault) async throws -> Bool {
+        try await WindowEvents.wait(upTo: 15_000) {
+            (try? String(contentsOf: vault.url(ReadingVault.cost), encoding: .utf8)) == text }
+    }
+
+    /// Presses a button of the open edit: "done" or "discard".
+    private func press(_ button: String, in web: WKWebView) async throws {
+        let pressed = try await web.evaluateJavaScript("""
+        (() => { const b = document.querySelector('.block-editor [data-act="\(button)"]');
+                 if (!b) return false; b.click(); return true; })()
+        """)
+        try #require(pressed as? Bool == true, "no \(button) button: no edit is open")
+    }
+
+    /// Replaces the text of the open edit.
+    private func type(_ text: String, in web: WKWebView) async throws {
+        let typed = try await web.evaluateJavaScript("""
+        (() => { const t = document.querySelector('.block-editor textarea'); if (!t) return false;
+                 t.value = '\(text)'; t.dispatchEvent(new Event('input')); return true; })()
+        """)
+        try #require(typed as? Bool == true, "no edit is open")
     }
 
     private func saved(_ text: String, _ vault: ReadingVault) async throws -> Bool {
