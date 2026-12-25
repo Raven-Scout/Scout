@@ -711,6 +711,7 @@ def noted(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config.write_text(re.sub(r"(?m)^    duet:\n(      .*\n)+", "", config.read_text()), encoding="utf-8")
     git(vault, "commit", "-q", "--no-verify", "-am", "one delegate")
     _commit(vault, NOTE, NOTE_TEXT, "note")
+    _commit(vault, DAILY, TASKS, "daily")
     _link(vault, D, _bare(tmp_path, "grok"))
     return vault
 
@@ -1009,3 +1010,162 @@ def test_the_limit_is_set_from_the_command_line(warm: Path) -> None:
     assert runner.invoke(app, ["delegate", "inbox", "duet", "--expire-after", "30d"]).exit_code == 2
     assert runner.invoke(app, ["delegate", "inbox", D, "--no-expiry"]).exit_code == 0
     assert delegate_expiry.limits(warm) == {}
+
+
+def _says(*args: str, code: int = 0) -> str:
+    out = runner.invoke(app, ["inbox", "review", *args])
+    assert out.exit_code == code, out.output
+    return out.output
+
+
+def test_the_terminal_shows_a_batch_before_it_asks_and_says_what_it_did(
+    noted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    v = noted
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
+    _link_inbox(v)
+    _decided(v)
+    a, b = _obs(v, "One.", about="Office"), _obs(v, "Look\u00a0here.")
+    op, edit = _limited(v, "set-estimate", "EF56", {"minutes": 30}), _edit(v, "March", "April [verified]")
+    listed = _says()
+    assert "Accept what is listed first together: scoutctl inbox review accept --all" in listed
+    assert "set-estimate [#EF56] (minutes 30) Book the room" in listed and "Office: One." in listed
+
+    shown = _says("accept", "--all", "--preview")
+    assert "Accept 2:" in shown and "Not included, to look at one at a time (2):" in shown
+    plan = db.preview(v, "accept", db.Filter())
+    assert f"digest: {plan.digest}" in shown and f"code: {plan.code}" in shown
+    assert "refused" in _says("accept", "--all", code=2) and len(dr.review(v)) == 4  # no code, nothing done
+    done = _says("accept", "--all", "--confirm-batch", plan.code)
+    assert "accepted 1, applied 1" in done and "Undo the whole batch with:" in done
+    assert "Nothing here can be accepted together." in _says("accept", "--all")
+
+    exact = _says("show", edit)
+    assert "ADDS A MARK RUNS TRUST: [verified]" in exact and f"accept {edit} --previewed " in exact
+    dr.accept(v, b, confirm=b)
+    history = _says("batches")
+    assert "  accept  " in history and "One at a time:" in history and f"  {b}  delegate-{D}  private_note  " in history
+
+    batch = db.recent(v)["batches"][0]["id"]
+    (v / dr.note_rel(D, a)).write_text("Mine.\n", encoding="utf-8")
+    _git_commit(v, "mine", [dr.note_rel(D, a)])
+    back = _says("undo", "--batch", batch, "--preview")
+    assert "left alone (revert_conflict)" in back and "action-items" in back and ": put back" in back
+    undone = _says("undo", "--batch", batch, "--confirm-batch", db.code_of(db.preview_undo(v, batch=batch).digest))
+    assert f"  {a}: revert_conflict" in undone and "1 left as they are" in undone
+    assert _entry(v, op)["outcome"] == "reverted" and ", undone " in _says("batches")
+
+
+def test_the_terminal_says_why_an_item_cant_be_taken(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "Nothing accepted yet." in _says("batches")
+    one, same = _doc(warm), _doc(warm)
+    dr.accept(warm, one, confirm=one)
+    assert "can't be accepted now: refused: Scout already has revision 1" in _says("show", same)
+    dr.reject(warm, same)
+    comment = _held_comment(warm)
+    assert "task: Send the draft" in _says("show", comment)
+    monkeypatch.setattr(da, "_today", lambda _v: "2026-11-20")
+    assert "can only be rejected: it is for an earlier day's file" in _says()
+    rec.save(warm, rec.Records())
+    (warm / rec.REL).write_text("{}", encoding="utf-8")
+    assert "inbox review" not in _says("show", comment, code=2)
+    assert "wasn't written by Scout" in _says("batches", code=2)
+
+
+# ----- what goes wrong ------------------------------------------------------------------------------------
+
+
+def test_arguments_that_name_nothing_are_refused(warm: Path) -> None:
+    assert _refusal(lambda: db.preview(warm, "accept", db.Filter(older_than_days=-1))) == "bad_arguments"
+    assert _refusal(lambda: db.show(warm, "x")) == "bad_arguments"
+    with pytest.raises(ValueError):
+        db.preview(warm, "promote", db.Filter())
+
+
+def test_a_batch_stops_when_a_commit_cant_be_accounted_for(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b = sorted([_obs(warm, "One."), _obs(warm, "Two.")])
+
+    def unclear(*_a: object, **_k: object) -> None:
+        raise RepoSyncError("commit_unclear", "refused: the commit can't be found")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(dr, "accept_one", unclear)
+        r = _accept_all(warm)
+    assert (r.status, r.outcomes) == ("stopped", {a: "commit_unclear", b: "not_started"})
+    assert "refused: the commit can't be found" in r.notes and len(dr.review(warm)) == 2
+
+
+def test_an_undo_goes_on_past_an_error_and_stops_when_the_vault_isnt_as_it_was(
+    warm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = sorted([_obs(warm, "One."), _obs(warm, "Two.")])
+    batch = _accept_all(warm).batch
+    real = da.revert_entry
+
+    def failing(error: Exception) -> Callable[..., None]:
+        def go(*args: object, dry: dict[str, str] | None = None) -> None:
+            if dry is None and args[3] == b:  # b is newer, so it goes first
+                raise error
+            real(*args, dry=dry)  # type: ignore[arg-type]
+
+        return go
+
+    with monkeypatch.context() as mp:
+        mp.setattr(da, "revert_entry", failing(RepoSyncError("head_moved", "refused: HEAD moved")))
+        r = _undo(warm, batch=batch)
+        assert (r.status, r.outcomes) == ("stopped", {b: "head_moved", a: "not_started"})
+        assert "1 not started; undo again for them." in r.notes
+        mp.setattr(da, "revert_entry", failing(ValueError("x")))
+        assert _undo(warm, batch=batch).outcomes == {b: "error", a: "reverted"}
+    assert _undo(warm, batch=batch).outcomes == {b: "reverted"}
+
+
+def test_an_unreadable_record_is_refused_by_name(warm: Path) -> None:
+    rec.save(warm, rec.Records())
+    path = warm / rec.REL
+    path.write_text("{", encoding="utf-8")
+    assert _refusal(lambda: rec.load(warm)) == "inbox_batches_unreadable"
+    path.unlink()
+    path.symlink_to(warm / "scout-config.yaml")
+    assert _refusal(lambda: rec.load(warm)) == "inbox_batches_unreadable"
+    path.unlink()
+    path.mkdir()
+    assert _refusal(lambda: rec.load(warm)) == "inbox_batches_unreadable"
+    from scout import health
+
+    (found,) = [f for f in health.delegate_inbox_findings(warm, env={}) if f.id == "delegate.inbox_batches"]
+    assert "can't be trusted" in found.summary
+
+
+def test_a_decision_whose_intent_outlived_it_stands(warm: Path) -> None:
+    ulid = _obs(warm, "One.")
+    dr.accept(warm, ulid, confirm=ulid)
+    entry, records = _entry(warm, ulid), rec.load(warm)
+    rec.open_intent(warm, records, ulid, rel=entry["note"], before=None, after=b"x", entry={"outcome": "accepted"},
+                    when=dt.datetime.now(dt.UTC))  # fmt: skip
+    _sync(warm)
+    assert rec.load(warm).intents == {} and _entry(warm, ulid) == entry
+
+
+def test_a_task_change_that_fails_halfway_is_put_back(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ulid, before = _limited(warm), _daily(warm)
+
+    def breaks(v: Path, _body: object) -> None:
+        (v / da._daily_rel(DATE)).write_text("half", encoding="utf-8")
+        raise ValueError("x")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(da, "_run_op", breaks)
+        assert _refusal(lambda: dr.accept(warm, ulid, confirm=ulid)) == "refused"
+    assert _daily(warm) == before and [i.ulid for i in dr.review(warm)] == [ulid]
+
+
+def test_health_says_how_many_expired_unread(warm: Path) -> None:
+    from scout import health
+
+    delegate_expiry.set_limit(warm, D, 30, {})
+    for days in (31, 9):
+        _age(warm, _obs(warm, f"Waited {days}."), days)
+    assert db.expire(warm) == {D: 1}
+    (found,) = [f for f in health.delegate_inbox_findings(warm, env={}) if f.id == "delegate.inbox_waiting"]
+    assert "1 expired unread" in found.summary

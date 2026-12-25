@@ -226,6 +226,7 @@ def reconcile(vault: Path, state: di.InboxState, records: Records, when: dt.date
             applied = state.applied.setdefault(owners[0], {}) if len(owners) == 1 else {}
             if len(owners) != 1 or (applied.get(ulid) or {}).get("outcome") in DECIDED:
                 del records.intents[ulid]  # decided: only the intent's own removal was lost
+                save(vault, records)
                 continue
             since = int(dt.datetime.fromisoformat(intent["at"]).timestamp())
             good = []
