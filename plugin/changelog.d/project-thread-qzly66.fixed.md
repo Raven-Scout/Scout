@@ -1,0 +1,1 @@
+- `install-venv.sh --dev --if-stale` now installs a developer tool the environment lacks or holds in a version the engine no longer accepts. It only checked the runtime dependencies before, so it called such an environment current. The same goes for any extra named in `SCOUT_VENV_EXTRAS`.
