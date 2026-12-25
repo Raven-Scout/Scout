@@ -34,6 +34,9 @@ class ActionItem:
     line_number: int = 0
     short_prefix: str | None = None
     fields: TaskFields = field(default_factory=TaskFields)
+    # The checkbox lines indented under this item, at any depth. Each is in
+    # `details` too; here with its own title and status.
+    subtasks: list[ActionItem] = field(default_factory=list)
 
 
 PRIORITY_MAP = {
@@ -172,6 +175,8 @@ def parse_lines(lines: list[str]) -> list[ActionItem]:
             wikilinks = WIKILINK_PATTERN.findall(content)
             current_item.context_links.extend([f"kb://{wl}" for wl in wikilinks])
             current_item.details.append(stripped)
+            if CHECKBOX_OPEN.match(line) or CHECKBOX_DONE.match(line):
+                current_item.subtasks.append(_parse_item_line(line, i, current_section, current_subsection))
             continue
 
         # Top-level bullet — this is an action item

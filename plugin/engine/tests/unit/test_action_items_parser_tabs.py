@@ -11,8 +11,10 @@ import pytest
 
 from scout.action_items.backfill import backfill_prefixes
 from scout.action_items.day_counts import day_counts
+from scout.action_items.mark_done import mark_done
 from scout.action_items.materialize import materialize
 from scout.action_items.parser import parse_lines
+from scout.errors import ActionItemAmbiguous
 
 SPACED = """\
 ## 🔴 Urgent
@@ -34,7 +36,11 @@ TABBED = SPACED.replace("  -", "\t-").replace("  \t", "\t\t")
 
 
 def _parsed(text: str) -> list[dict[str, Any]]:
-    return [dataclasses.asdict(item) for item in parse_lines(text.splitlines())]
+    """Every field of every item; a sub-task keeps its raw line, so its indent is written as spaces."""
+    items = [dataclasses.asdict(item) for item in parse_lines(text.splitlines())]
+    for sub in (sub for item in items for sub in item["subtasks"]):
+        sub["raw_line"] = sub["raw_line"].replace("\t", "  ")
+    return items
 
 
 def test_the_tabbed_text_is_the_spaced_one_with_tabs() -> None:
@@ -59,6 +65,7 @@ def test_tabbed_lines_stay_with_their_task() -> None:
     assert task.context_links == ["https://example.com/contract", "kb://vendor"]
     assert task.notes == ["- **[TUI note 10:00]** called Sam"]
     assert task.fields.state == "waiting"
+    assert [(s.title, s.status, s.line_number) for s in task.subtasks] == [("Send the redlines", "open", 4)]
 
 
 @pytest.mark.parametrize(
@@ -110,3 +117,42 @@ def test_backfill_gives_no_tag_to_a_tabbed_sub_task(tmp_path: Path) -> None:
     before = daily.read_text(encoding="utf-8")
     assert backfill_prefixes(target=daily, data_dir=vault) == []
     assert daily.read_text(encoding="utf-8") == before
+
+
+SIMILAR = """\
+## To Do
+- [ ] [#TASKA] Review the vendor contract
+{indent}- [ ] Send the redlines
+- [ ] [#TASKB] Send the redlines to Sam
+- [ ] [#TASKD] Book the room
+"""
+
+
+def _mark_done(vault: Path, subject: str, *, undo: bool = False) -> str:
+    event = mark_done(by_subject=subject, data_dir=vault, date=dt.date(2026, 7, 5), undo=undo)
+    return str(event.payload["title"])
+
+
+@pytest.mark.parametrize("indent", ["\t", "\t\t"])
+def test_text_that_also_fits_a_tabbed_sub_task_ticks_nothing(tmp_path: Path, indent: str) -> None:
+    """The person may mean the sub-task, which can't be ticked by its text: never tick the similar task instead."""
+    vault, daily = _vault(tmp_path, SIMILAR.format(indent=indent))
+    before = daily.read_text(encoding="utf-8")
+    with pytest.raises(ActionItemAmbiguous, match="a task and 1 sub-task"):
+        _mark_done(vault, "send the redlines")
+    assert daily.read_text(encoding="utf-8") == before
+    # Text that fits only one task still ticks it.
+    assert _mark_done(vault, "redlines to Sam") == "Send the redlines to Sam"
+    assert _mark_done(vault, "book the room") == "Book the room"
+
+
+def test_a_sub_task_of_the_other_status_does_not_block(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path, SIMILAR.format(indent="\t").replace("\t- [ ]", "\t- [x]"))
+    assert _mark_done(vault, "send the redlines") == "Send the redlines to Sam"
+    with pytest.raises(ActionItemAmbiguous):
+        _mark_done(vault, "send the redlines", undo=True)
+
+
+def test_text_picks_the_task_as_before_with_a_space_indented_sub_task(tmp_path: Path) -> None:
+    vault, _ = _vault(tmp_path, SIMILAR.format(indent="  "))
+    assert _mark_done(vault, "send the redlines") == "Send the redlines to Sam"
