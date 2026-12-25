@@ -39,6 +39,11 @@ folder the agent is working in.
 words are in its path, when it is a canonical project, person or topic note rather than an archive or a
 run log, and then by how often they appear. Each result carries up to three matching lines.
 
+For the owner's own agent (`profile: owner`, trusted) the answer comes from a word index, and ranks finer: a rare word
+counts more than a common one, a word counts more in a title, name, alias or first heading than in the text, and the
+page about a thing comes before the pages that mention it. Scout makes that index and keeps it up during searches
+([MCP server](mcp-server.md) says where it is and what it holds).
+
 ## The output
 
 Every verb prints the same envelope:

@@ -28,8 +28,8 @@ scripts or hooks on your computer and installs nothing.
   each call with your account, so you can see what was read.
 - **What comes back:** notes from your own vault only, filtered by your privacy rules. Notes you marked
   private are returned only to your own account and are labeled `private`.
-- **Nothing is written** to your knowledge base by this plugin. A proposed change waits until you accept
-  it in Scout.
+- **Your notes don't change** until you accept a proposal in Scout. Small changes to today's list (done, snoozed,
+  an estimate, a time block) are made by Scout without asking, up to a daily limit, and you can undo them.
 
 ## Where your vault comes from
 

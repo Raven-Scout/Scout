@@ -95,7 +95,7 @@ Only token hashes are kept, as with `--tokens`. Loading refuses (exit 2 at start
   one vault can't pose as another). A search of the outer vault would walk the inner one's notes;
 - a hash that is listed twice anywhere in the file, even under two accounts: one token, one vault;
 - an `expires` without a zone or that doesn't parse;
-- a vault whose state folders aren't plain (see "The state folders" below);
+- a vault whose state folders aren't plain, or whose clone may check out links (see "The state folders" below);
 - an accounts file, or its folder (both the link's and the target's when the file is a symlink), owned by anyone but the server's user or root, or writable by its group or
   everyone: the server re-reads it on every change, so whoever can write it can give any token any vault.
   `mcp check-accounts` only warns about this, as whoever checks a file may not be the user who serves it;
@@ -120,8 +120,23 @@ ref, and a request in between must not keep its refusal once the ref moves. The 
 manifest, so a pull that makes the clone another delegate's mirror, or no mirror, refuses the account until the
 file is reloaded. The log says why once each time it changes, and again when the account is served again.
 
-Hosted clones should be checked out with `core.symlinks=false`, so a committed link is a plain file. A proposal
-is written into the inbox clone by descriptor with no link followed (`inbox_folder_unsafe` otherwise), as before.
+Two further steps make a link there harmless even before that check sees it (#1156):
+
+- **Git makes no links in a hosted clone.** Loading refuses a vault unless `git config --bool core.symlinks` says
+  `false` in it, so a committed link is checked out as a plain file. Checked at load only: it is the operator's
+  setting, and no pull changes it.
+- **The writers follow no link.** Loading an accounts file tells `scout.kb.hosted` each vault it serves. In those
+  vaults the kb read log, the privacy index, the relate cache and the shared-reads ledger are written relative to a
+  descriptor on their folder, opened from the vault down with `O_NOFOLLOW` (`safe_write.nofollow_dir`). A link there
+  costs a warning (the log), a re-read (the index) or an error (the other two), never a write elsewhere. RelateDB
+  opens its file by path, so its snapshot is built in a temp folder of the server's own and copied in; it is
+  still read by path, after a check that it is the folder's own plain file.
+
+A vault that no accounts file named is written as before: in single-vault mode the owner may keep these folders
+behind a link of their own.
+
+A proposal is written into the inbox clone by descriptor with no link followed (`inbox_folder_unsafe` otherwise),
+as before.
 
 ### Unknown, revoked, expired: one answer
 
@@ -279,6 +294,10 @@ canaries never appear in an answer.
   revoking and removing apply on the next request; a broken reload answers `503` until fixed.
 - **Loading**: every refusal listed under "The accounts file", an uncommitted or edited manifest, and a file or
   folder someone else may write.
+- **Links** (`tests/unit/test_kb_hosted.py`): a clone without `core.symlinks=false` refused at load, on a reload and
+  by `check-accounts`; a committed link pulled into a hosted clone is a plain file; each of the four writers
+  with its folder, or the one above, swapped for a link writes nothing through it in a hosted vault, writes as usual
+  into plain folders, and follows the owner's link in a vault no accounts file names.
 - **State folders**: each of them a symlink, or holding one, refused at load; the same after load refuses that
   account's next request only and nothing is written through it, and the account is served again once fixed. A
   link in an inbox clone refuses the proposal.

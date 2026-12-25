@@ -58,6 +58,7 @@ from typing import Any
 
 import yaml
 
+from scout.kb import hosted
 from scout.kb.privacy import classifier_block, load_frontmatter_yaml, protective_fields, read_head
 
 LEDGER_DIR = ".scout-cache/shared-reads"
@@ -452,6 +453,9 @@ def _write(vault: Path, record: SharedRecord) -> None:
     )
     directory = vault / LEDGER_DIR
     target = directory / f"{_digest(record.key)}-{_digest(body)}.json"
+    if hosted.is_hosted(vault):
+        hosted.atomic_write_text(vault, LEDGER_DIR.split("/"), target.name, body, fsync=False)
+        return
     if target.exists():
         return
     directory.mkdir(parents=True, exist_ok=True)

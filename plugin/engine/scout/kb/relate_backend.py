@@ -36,6 +36,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
+import tempfile
 import time
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
@@ -43,6 +46,7 @@ from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import ConfigError
+from scout.kb import hosted
 from scout.kb.backend import Capabilities, _matches_scope, check_snapshot_sha
 from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import PropertyGraph, build_property_graph
@@ -69,6 +73,7 @@ from scout.kb.read import Match, _dec, _enc, _NotJSON, load_graph, policy_hash, 
 from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
 RELATE_CACHE_DIR = ".scout-cache/relate"
+_CACHE_PARTS = tuple(RELATE_CACHE_DIR.split("/"))
 SNAPSHOT_SCHEMA_VERSION = 1
 LOAD_BATCH = 500
 MAX_CYPHER_HOPS = 500
@@ -202,14 +207,26 @@ def _prepare_node_rows(pg: PropertyGraph) -> list[dict[str, Any]]:
     return rows
 
 
-def _read_pointer(pointer_path: Path) -> dict[str, Any] | None:
+def _read_pointer(pointer_path: Path, hosted_vault: Path | None = None) -> dict[str, Any] | None:
+    """The slot's pointer, or None; with ``hosted_vault``, read from its cache folder with no link followed."""
     try:
-        data = json.loads(pointer_path.read_text(encoding="utf-8"))
+        if hosted_vault is not None:
+            data = json.loads(hosted.read_text(hosted_vault, _CACHE_PARTS, pointer_path.name))
+        else:
+            data = json.loads(pointer_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("snapshot_schema") != SNAPSHOT_SCHEMA_VERSION:
         return None
     return data
+
+
+def _prune_hosted(fd: int, slot: str, keep_filename: str) -> None:
+    """:func:`_prune_old_snapshots` in the open cache folder ``fd`` of a hosted vault."""
+    for name in os.listdir(fd):
+        if name.startswith(f"{slot}-") and name.endswith(".rl") and name != keep_filename:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=fd)
 
 
 def _prune_old_snapshots(cache_dir: Path, slot: str, keep_filename: str) -> None:
@@ -221,6 +238,17 @@ def _prune_old_snapshots(cache_dir: Path, slot: str, keep_filename: str) -> None
             continue
         with contextlib.suppress(OSError):
             entry.unlink()
+
+
+def _plain_store(vault: Path, name: str) -> bool:
+    """Whether ``name`` is a regular file in a hosted ``vault``'s cache folder itself, no link followed."""
+    if "/" in name:
+        return False
+    try:
+        with safe_write.nofollow_dir(vault, _CACHE_PARTS) as fd:
+            return fd is not None and stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
 
 
 def _decode_json_field(raw: Any, *, lossless: bool = False) -> Any:
@@ -324,6 +352,10 @@ class RelateBackend:
 
     def _cache_dir(self) -> Path:
         cdir = self._vault / RELATE_CACHE_DIR
+        if hosted.is_hosted(self._vault):
+            with hosted.folder(self._vault, _CACHE_PARTS) as fd, contextlib.suppress(OSError):
+                os.fchmod(fd, 0o700)
+            return cdir
         cdir.mkdir(mode=0o700, parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             cdir.chmod(0o700)
@@ -345,11 +377,15 @@ class RelateBackend:
         cdir = self._cache_dir()
         pointer_path = cdir / f"{slot}-current.json"
 
+        hosted_vault = self._vault if hosted.is_hosted(self._vault) else None
+
         if not force:
-            ptr = _read_pointer(pointer_path)
+            ptr = _read_pointer(pointer_path, hosted_vault)
             if ptr is not None and ptr.get("fingerprint") == fp:
                 store_name = ptr.get("store_file")
-                if isinstance(store_name, str) and (cdir / store_name).is_file():
+                if isinstance(store_name, str) and (
+                    (cdir / store_name).is_file() if hosted_vault is None else _plain_store(hosted_vault, store_name)
+                ):
                     return cdir / store_name, ptr
 
         ont_graph = load_graph(self._vault, self._reader, self._kb_root, self._schema)
@@ -367,7 +403,10 @@ class RelateBackend:
 
         target_name = f"{slot}-{fp[:16]}.rl"
         target_path = cdir / target_name
-        tmp_path = cdir / f".tmp-{slot}-{os.getpid()}-{time.time_ns()}.rl"
+        # RelateDB opens its file by path. In a hosted vault it builds in an owner-only temp folder of the server's
+        # own, and the finished snapshot is copied into the cache folder by descriptor.
+        build_dir = cdir if hosted_vault is None else Path(tempfile.mkdtemp(prefix="scout-relate-"))
+        tmp_path = build_dir / f".tmp-{slot}-{os.getpid()}-{time.time_ns()}.rl"
 
         try:
             conn = relate_mod.connect(str(tmp_path))
@@ -386,11 +425,17 @@ class RelateBackend:
 
             with contextlib.suppress(OSError):
                 tmp_path.chmod(0o600)
-            os.replace(tmp_path, target_path)
+            if hosted_vault is None:
+                os.replace(tmp_path, target_path)
+            else:
+                with hosted.folder(hosted_vault, _CACHE_PARTS) as fd:
+                    safe_write.atomic_write_bytes_at(fd, target_name, tmp_path.read_bytes(), mode=0o600)
         finally:
             if tmp_path.exists():
                 with contextlib.suppress(OSError):
                     tmp_path.unlink()
+            if hosted_vault is not None:
+                shutil.rmtree(build_dir, ignore_errors=True)
 
         pointer_meta: dict[str, Any] = {
             "snapshot_schema": SNAPSHOT_SCHEMA_VERSION,
@@ -407,7 +452,13 @@ class RelateBackend:
             "classifier": CLASSIFIER_VERSION,
             "engine": __version__,
         }
-        safe_write.atomic_write_text(pointer_path, json.dumps(pointer_meta, indent=2), mode=0o600)
+        pointer = json.dumps(pointer_meta, indent=2)
+        if hosted_vault is not None:
+            with hosted.folder(hosted_vault, _CACHE_PARTS) as fd:
+                safe_write.atomic_write_bytes_at(fd, pointer_path.name, pointer.encode("utf-8"), mode=0o600)
+                _prune_hosted(fd, slot, target_name)
+            return target_path, pointer_meta
+        safe_write.atomic_write_text(pointer_path, pointer, mode=0o600)
         _prune_old_snapshots(cdir, slot, target_name)
         return target_path, pointer_meta
 

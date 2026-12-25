@@ -1114,7 +1114,7 @@ def test_only_an_account_with_an_inbox_may_propose(hosted: Hosted, tmp_path: Pat
     assert offered(PRIYA) == set()
     hosted.account("alpha").update(tokens=[], inboxes={"duet": str(make_clone(tmp_path.resolve(), "alpha-duet"))})
     hosted.save()  # with no hashed token left: a linked person is enough for the account's inbox
-    assert len(offered(PRIYA)) == 3 and offered(SAM) == set()
+    assert len(offered(PRIYA)) == 4 and offered(SAM) == set()
 
 
 def test_a_persons_proposals_are_audited_as_theirs(hosted: Hosted, tmp_path: Path) -> None:

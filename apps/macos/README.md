@@ -4,14 +4,15 @@ A macOS companion app for the [Scout](../../plugin) Claude Code plugin.
 
 Scout is an autonomous knowledge-management and daily-briefing system that runs as scheduled Claude Code sessions. The plugin does the work; this app gives you a native interface on top of whatever Scout produces in `~/Scout/`:
 
-- **Control Center** — sessions activity, upcoming schedule, recent runs with cost/status, usage heatmap, on-battery banner.
+- **Today** — what's running, what's next, recent runs, and whether anything needs you.
+- **Health** — whether runs, sign-in and connected tools are working, with one fix per problem, every run's cost and status, and a usage heatmap.
 - **Action Items** — today's to-do list rendered from the daily markdown file, with inline comments and deep links to Linear / GitHub PRs / Slack threads.
 - **Agent handoff** — copy one or several action items as full context, concise text, or a Markdown checklist, or launch directly in Claude Code or Claude Desktop.
-- **Schedules** — full CRUD editor for `~/Scout/.scout-state/schedule.yaml`. Master/detail layout with Table + Cards view toggle, type-color palette (briefing/consolidation/dreaming/research/manual), filter chips, live header. Atomic saves via `scoutctl schedule validate --target` with mtime stale-check + header-comment preservation. Click a row to edit its time, weekdays, on-miss policy, cooldown, runner, etc.
+- **Schedules** — full CRUD editor for `~/Scout/.scout-state/schedule.yaml`. One list with an edit form. Atomic saves via `scoutctl schedule validate --target` with mtime stale-check + header-comment preservation. Click a row to edit its time, weekdays, on-miss policy, cooldown, runner, etc.
 - **Changes** — every change Scout made to its own instructions or scripts: what changed and why, how its test is going, the diff, and Undo. Governance changes (ones to what Scout may do on its own) wait there for your OK.
 - **Lab** — follow Scout's research threads: each thread's question, what is understood, open questions, experiments and timeline. Approve or reject proposed threads, pause, resume, close or reopen them, comment, and veto or stop an experiment.
 - **Knowledge Base** — browse the `~/Scout/knowledge-base` notes with backlinks and a graph view.
-- **Menu-bar control** — see current status and upcoming runs, fire a run, or open the full Control Center from a compact panel.
+- **Menu-bar control** — see current status and upcoming runs, start a run, or open the full app from a compact panel.
 - **Budget + notifications** — edit the daily budget and window from Settings, and get a macOS notification when a scheduled run fails or hits a rate limit.
 
 ## Install
@@ -74,9 +75,9 @@ Typical workflow: keep "Scout" running from `/Applications` all day, and spin up
 Cmd+, opens Settings. A few fields are worth filling in:
 
 - **Launch Scout at login** — start the app automatically so it's watching your Scout instance all day.
-- **Start in menu bar** — launch with the full window hidden and use Scout from its compact panel until you need the Control Center.
-- **Scout directory** — read-only display of the vault the app uses: the folder you chose in onboarding, read from the engine pointer (`~/.local/state/scout/engine.json`); `~/Scout` only when there is no pointer yet.
-- **Claude CLI path** — leave blank to auto-detect (`~/.local/bin`, Homebrew, then your login shell). Used by **Launch Claude**; **Open Claude Code in** picks the terminal.
+- **Start in menu bar** — launch with the full window hidden and use Scout from its compact panel until you need the full window.
+- **Scout folder** — read-only display of the vault the app uses: the folder you chose in onboarding, read from the engine pointer (`~/.local/state/scout/engine.json`); `~/Scout` only when there is no pointer yet.
+- **Claude program** (Advanced) — **Use Default** finds it for you (`~/.local/bin`, Homebrew, then your login shell). Used by **Launch Claude**; **Open Claude Code in** picks the terminal.
 - **Budget** — the daily budget, rolling window, skip threshold and failure backoff the scheduled runs are gated by (written to `~/Scout/scout-config.yaml`, same as `scoutctl budget set`).
 - **Linear workspace** — your Linear workspace slug (e.g. `acme-co`). Used to build Linear URLs when you click a `[[PROJ-123]]` wikilink or deep link in an action item. Leave blank to open `linear.app` without a workspace.
 - **Your name** — shown next to comments you add to action items. Defaults to `user`.
@@ -173,7 +174,7 @@ The script calls [`scripts/sparkle-release.sh`](scripts/sparkle-release.sh) to s
 The plugin writes; the app reads (and occasionally writes back via `scoutctl` for action-item comments and schedule edits). The plugin owns:
 
 - Schedule definition at `~/Scout/.scout-state/schedule.yaml` (10 default slots — briefings, consolidations, dreaming, research). The dispatcher fires every 5 minutes via the single `com.scout.schedule-tick.plist` launchd agent.
-- Heartbeat agent `com.scout.heartbeat.plist` for opportunistic catch-up runs.
+- Heartbeat agent `com.scout.heartbeat.plist`, which starts extra dreaming or research runs when the budget allows.
 - Daily action-items markdown at `~/Scout/action-items/action-items-YYYY-MM-DD.md`.
 - Session logs at `~/Scout/.scout-logs/*.jsonl` (connector calls, schedule events, session tokens).
 - Usage tracking at `~/Scout/.scout-logs/usage-tracker.jsonl`.
@@ -184,7 +185,7 @@ The app is a pure consumer of all of the above, plus:
 - Reads upcoming slots via `scoutctl schedule list-upcoming --json` (every 60s) for the Control Center strip.
 - Reads + writes `~/Scout/.scout-state/schedule.yaml` via `scoutctl schedule list --json` and atomic-rename writes validated by `scoutctl schedule validate --target` from the Schedules tab editor.
 - Saves comment edits via the plugin's action-items writer.
-- Triggers a slot manually via `scoutctl schedule fire-now <slot-key>` (the Fire-now button in the Schedules detail pane and the Run-now button in the Upcoming strip).
+- Triggers a slot manually via `scoutctl schedule fire-now <slot-key>` (**Run now** on Today and in the menu-bar panel).
 
 If there is no engine or vault yet, the app opens onboarding, which sets both up.
 
