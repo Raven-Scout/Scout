@@ -20,6 +20,7 @@ from scout.schedule import (
     SlotRuntime,
     SlotType,
     load_default_schedule,
+    load_schedule,
 )
 from scout.scripts.schedule_tick import (
     Decision,
@@ -32,6 +33,7 @@ from scout.scripts.schedule_tick import (
     _network_ready,
     _read_last_fire_index,
     _spawn_runner,
+    _stand_ins,
     _write_last_fire_cache,
     candidates_by_key,
 )
@@ -1740,3 +1742,88 @@ def test_a_slot_is_not_collapsed_into_one_that_cant_start(tmp_path, monkeypatch,
     assert [r["payload"]["slot_key"] for r in rows if r["kind"] == "slot.fire_failed"] == failed
     skipped = [(r["payload"]["slot_key"], r["payload"]["reason"]) for r in rows if r["kind"] == "slot.skipped"]
     assert skipped == collapsed
+
+
+def _shipped_vault(tmp_path: Path) -> None:
+    import scout
+
+    (tmp_path / ".scout-state").mkdir()
+    (tmp_path / ".scout-logs").mkdir()
+    shipped = Path(scout.__file__).parent / "defaults" / "schedule.yaml"
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(shipped.read_text())
+
+
+def _ticks(tmp_path: Path, first: datetime, count: int) -> list[str]:
+    for i in range(count):
+        fired = _tick_at(tmp_path, first + timedelta(minutes=5 * i))
+    return [f["slot_key"] for f in fired]
+
+
+@pytest.mark.parametrize(
+    ("first", "fired"),
+    [
+        (datetime(2026, 5, 6, 22, 5), ["evening-consolidation", "dreaming-nightly"]),
+        (datetime(2026, 5, 6, 19, 5), ["evening-consolidation", "dreaming-evening"]),
+        (datetime(2026, 5, 7, 0, 5), ["dreaming-nightly"]),  # past midnight: the targets are yesterday's
+    ],
+)
+def test_a_late_wake_runs_one_of_each_type_over_several_ticks(tmp_path, monkeypatch, first, fired):
+    """The winner fired and was no candidate on the next tick, so the slot collapsed into it ran as well."""
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _shipped_vault(tmp_path)
+
+    first = first.replace(tzinfo=ZoneInfo("America/New_York"))
+    assert _ticks(tmp_path, first, 6) == fired
+    skipped = [(s["slot_key"], s["reason"]) for s in _events(tmp_path, "slot.skipped")]
+    assert len(skipped) == len(set(skipped))  # each reported once, not on every tick
+
+
+def test_a_dropped_slot_runs_again_at_its_next_time(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _shipped_vault(tmp_path)
+    zone = ZoneInfo("America/New_York")
+    assert "dreaming-evening" not in _ticks(tmp_path, datetime(2026, 5, 6, 22, 5, tzinfo=zone), 4)
+    assert "dreaming-evening" in _ticks(tmp_path, datetime(2026, 5, 7, 18, 30, tzinfo=zone), 2)
+
+
+@pytest.mark.parametrize("late", ["remote", "local"])
+def test_a_slot_stays_free_only_while_the_later_one_cant_start(tmp_path, monkeypatch, late):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _collapse_vault(tmp_path, {"first": ("09:00", "local"), "early": ("10:00", "local"), "late": ("11:00", late)})
+    first = datetime(2026, 5, 4, 11, 30, tzinfo=ZoneInfo("America/New_York"))
+    assert _ticks(tmp_path, first, 5) == (["early"] if late == "remote" else ["late"])
+
+
+def test_stand_ins_leave_out_what_could_not_start_and_a_target_not_reached(tmp_path):
+    _collapse_vault(tmp_path, {"early": ("10:00", "local"), "late": ("11:00", "local")})
+    schedule = load_schedule(tmp_path / ".scout-state" / "schedule.yaml")
+    now = datetime(2026, 5, 4, 11, 30, tzinfo=ZoneInfo("America/New_York"))
+
+    def today(**kw) -> list[str]:
+        return [s.slot_key for s in _stand_ins(schedule, fires, now, **kw) if s.target.day == now.day]
+
+    fires = {"early": now - timedelta(hours=1), "late": now - timedelta(minutes=40)}  # late: by hand, before its time
+    assert today() == ["early"]
+    fires["late"] = now - timedelta(minutes=5)
+    assert today() == ["early", "late"]
+    assert today(without={"late"}) == ["early"]
+
+
+def test_a_slot_waiting_to_be_offered_again_is_dropped_once_a_later_one_fires(tmp_path, monkeypatch):
+    """And the later one's own further tries don't free it: they are enough for one kind of run."""
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _collapse_vault(tmp_path, {"early": ("10:50", "local"), "late": ("11:00", "local")})
+    start = datetime(2026, 5, 4, 10, 55, tzinfo=ZoneInfo("America/New_York"))
+
+    def lost_the_lock(slot: str, minutes: int) -> None:
+        _record_outcome(tmp_path, start + timedelta(minutes=minutes), "skipped_lock", "", slot=slot, mode=slot)
+
+    assert _ticks(tmp_path, start, 1) == ["early"]
+    lost_the_lock("early", 1)  # offered again from 11:06
+    assert _ticks(tmp_path, start + timedelta(minutes=5), 4) == ["early", "late"]
+    lost_the_lock("late", 21)
+    assert _ticks(tmp_path, start + timedelta(minutes=35), 1) == ["early", "late", "late"]
+    lost_the_lock("late", 36)
+    assert _ticks(tmp_path, start + timedelta(minutes=50), 1) == ["early", "late", "late", "late"]
+    lost_the_lock("late", 51)
+    assert _ticks(tmp_path, start + timedelta(minutes=65), 4) == ["early", "late", "late", "late"]
