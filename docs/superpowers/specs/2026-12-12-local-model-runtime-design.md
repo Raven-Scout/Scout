@@ -8,9 +8,9 @@
 Some scheduled runs could use an open-weights model that runs on the owner's own Mac. The
 vault's text is then not sent to a model provider, and the run costs nothing per token.
 
-Only the model's traffic stays on the machine. Web tools, MCP servers and the run's Slack or
-Telegram messages work as in any other run, so what a run searches for, asks a server or sends
-still leaves it.
+Only the model's traffic stays on the machine. WebFetch, MCP servers and the run's Slack or
+Telegram messages work as in any other run, so what a run fetches, asks a server or sends
+still leaves it. WebSearch is off (see "What a local run doesn't have").
 
 This adds a second agent runtime, `claude-code-local`, so a slot can be pointed at a local
 model, and it extends the eval harness so a local model can be measured on the
@@ -24,7 +24,7 @@ Claude Code to drive it through `ANTHROPIC_BASE_URL`. No new agent CLI has to be
 
 1. **`claude-code-local`**, a registered runtime (`scout/agent_runtimes/claude_code_local.py`).
    It subclasses the `claude-code` adapter: same binary, same permission flags, same gate
-   probe. Four things differ:
+   probe. Five things differ:
    - The session's environment names a loopback endpoint, a dummy key and one model
      (`scout/agent_runtimes/local_endpoint.py`), and `--settings` says the same again.
    - A settings file that names another endpoint, provider or model refuses the run
@@ -34,6 +34,7 @@ Claude Code to drive it through `ANTHROPIC_BASE_URL`. No new agent CLI has to be
      run timeout and the daily token ceiling (§8.6) apply by default instead.
    - The model name is free-form (the name the server serves it under). A Claude alias or
      ID is refused, so a slot meant for `claude-code` can't run here by accident.
+   - `--disallowedTools WebSearch` takes web search away from the session and its subagents.
 2. **Eval harness:** `eval.sh run` takes `--endpoint`, `--model` and `--timeout`;
    `compare-models` takes `--b-endpoint`. A local session must report that it runs on the
    dummy key, or it is stopped.
@@ -233,6 +234,12 @@ the engine could read then (see "Settings" for a `schedule.yaml` it refuses).
 - **claude.ai connectors.** They come with the owner's Claude sign-in, which this session
   never uses. MCP servers configured on the machine still load. This is why only
   research runs may use it.
+- **WebSearch.** Claude Code leaves the search to the server its model requests go to. A local
+  server that runs none answers with the model's own text, and Claude Code hands that back as
+  "Web search results", with no error. Seen with Claude Code 2.1.358 and a stand-in server,
+  in a subagent too. With the flag the tool isn't offered, and a call to it is an error. A
+  server that does run searches (Ollama may, through its own service) loses them here too.
+  WebFetch gets the page itself and stays.
 - **Metered model calls in a Lab experiment.** They are refused (above).
 - **Most of the runner's environment.** See the allowlist above.
 - **A cost.** Nobody is billed for it. The run's usage row keeps its tokens and records $0 with

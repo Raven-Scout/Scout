@@ -135,6 +135,7 @@ it: they have none of the CLIs, so a test that starts a real one skips there and
 |---|---|---|
 | Its tier is Claude Code's, from the same gate probe, without the spend cap; unproven hooks refuse its runs | `unit/test_agent_runtime_claude_code_local.py::test_it_cant_cap_its_own_spend_so_the_run_limits_apply`, `unit/test_agent_runtime_claude_code_local.py::test_unproven_hooks_still_refuse` | yes |
 | A run needs the owner's consent, and one pointed at another server or model is skipped | `unit/test_agent_runtime_claude_code_local.py::test_a_run_needs_the_owners_consent_first`, `unit/test_agent_runtime_claude_code_local.py::test_a_run_pointed_elsewhere_is_skipped_not_switched` | yes |
+| A run and its subagents aren't offered WebSearch, whose results a local server would make up; a Claude run's launch is unchanged | `unit/test_agent_runtime_claude_code_local.py::test_only_a_local_run_goes_without_web_search` | yes |
 | A scheduled run outside the run sandbox is refused | `unit/test_agent_runtime_claude_code_local.py::test_a_scheduled_run_outside_the_sandbox_is_refused` | yes |
 
 **The other vendors' CLIs.**
