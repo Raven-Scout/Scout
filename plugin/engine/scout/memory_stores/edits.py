@@ -22,7 +22,10 @@ from scout.memory_stores.record import MemoryRecord
 from scout.memory_stores.store import Binding
 from scout.repo_sync import RepoSyncError
 
-MAX_PER_SYNC = 50  # as many as one import proposes: an agent that rewrote every copy doesn't fill the review
+MAX_GROWTH = 64 * 1024  # bytes an agent's version may add and still be compared; a proposal holds far less
+MAX_LINES = 2000  # changed lines compared, on each side: the time a comparison takes grows faster than they do
+# Changed copies compared, as many as one import proposes: an agent that rewrote every copy doesn't fill the review.
+MAX_PER_SYNC = 50
 
 
 def _body(text: str) -> str:
@@ -33,14 +36,20 @@ def _body(text: str) -> str:
     return text if block is None else "\n".join(lines[len(block) + 2 :])
 
 
-def _changes(before: str, after: str) -> list[tuple[int, int, str]]:
-    """``(start, end, new)`` in ``before`` for each run of changed lines."""
+def _changes(before: str, after: str) -> list[tuple[int, int, str]] | None:
+    """``(start, end, new)`` in ``before`` for each run of changed lines; None when there are too many to compare."""
     a, b = before.splitlines(keepends=True), after.splitlines(keepends=True)
-    at = [0]
-    for line in a:
+    short = min(len(a), len(b))
+    head = next((n for n in range(short) if a[n] != b[n]), short)
+    tail = next((n for n in range(short - head) if a[-1 - n] != b[-1 - n]), short - head)
+    was, now = a[head : len(a) - tail], b[head : len(b) - tail]
+    if max(len(was), len(now)) > MAX_LINES:
+        return None
+    at = [sum(map(len, a[:head]))]
+    for line in was:
         at.append(at[-1] + len(line))
-    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    return [(at[i], at[j], "".join(b[k:m])) for tag, i, j, k, m in matcher.get_opcodes() if tag != "equal"]
+    matcher = difflib.SequenceMatcher(None, was, now)  # autojunk stays on: many equal lines would take minutes
+    return [(at[i], at[j], "".join(now[k:m])) for tag, i, j, k, m in matcher.get_opcodes() if tag != "equal"]
 
 
 def _narrowed(text: str, start: int, end: int, new: str) -> tuple[int, int, str]:
@@ -87,6 +96,8 @@ def propose(
         return "only a note's own text can be proposed"
     if theirs is None:
         return "it can't be read as text any more"
+    if len(theirs) > len(sent) + MAX_GROWTH:
+        return "it is too large to propose"
     try:
         was, now = sent.decode("utf-8"), theirs.decode("utf-8").replace("\r\n", "\n")
     except UnicodeDecodeError:
@@ -96,8 +107,12 @@ def propose(
     if not was.endswith(body) or not now.startswith(top):
         return "the lines Scout puts at its top were changed"
     changes = _changes(body, now[len(top) :])
+    if changes is None:
+        return "it is too large to propose"
     source = f"memory store {binding.name}"
     try:
+        if len(changes) > dp.MAX_EDITS:
+            raise dp.ProposalError("bad_field", "more changes than one note edit holds")
         # Placed in the whole note, as the review does: what is said once in the body may be in the frontmatter too.
         shift = len(record.text) - len(body)
         spans = [_narrowed(record.text, a + shift, b + shift, new) for a, b, new in changes]

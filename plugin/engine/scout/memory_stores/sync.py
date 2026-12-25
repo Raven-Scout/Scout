@@ -352,28 +352,15 @@ def _plan(st: StoreState, records: list[MemoryRecord], store: MemoryStore, seen:
 
 
 def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result: Result) -> None:
-    """Bring the store to ``plan``: deletes, then changed records, then new ones."""
+    """Bring the store to ``plan``: deletes, then what changed in the vault, then the agent's changes put back.
+
+    In that order, so text the agent may no longer read is gone before anything it wrote is compared or proposed."""
     written = {row.ref: row.digest for row in st.rows.values()}
     keep = _Keeper(vault, st.binding.name)
 
     def foreign(ref: str, now: str) -> bool:
         return now not in (written.get(ref), st.pending.get(ref))
 
-    writes = [(w, store.digest(w.ref)) for w in (*plan.update, *plan.add, *plan.index)]
-    writes = [(w, now) for w, now in writes if now != w.digest]
-    theirs: dict[str, bytes | None] = {}
-    for w, now in writes:
-        if now is not None and foreign(w.ref, now):
-            theirs[w.ref] = store.read(w.ref)
-            if not result.dry_run:
-                keep(w.ref, theirs[w.ref])
-    # Before the save below, so a sync that fails after it doesn't propose the same change again.
-    _offer(vault, st, plan, [(w, theirs[w.ref]) for w, _now in writes if w.ref in theirs], written, result)
-    before = dict(st.pending)
-    if not result.dry_run and writes:
-        st.pending = {**before, **{w.ref: w.digest for w, _now in writes}}
-        state.save(vault, st)
-        st.pending = before  # what a foreign file is judged by: a planned write isn't there yet
     for ref in plan.delete:
         now = store.digest(ref)
         if now is None:
@@ -385,17 +372,45 @@ def _apply(vault: Path, st: StoreState, store: MemoryStore, plan: _Plan, result:
         if not result.dry_run:
             store.delete(ref)
         result.deleted += 1
+
+    writes = [(w, store.digest(w.ref)) for w in (*plan.update, *plan.add, *plan.index)]
+    writes = [(w, now) for w, now in writes if now != w.digest]
+    before, planned = dict(st.pending), {**st.pending, **{w.ref: w.digest for w, _now in writes}}
+
+    def save() -> None:
+        st.pending = planned
+        state.save(vault, st)
+        st.pending = before  # what a foreign file is judged by: a planned write isn't there yet
+
+    if not result.dry_run and writes:
+        save()
     new, overview = {w.ref for w in plan.add}, {w.ref for w in plan.index}
+    put_back: list[tuple[StoreWrite, bytes | None]] = []
     for w, now in writes:
-        if now is None and w.ref in written and written[w.ref] == w.digest:
+        same = written.get(w.ref) == w.digest  # the vault's note is the one Scout copied
+        if now is None and same:
             result.changed_there.append(w.ref)  # somebody removed it
         elif now is not None and foreign(w.ref, now):
             result.changed_there.append(w.ref)
+            theirs = store.read(w.ref)
+            if not result.dry_run:
+                keep(w.ref, theirs)
+            if same:
+                put_back.append((w, theirs))
+                continue
+            if w.ref in plan.records:
+                result.not_proposed[w.ref] = "the note has changed in the vault since"
         elif w.ref in new:
             result.added += 1
         elif w.ref not in overview:
             result.updated += 1
         if not result.dry_run:
+            store.upsert(w)
+    # Saved before the copies are put back, so a sync that fails there doesn't propose the same change again.
+    if _offer(vault, st, plan, put_back, result):
+        save()
+    if not result.dry_run:
+        for w, _theirs in put_back:
             store.upsert(w)
     result.kept_in = keep.finish()
 
@@ -405,21 +420,22 @@ def _offer(
     st: StoreState,
     plan: _Plan,
     changed: list[tuple[StoreWrite, bytes | None]],
-    written: Mapping[str, str],
     result: Result,
-) -> None:
-    """Propose each change to a note Scout copied, before the copy is put back. A change that can't be proposed, or an
-    inbox that can't take it, never stops the sync: the agent's version is kept either way."""
+) -> bool:
+    """Propose each change to a note Scout copied, before the copy is put back; whether ``st`` changed. A change that
+    can't be proposed, or an inbox that can't take it, never stops the sync: the agent's version is kept either way."""
     when = _now()
     new: dict[str, tuple[str, dp.Proposal]] = {}
     replaced: dict[str, str] = {}
+    compared = 0
     for w, theirs in changed:
         record = plan.records.get(w.ref)
         if record is None:  # the store's own overview
             continue
-        if written.get(w.ref) != w.digest:
-            result.not_proposed[w.ref] = "the note has changed in the vault since"
+        if compared >= edits.MAX_PER_SYNC:  # whatever became of those: it is comparing that takes time
+            result.not_proposed[w.ref] = f"more than {edits.MAX_PER_SYNC} notes were changed at once"
             continue
+        compared += 1
         made = edits.propose(vault, st.binding, record, w.data, theirs, when)
         if isinstance(made, str):
             result.not_proposed[w.ref] = made
@@ -428,13 +444,11 @@ def _offer(
         replaced |= {d: r["ulid"] for d, r in st.returned.items() if r["file"] == file and d != key}
         if key in st.returned:
             result.not_proposed[w.ref] = "it was proposed before"
-        elif len(new) >= edits.MAX_PER_SYNC:
-            result.not_proposed[w.ref] = f"more than {edits.MAX_PER_SYNC} notes were changed at once"
         else:
             new[key] = (file, made)
     if result.dry_run or not (new or replaced):
         result.would_propose = len(new)
-        return
+        return False
     try:
         gone = di.take_local(
             vault, st.binding.delegate, [m for _f, m in new.values()], withdraw=replaced.values(), now=when
@@ -442,13 +456,14 @@ def _offer(
     except (RepoSyncError, OSError) as e:
         why = e.message if isinstance(e, RepoSyncError) else str(e)
         result.not_proposed |= {file.removeprefix("scout/"): why for file, _m in new.values()}
-        return
+        return False
     for key, ulid in replaced.items():
         if ulid in gone:
             del st.returned[key]
     for key, (file, made) in new.items():
         st.returned[key] = {"file": file, "ulid": made.id, "at": di._stamp(when)}
         result.proposed.append(made.id)
+    return True
 
 
 class _Keeper:

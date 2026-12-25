@@ -107,7 +107,8 @@ It edits none of the agent's files. In `import`, the agent's `skills/` and `MEMO
   come as an edit to that note, which you can accept into it. New lines, a change an edit can't make safely, or a
   change to a note that other agents or people read too, come as an observation with the lines the agent wrote. A copy
   it deleted, or whole lines it only took out, are put back without a proposal. If you changed the note since the last
-  sync, the agent's version is only kept, because applying it could undo your edit.
+  sync, the agent's version is only kept, because applying it could undo your edit. A version far larger than the
+  note is only kept too, and so are the rest when more than 50 were changed at once.
 - **Your config can't be read:** the sync stops and changes nothing.
 
 `scoutctl memory status` lists your stores and says which are behind the vault. `scoutctl memory unbind helper`

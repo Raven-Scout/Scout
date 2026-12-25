@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,7 +19,7 @@ from scout.memory_stores.letta import LettaStore
 from scout.repo_sync import RepoSyncError
 
 from .privacy_vault_helpers import git
-from .test_memory_stores import PLAIN, PRIYA, _edit, _refused, folder, vault  # noqa: F401 - fixtures
+from .test_memory_stores import PLAIN, PRIYA, ROLLOUT, _edit, _refused, folder, vault  # noqa: F401 - fixtures
 from .test_memory_stores_letta import repo  # noqa: F401 - fixtures
 
 NOTE = (
@@ -217,3 +218,50 @@ def test_windows_line_endings_are_not_a_change_of_every_line(stored: tuple[Path,
     (ulid,) = ms.sync(vault, "helper").proposed
     dr.accept(vault, ulid, confirm=ulid)
     assert "black tea" in (vault / PLAIN).read_bytes().decode() and b"\r" not in (vault / PLAIN).read_bytes()
+
+
+@pytest.mark.parametrize("extra", ["\n" * (15 << 20), "\n" * 60_000, "tea\n\n" * 2_600])
+def test_a_huge_copy_is_kept_and_never_compared(stored: tuple[Path, Path], extra: str) -> None:
+    vault, copy = stored  # noqa: F811
+    sent = copy.read_bytes()
+    _change(copy, lambda t: t.replace("green tea", "black tea") + extra + "The end.\n")
+    result = ms.sync(vault, "helper")
+    assert list(result.not_proposed.values()) == ["it is too large to propose"]  # refused before comparing the two
+    assert result.kept_in and copy.read_bytes() == sent and not dr.review(vault)
+
+
+def test_what_the_agent_may_not_read_any_more_goes_before_anything_is_compared(
+    stored: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, copy = stored  # noqa: F811
+    root = next(p for p in copy.parents if p.name == "scout")
+    _edit(vault, PRIYA, lambda t: t + "\nSECRET-ONE\n")
+    _edit(vault, ROLLOUT, lambda t: t + "\nSECRET-TWO\n")
+    ms.sync(vault, "helper")
+
+    def there() -> str:
+        return "".join(p.read_text(encoding="utf-8") for p in root.rglob("*.md"))
+
+    assert "SECRET-ONE" in there() and "SECRET-TWO" in there()
+    _edit(vault, PRIYA, lambda t: t.replace("SECRET-ONE", "gone"))  # one line leaves
+    _edit(vault, ROLLOUT, lambda t: t.replace("---\n", "---\nvisibility: private\n", 1))  # a whole note leaves
+    _change(copy, lambda t: t.replace("green tea", "black tea"))
+    seen: list[str] = []
+    propose = edits.propose
+
+    def spy(*args: Any) -> Any:
+        seen.append(there())
+        return propose(*args)
+
+    monkeypatch.setattr(edits, "propose", spy)
+    assert len(ms.sync(vault, "helper").proposed) == 1
+    (then,) = seen
+    assert "SECRET" not in then
+
+
+def test_nothing_is_compared_past_the_cap(stored: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    vault, copy = stored  # noqa: F811
+    monkeypatch.setattr(edits, "MAX_PER_SYNC", 0)
+    monkeypatch.setattr(edits, "propose", lambda *_a: pytest.fail("compared"))
+    _change(copy, lambda t: t.replace("green tea", "black tea"))
+    assert ms.sync(vault, "helper").not_proposed
