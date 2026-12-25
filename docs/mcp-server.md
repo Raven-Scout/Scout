@@ -186,10 +186,30 @@ call is audited in its own account's vault, and the server's log names it `accou
 
 The file is the server's configuration: it must belong to the user the server runs as (or root), and
 neither it nor its folder may be writable by anyone else, or the server refuses it (`check-accounts` warns).
-The server keeps its logs and caches in each vault's `.scout-logs`, `.scout-cache` and `.scout-state`, and
-serves an account only while those are plain folders (its token gets a 503 otherwise, and the log says
-why, once). Check out each hosted clone with `git config core.symlinks false`. Design:
-`docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
+Design: `docs/superpowers/specs/2026-12-17-mcp-vault-per-account-design.md`.
+
+**What a hosted clone needs.** An account's vault is a git clone that its owner's pushes fill, so the server
+doesn't trust what a push may bring:
+
+- **It is a clone of its own**, with a `.git` folder, of a delegate mirror (above).
+- **Git checks out no links in it.** Make it with `core.symlinks=false`, so a symlink someone committed arrives
+  as a small text file:
+
+  ```bash
+  git clone -c core.symlinks=false https://github.com/<owner>/<mirror>.git /srv/vaults/alex
+  ```
+
+  The server refuses an accounts file that lists a clone without the setting, and so does `check-accounts`. For a
+  clone you already have, run `git config core.symlinks false` in it. That doesn't change a link that is
+  already there: delete each one that `find . -name .git -prune -o -type l -print` shows, then run
+  `git reset --hard`, or clone again.
+- **Its `.scout-logs`, `.scout-cache` and `.scout-state` are plain folders**, or not there yet: the server keeps its
+  logs and caches in them. While one is anything else or holds a link, the account's token gets a 503, and the log
+  says why, once. The server also opens those folders without following links each time it writes, so one
+  swapped for a link after the check is not written through.
+
+None of this applies to a server with one vault (`--tokens` and `--repo`), whose owner may keep those folders
+behind links.
 
 ### Let people sign in
 
