@@ -249,7 +249,7 @@ def test_a_copy_that_is_a_folder_or_too_big_is_not_taken(mirrored: Path) -> None
     folder = mirrored.joinpath(*di.INBOX_DIR, D)
     (folder / f"{a.id}.json").unlink()
     (folder / f"{a.id}.json").mkdir()
-    (folder / f"{b.id}.json").write_bytes(b"x" * (dp.MAX_BYTES + 1))
+    (folder / f"{b.id}.json").write_bytes(b"x" * (dp.MAX_DOCUMENT_BYTES + 1))
     assert da.apply(mirrored, D).outcomes == {a.id: "not_taken", b.id: "not_taken"}
     assert _daily(mirrored) == TASKS
 

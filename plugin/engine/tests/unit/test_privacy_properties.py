@@ -1,6 +1,6 @@
 """The rules ``scout/kb/privacy.py`` must always keep, checked on generated inputs.
 
-The module docstring of :mod:`scout.kb.privacy` lists the rules (R1 to R14) in words. Each test here
+The module docstring of :mod:`scout.kb.privacy` lists the rules (R1 to R16) in words. Each test here
 checks one rule on thousands of (path, frontmatter, policy, reader) cases built by a seeded
 ``random.Random``, so a failure names its seed and reproduces exactly. The cases start from the
 contract corpus (``privacy-corpus.json``: its paths, frontmatter and overlays) and from the engine
@@ -267,11 +267,17 @@ def gen_delegates(rnd: random.Random) -> dict[str, Any]:
             if rnd.random() < 0.3:
                 entry["profile"] = rnd.choice(("owner", "delegate", "admin"))
             if rnd.random() < 0.4:
-                entry["never"] = [rnd.choice(_GLOBS + ["knowledge-base/finance/**", "**/*.txt"]) for _ in range(2)]
+                entry["never"] = [
+                    rnd.choice([*_GLOBS, "knowledge-base/finance/**", "**/*.txt", *_NAMED]) for _ in range(2)
+                ]
             if rnd.random() < 0.2:
                 entry["ignore_sync_only"] = True
             out[d] = entry
     return out
+
+
+# Entries that name a folder and hold no ``/**``: they keep in what is under it (R16).
+_NAMED = ("knowledge-base/projects", "knowledge-base/topics/", "knowledge-base/*/widget", "**/personal/")
 
 
 def gen_overlay(rnd: random.Random) -> Any:
@@ -283,13 +289,15 @@ def gen_overlay(rnd: random.Random) -> Any:
         return overlay  # a malformed overlay from the corpus, as it is
     if rnd.random() < 0.4:
         overlay["local_only_add"] = [
-            rnd.choice(("knowledge-base/projects/**", "knowledge-base/topics/**", ".scout-state/**", "**/x.md"))
+            rnd.choice(
+                ("knowledge-base/projects/**", "knowledge-base/topics/**", ".scout-state/**", "**/x.md", *_NAMED)
+            )
         ]
     if rnd.random() < 0.25:
         overlay["surfaces"] = {"owner_only": rnd.sample(_SURFACES, 3), "shared": rnd.sample(_SURFACES, 3)}
     if rnd.random() < 0.3:
         overlay["visibility_defaults"] = [
-            {"glob": rnd.choice(("knowledge-base/projects/**", "knowledge-base/personal/**")), "visibility": v}
+            {"glob": rnd.choice(("knowledge-base/projects/**", "knowledge-base/personal/**", *_NAMED)), "visibility": v}
             for v in rnd.sample(("normal", "private", "odd"), 2)
         ]
     if rnd.random() < 0.5:
@@ -297,7 +305,9 @@ def gen_overlay(rnd: random.Random) -> Any:
     if rnd.random() < 0.4:
         overlay["federation_ceilings"] = [
             {
-                "glob": rnd.choice(("knowledge-base/projects/**", "knowledge-base/**", "knowledge-base/sources/**")),
+                "glob": rnd.choice(
+                    ("knowledge-base/projects/**", "knowledge-base/**", "knowledge-base/sources/**", *_NAMED)
+                ),
                 "ceiling": rnd.choice((*CEILING_LEVELS, "everyone")),
             }
         ]
@@ -309,7 +319,7 @@ def gen_overlay(rnd: random.Random) -> Any:
             }
         ]
     if rnd.random() < 0.3:
-        overlay["shared_files_add"] = ["knowledge-base/topics/**"]
+        overlay["shared_files_add"] = [rnd.choice(("knowledge-base/topics/**", *_NAMED))]
     if rnd.random() < 0.8:
         overlay["delegates"] = gen_delegates(rnd)
     return overlay
@@ -577,16 +587,19 @@ Narrowing = Callable[[dict[str, Any], random.Random], None]
 
 
 def _add_local_only(ov: dict[str, Any], rnd: random.Random) -> None:
-    ov["local_only_add"] = [*(ov.get("local_only_add") or []), rnd.choice(_GLOBS + ["knowledge-base/**", "**"])]
+    ov["local_only_add"] = [
+        *(ov.get("local_only_add") or []),
+        rnd.choice([*_GLOBS, "knowledge-base/**", "**", *_NAMED]),
+    ]
 
 
 def _prepend_private_default(ov: dict[str, Any], rnd: random.Random) -> None:
-    glob = rnd.choice(["knowledge-base/**", "knowledge-base/projects/**", "**", *_GLOBS])
+    glob = rnd.choice(["knowledge-base/**", "knowledge-base/projects/**", "**", *_GLOBS, *_NAMED])
     ov["visibility_defaults"] = [{"glob": glob, "visibility": "private"}, *(ov.get("visibility_defaults") or [])]
 
 
 def _prepend_ceiling_none(ov: dict[str, Any], rnd: random.Random) -> None:
-    glob = rnd.choice(["knowledge-base/**", "knowledge-base/projects/**", "knowledge-base/sources/**", "**"])
+    glob = rnd.choice(["knowledge-base/**", "knowledge-base/projects/**", "knowledge-base/sources/**", "**", *_NAMED])
     ov["federation_ceilings"] = [{"glob": glob, "ceiling": "none"}, *(ov.get("federation_ceilings") or [])]
 
 
@@ -602,7 +615,10 @@ def _delegates(ov: dict[str, Any]) -> dict[str, Any]:
 def _add_never(ov: dict[str, Any], rnd: random.Random) -> None:
     for entry in _delegates(ov).values():
         if isinstance(entry, dict):
-            entry["never"] = [*(entry.get("never") or []), rnd.choice([*_GLOBS, "knowledge-base/**", "**/*.md"])]
+            entry["never"] = [
+                *(entry.get("never") or []),
+                rnd.choice([*_GLOBS, "knowledge-base/**", "**/*.md", *_NAMED]),
+            ]
 
 
 def _drop_include_private(ov: dict[str, Any], rnd: random.Random) -> None:
@@ -977,3 +993,125 @@ def test_r15_what_lets_a_file_out_matches_only_its_own_spelling() -> None:
     assert classify(f"{kb}/projects/other/x.md", None, policy).federation_scope == "org"
     assert not classify(".scout-state/schedule.yaml", None, policy).local_only
     assert classify(".scout-state/Schedule.yaml", None, policy).local_only
+
+
+# ----- R16: an entry that names a folder -------------------------------------------------------
+
+
+def _folder_forms(rel: str, rnd: random.Random) -> tuple[str, list[str]]:
+    """A folder ``rel`` is under (or ``rel`` itself), and entries that name it without a trailing ``/**``."""
+    parts = rel.split("/")
+    named = parts[: rnd.randint(1, len(parts))]
+    folder = "/".join(named)
+    starred = [*named]
+    if len(starred) > 1:
+        starred[rnd.randrange(len(starred) - 1)] = "*"
+    forms = [folder, f"{folder}/", "/".join(starred), f"**/{named[-1]}", f"**/{named[-1]}/", _swap_case(folder, rnd)]
+    return folder, list(dict.fromkeys(forms))
+
+
+def _sharing(**keys: Any) -> dict[str, Any]:
+    return {"federation": {"enabled": True}, **keys}
+
+
+_ORG = {"glob": "knowledge-base/**", "scope": "org"}
+
+
+def test_r16_what_keeps_a_file_in_takes_in_everything_under_the_path_it_names() -> None:
+    under = shareable = 0
+    for c in cases(16):
+        rnd = random.Random(c.seed)
+        folder, forms = _folder_forms(c.rel, rnd)
+        under += folder != c.rel
+        for entry in forms:
+
+            def label(overlay: dict[str, Any], text: str | None = c.text, rel: str = c.rel) -> Label:
+                return classify(rel, text, build(overlay, frozenset({"duet"})))
+
+            local_only = {"local_only_add": [entry]}
+            assert label(local_only).local_only, fail(c, "R16", f"local_only_add {entry!r}")
+            assert not visible_to(label(local_only), "elsewhere", None), fail(c, "R16", f"elsewhere past {entry!r}")
+            assert LocalOnlyRules.build([build(local_only, frozenset())], ()).refused(c.rel), fail(c, "R16", entry)
+            private = {"visibility_defaults": [{"glob": entry, "visibility": "private"}]}
+            assert label(private, None).visibility == "private", fail(c, "R16", f"private default {entry!r}")
+            assert label({"shared_files_add": [entry]}).shared_file, fail(c, "R16", f"shared_files_add {entry!r}")
+            never = {"delegates": {"duet": {"include_private": True, "profile": "owner", "never": [entry]}}}
+            assert not visible_to(label(never), "delegate:duet", build(never, frozenset({"duet"}))), fail(
+                c, "R16", f"never {entry!r}"
+            )
+            ceiling = _sharing(federation_defaults=[_ORG], federation_ceilings=[{"glob": entry, "ceiling": "none"}])
+            assert label(ceiling, None).ceiling == "none", fail(c, "R16", f"ceiling none {entry!r}")
+            for scope in ("none", "org"):  # it takes the scope behind it away, and gives none unless spelled
+                front = _sharing(federation_defaults=[{"glob": entry, "scope": scope}, _ORG])
+                given = label(front, None).federation_scope
+                assert given == "none" or (scope == "org" and glob_match(entry, c.rel)), fail(c, "R16", f"{front!r}")
+            shareable += label(_sharing(federation_defaults=[_ORG]), None).federation_scope == "org"
+    assert under > N // 2 and shareable > N // 10, (under, shareable)
+
+
+def test_r16_what_lets_a_file_out_never_reaches_under_the_path_it_names() -> None:
+    """An entry that lets a file out, put in front, changes nothing for a file under the path it names: every label
+    and every reader is as it was without it, or narrower."""
+    loosened = 0
+    for c in cases(17):
+        rnd = random.Random(c.seed)
+        _, forms = _folder_forms(c.rel, rnd)
+        base = copy.deepcopy(c.overlay) if isinstance(c.overlay, dict) else {}
+        for key in ("visibility_defaults", "federation_ceilings", "federation_defaults"):
+            if not isinstance(base.get(key), list):
+                base[key] = []
+        private = [{"glob": "knowledge-base/**", "visibility": "private"}, *base["visibility_defaults"]]
+        base["visibility_defaults"] = rnd.choice((base["visibility_defaults"], private))
+        before = c.label(overlay=base)
+        for entry in forms:
+            if glob_match(entry, c.rel):  # it spells this very file, so it may let it out
+                continue
+            loosened += 1
+            for key, value in (
+                ("visibility_defaults", {"glob": entry, "visibility": "normal"}),
+                ("federation_ceilings", {"glob": entry, "ceiling": "org"}),
+                ("federation_defaults", {"glob": entry, "scope": "org"}),
+                ("federation_defaults", {"glob": entry, "scope": ["person:priya@example.com"]}),
+            ):
+                wider = {**base, key: [value, *base[key]]}
+                after = c.label(overlay=wider)
+                why = _wider(before, after, build(base, c.trusted), build(wider, c.trusted))
+                assert why is None, fail(c, "R16", f"{key} {value!r}: {why}")
+                assert CEILING_LEVELS.index(after.ceiling) <= CEILING_LEVELS.index(before.ceiling), fail(c, "R16", key)
+    assert loosened > N
+
+
+@pytest.mark.parametrize(
+    ("entry", "rel", "taken"),
+    [
+        ("notes/health", "notes/health", True),
+        ("notes/health", "notes/health/knee.md", True),
+        ("notes/health/", "notes/health/2026/knee.md", True),
+        ("notes/health//", "notes/health/knee.md", True),
+        ("Notes/Health", "notes/health/knee.md", True),
+        ("notes/health", "notes/healthy/knee.md", False),
+        ("notes/health", "notes/health.md", False),
+        ("health", "notes/health/knee.md", False),  # from the vault's root, as every entry is
+        ("*/health", "notes/health/knee.md", True),
+        ("*/health", "notes/old/health/knee.md", False),
+        ("**/health", "notes/old/health/a/knee.md", True),
+        ("**/health", "health/knee.md", True),
+        ("n?tes/health", "n\u00f6tes/health/knee.md", True),
+        ("TRADING.md", "TRADING.md", True),
+        ("TRADING.md", "notes/TRADING.md", False),
+        ("notes/[old]", "notes/[old]/knee.md", True),  # a bracket is itself
+        ("notes/[old]", "notes/o/knee.md", False),
+        ("notes/health", "notes/health/a\nb.md", True),
+        # A wildcard in the last segment: what it spells and no more.
+        ("notes/*", "notes/a.md", True),
+        ("notes/*", "notes/health/knee.md", False),
+        ("notes/*/", "notes/health/knee.md", False),
+        ("notes/health*", "notes/health-old/knee.md", False),
+        ("notes/health?", "notes/healthy/knee.md", False),
+        ("/", "notes/a.md", False),
+        ("", "notes/a.md", False),
+    ],
+)
+def test_r16_what_an_entry_names(entry: str, rel: str, taken: bool) -> None:
+    assert covers(entry, rel) is taken
+    assert classify(rel, None, build({"local_only_add": [entry]}, frozenset())).local_only is taken

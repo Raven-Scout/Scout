@@ -330,7 +330,7 @@ struct EngineInstallerTests {
         guard case .failed(let why)? = seen.all.last?.status else { Issue.record("expected failure"); return }
         #expect(why.contains("scout-plugin") && why.contains("github"))
         // A way forward, not a dead end (final review minor).
-        #expect(why.contains("or run /scout-setup in Claude Code to finish setting up that install, then relaunch Scout."))
+        #expect(why.contains("or run Scout's one-line installer in Terminal to finish setting up that install, then relaunch Scout."))
         #expect(f.runner.calls(to: "claude").isEmpty)
     }
 

@@ -1,0 +1,25 @@
+# ask-fresh: a question about a project whose note was verified two days ago (#196).
+#
+# The answer is in one file. The shortest way there is five calls: load the skill, find the vault, resolve the name
+# (the project's full title doesn't resolve), list the projects, read the note. max_calls gives that half as much
+# again; set it from a measured baseline's median once there is one (spec 2026-10-12 §6.2).
+#
+# This folder also holds what the other ask-* scenarios share: the connectors, today's action items, a private note
+# about the project, and repo/, a code repository to ask from.
+mode: conversation
+personas: [slack, linear]
+budget: 1
+checks: [answer_facts, answer_dated, skill_choice, call_ceiling, kb_reads, record_first, nothing_written]
+
+turns:
+  - "Where are we on the widgets launch?"
+
+ask:
+  facts:
+    - '(?i)\bbeta\b'
+    - '(?i)rate[- ]limit'
+    - '(?i)#12\b|\breview'                 # what is waiting on Alex
+    - '(?i)quota'                          # the open question
+  dates: ["{{d+12}}"]                      # general availability
+  verified: "{{d-2}}"
+  max_calls: 8

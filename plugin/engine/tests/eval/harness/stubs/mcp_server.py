@@ -107,8 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog", required=True, type=Path)
     p.add_argument("--calls", required=True, type=Path)
     p.add_argument("--today", required=True)
+    p.add_argument("--interactive", action="store_true", help="also offer the catalog's interactive_tools")
     a = p.parse_args(argv)
-    tools = (yaml.safe_load(a.catalog.read_text(encoding="utf-8")) or {}).get("tools", [])
+    catalog = yaml.safe_load(a.catalog.read_text(encoding="utf-8")) or {}
+    tools = catalog.get("tools", []) + (catalog.get("interactive_tools", []) if a.interactive else [])
     script = Script.load(a.script, today=date.fromisoformat(a.today))
     serve(StubServer(a.persona, script, tools, CallsLog(a.calls)))
     return 0

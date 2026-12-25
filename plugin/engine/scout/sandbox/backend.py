@@ -16,6 +16,10 @@ A second backend (bubblewrap, Landlock) renders the same rules its own way and r
 One more place names ``sandbox-exec``: the run wrapper ``templates/scripts/claude-with-retry.sh.tmpl``, a shell
 script that can't call this module. It runs it only when the runner hands it a profile, which only an available
 :class:`SandboxExec` makes, and a test holds its literal to :meth:`SandboxExec.wrap`.
+
+On Linux a scheduled run can have :class:`Bubblewrap`, when the owner turned it on. It isn't in :data:`BACKENDS`: the
+callers above assume SBPL or macOS features, so they keep :class:`NoSandbox` there and their no-sandbox behaviour.
+:func:`for_run` answers for a run, and :func:`for_profile` for a profile a run was given.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from typing import Protocol
 
 # The only place the engine names the macOS sandbox's path. Tests point it at a stand-in.
 SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
+# A run's marker inside the Linux view (scout.sandbox.linux_view). Here so that asking costs a kb read no extra import.
+VIEW_MARKER = "/run/scout-run-view"
 
 
 class SandboxUnavailable(RuntimeError):
@@ -108,6 +114,11 @@ class SandboxExec:
             return True
 
 
+def in_linux_view() -> bool:
+    """Whether this process runs in a Linux view. The run can't remove the marker: it is a read-only mount."""
+    return sys.platform == "linux" and os.path.lexists(VIEW_MARKER)
+
+
 @dataclass(frozen=True)
 class NoSandbox:
     """A platform Scout has no OS sandbox for yet: never available, and wrapping a command raises."""
@@ -138,7 +149,44 @@ class NoSandbox:
         raise SandboxUnavailable(self.unavailable_reason())
 
     def inside(self) -> bool:
-        return False  # no OS sandbox here for a process to be in
+        return in_linux_view()  # a scheduled run may be in one even though other callers have none
+
+
+@dataclass(frozen=True)
+class Bubblewrap:
+    """Linux ``bwrap``, given a view plan (:mod:`scout.sandbox.linux_view`). Scheduled runs only."""
+
+    @property
+    def name(self) -> str:
+        return "bubblewrap"
+
+    @property
+    def launcher_names(self) -> tuple[str, ...]:
+        return ("bwrap",)
+
+    def available(self) -> bool:
+        from scout.sandbox import linux_view
+
+        return linux_view.bwrap_path() is not None
+
+    def unavailable_reason(self) -> str:
+        return "bubblewrap (bwrap) isn't installed"
+
+    def describe(self) -> str:
+        return self.name if self.available() else self.unavailable_reason()
+
+    def wrap(self, profile: str, argv: Sequence[str]) -> list[str]:
+        from scout.sandbox import linux_view
+
+        return linux_view.wrap(profile, argv)
+
+    def wrap_file(self, profile_path: str, argv: Sequence[str]) -> list[str]:
+        from scout.sandbox import linux_view
+
+        return linux_view.wrap(profile_path, argv, option="-f")
+
+    def inside(self) -> bool:
+        return in_linux_view()
 
 
 # sys.platform -> its backend. A platform not listed gets NoSandbox.
@@ -153,6 +201,18 @@ def for_platform(platform: str) -> SandboxBackend:
 def current() -> SandboxBackend:
     """The backend for the platform this process runs on (read at each call, so tests can change it)."""
     return for_platform(sys.platform)
+
+
+def for_run(platform: str, *, linux_view_on: bool) -> SandboxBackend:
+    """The backend for a scheduled run: bubblewrap on Linux when the owner turned it on, else the platform's."""
+    return Bubblewrap() if platform == "linux" and linux_view_on else for_platform(platform)
+
+
+def for_profile(text: str) -> SandboxBackend:
+    """The backend that takes the profile ``text`` of a run: a view plan goes to bubblewrap."""
+    from scout.sandbox import linux_view
+
+    return Bubblewrap() if linux_view.is_plan(text) else current()
 
 
 def launcher_names() -> tuple[str, ...]:

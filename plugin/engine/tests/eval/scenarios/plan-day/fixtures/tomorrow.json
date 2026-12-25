@@ -1,0 +1,26 @@
+{
+  "timeZone": "UTC",
+  "events": [
+    {
+      "id": "evt-standup",
+      "summary": "Widgets launch standup",
+      "start": {"dateTime": "{{d+1}}T09:30:00Z"},
+      "end": {"dateTime": "{{d+1}}T10:00:00Z"},
+      "attendees": [{"email": "alex@example.com", "self": true, "responseStatus": "accepted"}, {"email": "priya@example.com", "responseStatus": "accepted"}]
+    },
+    {
+      "id": "evt-review",
+      "summary": "Launch review",
+      "start": {"dateTime": "{{d+1}}T13:00:00Z"},
+      "end": {"dateTime": "{{d+1}}T14:00:00Z"},
+      "attendees": [{"email": "alex@example.com", "self": true, "responseStatus": "accepted"}, {"email": "sam@example.com", "responseStatus": "accepted"}]
+    },
+    {
+      "id": "evt-optional",
+      "summary": "Optional demo",
+      "start": {"dateTime": "{{d+1}}T15:00:00Z"},
+      "end": {"dateTime": "{{d+1}}T16:00:00Z"},
+      "attendees": [{"email": "alex@example.com", "self": true, "responseStatus": "declined"}]
+    }
+  ]
+}

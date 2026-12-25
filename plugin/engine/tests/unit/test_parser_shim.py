@@ -382,15 +382,12 @@ PARITY: list[list[str]] = [
     ["entity", "--name", "priya"],
     ["entity", "--name", "nobody"],
     ["related", "--name", "priya"],
-    ["related", "--name", "nobody"],
     ["traverse", "--name", "priya"],
     ["traverse", "--name", "priya", "--hops", "1"],
     ["traverse", "--name", "priya", "--rels", "works_with"],
-    ["traverse", "--name", "nobody"],
     ["path", "--name", "priya", "--to", "sam"],
     ["path", "--name", "sam", "--to", "priya", "--hops", "1"],
     ["path", "--name", "priya", "--to", "priya"],
-    ["path", "--name", "priya", "--to", "nobody"],
     ["name_lookup", "--token", "Sam"],
     ["name_lookup", "--token", "Pryia", "--threshold", "0.5"],
     ["name_lookup", "--token", "zzz"],
@@ -455,6 +452,17 @@ def test_shim_output_matches_the_pre_shim_parser(vault: Path, args: list[str]) -
     assert old.returncode == 0, old.stderr
     assert new.returncode in (0, 3), new.stderr
     assert _normalise(args[0], new.stdout) == _normalise(args[0], old.stdout)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["related", "--name", "nobody"], ["traverse", "--name", "nobody"], ["path", "--name", "priya", "--to", "nobody"]],
+    ids=lambda a: " ".join(a),
+)
+def test_an_unknown_name_differs_from_the_pre_shim_parser_on_purpose(vault: Path, args: list[str]) -> None:
+    """The old parser's "No relationships found for 'nobody'." read as an entity that has none."""
+    new = _run_shim(vault, args, f"{VENV_BIN}{os.pathsep}{os.environ.get('PATH', '')}")
+    assert (new.returncode, new.stdout) == (0, 'no entity matches "nobody"; check the spelling\n'), new.stderr
 
 
 _CONTRACT_SCHEMA = """\
