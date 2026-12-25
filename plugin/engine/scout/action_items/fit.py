@@ -64,6 +64,7 @@ from typing import Any
 from scout import paths, safe_write
 from scout.action_items import stale
 from scout.action_items.budget import ActionItemsSettings, count_open, sub_bullet_groups
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.past_due import History, body_of, parse_due
 from scout.errors import ActionItemError
 
@@ -839,6 +840,7 @@ def _started_by_the_run(vault: Path, lock: Path) -> bool:
     return holder in _ancestry(table, os.getpid())
 
 
+@exclusive_edit
 def fit(
     *,
     data_dir: Path | None = None,

@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scout import paths, safe_write
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.task_fields import match_field_line
 from scout.action_items.writer import atomic_write_lines
 from scout.ids import leading_prefix_pattern
@@ -631,6 +632,7 @@ def write_lines_like(target: Path, raw: str, lines: list[str]) -> None:
     safe_write.atomic_write_text(target, text)
 
 
+@exclusive_edit
 def archive_stale(
     *,
     data_dir: Path,
