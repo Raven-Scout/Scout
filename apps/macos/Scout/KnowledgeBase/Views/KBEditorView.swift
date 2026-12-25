@@ -826,7 +826,11 @@ struct KBSourceEditor: NSViewRepresentable {
         context.coordinator.text = $text
         guard let tv = scroll.documentView as? NSTextView else { return }
         find?.textView = tv
-        if tv.isEditable != editable { tv.isEditable = editable }
+        // Covered by another page in the Lab, it has no keys and Tab passes it by.
+        let enabled = context.environment.isEnabled
+        if !enabled { tv.window?.releaseKeys(from: tv) }
+        if tv.isEditable != (editable && enabled) { tv.isEditable = editable && enabled }
+        if tv.isSelectable != enabled { tv.isSelectable = enabled }
         context.coordinator.applyStyle(to: tv)
         if tv.string != text {
             let sel = tv.selectedRange()

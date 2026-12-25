@@ -1,6 +1,4 @@
-import AppKit
 import SwiftUI
-import WebKit
 
 /// The Lab's right side: the chosen thread or the findings page (`base`), and the notes and
 /// threads opened over it from links.
@@ -53,10 +51,6 @@ struct LabReadingPane<Base: View>: View {
                 return KnowledgeBaseView.findNode(path: path, in: tree)
             }
             if !notes.isEmpty { Task { await privacy.refresh(notes) } }
-        }
-        // A note whose link was clicked has the keys, and would keep them once covered.
-        .onChange(of: reader.stack.top) { _, _ in
-            if let window = NSApp.keyWindow, window.firstResponder is WKWebView { window.makeFirstResponder(nil) }
         }
     }
 
@@ -164,7 +158,9 @@ struct LabReadingPane<Base: View>: View {
     }
 }
 
-/// One page of the pane, on top or covered.
+/// One page of the pane, on top or covered. Disabling a covered page also takes the keys from
+/// it, by Tab too: its web page (`KBWebView`) and text boxes (`refusesKeysWhenDisabled`,
+/// `KBSourceEditor`) see to that themselves, as AppKit doesn't.
 private struct LabPageLayer: ViewModifier {
     let isShown: Bool
 

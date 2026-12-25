@@ -936,6 +936,145 @@ struct LabReadingPaneTests {
         #expect(vault.state.labSeen.newestSeen(ReadingVault.thread) == nil)
     }
 
+    // MARK: - Keys
+
+    private func editors(in view: NSView?) -> [NSTextView] {
+        guard let view else { return [] }
+        if let text = view as? NSTextView, !text.isFieldEditor { return [text] }
+        return view.subviews.flatMap { editors(in: $0) }
+    }
+
+    /// Whether `view`, or something in it, has the window's keys.
+    private func hasTheKeys(_ view: NSView, in window: NSWindow) -> Bool {
+        (window.firstResponder as? NSView)?.isDescendant(of: view) == true
+    }
+
+    /// Whether the keys are anywhere in a covered page: SwiftUI puts its views in one with no
+    /// opacity.
+    private func onACoveredPage(_ window: NSWindow) -> Bool {
+        var view = window.firstResponder as? NSView
+        while let next = view {
+            if next.alphaValue == 0 { return true }
+            view = next.superview
+        }
+        return false
+    }
+
+    private func holder(_ window: NSWindow) -> String {
+        window.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "nothing"
+    }
+
+    /// The thread page with "Half a thought" typed in its comment box, which has the keys.
+    private func openDraft(_ vault: ReadingVault, _ reader: LabReader) async throws
+        -> (live: LiveAccessibilityTree, box: NSTextView) {
+        await vault.loadNotes()
+        await vault.state.labService.refresh()
+        let live = await vault.openLab(reader)
+        #expect(await live.press("Comment on this thread"))
+        #expect(try await WindowEvents.wait { !editors(in: live.window.contentView).isEmpty })
+        let box = try #require(editors(in: live.window.contentView).first, "no comment box")
+        try await KeyWindowGate.run {
+            live.window.makeFirstResponder(box)
+            WindowEvents.type("Half a thought", in: live.window)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        try #require(box.string == "Half a thought" && hasTheKeys(box, in: live.window))
+        return (live, box)
+    }
+
+    /// A note over a half-typed comment: the box gives up the keys and keeps the draft.
+    @Test func aCoveredCommentBoxGivesUpTheKeys() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        let reader = LabReader(base: ReadingVault.thread)
+        let (live, box) = try await openDraft(vault, reader); defer { live.close() }
+        try await KeyWindowGate.run {
+            reader.follow("alex", in: vault.state.knowledgeBaseService)
+            _ = try await NotePage.showing("Works on", in: live.window)
+            #expect(!hasTheKeys(box, in: live.window), "the keys are on \(holder(live.window))")
+            WindowEvents.type("zz", in: live.window)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(box.string == "Half a thought")
+
+            reader.back()
+            #expect(try await WindowEvents.wait { NotePage.all(in: live.window).isEmpty })
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(editors(in: live.window.contentView).map(\.string) == ["Half a thought"])
+            // The box is the same one, and takes the keys again.
+            #expect(live.window.makeFirstResponder(box))
+            WindowEvents.type("!", in: live.window)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(box.string == "Half a thought!" && !box.isHiddenOrHasHiddenAncestor)
+        }
+    }
+
+    /// A note that has the keys gives them up when another opens over it, also while another
+    /// window is the key one.
+    @Test func aCoveredNoteGivesUpTheKeys() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        await vault.loadNotes()
+        let reader = LabReader()
+        let live = await vault.openLab(reader); defer { live.close() }
+        reader.follow("alex", in: vault.state.knowledgeBaseService)
+        let web = try await NotePage.showing("Works on", in: live.window)
+        try await KeyWindowGate.run {
+            let other = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+                                 backing: .buffered, defer: false)
+            other.isReleasedWhenClosed = false
+            other.makeKeyAndOrderFront(nil)
+            defer { other.close() }
+            live.window.makeFirstResponder(web)
+            try #require(hasTheKeys(web, in: live.window))
+            reader.follow("the-demo", in: vault.state.knowledgeBaseService)
+            _ = try await NotePage.showing("Owned by", in: live.window)
+            #expect(!hasTheKeys(web, in: live.window), "the keys are on \(holder(live.window))")
+        }
+    }
+
+    /// Two notes over a half-typed comment: Tab, either way round, stops only on what shows.
+    @Test(.enabled(if: WindowEvents.keyboardNavigationOn, "needs Keyboard navigation on"))
+    func tabNeverReachesACoveredPage() async throws {
+        let vault = try ReadingVault(); defer { vault.tearDown() }
+        let reader = LabReader(base: ReadingVault.thread)
+        let (live, box) = try await openDraft(vault, reader); defer { live.close() }
+        reader.follow("regeneration-cost-notes", in: vault.state.knowledgeBaseService)
+        let covered = try await NotePage.showing("Measured by", in: live.window)
+        reader.follow("the-demo", in: vault.state.knowledgeBaseService)
+        let top = try await NotePage.showing("Owned by", in: live.window)
+        try await KeyWindowGate.run {
+            live.window.makeKeyAndOrderFront(nil)
+            for backwards in [false, true] {
+                var stops: [String] = []
+                var reachedTop = false
+                var reachedCovered = false
+                for _ in 0..<40 {
+                    pressTab(backwards: backwards, in: live.window)
+                    try await Task.sleep(for: .milliseconds(120))
+                    stops.append(holder(live.window))
+                    if hasTheKeys(top, in: live.window) { reachedTop = true }
+                    if onACoveredPage(live.window) || hasTheKeys(covered, in: live.window) || hasTheKeys(box, in: live.window) {
+                        reachedCovered = true
+                        break
+                    }
+                }
+                #expect(!reachedCovered, "Tab reached a covered page: \(stops)")
+                #expect(reachedTop, "Tab never reached the note that shows: \(stops)")
+            }
+            #expect(box.string == "Half a thought")
+        }
+    }
+
+    private func pressTab(backwards: Bool, in window: NSWindow) {
+        let characters = backwards ? "\u{19}" : "\t"
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: backwards ? .shift : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 48)
+            else { continue }
+            window.sendEvent(event)
+        }
+    }
+
     // MARK: - Names
 
     @Test func aNoteIsCalledByItsTopHeading() {
