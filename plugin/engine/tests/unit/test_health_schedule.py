@@ -888,3 +888,41 @@ def test_a_slot_set_back_to_local_clears_the_failed_start(vault):
     path.write_text(SCHEDULE.replace("  weekly-research:\n", "  weekly-research:\n    runtime: remote\n"))
     os.utime(path, ((at + _h(1)).timestamp(),) * 2)  # edited since, but still remote
     assert "slot.start_failed:weekly-research" in _ids(vault)
+
+
+def _collapsed(v: Path, slot: str, into: str, target: datetime) -> None:
+    row = {"ts": health.iso_z(target + _h(3)), "kind": "slot.skipped", "source": "cli:schedule_tick"}
+    payload = {"slot_key": slot, "reason": f"collapsed-into={into}", "target_local": target.isoformat()}
+    with (v / ".scout-logs" / f"schedule-events-{target.date().isoformat()}.jsonl").open("a") as fh:
+        fh.write(json.dumps({"id": "x", **row, "payload": payload}) + "\n")
+
+
+@pytest.mark.parametrize("ever_fired", [True, False])
+def test_a_slot_dropped_for_a_later_one_that_ran_is_not_stale(vault, ever_fired):
+    """A Mac always opened late drops the earlier slot every day, on purpose. One dropped for a slot that never
+    ran was missed, and Health still says so."""
+    path = vault / ".scout-state" / "schedule.yaml"
+    text = SCHEDULE.replace("on_miss: fire", "on_miss: collapse")
+    text += (
+        text[text.index("  morning-briefing:") : text.index("  weekly-research:")]
+        .replace("morning-briefing", "late-briefing")
+        .replace("08:00", "09:00")
+    )
+    path.write_text(text)
+    os.utime(path, ((NOW - timedelta(days=30)).timestamp(),) * 2)
+    old = {"morning_briefing": NOW - timedelta(days=5)} if ever_fired else {}
+    finding = f"slot.{'stale' if ever_fired else 'never_fired'}:morning-briefing"
+    target = NOW - _h(28)
+
+    _fires(vault, late_briefing=NOW - _h(3), weekly_research=NOW - timedelta(days=4), **old)
+    assert finding in _ids(vault)  # nothing says it was dropped: it was missed
+    _collapsed(vault, "morning-briefing", "late-briefing", target)
+    assert finding not in _ids(vault)
+    _fires(vault, late_briefing=target - _h(1), weekly_research=NOW - timedelta(days=4), **old)
+    assert finding in _ids(vault)  # the one it was dropped for never ran
+
+
+def test_the_tick_and_health_agree_on_the_collapse_reason():
+    from scout.scripts import schedule_tick
+
+    assert health.COLLAPSED_PREFIX == schedule_tick.COLLAPSED_INTO
