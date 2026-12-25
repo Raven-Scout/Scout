@@ -43,7 +43,7 @@ which run health shows (yellow, for the last run) as an integrity check that cou
 
 Reader API (stable; scout.changes.scan, scout.changes.actions, scout.health and the integrity check use it):
 :func:`read` (a :class:`Ledger`: ``commits`` by sha, ``windows``, ``profiles``, ``gaps``, ``unbrokered``),
-:func:`is_broker_recorded`, :func:`broker_runs`, :func:`broker_gaps`, :func:`broker_state`,
+:func:`is_broker_recorded`, :func:`broker_runs`, :func:`broker_gaps`, :func:`broker_state`, :func:`broker_commits`,
 :func:`broker_was_on`,
 :func:`unbrokered_since`, :func:`mode_lane`.
 
@@ -142,6 +142,9 @@ class Ledger:
     # (vault key, when, why) of each run whose commits the git window recorded: "no-broker" (Phase 1c, the
     # sandbox off, a profile that wasn't tightened) or "broker-gap" (a broker commit it couldn't name).
     unbrokered: tuple[tuple[str, datetime, str], ...] = ()
+    # (vault key, run, sha) of every broker end row that named a commit, in the ledger's order, whatever its grade:
+    # :func:`broker_commits` reads one run's.
+    run_ends: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -264,7 +267,8 @@ def read() -> Ledger:
         add(sha, mode, "broker" if (key, run) in tightened else "run", ts)
     gaps.extend(begun.values())
     gaps_by_time = tuple(sorted(gaps, key=lambda g: g.ts))
-    return Ledger(commits, tuple(windows), tuple(profiles), gaps_by_time, frozenset(named), tuple(unbrokered))
+    run_ends = tuple((key, run, sha) for key, run, _mode, _ts, sha in ends)
+    return Ledger(commits, tuple(windows), tuple(profiles), gaps_by_time, frozenset(named), tuple(unbrokered), run_ends)
 
 
 def recorded_shas(ledger: Ledger | None = None) -> frozenset[str]:
@@ -322,6 +326,19 @@ def broker_gaps(vault: Path, since: datetime) -> list[Gap]:
     no sha."""
     key = store.vault_key(vault)
     return [g for g in read().gaps if g.vault_key == key and g.ts >= since]
+
+
+def broker_commits(vault: Path, run: str, ledger: Ledger | None = None) -> tuple[str, ...] | None:
+    """The commits broker run ``run`` of ``vault`` made, oldest first, by its exact record: or None when that record
+    doesn't name them all (the run had no broker, its profile wasn't tightened every time, or a commit is a gap)."""
+    if not run:
+        return None
+    led = read() if ledger is None else ledger
+    key = store.vault_key(vault)
+    marks = [p.tightened for p in led.profiles if p.vault_key == key and p.run == run]
+    if not marks or not all(marks) or any(g.vault_key == key and g.run == run for g in led.gaps):
+        return None
+    return tuple(dict.fromkeys(sha for k, r, sha in led.run_ends if k == key and r == run))
 
 
 def broker_state(vault: Path, start: Mapping[str, Any]) -> str:

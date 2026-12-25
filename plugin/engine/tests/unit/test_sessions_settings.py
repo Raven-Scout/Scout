@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from scout.config import load_config
 from scout.sessions.settings import AgentSessionsSettings, load_settings
 
@@ -25,27 +27,55 @@ def test_packaged_defaults_carry_agent_sessions_block(fake_data_dir: Path) -> No
     assert block["desktop_support_dir"] is None
 
 
-def test_from_config_reads_overrides_and_coerces_ints() -> None:
-    s = AgentSessionsSettings.from_config(
-        {"agent_sessions": {"stale_after_days": "5", "use_gh": False, "claude_home": "/tmp/ch"}}
+def _settings(vault: Path, block: str) -> AgentSessionsSettings:
+    (vault / "scout-config.yaml").write_text(block, encoding="utf-8")
+    return load_settings(vault)
+
+
+def test_settings_come_from_the_vault(fake_data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    s = _settings(
+        fake_data_dir, "agent_sessions:\n  stale_after_days: 5\n  use_gh: false\n  claude_home: ' /tmp/ch '\n"
     )
     assert s.stale_after_days == 5
     assert s.use_gh is False
     assert s.claude_home == "/tmp/ch"
     assert s.pr_refresh_minutes == 10  # untouched default
+    assert capsys.readouterr().err == ""
 
 
-def test_from_config_ignores_garbage_values() -> None:
-    s = AgentSessionsSettings.from_config({"agent_sessions": {"stale_after_days": "soon", "pr_fetch_cap": -4}})
-    assert s.stale_after_days == 3  # non-int falls back
-    assert s.pr_fetch_cap == 25  # negative falls back
+@pytest.mark.parametrize(
+    ("line", "default"),
+    [
+        ("stale_after_days: soon", "using 3"),
+        ('stale_after_days: "5 days"', "using 3"),
+        ("pr_fetch_cap: -4", "using 25"),
+        ('use_gh: "false"', "using true"),
+        ("claude_home: 5", "using unset"),
+    ],
+)
+def test_a_bad_value_is_the_default_with_a_warning(
+    fake_data_dir: Path, capsys: pytest.CaptureFixture[str], line: str, default: str
+) -> None:
+    assert _settings(fake_data_dir, f"agent_sessions:\n  {line}\n") == AgentSessionsSettings()
+    (warning,) = capsys.readouterr().err.splitlines()
+    assert f"agent_sessions.{line.split(':')[0]}: want" in warning and default in warning
 
 
-def test_from_config_tolerates_missing_or_non_mapping_block() -> None:
-    assert AgentSessionsSettings.from_config({}) == AgentSessionsSettings()
-    assert AgentSessionsSettings.from_config({"agent_sessions": "nope"}) == AgentSessionsSettings()
+def test_a_block_that_isnt_a_mapping_is_the_defaults(fake_data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _settings(fake_data_dir, "agent_sessions: nope\n") == AgentSessionsSettings()
+    assert "agent_sessions: want a mapping" in capsys.readouterr().err
 
 
-def test_load_settings_uses_vault_override(fake_data_dir: Path) -> None:
-    (fake_data_dir / "scout-config.yaml").write_text("agent_sessions:\n  stale_after_days: 7\n", encoding="utf-8")
-    assert load_settings(fake_data_dir).stale_after_days == 7
+def test_a_file_that_doesnt_load_is_the_defaults(fake_data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _settings(fake_data_dir, "agent_sessions: [\n") == AgentSessionsSettings()
+    assert "can't be read" in capsys.readouterr().err
+
+
+def test_an_unknown_key_isnt_printed_into_a_runs_log(fake_data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _settings(fake_data_dir, "agent_sessions:\n  rate_limit: 5\n") == AgentSessionsSettings()
+    assert capsys.readouterr().err == ""
+
+
+def test_a_blank_folder_or_a_missing_file_is_unset(tmp_path: Path) -> None:
+    assert load_settings(tmp_path) == AgentSessionsSettings()
+    assert _settings(tmp_path, "agent_sessions:\n  claude_home: ' '\n").claude_home is None

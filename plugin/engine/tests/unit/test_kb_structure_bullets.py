@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-from scout.errors import KBError
 from scout.kb.lint import lint_staged
 from scout.kb.lint_config import load_lint_config
 from scout.kb.structure import check_bullets, load_structure_config, structure_rows
@@ -88,10 +87,11 @@ def test_the_limits_are_settings(kb_repo) -> None:
 
 
 @pytest.mark.parametrize("value", [0, -1])
-def test_a_bullet_count_that_isnt_positive_is_an_error(kb_repo, value: int) -> None:
+def test_a_bullet_count_that_isnt_positive_is_the_default(kb_repo, value: int) -> None:
     kb_repo.write("scout-config.yaml", f"kb_structure:\n  max_bullets: {value}\n")
-    with pytest.raises(KBError, match="max_bullets"):
-        load_structure_config(kb_repo.root)
+    cfg = load_structure_config(kb_repo.root)
+    assert cfg.max_bullets == 6
+    assert len(cfg.warnings) == 1 and "kb_structure.max_bullets" in cfg.warnings[0] and "using 6" in cfg.warnings[0]
 
 
 def test_check_bullets_counts_per_section() -> None:

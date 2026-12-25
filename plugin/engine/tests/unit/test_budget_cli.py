@@ -381,3 +381,87 @@ def test_budget_set_all_four_reaches_the_calibrated_gate(vault: Path) -> None:
     assert result.exit_code == 0, result.stdout + result.stderr
     data = json.loads(result.stdout)
     assert data["skip_threshold_usd"] == 22.5
+
+
+# ----- what `set` says is what the gate uses ---------------------------------
+
+
+def test_budget_set_counts_beside_a_per_runtime_section(vault: Path) -> None:
+    """The values were written after the inner block, where the gate didn't look: it kept 5 hours and 80%."""
+    config = vault / "scout-config.yaml"
+    config.write_text("budget:\n  per_runtime:\n    claude-code:\n      run_timeout_minutes: 5\n\n# next\nplugin: {}\n")
+    result = runner.invoke(app, ["budget", "set", "--window-hours", "7", "--skip-at-pct", "50", "--json"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert (data["window_hours"], data["skip_at_pct"], data["source"]) == (7, 50, "vault")
+    assert config.read_text() == (
+        "budget:\n  per_runtime:\n    claude-code:\n      run_timeout_minutes: 5\n"
+        "  window_hours: 7\n  skip_at_pct: 50\n\n# next\nplugin: {}\n"
+    )
+
+
+def test_apply_updates_never_edits_a_key_of_an_inner_block() -> None:
+    text = "budget:\n  per_runtime:\n    x:\n      window_hours: 1\n  window_hours: 5\n"
+    assert apply_updates(text, {"window_hours": 7}) == text.replace("window_hours: 5", "window_hours: 7")
+
+
+def test_apply_updates_turns_a_one_line_budget_into_a_block() -> None:
+    text = "a: 1\nbudget: {daily_usd: 7, per_runtime: {x: {session_start_seconds: 9}}}  # mine\n# next\nz: 2\n"
+    assert apply_updates(text, {"daily_budget_usd": 9, "window_hours": 3}) == (
+        "a: 1\nbudget:  # mine\n  daily_usd: 9\n  per_runtime:\n    x:\n      session_start_seconds: 9\n"
+        "  window_hours: 3\n# next\nz: 2\n"
+    )
+
+
+@pytest.mark.parametrize("header", ["budget:  # mine", "budget: {}", "budget: null", '"budget":'])
+def test_apply_updates_never_adds_a_second_budget_key(header: str) -> None:
+    out = apply_updates(f"{header}\nz: 1\n", {"daily_budget_usd": 9})
+    assert out.count("budget") == 1
+    assert out.endswith("\n  daily_usd: 9\nz: 1\n")
+
+
+def test_apply_updates_edits_the_budget_key_in_effect_when_there_are_two() -> None:
+    """An earlier `set` added a block below a one-line budget; the last one wins."""
+    text = "budget: {daily_usd: 7}\nbudget:\n  daily_usd: 9\n"
+    assert apply_updates(text, {"daily_budget_usd": 8}) == text.replace("9", "8")
+
+
+def test_apply_updates_adds_a_line_after_one_with_no_newline() -> None:
+    assert (
+        apply_updates("budget:\n  daily_usd: 7", {"window_hours": 3}) == "budget:\n  daily_usd: 7\n  window_hours: 3\n"
+    )
+
+
+def test_budget_set_carries_older_settings_into_the_new_block(vault: Path) -> None:
+    """The new block wins over plan:/thresholds:, so a default in it would undo what they set."""
+    (vault / "scout-config.yaml").write_text(
+        "plan:\n  daily_budget_estimate_usd: 120\nthresholds:\n  skip_threshold_pct: 40\n"
+    )
+    payload = write_budget({"window_hours": 3}, data_dir=vault)
+    assert (payload["daily_usd"], payload["window_hours"], payload["skip_at_pct"]) == (120, 3, 40)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "budget: 7\n",
+        "budget:\n- daily_usd: 7\n",
+        "z: &b {daily_usd: 7}\nbudget: *b\n",
+        "budget: &b {daily_usd: 7}\nz: *b\n",  # the rewrite would drop the name `z` needs
+        "{budget: {daily_usd: 7}}\n",
+        "  budget:\n    daily_usd: 7\n",
+        "budget:\n  daily_usd:\n    7\n",
+    ],
+)
+def test_budget_set_refuses_what_it_cannot_edit(vault: Path, text: str) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text(text)
+    result = runner.invoke(app, ["budget", "set", "--daily-usd", "9"])
+    assert result.exit_code == 1
+    assert "nothing was written" in result.stderr
+    assert config.read_text() == text
+
+
+def test_budget_set_still_works_in_a_file_with_a_mistake_elsewhere(vault: Path) -> None:
+    (vault / "scout-config.yaml").write_text("budget:\n  daily_usd: 7\nz: [\n")
+    assert write_budget({"daily_budget_usd": 9}, data_dir=vault)["daily_usd"] == 9
