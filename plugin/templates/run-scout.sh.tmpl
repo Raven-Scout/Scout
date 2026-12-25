@@ -176,9 +176,10 @@ if [ -x "$BUDGET_CHECK" ]; then
         # Why, from the check's `skip_reason:` line, for the skip's ledger row: the scheduler offers the slot
         # again after a limit that lifts by itself, never after a cost cap. An older engine prints none.
         SCOUT_SKIP_REASON="$(sed -n 's/^\[budget-check\] skip_reason: \([a-z_]*\)$/\1/p' <<<"$BUDGET_OUT" | tail -n 1)"
-        # No line of its own at all: the check crashed or never started, so it decided nothing. The run is still
-        # skipped (nothing runs unchecked), but run health says so and the slot is offered again.
-        grep -q '^\[budget-check\] ' <<<"$BUDGET_OUT" || SCOUT_SKIP_REASON=check_failed
+        # Neither a reason nor the check's closing `window:` line: it crashed or never started, so it decided nothing.
+        # The run is still skipped (nothing runs unchecked), but run health says so and the slot is offered again.
+        [ -n "$SCOUT_SKIP_REASON" ] || grep -q '^\[budget-check\] window: ' <<<"$BUDGET_OUT" ||
+            SCOUT_SKIP_REASON=check_failed
         export SCOUT_SKIP_REASON
         scout_record_skip skipped_budget
         exit 0

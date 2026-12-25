@@ -114,7 +114,7 @@ NETWORK_SEEN_PATTERN = (
     r"ENOTFOUND|ECONNRESET|ECONNREFUSED|ConnectionRefused|ETIMEDOUT|socket hang up|FailedToOpenSocket"
     r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
 )
-GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock"
+GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock|refs/heads/\S+\.lock"
 # Another runtime's CLI words its limits its own way. Its adapter names the ones it knows; this only labels the rest.
 OTHER_RATE_LIMIT_PATTERN = (
     r"rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit"

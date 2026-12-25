@@ -1682,3 +1682,61 @@ def test_a_missing_runner_starts_the_next_slot(tmp_path, monkeypatch):
     assert [f["slot_key"] for f in _events(tmp_path, "slot.fired")] == ["due"]
     [failed] = _events(tmp_path, "slot.fire_failed")
     assert failed["slot_key"] == "gone" and failed["error"].startswith("FileNotFoundError")
+
+
+def _collapse_vault(tmp_path: Path, slots: dict[str, tuple[str, str]]) -> None:
+    """Four-hour collapse slots of one type: key -> (time, runtime)."""
+    (tmp_path / ".scout-state").mkdir()
+    (tmp_path / ".scout-logs").mkdir()
+    body = "".join(
+        f"  {key}:\n    type: research\n    runner: run-research.sh\n    fires_at_local: '{at}'\n"
+        "    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n"
+        f"    missed_window_hours: 4\n    on_miss: collapse\n    cooldown_minutes: 5\n    runtime: {runtime}\n"
+        for key, (at, runtime) in slots.items()
+    )
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(f"schema_version: 1\nslots:\n{body}")
+
+
+@pytest.mark.parametrize(
+    ("slots", "fired", "failed", "collapsed"),
+    [
+        ({"early": ("10:00", "local"), "late": ("11:00", "remote")}, ["early"], ["late"], []),
+        (
+            {"first": ("09:00", "local"), "early": ("10:00", "local"), "late": ("11:00", "remote")},
+            ["early"],
+            ["late"],
+            [("first", "collapsed-into=early")],
+        ),
+        (
+            {"first": ("09:00", "local"), "early": ("10:00", "remote"), "late": ("11:00", "remote")},
+            ["first"],
+            ["late", "early"],
+            [],
+        ),
+        (
+            {"early": ("10:00", "local"), "late": ("11:00", "local")},
+            ["late"],
+            [],
+            [("early", "collapsed-into=late")],
+        ),
+    ],
+)
+def test_a_slot_is_not_collapsed_into_one_that_cant_start(tmp_path, monkeypatch, slots, fired, failed, collapsed):
+    """The later slot stands in for the earlier ones only when it runs. One that can't start did so on every
+    tick until its window closed, so none of them ran."""
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    _collapse_vault(tmp_path, slots)
+    now = datetime(2026, 5, 4, 11, 30).astimezone()
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=now),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+        patch("scout.scripts.schedule_tick._spawn", return_value=4242),
+    ):
+        ev = tick_run()
+
+    assert ev.payload["fired"] == fired
+    log = next((tmp_path / ".scout-logs").glob("schedule-events-*.jsonl"))
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    assert [r["payload"]["slot_key"] for r in rows if r["kind"] == "slot.fire_failed"] == failed
+    skipped = [(r["payload"]["slot_key"], r["payload"]["reason"]) for r in rows if r["kind"] == "slot.skipped"]
+    assert skipped == collapsed

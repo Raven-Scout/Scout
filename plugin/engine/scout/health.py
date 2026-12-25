@@ -2723,6 +2723,7 @@ def _schedule_findings(
             failed is not None
             and (slot.key not in fires or fires[slot.key] < failed[0])
             and now - failed[0] <= timedelta(hours=longest_gap_hours(slot.weekdays) + slot.missed_window_hours)
+            and not _start_repaired(vault, slot.runner, slot.runtime, *failed, schedule_mtime=schedule_mtime)
         ):
             slot_findings.append(_start_failed_finding(slot.key, slot.runner, slot.runtime, *failed))
         if slot.type is SlotType.MANUAL or slot.runtime is not SlotRuntime.LOCAL:
@@ -2809,6 +2810,27 @@ def _start_failures(vault: Path, *, now: datetime) -> dict[str, tuple[datetime, 
         if isinstance(payload, dict) and isinstance(key := payload.get("slot_key"), str):
             found[key] = (ts, str(payload.get("error") or ""))
     return found
+
+
+def _start_repaired(
+    vault: Path, runner: str, runtime: SlotRuntime, at: datetime, error: str, *, schedule_mtime: datetime
+) -> bool:
+    """Whether what kept a slot from starting was put right after the failure at ``at``, so a weekly slot isn't
+    red for days after the fix. A wrong guess is short: the next tick that can't start it says so again."""
+    if runtime is SlotRuntime.REMOTE:
+        return False
+    kind = error.split(":", 1)[0]
+    if kind == "ConfigError":
+        return schedule_mtime > at
+    if kind not in ("FileNotFoundError", "PermissionError"):
+        return False
+    script = vault / runner
+    try:
+        changed = datetime.fromtimestamp(script.stat().st_ctime, tz=UTC)
+    except OSError:
+        return False
+    # Newer than the failure as well: a script whose interpreter is missing fails the same way and looks fine here.
+    return script.is_file() and os.access(script, os.X_OK) and max(changed, schedule_mtime) > at
 
 
 def _start_failed_finding(key: str, runner: str, runtime: SlotRuntime, at: datetime, error: str) -> Finding:

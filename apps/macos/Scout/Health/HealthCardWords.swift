@@ -153,7 +153,7 @@ nonisolated enum HealthPlainWords {
         "lane.dark": Form(title: "One kind of scheduled run hasn't saved any work for days",
                           line: "Claude can find out why.", offer: .fixWithClaude),
         "slot.start_failed": Form(title: "A scheduled run can't start",
-                                  line: "Scout tries again at its next time. Claude can find out what is in its way.",
+                                  line: "Scout keeps trying for a while each time it is due. Claude can find out what is in its way.",
                                   offer: .fixWithClaude),
         "config.unreadable": Form(title: "Scout's settings file has a mistake, so runs use the default settings",
                                   line: "Claude can find the line and fix it.", offer: .fixWithClaude),

@@ -1120,6 +1120,8 @@ WINDOW_CLOSED_WHILE_HELD = "window-closed-while-held"  # slot.skipped reason of 
 
 # ----- on_miss / collapse policy ------------------------------------------
 
+COLLAPSED_INTO = "collapsed-into="  # Decision.reason of a slot a later one of its type stands in for, and its key
+
 
 def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> dict[str, Decision]:
     """Apply per-slot ``on_miss`` policy and collapse-within-type semantics.
@@ -1187,7 +1189,7 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
             else:
                 decisions[c.slot_key] = Decision(
                     action="skip",
-                    reason=f"collapsed-into={winner.slot_key}",
+                    reason=f"{COLLAPSED_INTO}{winner.slot_key}",
                 )
             continue
 
@@ -1965,14 +1967,17 @@ def _do_tick(
         reported.save(schedule)
         return _finalize_tick(log_dir, result, started_at=started_at)
 
-    # Emit non-fire skip decisions (skip / collapsed / stale).
+    # Emit non-fire skip decisions (skip / stale). A slot collapsed into another waits for that one to start.
+    collapsed = {k: decisions.pop(k) for k, d in list(decisions.items()) if d.reason.startswith(COLLAPSED_INTO)}
     _emit_skip_decisions(log_dir, decisions, cand_index, result, reported=reported)
     reported.save(schedule)
 
     # Start one slot, the highest priority of the fire decisions. One that can't start (its runner is gone, or it is
     # set to runtime: remote) gives its turn to the next: it is tried again on every tick until its window closes,
-    # and would otherwise hold every other slot back for as long.
+    # and would otherwise hold every other slot back for as long. The slots collapsed into it are judged again
+    # without it, or neither it nor they would run.
     started_key: str | None = None
+    cant_start: set[str] = set()
     to_fire = {k: d for k, d in decisions.items() if d.action == "fire"}
     while started_key is None and (key := _filter_winner_by_priority(schedule, to_fire)) is not None:
         del to_fire[key]
@@ -1997,6 +2002,14 @@ def _do_tick(
                 },
             )
             result.skipped.append({"slot_key": key, "reason": "fire_failed"})
+            cant_start.add(key)
+            again = _apply_miss_rules([c for c in candidates if c.slot_key not in cant_start], now=now)
+            collapsed = {k: again[k] for k in collapsed}
+            for k in _hold_reoffers(collapsed, cand_index, busy):
+                result.deferred.append(k)
+                reported.hold(cand_index[k])
+            to_fire.update({k: d for k, d in collapsed.items() if d.action == "fire"})
+            collapsed = {k: d for k, d in collapsed.items() if d.action == "skip"}
             continue
         started_key = key
         _record_fire(tracker_path, key, slot, now)
@@ -2029,6 +2042,7 @@ def _do_tick(
         result.fired.append(key)
         reported.release(key)  # a held re-offer that fired is settled
     result.deferred.extend(to_fire)
+    _emit_skip_decisions(log_dir, collapsed, cand_index, result, reported=reported)
 
     reported.save(schedule)
     # A run that lost its wait for the lock (scout.run_queue) starts again on a tick that started nothing else.

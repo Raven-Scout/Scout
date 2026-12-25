@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scout import health
+from scout.schedule import SlotRuntime
 
 REAL_BIRTH = health.vault_birth if hasattr(health, "vault_birth") else None
 
@@ -848,3 +849,42 @@ def test_a_remote_slot_says_how_to_fix_it(vault):
     _start_failed(vault, "weekly-research", NOW - _h(1), "ConfigError: slot has runtime: remote")
     [found] = health.evaluate(vault, now=NOW).findings
     assert found.id == "slot.start_failed:weekly-research" and "runtime: local" in found.fix
+
+
+@pytest.mark.parametrize("error", ["FileNotFoundError: x", "PermissionError: [Errno 13] denied"])
+def test_a_repaired_runner_clears_the_failed_start(vault, error):
+    """A weekly slot was red for days after its runner was put back, until its next turn."""
+    _healthy(vault)
+    real = datetime.now(UTC)
+    script = vault / "run-research.sh"
+    script.write_text("#!/bin/bash\n")
+    script.chmod(0o755)
+
+    def red(failed: datetime) -> bool:
+        return (
+            health._start_repaired(
+                vault, script.name, SlotRuntime.LOCAL, failed, error, schedule_mtime=real - timedelta(days=9)
+            )
+            is False
+        )
+
+    assert not red(real - _h(1))  # put back after the failure
+    assert red(real + _h(1))  # it looked like this when it failed: its interpreter may be what is missing
+    script.chmod(0o644)
+    assert red(real - _h(1))
+    script.unlink()
+    assert red(real - _h(1))
+
+
+def test_a_slot_set_back_to_local_clears_the_failed_start(vault):
+    _healthy(vault)
+    path = vault / ".scout-state" / "schedule.yaml"
+    at = NOW - timedelta(days=2)
+    _start_failed(vault, "weekly-research", at, "ConfigError: slot has runtime: remote")
+    os.utime(path, ((at - _h(1)).timestamp(),) * 2)
+    assert "slot.start_failed:weekly-research" in _ids(vault)
+    os.utime(path, ((at + _h(1)).timestamp(),) * 2)  # edited since, and local now
+    assert "slot.start_failed:weekly-research" not in _ids(vault)
+    path.write_text(SCHEDULE.replace("  weekly-research:\n", "  weekly-research:\n    runtime: remote\n"))
+    os.utime(path, ((at + _h(1)).timestamp(),) * 2)  # edited since, but still remote
+    assert "slot.start_failed:weekly-research" in _ids(vault)
