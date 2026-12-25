@@ -11,8 +11,9 @@ owner's would load. The hook layer still refuses it up front; this is what the k
 - :func:`after_run`, with the post-run integrity check and before the run's lock is released, moves out what is new.
 
 Nothing is deleted: a name goes to a quarantine folder in the owner's state, which no run can write. A repository the
-owner makes in a note folder *while* a run is going can't be told from the run's, so it is moved too, and the log and
-red health say where.
+owner makes in a note folder *while* a run is going can't be told from the run's, so its ``.git`` is moved too, and the
+log says where. The same goes for one made between a run that was killed and the next launch, which does the killed
+run's clean-up.
 """
 
 from __future__ import annotations

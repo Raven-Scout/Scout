@@ -11,6 +11,9 @@ profile, and :func:`check` holds it to :func:`scout.sandbox.profile.build_rules`
 lets a run write, or read, is a :class:`~scout.sandbox.profile.ProfileError`. That check is what keeps the platforms
 together when a protected path is added.
 
+A mount holds only until the owner replaces what it covers, so a folder with something hidden in it is never shown
+whole: its other entries are put back one by one on an empty folder (:func:`_list_out`).
+
 One guarantee is weaker than on macOS (spec §6.4): a protected *name* (``.claude/``, ``.mcp.json``, a nested ``.git``)
 can be created inside a writable folder. The ones that exist at launch are mounted read-only.
 
@@ -42,9 +45,10 @@ KEY = "scout_linux_view"  # the plan's first key: how the wrapper and the broker
 
 # ro/rw: the real file or folder. empty: an empty read-only folder. tmp: a private, writable, empty folder.
 # mask: an unreadable stand-in for a file, so `test -s` still says it is there.
-KINDS = ("ro", "rw", "empty", "tmp", "mask")
+KINDS = ("ro", "ro-try", "rw", "empty", "tmp", "mask")
+_SHOWN = ("ro", "ro-try", "rw", "tmp")
 # When two rules put different things at one path, the first of these wins.
-_STRICTEST = ("mask", "empty", "ro", "tmp", "rw")
+_STRICTEST = ("mask", "empty", "ro", "ro-try", "tmp", "rw")
 
 # A run's marker inside the view (:func:`inside`). /run is root's on the host, and empty and read-only in the view.
 MARKER = backend.VIEW_MARKER
@@ -171,7 +175,7 @@ def decide(plan: Plan, path: str, op: str = "write") -> str:
     An entry itself can't be removed or renamed (it is a mount point), and a path nothing shows reads as absent."""
     entry, kind = nearest(plan, path)
     if op == "read":
-        return "allow" if kind in ("ro", "rw", "tmp") else "deny"
+        return "allow" if kind in _SHOWN else "deny"
     if kind not in ("rw", "tmp"):
         return "deny"
     return "deny" if op == "unlink" and entry == path else "allow"
@@ -252,6 +256,7 @@ def build_plan(
     for p in extra.writable:
         b.put(p, "rw")
     _vault(b, vault, rules, model=model)
+    _list_out(b, rules, os.path.realpath(vault))
     _hide_reads(b, rules)
     _pin_in_temp(b.entries)
     plan = Plan(os.path.realpath(vault), b.entries, _links_needed(b))
@@ -387,6 +392,57 @@ def nested_names(folders: Iterable[str], *, links: bool = False) -> Iterable[str
             dirs[:] = [d for d in dirs if d not in NESTED_NAMES]
 
 
+def _hidden(rules: Sequence[sbx.Rule]) -> list[str]:
+    """Every path the rules won't let a run read, whether or not it exists, and every folder that holds some."""
+    out = []
+    for rule in rules:
+        if rule.action == "deny" and rule.op.startswith("file-read") and rule.kind != "regex":
+            inside = f"{rule.path}/x" if rule.kind == "subpath" else rule.path
+            if sbx.decide(rules, inside, "read") == "deny":
+                out.append(rule.path)
+    return list(dict.fromkeys(out))
+
+
+def _list_out(b: _Builder, rules: Sequence[sbx.Rule], root: str) -> None:
+    """Show a folder that holds something hidden as an empty one with its other entries put back one by one.
+
+    A mount over the hidden path isn't enough where the folder itself is shown: when the owner replaces the file
+    (``git credential-store store`` renames a new one over it) Linux drops the mount, and a file first made during the
+    run was never covered. Nothing made or renamed underneath an empty folder shows. What a run sees there is as old
+    as the run. The vault's root is never listed out: see :func:`_covers`."""
+    for path in _hidden(rules):
+        way = []  # the folders above the path that are shown, the topmost last
+        at = os.path.dirname(path)
+        while at != root and decide(Plan("/", b.entries), at, "read") == "allow":
+            way.append(at)
+            at = os.path.dirname(at)
+        for folder in reversed(way):
+            kind = nearest(Plan("/", b.entries), folder)[1]
+            if kind == "empty":  # not there, so not put back in the folder above
+                break
+            b.entries[folder] = "empty"
+            if not os.path.isdir(folder):
+                break
+            for item in os.scandir(folder):
+                if item.is_symlink():
+                    b.links[item.path] = os.readlink(item.path)
+                elif item.path not in b.entries and item.path != path:
+                    b.entries[item.path] = "rw" if kind == "rw" else "ro-try"  # the owner's temp files come and go
+        for entry in [e for e in b.entries if sbx._under(e, path) and sbx.decide(rules, e, "read") == "deny"]:
+            if way:
+                del b.entries[entry]
+
+
+def _covers(plan: Plan, path: str) -> bool:
+    """Whether hidden ``path`` stays hidden when the owner replaces or first makes it during a run: the folder it is
+    in is an empty one, or it is itself a folder in the vault's root, hidden whole (its files may be replaced; only
+    moving the folder itself away would show it)."""
+    above = os.path.dirname(path)
+    if decide(plan, above, "read") == "deny":
+        return True
+    return above == plan.vault and plan.entries.get(path) == "empty"
+
+
 def _hide_reads(b: _Builder, rules: Sequence[sbx.Rule]) -> None:
     """Whatever the rules won't let a run read and the entries so far would show: a folder is empty, a file a stand-in.
     The secrets folders keep their names, so a run can still ask whether a key is set up."""
@@ -463,12 +519,14 @@ def check(plan: Plan, rules: Sequence[sbx.Rule]) -> None:
         if rule.kind == "subpath":
             tries += [f"{rule.path}/x"]
             for entry in below.get(rule.path, ()):
-                tries += [entry, f"{entry}/x"] if plan.entries[entry] != "mask" else [entry]
+                a_file = plan.entries[entry] == "mask" or os.path.isfile(entry)
+                tries += [entry] if a_file else [entry, f"{entry}/x"]
         for path in tries:
             if decide(plan, path, op) == "allow" and sbx.decide(rules, path, op) == "deny":
-                if op == "read" and not os.path.lexists(path):
-                    continue  # nothing there to read, and a run can't be handed it later: its folder is the owner's
                 raise ProfileError(f"the Linux view would let a run {op} a protected path ({path})")
+    for path in _hidden(rules):
+        if not _covers(plan, path):
+            raise ProfileError(f"the Linux view would let a run read {path} once the owner replaces it")
 
 
 # -- applying it -----------------------------------------------------------------------------------------------------
@@ -480,6 +538,7 @@ def prepare_vault(vault: Path) -> list[str]:
     from scout import safe_write
 
     want: list[tuple[str, str | None]] = [(rel, None) for rel in RUN_DIRS]  # None: a folder
+    want.append((hook_paths.AGENT_TEXT_DIR[0], None))  # made during a run, its hidden folder would show
     want += [(f".scout-state/{name}", None) for name in STATE_DIRS]
     want += [(f".scout-state/{name}", text) for name, text in STATE_FILES.items()]
     want += [(rel, _placeholder(rel, what)) for rel, what in PLACEHOLDERS.items()]
@@ -544,6 +603,8 @@ def bwrap_args(plan: Plan, mask_fds: Mapping[str, int]) -> list[str]:
     for path, kind in sorted(items, key=lambda i: (i[0].count("/"), i[0])):
         if kind == "ro":
             args += ["--ro-bind", path, path]
+        elif kind == "ro-try":
+            args += ["--ro-bind-try", path, path]
         elif kind == "rw":
             args += ["--bind", path, path]
         elif kind == "tmp":
@@ -587,7 +648,7 @@ def recheck(plan: Plan) -> str | None:
     """Why the plan no longer fits the disk, or None. Asked at every attempt: a writable entry must still be the real
     folder or file it was planned as, never a link, or a mount would open what the link leads to."""
     for path, kind in plan.entries.items():
-        if kind in ("tmp", "empty"):
+        if kind in ("tmp", "empty") or (kind == "ro-try" and not os.path.lexists(path)):
             continue
         if os.path.realpath(path) != path:
             return f"{path} is now behind a link"

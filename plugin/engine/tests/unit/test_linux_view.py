@@ -200,6 +200,39 @@ def test_a_denied_read_the_view_would_show_fails_the_build(tmp_path: Path) -> No
         linux_view.check(plan, [Rule("deny", "file-read-data", "literal", str(key))])
 
 
+def test_a_hidden_path_in_a_folder_that_is_shown_fails_the_build(tmp_path: Path) -> None:
+    """Covered by a mount or not there yet: the owner's next save would show it to the run."""
+    key = tmp_path / "keys" / "credentials"
+    rules = [Rule("deny", "file-read-data", "literal", str(key))]
+    for kind in ("ro", "ro-try", "rw"):
+        plan = Plan("/v", {"/": "empty", str(key.parent): kind, str(key): "mask"})
+        with pytest.raises(ProfileError, match="once the owner replaces it"):
+            linux_view.check(plan, rules)
+    linux_view.check(Plan("/v", {"/": "empty", str(key.parent): "empty"}), rules)
+    # A hidden folder in the vault's root is covered whole; a hidden file there isn't.
+    held = [Rule("deny", "file-read-data", "subpath", "/v/keys")]
+    linux_view.check(Plan("/v", {"/": "empty", "/v": "ro", "/v/keys": "empty"}), held)
+    with pytest.raises(ProfileError, match="once the owner replaces it"):
+        linux_view.check(Plan("/v", {"/": "empty", "/v": "ro", "/v/keys": "mask"}), held)
+
+
+def test_a_folder_with_something_hidden_is_listed_out(vault: Path, home: Path, env: dict[str, str]) -> None:
+    git = home / ".config" / "git"
+    (git / "more").mkdir(parents=True)
+    for name in ("config", "credentials"):
+        (git / name).write_text("x\n")
+    (git / "ignore").symlink_to(git / "more")
+    (vault / ".scout-inbox" / "agents").mkdir()
+    (vault / ".scout-inbox" / "other").mkdir()
+    plan = _plan(vault, env)
+    assert plan.entries[str(git)] == "empty" and plan.links[str(git / "ignore")] == str(git / "more")
+    assert plan.entries[str(git / "config")] == plan.entries[str(git / "more")] == "ro-try"
+    assert str(git / "credentials") not in plan.entries
+    inbox = vault / ".scout-inbox"
+    assert plan.entries[str(inbox)] == "empty" and plan.entries[str(inbox / "other")] == "rw"
+    assert linux_view.decide(plan, str(inbox / "agents" / "x"), "read") == "deny"
+
+
 def test_a_folder_that_could_be_moved_away_fails_the_build(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     (root / "a").mkdir()

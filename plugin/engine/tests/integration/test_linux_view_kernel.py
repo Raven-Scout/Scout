@@ -241,6 +241,59 @@ def test_a_protected_file_the_owner_replaces_mid_run_stays_protected(world: Worl
     assert target.read_text() == "#!/bin/sh\n# newer\n" and target.stat().st_mode == mode
 
 
+def test_a_hidden_file_the_owner_replaces_or_first_makes_mid_run_stays_hidden(world: World) -> None:
+    """A mount on the hidden path alone lets these through: the owner's rename drops it, and what is first made during
+    the run was never covered. ``git credential-store store`` does the first."""
+    git, state = world.home / ".config" / "git", world.home / ".local" / "state" / "scout"
+    inbox = world.vault / ".scout-inbox"
+    git.mkdir(parents=True)
+    (git / "credentials").write_text("https://a:old-s3cret@example.com\n")
+    (git / "config").write_text("[x]\n\ty = shown\n")
+    for folder in (state / "scout-note-index", inbox / "agents"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "a").write_text("old-s3cret\n")
+    (state / "scratch.tmp").write_text("x\n")
+    world.prepare()
+    (state / "scratch.tmp").unlink()  # a temp file of the owner's that is gone again doesn't stop the run
+    look = (
+        f"touch notes/ready; until [ -e notes/go ]; do sleep 0.05; done; cat {git}/config; "
+        f"grep -rs s3cret {git} {state} {inbox} {world.home}/.scout-secrets {world.home}/.netrc; true"
+    )
+    argv = linux_view.wrap(world.profile, ["/bin/bash", "-c", look])
+    proc = subprocess.Popen(argv, cwd=world.vault, env=world.env, stdout=subprocess.PIPE, text=True)
+    try:
+        while not (world.vault / "notes" / "ready").exists():
+            assert proc.poll() is None
+        store = ["git", "credential-store", "--file", str(git / "credentials"), "store"]
+        given = "protocol=https\nhost=b.example.com\nusername=b\npassword=new-s3cret\n\n"
+        subprocess.run(store, input=given, text=True, check=True, env=world.env)
+        assert "new-s3cret" in (git / "credentials").read_text()
+        for folder in (state / "scout-note-index", inbox / "agents"):
+            folder.rename(folder.with_name("moved-away"))
+            folder.mkdir()
+            (folder / "a").write_text("new-s3cret\n")
+        (world.secrets / "first-made").write_text("new-s3cret\n")
+        (world.home / ".netrc").write_text("new-s3cret\n")
+        (world.vault / "notes" / "go").write_text("")
+        out, _ = proc.communicate(timeout=60)
+    finally:
+        proc.kill()
+    assert out == "[x]\n\ty = shown\n"
+
+
+def test_a_hidden_file_first_made_mid_run_stays_hidden(world: World) -> None:
+    git, state = world.home / ".config" / "git", world.home / ".local" / "state" / "scout"
+    git.mkdir(parents=True)
+    (git / "config").write_text("")
+    world.prepare()
+    (git / "credentials").write_text("s3cret\n")
+    for folder in (state / "scout-note-index", world.vault / ".scout-inbox" / "agents"):
+        folder.mkdir(parents=True)
+        (folder / "a").write_text("s3cret\n")
+    look = f"grep -rs s3cret {git} {state} {world.vault}/.scout-inbox; echo done"
+    assert world.sh(look).stdout == "done\n" and "s3cret" in world.bare(look).stdout
+
+
 def test_a_run_sees_only_its_own_processes_and_none_outlives_it(world: World) -> None:
     outside = subprocess.Popen(["sleep", "300"])
     try:
