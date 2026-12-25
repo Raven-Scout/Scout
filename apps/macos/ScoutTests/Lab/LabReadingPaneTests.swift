@@ -140,6 +140,9 @@ private struct ReadingVault {
             LabListView(reader: reader, privacy: state.knowledgeBasePrivacy)))
         // In front, as `KBMapLifecycleTests` does: a covered window's web page may not draw.
         live.window.orderFrontRegardless()
+        // The page reads the notes again when it appears, as nothing watches this vault. A link
+        // followed meanwhile waits, and only the last one is kept.
+        await state.knowledgeBaseService.scanSettled()
         return live
     }
 
