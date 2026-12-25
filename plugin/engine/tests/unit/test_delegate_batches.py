@@ -475,7 +475,7 @@ def test_a_crash_before_the_commit_puts_the_file_back(warm: Path) -> None:
             raise AssertionError("not reached")
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(da, "_commit_change", lambda *_a: (_ for _ in ()).throw(_Crash()))
+            mp.setattr(da, "_commit_change", lambda *_a, **_k: (_ for _ in ()).throw(_Crash()))
             with pytest.raises(_Crash):
                 dr.accept(v, ulid, confirm=ulid, commit=dies)
         assert git(v, "status", "--porcelain", "--", "knowledge-base", "action-items").strip()
@@ -547,7 +547,7 @@ def test_an_apply_by_hand_after_a_crash_doesnt_lose_the_accept(warm: Path, monke
 def test_a_sync_puts_back_what_a_crash_before_the_commit_left(warm: Path) -> None:
     ulid = _obs(warm, "One.")
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(da, "_commit_change", lambda *_a: (_ for _ in ()).throw(_Crash()))
+        mp.setattr(da, "_commit_change", lambda *_a, **_k: (_ for _ in ()).throw(_Crash()))
         with pytest.raises(_Crash):
             dr.accept(warm, ulid, confirm=ulid)
     assert (warm / dr.note_rel(D, ulid)).exists()
@@ -600,17 +600,66 @@ def test_an_accept_waits_for_another_edit_and_never_undoes_one(
 
     with monkeypatch.context() as mp:
         mp.setattr(rec, "save", fails)
-        with pytest.raises(OSError):
-            dr.accept(warm, ulid, confirm=ulid)
+        assert _refusal(lambda: dr.accept(warm, ulid, confirm=ulid)) == "commit_unclear"
     assert _daily(warm).endswith("\nMine.\n")
     assert _refusal(lambda: dr.accept(warm, ulid, confirm=ulid)) == "dirty"
+
+
+@pytest.mark.parametrize("make", [_held_comment, _limited])
+@pytest.mark.parametrize("commits", [True, False])
+def test_an_edit_while_the_accept_is_recorded_is_never_committed_or_lost(
+    warm: Path, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], str], commits: bool
+) -> None:
+    ulid, path, head = make(warm), warm / da._daily_rel(DATE), git(warm, "rev-parse", "HEAD")
+    save = rec.save
+
+    def then_edit(v: Path, records: rec.Records) -> None:
+        save(v, records)
+        if records.intents:
+            path.write_text(path.read_text(encoding="utf-8") + "\nMine.\n", encoding="utf-8")
+
+    def fails(v: Path, message: str, rels: list[str]) -> str:
+        raise RepoSyncError("x", "the hook refused")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rec, "save", then_edit)
+        with pytest.raises(RepoSyncError) as e:
+            dr.accept(warm, ulid, confirm=ulid, commit=_git_commit if commits else fails)
+    assert e.value.code == "commit_unclear" and "changed again before the commit" in e.value.message
+    assert _daily(warm).endswith("\nMine.\n") and git(warm, "rev-parse", "HEAD") == head
+    _sync(warm)  # settles the intent, and leaves both changes in the file
+    assert _daily(warm).endswith("\nMine.\n") and rec.load(warm).intents == {}
+
+
+@pytest.mark.parametrize("fails_at", ["record", "commit"])
+def test_a_change_another_edit_keeps_from_being_put_back_is_said_to_be_there(
+    warm: Path, monkeypatch: pytest.MonkeyPatch, fails_at: str
+) -> None:
+    ulid, path = _held_comment(warm), warm / da._daily_rel(DATE)
+    monkeypatch.setattr("scout.action_items.edit_lock.WAIT_SECONDS", 0.05)
+    fd = os.open(path.parent, os.O_RDONLY)
+
+    def fails(*_a: object) -> str:  # another edit takes the lock, then this step fails
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        raise OSError("disk full")
+
+    try:
+        with monkeypatch.context() as mp:
+            if fails_at == "record":
+                mp.setattr(rec, "save", fails)
+            with pytest.raises(RepoSyncError) as e:
+                dr.accept(warm, ulid, confirm=ulid, commit=fails)
+    finally:
+        os.close(fd)
+    assert e.value.code == "commit_unclear" and "git diff" in e.value.message
+    assert "nothing was changed" not in e.value.message and "Done?" in _daily(warm)
 
 
 def test_a_crashed_accept_isnt_put_back_during_another_edit(warm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ulid = _limited(warm)
     before = _daily(warm)
     with monkeypatch.context() as mp:
-        mp.setattr(da, "_commit_change", lambda *_a: (_ for _ in ()).throw(_Crash()))
+        mp.setattr(da, "_commit_change", lambda *_a, **_k: (_ for _ in ()).throw(_Crash()))
         with pytest.raises(_Crash):
             dr.accept(warm, ulid, confirm=ulid)
     monkeypatch.setattr("scout.action_items.edit_lock.WAIT_SECONDS", 0.05)
@@ -883,7 +932,7 @@ def test_a_crash_while_accepting_a_document_is_settled(
     before = (v / DOC_NOTE).read_bytes() if revision == 2 else None
     ulid = _doc(v, "New text.\n", revision)
     with monkeypatch.context() as mp:  # before the commit: put back, and it still waits
-        mp.setattr(da, "_commit_change", lambda *_a: (_ for _ in ()).throw(_Crash()))
+        mp.setattr(da, "_commit_change", lambda *_a, **_k: (_ for _ in ()).throw(_Crash()))
         with pytest.raises(_Crash):
             dr.accept(v, ulid, confirm=ulid)
     _crash_after_commit(v, ulid, monkeypatch)

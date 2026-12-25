@@ -405,17 +405,28 @@ class Accepting:
         try:
             records_mod.open_intent(self.vault, self.records, ulid, rel=rel, before=saved[self.vault / rel],
                                     after=after, entry=full, when=self.when)  # fmt: skip
-        except Exception:  # not recorded, so nothing may stay written
+        except Exception as e:  # not recorded, so nothing may stay written
             self.records.intents.pop(ulid, None)
             if change is not None:
-                with edit_lock((self.vault / rel).parent):
-                    _put_back(self.vault, saved, change.wrote)
+                try:
+                    with edit_lock((self.vault / rel).parent):
+                        left = _put_back(self.vault, saved, change.wrote)
+                except ActionItemsBusy:
+                    left = [rel]
+                if rel in left:
+                    raise RepoSyncError(
+                        "commit_unclear",
+                        f"refused: the accept couldn't be recorded ({type(e).__name__}), and another edit of "
+                        f"{rel} kept it from being put back. The proposal's change is still in the file, "
+                        "not committed: check git diff",
+                    ) from e
             raise
+        wrote = change.wrote if change is not None else {self.vault / rel: after}
         if change is None:
             da._write_bytes(self.vault / rel, after)
         message = records_mod.message(subject, proposal, landing, self.batch)
         try:
-            sha = da._commit_change(self.vault, message, saved, self.commit)
+            sha = da._commit_change(self.vault, message, saved, self.commit, wrote=wrote)
         except RepoSyncError as e:
             if e.code == "commit_failed":  # put back. Anything else keeps the intent: the commit may have landed
                 records_mod.close_intent(self.vault, self.records, ulid)
@@ -753,17 +764,21 @@ def revert_document(
 
 def _put_back(
     vault: Path, saved: Mapping[Path, bytes | None], wrote: Mapping[Path, bytes | None] | None = None
-) -> None:
+) -> list[str]:
     """Put each file back as ``saved`` has it. With ``wrote``, only one that still holds what this accept left there:
-    any other holds an edit made since."""
+    any other holds an edit made since, and is returned."""
+    left: list[str] = []
     for path, data in saved.items():
         now = da._read_plain(vault, str(path.relative_to(vault)))
-        if now == data or (wrote is not None and now != wrote[path]):
+        if now == data:
             continue
-        if data is None:
+        if wrote is not None and now != wrote[path]:
+            left.append(str(path.relative_to(vault)))
+        elif data is None:
             path.unlink(missing_ok=True)
         else:
             da._write_bytes(path, data)
+    return left
 
 
 @dataclass

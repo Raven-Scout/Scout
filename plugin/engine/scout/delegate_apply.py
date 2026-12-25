@@ -352,17 +352,34 @@ def _changed(vault: Path, saved: Mapping[Path, bytes | None]) -> list[str]:
     )
 
 
-def _commit_change(vault: Path, message: str, saved: Mapping[Path, bytes | None], commit: Committer) -> str | None:
+def _commit_change(
+    vault: Path,
+    message: str,
+    saved: Mapping[Path, bytes | None],
+    commit: Committer,
+    *,
+    wrote: Mapping[Path, bytes | None] | None = None,
+) -> str | None:
     """Commit what changed since ``saved``; the new HEAD (None: nothing changed).
+
+    ``wrote`` is what the op left in each file, for a caller that did something else since. A file edited again
+    after that is never committed: everything stays as it is (``commit_unclear``).
 
     If no commit lands and HEAD hasn't moved, the paths are unstaged, and the files are put back only if each
     still holds what the op wrote (``commit_failed``); one edited again meanwhile (the app, an editor) leaves
     everything as it is (``commit_unclear``). If HEAD moved some other way, ``commit_unclear``, nothing put back.
     """
+    if wrote is not None and (again := _changed(vault, wrote)):
+        raise RepoSyncError(
+            "commit_unclear",
+            f"refused: {', '.join(again)} changed again before the commit, so nothing was committed; left as it is "
+            "for you to check (git diff)",
+        )
     rels = _changed(vault, saved)
     if not rels:
         return None
-    post = {vault / r: _read_plain(vault, r) for r in rels}  # what the op left: restored only if still so
+    # What the op left: restored only if still so.
+    post = {vault / r: _read_plain(vault, r) if wrote is None else wrote[vault / r] for r in rels}
     before = _head(vault)
     try:
         return commit(vault, message, rels)
@@ -370,18 +387,27 @@ def _commit_change(vault: Path, message: str, saved: Mapping[Path, bytes | None]
         after = _head(vault)
         if after == before:
             git(vault, "reset", "-q", "--", *rels, check=False)  # unstage: the next run must not commit it as its own
-            if any(_read_plain(vault, str(p.relative_to(vault))) != data for p, data in post.items()):
+            try:
+                with edit_lock(vault / "action-items"):  # no other edit lands between the check and the writes
+                    if _changed(vault, post):
+                        raise RepoSyncError(
+                            "commit_unclear",
+                            f"refused: no commit landed ({e}), and {', '.join(rels)} changed again since the op; left "
+                            "as it is for you to check (git diff)",
+                        ) from e
+                    # What had content, then what was added.
+                    for path in sorted(post, key=lambda path: saved[path] is None):
+                        data = saved[path]
+                        if data is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            _write_bytes(path, data)
+            except ActionItemsBusy:
                 raise RepoSyncError(
                     "commit_unclear",
-                    f"refused: no commit landed ({e}), and {', '.join(rels)} changed again since the op; left as it "
-                    "is for you to check (git diff)",
+                    f"refused: no commit landed ({e}), and another edit kept {', '.join(rels)} from being put back; "
+                    "left as it is for you to check (git diff)",
                 ) from e
-            for path in sorted(post, key=lambda path: saved[path] is None):  # what had content, then what was added
-                data = saved[path]
-                if data is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    _write_bytes(path, data)
             raise RepoSyncError("commit_failed", f"refused: no commit landed ({e}); the change was put back") from e
         raise RepoSyncError(
             "commit_unclear",
