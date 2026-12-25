@@ -249,11 +249,17 @@ _folded = lru_cache(maxsize=4096)(fold)
 
 @lru_cache(maxsize=1 << 16)
 def _named(globs: tuple[str, ...], rel: str) -> bool:
-    """Whether a Local-Only glob takes in ``rel``: as the label reads it (:func:`covers`), or in the host's form.
+    """Whether a Local-Only entry takes in ``rel``: as the label reads it (:func:`covers`), the same in the host's
+    folding (:func:`fold`), or as the host's own list would (:func:`host_entry`), on that list or not.
 
     Cached: a sync asks twice about every file of every mirror commit it builds."""
     folded_path = _folded(rel)
-    return any(covers(g, rel) or glob_match(_folded(g), folded_path) for g in globs)
+    return any(
+        covers(g, rel)
+        or ((folded_glob := _folded(g), folded_path) != (g, rel) and covers(folded_glob, folded_path))
+        or ((entry := host_entry(g)) is not None and _host_matches(folded_path, entry))
+        for g in globs
+    )
 
 
 def _host_matches(folded_path: str, entry: str) -> bool:
@@ -349,6 +355,11 @@ class LocalOnlyRules:
     ``sync_only`` holds one tuple per allowlist in force: the owner's pinned list,
     the live config's and a mirrored commit's own. A path must be on all of them.
     Empty means no allowlist; a list inside it that is empty allows nothing.
+
+    ``globs`` is every Local-Only entry of the policies. ``host_entries`` is the
+    host's own list: a policy's entry is on it only when it is in scope
+    (:meth:`entry_in_scope`) and has a host form (:func:`host_entry`), so what the
+    policies keep home never depends on it.
     """
 
     globs: tuple[str, ...]
@@ -399,9 +410,11 @@ class LocalOnlyRules:
 
         True when, for every allowlist, the entry is on it, or the folder it names
         outright is allowed, or the folder an allowlist entry names outright falls
-        under it. So ``**/name/**`` or ``other/*`` beside ``notes/**`` is False:
-        dropping an entry here can't send more, because the laptop still enforces
-        all of them, and it is the only way to be sure the name stays home.
+        under it. So ``**/name/**`` or ``other/*`` beside ``notes/**`` is False,
+        and so is ``notes/health`` beside ``**/*.md``, which names no folder. This
+        decides only what the server is told. :meth:`local_only` enforces every
+        Local-Only entry of the policies, in scope or not and whether or not it has
+        a host form, so dropping one here sends no more, and its name stays home.
         """
         e = as_written(entry)
         root = _literal_root(e)

@@ -134,6 +134,8 @@ def test_schedule_show_unknown_slot_exits_nonzero():
     result = runner.invoke(app, ["schedule", "show", "no-such-slot"])
     assert result.exit_code != 0
     assert "no-such-slot" in (result.stdout + result.stderr)
+    for key in load_default_schedule():
+        assert key in (result.stdout + result.stderr)
 
 
 def test_schedule_show_without_a_name_lists_the_slots():

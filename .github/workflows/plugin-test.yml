@@ -19,6 +19,7 @@ on:
       - ".github/scripts/rerun_unacquired.py"
       - ".github/scripts/macos_pr_tests.py"
       - ".github/scripts/macos-parts.sh"
+      - ".github/scripts/macos-subjects.sh"
       - ".github/scripts/changed-paths.sh"
       - ".github/scripts/version-bump-only.sh"
       # The engine parses agent note edits with the reader's options; test_delegate_markup checks they match.
@@ -58,6 +59,7 @@ jobs:
     outputs:
       run: ${{ steps.match.outputs.run == 'true' && steps.release.outputs.version_only != 'true' }}
       macos_parts: ${{ steps.macos.outputs.parts }}
+      macos_subjects: ${{ steps.subjects.outputs.subjects }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +69,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only)\.sh$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -78,6 +80,13 @@ jobs:
       # whole suite (the push to main, a release pull request).
       - id: macos
         run: .github/scripts/macos-parts.sh
+      # Whether the pull request touches the release script or the eval harness,
+      # whose tests its macOS leg runs only then (macos_pr_tests.py, SUBJECTS).
+      - id: subjects
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/macos-subjects.sh
 
   # Three legs, not the full os × python grid. Over the 60 runs before this
   # matrix was trimmed (2026-10), every real failure failed on all four legs;
@@ -203,6 +212,19 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then brew install ripgrep; else sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; fi
           rg --version
+      # The Linux run view (scout.sandbox.linux_view) needs bubblewrap, and on Ubuntu 24.04 and later an AppArmor
+      # profile that lets it make user namespaces: the one an owner adds. The suite then fails, never skips, if a
+      # view can't start (SCOUT_REQUIRE_LINUX_VIEW).
+      - name: Set up bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq bubblewrap
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' \
+              | sudo tee /etc/apparmor.d/bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
       # The JUnit XML keeps every test's duration, so a slow leg can be
       # broken down by file afterwards, not only by the 30 slowest tests.
       #
@@ -240,14 +262,16 @@ jobs:
         env:
           MACOS_PR: ${{ runner.os == 'macOS' && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') }}
           MACOS_PUSH: ${{ runner.os == 'macOS' && github.event_name == 'push' }}
+          MACOS_SUBJECTS: ${{ needs.changes.outputs.macos_subjects }}
           SUITE_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+          SCOUT_REQUIRE_LINUX_VIEW: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           set --
           if [ "$MACOS_PR" = true ] || [ "$MACOS_PUSH" = true ]; then
             cp ../../.github/scripts/macos_pr_tests.py "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/"
           fi
           if [ "$MACOS_PR" = true ]; then
-            set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt"
+            set -- -p macos_pr_tests --macos-pr-counts="$RUNNER_TEMP/macos-pr-tests.txt" --macos-pr-subjects="$MACOS_SUBJECTS"
           elif [ "$MACOS_PUSH" = true ]; then
             set -- -p macos_pr_tests --macos-pr-report --macos-pr-explain="$RUNNER_TEMP/macos-pr-explain.tsv"
           fi
@@ -277,6 +301,9 @@ jobs:
       # pytest's cleanup_numbered_dir; the step ran ~55 s (Ubuntu) to ~140 s
       # (macOS) longer than its tests. A session given its own base folder
       # removes nothing else, and the runner is thrown away after the job.
+      #
+      # Only the files that name `perf` are collected (tests/conftest.py): the
+      # other 750 only cost this one process their collection.
       #
       # The gate part has no perf tests today, and pytest exits 5 when every
       # test is deselected: that, in that part only, is a pass. Anywhere else

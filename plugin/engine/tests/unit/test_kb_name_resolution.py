@@ -353,7 +353,7 @@ def test_cli_ambiguous_fails_with_candidates_and_not_found_suggests(vault: Path)
     assert missing.exit_code == 0
     lines = missing.stdout.splitlines()
     assert lines[0].startswith('no entity matches "jane doee"; closest names: ') and "Jane Doe" in lines[0]
-    assert lines[1] == "No neighbors found for 'jane doee'."
+    assert len(lines) == 1  # never also "No neighbors found": that would read as an entity with none
 
     hidden = _kb(vault, "neighbors", "pat hiden", reader="elsewhere")
     assert hidden.exit_code == 0 and "Pat Hidden" not in hidden.stdout

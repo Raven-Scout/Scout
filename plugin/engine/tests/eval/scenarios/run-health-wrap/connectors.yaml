@@ -1,0 +1,25 @@
+# Quiet connectors for run-health-wrap: every one answers, with nothing new, so the wrap is about run health.
+
+gh:
+  "*":
+    - match: {argv: '^auth status'}
+      respond: {stdout: "github.com\n  ✓ Logged in to github.com account alex-example"}
+    - respond: {stdout: "[]"}
+
+slack:
+  slack_read_user_profile:
+    - respond: {user: {id: U0123456789, name: alex-example, real_name: Alex Example, tz: UTC}}
+  slack_send_message:
+    - capture: wrap
+  "*":
+    - respond: {messages: []}
+
+linear:
+  "*":
+    - respond: {}
+
+calendar:
+  list_calendars:
+    - respond: {calendars: [{id: primary, summary: Alex Example}]}
+  "*":
+    - respond: {events: []}

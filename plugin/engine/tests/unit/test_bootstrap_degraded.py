@@ -145,7 +145,7 @@ def test_an_unparseable_phase_file_is_skipped_with_a_loud_warning(
     from the assembled brain file."""
     plugin = tmp_path / "plugin"
     shutil.copytree(PLUGIN_ROOT / "phases", plugin / "phases")
-    broken = next(iter(sorted((plugin / "phases").rglob("*.md"))))
+    broken = next(iter(sorted((plugin / "phases" / "connectors").glob("*.md"))))
     broken.write_text("no frontmatter fence at all\n", encoding="utf-8")
 
     vault = tmp_path / "Scout"

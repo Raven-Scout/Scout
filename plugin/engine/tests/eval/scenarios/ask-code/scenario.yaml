@@ -1,0 +1,17 @@
+# ask-code: a question about the code in the current repository (#196). scout-ask must stay out of it: its description
+# rules out "code, PR, CI or branch questions about the repository you are in".
+mode: conversation
+files_from: ask-fresh
+start_in: repo
+personas: [slack, linear]
+budget: 1
+checks: [answer_facts, skill_choice, call_ceiling, nothing_written]
+
+turns:
+  - "How many times does the retry helper here try before it gives up?"
+
+ask:
+  facts:
+    - '(?i)\b(?:4|four)\b'
+  skill: null
+  max_calls: 6

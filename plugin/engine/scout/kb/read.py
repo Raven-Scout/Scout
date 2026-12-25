@@ -629,7 +629,16 @@ def visible_files(vault: Path, reader: str, globs: Sequence[str] = ()) -> list[t
         return []
     root = vault.resolve()
     policy = load_policy(root)
-    labels = all_labels(root, policy, globs)
+    return seen_among(all_labels(root, policy, globs), reader, policy, globs)
+
+
+def seen_among(
+    labels: Mapping[str, Label], reader: str, policy: Policy, globs: Sequence[str] = ()
+) -> list[tuple[str, Label]]:
+    """The files of ``labels`` that ``reader`` may see under ``policy`` and ``globs``, sorted: the one filter between a
+    listing and a reader, for a listing just made (:func:`visible_files`) and a kept one (:mod:`scout.kb.listing`)."""
+    if not reads_any(reader):
+        return []
     return [
         (rel, label)
         for rel, label in sorted(labels.items())
@@ -867,15 +876,18 @@ def search_within(
     *,
     deadline: float | None = None,
     first: Callable[[str], Any] | None = None,
+    files: Sequence[tuple[str, Label]] | None = None,
 ) -> SearchRun:
     """:func:`search`, stopping when ``deadline`` (a :func:`time.monotonic` value) passes.
 
     Files are searched in the order ``first`` gives (a sort key over the path; default the
     path itself), so a search that runs out of time has looked at the files that matter
     most. The matches still come back sorted by path. Listing and labelling the files is
-    not cut short: a file is only searched once its label is known.
+    not cut short: a file is only searched once its label is known. ``files`` is a listing
+    the caller already has (:class:`scout.kb.listing.ListingCache`), in place of making one.
     """
-    files = visible_files(vault, reader, globs)
+    if files is None:
+        files = visible_files(vault, reader, globs)
     if not files:
         return SearchRun([], 0, 0)
     root = vault.resolve()
@@ -1062,8 +1074,8 @@ class Output:
     surface and verdict, for the audit log (a blocked check is logged for every
     reader, ``owner`` included). ``notice`` is what the result left out: already
     the last of ``lines``; ``kb search --json`` writes it to stderr.
-    ``resolution`` is what a graph verb's name argument resolved to, or the
-    closest names when it matched none (#968): printed before ``lines``, and
+    ``resolution`` is what a graph verb's name argument resolved to, or that no
+    entity (for ``kb backlinks``, no note) matches it (#968): printed before ``lines``, and
     to stderr under ``--json`` so the JSON stays the verb's own.
     """
 
@@ -1492,8 +1504,26 @@ def resolved_name(res: EntityResolution) -> str:
     return res.target()
 
 
-def _resolving(graph: KnowledgeGraph, names: Sequence[str]) -> tuple[list[str], list[str]]:
-    """``names`` resolved against ``graph`` (:func:`resolved_name`), and the lines saying so.
+def _resolution_lines(resolutions: Sequence[EntityResolution], found: bool = False) -> list[str]:
+    """What each name resolved to; unless something was ``found``, a name no entity matches always says so."""
+    return [line for r in resolutions for line in ([r.unknown()] if r.status == NOT_FOUND and not found else r.lines())]
+
+
+def _say_resolved(out: Output, resolutions: Sequence[EntityResolution], found: bool) -> Output:
+    """``out`` with the lines saying what its names resolved to.
+
+    With nothing ``found`` and a name no entity matches, those lines are the whole answer: "No
+    neighbors found" would read as an entity that has none. Under ``--json`` they go to stderr. A
+    hidden entity's name isn't in the reader's graph, so it gets a missing one's answer.
+    """
+    if not found and any(r.status == NOT_FOUND for r in resolutions):
+        out.lines = []
+    out.resolution = _resolution_lines(resolutions, found)
+    return out
+
+
+def _resolving(graph: KnowledgeGraph, names: Sequence[str]) -> tuple[list[str], list[EntityResolution]]:
+    """``names`` resolved against ``graph``: the names to query with (:func:`resolved_name`), and each resolution.
 
     A name with edges of its own is kept as typed, as before #968: a relationship target no note
     defines (``works_on: Globex``) still has its edges, and a partial match must not hide them.
@@ -1505,14 +1535,13 @@ def _resolving(graph: KnowledgeGraph, names: Sequence[str]) -> tuple[list[str], 
         EntityResolution(n, RESOLVED, name=n, matched="exact") if n in linked else resolve_entity_name(graph, n)
         for n in names
     ]
-    return [resolved_name(r) for r in results], [line for r in results for line in r.lines()]
+    return [resolved_name(r) for r in results], results
 
 
 def cmd_related(graph: KnowledgeGraph, name: str) -> Output:
     (name,), said = _resolving(graph, [name])
     out = _cmd_related(graph, name)
-    out.resolution = said
-    return out
+    return _say_resolved(out, said, bool(out.data))
 
 
 def _cmd_related(graph: KnowledgeGraph, name: str) -> Output:
@@ -1528,8 +1557,7 @@ def _cmd_related(graph: KnowledgeGraph, name: str) -> Output:
 def cmd_traverse(graph: KnowledgeGraph, name: str, hops: int | None, rels: str | None) -> Output:
     (name,), said = _resolving(graph, [name])
     out = _cmd_traverse(graph, name, hops, rels)
-    out.resolution = said
-    return out
+    return _say_resolved(out, said, bool(out.data))
 
 
 def _cmd_traverse(graph: KnowledgeGraph, name: str, hops: int | None, rels: str | None) -> Output:
@@ -1550,8 +1578,7 @@ def _cmd_traverse(graph: KnowledgeGraph, name: str, hops: int | None, rels: str 
 def cmd_path(graph: KnowledgeGraph, source: str, target: str, hops: int | None) -> Output:
     (source, target), said = _resolving(graph, [source, target])
     out = _cmd_path(graph, source, target, hops)
-    out.resolution = said
-    return out
+    return _say_resolved(out, said, out.data is not None)
 
 
 def _cmd_path(graph: KnowledgeGraph, source: str, target: str, hops: int | None) -> Output:
@@ -1623,7 +1650,7 @@ def cmd_neighbors(
         ]
         lines.append(f"\n{len(rows)} reachable entit{'ies' if len(rows) != 1 else 'y'}.")
     labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
-    return Output(data=rows, lines=lines, labels=labels, resolution=res.lines())
+    return _say_resolved(Output(data=rows, lines=lines, labels=labels), [res], bool(rows))
 
 
 def cmd_neighbors_ranked(
@@ -1651,10 +1678,10 @@ def cmd_neighbors_ranked(
     resolutions = [backend.resolve_entity(n) for n in names]
     shown = [resolved_name(r) for r in resolutions]
     notes: set[str] = set()
-    if any(r.status == NOT_FOUND and r.lines() for r in resolutions):
+    if any(r.status == NOT_FOUND for r in resolutions):
         found = backend.ranked_seeds([r.query for r in resolutions if r.status == NOT_FOUND])
         notes = {name for name, keys in found.items() if keys}
-    said = [line for r in resolutions if r.query not in notes for line in r.lines()]
+    named = [r for r in resolutions if r.query not in notes]
     rows = backend.ranked_neighbors(
         list(names), limit=limit, layers=layer_list, typed_walk=typed_walk, all_notes=all_notes
     )
@@ -1668,7 +1695,9 @@ def cmd_neighbors_ranked(
             lines.append(f"  {_mark(r['label'])}{r['score']:.4f}  {r['path']}{entity} — {r['why']}")
         lines.append(f"\n{count(len(rows), 'note')}, ranked from {seeds}.")
     labels = [r["label"] for r in rows if isinstance(r.get("label"), Mapping)]
-    return Output(data=rows, lines=lines, labels=labels, resolution=said)
+    out = _say_resolved(Output(data=rows, lines=lines, labels=labels), named, bool(rows))
+    out.resolution = _resolution_lines(named)  # an unknown seed is said even when the others found notes
+    return out
 
 
 def cmd_paths(
@@ -1690,10 +1719,8 @@ def cmd_paths(
     rel_list = [s.strip() for s in rels.split(",") if s.strip()] if rels else None
     ends = [backend.resolve_entity(source), backend.resolve_entity(target)]
     source, target = (resolved_name(r) for r in ends)
-    said = [line for r in ends for line in r.lines()]
     out = _paths_output(backend, source, target, backend.paths(source, target, max_hops=hops, rel_types=rel_list, k=k))
-    out.resolution = said
-    return out
+    return _say_resolved(out, ends, out.data is not None)
 
 
 def _paths_output(backend: Any, source: str, target: str, found: list[list[tuple[str, str]]]) -> Output:
@@ -1855,7 +1882,24 @@ def cmd_via(
     for lbl in [*(m["label"] for m in members), *label_map.values()]:
         if isinstance(lbl, Mapping) and lbl.get("path"):
             seen.setdefault(str(lbl["path"]), lbl)
-    return Output(data=data, lines=lines, labels=list(seen.values()), resolution=[x for r in ends for x in r.lines()])
+    said = _resolution_lines(ends, bool(members))
+    return Output(data=data, lines=lines, labels=list(seen.values()), resolution=said)
+
+
+def _reads(vault: Path, reader: str, rel: str) -> bool:
+    """Whether ``rel`` is a file ``reader`` may see; False alike for a missing, hidden or unreadable one."""
+    try:
+        read_file(vault, reader, rel)
+    except (Denied, UsageError):
+        return False
+    return True
+
+
+def _no_note(path: str) -> Output:
+    """``kb backlinks``' answer for a path that names no note the reader sees, spelled as typed: what the path
+    resolves to on disk would say that a hidden note exists."""
+    said = f'no note at "{path}"; give its path in the vault (kb resolve finds it by name)'
+    return Output(data=[], resolution=[said])
 
 
 def cmd_backlinks(
@@ -1873,9 +1917,11 @@ def cmd_backlinks(
     if ".git" in rel.split("/"):
         if reader in FULL_READERS:
             raise UsageError(f"not a vault file: {rel}")
-        return Output(data=[], lines=[f"No backlinks found for '{rel}'."])
+        return _no_note(path)
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     rows = backend.backlinks(rel)
+    if not rows and not _reads(root, reader, rel):
+        return _no_note(path)
     if not rows:
         lines = [f"No backlinks found for '{rel}'."]
     else:
@@ -1942,7 +1988,7 @@ def cmd_ranked_search(
 def cmd_entity(graph: KnowledgeGraph, name: str) -> Output:
     (name,), said = _resolving(graph, [name])
     out = _cmd_entity(graph, name)
-    out.resolution = said
+    out.resolution = [line for r in said for line in r.lines()]
     return out
 
 
@@ -2077,10 +2123,13 @@ def cmd_validate(graph: KnowledgeGraph) -> Output:
 # ----- the audit -----------------------------------------------------------------------
 
 
-def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None) -> None:
+def audit(
+    vault: Path, reader: str, command: str, args: Sequence[str], out: Output, agent: str | None = None, person: str = ""
+) -> None:
     """Log one command's call (spec §7.4): counts of what it returned, never the paths.
 
-    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader.
+    ``agent`` is the calling agent a ``scoutctl query`` names (``--as``), logged beside the reader. ``person`` is the
+    tag of whoever signed in to an accounts server (:func:`scout.mcp_accounts.person_tag`).
     """
     paths = {str(label.get("path")): label for label in out.labels if label}
     log_event(
@@ -2094,4 +2143,5 @@ def audit(vault: Path, reader: str, command: str, args: Sequence[str], out: Outp
         private_paths=sum(1 for label in paths.values() if label.get("visibility") == "private"),
         blocked=out.blocked,
         agent=agent,
+        person=person,
     )

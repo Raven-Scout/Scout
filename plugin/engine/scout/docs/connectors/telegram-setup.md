@@ -173,8 +173,8 @@ by the inbound trigger) sends no wrap at all:
 
 Turn it on with the `telegram` connector:
 
-- **New vault:** once both secrets from steps 2 and 4 exist, `/scout-setup`
-  detects `telegram` (`test -s` on the two files; no network call). Enable it.
+- **New vault:** once both secrets from steps 2 and 4 exist, setup
+  (`scoutctl setup` or Scout.app) detects `telegram` (`test -s` on the two files; no network call). Enable it.
 - **Existing vault:** add `telegram` to `connectors.enabled` in your vault's
   `scout-config.yaml`, then run `/scout-update`.
 

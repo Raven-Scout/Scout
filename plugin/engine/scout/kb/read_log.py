@@ -69,13 +69,15 @@ def log_event(
     blocked: bool,
     event: str | None = None,
     agent: str | None = None,
+    person: str = "",
 ) -> None:
     """Append one audit line, unless this is an unblocked ``owner`` call with no ``event``.
 
     ``event`` marks a row that records something other than a read, such as
     ``privacy.check_unavailable`` (an owner's commit the privacy check could not
     look at); it is added to the row as ``event``. ``agent``, the agent a ``scoutctl query``
-    call names, is added as ``agent``. ``args=None`` logs a null hash.
+    call names, is added as ``agent``, and the short hash of whoever signed in to an accounts server
+    (:func:`scout.mcp_accounts.person_tag`) as ``person``. ``args=None`` logs a null hash.
     """
     if reader == "owner" and not blocked and event is None:
         return
@@ -95,6 +97,8 @@ def log_event(
         row["event"] = event
     if agent is not None:
         row["agent"] = agent
+    if person:
+        row["person"] = person
     run = os.environ.get(ENV_RUN)
     if run:
         row["run"] = run[:64]

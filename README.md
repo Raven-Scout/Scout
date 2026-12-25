@@ -6,11 +6,13 @@
 
 **A cited, permissioned knowledge graph your agents can query.**
 
-Scout is an open-source knowledge layer above your agents' memory. On a schedule, it reads your work tools with your own
-[Claude Code](https://docs.claude.com/claude-code) sign-in, cross-checks them, and keeps a knowledge base of plain Markdown
-you own, where every note cites its sources and carries a privacy label. Your agents and chats search it and follow its
-links to the sources behind each note, through a CLI or an MCP server you host, each seeing only its own view.
-Each morning you also get a short, sourced list of what needs you, and in the **Lab**, Scout keeps a few research threads going for weeks.
+Scout reads the tools you already work in (Slack, email, your calendar, tickets, pull requests, meeting notes), checks
+them against each other, and gives you a short list each morning of what needs you. What it learns goes into plain notes
+on your own computer, and each note says where its facts came from. You can search those notes, and so can the AI agents
+you allow.
+
+It's free and open source, and it runs on your own [Claude Code](https://docs.claude.com/claude-code) sign-in.
+There is no Scout account and no Scout server.
 
 [![Latest release](https://img.shields.io/github/v/release/Raven-Scout/Scout?label=release&color=2f6f4f)](https://github.com/Raven-Scout/Scout/releases/latest)
 [![plugin-test](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml/badge.svg?branch=main)](https://github.com/Raven-Scout/Scout/actions/workflows/plugin-test.yml)
@@ -18,8 +20,10 @@ Each morning you also get a short, sourced list of what needs you, and in the **
 [![License: MIT](https://img.shields.io/github/license/Raven-Scout/Scout?color=blue)](LICENSE)
 
 [**Download for Mac**](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg) ·
-[Website](https://raven-scout.github.io/Scout/) ·
 [Quick start](#quick-start) ·
+[**Step-by-step guide, no coding needed**](docs/getting-started.md) ·
+[Website](https://raven-scout.github.io/Scout/)
+
 [Claude Duet](#claude-duet-your-vault-on-your-phone) ·
 [Query it from your agents](#one-vault-across-your-agents-and-devices) ·
 [The Lab](#the-lab-research-you-steer) ·
@@ -39,31 +43,94 @@ stubbed (<a href="docs/demo/record-replay.sh">how it was recorded</a>).</sub>
 
 ---
 
-Scout runs as a handful of short, scheduled Claude Code sessions on your own machine. Each one reads what changed in
-Slack, email, your calendar, tickets, pull requests and meeting notes, checks the sources against each other, and
-writes the result into `~/Scout` as a git commit you can read and undo. You get a daily list whose items link to their
-sources, and a knowledge base of linked Markdown that opens in any editor or in Obsidian. On weekday afternoons, a
-research run moves the Lab's threads forward, and in the evening Scout reviews its own day and improves its
-instructions, with every such change listed in the app for you to check or undo.
+## What you wake up to
+
+A list like this one, from the demo vault. The names and numbers are invented.
+
+> **Send the gateway capacity numbers.** Priya asked again this morning, and she needs them before the 15:00 sync.
+>
+> **Decide the catalog quota.** Priya can't finish the launch plan without it, and your sources disagree: the tracker
+> says 500 widgets per workspace, and Sam's reply in the launch thread says 1,000.
+
+The second item is the point of Scout. It doesn't pick one of the two numbers for you. It writes down both, says where
+each came from, and asks you.
+
+Four words you'll meet on this page:
+
+- **Run:** one short, scheduled Claude Code session on your computer. A weekday has about eight. Each reads what changed
+  in your tools and updates your notes.
+- **Vault:** the folder where Scout keeps those notes and your daily lists, `~/Scout` by default. The notes are plain
+  Markdown files that open in any editor or in Obsidian, and every run is saved as a git commit you can read and undo.
+- **Connector:** the link between Claude and one of your tools, such as Gmail. You choose which ones Scout may read.
+- **Agent:** another AI assistant, such as Claude Duet on your phone, that can read the vault if you let it.
 
 > [!NOTE]
-> Scout runs on **your own Claude Code sign-in**, with no separate API key, no Scout account and no Scout server.
-> It needs a paid Claude plan; each run counts against your plan's usage like any other Claude Code session.
+> Scout needs a **paid Claude plan**, and each run counts against your plan's usage like any other Claude Code session.
+> There's no separate API key to set up.
 
-## Try it in two minutes
+## Quick start
 
-You can see what Scout finds before you install it or connect a single tool. One command reads three things already on
-your Mac: your recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and
-unmerged branches) and your Markdown notes, including Obsidian vaults, Claude's memory files and files such as
-`TODO.md`. It prints a ranked list, then asks Claude for a short briefing and writes a starter `~/Scout` folder. It
-needs [`uv`](https://docs.astral.sh/uv/) and no connectors. The briefing uses a signed-in Claude Code; without one,
-`try` builds the briefing from the local ranking instead and still writes the folder.
+You need a Mac with macOS 15.7 or later and a paid Claude plan. If you've never used Terminal, follow the
+[step-by-step guide](docs/getting-started.md) instead: it covers the same steps, one screen at a time.
+
+1. **Connect your tools to Claude** at [claude.ai/settings/connectors](https://claude.ai/settings/connectors). Any
+   subset works.
+2. **[Download `Scout.dmg`](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg)**, drag
+   **Scout.app** into Applications and open it. It's signed and notarized.
+3. **Follow the setup screens.** They check for Claude Code, and help you install it and sign in if you need to. Then
+   they install Scout's engine, ask for your name, email, time zone and spending limits, list the tools they found so
+   you can untick any, create your vault and schedule the runs.
+4. **Choose "Run your first briefing now"** on the last screen. It works in the background, and the list appears in the
+   app under **Action Items**.
+
+After that, Scout runs by itself. The morning briefing starts at 8:00 on weekdays and 8:30 at weekends, and
+[you can move any run](#a-day-with-scout).
+
+### Without the app, or on Linux
+
+Install [Claude Code](https://docs.claude.com/claude-code) and sign in first. Then this installs the Claude Code plugin
+and the engine, asks its questions in the terminal, creates `~/Scout` and schedules the runs. You don't need Homebrew
+or Python. A Mac without Apple's Command Line Tools is asked to install them first.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
+```
+
+On Linux the runs are started by cron, so it has to be installed and running. If your shell then can't find `scoutctl`,
+add `~/.local/bin` to your `PATH`.
+
+Then, in Claude Code, check that everything is healthy:
+
+```text
+/scout-status
+```
+
+Both ways install the **latest release**, never unreleased work on `main`: the marketplace entry pins the plugin to the
+`stable` branch, which moves only when a release is published. Already set up from the terminal? Scout.app adopts the
+existing install as-is and never modifies an install it didn't create. You can [read `install.sh`](install.sh) first.
+
+### Requirements
+
+| You need | Details |
+|---|---|
+| **Claude Code** | Installed and signed in. Each run is a headless `claude -p` session under your login. The Mac app helps you install it; the terminal install needs it there already. |
+| **A paid Claude plan** | Max is recommended: a weekday is about eight runs. A daily cap, a per-run cap and a five-hour limit keep usage in check. |
+| **The Mac app** | macOS 15.7 or later. |
+| **The engine** | macOS or Linux (the terminal install), with `git`. There's no Windows support. |
+| **Your tools** | Connected to Claude, for example at [claude.ai/settings/connectors](https://claude.ai/settings/connectors). Any subset works. GitHub is read through its own [`gh`](https://cli.github.com) command, signed in. |
+
+### See what it finds before you install
+
+One command shows what Scout finds before you connect a single tool. It reads three things already on your Mac: your
+recent [Claude Code](https://docs.claude.com/claude-code) sessions, your git repos (new `TODO` lines and unmerged
+branches) and your Markdown notes, including Obsidian vaults, Claude's memory files and files such as `TODO.md`. It
+prints a ranked list, then asks Claude for a short briefing and writes a starter `~/Scout` folder. It needs
+[`uv`](https://docs.astral.sh/uv/) and no connectors. The briefing uses a signed-in Claude Code; without one, `try`
+builds the briefing from the local ranking instead and still writes the folder.
 
 ```bash
 uvx --from 'git+https://github.com/Raven-Scout/Scout@stable#subdirectory=plugin/engine' scoutctl try
 ```
-
-This runs the latest release. If it answers `No such command 'try'`, the release that adds it isn't out yet.
 
 What leaves your machine: up to 80 short snippets of what it found (more than the list shows) go to Claude through your
 own Claude Code sign-in, the same way Scout's scheduled runs do. Nothing goes to Scout's makers. Scout first removes your
@@ -73,13 +140,8 @@ some, and it does not remove names, client names or other content. Add `--dry-ru
 send, without sending or writing anything, or `--local-only` to send nothing. [The privacy policy](PRIVACY.md) lists
 everything it reads.
 
-To connect Slack, email, your calendar and the rest, run the installer. It finishes the folder `try` wrote instead of
-starting over. On a first install at a terminal, with no installer options, it runs `try` for you and asks before it
-sends anything to Claude:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
-```
+The [terminal install](#without-the-app-or-on-linux) finishes the folder `try` wrote instead of starting over. On a
+first install, with no installer options, it also runs `try` for you and asks before it sends anything to Claude.
 
 ## Claude Duet: your vault on your phone
 
@@ -139,43 +201,6 @@ timeline of what each run did.
 When Scout changes its own instructions or scripts, the app's Changes tab gets a card: what changed, why in plain
 words, whether the change is helping, and the diff. **Undo** queues the undo for the next run. Changes to what Scout
 may do on its own wait for your OK there, and one made without it is flagged.
-
-## Quick start
-
-**The Mac app (recommended).** Onboarding sets everything up.
-
-1. [Download `Scout.dmg`](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg), the latest release. Older versions are on [Releases](https://github.com/Raven-Scout/Scout/releases).
-2. Drag **Scout.app** into Applications and open it. It's signed and notarized.
-3. Onboarding does the rest: it checks for Claude Code (and opens Anthropic's installer if it's missing), installs the
-   engine and registers it with Claude Code, asks for your name, email, tools and daily budget, creates your vault
-   (`~/Scout` by default) and schedules the runs.
-
-**From the terminal (no app).** Installs the Claude Code plugin and the engine, asks the same questions, and creates
-`~/Scout`. It needs no Homebrew or Python, and it is the way in on Linux.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
-```
-
-Then, in Claude Code, check that everything is healthy:
-
-```text
-/scout-status
-```
-
-Both paths install the **latest release**, never unreleased work on `main`: the marketplace entry pins the plugin to the
-`stable` branch, which moves only when a release is published. Already set up from the terminal? Scout.app adopts the
-existing install as-is and never modifies an install it didn't create. You can [read `install.sh`](install.sh) first.
-
-### Requirements
-
-| You need | Details |
-|---|---|
-| **Claude Code** | Installed and signed in. Each run is a headless `claude -p` session under your login. |
-| **A paid Claude plan** | Max is recommended: a weekday is about eight runs. A daily cap, a per-run cap and a five-hour limit keep usage in check. |
-| **The Mac app** | macOS 15.7 or later. |
-| **The engine** | macOS or Linux (the terminal install). There's no Windows support. |
-| **Your tools** | Connected to Claude, for example at [claude.ai/settings/connectors](https://claude.ai/settings/connectors). Any subset works. |
 
 ## Why Scout
 
@@ -280,7 +305,7 @@ These are the default times. You can move them, pick each run's model, or turn r
 | 08:00 weekdays · 08:30 weekends | **Morning briefing** | Reads every connected tool and the knowledge base, cross-checks them, and writes today's action items. |
 | 11:00 · 13:00 · 17:00 · 19:00 weekdays | **Consolidation** | Looks only at what changed since the last run (a reply, a merged pull request, a moved meeting) and updates the list. |
 | 14:00 weekdays | **Research** | Answers your comments in the Lab, then moves one or two of your approved research threads forward from the web, docs and your tools. |
-| 18:30 · 22:00 daily | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
+| 18:30 · 22:00 daily, and 07:00 weekends | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
 
 After each run you can get a short summary as a Slack DM or a Telegram message. Reply 👎 with a one-line fix, and the
@@ -315,7 +340,7 @@ flowchart LR
 | | What a connected agent can do |
 |---|---|
 | **Read** | `info`, `search`, `get`, `links`, `list`, `related` and `changes`: find a person or project, read its note, follow what it links to, see what changed since a date. |
-| **Propose** | `propose_note_edit`, `propose_observation` and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
+| **Propose** | `propose_note_edit`, `propose_observation`, `propose_document` (a whole document in one go) and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
 | **See only its own view** | Each agent reads through its own delegate view, set under `privacy.delegates`. It sees private notes only if you allow that for that agent. Every read is logged with the agent's name. |
 
 The query interface comes in two forms over the same verbs. `scoutctl query` is the CLI another agent calls, with
@@ -419,7 +444,7 @@ run to a cheaper model.
 
 No. There is no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude
 under your own Claude account, and reads your tools under your own sign-ins. On top of that, the Mac app checks
-GitHub for updates once a day, and, only if you turn on sharing, the folders you choose upload to the place you link.
+GitHub for updates about once an hour while it's open, and, only if you turn on sharing, the folders you choose upload to the place you link.
 Scout's website counts page views anonymously, without cookies. See [PRIVACY.md](PRIVACY.md).
 </details>
 
@@ -463,6 +488,7 @@ archived at [`Raven-Scout/scout-app-legacy`](https://github.com/Raven-Scout/scou
 
 | Read this | For |
 |---|---|
+| [Getting started](docs/getting-started.md) | The step-by-step guide for people who don't code: setup, daily use, what Scout can see, and how to stop it. |
 | [Website](https://raven-scout.github.io/Scout/) | The short tour. |
 | [`plugin/README.md`](plugin/README.md) | The full reference: install options, session types, connectors, knowledge graph, budget, customization, troubleshooting. |
 | [`apps/macos/README.md`](apps/macos/README.md) | The Mac app: features, settings, updates, building from source. |
@@ -554,9 +580,11 @@ because they spend model usage. `release.sh prepare` prints each step.
    --many` writes `plugin/engine/tests/eval/baselines/vX.Y.json` and compares it with the previous minor release's.
    Commit the file and paste the comparison into the release PR. See
    [`plugin/engine/tests/eval/README.md`](plugin/engine/tests/eval/README.md).
-3. **Headless self-update rehearsal (not a gate).** `scripts/e2e/self-update/run.sh --from <last tag> --to
-   release/vX.Y.Z` in a throwaway Linux container, or the manual **e2e-self-update** workflow. The release PR has a
-   checkbox for it. See [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
+3. **Headless self-update rehearsal (not a gate).** The **e2e-self-update** workflow starts by itself on every push to
+   `release/vX.Y.Z`: in a throwaway Linux container, the last release updates itself to the branch. Its `e2e` check
+   shows on the release PR, which has a checkbox for it. To run it locally:
+   `scripts/e2e/self-update/run.sh --from <last tag> --to release/vX.Y.Z`. See
+   [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
 
 </details>
 

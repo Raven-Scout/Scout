@@ -24,8 +24,8 @@ in the vault's git dir and every read in the secrets dirs (:func:`scout.sandbox.
   refuses the ``.git/config`` a clone writes. Never queued.
 - ``scoutctl kb delta`` and ``scoutctl kb git …`` hand over to the ``kb`` verb (:mod:`scout.sandbox.kb_broker`): the
   broker runs the same ``scoutctl kb`` command outside the sandbox, with the run's reader and vault, up to
-  ``kb_broker.SLOTS`` at once in worker threads, and replies with its whole output after the reply's line. Never
-  queued.
+  ``kb_broker.SLOTS`` at once in worker threads (and one question of the hooks' more), and replies with its whole
+  output after the reply's line. Never queued.
 - ``scoutctl lab experiment run`` hands over to :func:`client_experiment`: the broker checks the experiment's
   committed note (:func:`validate_experiment`: notice, veto, holds, started, the owner's cap) and runs its script
   with :func:`scout.lab.runner.run_experiment`, from the commit it checked, since ``sandbox-exec`` can't nest
@@ -63,12 +63,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scout import plural, safe_write
+from scout import plural, safe_write, sandbox
 from scout.kb import hook_paths
 from scout.lab.model import ModelRef
 
 PROTOCOL = 1
-ENV_SOCKET = "SCOUT_RUN_BROKER"
+ENV_SOCKET = sandbox.ENV_SOCKET
 SOCKET_NAME = "b.sock"
 # The profile the broker runs each kb call under (scout.sandbox.kb_broker): the run's own tightened profile, the text
 # `broker profile` prints for the run, saved beside the socket where the run can't write. One text for both, so the
@@ -1267,6 +1267,11 @@ class Broker:
     kb_slots: threading.BoundedSemaphore = field(
         default_factory=lambda: threading.BoundedSemaphore(_kb_slot_count()), repr=False, compare=False
     )
+    # One more, for the hooks' label questions alone (kb_broker.asks_label): the run's own long kb calls never keep a
+    # hook, which waits seconds, from its answer.
+    label_slot: threading.BoundedSemaphore = field(
+        default_factory=lambda: threading.BoundedSemaphore(1), repr=False, compare=False
+    )
     # Set by `serve` as it ends: a kb command still running is stopped (it is a process of its own, so it would go on).
     stopping: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
 
@@ -1702,10 +1707,11 @@ def _answer(conn: socket.socket, broker: Broker, workers: list[threading.Thread]
         req = None
     else:
         if workers is not None and _kb_verb(req):
-            if not broker.kb_slots.acquire(blocking=False):
+            slot = _free_slot(broker, req)
+            if slot is None:
                 reply = Reply(1, "kb failed [busy]: this run's other kb calls are still running; ask again\n")
             else:
-                return _start_worker(conn, broker, req, workers, broker.kb_slots)
+                return _start_worker(conn, broker, req, workers, slot)
         elif workers is not None and _engine_verb(req):
             if broker.engine_slot.acquire(blocking=False):
                 worker = threading.Thread(
@@ -1741,6 +1747,14 @@ def _kb_slot_count() -> int:
     return kb_broker.SLOTS
 
 
+def _free_slot(broker: Broker, req: Mapping[str, Any]) -> threading.BoundedSemaphore | None:
+    """A slot for the kb call ``req``, taken; None when there is none. A label question tries its own first."""
+    from scout.sandbox import kb_broker
+
+    slots = [broker.label_slot, broker.kb_slots] if kb_broker.asks_label(req) else [broker.kb_slots]
+    return next((slot for slot in slots if slot.acquire(blocking=False)), None)
+
+
 def _start_worker(
     conn: socket.socket,
     broker: Broker,
@@ -1752,11 +1766,9 @@ def _start_worker(
     soon after the client is gone, or a command killed in the session would hold its slot until its limit."""
 
     def work() -> None:
-        try:
-            with conn:
-                _reply(conn, req, _handle(broker, req, lambda: broker.stopping.is_set() or _closed(conn)))
-        finally:
-            slot.release()
+        _answer_and_free(
+            conn, req, lambda: _handle(broker, req, lambda: broker.stopping.is_set() or _closed(conn)), slot.release
+        )
 
     worker = threading.Thread(target=work, name="broker-kb", daemon=True)
     workers[:] = [t for t in workers if t.is_alive()]
@@ -1802,20 +1814,39 @@ def _engine_worker(conn: socket.socket, broker: Broker, req: Mapping[str, Any]) 
     It shares the process with the commits and sends the serving thread answers: the counts it keeps (one worker at
     a time, under ``engine_slot``) and the logs, each row one append. A push reads the vault while a commit may land
     in it; the run could always write the vault's folder while a push was checked, and the owner promotes."""
+    _answer_and_free(conn, req, lambda: _handle(broker, req), broker.engine_slot.release)
+
+
+def _answer_and_free(
+    conn: socket.socket, req: Mapping[str, Any], handle: Callable[[], Reply], release: Callable[[], None]
+) -> None:
+    """Answer ``req`` on ``conn`` with what ``handle`` returns, and ``release`` its slot once, whatever happens:
+    before the client can have the whole answer, so its next request never finds its own last one in the way."""
+    held = [release]
+
+    def free() -> None:
+        if held:
+            held.pop()()
+
     try:
         with conn:
-            _reply(conn, req, _handle(broker, req))
+            _reply(conn, req, handle(), free)
     finally:
-        broker.engine_slot.release()
+        free()
 
 
-def _reply(conn: socket.socket, req: Any, reply: Reply) -> None:
+def _reply(conn: socket.socket, req: Any, reply: Reply, before_end: Callable[[], None] | None = None) -> None:
+    """Send ``reply``. ``before_end`` runs when all of it but the last byte is sent."""
     verb = req.get("verb") if isinstance(req, dict) and req.get("verb") in ("ping", *VERBS) else "request"
     print(f"broker: {verb} -> exit {reply.exit}", flush=True)
     # Each output is cut to MAX_OUTPUT_CHARS, so a reply stays under the client's cap; a kb reply's whole output
     # follows its line, counted in it.
+    data = (json.dumps(reply.to_dict(), ensure_ascii=False) + "\n").encode() + reply.frames()
     with contextlib.suppress(OSError):
-        conn.sendall((json.dumps(reply.to_dict(), ensure_ascii=False) + "\n").encode() + reply.frames())
+        conn.sendall(data[:-1])
+        if before_end is not None:
+            before_end()
+        conn.sendall(data[-1:])
 
 
 # -- the client ----------------------------------------------------------------------------------------------------
@@ -2901,7 +2932,7 @@ def wait_for(sock_path: Path, *, timeout: float = SOCKET_WAIT_S) -> bool:
 def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, str] | None = None) -> str:
     """``base`` (the run's 1c profile) tightened by :func:`scout.sandbox.profile.broker_rules`, once the broker
     answers and the vault's helper has its client mode. Self-tested. :class:`BrokerError` says why not."""
-    from scout.sandbox import note_read_shadow
+    from scout.sandbox import linux_view, note_read_shadow
     from scout.sandbox import profile as sbx
 
     env = os.environ if env is None else env
@@ -2911,6 +2942,8 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
         raise BrokerError("the vault's scripts/git-safe-commit.sh predates the broker (run /scout-update)")
     if not wait_for(broker_dir / SOCKET_NAME, timeout=SOCKET_WAIT_S):
         raise BrokerError(f"the broker didn't answer within {int(SOCKET_WAIT_S)}s")
+    if linux_view.is_plan(base):
+        return _view_with_broker(vault, broker_dir, base, env)
     try:
         text = sbx.with_broker_rules(base, sbx.broker_rules(vault, broker_dir, env))
         run_text = text + run_only_rules(vault, env)
@@ -2921,6 +2954,23 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
         raise BrokerError(f"the tightened profile failed its self-test: {err}")
     save_kb_profile(broker_dir, text)  # the broker's kb calls: the run's profile, less the run-only rules
     return note_read_shadow.tighten(vault, broker_dir, run_text, env)
+
+
+def _view_with_broker(vault: Path, broker_dir: Path, base: str, env: Mapping[str, str]) -> str:
+    """:func:`build_profile` for a Linux view plan. Note reads aren't counted there: that is a macOS feature."""
+    from scout.sandbox import linux_view
+    from scout.sandbox import profile as sbx
+
+    try:
+        plan = linux_view.with_broker(linux_view.loads(base), vault, broker_dir, env)
+    except sbx.ProfileError as e:
+        raise BrokerError(str(e)) from e
+    text = plan.dumps()
+    err = linux_view.self_test(plan) or python_starts(text, vault, env)
+    if err is not None:
+        raise BrokerError(f"the tightened view failed its self-test: {err}")
+    save_kb_profile(broker_dir, text)
+    return text
 
 
 def run_only_rules(vault: Path, env: Mapping[str, str]) -> str:
@@ -2964,7 +3014,7 @@ def python_starts(
 
     run_env = {k: v for k, v in env.items() if k != ENV_SOCKET}
     try:
-        argv = backend.current().wrap(profile, [str(vault / "scripts" / "scoutctl"), "version"])
+        argv = backend.for_profile(profile).wrap(profile, [str(vault / "scripts" / "scoutctl"), "version"])
     except backend.SandboxUnavailable as e:
         return f"the engine's Python can't be checked under it: {e}"  # never taken as started
     try:

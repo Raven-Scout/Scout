@@ -14,7 +14,7 @@ nonisolated enum InboxReview {
     nonisolated struct Item: Equatable, Sendable, Decodable, Identifiable {
         let delegate: String
         let ulid: String
-        /// observation | comment | op
+        /// observation | comment | op | note_edit | document
         let kind: String
         /// waiting | held | limited, or accepted | promoted for a preview
         let status: String
@@ -36,9 +36,11 @@ nonisolated enum InboxReview {
 
         var id: String { ulid }
 
-        /// Only an observation waiting or a held comment can be accepted; an op over the day's limit can only be
+        /// Only an observation or a document waiting, or a held comment, can be accepted; an op over the day's limit can only be
         /// rejected (the next day's apply retries it otherwise).
-        var canAccept: Bool { (kind == "observation" && status == "waiting") || (kind == "comment" && status == "held") }
+        var canAccept: Bool {
+            (["observation", "document"].contains(kind) && status == "waiting") || (kind == "comment" && status == "held")
+        }
 
         private enum CodingKeys: String, CodingKey {
             case delegate, ulid, kind, status, proposed, op, tag, date, text, about, source, sha256, audience

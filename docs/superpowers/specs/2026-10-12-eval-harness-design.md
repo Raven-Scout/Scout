@@ -684,6 +684,13 @@ Each PR is small, merges on its own, and leaves main working.
    DREAMING/RESEARCH scenarios; #196's knowledge-question tasks and the interactive commands,
    possibly on `claude plugin eval`; phase-slice probes.
 
+   *As built (2026-12-23, #196):* `run-health-wrap`, the knowledge questions and the interactive commands
+   (`scout-ask`, `/scout-work`, `/scout-plan`) are scenarios in this harness, not on `claude plugin eval`:
+   they need its stubs, sandbox and fixture vault. A question or a command is a `mode: conversation`
+   scenario, whose user's lines are fixed in advance. Their scoring is tested against written sessions; no
+   model had run them when they landed, so their tool-call limits are provisional. The LLM judge and the
+   phase-slice probes are still open.
+
 Slices 1–3 together are the minimum that answers "did this phase edit make runs worse?". Slice 4
 makes that answer one command.
 

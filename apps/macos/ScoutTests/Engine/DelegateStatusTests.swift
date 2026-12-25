@@ -199,20 +199,31 @@ struct DelegateStatusTests {
     }
 
     @Test func backgroundReadsThatArriveTogetherStartOneReadAndOneReread() async throws {
-        // A read that takes a moment, so the three below really overlap, as two folder watches do.
+        // The first read is held until the other two were asked for, so the three overlap, as two folder watches
+        // do. Not a read that sleeps: on a busy runner this test got its turn only after the sleep was over.
         let fixture = try Self.sharedFixture()
+        let (started, start) = AsyncStream.makeStream(of: Void.self)
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
         let runner = RuleBasedRunner()
-        runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.starts(with: ["delegate", "status"]) }) { _, _, _ in
-            try await Task.sleep(for: .milliseconds(200))
+        runner.on({ url, args in url.lastPathComponent == "scoutctl" && args.starts(with: ["delegate", "status"]) }) { [unowned runner] _, _, _ in
+            if runner.calls(to: "scoutctl").count == 1 {
+                start.yield()
+                for await _ in released {}
+            }
             return ProcessResult(exitCode: 0, stdout: fixture, stderr: Data())
         }
         let svc = service(runner)
         // Three background reads at once: the first runs; the other two are one re-read after it, not two more.
-        let first = Task { await svc.refreshInBackground() }
-        try await Task.sleep(for: .milliseconds(50))
+        let first = Task {
+            await svc.refreshInBackground()
+            start.finish()  // no read started: fail below, don't wait for one
+        }
+        var starts = started.makeAsyncIterator()
+        _ = await starts.next()
         #expect(svc.work == .checking)
         await svc.refreshInBackground()
         await svc.refreshInBackground()
+        release.finish()
         await first.value
         #expect(runner.calls(to: "scoutctl").count == 2, "\(runner.calls(to: "scoutctl"))")
         #expect(svc.work == nil && svc.status?.delegates.count == 3)

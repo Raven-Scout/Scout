@@ -450,6 +450,37 @@ def test_attempt_rows_carry_the_runtime_keys(env, monkeypatch):
     assert (row["agent_runtime"], row["provider"], row["cost_kind"]) == ("claude-code", "anthropic", "priced")
 
 
+def test_a_local_models_run_is_unpriced_and_the_budget_ignores_it(env, monkeypatch):
+    """Claude Code prices a model it doesn't know; nobody is billed for it. Tokens stay, dollars don't."""
+    from scout.agent_runtimes import limits
+    from scout.scripts import usage_summary
+
+    vault, projects = env
+    monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code-local")
+    monkeypatch.setenv("SCOUT_MODEL", "inkling-2-mini")
+    sid = "11111111-1111-4111-8111-111111111111"
+    _transcript(projects, vault, sid, name=NAME, cost=12.5, usage=[("msg_a", TOKENS)])
+    _transcript(projects, vault, "a2", name=NAME, cost=None, usage=[("msg_b", TOKENS)])
+    # A failed attempt spent nothing either: no row, and the retry keeps the run's whole cap.
+    outcome = run_cost.record_attempt("research", name=NAME, started=STARTED, cap=20.0, exit_code=1, vault=vault)
+    assert (outcome.retry, outcome.next_cap, _tracker_rows(vault)) == (True, 20.0, [])
+    # The session's own guess is dropped too: the runner's row lists the session.
+    guess = {"ts": "2026-11-02T18:10:00Z", "source": "session", "session_id": sid, "budget_spent": 9.0}
+    (vault / ".scout-logs" / "usage-tracker.jsonl").write_text(json.dumps(guess) + "\n", encoding="utf-8")
+    now = STARTED + timedelta(minutes=20)
+    row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=0, vault=vault, now=now)
+    assert (row["budget_spent"], row["cost_kind"], row["provider"]) == (0.0, "unpriced", "local")
+    assert row["tokens"] > 0 and sorted(row["sessions"]) == [sid, "a2"] and row["attempts"] == 2
+    assert "measured_attempts" not in row and "estimated_attempts" not in row
+    config = budget_check.load_config(vault / "scout-config.yaml")
+    assert budget_check.window_cost(vault / ".scout-logs" / "usage-tracker.jsonl", config, now=now) == 0.0
+    # The daily token ceiling still counts it, and the app's usage card gets a kind it knows.
+    assert limits.tokens_used(vault, "claude-code-local", now=now) == row["tokens"]
+    assert usage_summary.row_cost_kind(row) == "unpriced"
+    today = usage_summary.summarize(vault, now=now)["today"]
+    assert (today["runs"], today["cost_usd"], today["cost_kind"], today["priced_runs"]) == (1, 0.0, "unpriced", 0)
+
+
 def test_legacy_rows_default_to_claude_code(env, monkeypatch):
     """No SCOUT_AGENT_RUNTIME (an older runner): no keys, which every reader takes as Claude Code."""
     from scout.agent_runtimes import limits

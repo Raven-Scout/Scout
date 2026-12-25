@@ -341,6 +341,7 @@ struct HealthCardWordsTests {
         ("warning.69242de3f041", "action items: action-items-2026-11-16.md is past its hard limit — 90.0 KB is over the hard limit of 60 KB", "doctor.action-items-size"),
         ("warning.69242de3f041", "action items: [#PROJ-1234] open twice with different text (daily file and/or backlog.md, fit 2026-11-16)", "doctor.action-items-duplicates"),
         ("warning.69242de3f041", "kb-lint: action-items/backlog.md has a 200 KB size budget (your kb_lint.budgets or kb_budgets)", "doctor.kb-lint"),
+        ("warning.69242de3f041", "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing", "doctor.no-history"),
         ("warning.69242de3f041", "runner backup present: run-scout.sh.bak.1 (hand-edit detected)", "doctor.leftover-backup"),
         ("privacy.script-raw-kb-read:scripts/weekly-digest.py", "anything", "privacy.script-raw-kb-read"),
         ("privacy.script-raw-kb-read.internal", "anything", "privacy.script-raw-kb-read.internal"),
@@ -393,6 +394,40 @@ struct HealthCardWordsTests {
         #expect(ids[.waiting] == ["issue:warning.1", "issue:warning.3"])
         #expect(ids[.fix] == ["issue:warning.2"])
         #expect(ids[.guarded] == ["issue:warning.0"])
+    }
+
+    /// Why runs on the tool set for them are skipped: the reason the engine gives, in words, and never
+    /// a guess. Each reason a local model's run can be skipped for is listed.
+    @Test(arguments: [
+        ("endpoint_unavailable", "Scout couldn't reach the model on this Mac", "Nothing was sent to another model."),
+        ("model_not_local", "the model set for them may not run on this Mac", "Scout didn't send it your notes"),
+        ("local_target_changed", "names another local model or server than the one you agreed to", "weren't sent to it"),
+        ("local_settings_conflict", "Claude Code's own settings name another model or server", "Scout didn't start"),
+        ("provider_not_consented", "you haven't agreed to let the AI tool set for them read your notes", "weren't sent to it"),
+        ("local_unresolved", "Scout couldn't tell which AI model is set for them", "Scout didn't use Claude Code instead"),
+        ("sandbox_not_enforced", "write protection wasn't on", "only runs with it"),
+        ("mode_needs_connectors", "they may need your claude.ai connectors", "back to Claude Code"),
+    ])
+    func aRefusedToolSaysWhy(cause: String, title: String, line: String) {
+        let words = HealthPlainWords.words(for: W.finding("agent_runtime.refused", "red", cause: cause), context: W.context())
+        #expect(words.title.hasPrefix("Runs are being skipped because "))
+        #expect(words.title.contains(title), "\(words.title)")
+        #expect(words.line?.contains(line) == true, "\(words.line ?? "")")
+        #expect(!W.shown(words).contains("keeps your notes private"))
+        #expect(W.isPlain(W.shown(words)), "\(W.shown(words))")
+    }
+
+    /// "Couldn't confirm that tool keeps your notes private" is said for the reasons that are about that,
+    /// and for no other: not for a reason without words, nor when an older engine gives none.
+    @Test func aRefusedToolIsCalledUnprovenOnlyWhenThatIsWhy() {
+        func shown(_ cause: String?) -> String {
+            W.shown(HealthPlainWords.words(for: W.finding("agent_runtime.refused", "red", cause: cause), context: W.context()))
+        }
+        let unproven = ["tier_too_low", "vault_agent_config", "restrict_tools_unenforceable", "local_only_unenforced"]
+        for cause in unproven { #expect(shown(cause).contains("keeps your notes private"), "\(cause)") }
+        for cause in [nil, "check_failed", "version_unverified", "signed_out", "a_code_from_a_newer_engine"] {
+            #expect(shown(cause) == "Runs are being skipped because Scout won't use the AI tool set for them\nClaude can find out why.")
+        }
     }
 
     /// "They contained words from your notes" only when the engine says so (its cause), never from

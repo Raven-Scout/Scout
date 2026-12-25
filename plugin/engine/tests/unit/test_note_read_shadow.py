@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from scout.cli import app
+from scout.kb.lint_config import covers
 from scout.sandbox import broker, launch, note_reads
 from scout.sandbox import note_read_shadow as shadow
 from scout.sandbox import profile as sbx
@@ -54,25 +55,46 @@ def env(tmp_path: Path) -> dict[str, str]:
         ("knowledge-base/people/a.md", "notes"),
         ("Knowledge-Base/people/a.md", "notes"),
         ("action-items/context/a.md", "notes"),
+        ("action-items/meeting-prep/a.md", "notes"),
+        ("meetings/2026/a.md", "notes"),
         (".git/objects/aa/bb", "git"),
         ("knowledge-base.md", "front_page"),
         (".scout-inbox/x.md", "policy"),
         ("diary/2026/a.md", "policy"),
         ("notes/a-secretish.md", "policy"),
         ("notes/deep/a-secretish.md", None),
+        ("journal/2026/a.md", "policy"),
+        ("notes/[old]/a.md", "policy"),
+        ("notes/x/sealed/a.md", "policy"),
+        ("notes/x/sealed-off/a.md", None),
         (".scout-logs/run.log", None),
         ("action-items/today.md", None),
+        ("action-items/meetings.md", None),
         ("scripts/x.sh", None),
     ],
 )
 def test_the_stores_are_the_trees_git_the_front_page_and_the_policy(vault, env, rel, kind) -> None:
     (vault / "scout-config.yaml").write_text(
-        "privacy:\n  local_only_add: ['diary/**']\n  visibility_defaults:\n"
+        "privacy:\n  local_only_add: ['diary/**', journal, 'notes/[old]/', 'notes/*/sealed']\n  visibility_defaults:\n"
         "    - {glob: 'notes/*-secretish.md', visibility: private}\n"
     )
     where, problem = note_reads.stores(vault, env)
     assert problem is None
     assert note_reads.store_of(f"{vault.resolve()}/{rel}", where) == kind
+
+
+@pytest.mark.parametrize("entry", ["", "/", "//", "/**", "//**/"])
+def test_an_entry_with_nothing_left_to_name_is_no_store(vault, env, entry) -> None:
+    config = vault / "scout-config.yaml"
+    config.write_text("privacy:\n  local_only_add: [diary]\n")
+    before = note_reads.stores(vault, env)
+    config.write_text(
+        f"privacy:\n  local_only_add: [diary, '{entry}']\n  visibility_defaults:\n"
+        f"    - {{glob: '{entry}', visibility: private}}\n"
+    )
+    assert not covers(entry, "scripts/x.sh")
+    assert note_reads.stores(vault, env) == before
+    assert note_reads.store_of(f"{vault.resolve()}/scripts/x.sh", before[0]) is None
 
 
 def test_an_unreadable_policy_leaves_the_fixed_stores_and_says_so(vault, env, monkeypatch) -> None:
@@ -100,6 +122,10 @@ def test_a_config_that_cant_be_decoded_is_an_unreadable_policy(vault, env) -> No
         ("**/c.md", "a/b/c.md", True),
         ("a?.md", "ab.md", True),
         ("a?.md", "a/.md", False),
+        ("a/*/b", "a/x/b/c.md", True),
+        ("a/*/b", "a/x/b", True),
+        ("a/*/b", "a/x/bc/c.md", False),
+        ("a/b*", "a/bc/c.md", False),
     ],
 )
 def test_a_policy_glob_as_a_regex(glob, path, hit) -> None:
@@ -692,6 +718,20 @@ def test_a_log_that_falls_silent_ends_within_the_limit(vault, env, tmp_path, sil
     assert row["status"] == "not_recorded"
     assert "the test read at the end of the run was missing from the log" in row["reasons"]
     assert rec.stream is None or rec.stream.poll() is not None
+
+
+def test_the_log_isnt_followed_once_the_run_is_over(vault, env, tmp_path, silent_log, monkeypatch) -> None:
+    """A setup step still busy when the run ends goes on after the recorder has stopped waiting for it."""
+    go = threading.Event()
+    monkeypatch.setattr(shadow, "JOIN_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(shadow.Recorder, "prepare", lambda _self: go.wait(30))
+    _folder, rec = _started(vault, env, tmp_path, "scout-broker.s4")
+    shadow.finish(rec)
+    assert rec.stream is None
+    go.set()
+    assert rec.worker is not None
+    rec.worker.join(30)
+    assert not rec.worker.is_alive() and rec.stream is None
 
 
 def test_a_log_program_that_wont_end_is_killed(recorder, monkeypatch) -> None:

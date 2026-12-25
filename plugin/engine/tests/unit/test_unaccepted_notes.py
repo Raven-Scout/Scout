@@ -188,6 +188,34 @@ def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Pat
         assert traces(run.output) == [], command
 
 
+# Ends that keep a header from loading: it holds itself, has a list as a key, a merge key, broken YAML, no close.
+UNREADABLE = {
+    "itself": "self: &r [*r]\n---\n",
+    "list as a key": "k: !!pairs [[a]: 1]\n---\n",
+    "merge key": "b: &b {x: 1}\n<<: *b\n---\n",
+    "broken": "x: [1, 2\n---\n",
+    "never closed": "",
+}
+
+
+@pytest.mark.parametrize("end", UNREADABLE)
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_header_that_cant_be_read_still_gives_its_names(unaccepted_vault: Path, spelling: str, end: str) -> None:
+    fields = SPELLINGS[spelling]
+    title = next(t for v in fields.values() for t in ([v] if isinstance(v, str) else v) if "Quokka" in t)
+    text = f"---\n{yaml.safe_dump(fields)}{UNREADABLE[end]}"
+    (unaccepted_vault / NOTE).write_text(text, encoding="utf-8")
+    assert names_one(title, unaccepted_keys(unaccepted_vault, "autonomous"))
+
+
+def test_a_list_or_map_is_no_name() -> None:
+    from scout.kb.unaccepted import _declared_names
+
+    doubling = "".join(f"a{n}: &a{n} [*a{n - 1}, *a{n - 1}]\n" for n in range(1, 41))
+    text = f"---\na0: &a0 [x]\n{doubling}aliases: [*a40, Quokka, {{a: 1}}]\n---\n"
+    assert _declared_names(text) == ["Quokka"]
+
+
 def test_a_delegates_export_still_drops_an_edge_to_an_unknown_end(named_vault: Path) -> None:
     """Its graph has none; one that turned up would name something the delegate can't see."""
     from scout.kb import export_jsonl
@@ -268,9 +296,41 @@ def test_a_run_cannot_list_the_notes_words_with_the_lossless_check(unaccepted_va
     git(unaccepted_vault, "rm", "-q", NOTE)
     command = ("kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", f"./{NOTE}")
     owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
-    assert (owner.exit_code, run.exit_code) == (1, 2), run.output
+    assert (owner.exit_code, run.exit_code) == (1, 3), run.output
     assert "missing: [[linked]]" in owner.output
-    assert run.output == "--lossless-path: a run never rewrites an agent's note\n"
+    assert run.output == f"--lossless-path: ./{NOTE} is not visible to autonomous\n"
+
+
+@pytest.mark.parametrize("rel", [NOTE, FOLDER, ".scout-inbox/agents/agnes/note.md", LINKED, "knowledge-base/none.md"])
+@pytest.mark.parametrize("accepted", [False, True])
+def test_the_lossless_check_covers_the_notes_git_show_shows(unaccepted_vault: Path, rel: str, accepted: bool) -> None:
+    proposed = unaccepted_vault / ".scout-inbox/agents/agnes/note.md"
+    proposed.parent.mkdir(parents=True)
+    proposed.write_text(uv.NOTE_TEXT, encoding="utf-8")
+    git(unaccepted_vault, "add", "-f", "--", str(proposed))
+    if accepted:
+        uv.accept(unaccepted_vault)
+        git(unaccepted_vault, "add", "--", NOTE)
+    git(unaccepted_vault, "commit", "-qm", "both")
+    shown = ask(unaccepted_vault, "kb", "git", "show", rel)
+    checked = ask(unaccepted_vault, "kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", rel)
+    assert (checked.exit_code == 3) == (shown.exit_code == 3), (shown.output, checked.output)
+    assert (checked.exit_code in (0, 1)) == (shown.exit_code == 0), (shown.output, checked.output)
+
+
+def test_the_lossless_check_judges_the_revision_it_compares(unaccepted_vault: Path) -> None:
+    uv.accept(unaccepted_vault)
+    git(unaccepted_vault, "commit", "-qam", "accepted")
+    now, before = (
+        ask(unaccepted_vault, "kb", "lint", "--lossless-rev", rev, "--lossless-path", NOTE)
+        for rev in ("HEAD", "HEAD~1")
+    )
+    assert (now.exit_code, before.exit_code) == (0, 3), (now.output, before.output)
+
+
+def test_the_lossless_check_says_a_revision_is_missing(unaccepted_vault: Path) -> None:
+    run = ask(unaccepted_vault, "kb", "lint", "--lossless-rev", "no-such", "--lossless-path", LINKED)
+    assert (run.exit_code, run.output) == (2, "--lossless-path: no commit no-such\n")
 
 
 # ----- the vault's history -----------------------------------------------------------

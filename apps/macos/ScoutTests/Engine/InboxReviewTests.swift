@@ -32,6 +32,21 @@ struct InboxReviewTests {
 
     // MARK: - The contract
 
+    @Test func aWaitingDocumentCanBeAccepted() throws {
+        func item(status: String) throws -> InboxReview.Item {
+            let json = """
+            [{"delegate": "grok-personal", "ulid": "\(Self.observation)", "kind": "document", "status": "\(status)",
+              "proposed": "2026-11-19T11:10:00Z", "made_at": "2026-11-19T11:10:00Z", "text": "# Garden plan",
+              "about": "Garden plan (revision 2)", "look_alikes": []}]
+            """
+            return try #require(InboxReview.items(Data(json.utf8))?.first)
+        }
+        let waiting = try item(status: "waiting")
+        #expect(waiting.canAccept && waiting.about == "Garden plan (revision 2)")
+        #expect(try !item(status: "accepted").canAccept)
+        #expect(InboxConfirmView.detail(.accept(waiting)).contains("this one replaces it"))
+    }
+
     @Test func decodesTheSharedFixture() throws {
         let items = try #require(InboxReview.items(try Self.part("review")))
         #expect(items.map(\.ulid) == [Self.observation, "01M7SRHVR000000000000000CD", "01M7SS45P000000000000000EF"])

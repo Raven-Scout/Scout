@@ -178,7 +178,7 @@ def test_every_kind_of_bad_entry_is_refused_removed_and_never_copied(vault: Path
     future = dataclasses.replace(_valid(), id=_ulid_at(ahead))
     names = [dp.make(D, "observation", {"text": str(i)}).id for i in range(8)]
     bad = {
-        f"inbox/{D}/{names[0]}.json": ("100644", b"x" * (dp.MAX_BYTES + 1)),
+        f"inbox/{D}/{names[0]}.json": ("100644", b"x" * (dp.MAX_DOCUMENT_BYTES + 1)),
         f"inbox/{D}/{names[1]}.json": ("100644", b"{not json"),
         f"inbox/{D}/{names[2]}.json": ("120000", b"../../../etc/passwd"),
         f"inbox/{D}/{names[3]}.json": ("100755", good.to_bytes()),

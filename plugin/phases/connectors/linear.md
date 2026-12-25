@@ -10,6 +10,12 @@ requires: linear
 
 Check for changes to {{USER_NAME}}'s assigned issues and any newly created or assigned issues.
 
+**Linear's tools have two sets of names; use the one you have.** Current (older): `ListIssues` (`list_issues`), `RetrieveEntities` (`get_issue`), `QueryProjectActivity` (`get_status_updates`, `list_comments`), `CreateIssue` or `UpdateIssue` (`save_issue`), `PostComment` (`save_comment`). With the current ones:
+- `ListIssues` needs a `view`: `{"type": "User", "userId": "<UUID>", "facet": "assigned"}` for {{USER_NAME}}'s issues (`GetCurrentUser` gives the UUID), or `{"type": "MyActivity"}`. Its `filter` takes `{"updatedAt": {"$after": "<ISO time>"}}` and `{"title": {"$contains": "<text>"}}`: no `gte`, and nothing on an issue's identifier.
+- `QueryProjectActivity` takes `projects: [{"id": "<UUID>"}]` (up to 10), `include: ["comments", "updates"]` and `dateRange: {"from": "<ISO time ending in Z>"}`.
+- `UpdateIssue` and `PostComment` take a UUID, not PROJ-123: fetch the issue with `RetrieveEntities` first and use its `id`.
+- For any other field, call `DescribeEntityTypes` instead of guessing.
+
 ### {{USER_NAME}}'s Own Linear Activity Since Last Run (delta-scan — surface this first)
 
 Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER_NAME}} created, moved (state change), commented on, or edited. It is the Linear analog of the Slack outbound scan and a primary signal of completed/in-progress work. List each issue under `### Your Linear Activity` in today's 📋 Scout Digest (identifier, what {{USER_NAME}} did, where it stands now), and lead the wrap notification with it — never silently omit it. The digest is shared by the day's runs: name each issue on a line this run writes or updates, since a line left as an earlier run wrote it doesn't count.
@@ -20,15 +26,32 @@ Report what {{USER_NAME}} did in Linear since the last run — the issues {{USER
 - **Re-fetch fast-moving issues at compose time:** any issue you're about to cite with a state framing ("In Review", "blocked") must be re-read at compose time, not carried from cache (mirrors the Gmail/Pattern #43 rule).
 - **Before committing**, the action-items phase's `scoutctl action-items precommit` runs the `linear-delta` check. A FAIL names what's missing: add it and run it again.
 
+---
+phase: connector
+name: linear
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: linear
+runs_in: [laptop, agnes]
+---
+
 ### Project-Update Polling for {{USER_NAME}}-Led Projects (leadership pings)
 
-`list_issues` + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, call `get_status_updates` (and `list_comments` on the project) for updates since the last run.
+The issue list + issue comments **miss project-level status-update comments**, which is where leadership often pings. For every Linear project {{USER_NAME}} leads or owns, list its status updates and the comments on them since the last run (`QueryProjectActivity`, or `get_status_updates` and `list_comments`).
 
 **Leadership-ping headline rule:** if a project-update comment on {{USER_NAME}}'s own project comes from someone with a managerial/leadership relationship to {{USER_NAME}} (`.scout-cache/session-context.json` → `people_context.owner_managers` lists them, from the ontology's `manages`/`managed_by`/`reports_to` relations, when its `generated_at` is today; for someone not listed, or with no file from today, check `people.md` or `scripts/scoutctl kb related <person>`), auto-promote it to the run summary's 🔴 headline — a manager's ask on {{USER_NAME}}'s project is the highest-priority inbound signal and must not be buried.
 
+---
+phase: connector
+name: linear
+slot: inbound-scan
+mode: [consolidation, briefing]
+requires: linear
+---
+
 ### Status Changes
 
-Use `list_issues` filtered to {{USER_NAME}}'s assignments to check for status changes since the last run. Status transitions to watch for:
+List issues (`ListIssues` or `list_issues`) filtered to {{USER_NAME}}'s assignments to check for status changes since the last run. Status transitions to watch for:
 - **To Do -> In Progress**: Someone (or {{USER_NAME}}) started working on it
 - **In Progress -> In Review**: Work is done, awaiting review
 - **In Review -> Done**: Issue resolved
@@ -62,13 +85,14 @@ name: linear
 slot: query
 mode: [briefing]
 requires: linear
+runs_in: [laptop, agnes]
 ---
 
 ## Linear Query — Briefing Data Gathering
 
 ### All Assigned Issues
 
-Use `list_issues` to get all issues currently assigned to {{USER_NAME}}. For each issue, note:
+Get all issues currently assigned to {{USER_NAME}} (`ListIssues` or `list_issues`). For each issue, note:
 - **Title and identifier** (e.g., PROJ-123)
 - **Current status** (Backlog, To Do, In Progress, In Review, Done)
 - **Priority** (Urgent, High, Medium, Low, None)
@@ -152,7 +176,7 @@ requires: linear
 
 ## Linear Write-Back — Attempt the Write When Directed
 
-When {{USER_NAME}} issues a directive that maps to a Linear write — move an issue to Done, (re)assign, add a comment, set a label, change priority — **attempt the write via the Linear MCP first** rather than only flagging it for {{USER_NAME}} to do manually. Use `save_issue` (state/assignee/labels/priority) or `save_comment` as appropriate.
+When {{USER_NAME}} issues a directive that maps to a Linear write — move an issue to Done, (re)assign, add a comment, set a label, change priority — **attempt the write via the Linear MCP first** rather than only flagging it for {{USER_NAME}} to do manually. Use `UpdateIssue` or `save_issue` (state/assignee/labels/priority), or `PostComment` or `save_comment`, whichever your connector has. The first of each pair needs the issue's UUID from `RetrieveEntities`.
 
 Handle the three outcomes explicitly:
 
