@@ -188,6 +188,34 @@ def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Pat
         assert traces(run.output) == [], command
 
 
+# Ends that keep a header from loading: it holds itself, has a list as a key, a merge key, broken YAML, no close.
+UNREADABLE = {
+    "itself": "self: &r [*r]\n---\n",
+    "list as a key": "k: !!pairs [[a]: 1]\n---\n",
+    "merge key": "b: &b {x: 1}\n<<: *b\n---\n",
+    "broken": "x: [1, 2\n---\n",
+    "never closed": "",
+}
+
+
+@pytest.mark.parametrize("end", UNREADABLE)
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_header_that_cant_be_read_still_gives_its_names(unaccepted_vault: Path, spelling: str, end: str) -> None:
+    fields = SPELLINGS[spelling]
+    title = next(t for v in fields.values() for t in ([v] if isinstance(v, str) else v) if "Quokka" in t)
+    text = f"---\n{yaml.safe_dump(fields)}{UNREADABLE[end]}"
+    (unaccepted_vault / NOTE).write_text(text, encoding="utf-8")
+    assert names_one(title, unaccepted_keys(unaccepted_vault, "autonomous"))
+
+
+def test_a_list_or_map_is_no_name() -> None:
+    from scout.kb.unaccepted import _declared_names
+
+    doubling = "".join(f"a{n}: &a{n} [*a{n - 1}, *a{n - 1}]\n" for n in range(1, 41))
+    text = f"---\na0: &a0 [x]\n{doubling}aliases: [*a40, Quokka, {{a: 1}}]\n---\n"
+    assert _declared_names(text) == ["Quokka"]
+
+
 def test_a_delegates_export_still_drops_an_edge_to_an_unknown_end(named_vault: Path) -> None:
     """Its graph has none; one that turned up would name something the delegate can't see."""
     from scout.kb import export_jsonl
