@@ -64,7 +64,24 @@ class _ScoutGroup(TyperGroup):
         return super().get_command(ctx, cmd_name)
 
 
-app = typer.Typer(
+class _ScoutctlApp(typer.Typer):
+    """The root app, which builds only the command group the command line names.
+
+    Typer builds every command's parser before it reads the arguments, about 50 ms for all of them, and an
+    agent's every ``scoutctl kb`` lookup is a fresh process. Only a call from the command line that starts with a
+    group's name is narrowed, in a copy: this app keeps every command, for whatever else reads it.
+    """
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        groups = [g for g in self.registered_groups if g.name is not None and [g.name] == sys.argv[1:2]]
+        if args or kwargs or len(groups) != 1:
+            return super().__call__(*args, **kwargs)
+        only = typer.Typer()
+        only.__dict__.update(self.__dict__, registered_groups=groups, registered_commands=[])
+        return only()
+
+
+app = _ScoutctlApp(
     name="scoutctl",
     help="Scout engine control CLI.",
     no_args_is_help=True,

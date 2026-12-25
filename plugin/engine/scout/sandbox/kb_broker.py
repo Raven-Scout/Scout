@@ -49,6 +49,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from scout import sandbox
 from scout.kb.read_log import ENV_RUN  # the run a broker's kb command is for: its audit line records it
 from scout.sandbox import backend
 
@@ -167,9 +168,11 @@ def served(env: Mapping[str, str]) -> bool:
 
 def wanted(env: Mapping[str, str]) -> bool:
     """Whether this ``scoutctl kb`` call is a sandboxed run's, with a broker to ask."""
+    if not env.get(sandbox.ENV_SOCKET):  # every kb call asks: outside a run, the broker's module isn't loaded
+        return False
     from scout.sandbox import broker
 
-    return bool(env.get(broker.ENV_SOCKET)) and broker._sandboxed()
+    return broker._sandboxed()
 
 
 def _spell(value: Any) -> str:
@@ -446,11 +449,11 @@ def hand_over(env: Mapping[str, str] | None = None, ctx: Any = None, *, leave_ou
     """In-session: send this kb call to the run's broker and print its reply. Its exit code, or None when the call
     isn't one the broker runs (not a sandboxed run with a broker, or a verb not in :data:`ALLOWED`). ``leave_out``:
     parameters that say what the broker holds fixed anyway, so they aren't sent."""
-    from scout.sandbox import broker
-
     env = os.environ if env is None else env
     if not wanted(env):
         return None
+    from scout.sandbox import broker
+
     if ctx is None:
         from typer._click.globals import get_current_context
 

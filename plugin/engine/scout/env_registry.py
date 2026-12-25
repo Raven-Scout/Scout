@@ -800,7 +800,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         ),
         default="unset (no broker: the run commits and reads the Telegram secrets itself)",
         set_by=("runner",),
-        where=("engine/scout/sandbox/broker.py", "templates/scripts/git-safe-commit.sh.tmpl"),
+        where=("engine/scout/sandbox/__init__.py", "templates/scripts/git-safe-commit.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_EVENTS",
