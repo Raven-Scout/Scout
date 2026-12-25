@@ -351,8 +351,8 @@ def run_verb(
         try:
             if not profile.is_file():
                 raise backend.SandboxUnavailable(f"no profile at {profile.name}")
-            cmd = backend.current().wrap_file(str(profile), cmd)
-        except backend.SandboxUnavailable as e:
+            cmd = backend.for_profile(profile.read_text(encoding="utf-8")).wrap_file(str(profile), cmd)
+        except (backend.SandboxUnavailable, OSError, UnicodeDecodeError) as e:
             why = f"{verb_name(path)} refused by the run broker: it can't run it in the run's sandbox ({e})\n"
             return Result(2, stderr=why.encode())
     with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:

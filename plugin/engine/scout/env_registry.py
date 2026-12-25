@@ -909,8 +909,9 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_SANDBOX_PROFILE",
         (
-            "The sandbox-exec profile text that the runner passes to claude-with-retry.sh. Every attempt runs inside"
-            " it. It is removed from the environment before the agent starts."
+            "The sandbox-exec profile text (on Linux, with `scoutctl sandbox linux-view on`, the view plan) that the "
+            "runner passes to claude-with-retry.sh. Every attempt runs inside it. It is removed from the environment "
+            "before the agent starts."
         ),
         default="empty (no sandbox)",
         set_by=("runner",),

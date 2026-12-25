@@ -2932,7 +2932,7 @@ def wait_for(sock_path: Path, *, timeout: float = SOCKET_WAIT_S) -> bool:
 def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, str] | None = None) -> str:
     """``base`` (the run's 1c profile) tightened by :func:`scout.sandbox.profile.broker_rules`, once the broker
     answers and the vault's helper has its client mode. Self-tested. :class:`BrokerError` says why not."""
-    from scout.sandbox import note_read_shadow
+    from scout.sandbox import linux_view, note_read_shadow
     from scout.sandbox import profile as sbx
 
     env = os.environ if env is None else env
@@ -2942,6 +2942,8 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
         raise BrokerError("the vault's scripts/git-safe-commit.sh predates the broker (run /scout-update)")
     if not wait_for(broker_dir / SOCKET_NAME, timeout=SOCKET_WAIT_S):
         raise BrokerError(f"the broker didn't answer within {int(SOCKET_WAIT_S)}s")
+    if linux_view.is_plan(base):
+        return _view_with_broker(vault, broker_dir, base, env)
     try:
         text = sbx.with_broker_rules(base, sbx.broker_rules(vault, broker_dir, env))
         run_text = text + run_only_rules(vault, env)
@@ -2952,6 +2954,23 @@ def build_profile(vault: Path, broker_dir: Path, base: str, env: Mapping[str, st
         raise BrokerError(f"the tightened profile failed its self-test: {err}")
     save_kb_profile(broker_dir, text)  # the broker's kb calls: the run's profile, less the run-only rules
     return note_read_shadow.tighten(vault, broker_dir, run_text, env)
+
+
+def _view_with_broker(vault: Path, broker_dir: Path, base: str, env: Mapping[str, str]) -> str:
+    """:func:`build_profile` for a Linux view plan. Note reads aren't counted there: that is a macOS feature."""
+    from scout.sandbox import linux_view
+    from scout.sandbox import profile as sbx
+
+    try:
+        plan = linux_view.with_broker(linux_view.loads(base), vault, broker_dir, env)
+    except sbx.ProfileError as e:
+        raise BrokerError(str(e)) from e
+    text = plan.dumps()
+    err = linux_view.self_test(plan) or python_starts(text, vault, env)
+    if err is not None:
+        raise BrokerError(f"the tightened view failed its self-test: {err}")
+    save_kb_profile(broker_dir, text)
+    return text
 
 
 def run_only_rules(vault: Path, env: Mapping[str, str]) -> str:
@@ -2995,7 +3014,7 @@ def python_starts(
 
     run_env = {k: v for k, v in env.items() if k != ENV_SOCKET}
     try:
-        argv = backend.current().wrap(profile, [str(vault / "scripts" / "scoutctl"), "version"])
+        argv = backend.for_profile(profile).wrap(profile, [str(vault / "scripts" / "scoutctl"), "version"])
     except backend.SandboxUnavailable as e:
         return f"the engine's Python can't be checked under it: {e}"  # never taken as started
     try:

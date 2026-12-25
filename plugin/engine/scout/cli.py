@@ -300,7 +300,14 @@ def cli_sandbox_profile(
     except Exception as e:  # noqa: BLE001 - no adapter, no profile: the run is skipped, never run unprotected
         typer.echo(f"[scout:sandbox] failed: the {runtime!r} runtime's sandbox paths: {e}", err=True)
         raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
-    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id, run_home=home)
+    data_dir = paths.data_dir(vault)
+    try:
+        for line in launch.settle_names(data_dir, env):  # before the view is built: it shows what is there
+            typer.echo(f"[scout:sandbox] {line}", err=True)
+    except Exception as e:  # noqa: BLE001 - as for the paths above: the run is skipped
+        typer.echo(f"[scout:sandbox] failed: {e}", err=True)
+        raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
+    result = launch.prepare(data_dir, runtime_paths=runtime_paths, runtime_id=runtime_id, run_home=home)
     if result.profile:
         typer.echo(result.profile, nl=False)
     typer.echo(f"[scout:sandbox] {result.status}: {result.reason}", err=True)
@@ -351,6 +358,46 @@ def cli_sandbox_on() -> None:
 
     path = launch.set_switch(True)
     typer.echo(f"run sandbox: on (wrote {path})")
+
+
+@sandbox_app.command("linux-view")
+def cli_sandbox_linux_view(
+    value: str | None = typer.Argument(None, help="on | off. Without it: whether it is on."),
+) -> None:
+    """Give scheduled runs on Linux a restricted view of the disk with bubblewrap (off by default, and still a trial).
+
+    A run then sees the vault read-only but for its note folders, logs and a few files, and an almost empty home
+    folder. `scoutctl sandbox status` says whether it works here. No effect on macOS, which has its own sandbox. The
+    owner only: a scheduled or engine-launched run is refused (exit 2).
+    """
+    import os
+
+    from scout.sandbox import launch
+    from scout.scripts.privacy_migrate import headless_reason
+
+    if value is None:
+        typer.echo(f"linux view: {'on' if launch.linux_view_on() else 'off'}")
+        return
+    if value not in ("on", "off"):
+        typer.echo("linux view: say on or off", err=True)
+        raise typer.Exit(2)
+    why = headless_reason(os.environ)
+    if why:
+        typer.echo(f"refused: {why}. Only the owner may change this; nothing was changed.", err=True)
+        raise typer.Exit(2)
+    launch.set_linux_view(value == "on")
+    typer.echo(f"linux view: {value}, from the next scheduled run")
+
+
+@sandbox_app.command("exec", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
+def cli_sandbox_exec(
+    plan: str = typer.Option(..., "-p", help="The view plan `sandbox profile` or `broker profile` printed."),
+    command: list[str] = typer.Argument(..., help="The command to run in it."),
+) -> None:
+    """Become COMMAND inside a Linux view (claude-with-retry.sh runs each attempt this way). Exit 3: not started."""
+    from scout.sandbox import linux_view
+
+    raise typer.Exit(linux_view.main(["-p", plan, "--", *command]))
 
 
 @sandbox_app.command("note-reads")
@@ -464,11 +511,15 @@ def cli_sandbox_snapshot(
     The runners call it outside the sandbox before claude starts and keep the output in memory, then pipe it to
     `scoutctl sandbox verify` after claude exits. Exit 12 (and nothing on stdout) when it can't be taken.
     """
+    import os
+
     from scout import paths
     from scout.changes import run_commits
-    from scout.sandbox import integrity
+    from scout.sandbox import integrity, launch, linux_names
 
     data_dir = paths.data_dir(vault)
+    if launch.runs_get_linux_view(os.environ):
+        linux_names.start(data_dir, os.environ)
     try:
         snap = integrity.snapshot(data_dir)
         # What the changes map's run-commit ledger needs (scout.changes.run_commits): when, and every ref.
@@ -489,11 +540,14 @@ def cli_sandbox_verify(
 
     Exit 0 clean, 10 restored (a new commit on each changed branch, and the index), 11 a tag or the stash still
     holds a change (reported, not rewritten), 12 the check couldn't run. Paths go to stdout, never file content.
+    After a run in the Linux view, a `.claude/`, `.mcp.json` or repository it left in a note folder is moved out too
+    (exit 10).
     """
+    import os
     import sys
 
     from scout import paths
-    from scout.sandbox import integrity
+    from scout.sandbox import integrity, launch, linux_names
 
     data_dir = paths.data_dir(vault)
     try:
@@ -537,6 +591,13 @@ def cli_sandbox_verify(
                 f"changes map: {cause}, so {made} this run made {agree(recorded.commits, 'was', 'were')} "
                 f"worked out from git (best effort){extra}"
             )
+    if launch.runs_get_linux_view(os.environ):
+        try:
+            result.add_names([moved.line() for moved in linux_names.after_run(data_dir, os.environ)])
+        except Exception as e:  # noqa: BLE001 - what the run left can't be judged: never a clean result
+            typer.echo(f"integrity check: couldn't look for what the run left in the note folders: {e}")
+            if result.status == "clean":
+                result = integrity.Result("error", reason="the note folders couldn't be checked")
     for line in result.lines():
         typer.echo(line)
     raise typer.Exit(result.exit_code)
@@ -553,13 +614,22 @@ def cli_sandbox_replay(
         "--brokers",
         help="Judge against the profile the run brokers tighten (Phase 1d); say what replaces each refused call.",
     ),
+    platform: str = typer.Option(
+        "macos", "--platform", help="linux: also count what the Linux view would refuse and macOS wouldn't."
+    ),
 ) -> None:
     """Read-only: which tool calls of past scheduled runs the sandbox would refuse. Prints counts and forms only."""
     import json
 
     from scout.sandbox import replay
 
-    report = replay.replay(Path(transcripts).expanduser(), Path(vault).expanduser(), limit=limit, brokers=brokers)
+    if platform not in ("macos", "linux"):
+        typer.echo("--platform: say macos or linux", err=True)
+        raise typer.Exit(2)
+    report = replay.replay(
+        Path(transcripts).expanduser(), Path(vault).expanduser(), limit=limit, brokers=brokers,
+        linux=platform == "linux",
+    )  # fmt: skip
     typer.echo(json.dumps(report, indent=2) if as_json else replay.format_report(report))
 
 
