@@ -279,7 +279,7 @@ NEW_ALTERNATIVES_PATTERN = f"{EXPANSION_PATTERN}|{ADDED_PATTERN}|{READER_PATTERN
 # What the last, case-sensitive match finds once quotes and backslashes are removed (\n and \t as spaces): the
 # names a run may not set, and, anywhere in the command, a builtin that sets or unsets what it names, its own name
 # perhaps quoted (`"read"`, `\export`), since its target may be built at run time (`read HOM?`, `export H$v=…`).
-STRIPPED_NAMES = "HOME|SCOUT_(MODE|READER)|GIT_CONFIG"
+STRIPPED_NAMES = "HOME|SCOUT_(MODE|READER|DATA_DIR)|GIT_CONFIG"
 STRIPPED_NAMERS = re.compile(
     r"(^|[^A-Za-z0-9_.-])(export|declare|typeset|local|readonly|integer|float|unset|read|select|getopts|vared|mapfile"
     r"|readarray|let|for|repeat|zstyle|zformat|strftime|getln|zparseopts|zstat|sysread|sysopen|zselect|zpty"

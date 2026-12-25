@@ -325,7 +325,7 @@ def test_helpers_fold_case_accents_and_separators() -> None:
 
 
 def _kb(vault: Path, *args: str, reader: str | None = None) -> Result:
-    env = {"SCOUT_READER": reader} if reader else {}
+    env = {"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)} if reader else {}
     return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
 
 

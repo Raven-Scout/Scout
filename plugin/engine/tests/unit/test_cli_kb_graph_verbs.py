@@ -41,7 +41,7 @@ def graph_vault(tmp_path: Path) -> Path:
 
 
 def _kb(vault: Path, *args: str, reader: str | None = None) -> Result:
-    env = {"SCOUT_READER": reader} if reader else {}
+    env = {"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)} if reader else {}
     return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
 
 
@@ -159,7 +159,7 @@ def test_delegate_allowlist_and_raw_read_gate_cover_new_verbs(graph_vault: Path)
     res = runner.invoke(
         app,
         ["kb", "neighbors", "priya", "--kb-root", str(graph_vault / "knowledge-base"), "--repo", str(graph_vault)],
-        env={"SCOUT_READER": "delegate:phone"},
+        env={"SCOUT_READER": "delegate:phone", "SCOUT_DATA_DIR": str(graph_vault)},
     )
     assert res.exit_code == 2
 

@@ -537,7 +537,7 @@ def test_shim_output_is_labelled_for_the_owner(vault: Path) -> None:
 def test_shim_labels_private_results_for_autonomous(vault: Path) -> None:
     """The real shim → scoutctl, as a scheduled run reads (SCOUT_READER=autonomous)."""
     path_env = f"{VENV_BIN}{os.pathsep}{os.environ.get('PATH', '')}"
-    env = {"SCOUT_READER": "autonomous"}
+    env = {"SCOUT_READER": "autonomous", "SCOUT_DATA_DIR": str(vault)}
     query = _run_shim(vault, ["query", "--type", "task", "--domain", "personal"], path_env, **env)
     assert query.returncode == 0, query.stderr
     assert "  [private] [task] task-renew-permit" in query.stdout
@@ -553,7 +553,9 @@ def test_shim_labels_private_results_for_autonomous(vault: Path) -> None:
 def test_shim_gives_an_agent_nothing(vault: Path) -> None:
     path_env = f"{VENV_BIN}{os.pathsep}{os.environ.get('PATH', '')}"
     for args in PARITY:
-        result = _run_shim(vault, args, path_env, SCOUT_READER="agent:person:priya@example.com")
+        result = _run_shim(
+            vault, args, path_env, SCOUT_READER="agent:person:priya@example.com", SCOUT_DATA_DIR=str(vault)
+        )
         assert result.returncode == 0, result.stderr
         for canary in CANARIES.values():
             assert canary not in result.stdout

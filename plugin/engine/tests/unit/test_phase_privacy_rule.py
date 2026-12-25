@@ -534,7 +534,7 @@ def privacy_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def _kb(vault: Path, args: list[str], env: dict[str, str]) -> tuple[int, str]:
     """``scoutctl kb …`` with ``env`` on top of the hermetic one (no SCOUT_* set: the owner)."""
-    result = CliRunner().invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
+    result = CliRunner().invoke(app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_DATA_DIR": str(vault), **env})
     return result.exit_code, result.output
 
 

@@ -401,6 +401,11 @@ def _alive(pid: int) -> bool:
 # ----- the PreToolUse gate's check: a run's command that hides it's a run ------------
 
 RUN_VARS = ("SCOUT_MODE", "SCOUT_READER")
+# The vault a run's `scoutctl kb` reads, labels and audits in (cli._scheduled_vault): `SCOUT_DATA_DIR=/x scoutctl kb …`
+# would move the privacy policy and the audit log to a folder of the run's choosing. Denied like RUN_VARS, in every
+# form that sets, unsets or reads into it, but for an assignment of its own value.
+VAULT_VARS = ("SCOUT_DATA_DIR",)
+_SAME_VAULT = ("$SCOUT_DATA_DIR", "${SCOUT_DATA_DIR}")
 # What `~` and `$HOME` name, which the gate expands with the run's own HOME: a command that points HOME elsewhere
 # (`HOME=… cmd`, `export HOME=…`, `env HOME=…`, `unset HOME`, `for HOME in …`, `read HOME`) writes where the gate
 # didn't look. Runs don't need it: one `HOME=$HOME` in the last 280 scheduled sessions, which keeps HOME as it is and
@@ -419,7 +424,7 @@ _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # name is v's value), and bash's `${!v:=…}`.
 # git's config variables too (GIT_CONFIG_GLOBAL, which the runner pins, and the -c equivalents), but
 # GIT_CONFIG_NOSYSTEM, which the #607 rule leaves alone.
-_PROTECTED_NAMES = r"HOME|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|GIT_CONFIG(?!_NOSYSTEM\b)[A-Z0-9_]*"
+_PROTECTED_NAMES = r"HOME|XDG_CONFIG_HOME|SCOUT_MODE|SCOUT_READER|SCOUT_DATA_DIR|GIT_CONFIG(?!_NOSYSTEM\b)[A-Z0-9_]*"
 _PARAM_ASSIGN = re.compile(rf"\$\{{(?:({_PROTECTED_NAMES})(?:::=|:?=(?!\}}))|\([^)]*P[^)]*\).*?=|!.*?=)")
 # A named file descriptor (`exec {HOME}>/dev/null`): the shell sets the name to the new descriptor's number.
 _NAMED_FD = re.compile(rf"\{{({_PROTECTED_NAMES})\}}\s*(?:[<>]|&>)")
@@ -4278,8 +4283,11 @@ def zsh_glued_groups(command: str) -> str:
 
 
 def _sets_run_var(token: str) -> bool:
+    """``SCOUT_MODE=…``, ``SCOUT_READER=…``, or ``SCOUT_DATA_DIR=…`` with any value but its own."""
     m = _ASSIGN.match(token)
-    return m is not None and m[1] in RUN_VARS
+    if m is None:
+        return False
+    return m[1] in RUN_VARS or (m[1] in VAULT_VARS and token[m.end() :] not in _SAME_VAULT)
 
 
 def _sets_home(token: str) -> bool:
@@ -11977,7 +11985,7 @@ def even_dollar_escape(command: str) -> str | None:
 
 def _name_form(name: str) -> str | None:
     """The form a run's change to the variable ``name`` takes, or None when it may change it."""
-    if name in RUN_VARS:
+    if name in RUN_VARS or name in VAULT_VARS:
         return "env"
     if name == "HOME":
         return HOME_FORM
@@ -11999,6 +12007,8 @@ def _target_form(word: str, *, assigns: bool, value_matters: bool = True) -> str
         return None
     if form == HOME_FORM and value_matters and op is not None and not _sets_home(word):
         return None  # `HOME=$HOME`, `HOME=~`, `HOME+=`: HOME stays as it is
+    if name in VAULT_VARS and value_matters and op == "=" and not _sets_run_var(word):
+        return None  # `SCOUT_DATA_DIR=$SCOUT_DATA_DIR`: the vault stays as it is
     return form
 
 
@@ -15283,10 +15293,10 @@ def _plain_escape(words: list[str], depth: int) -> str | None:
         gh_config = _env_gh_config(args, rest)
         return _merge([_words_escape(words, depth, gh_config) for words, _ in variants])
     if name == "unset":
-        return "env" if any(a in RUN_VARS for a in args) else None
+        return "env" if any(a in RUN_VARS or a in VAULT_VARS for a in args) else None
     if name in ("export", "declare", "typeset", "local", "readonly"):
         unexport = any(a in ("-n", "+x") or (a.startswith("+") and "x" in a) for a in args)
-        if any(_sets_run_var(a) or (unexport and a in RUN_VARS) for a in args):
+        if any(_sets_run_var(a) or (unexport and (a in RUN_VARS or a in VAULT_VARS)) for a in args):
             return "env"
         if any(_GIT_CONFIG_VAR.match(a) for a in args):
             return GIT_CONFIG_FORM
