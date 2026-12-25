@@ -297,10 +297,38 @@ def test_a_projects_dir_outside_the_vault_is_an_error(kb_repo) -> None:
     assert isinstance(result.exception, KBError) and "projects_dir" in str(result.exception)
 
 
-def test_a_null_projects_dir_is_an_error_not_an_empty_table(kb_repo) -> None:
-    kb_repo.write("scout-config.yaml", "kb_structure:\n  projects_dir: null\n")
+@pytest.mark.parametrize("value", ["", "null", "5"])
+def test_a_projects_dir_that_isnt_text_is_the_default_not_an_empty_table(kb_repo, value: str) -> None:
+    kb_repo.write("scout-config.yaml", f"kb_structure:\n  projects_dir: {value}\n")
+    kb_repo.write(f"{P}/widgets/widgets.md", "# Widgets\n")
     result = runner.invoke(cli.app, ["kb", "structure", "--next", "--repo", str(kb_repo.root)])
-    assert isinstance(result.exception, KBError) and "projects_dir" in str(result.exception)  # cli.main: exit 20
+    assert result.exit_code == 0 and result.stdout.splitlines()[0] == "widgets"
+    assert ("projects_dir: want text" in result.stderr) == (value == "5")
+
+
+@pytest.mark.parametrize(
+    ("line", "warned"),
+    [
+        ("stale_days: soon", "kb_structure.stale_days: want a whole number of at least 0, got text; using 3"),
+        ("stale_days:", None),
+        ("allowed_dirs: knowledge", "kb_structure.allowed_dirs: want a list, got text; using the default"),
+    ],
+)
+def test_a_bad_setting_is_its_default_with_a_warning(kb_repo, line: str, warned: str | None) -> None:
+    kb_repo.write("scout-config.yaml", f"kb_structure:\n  {line}\n")
+    kb_repo.write(f"{P}/widgets/widgets.md", page("widgets"))
+    result = runner.invoke(cli.app, ["kb", "structure", "--repo", str(kb_repo.root)])
+    assert result.exit_code == 0 and "widgets" in result.stdout
+    assert result.stderr.splitlines() == ([f"scout-config.yaml: {warned}"] if warned else [])
+    cfg = load_structure_config(kb_repo.root)
+    assert cfg.stale_days == 3 and cfg.allowed_dirs == {"knowledge", "documents", "research", "archive"}
+
+
+def test_a_bad_lint_setting_doesnt_stop_the_table(kb_repo) -> None:
+    kb_repo.write("scout-config.yaml", 'kb_lint:\n  max_line_chars: "1,500"\n')
+    kb_repo.write(f"{P}/widgets/widgets.md", page("widgets"))
+    result = runner.invoke(cli.app, ["kb", "structure", "--repo", str(kb_repo.root)])
+    assert result.exit_code == 0 and "widgets" in result.stdout
 
 
 def test_history_is_read_in_one_git_call(kb_repo, monkeypatch: pytest.MonkeyPatch) -> None:

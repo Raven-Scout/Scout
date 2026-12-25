@@ -8,6 +8,8 @@ Event construction.
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 
 from scout import paths
@@ -30,18 +32,54 @@ _NON_COMMENT_AUTHORS = {"snoozed-until"} | TASK_FIELD_KEYS
 # (plan_marks.py) use it to keep out of another task's sub-bullets.
 TASK_LINE_RE = re.compile(r"^\s*-\s+\[[ xX]\]")
 
+# Names a comment can't be signed with: the line would read back as metadata.
+_RESERVED_AUTHORS = _NON_COMMENT_AUTHORS | {"refs", "estimate", "block", "actual"}
+# Letters that Unicode doesn't decompose into an ASCII letter and an accent.
+_PLAIN_LETTERS = str.maketrans(
+    {"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "ı": "i",
+     "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "TH"}
+)  # fmt: skip
+
+
+def author_handle(name: str) -> str:
+    """`name` in the one shape every reader takes for a comment's author, `[A-Za-z][A-Za-z0-9._-]*`.
+
+    "Priya Example" becomes "Priya-Example". Written as it is, a name with a
+    space reads as a plain detail bullet: `edit-comment` and `delete-comment`
+    don't list it, and `--index` counts past it to another comment. The rule is
+    the app's (`CommentAuthor.handle`), except that it romanizes other scripts
+    and this doesn't: a name with no Latin letter becomes "user".
+    """
+    plain = unicodedata.normalize("NFKD", name.translate(_PLAIN_LETTERS))
+    words = re.split(r"[\s-]+", plain)
+    kept = [w for w in (re.sub(r"[^A-Za-z0-9._]", "", w) for w in words) if w]
+    handle = re.sub(r"^[^A-Za-z]+", "", "-".join(kept)) or "user"
+    if handle.lower() in _RESERVED_AUTHORS:
+        raise ActionItemError(f"a comment can't be signed {handle!r}: `- {handle}:` marks a task's own data")
+    return handle
+
+
+def one_line(text: str) -> str:
+    """`text` with its lines joined by spaces: a comment is one line under its task, and a second line would be
+    read as whatever it looks like, a new task included."""
+    return " ".join(part for line in text.splitlines() if (part := line.strip()))
+
+
+def sub_bullet_indent(task_line: str) -> str:
+    """The indent of a sub-bullet written under `task_line`: one level deeper than the task's own."""
+    return task_line[: _indent(task_line)] + "  "
+
 
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
-def list_comment_lines(path: Path, *, task_line_number: int) -> list[tuple[int, str, str]]:
-    """Walk the sub-bullets under `task_line_number`.
+def _is_tabbed(line: str) -> bool:
+    return "\t" in line[: _indent(line)]
 
-    Returns a list of `(line_number, author, text)` tuples for each comment
-    `  - <author>: <text>` sub-bullet attached to the task, in file order.
-    The `snoozed-until` marker and board fields are filtered out — they're
-    machine metadata, not user-authored comments.
+
+def own_sub_lines(lines: list[str], *, task_line_number: int) -> Iterator[tuple[int, str]]:
+    """The `(line_number, line)` of each line in the task's own sub-list, in file order.
 
     The task's sub-list ends at an empty line or at the first line indented no
     deeper than the task line itself: a sibling task, in a list that is itself
@@ -49,6 +87,41 @@ def list_comment_lines(path: Path, *, task_line_number: int) -> list[tuple[int, 
     sub-bullets (the lines indented deeper than the child's line) are skipped.
     Before #556 only an empty or unindented line ended the walk, so `--index`
     could reach the next task's or a child task's sub-bullets.
+    """
+    idx = task_line_number - 1
+    if not 0 <= idx < len(lines):
+        raise ActionItemError(f"task line {task_line_number} out of range (1..{len(lines)})")
+    task_indent = _indent(lines[idx])
+    # Indent of the child task whose sub-bullets are being skipped, if any.
+    child_indent: int | None = None
+    for number, line in enumerate(lines[idx + 1 :], start=idx + 2):
+        if not line.strip():
+            return
+        indent = _indent(line)
+        # Stop when we drop back to the task's own level (or above it): the
+        # next task, a plain bullet or a paragraph.
+        if indent <= task_indent:
+            return
+        if TASK_LINE_RE.match(line):
+            # A child task. Its sub-bullets are its own; a grandchild task is
+            # one of them.
+            if child_indent is None or indent <= child_indent:
+                child_indent = indent
+            continue
+        if child_indent is not None:
+            if indent > child_indent:
+                continue
+            child_indent = None
+        yield number, line
+
+
+def list_comment_lines(path: Path, *, task_line_number: int) -> list[tuple[int, str, str]]:
+    """The comments under `task_line_number`.
+
+    Returns a list of `(line_number, author, text)` tuples for each comment
+    `  - <author>: <text>` sub-bullet attached to the task (:func:`own_sub_lines`),
+    in file order. The `snoozed-until` marker and board fields are filtered
+    out — they're machine metadata, not user-authored comments.
 
     The /scout-plan markers (`  - estimate: 45m`, see plan_marks.py) stay in
     this list on purpose. `--index` is what every Scout.app version sends: an
@@ -58,47 +131,12 @@ def list_comment_lines(path: Path, *, task_line_number: int) -> list[tuple[int, 
     of the two edit the wrong line.
     """
     lines = path.read_text(encoding="utf-8").splitlines()
-    idx = task_line_number - 1
-    if not 0 <= idx < len(lines):
-        raise ActionItemError(f"list_comment_lines: task line {task_line_number} out of range (1..{len(lines)})")
     comments: list[tuple[int, str, str]] = []
-    task_indent = _indent(lines[idx])
-    # Indent of the child task whose sub-bullets are being skipped, if any.
-    child_indent: int | None = None
-    j = idx + 1
-    while j < len(lines):
-        line = lines[j]
-        if not line.strip():
-            break
-        indent = _indent(line)
-        # Stop when we drop back to the task's own level (or above it): the
-        # next task, a plain bullet or a paragraph.
-        if indent <= task_indent:
-            break
-        if TASK_LINE_RE.match(line):
-            # A child task. Its sub-bullets are its own; a grandchild task is
-            # one of them.
-            if child_indent is None or indent <= child_indent:
-                child_indent = indent
-            j += 1
-            continue
-        if child_indent is not None:
-            if indent > child_indent:
-                j += 1
-                continue
-            child_indent = None
+    for number, line in own_sub_lines(lines, task_line_number=task_line_number):
         m = _COMMENT_SUB_BULLET_RE.match(line)
-        if m is None:
-            # Non-comment indented line (e.g. a sub-task or detail bullet).
-            # Skip it but keep scanning; comments may appear after.
-            j += 1
-            continue
-        author = m.group("author")
-        if author.lower() in _NON_COMMENT_AUTHORS:
-            j += 1
-            continue
-        comments.append((j + 1, author, m.group("text")))
-        j += 1
+        # Anything else indented is a detail bullet; comments may follow it.
+        if m is not None and m.group("author").lower() not in _NON_COMMENT_AUTHORS:
+            comments.append((number, m.group("author"), m.group("text")))
     return comments
 
 
@@ -214,6 +252,21 @@ def resolve_target(
             f"ambiguous subject {by_subject!r}; matched:\n" + "\n".join(f"  - {m.title}" for m in matches)
         )
     match = matches[0]
+    # A sub-task can't be picked here, so when the text fits one too, the task
+    # that is left may not be the one meant: refuse. Only for tab-indented
+    # sub-tasks, which were tasks of their own until a tab counted as a level;
+    # for space-indented ones the text has always picked the task.
+    subtasks = [
+        s
+        for i in items
+        for s in i.subtasks
+        if _is_tabbed(s.raw_line) and s.status == status and needle in s.title.lower()
+    ]
+    if subtasks:
+        raise ActionItemAmbiguous(
+            f"ambiguous subject {by_subject!r}; matched a task and {count(len(subtasks), 'sub-task')}:\n"
+            + "\n".join(f"  - {m.title}" for m in [match, *subtasks])
+        )
     item_ulid = ""
     if match.short_prefix:
         sub_entry = id_map.lookup_by_prefix(match.short_prefix)

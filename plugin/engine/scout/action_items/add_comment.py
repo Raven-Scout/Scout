@@ -8,8 +8,10 @@ line is indistinguishable from a plain detail bullet and renders as a
 detached section note. See scout-plugin#100.
 
 ``author`` defaults to ``"scout"`` (the CLI/automation writer); the GUI
-passes the signed-in user's display name via ``--author`` so the comment
-is attributed to a person (e.g. ``- Vaclav Nosek: ...``).
+passes the signed-in user's name via ``--author`` so the comment is
+attributed to a person. The name is written as a handle
+(``- Priya-Example: ...``), the only form that ``edit-comment``,
+``delete-comment`` and the app read back as a comment.
 
 Returns an `Event` describing the mutation. v0.4 mutators emit Events
 but nothing persists them yet; v0.5 will add the SQLite event store.
@@ -22,9 +24,11 @@ import datetime as dt
 from pathlib import Path
 
 from scout import config, paths
-from scout.action_items._common import resolve_target
+from scout.action_items._common import author_handle, one_line, resolve_target, sub_bullet_indent
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.parser import parse_file
 from scout.action_items.writer import insert_below
+from scout.errors import ActionItemError
 from scout.events import Event, now_iso
 from scout.ids import new_ulid
 
@@ -37,6 +41,7 @@ def _today(data_dir: Path | None = None) -> dt.date:
     return config.today(data_dir)
 
 
+@exclusive_edit
 def add_comment(
     *,
     comment: str,
@@ -57,7 +62,13 @@ def add_comment(
     It defaults to ``"scout"``; pass a person's display name for
     GUI-authored comments. The reader (`render.py`, `_common.py`) keys on
     this ``<author>:`` prefix to bind the line to the task as a comment.
+
+    The comment is one line: line breaks in `comment` become spaces.
     """
+    comment = one_line(comment)
+    if not comment:
+        raise ActionItemError("add-comment: --comment must not be empty")
+    author = author_handle(author)
     target_path = paths.action_items_daily_path(data=data_dir, date=date or _today(data_dir))
 
     # Parse if file exists; otherwise pass empty items list and let
@@ -72,7 +83,8 @@ def add_comment(
         by_subject=by_subject,
     )
 
-    insert_below(target_path, line_number=match.line_number, text=f"  - {author}: {comment}")
+    indent = sub_bullet_indent(match.raw_line)
+    insert_below(target_path, line_number=match.line_number, text=f"{indent}- {author}: {comment}")
 
     return Event(
         id=new_ulid(),

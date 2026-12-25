@@ -82,7 +82,15 @@ warn_unused_ignores = true
 # override switches strict on for every module (mypy 2.4), and its global-only flags (warn_unused_configs,
 # warn_redundant_casts) can't be set per module.
 [[tool.mypy.overrides]]
-module = ["scout.typed_config"]
+module = [
+    "scout.claude_sign_in",
+    "scout.health_notify",
+    "scout.lab",
+    "scout.lab.*",
+    "scout.research_review",
+    "scout.scripts.run_cost",
+    "scout.typed_config",
+]
 disallow_any_generics = true
 disallow_subclassing_any = true
 disallow_untyped_calls = true

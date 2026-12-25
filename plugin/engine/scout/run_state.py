@@ -76,12 +76,14 @@ def session_lock(vault: Path) -> Path:
 
 
 def _holder(vault: Path) -> int | None:
-    """The live PID in the session lock, or None. Looked up through the module, so a test that patches
-    ``bootstrap_lock._pid_alive`` or ``_read_lock_pid`` reaches it."""
+    """The PID in the session lock while its holder lives, or None (a PID another program was given since is no
+    holder). Looked up through the module, so a test that patches ``bootstrap_lock._pid_alive`` or
+    ``_read_lock_pid`` reaches it."""
     from scout.scripts import bootstrap_lock
 
-    pid = bootstrap_lock._read_lock_pid(session_lock(vault))
-    if pid is None or not bootstrap_lock._pid_alive(pid):
+    lock = session_lock(vault)
+    pid = bootstrap_lock._read_lock_pid(lock)
+    if pid is None or not bootstrap_lock._holds(lock, pid):
         return None
     return pid
 

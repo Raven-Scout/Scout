@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -775,6 +775,14 @@ def test_slot_model_is_read_and_normalised(tmp_path):
     assert load_schedule(yaml_file)["midday-consolidation"].model == "sonnet"
 
 
+@pytest.mark.parametrize("bare", ["14:30", "10:00", "23:59", "1430"])
+def test_a_time_yaml_reads_as_a_number_asks_for_quotes(tmp_path, bare):
+    yaml_file = tmp_path / "schedule.yaml"
+    yaml_file.write_text(_MODEL_SLOT.replace("'13:00'", bare))
+    with pytest.raises(ConfigError, match="slot midday-consolidation: fires_at_local needs quotes, like '14:30'"):
+        load_schedule(yaml_file)
+
+
 def test_slot_model_invalid_value_names_the_slot(tmp_path):
     yaml_file = tmp_path / "schedule.yaml"
     yaml_file.write_text(_MODEL_SLOT + "    model: sonet\n")
@@ -785,3 +793,24 @@ def test_slot_model_invalid_value_names_the_slot(tmp_path):
 def test_shipped_schedule_sets_no_model():
     # Defaults don't change quality: every seeded slot inherits models.default.
     assert all(slot.model is None for slot in load_default_schedule().values())
+
+
+@pytest.mark.parametrize(
+    ("fires_at", "day", "moment"),
+    [
+        ("01:30", "2026-11-01", "2026-11-01T01:30:00-04:00"),  # comes twice: the first one
+        ("02:30", "2027-03-14", "2027-03-14T03:30:00-04:00"),  # never comes: as long after the jump
+        ("01:30", "2027-03-14", "2027-03-14T01:30:00-05:00"),
+        ("08:00", "2026-11-01", "2026-11-01T08:00:00-05:00"),
+    ],
+)
+def test_a_target_is_one_real_moment_on_a_day_the_clocks_change(fires_at, day, moment):
+    slot = _make_slot("nightly", fires_at, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+    midnight = datetime.fromisoformat(day).replace(tzinfo=_ET)
+    # Asked at any time of the day, the second pass through the repeated hour included.
+    for minutes in range(0, 25 * 60, 25):
+        now = (midnight.astimezone(UTC) + timedelta(minutes=minutes)).astimezone(_ET)
+        if now.date() == midnight.date():
+            assert slot.target_today(now=now).isoformat() == moment
+    [(_, upcoming)] = next_fire_per_slot(_make_schedule({"nightly": slot}), now=midnight)
+    assert upcoming.isoformat() == moment

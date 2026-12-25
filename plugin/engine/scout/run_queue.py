@@ -211,7 +211,7 @@ def expiry_for(
 
         sl = schedule[slot]
         target = _due_target(sl, requested.astimezone(_local_tz()))
-        closes = target + _dt.timedelta(hours=sl.missed_window_hours) if target is not None else None
+        closes = sl.closes(target) if target is not None else None
         if target is not None and closes is not None and target <= requested <= closes:
             expires = min(expires, closes)
     return expires

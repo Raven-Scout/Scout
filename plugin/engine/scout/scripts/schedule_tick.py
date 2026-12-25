@@ -116,11 +116,14 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 # budget check's backoff (``_budget_backoff``). A cap the owner set (cost_cap, token_cap) is never
 # re-offered, nor is a budget skip from a runner that recorded no reason. A run that did start a
 # session, or that only a person can unblock (an expired login, the gates, the sandbox), is not
-# offered again.
+# offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
+# first attempt had a session, and a new run would start from the top and redo those commits.
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
-REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure"})  # budget_check's codes
+# budget_check's codes, and the runners' own for a check that crashed or never started (check_failed),
+# offered again after the same backoff as a recent failure.
+REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=int_default("budget.failure_backoff_minutes"))
@@ -463,13 +466,11 @@ def _due_target(slot: Slot, now: _dt.datetime) -> _dt.datetime | None:
     today = slot.target_today(now=now)
     if today is not None and today <= now:
         return today
-    window = _dt.timedelta(hours=slot.missed_window_hours)
-    if window >= _DAY:
+    if _dt.timedelta(hours=slot.missed_window_hours) >= _DAY:
         return None
     yesterday = slot.target_on(now=now, days_ago=1)
-    # Both carry the slot's zone, so this is wall-clock time, as everywhere a window is measured:
-    # on the night the clocks change, a six-hour window is seven real hours, or five.
-    if yesterday is not None and now - yesterday <= window:
+    # Real hours, as everywhere a window is measured, so a night the clocks change shortens none.
+    if yesterday is not None and now.astimezone(_dt.UTC) <= slot.closes(yesterday):
         return yesterday
     return None
 
@@ -493,11 +494,14 @@ def _clears_at(
     with no reset for twice the backoff, a recent failure for the backoff. A cost cap, a token cap
     or no reason (an older runner) is final.
     """
+    if row.resumed:
+        return None
     if row.outcome in REOFFER_SKIPS or (row.outcome == "failed" and row.failure_class in REOFFER_FAILURES):
         return row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
         return None
-    clears = row.finished_at + budget_backoff() * (1 if row.skip_reason == "recent_failure" else 2)
+    # A check that crashed (check_failed) waits as a recent failure does.
+    clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":
         from scout.health import usage_pause
 
@@ -510,7 +514,8 @@ def _clears_at(
 def _ended_as(row: OutcomeRow) -> str:
     """How ``row`` ended, in the ledger's words."""
     if row.outcome == "failed" and row.failure_class:
-        return f"failed ({row.failure_class})"
+        resumed = ", after it was resumed from its commits" if row.resumed else ""
+        return f"failed ({row.failure_class}{resumed})"
     return row.outcome
 
 
@@ -823,14 +828,13 @@ def _compute_due_slots(
             note(key, f"next at {_clock(today, now)}" if today is not None else "not a day it runs")
             continue
         prev_fire = last_fire.get(key)
-        window = _dt.timedelta(hours=slot.missed_window_hours)
         if prev_fire is not None and prev_fire >= target:
             # Already fired for this target. Offered again only inside the missed window, so a
             # slot that fired never turns into a stale skip. The cooldown does not apply: it
             # spaces runs that happened.
             fired = f"fired at {_clock(prev_fire, now)} for its {_clock(target, now)} run"
-            if now - target > window:
-                note(key, f"{fired}; its missed window closed at {_clock(target + window, now)}")
+            if now.astimezone(_dt.UTC) > slot.closes(target):
+                note(key, f"{fired}; its missed window closed at {_clock(slot.closes(target), now)}")
                 continue
             if outcomes is None:
                 note(key, fired)
@@ -998,7 +1002,7 @@ def _asleep_skips(
             continue
         if already.get(c.slot_key) == _target_key(c.target):
             continue
-        if gap is not None and gap.since < c.target <= gap.until and now - c.target > ON_TIME:
+        if gap is not None and gap.since < c.target <= gap.until and now.astimezone(_dt.UTC) - c.target > ON_TIME:
             dropped[c.slot_key] = Decision(
                 action="skip",
                 reason=ASLEEP_REASON,
@@ -1088,12 +1092,11 @@ class _SkipsReported:
 
     def hold(self, cand: SlotCandidate) -> None:
         """Record that this re-offer was held back on this tick."""
-        window = _dt.timedelta(hours=cand.slot.missed_window_hours)
         entry = {
             "target": _target_key(cand.target),
             "target_local": cand.target.isoformat(),
             "slot_type": cand.slot.type.value,
-            "closes": _utc_iso(cand.target + window),
+            "closes": _utc_iso(cand.slot.closes(cand.target)),
         }
         if self.held.get(cand.slot_key) != entry:
             self.held[cand.slot_key] = entry
@@ -1121,6 +1124,8 @@ WINDOW_CLOSED_WHILE_HELD = "window-closed-while-held"  # slot.skipped reason of 
 
 # ----- on_miss / collapse policy ------------------------------------------
 
+COLLAPSED_INTO = "collapsed-into="  # Decision.reason of a slot a later one of its type stands in for, and its key
+
 
 def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> dict[str, Decision]:
     """Apply per-slot ``on_miss`` policy and collapse-within-type semantics.
@@ -1132,6 +1137,9 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
     if not candidates:
         return {}
 
+    def in_window(c: SlotCandidate) -> bool:
+        return now.astimezone(_dt.UTC) <= c.slot.closes(c.target)
+
     # Group collapse candidates by slot type so we can pick the latest target
     # within each group.
     by_type: dict[SlotType, list[SlotCandidate]] = {}
@@ -1139,16 +1147,16 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
         if c.slot.on_miss is OnMissPolicy.COLLAPSE:
             by_type.setdefault(c.slot.type, []).append(c)
 
-    collapse_winner: dict[SlotType, str] = {}
+    # The latest that may still run: a later slot whose own (shorter) window has closed can't stand in for an
+    # earlier one that is still due, or neither would run.
+    collapse_winner: dict[SlotType, SlotCandidate] = {}
     for slot_type, group in by_type.items():
-        latest = max(group, key=lambda c: c.target)
-        collapse_winner[slot_type] = latest.slot_key
+        collapse_winner[slot_type] = max([c for c in group if in_window(c)] or group, key=lambda c: c.target)
 
     decisions: dict[str, Decision] = {}
     for c in candidates:
         policy = c.slot.on_miss
-        window = _dt.timedelta(hours=c.slot.missed_window_hours)
-        within_window = (now - c.target) <= window
+        within_window = in_window(c)
 
         if policy is OnMissPolicy.SKIP:
             # `skip` means "don't fire *late*", not "never fire". Every candidate
@@ -1174,16 +1182,18 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
             continue
 
         if policy is OnMissPolicy.COLLAPSE:
-            winner_key = collapse_winner.get(c.slot.type)
-            if c.slot_key == winner_key:
+            winner = collapse_winner[c.slot.type]
+            if c.slot_key == winner.slot_key:
                 if within_window:
                     decisions[c.slot_key] = Decision(action="fire")
                 else:
                     decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
+            elif c.target > winner.target:  # passed over because its window closed, not collapsed
+                decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
             else:
                 decisions[c.slot_key] = Decision(
                     action="skip",
-                    reason=f"collapsed-into={winner_key}",
+                    reason=f"{COLLAPSED_INTO}{winner.slot_key}",
                 )
             continue
 
@@ -1961,71 +1971,86 @@ def _do_tick(
         reported.save(schedule)
         return _finalize_tick(log_dir, result, started_at=started_at)
 
-    # Emit non-fire skip decisions (skip / collapsed / stale).
+    # Emit non-fire skip decisions (skip / stale). A slot collapsed into another waits for that one to start.
+    collapsed = {k: decisions.pop(k) for k, d in list(decisions.items()) if d.reason.startswith(COLLAPSED_INTO)}
     _emit_skip_decisions(log_dir, decisions, cand_index, result, reported=reported)
     reported.save(schedule)
 
-    # Pick at most one winner by priority among the fire decisions.
-    winner_key = _filter_winner_by_priority(schedule, decisions)
-    fire_keys_remaining = [k for k, d in decisions.items() if d.action == "fire" and k != winner_key]
-    result.deferred.extend(fire_keys_remaining)
-
-    if winner_key is not None:
-        winner_slot = schedule[winner_key]
-        winner_target = cand_index[winner_key].target
-        winner_attempt = cand_index[winner_key].attempt
+    # Start one slot, the highest priority of the fire decisions. One that can't start (its runner is gone, or it is
+    # set to runtime: remote) gives its turn to the next: it is tried again on every tick until its window closes,
+    # and would otherwise hold every other slot back for as long. The slots collapsed into it are judged again
+    # without it, or neither it nor they would run.
+    started_key: str | None = None
+    cant_start: set[str] = set()
+    to_fire = {k: d for k, d in decisions.items() if d.action == "fire"}
+    while started_key is None and (key := _filter_winner_by_priority(schedule, to_fire)) is not None:
+        del to_fire[key]
+        slot = schedule[key]
+        target = cand_index[key].target
+        attempt = cand_index[key].attempt
         run_id = run_ids.mint()
         try:
             # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
-            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id, recorded_spawn=winner_attempt > 1)
+            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
                 kind="slot.fire_failed",
                 source="cli:schedule_tick",
                 payload={
-                    "slot_key": winner_key,
-                    "slot_type": winner_slot.type.value,
-                    "target_local": winner_target.isoformat(),
+                    "slot_key": key,
+                    "slot_type": slot.type.value,
+                    "target_local": target.isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
                     "run_id": run_id,
                 },
             )
-            result.skipped.append({"slot_key": winner_key, "reason": "fire_failed"})
-        else:
-            _record_fire(tracker_path, winner_key, winner_slot, now)
-            # Keep the last-fire cache consistent with the row we just
-            # appended; otherwise the next tick would see a tracker-mtime
-            # mismatch and pay for a full JSONL rescan.
-            last_fire[winner_key] = now
-            _write_last_fire_cache(
-                state_dir,
-                last_fire,
-                tracker_path,
-                tracker_path.parent / SESSION_TOKENS_FILENAME,
-            )
-            _emit_event(
-                log_dir,
-                kind="slot.fired",
-                source="cli:schedule_tick",
-                payload={
-                    "slot_key": winner_key,
-                    "slot_type": winner_slot.type.value,
-                    "target_local": winner_target.isoformat(),
-                    "target_utc": _target_utc_iso(winner_target),
-                    "runner": winner_slot.runner,
-                    "pid_spawned": pid,
-                    "run_id": run_id,
-                    # Only when the slot is offered again: its earlier run for this target did not happen.
-                    **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
-                },
-            )
-            result.fired.append(winner_key)
-            reported.release(winner_key)  # a held re-offer that fired is settled
+            result.skipped.append({"slot_key": key, "reason": "fire_failed"})
+            cant_start.add(key)
+            again = _apply_miss_rules([c for c in candidates if c.slot_key not in cant_start], now=now)
+            collapsed = {k: again[k] for k in collapsed}
+            for k in _hold_reoffers(collapsed, cand_index, busy):
+                result.deferred.append(k)
+                reported.hold(cand_index[k])
+            to_fire.update({k: d for k, d in collapsed.items() if d.action == "fire"})
+            collapsed = {k: d for k, d in collapsed.items() if d.action == "skip"}
+            continue
+        started_key = key
+        _record_fire(tracker_path, key, slot, now)
+        # Keep the last-fire cache consistent with the row we just
+        # appended; otherwise the next tick would see a tracker-mtime
+        # mismatch and pay for a full JSONL rescan.
+        last_fire[key] = now
+        _write_last_fire_cache(
+            state_dir,
+            last_fire,
+            tracker_path,
+            tracker_path.parent / SESSION_TOKENS_FILENAME,
+        )
+        _emit_event(
+            log_dir,
+            kind="slot.fired",
+            source="cli:schedule_tick",
+            payload={
+                "slot_key": key,
+                "slot_type": slot.type.value,
+                "target_local": target.isoformat(),
+                "target_utc": _target_utc_iso(target),
+                "runner": slot.runner,
+                "pid_spawned": pid,
+                "run_id": run_id,
+                # Only when the slot is offered again: its earlier run for this target did not happen.
+                **({"attempt": attempt} if attempt > 1 else {}),
+            },
+        )
+        result.fired.append(key)
+        reported.release(key)  # a held re-offer that fired is settled
+    result.deferred.extend(to_fire)
+    _emit_skip_decisions(log_dir, collapsed, cand_index, result, reported=reported)
 
     reported.save(schedule)
     # A run that lost its wait for the lock (scout.run_queue) starts again on a tick that started nothing else.
-    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=winner_key is None)
+    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=started_key is None)
     return _finalize_tick(log_dir, result, started_at=started_at)
 
 

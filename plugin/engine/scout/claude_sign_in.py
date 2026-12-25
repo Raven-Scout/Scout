@@ -195,7 +195,7 @@ class ClaudeAIConnectors:
     def loaded(self) -> bool:
         return self.servers > 0 or self.tools > 0
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {"loaded": self.loaded, "servers": self.servers, "tools": self.tools}
 
     def describe(self) -> str:
@@ -222,7 +222,7 @@ class VerifyResult:
     message: str
     connectors: ClaudeAIConnectors | None = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
             "reason": self.reason,
@@ -336,7 +336,7 @@ class _CallOutput:
     result_error: bool
 
 
-def _message_text(row: dict) -> list[str]:
+def _message_text(row: dict[str, Any]) -> list[str]:
     msg = row.get("message")
     content = msg.get("content") if isinstance(msg, dict) else None
     if not isinstance(content, list):
@@ -457,8 +457,8 @@ class SignInEvent:
     kind: str
     url: str | None = None
 
-    def to_dict(self) -> dict:
-        d: dict = {"schema_version": SCHEMA_VERSION, "event": self.kind}
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "event": self.kind}
         if self.url:
             d["url"] = self.url
         return d
@@ -481,8 +481,8 @@ class SignInResult:
     status: claude_auth.AuthStatus
     verify: VerifyResult | None = None
 
-    def to_dict(self) -> dict:
-        d: dict = {
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "event": "done",
             "ok": self.ok,
@@ -934,7 +934,7 @@ def refused_result(store: claude_auth.TokenStore, refusal: LockRefusal, *, now: 
     return SignInResult(False, refusal.reason, refusal.message, claude_auth.status(store, now=now))
 
 
-def verify_document(status: claude_auth.AuthStatus, result: VerifyResult) -> dict:
+def verify_document(status: claude_auth.AuthStatus, result: VerifyResult) -> dict[str, Any]:
     """``scoutctl auth verify --json``."""
     return {"schema_version": SCHEMA_VERSION, "mode": status.mode} | result.to_dict() | {"status": status.to_dict()}
 
@@ -946,10 +946,10 @@ def clear_document(
     error: str | None = None,
     busy: bool = False,
     lock_failed: bool = False,
-) -> dict:
+) -> dict[str, Any]:
     """``scoutctl auth clear --json``. ``busy``: a sign-in is under way; ``lock_failed``: the lock
     file can't be used (``error`` names it). Either way nothing was touched."""
-    doc: dict = {"schema_version": SCHEMA_VERSION, "removed": removed}
+    doc: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "removed": removed}
     if busy:
         doc["busy"] = True
     if lock_failed:

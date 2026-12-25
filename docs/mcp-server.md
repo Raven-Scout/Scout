@@ -331,6 +331,12 @@ Running it again updates the engine and keeps the token and the inbox clone. Oth
   `~/.local/state/scout/mcp-server-<port>.json`, and `scoutctl bootstrap doctor` warns while a running
   server's engine isn't the vault's. To fix that, run the script again with `SCOUT_REF=v<the vault's
   version>`, or upgrade the vault when the server is the newer one.
+- **What is running:** `scoutctl mcp status` lists each server running on this Mac with its port, vault
+  and engine version, and whether that is the vault's engine now. `--json` prints the same for a program:
+  `servers`, each with an `engine_check` of `match`, `mismatch` (`fix` says what to do) or `unknown`
+  (`reason` says why), and `notes` on status files it couldn't read. It reads the files above, so it
+  never sees a token. It skips a file whose process is gone. A server started with `--accounts` writes no
+  such file and isn't listed.
 - **Stop it for now:** `launchctl bootout gui/$(id -u)/com.raven-scout.mcp`. Start it again by running
   the script again.
 - **Remove it:** `sh /tmp/scout-mcp-setup.sh --uninstall`, then `tailscale funnel --https=443 off`.

@@ -224,7 +224,7 @@ def test_wall_clock_age_never_reaps_only_awake_stall_does(
     last sample is past the 30 s ceiling and reaped. The old code reaped both,
     on the lock's age alone. The ceiling leaves a loaded runner 30 s between
     the two samples (#498)."""
-    pid = _detached("exec sleep 300")
+    pid = _detached("exec -a run-scout.sh sleep 300")
     holders.append(pid)
     _hold_lock(vault, pid, held_for_s=EIGHT_HOURS_S)
     # On Linux the awake clock is CLOCK_MONOTONIC, about the host's uptime, and
@@ -262,7 +262,7 @@ def test_wall_clock_age_never_reaps_only_awake_stall_does(
 def test_the_first_sample_of_a_holder_is_a_baseline(vault: Path, holders: list[int]) -> None:
     """With no earlier sample nothing is known about progress, so even a lock
     held for 8 h is not reaped on one look: the waiter records a baseline."""
-    pid = _detached("exec sleep 300")
+    pid = _detached("exec -a run-scout.sh sleep 300")
     holders.append(pid)
     _hold_lock(vault, pid, held_for_s=EIGHT_HOURS_S)
 
@@ -338,7 +338,7 @@ def test_a_holder_whose_only_sign_of_life_is_its_run_log_is_reaped(vault: Path, 
     writes it only when it exits, so a hung claude kept a "moving" log for ever. With no
     progress watcher's line for the holder (an older runner), the waiter samples CPU and the
     process list only."""
-    pid = _detached("exec sleep 300")
+    pid = _detached("exec -a run-scout.sh sleep 300")
     holders.append(pid)
     _hold_lock(vault, pid, held_for_s=EIGHT_HOURS_S)
     run_log = vault / ".scout-logs" / "scout-holder.log"

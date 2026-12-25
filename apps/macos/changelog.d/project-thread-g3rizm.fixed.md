@@ -1,0 +1,1 @@
+- **Snoozing an item again can be undone.** The new date replaces the old one, and Undo puts the old one back.
