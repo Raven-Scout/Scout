@@ -866,7 +866,6 @@ class ScoutConfig:
         values: Mapping[str, object],
         set_by_vault: Iterable[str],
         problems: Iterable[Problem],
-        wrong: Iterable[str],
     ):
         self.file = file
         self._values = dict(values)
@@ -874,7 +873,6 @@ class ScoutConfig:
         self._all_problems = tuple(problems)
         self.problems: tuple[Problem, ...] = _bounded(self._all_problems, file)
         """At most :data:`MAX_PROBLEMS`, for showing. A reader looking for its own uses :meth:`problems_in`."""
-        self._wrong = frozenset(wrong)
 
     def problems_in(self, *keys: str) -> tuple[Problem, ...]:
         """Every problem of these keys and what is under them (``kb_lint``, ``lab.max_open_proposals``), however
@@ -893,12 +891,14 @@ class ScoutConfig:
 
     def is_wrong(self, key: str) -> bool:
         """Whether the vault has something at ``key`` (or an alias of a setting), or at a section above it, that can't
-        be used. Ask this, not :attr:`problems`, when the default must not pass for what the owner wrote: that list is
-        for showing, and is cut at :data:`MAX_PROBLEMS`."""
+        be used. Ask this when the default must not pass for what the owner wrote: :attr:`problems` is cut, and
+        :meth:`problems_in` doesn't look at the sections above. (A key of the schema is shown as it is written, and no
+        other key is shown like one: :func:`_shown_key`.)"""
         if key not in _BY_ANY_KEY:
             raise UnknownSettingError(key)
         parts = key.split(".")
-        return any(".".join(parts[:n]) in self._wrong for n in range(1, len(parts) + 1))
+        here = {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
+        return any(problem.key in here for problem in self._all_problems)
 
     def from_vault(self, key: str) -> bool:
         """Whether the vault (or a ``SCOUT_USER_*`` variable) gave ``key`` a good value."""
@@ -973,10 +973,8 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
     """
     problems: list[Problem] = list(read_problems)
     found: dict[str, object] = {}  # canonical or alias key -> the good value written there
-    wrong: set[str] = set()  # every key a problem is about, as written
 
     def problem(key: str, message: str, setting: str = "") -> None:
-        wrong.add(key)
         problems.append(Problem(file, _shown_key(key), message, setting))
 
     def walk(node: Mapping[str, object], prefix: str) -> None:
@@ -1030,7 +1028,7 @@ def build(layer: Mapping[str, object], file: str, *, read_problems: Iterable[Pro
                 break
         else:
             values[setting.key] = copy.deepcopy(setting.default)
-    return ScoutConfig(file, values, set_by_vault, problems, wrong)
+    return ScoutConfig(file, values, set_by_vault, problems)
 
 
 # ----- one per process ------------------------------------------------------------------------------------------
