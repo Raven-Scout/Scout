@@ -52,7 +52,9 @@ EOF
 esac
 
 # The native Claude Code and uv installers both put binaries in ~/.local/bin,
-# which a fresh login shell may not have on PATH yet.
+# which a fresh login shell may not have on PATH yet. Setup puts the `scoutctl` command there
+# too, so remember whether the user's own PATH has it: if not, the closing text says how to add it.
+case ":$PATH:" in *":$HOME/.local/bin:"*) local_bin_on_path=1 ;; *) local_bin_on_path=0 ;; esac
 export PATH="$HOME/.local/bin:$PATH"
 # Then keep only absolute entries. A relative one (`.`, `./bin`, `node_modules/.bin`, or an empty
 # one, which also means the working directory) would let a claude, git, uv or python3 planted in
@@ -170,6 +172,18 @@ fi
 have claude || fail "Claude Code not found. Install it first: https://docs.claude.com/claude-code
        then run \`claude\` once to sign in, and re-run this installer."
 have git    || fail "git is required."
+# On Linux the schedule is a crontab block. Say so here: without `crontab`, setup would ask
+# every question and then stop halfway through creating the vault. --no-jobs schedules nothing.
+no_jobs=0
+for arg in "$@"; do [ "$arg" != "--no-jobs" ] || no_jobs=1; done
+if [ "$(uname -s)" = "Linux" ] && [ "$no_jobs" = 0 ] && ! have crontab; then
+  fail "cron is required: Scout's scheduled runs start from your crontab, and there is no \`crontab\` command.
+       Install it, make sure its service is running, then re-run this installer:
+         Debian, Ubuntu:  sudo apt install cron
+         Fedora, RHEL:    sudo dnf install cronie && sudo systemctl enable --now crond
+         Arch:            sudo pacman -S cronie && sudo systemctl enable --now cronie
+       To install without scheduled runs, pass --no-jobs."
+fi
 if ! have uv; then
   echo "uv not found — installing (https://docs.astral.sh/uv)…"
   [ "$CHECK_ONLY" = 1 ] || curl -fsSL https://astral.sh/uv/install.sh | sh
@@ -281,6 +295,11 @@ echo
 echo "✅ Scout plugin + engine installed."
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "   Prefer a Mac app? Download Scout.app from https://raven-scout.github.io/Scout/ — it adopts this install."
+fi
+if [ "$local_bin_on_path" = 0 ] && [ "$no_jobs" = 0 ]; then
+  echo "   Setup adds a \`scoutctl\` command in ~/.local/bin, which isn't on your PATH. To run it by name,"
+  echo "   add this line to your shell's startup file (~/.zshrc or ~/.bashrc) and open a new terminal:"
+  echo "     export PATH=\"\$HOME/.local/bin:\$PATH\""
 fi
 echo
 

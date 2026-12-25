@@ -55,7 +55,14 @@ PROTECTED = {"sandbox": "enforced", "integrity": "clean", "agent_runtime": "clau
 
 # (hours before NOW it finished, minutes it took, slot, runner, row fields). Oldest first, as the ledger is.
 RUNS: list[tuple[float, int, str, str, dict]] = [
-    (75, 6, "morning-briefing", "scout", {"outcome": "ok", "model": "sonnet", **PROTECTED}),
+    # Its first attempt crashed after two commits; the retry wrapper resumed it from them, once (#937).
+    (
+        75,
+        6,
+        "morning-briefing",
+        "scout",
+        {"outcome": "ok", "model": "sonnet", **PROTECTED, "resumed": True, "resume_commits": 2},
+    ),
     (
         70.5,
         90,
@@ -275,6 +282,14 @@ def test_the_fixture_carries_an_agy_run_with_denied_calls(tmp_path, monkeypatch)
     denied = next(f for f in doc["health"]["findings"] if f["id"] == "agent_runtime.denied_calls")
     assert denied["group"] == "guarded" and "3 tool calls denied" in denied["summary"]
     assert denied["log"] == f".scout-logs/{agy['log']}"
+
+
+def test_the_fixture_carries_a_resumed_run(tmp_path, monkeypatch):
+    doc = json.loads(_render(tmp_path, monkeypatch))
+    (resumed,) = [r for r in doc["runs"] if r["resumed"]]
+    assert resumed["resume_commits"] == 2 and resumed["outcome"] == "ok"
+    # Every other run was not resumed: false and null, never a count.
+    assert all(r["resume_commits"] is None for r in doc["runs"] if r is not resumed)
 
 
 def test_no_machine_or_vault_content_leaks(tmp_path, monkeypatch):

@@ -64,7 +64,24 @@ class _ScoutGroup(TyperGroup):
         return super().get_command(ctx, cmd_name)
 
 
-app = typer.Typer(
+class _ScoutctlApp(typer.Typer):
+    """The root app, which builds only the command group the command line names.
+
+    Typer builds every command's parser before it reads the arguments, about 50 ms for all of them, and an
+    agent's every ``scoutctl kb`` lookup is a fresh process. Only a call from the command line that starts with a
+    group's name is narrowed, in a copy: this app keeps every command, for whatever else reads it.
+    """
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        groups = [g for g in self.registered_groups if g.name is not None and [g.name] == sys.argv[1:2]]
+        if args or kwargs or len(groups) != 1:
+            return super().__call__(*args, **kwargs)
+        only = typer.Typer()
+        only.__dict__.update(self.__dict__, registered_groups=groups, registered_commands=[])
+        return only()
+
+
+app = _ScoutctlApp(
     name="scoutctl",
     help="Scout engine control CLI.",
     no_args_is_help=True,
@@ -283,7 +300,14 @@ def cli_sandbox_profile(
     except Exception as e:  # noqa: BLE001 - no adapter, no profile: the run is skipped, never run unprotected
         typer.echo(f"[scout:sandbox] failed: the {runtime!r} runtime's sandbox paths: {e}", err=True)
         raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
-    result = launch.prepare(paths.data_dir(vault), runtime_paths=runtime_paths, runtime_id=runtime_id, run_home=home)
+    data_dir = paths.data_dir(vault)
+    try:
+        for line in launch.settle_names(data_dir, env):  # before the view is built: it shows what is there
+            typer.echo(f"[scout:sandbox] {line}", err=True)
+    except Exception as e:  # noqa: BLE001 - as for the paths above: the run is skipped
+        typer.echo(f"[scout:sandbox] failed: {e}", err=True)
+        raise typer.Exit(launch.Prepared("failed", "").exit_code) from e
+    result = launch.prepare(data_dir, runtime_paths=runtime_paths, runtime_id=runtime_id, run_home=home)
     if result.profile:
         typer.echo(result.profile, nl=False)
     typer.echo(f"[scout:sandbox] {result.status}: {result.reason}", err=True)
@@ -334,6 +358,46 @@ def cli_sandbox_on() -> None:
 
     path = launch.set_switch(True)
     typer.echo(f"run sandbox: on (wrote {path})")
+
+
+@sandbox_app.command("linux-view")
+def cli_sandbox_linux_view(
+    value: str | None = typer.Argument(None, help="on | off. Without it: whether it is on."),
+) -> None:
+    """Give scheduled runs on Linux a restricted view of the disk with bubblewrap (off by default, and still a trial).
+
+    A run then sees the vault read-only but for its note folders, logs and a few files, and an almost empty home
+    folder. `scoutctl sandbox status` says whether it works here. No effect on macOS, which has its own sandbox. The
+    owner only: a scheduled or engine-launched run is refused (exit 2).
+    """
+    import os
+
+    from scout.sandbox import launch
+    from scout.scripts.privacy_migrate import headless_reason
+
+    if value is None:
+        typer.echo(f"linux view: {'on' if launch.linux_view_on() else 'off'}")
+        return
+    if value not in ("on", "off"):
+        typer.echo("linux view: say on or off", err=True)
+        raise typer.Exit(2)
+    why = headless_reason(os.environ)
+    if why:
+        typer.echo(f"refused: {why}. Only the owner may change this; nothing was changed.", err=True)
+        raise typer.Exit(2)
+    launch.set_linux_view(value == "on")
+    typer.echo(f"linux view: {value}, from the next scheduled run")
+
+
+@sandbox_app.command("exec", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
+def cli_sandbox_exec(
+    plan: str = typer.Option(..., "-p", help="The view plan `sandbox profile` or `broker profile` printed."),
+    command: list[str] = typer.Argument(..., help="The command to run in it."),
+) -> None:
+    """Become COMMAND inside a Linux view (claude-with-retry.sh runs each attempt this way). Exit 3: not started."""
+    from scout.sandbox import linux_view
+
+    raise typer.Exit(linux_view.main(["-p", plan, "--", *command]))
 
 
 @sandbox_app.command("note-reads")
@@ -447,11 +511,15 @@ def cli_sandbox_snapshot(
     The runners call it outside the sandbox before claude starts and keep the output in memory, then pipe it to
     `scoutctl sandbox verify` after claude exits. Exit 12 (and nothing on stdout) when it can't be taken.
     """
+    import os
+
     from scout import paths
     from scout.changes import run_commits
-    from scout.sandbox import integrity
+    from scout.sandbox import integrity, launch, linux_names
 
     data_dir = paths.data_dir(vault)
+    if launch.runs_get_linux_view(os.environ):
+        linux_names.start(data_dir, os.environ)
     try:
         snap = integrity.snapshot(data_dir)
         # What the changes map's run-commit ledger needs (scout.changes.run_commits): when, and every ref.
@@ -472,11 +540,14 @@ def cli_sandbox_verify(
 
     Exit 0 clean, 10 restored (a new commit on each changed branch, and the index), 11 a tag or the stash still
     holds a change (reported, not rewritten), 12 the check couldn't run. Paths go to stdout, never file content.
+    After a run in the Linux view, a `.claude/`, `.mcp.json` or repository it left in a note folder is moved out too
+    (exit 10).
     """
+    import os
     import sys
 
     from scout import paths
-    from scout.sandbox import integrity
+    from scout.sandbox import integrity, launch, linux_names
 
     data_dir = paths.data_dir(vault)
     try:
@@ -520,6 +591,13 @@ def cli_sandbox_verify(
                 f"changes map: {cause}, so {made} this run made {agree(recorded.commits, 'was', 'were')} "
                 f"worked out from git (best effort){extra}"
             )
+    if launch.runs_get_linux_view(os.environ):
+        try:
+            result.add_names([moved.line() for moved in linux_names.after_run(data_dir, os.environ)])
+        except Exception as e:  # noqa: BLE001 - what the run left can't be judged: never a clean result
+            typer.echo(f"integrity check: couldn't look for what the run left in the note folders: {e}")
+            if result.status == "clean":
+                result = integrity.Result("error", reason="the note folders couldn't be checked")
     for line in result.lines():
         typer.echo(line)
     raise typer.Exit(result.exit_code)
@@ -536,13 +614,22 @@ def cli_sandbox_replay(
         "--brokers",
         help="Judge against the profile the run brokers tighten (Phase 1d); say what replaces each refused call.",
     ),
+    platform: str = typer.Option(
+        "macos", "--platform", help="linux: also count what the Linux view would refuse and macOS wouldn't."
+    ),
 ) -> None:
     """Read-only: which tool calls of past scheduled runs the sandbox would refuse. Prints counts and forms only."""
     import json
 
     from scout.sandbox import replay
 
-    report = replay.replay(Path(transcripts).expanduser(), Path(vault).expanduser(), limit=limit, brokers=brokers)
+    if platform not in ("macos", "linux"):
+        typer.echo("--platform: say macos or linux", err=True)
+        raise typer.Exit(2)
+    report = replay.replay(
+        Path(transcripts).expanduser(), Path(vault).expanduser(), limit=limit, brokers=brokers,
+        linux=platform == "linux",
+    )  # fmt: skip
     typer.echo(json.dumps(report, indent=2) if as_json else replay.format_report(report))
 
 
@@ -3326,7 +3413,7 @@ def kb_structure(
     as_json: bool = typer.Option(False, "--json", help="Print the table (or, with --next, the target) as JSON."),
     repo: Path | None = _REPO,
 ) -> None:
-    """Check each project folder against the KB page standard. Report-only: exit 0, or 20 on a bad setting.
+    """Check each project folder against the KB page standard. Report-only: exit 0, or 20 on an unusable setting.
 
     Loose files, odd subfolders, front-page size, required sections, run
     narration, `as_of` and staleness; worst first. A private front page shows
@@ -3930,6 +4017,17 @@ def mcp_check_accounts(
         print(f"  {account}: person={tag} is {subject}{' (revoked)' if gone else ''}")
     for grant in grants:
         print(f"  {grant.who} ({grant.vault}): {_mcp_view_line(grant)}")
+
+
+@mcp_app.command("status")
+def mcp_status(as_json: bool = typer.Option(False, "--json", help="Print the servers as versioned JSON.")) -> None:
+    """List the MCP servers running on this machine: port, vault, engine, and whether that is the vault's engine."""
+    import json
+
+    from scout import mcp_handshake
+
+    report = mcp_handshake.running_servers(Path.home())
+    print(json.dumps(report, indent=2) if as_json else mcp_handshake.running_text(report))
 
 
 @mcp_app.command("token")
@@ -4594,7 +4692,7 @@ def _register_connectors() -> None:
     @connectors_app.command("probe-registry")
     def cli_connectors_probe_registry(
         json_out: bool = typer.Option(
-            False, "--json", help="Emit the merged registry as JSON (consumed by /scout-setup)."
+            False, "--json", help="Emit the merged registry as JSON (the connectors setup looks for, and how)."
         ),
     ) -> None:
         """Print the connector probe registry: shipped union the ~/Scout overlay.
@@ -5650,6 +5748,32 @@ def cli_run_failure_judge(
     typer.echo(f"line={verdict.line or ''}")
 
 
+@run_failure_app.command("limit")
+def cli_run_failure_limit(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The run's exit code."),
+    started: int = typer.Option(0, "--started", help="When the run started, epoch seconds."),
+    name: str = typer.Option("", "--name", help="The --name the runner gave claude for this run."),
+) -> None:
+    """Whether a failed claude-code run hit a Claude limit, so that later runs wait.
+
+    rate-limit-detect.sh calls this after a failed run; never by hand. Prints `limited=` (1 or 0), `resets_at=` (UTC,
+    empty when the limit's own line names no time this can read) and `line=`. See scout/run_failure.py.
+    """
+    from datetime import UTC, datetime
+
+    from scout import run_failure
+    from scout.scripts.rate_limit_reset import find_reset
+
+    line = run_failure.limit_line(vault, log, exit_code=exit_code, name=name, started=started)
+    # Read off that line alone: another "limit resets 3pm" in the log may be anybody's.
+    reset = find_reset(line, now=datetime.now(UTC)) if line else None
+    typer.echo(f"limited={int(line is not None)}")
+    typer.echo(f"resets_at={reset.strftime('%Y-%m-%dT%H:%M:%SZ') if reset else ''}")
+    typer.echo(f"line={line or ''}")
+
+
 @run_failure_app.command("class")
 def cli_run_failure_class(
     vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
@@ -5665,6 +5789,90 @@ def cli_run_failure_class(
     typer.echo(
         run_failure.recorded_or_judged(vault, log, exit_code=exit_code, started=started, name=name, runtime=runtime)
     )
+
+
+@run_failure_app.command("resume")
+def cli_run_failure_resume(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    started: int = typer.Option(..., "--started", help="When the run's first attempt started, epoch seconds."),
+    exit_code: int = typer.Option(..., "--exit-code", help="The failed attempt's exit code."),
+    failure_class: str = typer.Option(..., "--class", help="`run-failure judge`'s class for the attempt."),
+    why: str = typer.Option(..., "--why", help="`run-failure judge`'s why for the attempt."),
+    retry: int = typer.Option(0, "--retry", help="`run-failure judge`'s retry (1 or 0)."),
+    max_attempts: int = typer.Option(..., "--max-attempts", help="The wrapper's cap on attempts."),
+    resumed: int = typer.Option(0, "--resumed", help="How often the run was resumed already."),
+    broker_run: str = typer.Option("", "--broker-run", help="The run's broker run (its folder's name), if it has one."),
+    off: bool = typer.Option(False, "--off", help="Resuming is off (SCOUT_RETRY_RESUME=0)."),
+) -> None:
+    """Whether a failed attempt's run is resumed from its commits (#937); see scout/run_resume.py.
+
+    claude-with-retry.sh calls this after `run-failure judge`; never by hand. Records nothing. Prints `action=`
+    (resume, stop or none), `reason=`, `commits=` (empty when they couldn't be counted), `exact=` (1: the broker's
+    record names them; 0: the commits that landed while the run ran), `since=` (the full sha `scoutctl kb delta
+    --since` takes to show them, or empty), `shas=` (at most 30 short shas, oldest first) and `why=` lines.
+    """
+    from scout import run_resume
+    from scout.run_failure import Verdict
+
+    found = run_resume.run_commits(vault, started, broker_run)
+    commits = None if found is None else len(found.shas)
+    d = run_resume.decide(
+        Verdict(failure_class, retry == 1, why),
+        exit_code=exit_code,
+        commits=commits,
+        resumed=resumed,
+        max_attempts=max_attempts,
+        exact=found is not None and found.exact,
+        enabled=not off,
+    )
+    listed = found is not None and d.action is not run_resume.Action.NONE
+    typer.echo(f"action={d.action}")
+    typer.echo(f"reason={d.reason}")
+    typer.echo(f"commits={'' if commits is None else min(commits, run_resume.MAX_COMMIT_COUNT)}")
+    typer.echo(f"exact={1 if found is not None and found.exact else 0}")
+    typer.echo(f"since={run_resume.since_of(vault, found) if listed and found is not None else ''}")
+    shas = found.shas[: run_resume.MAX_LISTED_COMMITS] if listed and found is not None else ()
+    typer.echo(f"shas={' '.join(s[:12] for s in shas)}")
+    typer.echo(f"why={d.why}")
+
+
+@run_failure_app.command("resume-record")
+def cli_run_failure_resume_record(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    event: str = typer.Option(..., "--event", help="resume (as the resumed attempt starts) or stop."),
+    failure_class: str = typer.Option(..., "--class", help="The failed attempt's class."),
+    why: str = typer.Option(..., "--why", help="The failed attempt's why."),
+    attempt: int = typer.Option(..., "--attempt", help="The failed attempt's number."),
+    commits: int = typer.Option(..., "--commits", help="The run's commits."),
+) -> None:
+    """Record a resume or a stop: run-events.jsonl's `resume` step, and for a resume the record run-outcome.sh reads
+    (`run-failure resumed`). claude-with-retry.sh calls this; never by hand. Exit 2 for an unknown event, 1 when
+    nothing could be written."""
+    from scout import run_resume
+
+    if event not in ("resume", "stop"):
+        typer.echo(f"--event must be resume or stop: {event!r}", err=True)
+        raise typer.Exit(2)
+    kept = event != "resume" or run_resume.remember(vault, log, commits)
+    rows = run_resume.record(vault, event=event, failure_class=failure_class, why=why, attempt=attempt, commits=commits)
+    if not (kept and rows):
+        raise typer.Exit(1)
+
+
+@run_failure_app.command("resumed")
+def cli_run_failure_resumed(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    log: Path = typer.Option(..., "--log", help="The run log."),
+    started: int = typer.Option(..., "--started", help="When the run started, epoch seconds."),
+) -> None:
+    """Print how many commits the retry wrapper resumed this run from, by its own record; nothing when it wasn't
+    resumed. For run-outcome.sh's ledger row."""
+    from scout import run_resume
+
+    n = run_resume.recalled(vault, log, started=started)
+    if n is not None:
+        typer.echo(str(n))
 
 
 def _register_agent_runtime() -> None:
@@ -7405,7 +7613,7 @@ def _register_bootstrap() -> None:
         captures stdout still gets a clean report.
 
         Text-mode first line keeps the pre-E3 verbs (installed/upgraded/
-        migrated) so commands/scout-setup.md, commands/scout-update.md, and
+        migrated) so commands/scout-update.md and
         tests/unit/test_cli_surface.py keep parsing/asserting the same lines.
         migrate-legacy also keeps its pre-E3 quirks — a "snapshots recorded"
         line, and backups on stdout rather than stderr — for the same reason.
@@ -7492,7 +7700,7 @@ def _register_bootstrap() -> None:
         skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
-        # Per-connector inputs collected by /scout-setup. Mirroring the
+        # Per-connector inputs collected by setup. Mirroring the
         # migrate-legacy flags keeps the two entrypoints symmetric and
         # ensures cat-1b runners get rendered with the user's real
         # claude_bin / Slack ID / etc. instead of falling back to the
@@ -7570,7 +7778,7 @@ def _register_bootstrap() -> None:
         vault = _paths.data_dir()
         cfg_path = vault / "scout-config.yaml"
         if not cfg_path.exists():
-            msg = f"no vault at {vault} — run /scout-setup"
+            msg = f"no vault at {vault} — {_paths.SETUP_HINT}"
             _emit(
                 result_dict(action=AutoAction.REFUSED, vault=vault, plugin_version=__version__, result=None, error=msg),
                 json_out=json_out,
@@ -8238,10 +8446,11 @@ def _vault_bootstrap_config(vault: Path, *, plugin_root: Path | None = None) -> 
     import yaml as _yaml
 
     from scout import __version__
+    from scout.paths import SETUP_HINT
     from scout.scripts.bootstrap import config_from_vault
 
     if not (vault / "scout-config.yaml").exists():
-        typer.echo(f"no vault at {vault} — run /scout-setup", err=True)
+        typer.echo(f"no vault at {vault} — {SETUP_HINT}", err=True)
         raise typer.Exit(code=2)
     try:
         return config_from_vault(
@@ -9899,6 +10108,32 @@ def _register_inbox() -> None:
             body["reason"] = reason
         _propose("note_edit", body, inbox, push, as_json)
 
+    @propose_app.command("document")
+    def cli_inbox_propose_document(
+        document: str = typer.Option(..., "--document", help="Its own id: lower-case letters, digits and hyphens."),
+        title: str = typer.Option(..., "--title", help="Its title (one line)."),
+        revision: int = typer.Option(..., "--revision", help="Its revision number, higher each time it changes."),
+        text_file: Path = typer.Option(
+            ..., "--text-file", help="The document as Markdown, up to 100,000 characters ('-' for stdin)."
+        ),
+        url: str | None = typer.Option(None, "--url", help="Its web address."),
+        inbox: Path | None = inbox_opt,
+        push: bool = push_opt,
+        as_json: bool = json_opt,
+    ) -> None:
+        """Propose a copy of a whole document. Accepted, it is one note; a higher revision of it replaces that note."""
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            data = typer.get_binary_stream("stdin").read() if str(text_file) == "-" else text_file.read_bytes()
+            text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            _fail(RepoSyncError("bad_arguments", f"refused: {text_file} isn't readable UTF-8 text ({e})"), as_json)
+        body: dict[str, object] = {"document": document, "title": title, "revision": revision, "text": text}
+        if url is not None:
+            body["url"] = url
+        _propose("document", body, inbox, push, as_json)
+
     @inbox_app.command("pull")
     def cli_inbox_pull(
         delegate: str | None = typer.Argument(None, help="One delegate id. Omit with --all."),
@@ -10065,12 +10300,13 @@ def _register_inbox() -> None:
     # ----- inbox review (#550 V4b2): the owner reads, accepts, rejects and promotes agents' text -----------------
 
     review_app = typer.Typer(
-        help="What agents proposed that waits for you: observations and held comments (the owner only).",
+        help="What agents proposed that waits for you: observations, documents, note edits and held comments (the "
+        "owner only).",
         invoke_without_command=True,
     )
     inbox_app.add_typer(review_app, name="review")
 
-    def _show_item(item: object) -> None:
+    def _show_item(item: object, *, whole: bool = True) -> None:
         from scout.delegate_review import Item, shown
 
         assert isinstance(item, Item)
@@ -10088,8 +10324,12 @@ def _register_inbox() -> None:
             typer.echo(f"  who reads the note now: {readers_text(item.audience)}")
         if item.look_alikes:
             typer.echo(f"  LOOK-ALIKE WORDS (mixed or other scripts): {', '.join(map(shown, item.look_alikes))}")
-        for line in item.text.split("\n"):
+        lines = item.text.split("\n")
+        cut = None if whole or item.kind != "document" else 40  # the list shows a long document's start
+        for line in lines[:cut]:
             typer.echo(f"  | {line}")
+        if cut is not None and len(lines) > cut:
+            typer.echo(f"  ({count(len(lines) - cut, 'more line')}; accept shows the whole document first)")
 
     def _typed(ulid: str, confirm: str | None, what: str, name: str = "ULID") -> str | None:
         """--confirm, or the ULID (or another ``name``) typed at a terminal; never a bare flag."""
@@ -10145,7 +10385,7 @@ def _register_inbox() -> None:
             typer.echo("Nothing waits for review.")
             return
         for item in items:
-            _show_item(item)
+            _show_item(item, whole=False)
             typer.echo("")
         if items:
             typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
@@ -10191,10 +10431,11 @@ def _register_inbox() -> None:
         confirm: str | None = typer.Option(None, "--confirm", help="The ULID again, to confirm without a terminal."),
         as_json: bool = json_opt,
     ) -> None:
-        """Write an observation into knowledge-base/from-agents/, a note edit into its note, or a held comment into
-        today's file.
+        """Write an observation or a document into knowledge-base/from-agents/, a note edit into its note, or a held
+        comment into today's file.
 
         Runs read it from then on. An observation stays private and hidden from every delegate until you promote it.
+        A document does too, and can't be promoted; accepting a later revision replaces its note.
         A note edit keeps the note's own label, so whoever reads that note reads the change.
         """
         from scout import delegate_review

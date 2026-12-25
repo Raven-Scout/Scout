@@ -464,7 +464,8 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} Dreaming run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
+        if SCOUT_RUN_NAME="$RUN_NAME" SCOUT_RUN_STARTED="$START_TIME" \
+            "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi

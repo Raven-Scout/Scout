@@ -133,7 +133,7 @@ def test_every_key_is_always_present(tmp_path):
         "outcome", "failure_class", "skip_reason", "resets_at", "sandbox", "sandbox_source", "integrity",
         "agent_runtime", "model", "denied_actions", "brain_sha256", "brain_bytes", "plugin_version",
         "brain_reads", "sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers", "log",
-        "commits_in_window", "newest_commit",
+        "commits_in_window", "newest_commit", "resumed", "resume_commits",
     }  # fmt: skip
 
 

@@ -69,9 +69,36 @@ RUN_TIMEOUT_PATTERN = r"^=== Scout run timeout: "
 RUN_TIMEOUT_EXIT = 124
 # claude's cap message, or the line `scoutctl budget record-attempt` writes when the run's money is spent (#561).
 BUDGET_PATTERN = r"^(Error: )?Exceeded USD budget|^(=== )?budget spent.{0,8}no retry"
-# Claude Code's quota message names its own reset ("You've hit your weekly limit · resets Oct 13 at 2pm"). Keyed on
-# the reset, not the wording. It lifts hours later: a backoff of seconds would retry into the same limit.
-USAGE_LIMIT_PATTERN = r"limit.{0,20}resets"
+# The limits on the account or the API that Claude Code reports, each as it opens one of its own lines (2.1.357, and
+# older wordings): a line that only mentions a limit, a 429 or a capacity is somebody else's (a connector, a note, a
+# hook) and pauses nothing. Not here, because waiting can't help: a request, prompt or context that is too large, and
+# a model the plan needs usage credits for. rate-limit-detect.sh falls back on the same string when the engine can't
+# answer (a test keeps them equal), so it is written in what Python and `grep -E` share: ASCII, no \d, \b or (?:.
+LIMIT_PATTERN = (
+    r"^(API Error: |Error: )?("
+    r"You(.{1,3}ve| have) (hit|reached) your .{0,60}(limit|budget)"
+    r"|You.{1,3}re (now )?out of (extra usage|usage credits)|Your organization is out of usage credits"
+    r"|The organization you.{1,3}re using is out of usage credits"
+    r"|Usage credits ran out|Credit balance (is )?too low"
+    r"|(Claude (AI )?)?usage limit reached"
+    r"|((Claude|AI|Opus|Sonnet|Haiku|Fable|[0-9]+-hour|weekly|daily|monthly|session|spend|usage) ){0,3}"
+    r"limit reached.{1,6}resets"
+    r"|Usage is paused for your organization|This request exceeds your .{1,20} budget"
+    r"|Server is temporarily limiting requests|Request rejected \(429\)"
+    r"|(Claude|Opus|Sonnet|Haiku|Fable)[A-Za-z0-9. ]{0,20} is experiencing high load)"
+    r"|^(API )?Error: (Repeated )?(429|529)([^0-9]|$)"
+    r"|^API Error: .{0,80}(overloaded|too many requests|rate.?limit|throttl|at capacity)"
+    r"|^API Error: .{0,120}(reached your specified .{0,20}usage limits|credit balance is too low)"
+)
+# One of those lines that names its own reset ("You've hit your weekly limit · resets Oct 13 at 2pm"). It lifts hours
+# later: a backoff of seconds would retry into the same limit.
+USAGE_LIMIT_PATTERN = (
+    r"^(API Error: |Error: )?("
+    r"You(.{1,3}ve| have) (hit|reached) your .{0,60}(limit|budget)"
+    r"|You.{1,3}re (now )?out of (extra usage|usage credits)"
+    r"|((Claude|AI|Opus|Sonnet|Haiku|Fable|[0-9]+-hour|weekly|daily|monthly|session|spend|usage) ){0,3}limit reached"
+    r").{1,20}resets"
+)
 OVERLOADED_PATTERN = r"529 Overloaded"
 # What a fresh attempt can get past: a dropped or refused connection, a name that didn't resolve, a host that slept,
 # the API's own "usually temporary" 500 (the trailing space keeps "5000…" out). `.` in Can.t is the apostrophe.
@@ -88,7 +115,15 @@ NETWORK_SEEN_PATTERN = (
     r"|socket connection was closed unexpectedly|Stream idle timeout|Connection closed mid-response"
 )
 GIT_LOCK_PATTERN = r"index\.lock|HEAD\.lock"
-RATE_LIMIT_PATTERN = (
+# What no further session can get past, the CLI's own words: the turn cap, a prompt over the model's window, a model
+# that doesn't exist or isn't open to the account (an account out of credit is a limit: LIMIT_PATTERN). Named only
+# (``unknown``, no retry, as before), so that a run with commits isn't resumed into it (scout.run_resume).
+PERMANENT_PATTERN = (
+    r"Reached max turns|prompt is too long|issue with the selected model"
+    r"|not_found_error.{0,80}\bmodel\b"
+)
+# Another runtime's CLI words its limits its own way. Its adapter names the ones it knows; this only labels the rest.
+OTHER_RATE_LIMIT_PATTERN = (
     r"rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit"
 )
 
@@ -148,14 +183,26 @@ def claude_rules() -> tuple[Rule, ...]:
         Rule("network", True, "edge_challenge", EDGE_CHALLENGE_PATTERN),
         Rule("rate_limited", True, "overloaded", OVERLOADED_PATTERN),
         Rule("network", True, "network", NETWORK_RETRY_PATTERN),
+        _LIMIT_RULE,
         *_NAMED_ONLY,
+        _PERMANENT_RULE,
     )
 
 
 _NAMED_ONLY = (
     Rule("network", False, "not_retryable", NETWORK_SEEN_PATTERN, ignore_case=True),
     Rule("git_lock", False, "not_retryable", GIT_LOCK_PATTERN, ignore_case=True),
-    Rule("rate_limited", False, "not_retryable", RATE_LIMIT_PATTERN, ignore_case=True),
+)
+# Before the two above: it opens one of the CLI's own lines, and they are words in any line.
+_LIMIT_RULE = Rule(
+    "rate_limited", False, "not_retryable", LIMIT_PATTERN, ignore_case=True, unless=NETWORK_RETRY_PATTERN
+)
+# Last in every list: it names only what nothing before it does, so no verdict moves.
+_PERMANENT_RULE = Rule("unknown", False, "permanent", PERMANENT_PATTERN, ignore_case=True)
+_OTHER_NAMED_ONLY = (
+    *_NAMED_ONLY,
+    Rule("rate_limited", False, "not_retryable", OTHER_RATE_LIMIT_PATTERN, ignore_case=True),
+    _PERMANENT_RULE,
 )
 _UNKNOWN = Verdict("unknown", False, "not_retryable")
 # The engine didn't answer when the attempt failed, so it was neither named nor retried. run-outcome.sh writes the same
@@ -191,9 +238,10 @@ def _judge_other_runtime(runtime: str, lines: Sequence[str], exit_code: int) -> 
     if failure.kind is FailureKind.TRANSIENT:
         return Verdict("network", True, "network", (failure.detail or "")[:300] or None)
     if failure.kind is FailureKind.AUTH:
-        return _UNKNOWN
+        # Still unknown and not retried; the why says the CLI couldn't sign in, so that it isn't resumed either.
+        return Verdict("unknown", False, "runtime_login", (failure.detail or "")[:300] or None)
     # Not its stream-json events (lines that open with "{"): they carry the model's text.
-    return _first(_NAMED_ONLY, [ln for ln in lines if not ln.lstrip().startswith("{")], exit_code) or _UNKNOWN
+    return _first(_OTHER_NAMED_ONLY, [ln for ln in lines if not ln.lstrip().startswith("{")], exit_code) or _UNKNOWN
 
 
 # The only classes a run on a local model keeps: Scout's own stops and caps, and a git lock.
@@ -257,7 +305,8 @@ RETRY_BANNER = "=== Claude retry attempt "
 # is written once the last session has exited, so no session's output comes after it.
 _ENDING_RE = re.compile(
     r"^=== (?:(?P<why>Authentication failure \(HTTP 401/403\)|Claude usage limit|Budget spent|Engine gave no answer"
-    r"|Failure not classified as transient) \u2014 no retry \(exit (?P<code>\d+)\)"
+    r"|Failure not classified as transient|Resumed once already|No resume prompt)"
+    r" \u2014 no retry \(exit (?P<code>\d+)\)"
     r"|Retry exhausted: \d+ attempts, last exit (?P<last>\d+)) ===$"
 )
 
@@ -369,6 +418,12 @@ def _tail(lines: list[str]) -> list[str]:
     return lines[first:]
 
 
+def _last_attempt(lines: list[str]) -> list[str]:
+    """The lines after the last retry banner; all of them when there was no retry."""
+    banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)
+    return lines if banner is None else lines[banner + 1 :]
+
+
 def _ending(lines: list[str], exit_code: int) -> str:
     """Why the wrapper gave up, from the last line it ends a run with, or "". Only the last one, with the run's exit
     code: one a session printed comes before the wrapper's own."""
@@ -408,8 +463,7 @@ def judge_attempt(
             and (ending.startswith("Authentication failure") if ending else rejected.find(lines, exit_code))
         ):
             return Verdict(rejected.failure_class, rejected.retry, rejected.why)
-        banner = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith(RETRY_BANNER)), None)
-        lines = lines if banner is None else lines[banner + 1 :]
+        lines = _last_attempt(lines)
         if ending.startswith("Engine gave no answer"):
             # The run stopped because nobody could say whether a retry would help. A cause that stands by itself (a
             # usage limit, the budget) is still named; one a retry might have got past isn't what ended this run.
@@ -418,6 +472,20 @@ def judge_attempt(
                 return Verdict(ENGINE_UNREACHABLE, False, "no_engine", verdict.line)
             return verdict
     return judge(_tail(lines), exit_code, runtime=runtime, login_refresh=login_refresh, budget_spent=budget_spent)
+
+
+def limit_line(vault: Path, log: Path, *, exit_code: int, name: str = "", started: int = 0) -> str | None:
+    """Claude Code's own line for a limit in a failed claude-code run's last attempt, or None when there is none.
+
+    ``rate-limit-detect.sh`` asks (``scoutctl run-failure limit``), and a line pauses the later runs. The rules are the
+    ledger's, but nothing beside the limit hides it: the ledger may name the run for a spent budget or a dropped
+    connection, and the limit is there for the next run all the same."""
+    if exit_code == 0:
+        return None
+    lines = own_lines(read_attempt(log), last_messages(vault, name, started=started))
+    limits = [r for r in claude_rules() if r.pattern in (USAGE_LIMIT_PATTERN, LIMIT_PATTERN)]
+    found = _first(limits, _tail(_last_attempt(lines)), exit_code)
+    return found.line if found else None
 
 
 # --- the wrapper's verdict, for the recorder --------------------------------------------------------------------------

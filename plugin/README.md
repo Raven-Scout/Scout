@@ -7,7 +7,7 @@
   <br><sub>A real run, sped up: Claude Code on a demo vault of invented data, with its connectors stubbed.</sub>
 </p>
 
-Scout runs unattended as scheduled [Claude Code](https://claude.com/claude-code) sessions. It reads Slack, Calendar, Gmail, Linear, GitHub, and meeting transcripts; cross-checks every finding against the others; and each morning hands you a short list of what actually needs you, with each item's sources kept in a note. What you get is a persistent, interlinked knowledge base you can browse in Obsidian, and a daily action list you can trust *because you can see its work*.
+Scout runs unattended as scheduled [Claude Code](https://claude.com/claude-code) sessions. It reads Slack, Calendar, Gmail, Linear, GitHub, and meeting transcripts; cross-checks every finding against the others; and each morning hands you a short list of what actually needs you, with a note behind each item that says where it came from. What you get is a persistent, interlinked knowledge base you can browse in Obsidian, and a daily action list you can trust *because you can see its work*.
 
 You shouldn't have to manually reconcile what happened across seven tools yesterday, what's still pending from last week, or what changed while you were in meetings. Scout does it — and when your tools disagree, it records both sides and asks you instead of quietly picking one.
 
@@ -24,15 +24,15 @@ Most assistants summarize. Scout corroborates — and that's the difference betw
 
 ## Scout runs — and improves — itself
 
-Most "AI memory" tools are static: they store what you tell them and answer when asked. Scout is the opposite — a system that operates and improves *on its own*, between your check-ins. This is the part other tools don't have, and it's why Scout gets **more reliable the longer it runs.**
+Most "AI memory" tools are static: they store what you tell them and answer when asked. Scout is the opposite — a system that operates and improves *on its own*, between your check-ins. It also keeps a log of its mistakes, so you can see what it gets wrong. That log doesn't show yet that it makes fewer: [the published figures](https://raven-scout.github.io/Scout/writing/mistake-log-analysis.html) say its own reviews caught 83% of the logged mistakes in October 2026, that the author caught 9 of the 13 logged in November up to the 22nd, and that about a third of its fixes didn't hold.
 
 ### It keeps a model of its own mistakes
 
-When Scout gets something wrong and you flag it (a 👎 or a one-line correction on its summary), it records a numbered **mistake pattern**: the error type, the root cause, and the fix. Patterns track recurrence — and if one marked "fixed" happens again, it's flagged as a **regression** so it can't quietly rot. The fix is written back into Scout's own instructions, so that whole *class* of error gets rarer over time. (The author's live vault carries 100+ logged patterns.) This isn't a bug tracker; it's a self-model that makes Scout monotonically more reliable.
+When Scout gets something wrong and you flag it (a 👎 or a one-line correction on its summary), it records a numbered **mistake pattern**: the error type, the root cause, and the fix. Patterns track recurrence — and if one marked "fixed" happens again, it's flagged as a **regression** so it can't quietly rot. The fix is written back into Scout's own instructions, and Scout watches whether the mistake comes back. (The author's log held 297 entries by late November 2026.)
 
 ### It rewrites its own instructions — in the open
 
-Scout doesn't wait for a maintainer to ship an update. Its nightly **Dreaming** session edits its own skill files directly, larger changes included: each change is tested against how much you engage with Scout before and after it, shown in the Mac app's **Changes** tab, and can be undone from there. Only a governance change (one to what Scout may do on its own) waits for your OK, in the same tab. Every change is a separate git commit you can read and `git revert` — so the safety model is *transparency + reversibility*, not a checkpoint on every step. (Scout once proposed retiring its own approval gate because it was causing missed-update regressions; the author reviewed the proposal and approved it.)
+Scout doesn't wait for a maintainer to ship an update. Its nightly **Dreaming** session edits its own skill files directly, larger changes included. Changes go live at once. For the ones a run makes, Scout compares how much you engage with it in the two weeks before and after, and shows the result in the Mac app's **Changes** tab, where you can undo them. Scout is told to wait for your OK, in the same tab, before a governance change (one to what it may do on its own), and flags one made without it. Every change is a separate git commit you can read and `git revert` — so the safety model is *transparency + reversibility*, not a checkpoint on every step. (Scout once proposed retiring its own approval gate because it was causing missed-update regressions; the author reviewed the proposal and approved it.)
 
 ### It drives its own roadmap
 
@@ -42,15 +42,15 @@ Scout keeps a **Wishlist** of improvements and works it down on its own — pick
 
 The **Research Lab** lets Scout expand its own knowledge between briefings — working research threads you approve, answering your comments on them, proposing new threads where entities are stale or thin, then digging via web search, docs, and your tools. Leave a note anywhere in the vault (an inline `//==<< … >>==//` comment) and the next run picks it up and prioritizes it.
 
-### It asks you — sparingly — for what only you know
+### It tells you what it can't settle
 
-Scout can't see everything from your tools, so it occasionally surfaces a **targeted, low-stakes question** to fill a gap (always with a link and a one-line gist — never a notification firehose). Your answer is routed into the knowledge graph, and the same question is never asked twice.
+Scout can't see everything from your tools. When two sources disagree, or a claim needs you to confirm it, the question goes into your **review queue**, and the morning summary says how many are waiting.
 
 ### It refuses to guess about people
 
-The most dangerous edit a knowledge system can make is mistaking one person for another. Scout **won't** merge, split, or rename a person on a single source — uncertain claims go to a **review queue** for you to confirm, rather than silently corrupting the graph.
+The most dangerous edit a knowledge system can make is mistaking one person for another. Scout is told never to merge, split, or rename a person on a single source — uncertain claims go to a **review queue** for you to confirm, rather than silently corrupting the graph.
 
-Underneath all of it: **everything is git.** An ontology-validated knowledge graph (≈140 entities and ≈950 relationships in the author's live vault) with one commit per run — `briefing […]`, `consolidation […]`, `dreaming […]`, `research […]` — 800+ committed sessions and counting. The history *is* the system's memory of its own evolution: you can trace exactly what Scout changed, when, and why, and undo any of it.
+Underneath all of it: **everything is git.** A knowledge graph of typed people, projects and tasks, with its history in git: `briefing […]`, `consolidation […]`, `dreaming […]`, `research […]`. A run may make several commits, or none when nothing changed. The history *is* the system's memory of its own evolution: you can trace exactly what Scout changed, when, and why, and undo any of it.
 
 ## Install
 
@@ -60,13 +60,13 @@ Underneath all of it: **everything is git.** An ontology-validated knowledge gra
 
 | You need | Why | How |
 |---|---|---|
-| **A Mac** (the [Mac app](https://github.com/Raven-Scout/Scout) needs macOS 15.7 or later; Linux works for the engine; there is no Windows support) | Scheduled runs use launchd; the Mac app is macOS-only | — |
-| **A paid Claude plan** — Max recommended | Every scheduled run is a Claude Code session on Opus (~$2.50–$5 each, ~8 runs on a weekday) | [claude.com/pricing](https://claude.com/pricing) |
+| **A Mac** (the [Mac app](https://github.com/Raven-Scout/Scout) needs macOS 15.7 or later; Linux works for the engine; there is no Windows support) | Scheduled runs use launchd on a Mac and cron on Linux; the Mac app is macOS-only | On Linux, install cron if there is no `crontab` command (Debian, Ubuntu: `sudo apt install cron`; Fedora, Arch: the `cronie` package) and make sure its service is running |
+| **A paid Claude plan** — Max recommended | Every run is a Claude Code session, on Opus unless you pick another model (~$2.50–$5 each by Scout's estimate; ~8 scheduled runs on a weekday, plus a few extra when the budget allows) | [claude.com/pricing](https://claude.com/pricing) |
 | **Claude Code, installed and signed in** | Scout runs as headless `claude -p` sessions under your login | [Install Claude Code](https://docs.claude.com/claude-code), then run `claude` once in Terminal to sign in |
 | **Your tools connected on claude.ai** | Scout reads Slack, Gmail, Calendar, Linear, Granola, Drive through claude.ai connectors | [claude.ai/settings/connectors](https://claude.ai/settings/connectors) — turn on the ones you use |
-| **Slack (strongly recommended)** | Scout's daily summary and the 👍/👎 feedback loop arrive as a Slack DM — without Slack, results only appear in files and the Mac app | Connect Slack at the link above |
-| *GitHub CLI (optional)* | PR / review-request tracking | `brew install gh && gh auth login` |
-| *Your Mac awake at run times* | launchd doesn't fire while the lid is closed; missed runs catch up later | Optional: `scoutctl schedule install-wake-schedule` (on AC power) |
+| **Slack (strongly recommended)** | Scout's daily summary and the 👍/👎 feedback loop arrive as a Slack DM. Without Slack you still get the files, the Mac app, desktop alerts and, if you set it up, [Telegram](engine/scout/docs/connectors/telegram-setup.md) summaries | Connect Slack at the link above |
+| *GitHub CLI (optional)* | PR / review-request tracking | Install [`gh`](https://cli.github.com) (on a Mac with Homebrew, `brew install gh`), then `gh auth login` |
+| *Your computer awake at run times* | Nothing runs while it sleeps (a Mac with its lid closed, say); when it wakes, the latest run of each kind catches up if it was due in the last few hours, and the rest are skipped | Optional, on a Mac: `scoutctl schedule install-wake-schedule` (on AC power) |
 
 You do **not** need Homebrew or Python — the installer gets everything else (including a private Python for the engine, via [uv](https://docs.astral.sh/uv)). On a brand-new Mac it will first ask you to install Apple's Command Line Tools (one dialog, a few minutes); re-run it afterwards.
 
@@ -78,7 +78,7 @@ In Terminal:
 curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
 ```
 
-It checks prerequisites, installs [uv](https://docs.astral.sh/uv) if needed, adds the Scout marketplace to Claude Code, installs the plugin and builds the engine. Then it asks a few questions: a name for this Scout instance, your name and email, your timezone (Scout follows your computer's; you can pin another), which detected tools to use, your Slack member ID if Slack is on (Slack → your profile → ⋮ → *Copy member ID*), your GitHub username and repos if GitHub is on, and a budget per session and per day. Every other tool you have connected is offered as a custom connector. It then creates `~/Scout/`, installs the schedule, and offers to run your first briefing.
+It checks prerequisites, installs [uv](https://docs.astral.sh/uv) if needed, adds the Scout marketplace to Claude Code, installs the plugin and builds the engine. On a first install it then offers a look at what is already on this computer (`scoutctl try`; nothing goes to Claude unless you say yes, and Ctrl-C skips it). Then it asks a few questions: a name for this Scout instance, your name and email, your timezone (Scout follows your computer's; you can pin another), which detected tools to use, your Slack member ID if Slack is on (Slack → your profile → ⋮ → *Copy member ID*), and your GitHub username and repos if GitHub is on. Every other tool you have connected is offered as a custom connector. Last come a budget per session and per day, and whether to install new releases automatically. It then creates `~/Scout/`, installs the schedule, and offers a long-lived sign-in token for scheduled runs (`scoutctl auth setup-token`) and your first briefing.
 
 To install without questions (a provisioning script, CI):
 
@@ -86,7 +86,11 @@ To install without questions (a provisioning script, CI):
 curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash -s -- --yes --name "Alex" --email alex@example.com
 ```
 
-`scoutctl setup --help` lists every flag. Re-running the installer on an existing vault upgrades it, and keeps the engine the vault already records as its manager (a dev checkout, say).
+`scoutctl setup --help` lists every flag. In a container or a sandbox with no launchd or cron, add `--no-jobs`: Scout is set up without a schedule, and runs start only when you fire them. That setup adds no `scoutctl` command to `~/.local/bin`; use `~/Scout/scripts/scoutctl` instead.
+
+Setup puts the `scoutctl` command this page uses in `~/.local/bin`. If your terminal answers `command not found`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's startup file (`~/.zshrc` on a Mac, usually `~/.bashrc` on Linux) and open a new terminal.
+
+Re-running the installer on an existing vault upgrades it, and keeps the engine the vault already records as its manager (a dev checkout, say).
 
 The installer also downloads one small public file from GitHub Releases to tell you if a newer Scout is out; GitHub's download count of that file is how the project counts installs ([what that means for your privacy](../PRIVACY.md#the-installers-version-check)). To skip it, end the one-liner with `| SCOUT_NO_RELEASE_CHECK=1 bash`.
 
@@ -166,7 +170,7 @@ Full cold-start. Reads the entire knowledge base, queries every connected tool, 
 
 A lighter version designed for weekends. Focuses on personal tasks from the knowledge graph, urgent work deadlines, Gmail, Calendar, and GitHub PR reviews. Skips deep Slack channel scanning and Granola transcript processing. Includes a Monday Preview section to help prep for the upcoming week.
 
-### Consolidation (2-3x per day, weekdays)
+### Consolidation (four times a day, weekdays)
 
 Lightweight delta scan in six phases:
 
@@ -177,7 +181,7 @@ Lightweight delta scan in six phases:
 5. **Commit** — Stages all changes and commits with a descriptive message summarizing what was found.
 6. **Notification** — Sends a summary of new findings, updated action items, and KB changes. Always mentions review queue items if any were added.
 
-### Dreaming (evening, 1-2x)
+### Dreaming (twice every evening, plus weekend mornings)
 
 Self-improvement loop:
 
@@ -185,7 +189,7 @@ Self-improvement loop:
 2. **KB deep work** — Runs knowledge graph integrity checks (ontology validation, personal task staleness detection). Scores KB files by staleness, importance, and interconnectedness. Picks the highest-value targets for deep improvement — restructuring, merging related notes, surfacing buried insights. Generates a Scout Digest summarizing all sessions and items needing user attention.
 3. **Wishlist** — Checks the wishlist for user-requested features or improvements and maximizes progress — completing multiple sub-tasks or even multiple items per run.
 
-### Research (opportunistic, off-peak)
+### Research (weekdays at 14:00, plus extra runs when the budget allows)
 
 Knowledge expansion:
 
@@ -246,16 +250,18 @@ The `.scout-cache/` directory is gitignored — everything in it is recomputed o
 
 | Connector | What it provides | Required? | Connect via |
 |-----------|-----------------|-----------|-------------|
-| Slack | Message monitoring, outbound tracking, **the daily summary DM and the feedback loop** | No — but without it Scout sends no notifications | claude.ai connector |
+| Slack | Message monitoring, outbound tracking, **the daily summary DM and the feedback loop** | No. Without it there is no daily DM and no 👍/👎 feedback; desktop alerts and Telegram still work | claude.ai connector |
 | Google Calendar | Meeting context, scheduling verification | No | claude.ai connector |
 | Gmail | Email tracking, sent mail verification | No | claude.ai connector |
 | Linear | Issue tracking, status sync | No | claude.ai connector (or the Linear Claude Code plugin) |
 | GitHub (`gh` CLI) | PR tracking, commit monitoring, review requests | No | `gh auth login` |
 | Granola | Meeting transcripts | No | claude.ai connector |
+| Fathom | Meeting transcripts | No | An MCP server named `fathom` in Claude Code |
 | Google Drive | Documents, meeting notes | No | claude.ai connector |
 | Claude Code sessions | Work session history | No (auto-detected) | — |
+| Telegram | A private chat for the summary after each run, with or instead of Slack | No | [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md) |
 
-Scout works with any subset of connectors. More connectors means richer cross-checking, but even a Calendar-only Scout is useful. The setup wizard detects what you have and assembles skill files accordingly. Connect claude.ai connectors at [claude.ai/settings/connectors](https://claude.ai/settings/connectors) — scheduled runs use these. You can also add your own connector to detection via `~/Scout/connector-probes.local.yaml` (see `/scout-setup`).
+Scout works with any subset of connectors. More connectors means richer cross-checking, but even a Calendar-only Scout is useful. The setup wizard detects what you have and assembles skill files accordingly. Connect claude.ai connectors at [claude.ai/settings/connectors](https://claude.ai/settings/connectors) — scheduled runs use these. You can also add your own connector to detection via `~/Scout/connector-probes.local.yaml` (same format as [`templates/connector-probes.yaml`](templates/connector-probes.yaml)).
 
 ### Custom connectors
 
@@ -264,7 +270,7 @@ Scout reads more than the tools it ships instructions for. Anything you have con
 - During setup, `scoutctl setup` offers every connected server no connector reads yet.
 - Later, run `/scout-connect` in Claude Code, or `scoutctl connectors setup` in a terminal.
 
-Scout drafts each definition for you through a headless Claude call: it reads the server's tool list and picks a few **read** tools for what's new (inbound), what you did (outbound) and what to look up on demand. The drafting check rejects any tool that sends, posts, creates, updates or deletes. You confirm the draft; it's saved in `~/Scout/connectors.custom.yaml` and survives upgrades. A tool that needs you to sign in first says so: sign in, then run `/scout-connect <server>` again.
+Scout drafts each definition for you through a headless Claude call: it reads the server's tool list and picks a few **read** tools for what's new (inbound), what you did (outbound) and what to look up on demand. It's meant to leave out tools that send, post, create, update or delete. Look the draft over and confirm it; it's saved in `~/Scout/connectors.custom.yaml` and survives upgrades. A tool that needs you to sign in first says so: sign in, then run `/scout-connect <server>` again.
 
 ## Knowledge Graph
 
@@ -295,23 +301,23 @@ Additional context about Jane...
 
 ### Parser
 
-The knowledge graph parser (`knowledge-base/ontology/parser.py`) is a command-line shim over `scoutctl kb`, which runs the graph in the engine and labels every result: private notes print with a `[private] ` marker (and `_label` in JSON). Without `scoutctl` on PATH it refuses to run rather than read the KB unlabelled. Python code uses `scout.kb.ontology.KnowledgeGraph`.
+The knowledge graph parser (`knowledge-base/ontology/parser.py`) is a command-line shim over `scoutctl kb`, which runs the graph in the engine and labels every result: private notes print with a `[private] ` marker (and `_label` in JSON). Without `scoutctl` on PATH it refuses to run rather than read the KB unlabelled. In a terminal, call `scoutctl kb` directly. Python code uses `scout.kb.ontology.KnowledgeGraph`.
 
 ```bash
 # Validate all entities against the schema
-python knowledge-base/ontology/parser.py validate
+scoutctl kb validate
 
 # Show entity and relationship counts
-python knowledge-base/ontology/parser.py stats
+scoutctl kb stats
 
 # Query entities by type
-python knowledge-base/ontology/parser.py query --type task
+scoutctl kb query --type task
 
 # Look up a specific entity
-python knowledge-base/ontology/parser.py entity --name "Jane Smith"
+scoutctl kb entity "Jane Smith"
 
 # Show relationships for an entity
-python knowledge-base/ontology/parser.py related --name "Jane Smith"
+scoutctl kb related "Jane Smith"
 ```
 
 ### Personal Tasks
@@ -363,7 +369,20 @@ privacy:
 
 Everything else stays on this computer, a new folder included, and isn't named on the server either: the commit messages, the Local-Only list Agnes is told, and `.scout-state/privacy-policy.json` hold nothing outside the list. Local-Only and secret paths inside the list still stay home. Entries match paths exactly as written, case included: `Projects/` is not `projects/`. The list is pinned when you link, or at the first sync after you add it. Narrowing it in the config takes effect at once. Widening or removing it needs `scoutctl repo sync-only --accept`, which a scheduled run can't do; to remove it, commit the removal and sync first. What was on Agnes before the list stays in its history; for a clean start, `scoutctl repo unlink --delete-remote`, then link again. A note written in Agnes outside the list can't come home: sync warns, names the commit that still has it, and takes it off Agnes's current files. The check runs on this computer only, so an older engine or another clone of the vault could push more. Keep `scout-config.yaml` off the list unless the server may see your whole `privacy:` block. A stop made in Agnes's own pages is written back into that file, so on a vault that doesn't mirror it the stop lives in Agnes only; `scoutctl kb shares` shows it either way.
 
-**What never leaves this computer:** machine plumbing (`.scout-logs/`, `.scout-cache/`, `.claude/`, `.venv/`, `.obsidian/`, `.mcp.json`, `.env*`, most of `.scout-state/`), secret files (`*.pem`, `id_rsa*`, `.scout-secrets/`), every `privacy.local_only_add` path in `scout-config.yaml` (trading folders, once `/scout-update` asked you), and every path Agnes keeps on your Local-Only list. Personal notes and the inbox do sync, marked private: only you and your own runs see them. Each pushed commit carries `.scout-state/privacy-policy.json`, the effective privacy policy plus every file's label, which Agnes indexes by.
+**How a path in the `privacy:` block is read.** Paths start at the vault's root, with no `./` or `/` in front. `*` and `?` stay inside one folder level, and `**` crosses levels.
+
+| Entry | What it takes in |
+|---|---|
+| `notes/health/**` | everything under `notes/health/` |
+| `notes/health` or `notes/health/` | the same, and a file of that name, **in a list that keeps files in** |
+| `*/health`, `**/health` | every `health` file or folder one level down, or at any level, and everything under it, **in a list that keeps files in** |
+| `TRADING.md` | that one file, at the vault's root |
+| `notes/*` | what is directly in `notes/`, one level only: not `notes/health/knee.md` |
+| `notes/health*` | what is directly in `notes/` with a name that starts so; nothing inside a folder that matches |
+
+The lists that keep files in are `local_only_add`, a `private` entry of `visibility_defaults`, a delegate's `never`, `shared_files_add` (it has files checked before they leave), and an entry of `federation_ceilings` or `federation_defaults` as far as it narrows a share. They match a path in any letter case. What lets a file out matches only what it spells, so a folder needs `/**` there: a `normal` entry of `visibility_defaults`, the scope a `federation_defaults` entry gives, and a delegate's `allow_unscanned`. `sync_only` lets files out too and also matches only the letter case it is written in, but there a path with no wildcard in it takes in everything under it.
+
+**What never leaves this computer:** machine plumbing (`.scout-logs/`, `.scout-cache/`, `.claude/`, `.venv/`, `.obsidian/`, `.mcp.json`, `.env*`, most of `.scout-state/`), secret files (`*.pem`, `id_rsa*`, `.scout-secrets/`), every `privacy.local_only_add` path in `scout-config.yaml` (trading folders, once `/scout-update` asked you), whatever `sync_only` says, and every path Agnes keeps on your Local-Only list. Personal notes and the inbox do sync, marked private: only you and your own runs see them. Each pushed commit carries `.scout-state/privacy-policy.json`, the effective privacy policy plus every file's label, which Agnes indexes by.
 
 **One writer at a time.** Agnes lets one place write the repository at a time, this computer or a run in Agnes, through its **Repository Writer Lease**. Once the vault is linked, every scheduled run takes the lease before it writes anything, renews it every five minutes while it runs, and gives it back when it ends, on an error too. If Agnes holds it (an Agnes-hosted run), the run is skipped and recorded as `lease_held`. If Agnes can't be reached, the run is skipped as `lease_unavailable`: a run that can't take the lease can't tell whether Agnes is writing. Both show in `scoutctl health` (`lease.held`, `lease.unavailable`) next to the other run outcomes. Link and sync push under the lease too: a `scoutctl repo sync` during a scheduled run uses that run's lease rather than asking for another, because Agnes ends the old lease when the same holder asks again. The lease token lives in `~/.scout-secrets/agnes-knowledge-repo/<vault id>.lease.json` (mode 600), never in the vault or on a command line. `scoutctl repo lease status` says who holds it. A run killed before it gives the lease back has it released by its keepalive or the next run, and Agnes ends it after 20 minutes in any case. An unlinked vault never asks for the lease.
 
@@ -407,7 +426,7 @@ Scout includes a budget tracking and rate limit detection system:
 
 - **Budget check** (`scoutctl budget check`, called by `scripts/budget-check.sh`) — runs before every session. Calculates rolling window cost, checks for recent rate limits, and skips sessions when budget is exhausted. Inspect the limits with `scoutctl budget show`; change them with `scoutctl budget set` (defaults: $50/day, 5-hour window, skip at 80%).
 - **Session cost tracker** (`scripts/write-session-cost.sh`) — logs each session's cost as JSONL for analysis.
-- **Rate limit detection** (`scripts/rate-limit-detect.sh`) — scans session logs for rate limit signals and triggers backoff. When Claude Code names when its usage limit resets, the backoff lasts exactly until then.
+- **Rate limit detection** (`scripts/rate-limit-detect.sh`) — finds the limits Claude Code itself reports at the end of a failed run and triggers backoff. A line that only mentions a limit (a connector's, a note's) doesn't count. When Claude Code names when its usage limit resets, the backoff lasts exactly until then.
 - **Heartbeat** (`scripts/heartbeat.sh`) — polls every 30 minutes to trigger extra dreaming or research sessions when budget is available and work is pending. How often it may do so is set by the `heartbeat:` block in `scout-config.yaml` (see *"Scout runs extra dreaming sessions too often"* below).
 
 ## Architecture
@@ -429,7 +448,7 @@ plugin/
     scout-connect.md
     scout-meta-review.md
     scout-plan.md
-    scout-setup.md
+    scout-setup.md          -- Retired: points to Scout.app or scoutctl setup
     scout-status.md
     scout-update.md
     scout-work.md
@@ -501,6 +520,7 @@ The repository-root [installer](../install.sh) sits next to `plugin/`. The `plug
   run-research.sh           -- Research runner
   run-respond.sh            -- Respond runner
   scout-config.yaml         -- Your configuration (connectors, budget, auto-update)
+  connectors.custom.yaml    -- Your custom connectors (created with the first one)
   .scout-state/schedule.yaml -- When each session type runs (edit here or in the Mac app)
   inbox.md                  -- Quick-capture file (processed every run)
   meetings/                 -- Meeting registry + per-meeting folders (prep/notes/synthesis)
@@ -515,14 +535,19 @@ The repository-root [installer](../install.sh) sits next to `plugin/`. The `plug
     heartbeat.sh            -- Opportunistic session triggering (+ daily lane-liveness check)
     run-outcome.sh          -- Post-run: record how each run ended; notify on repeated failures
     git-safe-commit.sh      -- Commit explicit paths behind a cross-session mutex (never `git add -A`)
+    scoutctl                -- Runs the engine this vault uses, for the scripts here
     vault-freshness.py      -- Pre-session: rank KB files by last git commit vs. freshness budget
     session-lane-liveness.py -- Daily: flag a session type that has stopped producing commits
     pre-session-data.sh     -- Pre-session: gather git log, PRs, KB dates, tasks
     cc-session-cache.sh     -- Pre-session: summarize non-Scout CC sessions
+    …                       -- Helpers the runners call (locking, timezone, daily file, backfill)
   knowledge-base/           -- Your persistent knowledge base (Obsidian vault)
     knowledge-base.md       -- KB index
     people.md               -- People directory
     channels.md             -- Channels Scout monitors
+    topics/                 -- Topic notes
+    sources/                -- What individual sources said, by month
+    session-log.md          -- Index of the monthly run logs in session-log/
     ontology/
       schema.yaml           -- Your schema override (optional; absent = the packaged schema)
       parser.py             -- Query engine for the knowledge graph
@@ -538,6 +563,7 @@ The repository-root [installer](../install.sh) sits next to `plugin/`. The `plug
     meeting-prep/           -- Auto-generated meeting prep docs
     render.py               -- Optional MD → HTML dashboard
   docs/
+    meeting-home-template.md -- The shape of a new meeting's home file (yours to edit)
     wishlist/               -- One file per wishlist item (state in frontmatter status:)
   .scout-cache/             -- Hook outputs (gitignored, regenerated every run)
   .scout-logs/              -- Run logs and usage-tracker.jsonl (gitignored)
@@ -550,7 +576,7 @@ The assembled skill files are self-contained — they don't reference the plugin
 ## Customization
 
 - **Edit skill files directly**: The assembled `SKILL.md`, `DREAMING.md`, and `RESEARCH.md` are yours to modify. Add checks, remove sections, change wording — they're plain markdown.
-- **Change schedule**: Edit `~/Scout/.scout-state/schedule.yaml` (times, weekdays, on-miss policy per slot) — or use the Schedules tab in the Mac app — then check it with `scoutctl schedule validate`. `scoutctl schedule list-upcoming` shows the next fire times. A single launchd agent (`com.scout.schedule-tick`) reads this file every 5 minutes, so there are no plists to edit.
+- **Change schedule**: Edit `~/Scout/.scout-state/schedule.yaml` (times, weekdays, on-miss policy per slot) — or use the Schedules tab in the Mac app — then check it with `scoutctl schedule validate`. `scoutctl schedule list-upcoming` shows the next fire times. A single job (the launchd agent `com.scout.schedule-tick`, or one crontab line on Linux) reads this file every 5 minutes, so there are no plists or cron times to edit.
 - **Choose the model each slot runs on**: every scheduled run uses Opus unless you say otherwise. Give a slot its own model with `model: sonnet` in `schedule.yaml` (or in the Schedules tab in the Mac app), and set the default for every other run with `scoutctl model set-default sonnet` (stored as `models.default` in `scout-config.yaml`). A slot's own model wins, then `models.default`, then Opus; `SCOUT_MODEL` in the environment overrides all three for a manual run. Values are `opus`, `sonnet`, `haiku` (which follow the latest model in each family) or a full `claude-…` model ID. `scoutctl model show` lists what each slot will use and why. Each run's log starts with `=== model: … ===`, and `.scout-logs/run-outcomes.jsonl` records the model per run. A cheaper model uses less of your plan but may miss things Opus catches: try a light slot (a midday consolidation, say) first, and compare with the eval harness before switching a briefing.
 - **Add KB files**: Create new project folders following the convention `projects/<name>/<name>.md`. Scout will pick them up on the next run.
 - **Extend the ontology**: Add new entity types and relationships in `knowledge-base/ontology/schema.yaml`. The parser validates against this schema.
@@ -616,7 +642,7 @@ claude auth login
 
 The next scheduled run picks it up; nothing else needs reinstalling. Scout raises a desktop notification when this happens (at most once a day), and `/scout-status` and `scoutctl bootstrap doctor` both report it. Older installs only get those alerts after `/scout-update`, so if yours never warned you, upgrade too.
 
-To stop it happening again, give scheduled runs a long-lived token instead of your login:
+To stop it happening again, you can give scheduled runs a long-lived token instead of your login. **Those runs then can't use your claude.ai connectors** (Slack, Gmail, Calendar, Granola and the rest), so only do this if you don't rely on them:
 
 ```
 scoutctl auth setup-token
@@ -635,7 +661,7 @@ Either way it is outside your vault and never committed. Every scheduled run the
 Once a token is stored, `claude auth login` no longer fixes a failed run, because the token takes precedence. If a run reports that the stored token was rejected, run `scoutctl auth setup-token` again.
 
 **My scheduled runs aren't firing.**
-Run `scoutctl bootstrap doctor` first — it checks the schedule, the launchd agents, and that the `claude` path the runners use actually exists. On macOS, `launchctl list | grep scout` should show `com.scout.schedule-tick` and `com.scout.heartbeat`. Make sure your machine is awake at scheduled times — launchd won't fire if the lid is closed (missed runs catch up when it wakes). Check logs in `.scout-logs/` for errors from the last attempted run. If a log mentions a 401/403, see "Scout stopped running" above.
+Run `scoutctl bootstrap doctor` first — it checks the schedule, the launchd agents or the crontab block, and that the `claude` path the runners use actually exists. On macOS, `launchctl list | grep com.scout` should show `com.scout.schedule-tick` and `com.scout.heartbeat`. On Linux, `crontab -l` should show the block between the `scout-managed` markers, and the cron service itself must be running (`systemctl status cron`, or `crond` or `cronie` on some systems); the doctor can't see that, but `.scout-logs/cron.log` appears in your Scout folder once cron has run the job. To put missing jobs back, run `scoutctl schedule install-all --force`. Make sure your machine is awake at scheduled times — launchd won't fire if the lid is closed (when it wakes, the latest run of each kind catches up if it was due in the last few hours). Check logs in `.scout-logs/` for errors from the last attempted run. If a log mentions a 401/403, see "Scout stopped running" above.
 
 **Scout runs extra dreaming sessions too often (or not often enough).**
 Those extra runs come from the heartbeat, which checks every 30 minutes and logs each decision to `.scout-logs/heartbeat.log`, e.g. `launched dreaming PID=4711 (dreaming_5h_since_last, trigger=signal_hours)`. The `trigger` says why: `signal_hours` means enough hours have passed since the last dreaming run, `dirty_tree` means the vault has uncommitted edits. Tune it with a `heartbeat:` block in `scout-config.yaml`, one key per line (the values below are the defaults):
@@ -691,7 +717,7 @@ Reconnect it at [claude.ai/settings/connectors](https://claude.ai/settings/conne
 Check run logs in `.scout-logs/`. Verify your schedule is active with `launchctl list | grep scout` or by checking cron with `crontab -l`. Run `/scout-status` to see file freshness — it reports the last-modified time for every KB file.
 
 **I want to add a new connector.**
-Connect it on claude.ai (or `gh auth login` for GitHub), add its key (`slack`, `calendar`, `email`, `linear`, `github`, `granola`, `drive`, `claude_sessions`) to `connectors.enabled` in `~/Scout/scout-config.yaml` — plus any input it needs under `connectors.inputs` (e.g. `user_slack_id`) — then run `/scout-update`. The upgrade reassembles your skill files to include that connector's phase modules, keeping your edits.
+Connect it on claude.ai (or `gh auth login` for GitHub), add its key (`slack`, `calendar`, `email`, `linear`, `github`, `granola`, `fathom`, `drive`, `claude_sessions`, `telegram`) to `connectors.enabled` in `~/Scout/scout-config.yaml` — plus any input it needs under `connectors.inputs` (e.g. `user_slack_id`) — then run `/scout-update`. The upgrade reassembles your skill files to include that connector's phase modules, keeping your edits. For any other tool, run `/scout-connect` in Claude Code: see [Custom connectors](#custom-connectors).
 
 **I want to customize the skill file.**
 Edit `SKILL.md`, `DREAMING.md`, or `RESEARCH.md` directly in your Scout directory. `/scout-update` 3-way merges plugin improvements into your edited files; wherever it can't merge safely it leaves a `*.md.proposed-merge` sidecar for you to review instead of overwriting, and the rest of the upgrade still runs. Once the file is the version you want, `scoutctl bootstrap resolve SKILL.md` records it so later plugin changes merge into it. A skill file you never edited simply takes the new version; the plugin never overwrites your edits.
@@ -712,19 +738,19 @@ Each person runs their own Scout instance with their own KB. Scout is designed a
 Run `/scout-update` in Claude Code. It refreshes the plugin from the marketplace (or `git pull`s a `~/scout-plugin` maintainer checkout), then upgrades your vault against it. Your configuration, KB and skill-file edits are preserved.
 
 **Where do Scout's results show up? Do I get notified?**
-Each run updates `~/Scout/action-items/action-items-YYYY-MM-DD.md` and the knowledge base (both readable in the Mac app or Obsidian). If Slack is connected, Scout also DMs you a short summary whenever something material changed — that DM is also where your 👍/👎 feedback goes. Without Slack there is no push notification yet; check the Mac app or the action-items file.
+Each run updates `~/Scout/action-items/action-items-YYYY-MM-DD.md` and the knowledge base (both readable in the Mac app or Obsidian). If Slack is connected, Scout also DMs you a short summary whenever something material changed — that DM is also where your 👍/👎 feedback goes. Telegram can carry the same summary, with or without Slack: see [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md). With neither, check the Mac app or the action-items file.
 
 **What about costs?**
 Run `/scout-status` to see the budget tracking section, or `scoutctl budget show`. The usage tracker logs every session's cost. The budget check automatically skips sessions when the rolling-window spend crosses the skip threshold. To inspect or adjust the limits, see *"My runs keep getting skipped because of budget"* above — the knobs are `daily_usd`, `window_hours`, `skip_at_pct` and `failure_backoff_minutes`, set with `scoutctl budget set`.
 
 **How do I uninstall / start over?**
-See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it unloads the launchd agents and removes `~/Scout`. Remove the plugin with `claude plugin uninstall scout@scout-plugin`.
+See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it stops the scheduled jobs (launchd or cron) and deletes `~/Scout`, so copy out anything you want to keep first. If you stored a long-lived sign-in token, run `scoutctl auth clear` before that. Then remove the plugin with `claude plugin uninstall scout@scout-plugin`, and delete what is left: `rm -rf ~/.local/bin/scoutctl ~/.local/state/scout`.
 
 ## What Scout runs, reads and sends
 
-- **Runs.** Two launchd agents (`com.scout.schedule-tick`, `com.scout.heartbeat`) start headless `claude` sessions at the times in your schedule, plus extra ones when your budget allows and work is waiting, with `--permission-mode auto`. The plugin's hooks act inside those scheduled runs and inside a Scout folder; anywhere else they exit at once.
+- **Runs.** Two launchd agents (`com.scout.schedule-tick`, `com.scout.heartbeat`), or two crontab lines on Linux, start headless `claude` sessions at the times in your schedule, plus extra ones when your budget allows and work is waiting, with `--permission-mode auto`. The plugin's hooks act inside those scheduled runs and inside a Scout folder; anywhere else they exit at once.
 - **Reads.** Your tools, through the connectors you have connected in Claude, with your own authorizations.
-- **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine.
+- **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine. In your tools: the summary it sends you, and a Linear ticket when you ask it to change one.
 - **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
 - **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
 - **Sends to the Scout maintainers.** Nothing. There is no Scout server or account, and the plugin sends no analytics or telemetry.

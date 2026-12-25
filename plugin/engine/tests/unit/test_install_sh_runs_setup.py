@@ -6,6 +6,7 @@ import json
 import os
 import pty
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -65,6 +66,7 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
     _stub(bin_ / "uv", f'while [ $# -gt 0 ] && [ "$1" != python ]; do shift; done; shift; exec {sys.executable} "$@"\n')
     _stub(bin_ / "xcode-select", "exit 0\n")
     _stub(bin_ / "git", "exit 0\n")
+    _stub(bin_ / "crontab", "exit 0\n")
     env = {
         "HOME": str(home),
         "PATH": f"{bin_}:/usr/bin:/bin",
@@ -130,6 +132,47 @@ def _install(
     argv = ["bash", str(INSTALL_SH), *(args or ("--yes",))]
     done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
     return done, log
+
+
+def _linux_without_cron(tmp_path: Path) -> dict[str, str]:
+    """A PATH holding only the stubs and what the installer calls, so no real `crontab` is found."""
+    env, _ = _world(tmp_path)
+    bin_ = tmp_path / "bin"
+    (bin_ / "crontab").unlink()
+    _stub(bin_ / "uname", "echo Linux\n")
+    for tool in ("bash", "cat", "tr", "dirname", "mkdir", "chmod", "ls", "sort", "tail"):
+        (bin_ / tool).symlink_to(shutil.which(tool) or f"/bin/{tool}")
+    return {**env, "PATH": str(bin_)}
+
+
+@pytest.mark.parametrize("args", [("--yes",), ("--check",)])
+def test_linux_without_cron_stops_before_it_installs_anything(tmp_path, args):
+    env = _linux_without_cron(tmp_path)
+    done = subprocess.run(["bash", str(INSTALL_SH), *args], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1
+    assert "cron is required" in done.stderr and "sudo apt install cron" in done.stderr
+    assert "Adding the Scout marketplace" not in done.stdout
+    assert not (tmp_path / "setup.log").exists()
+
+
+def test_no_jobs_installs_on_linux_without_cron(tmp_path):
+    env = _linux_without_cron(tmp_path)
+    argv = ["bash", str(INSTALL_SH), "--yes", "--no-jobs"]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "--no-jobs" in (tmp_path / "setup.log").read_text().splitlines()
+    assert "~/.local/bin" not in done.stdout, "--no-jobs writes no scoutctl command there"
+
+
+@pytest.mark.parametrize("on_path", [True, False])
+def test_the_closing_text_says_how_to_put_scoutctl_on_path(tmp_path, on_path):
+    env, _ = _world(tmp_path)
+    if on_path:
+        env["PATH"] = f"{env['HOME']}/.local/bin:{env['PATH']}"
+    argv = ["bash", str(INSTALL_SH), "--yes"]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert ('export PATH="$HOME/.local/bin:$PATH"' in done.stdout) is not on_path
 
 
 def _curl_calls(tmp_path: Path) -> list[list[str]]:

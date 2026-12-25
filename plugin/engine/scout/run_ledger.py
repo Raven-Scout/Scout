@@ -97,6 +97,10 @@ def run_dict(row: OutcomeRow, reads: dict | None = None) -> dict:
         "log": _match(log, _LOG_RE),
         "commits_in_window": row.commits_in_window,
         "newest_commit": _match(row.newest_commit, _COMMIT_RE),
+        # The retry wrapper resumed the run from its commits after an attempt died midway (#937), and how many
+        # commits that attempt had made; false / null when it wasn't resumed, and for rows from older runners.
+        "resumed": row.resumed,
+        "resume_commits": row.resume_commits,
     }
 
 

@@ -93,6 +93,33 @@ def set_note_reads(value: str, env: Mapping[str, str] | None = None) -> Path:
     return _write_switch({NOTE_READS_KEY: value}, env)
 
 
+# Whether scheduled runs on Linux get the bubblewrap view (scout.sandbox.linux_view). Off until it has run real sessions
+# for a while (spec 2026-12-22 §11); no environment variable sets it. Other platforms ignore it.
+LINUX_VIEW_KEY = "linux_view"
+
+
+def linux_view_on(env: Mapping[str, str] | None = None) -> bool:
+    return _switch_file(env).get(LINUX_VIEW_KEY) is True
+
+
+def runs_get_linux_view(env: Mapping[str, str] | None = None, *, platform: str | None = None) -> bool:
+    """Whether the owner's settings give a scheduled run here the Linux view (it may still not start)."""
+    return (platform or sys.platform) == "linux" and switch(env)[0] and linux_view_on(env)
+
+
+def settle_names(vault: Path | None, env: Mapping[str, str]) -> list[str]:
+    """Before a run's view is built: :func:`scout.sandbox.linux_names.before_run`, as log lines. No view, no lines."""
+    if vault is None or not runs_get_linux_view(env):
+        return []
+    from scout.sandbox import linux_names
+
+    return [moved.line() for moved in linux_names.before_run(vault, env)]
+
+
+def set_linux_view(on: bool, env: Mapping[str, str] | None = None) -> Path:
+    return _write_switch({LINUX_VIEW_KEY: on}, env)
+
+
 def set_switch(on: bool, env: Mapping[str, str] | None = None) -> Path:
     return _write_switch({"scheduled_runs": on}, env)
 
@@ -172,9 +199,10 @@ def precheck(
     on, source = switch(env)
     if not on:
         return Prepared("off", f"turned off ({source})")
-    if not available():
+    box = backend.for_run(platform or sys.platform, linux_view_on=linux_view_on(env))
+    if not (box.available() if isinstance(box, backend.Bubblewrap) else available()):
         # No backend for this platform, or its tool is missing: the documented no-sandbox mode, never a refusal.
-        return Prepared("unavailable", backend.for_platform(platform or sys.platform).unavailable_reason())
+        return Prepared("unavailable", box.unavailable_reason())
     if sbx.claude_sandbox_enabled(vault, env):
         return Prepared("conflict", "Claude Code's own Bash sandbox is on (sandbox.enabled), and the two can't nest")
     return None
@@ -221,6 +249,8 @@ def prepare(
     if decided is not None:
         return decided
     build_env = env if run_home is None else {**env, "HOME": str(run_home)}
+    if (platform or sys.platform) == "linux" and linux_view_on(env):
+        return _prepare_view(vault, build_env, runtime_paths, runtime_id)
     try:
         text = sbx.build_profile(vault, build_env, runtime_paths=runtime_paths, runtime_id=runtime_id)
     except sbx.ProfileError as e:
@@ -230,3 +260,25 @@ def prepare(
     if problem is not None:
         return Prepared("failed", f"self-test: {problem}")
     return Prepared("enforced", f"{box.name}, self-test ok", text)
+
+
+def _prepare_view(
+    vault: Path | None, env: Mapping[str, str], runtime_paths: SandboxPaths | None, runtime_id: str | None
+) -> Prepared:
+    """:func:`prepare` for the Linux view: the plan is the profile."""
+    from scout.sandbox import linux_view
+
+    if vault is None:
+        return Prepared("failed", "no vault to build the view for")
+    blocked = linux_view.user_namespaces_blocked()
+    if blocked is not None:
+        return Prepared("unavailable", blocked)
+    try:
+        linux_view.prepare_vault(vault)
+        plan = linux_view.build_plan(vault, env, runtime_paths=runtime_paths, runtime_id=runtime_id)
+    except sbx.ProfileError as e:
+        return Prepared("failed", str(e))
+    problem = linux_view.self_test(plan)
+    if problem is not None:
+        return Prepared("failed", f"self-test: {problem}")
+    return Prepared("enforced", "bubblewrap, self-test ok", plan.dumps())

@@ -16,9 +16,15 @@ Check for `scout-config.yaml` in these locations, in order:
 1. The current working directory (`./scout-config.yaml`)
 2. `~/Scout/scout-config.yaml`
 3. `~/scout/scout-config.yaml`
+4. The vault Scout is configured to use, which can be anywhere (`scoutctl kb vault` prints it)
 
 ```bash
-for f in "./scout-config.yaml" "$HOME/Scout/scout-config.yaml" "$HOME/scout/scout-config.yaml"; do
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/scout-plugin}"
+# Fallback only: a Raven-Scout/Scout monorepo clone at ~/scout-plugin keeps the plugin under plugin/.
+if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$PLUGIN_ROOT/plugin/.claude-plugin/plugin.json" ]; then PLUGIN_ROOT="$PLUGIN_ROOT/plugin"; fi
+SCOUTCTL="$PLUGIN_ROOT/.venv/bin/scoutctl"; [ -x "$SCOUTCTL" ] || SCOUTCTL="$HOME/.local/bin/scoutctl"
+VAULT=$("$SCOUTCTL" kb vault 2>/dev/null || true)
+for f in "./scout-config.yaml" "$HOME/Scout/scout-config.yaml" "$HOME/scout/scout-config.yaml" ${VAULT:+"$VAULT/scout-config.yaml"}; do
     if [ -f "$f" ]; then echo "FOUND:$f"; break; fi
 done
 ```
@@ -28,7 +34,7 @@ done
 Tell the user:
 
 ```
-No Scout installation found. Run `/scout-setup` to create one.
+No Scout installation found. Open Scout.app, or run `scoutctl setup` in a terminal, to create one.
 ```
 
 Stop here. Do not proceed with the dashboard.
@@ -41,15 +47,23 @@ Stop here. Do not proceed with the dashboard.
 
 From the YAML config, extract:
 
-- `instance_name` → `INSTANCE_NAME`
+- `instance.name` → `INSTANCE_NAME` (what the user calls their Scout; display only, no file or job is named after it)
 - `user.name` → `USER_NAME`
 - `user.email` → `USER_EMAIL`
-- `connectors` block → `CONNECTORS` (the map of service → true/false)
-- `schedule.briefing` → `BRIEFING_TIME`
-- `schedule.consolidation` → `CONSOLIDATION_TIMES`
-- `schedule.dreaming` → `DREAMING_TIMES`
-- `platform` → `PLATFORM`
-- `scout_dir` → `SCOUT_DIR` (use this if present; otherwise use the parent directory of the config file)
+- `connectors.enabled` → `CONNECTORS` (the list of enabled connectors; one that isn't listed is off)
+- `platform` → `PLATFORM` (`macos` or `linux`)
+
+The run times are not in this file. Read them from the schedule:
+
+```bash
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/scout-plugin}"
+# Fallback only: a Raven-Scout/Scout monorepo clone at ~/scout-plugin keeps the plugin under plugin/.
+if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$PLUGIN_ROOT/plugin/.claude-plugin/plugin.json" ]; then PLUGIN_ROOT="$PLUGIN_ROOT/plugin"; fi
+SCOUTCTL="$PLUGIN_ROOT/.venv/bin/scoutctl"; [ -x "$SCOUTCTL" ] || SCOUTCTL="$HOME/.local/bin/scoutctl"
+SCOUT_DATA_DIR="$SCOUT_DIR" "$SCOUTCTL" schedule list || echo "SCHEDULE_UNAVAILABLE"
+```
+
+Each line is `key`, `type`, `time`, `weekdays` and what happens to a missed run, separated by tabs. Group the lines by `type` for the Schedule section.
 
 ---
 
@@ -123,18 +137,34 @@ Collect the active items: `status: open` (new) and `status: in-progress`. Exclud
 
 Count `open` vs `in-progress` so the dashboard can report e.g. "3 new, 2 in progress."
 
-### 3e. Scheduler Health (macOS only)
+### 3e. Scheduler Health
 
-Only run this step if `PLATFORM` is `macos` or if running on macOS (Darwin).
+Scout has two scheduled jobs: `com.scout.schedule-tick`, which starts the runs, and `com.scout.heartbeat`, which watches them. The names are fixed. They do not change with `INSTANCE_NAME`, so never search for the instance's name.
+
+On macOS (`PLATFORM` is `macos`, or `uname` says Darwin):
 
 ```bash
-INSTANCE_LOWER=$(echo "INSTANCE_NAME" | tr '[:upper:]' '[:space:]' | tr ' ' '-' | tr -d '\n' | tr '[:upper:]' '[:lower:]')
-launchctl list | grep "$INSTANCE_LOWER"
+launchctl list | awk '$3 == "com.scout.schedule-tick" || $3 == "com.scout.heartbeat"'
 ```
 
-Note: derive `INSTANCE_LOWER` by lowercasing `INSTANCE_NAME` and replacing spaces with hyphens.
+Each loaded job is a row with its PID (or `-`), last exit code, and label. Exit code `0` means healthy; any other value is a warning. A job with no row is missing.
 
-Collect the output lines. Each loaded plist appears as a row with PID (or `-`), last exit code, and label. Exit code `0` means healthy; any other value is a warning.
+On Linux, both jobs are lines in the managed block of the user's crontab:
+
+```bash
+crontab -l 2>/dev/null | awk '
+    /^# >>> scout-managed >>>$/ { in_block = 1; next }
+    /^# <<< scout-managed <<<$/ { in_block = 0; next }
+    in_block && /scoutctl schedule tick/ { print "schedule-tick" }
+    in_block && /scripts\/heartbeat\.sh/ { print "heartbeat" }
+'
+```
+
+A job whose name isn't printed is missing. Cron keeps no exit codes, and it only runs while its service does, so also check the service:
+
+```bash
+pgrep -x cron >/dev/null || pgrep -x crond >/dev/null && echo "CRON_RUNNING" || echo "CRON_NOT_RUNNING"
+```
 
 #### Scheduler bin-path validation (macOS)
 
@@ -297,11 +327,10 @@ Present the dashboard as follows. Use clean Markdown with headers and lists. Do 
 
 ### Connected Services
 
-List every connector from the config. Use ✅ for `true` and ❌ for `false`:
+List every connector in `connectors.enabled`. If the list is empty, show `(none)`:
 
 ```
   ✅ Slack
-  ❌ Google Calendar
   ✅ Gmail
   ...
 ```
@@ -309,10 +338,13 @@ List every connector from the config. Use ✅ for `true` and ❌ for `false`:
 ### Schedule
 
 ```
-  Briefing:       <BRIEFING_TIME>
-  Consolidation:  <CONSOLIDATION_TIMES>
-  Dreaming:       <DREAMING_TIMES>
+  Briefing:       <times and days>
+  Consolidation:  <times and days>
+  Dreaming:       <times and days>
+  Research:       <times and days>
 ```
+
+One line per run type in the schedule (Step 2). If it was unavailable, show `Schedule: unavailable`.
 
 ---
 
@@ -405,30 +437,38 @@ If all items are done or the directory is empty or doesn't exist:
 
 ---
 
-### Scheduler Health *(macOS only)*
+### Scheduler Health
 
-If not on macOS, omit this section entirely.
-
-For each launchctl entry found:
+One line per job (3e). On macOS:
 
 ```
-  ✅ com.scout.briefing      — running (PID 12345)
-  ✅ com.scout.consolidation  — idle (last exit: 0)
-  ⚠️  com.scout.dreaming       — last exit: 1  ← check logs
+  ✅ com.scout.schedule-tick  — idle (last exit: 0)
+  ⚠️  com.scout.heartbeat      — last exit: 1  ← check logs
 ```
 
-If no entries are found for this instance:
+On Linux, name the jobs `schedule-tick` and `heartbeat`, and show `✅ … — in crontab`.
+
+If one or both jobs are missing:
 
 ```
-  ⚠️  No launchd plists found for '<INSTANCE_NAME_LOWER>'. Scheduler may not be configured.
-  Run `/scout-setup` and choose "Reconfigure" to set up scheduling.
+  ⚠️  Scheduled job missing: <job>. Scout won't run on schedule.
+      Fix: scoutctl schedule install-all --force
 ```
 
-If the bin-path validation (step 3e sub-checks above) found issues, render one of these blocks immediately under the launchctl table:
+When Scout.app manages the engine (`~/.local/state/scout/engine.json` has `"managed_by": "scout-app"`), add: "or open Scout.app ▸ Settings ▸ Engine ▸ Repair".
+
+If Linux reported `CRON_NOT_RUNNING`:
+
+```
+  ⚠️  The cron service isn't running, so no scheduled run can start.
+      Fix: start it, e.g. sudo systemctl enable --now cron (crond or cronie on some systems)
+```
+
+If the bin-path validation (step 3e sub-checks above) found issues, render one of these blocks immediately under the job lines:
 
 ```
   ❌ scoutctl path in plist not executable: /Users/foo/old/.venv/bin/scoutctl
-      Fix: scoutctl schedule install-plist --force
+      Fix: scoutctl schedule install-all --force
       (the install command re-derives the canonical path from the loaded
       plugin's venv — no manual override needed)
 ```
@@ -439,12 +479,12 @@ If the bin-path validation (step 3e sub-checks above) found issues, render one o
         - Move the plugin out of ~/Documents/, or
         - Grant Full Disk Access to /opt/homebrew/bin/python3.x in
           System Settings → Privacy & Security → Full Disk Access,
-      then re-install: scoutctl schedule install-plist --force
+      then re-install: scoutctl schedule install-all --force
 ```
 
-On Linux, swap "in plist" for "in crontab" and "install-plist" for "install-cron".
+On Linux, swap "in plist" for "in crontab". The fix is the same command.
 
-If bin-path validation passes, no extra output — the launchctl table alone is enough.
+If bin-path validation passes, no extra output — the job lines alone are enough.
 
 ---
 
@@ -493,14 +533,18 @@ If there were no self-edits and no other commits: `  No brain-file edits in the 
 
 ### Knowledge Graph Health
 
-Run the ontology parser to check the knowledge graph:
+Check the knowledge graph:
 
 ```bash
-cd "SCOUT_DIR" && python knowledge-base/ontology/parser.py stats 2>/dev/null
-cd "SCOUT_DIR" && python knowledge-base/ontology/parser.py validate 2>/dev/null
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/scout-plugin}"
+# Fallback only: a Raven-Scout/Scout monorepo clone at ~/scout-plugin keeps the plugin under plugin/.
+if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$PLUGIN_ROOT/plugin/.claude-plugin/plugin.json" ]; then PLUGIN_ROOT="$PLUGIN_ROOT/plugin"; fi
+SCOUTCTL="$PLUGIN_ROOT/.venv/bin/scoutctl"; [ -x "$SCOUTCTL" ] || SCOUTCTL="$HOME/.local/bin/scoutctl"
+SCOUT_DATA_DIR="$SCOUT_DIR" "$SCOUTCTL" kb stats
+SCOUT_DATA_DIR="$SCOUT_DIR" "$SCOUTCTL" kb validate
 ```
 
-If the parser is available and succeeds, show:
+`kb validate` exits non-zero when it finds errors and lists them; that is a result, not a failure to run. If both ran, show:
 
 ```
   Entities:       X (Y person, Z project, ...)
@@ -508,10 +552,10 @@ If the parser is available and succeeds, show:
   Validation:     X errors / No errors
 ```
 
-If the parser isn't set up (file doesn't exist or Python error), show:
+If a command couldn't run (no `scoutctl`, or an error instead of a result), show:
 
 ```
-  Knowledge graph not configured. Run /scout-setup to set up the ontology.
+  Knowledge graph unavailable. Run /scout-update to repair it.
 ```
 
 ---

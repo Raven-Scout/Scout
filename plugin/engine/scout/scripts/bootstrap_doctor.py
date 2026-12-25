@@ -116,6 +116,22 @@ def _git_deleted_in(vault: Path, rel: str) -> str | None:
     return proc.stdout.strip() or None
 
 
+def _check_vault_history(*, vault: Path) -> list[str]:
+    """The vault is no git repo: runs can't save what they write, and there is no history to undo from.
+
+    Setup makes the repo (``bootstrap._stage_git_init``) but goes on without git, so this is where a
+    vault made on a host with no git says so. A warning, not an error: an error would hold every
+    self-update of a vault that has run like this for a while.
+    """
+    if (vault / ".git").exists():
+        return []
+    return [
+        "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing when it "
+        "was set up. Runs can't save their changes, and nothing can be undone. Install git (on a Mac: "
+        "xcode-select --install), then run `/scout-update` (or `scoutctl bootstrap upgrade`), which starts the history"
+    ]
+
+
 def _missing_brain_warning(vault: Path, name: str) -> str:
     """A live brain file is missing. Upgrades write it from the assembly, so say so, and say
     when the vault's git history shows someone deleted it (a deletion doesn't switch a run off)."""
@@ -1398,12 +1414,13 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     doctor is where they show.
 
     - Warnings: a bad value of a key every reader takes from typed_config.load() (the hook budgets,
-      ``budget.per_runtime``): its default is in use, whatever the file says.
+      ``budget.per_runtime``, ``kb_structure``, ``agent_sessions``): its default is in use, whatever the file says.
     - Notes, which change neither the status nor the exit code: an unknown key, a section that isn't a mapping, and
       a bad value of a key whose reader still applies its own fallback, which may accept it.
     - Nothing for a key a line scanner or another check reads and judges itself (the budget gate's, the
       heartbeat's, the log cap, vault maintenance): that reader decides what it accepts, and a value it takes
-      (``budget.daily_usd: "50"``) is no problem. Nor for a file that doesn't load, which the doctor reports already.
+      (``budget.daily_usd: "50"``) is no problem. Nor for ``kb_lint`` and ``kb_budgets``, which
+      :func:`_check_kb_lint_config` reports, or for a file that doesn't load, which the doctor reports already.
     """
     from scout import typed_config
     from scout.scripts.budget_check import _SETTINGS as gate_settings
@@ -1415,7 +1432,9 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     notes: list[str] = []
     for p in typed_config.load(vault).problems:
-        if p.key == "(the file)" or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+        if p.key == typed_config.THE_FILE or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+            continue
+        if p.key.split(".")[0] in ("kb_lint", "kb_budgets"):
             continue
         line = f"scout-config.yaml: {p.key}: {p.message}"
         if p.default_in_use:
@@ -2070,6 +2089,8 @@ def run_doctor(
             errors.append(f"cat-1 file missing: {rel}")
         elif path.stat().st_size == 0:
             errors.append(f"cat-1 file empty: {rel}")
+
+    warnings.extend(_check_vault_history(vault=vault))
 
     # Snapshots present?
     snapshot_dir = vault / ".scout-state" / "last-assembled"

@@ -1,10 +1,17 @@
 name: e2e-self-update
 
-# Manual only: a disposable Linux host installs one release headless (install.sh, cron, a stub
-# `claude`, no API key) and updates itself to another. See scripts/e2e/self-update/README.md.
-# Run it from the Actions tab, choosing the branch whose harness to use (usually main or the
-# release branch). Never on pull requests: it builds two engine venvs per scenario.
+# A disposable Linux host installs one release headless (install.sh, cron, a stub `claude`, no
+# API key) and updates itself to another. See scripts/e2e/self-update/README.md.
+#
+# It starts by itself on every push to a release branch (#947), so its check shows on the release
+# PR: the newest vX.Y.Z tag updating itself to the branch's head. A push trigger, not
+# pull_request, so no other PR gets a skipped check. Not a gate: it is neither a required check
+# nor in release.sh's REQUIRED_CI, so a failure never blocks a merge or `finalize`.
+#
+# For any other pair, run it from the Actions tab, choosing the branch whose harness to use.
 on:
+  push:
+    branches: ["release/v*"]
   workflow_dispatch:
     inputs:
       from:
@@ -27,6 +34,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a release branch cancels the rehearsal of its previous head. A manual run gets its
+# own group (the run id), so nothing cancels it.
+concurrency:
+  group: e2e-self-update-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 jobs:
   e2e:
     runs-on: ubuntu-latest
@@ -37,15 +50,17 @@ jobs:
           fetch-depth: 0  # the --from tag and any --to ref must be resolvable
           persist-credentials: false
       - name: Run the container e2e
+        # A push has no inputs, so all four are empty there and run.sh's defaults apply.
         env:
           FROM: ${{ inputs.from }}
           TO: ${{ inputs.to }}
           AS_VERSION: ${{ inputs.as_version }}
           SCENARIOS: ${{ inputs.scenarios }}
         run: |
-          args=(--to "${TO:-$GITHUB_SHA}" --scenarios "$SCENARIOS" --work "$RUNNER_TEMP/e2e")
+          args=(--to "${TO:-$GITHUB_SHA}" --work "$RUNNER_TEMP/e2e")
           [ -z "$FROM" ] || args+=(--from "$FROM")
           [ -z "$AS_VERSION" ] || args+=(--as-version "$AS_VERSION")
+          [ -z "$SCENARIOS" ] || args+=(--scenarios "$SCENARIOS")
           scripts/e2e/self-update/run.sh "${args[@]}"
       - name: Keep the report and logs
         if: always()

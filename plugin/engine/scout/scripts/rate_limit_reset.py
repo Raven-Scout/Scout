@@ -23,14 +23,14 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# Same anchor as the `limit.{0,20}resets` pattern in rate-limit-detect.sh and
-# run-outcome.sh, so a "resets" that isn't a quota message never counts.
+# The same words as run_failure.USAGE_LIMIT_PATTERN before "resets", so a "resets" that isn't a quota message never
+# counts. Not anchored to the line's start: a caller that has the limit's own line passes only that.
 # The weekly form can name a calendar date instead of a weekday: "Oct 15 at 2pm" or
 # "15 Oct 2pm". Claude Code prints "resets Oct 15 at 2pm" when the limit lifts more
 # than a week out.
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _RESET_RE = re.compile(
-    r"limit\b.{0,20}?\bresets\s+"
+    r"(?:limit|budget|out of extra usage|out of usage credits)\b.{0,20}?\bresets\s+"
     r"(?:(?P<dow>mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+"
     r"|(?P<month>" + _MONTH + r")\s+(?P<mday>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?"
     r"|(?P<mday2>\d{1,2})(?:st|nd|rd|th)?\s+(?P<month2>" + _MONTH + r")\s+(?:at\s+)?)?"
@@ -126,7 +126,13 @@ def find_reset(text: str, *, now: datetime, default_zone: tzinfo | None = None) 
 
 
 def reset_from_log(log: Path, *, now: datetime) -> datetime | None:
-    """:func:`find_reset` over the tail of a run log; None if it can't be read."""
+    """When the limit that ended a run lifts, from the tail of its log; None if it can't be read.
+
+    Claude Code's own limit line speaks, by the rules that name the run (``run_failure``): another "limit resets 9pm"
+    in the log may be anybody's. A log with no such line (another runtime's) is read whole.
+    """
+    from scout import run_failure
+
     try:
         with log.open("rb") as fh:
             size = log.stat().st_size
@@ -134,6 +140,13 @@ def reset_from_log(log: Path, *, now: datetime) -> datetime | None:
             text = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return None
+    lines = text.splitlines()
+    named, limits = (
+        [ln for ln in lines if re.search(pattern, ln, re.IGNORECASE)]
+        for pattern in (run_failure.USAGE_LIMIT_PATTERN, run_failure.LIMIT_PATTERN)
+    )
+    if named or limits:
+        return find_reset(named[-1], now=now) if named else None
     return find_reset(text, now=now)
 
 
