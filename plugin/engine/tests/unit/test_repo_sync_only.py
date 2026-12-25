@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 from scout import repo_sync as rs
 from scout.cli import app
 from scout.kb import share
+from scout.kb.lint_config import covers
 from scout.kb.privacy import CLASSIFIER_VERSION, classify, load_policy, policy_from_config_text, policy_from_overlay
 from scout.scripts import privacy_migrate
 
@@ -169,7 +170,7 @@ def test_labels_do_not_depend_on_the_key() -> None:
     text = "---\nvisibility: normal\n---\nBody.\n"
     plain, scoped = policy_from_overlay({}), policy_from_overlay({"sync_only": ["notes/**"]})
     assert classify(HOME, text, plain) == classify(HOME, text, scoped)
-    assert CLASSIFIER_VERSION == 10  # sync_only never bumped it
+    assert CLASSIFIER_VERSION == 11  # sync_only never bumped it
 
 
 # ----- link: what goes up ------------------------------------------------------------------
@@ -936,3 +937,87 @@ def test_the_uploaded_policy_keeps_an_entry_that_names_a_file_in_another_spellin
     kept = [e["glob"] for e in rs.scoped_policy_json(policy, rules, ["notes/Quiet/x.md"])["visibility_defaults"]]
     assert glob in kept
     assert glob not in [e["glob"] for e in rs.scoped_policy_json(policy, rules, ["notes/x.md"])["visibility_defaults"]]
+
+
+# ----- a Local-Only entry that names a folder, whatever the allowlist ------------------------
+
+NAMED_FOLDERS = ["knowledge-base/health", "knowledge-base/money/", "knowledge-base/*/closed", "**/diary", "./sealed"]
+UNDER_THEM = (
+    "knowledge-base/health/knee.md",
+    "knowledge-base/money/2026/budget.md",
+    "knowledge-base/topics/closed/deal.md",
+    "knowledge-base/topics/diary/monday.md",
+    "sealed/plan.md",
+)
+
+
+@pytest.mark.parametrize(
+    "allowlist",
+    [
+        None,
+        ["**"],
+        ["**/*.md"],
+        ["**/*.md", "knowledge-base/**"],
+        ["knowledge-base/*/*.md", "knowledge-base/*/*/*.md", "*/*.md"],
+        ["**/health/**", "**/closed/**", "**/plain.md"],
+        ["knowledge-base", "sealed"],
+    ],
+    ids=str,
+)
+def test_a_named_folder_stays_home_whatever_the_allowlist(
+    vault: Path, host: FakeHost, allowlist: list[str] | None
+) -> None:
+    for rel in UNDER_THEM:
+        _commit(vault, rel, f"# Note\n\nCANARY {rel}\n", "notes")
+    _set_privacy(vault, sync_only=allowlist, local_only_add=["trading/**", *NAMED_FOLDERS])
+    _link(vault, host)
+    for rel in UNDER_THEM:  # a change after the link goes through sync's own rules
+        _commit(vault, rel.replace(".md", "-2.md"), f"# Note\n\nCANARY {rel}\n", "more notes")
+    _commit(vault, HOME.replace("plain", "later"), "# Later\n", "a note that uploads")
+    rs.sync(vault, host)
+
+    paths = mirror_history_paths(host.bare)
+    assert HOME in paths, "the allowlist still uploads the rest"
+    folders = tuple(f"{rel.rpartition('/')[0]}/" for rel in UNDER_THEM)
+    assert [p for p in paths if p.startswith(folders)] == []
+    assert "CANARY knowledge-base" not in _mirror_text(host) and "CANARY sealed" not in _mirror_text(host)
+
+
+def test_a_path_already_in_the_hosts_form_is_matched_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, str]] = []
+
+    def counted(glob: str, rel: str) -> bool:
+        asked.append((glob, rel))
+        return covers(glob, rel)
+
+    monkeypatch.setattr(rs, "covers", counted)
+    assert rs._named.__wrapped__(("*/health",), "notes/plain.md") is False
+    assert asked == [("*/health", "notes/plain.md")]
+    asked.clear()
+    assert rs._named.__wrapped__(("*/Health.",), "notes/health/knee.md") is True  # the host drops a trailing dot
+    assert asked == [("*/Health.", "notes/health/knee.md"), ("*/health", "notes/health/knee.md")]
+
+
+def test_only_what_the_host_is_told_depends_on_the_allowlist() -> None:
+    policy = policy_from_overlay({"sync_only": ["**/*.md"], "local_only_add": NAMED_FOLDERS})
+    rules = rs.LocalOnlyRules.build([policy], ())
+    assert rs._host_entries_for(policy, rules) == []  # none names a folder the allowlist names
+    assert [rel for rel in UNDER_THEM if not rules.refused(rel)] == []
+    unscoped = policy_from_overlay({"local_only_add": NAMED_FOLDERS})
+    assert rs._host_entries_for(unscoped, rs.LocalOnlyRules.build([unscoped], ())) == [
+        ".scout-inbox/agents/",
+        "knowledge-base/health",
+        "knowledge-base/money/",
+        "sealed",
+    ]
+
+
+def test_the_document_agnes_gets_gives_the_labels_of_a_named_folder(vault: Path, host: FakeHost) -> None:
+    """A private default that names a folder stays in the cut-down policy when it labels a file that uploads."""
+    _commit(vault, "knowledge-base/health/knee.md", "# Knee\n", "a note")
+    entry = {"glob": "knowledge-base/health", "visibility": "private"}
+    _set_privacy(vault, sync_only=["knowledge-base/**"], visibility_defaults=[entry])
+    _link(vault, host)
+    doc = mirror_policy(host.bare)
+    assert entry in doc["policy"]["visibility_defaults"]
+    assert {lb["path"]: lb["visibility"] for lb in doc["labels"]}["knowledge-base/health/knee.md"] == "private"

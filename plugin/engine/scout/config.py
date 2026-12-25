@@ -3,7 +3,7 @@
 Precedence (low → high, later overrides earlier):
   1. Engine defaults (scout/defaults/scout-config.yaml, shipped with package)
   2. The vault's scout-config.yaml ($SCOUT_DATA_DIR/scout-config.yaml — the
-     file /scout-setup and bootstrap write; NO dot, see #207/#202)
+     file setup and bootstrap write; NO dot, see #207/#202)
   3. SCOUT_* environment variables (whitelisted keys)
 
 The vault file doubles as bootstrap state (version stamps, connectors,

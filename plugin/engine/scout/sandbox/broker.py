@@ -1766,11 +1766,9 @@ def _start_worker(
     soon after the client is gone, or a command killed in the session would hold its slot until its limit."""
 
     def work() -> None:
-        try:
-            with conn:
-                _reply(conn, req, _handle(broker, req, lambda: broker.stopping.is_set() or _closed(conn)))
-        finally:
-            slot.release()
+        _answer_and_free(
+            conn, req, lambda: _handle(broker, req, lambda: broker.stopping.is_set() or _closed(conn)), slot.release
+        )
 
     worker = threading.Thread(target=work, name="broker-kb", daemon=True)
     workers[:] = [t for t in workers if t.is_alive()]
@@ -1816,20 +1814,39 @@ def _engine_worker(conn: socket.socket, broker: Broker, req: Mapping[str, Any]) 
     It shares the process with the commits and sends the serving thread answers: the counts it keeps (one worker at
     a time, under ``engine_slot``) and the logs, each row one append. A push reads the vault while a commit may land
     in it; the run could always write the vault's folder while a push was checked, and the owner promotes."""
+    _answer_and_free(conn, req, lambda: _handle(broker, req), broker.engine_slot.release)
+
+
+def _answer_and_free(
+    conn: socket.socket, req: Mapping[str, Any], handle: Callable[[], Reply], release: Callable[[], None]
+) -> None:
+    """Answer ``req`` on ``conn`` with what ``handle`` returns, and ``release`` its slot once, whatever happens:
+    before the client can have the whole answer, so its next request never finds its own last one in the way."""
+    held = [release]
+
+    def free() -> None:
+        if held:
+            held.pop()()
+
     try:
         with conn:
-            _reply(conn, req, _handle(broker, req))
+            _reply(conn, req, handle(), free)
     finally:
-        broker.engine_slot.release()
+        free()
 
 
-def _reply(conn: socket.socket, req: Any, reply: Reply) -> None:
+def _reply(conn: socket.socket, req: Any, reply: Reply, before_end: Callable[[], None] | None = None) -> None:
+    """Send ``reply``. ``before_end`` runs when all of it but the last byte is sent."""
     verb = req.get("verb") if isinstance(req, dict) and req.get("verb") in ("ping", *VERBS) else "request"
     print(f"broker: {verb} -> exit {reply.exit}", flush=True)
     # Each output is cut to MAX_OUTPUT_CHARS, so a reply stays under the client's cap; a kb reply's whole output
     # follows its line, counted in it.
+    data = (json.dumps(reply.to_dict(), ensure_ascii=False) + "\n").encode() + reply.frames()
     with contextlib.suppress(OSError):
-        conn.sendall((json.dumps(reply.to_dict(), ensure_ascii=False) + "\n").encode() + reply.frames())
+        conn.sendall(data[:-1])
+        if before_end is not None:
+            before_end()
+        conn.sendall(data[-1:])
 
 
 # -- the client ----------------------------------------------------------------------------------------------------

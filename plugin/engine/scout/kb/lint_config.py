@@ -224,12 +224,41 @@ _folded = lru_cache(maxsize=4096)(fold_path)
 
 
 def covers(glob: str, rel: str) -> bool:
-    """:func:`glob_match` in any letter case and Unicode form (``é`` as one character or two): as written, folded
-    as a whole and, for a ``?``, folded character by character.
+    """:func:`glob_match` in any letter case and Unicode form (``é`` as one character or two), and, for an entry
+    that names a file or a folder (:func:`named_path`), everything under what it names: ``notes/health``,
+    ``notes/health/`` and ``*/health`` take in ``notes/health/knee.md``, as ``notes/health/**`` does. An entry whose
+    last segment holds a wildcard means what it says: ``notes/*`` is one level.
 
-    For a rule that keeps something in: a fold that matches where the disk wouldn't only hides more. A rule that
-    lets something out uses :func:`glob_match`, which matches the spelling it names and no other.
+    For a rule that keeps something in: a match the disk wouldn't make only hides more. A rule that lets something
+    out uses :func:`glob_match`, which matches the spelling it names and no other, and nothing under it.
     """
+    if _any_spelling(glob, rel):
+        return True
+    path = named_path(glob)
+    if path is None:
+        return False
+    if "*" not in path and "?" not in path:
+        named, folded = _folded(path), _folded(rel)
+        return folded == named or folded.startswith(named + "/")
+    if "\n" not in rel and _folded(rel).count("/") == rel.count("/"):
+        return _any_spelling(path, rel) or _any_spelling(path + "/**", rel)
+    # `**` stops at a line break, and some characters (`℀`) fold to text with a slash in it: one folder at a time.
+    parts = rel.split("/")
+    return any(_any_spelling(path, "/".join(parts[:n])) for n in range(1, len(parts) + 1))
+
+
+@lru_cache(maxsize=4096)
+def named_path(glob: str) -> str | None:
+    """The file or folder ``glob`` names, its trailing slashes dropped, when its last segment holds no wildcard
+    (``*`` or ``?``, the only two :func:`glob_match` knows; a ``[`` is itself). None when it holds one, or when
+    nothing is left to name."""
+    path = glob.rstrip("/")
+    last = path.rpartition("/")[2]
+    return path if path and "*" not in last and "?" not in last else None
+
+
+def _any_spelling(glob: str, rel: str) -> bool:
+    """:func:`glob_match` as written, folded as a whole and, for a ``?``, folded character by character."""
     if glob_match(glob, rel) or glob_match(_folded(glob), _folded(rel)):
         return True
     return "?" in glob and glob_match(fold_each(glob), fold_each(rel))

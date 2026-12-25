@@ -290,7 +290,7 @@ def test_an_index_found_corrupt_mid_query_is_rebuilt(vault: Path, monkeypatch: p
 
 
 def test_a_corrupt_index_that_stays_corrupt_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(path: Path) -> Any:
+    def broken(*_args: Any) -> Any:
         raise sqlite3.DatabaseError("database disk image is malformed")
 
     monkeypatch.setattr(note_index, "_connect", broken)
