@@ -108,7 +108,6 @@ def test_a_resume_may_go_one_attempt_past_the_cap() -> None:
     "line",
     [
         "Error: Reached max turns (25)",
-        "Credit balance is too low",
         "API Error: 400 prompt is too long: 210000 tokens > 200000 maximum",
         "There's an issue with the selected model (claude-nope). It may not exist or you may not have access to it.",
         'API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-nope"}}',
@@ -120,9 +119,26 @@ def test_what_no_session_gets_past_is_named_permanent_and_still_not_retried(line
     assert not run_resume.resumable(verdict, 1)
 
 
+@pytest.mark.parametrize(
+    "line", ["Credit balance is too low", "API Error: Request rejected (429)", "You've reached your monthly limit"]
+)
+def test_a_limit_claude_code_reports_is_never_resumed(line: str) -> None:
+    """With no reset named it isn't ``usage_limit``, but the next session would meet it too."""
+    verdict = run_failure.judge([line], 1)
+    assert (verdict.failure_class, verdict.retry) == ("rate_limited", False)
+    assert _decide(verdict).reason == "not_resumable"
+
+
+def test_a_crash_beside_somebody_elses_limit_is_resumed() -> None:
+    """A connector's 429 is not Claude Code's own line: the run is ``unknown``, so its commits are continued from."""
+    verdict = run_failure.judge(["github: HTTP 429 rate limit exceeded", "Segmentation fault"], 139)
+    assert (verdict.failure_class, verdict.why) == ("unknown", "not_retryable")
+    assert _decide(verdict).action is Action.RESUME
+
+
 def test_a_permanent_line_never_takes_a_retry_away() -> None:
     """Named last: a transient error beside it still retries, as on main."""
-    verdict = run_failure.judge(["Credit balance is too low", NETWORK.line or ""], 1)
+    verdict = run_failure.judge(["Error: Reached max turns (25)", NETWORK.line or ""], 1)
     assert verdict.retry
 
 

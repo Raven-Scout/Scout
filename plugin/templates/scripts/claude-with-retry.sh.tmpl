@@ -362,7 +362,16 @@ export "GIT_CONFIG_KEY_$GIT_N=push.autoSetupRemote" "GIT_CONFIG_VALUE_$GIT_N=fal
 export GIT_CONFIG_COUNT=$((GIT_N + 1))
 unset GIT_N
 unset SCOUT_SANDBOX_PROFILE
-if [ -n "$SANDBOX_PROFILE" ]; then
+# On Linux the profile is a view plan (JSON, spec 2026-12-22), and `scoutctl sandbox exec` starts bubblewrap from it.
+LINUX_VIEW=0
+case "$SANDBOX_PROFILE" in '{"scout_linux_view":'*) LINUX_VIEW=1 ;; esac
+if [ "$LINUX_VIEW" -eq 1 ]; then
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ]; then
+        echo "=== claude-with-retry: the runner passed a Linux view but no scoutctl to start it — not starting claude ===" >> "$LOG_FILE"
+        exit 3
+    fi
+    SANDBOX=("$SCOUTCTL_BIN" sandbox exec -p "$SANDBOX_PROFILE" --)
+elif [ -n "$SANDBOX_PROFILE" ]; then
     SANDBOX=(/usr/bin/sandbox-exec -p "$SANDBOX_PROFILE")
 elif [ "${SCOUT_SANDBOX_STATUS:-}" = "enforced" ]; then
     echo "=== claude-with-retry: the runner asked for the write sandbox but passed no profile — not starting claude ===" >> "$LOG_FILE"
@@ -425,7 +434,11 @@ if [ -n "$BROKER_DIR" ]; then
     broker_rc=0
     BROKER_PROFILE="$(printf '%s' "$SANDBOX_PROFILE" | "$SCOUTCTL_BIN" broker profile --vault "$BROKER_VAULT" --dir "$BROKER_DIR" 2>>"$LOG_FILE")" || broker_rc=$?
     if [ "$broker_rc" -eq 0 ] && [ -n "$BROKER_PROFILE" ]; then
-        SANDBOX=(/usr/bin/sandbox-exec -p "$BROKER_PROFILE")
+        if [ "$LINUX_VIEW" -eq 1 ]; then
+            SANDBOX=("$SCOUTCTL_BIN" sandbox exec -p "$BROKER_PROFILE" --)
+        else
+            SANDBOX=(/usr/bin/sandbox-exec -p "$BROKER_PROFILE")
+        fi
         # GIT_OPTIONAL_LOCKS=0: `git status` skips its optional index refresh, which the git dir now refuses.
         export SCOUT_RUN_BROKER="$BROKER_DIR/b.sock" GIT_OPTIONAL_LOCKS=0
         echo "=== claude-with-retry: run brokers on: commits and Telegram go through the broker ===" >> "$LOG_FILE"
@@ -434,8 +447,14 @@ if [ -n "$BROKER_DIR" ]; then
         # Whatever `broker profile` recorded, this run is not tightened: say so, so its commits come from git.
         "$SCOUTCTL_BIN" broker profile --unapplied --vault "$BROKER_VAULT" --dir "$BROKER_DIR" \
             < /dev/null >> "$LOG_FILE" 2>&1 || true
+        # A Linux view keeps the git dir read-only whatever happens: with the socket named, the helper queues each
+        # commit for the drain instead of trying git itself.
+        if [ "$LINUX_VIEW" -eq 1 ]; then export SCOUT_RUN_BROKER="$BROKER_DIR/b.sock" GIT_OPTIONAL_LOCKS=0; fi
     fi
     unset broker_rc BROKER_PROFILE
+elif [ "$LINUX_VIEW" -eq 1 ]; then
+    echo "=== claude-with-retry: no temp folder for the run brokers, and a Linux view can't commit without them — not starting claude ===" >> "$LOG_FILE"
+    exit 3
 fi
 
 # GIT SIGN-IN. No phase needs git over the network, and the run brokers clone and

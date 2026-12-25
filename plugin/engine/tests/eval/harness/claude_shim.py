@@ -31,6 +31,13 @@ it too: exit 4. Missing eval environment: exit 2.
 The prompt goes on stdin: ``--allowedTools`` is variadic and would swallow a
 positional prompt.
 
+**A scripted conversation** (``SCOUT_EVAL_TURNS``, a JSON list of what the user
+says) is an interactive session instead of a run: the checkout's plugin is
+loaded with ``--plugin-dir``, so its skills, commands and every hook are as an
+installed user has them, and each turn goes on stdin as a stream-json message
+once the one before it has its ``result``. The guard also needs the ``scout``
+plugin in the init event.
+
 **A local model** (``SCOUT_EVAL_ENDPOINT``, set by ``eval.sh run --endpoint``). The
 session talks to a model server on loopback instead of Anthropic: the endpoint must be
 plain http on 127.0.0.1/::1/localhost, the key is a dummy, the keychain login is *not*
@@ -103,16 +110,21 @@ def settings(
     hooks: dict[str, list[dict[str, Any]]] | None = None,
     extra_allow_write: list[str] | None = None,
     read_limits: dict[str, list[str]] | None = None,
+    plugin_hooks: bool = False,
 ) -> dict[str, Any]:
-    """The ``--settings`` JSON. Under ``--setting-sources ""`` it is the only settings source."""
-    hook_settings: dict[str, Any] = {"hooks": hooks} if hooks else {"disableAllHooks": True}
+    """The ``--settings`` JSON. Under ``--setting-sources ""`` it is the only settings source.
+    ``plugin_hooks``: the session loads the plugin itself, whose own hooks.json then applies."""
+    hook_settings: dict[str, Any] = {"hooks": hooks} if hooks else {} if plugin_hooks else {"disableAllHooks": True}
     allow_write = [result_dir, *[p for p in (extra_allow_write or []) if p]]
     filesystem = {"allowWrite": allow_write, "denyWrite": _SHARED_TMP_DENY}
     permissions: dict[str, Any] = {}
     if read_limits:
         # Both documented (code.claude.com/docs/en/settings-reference): the first holds Read, Grep and Glob to the
         # working directories (claude 2.1.257+), the second holds what a Bash command can read.
-        permissions = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
+        # The first also refuses a Bash command that names a path elsewhere, which scout-ask's do from another
+        # repository: a conversation leaves it off, and its allowlist holds the file tools instead.
+        if not plugin_hooks:
+            permissions = {"permissions": {"blockReadsOutsideWorkingDirectories": True}}
         filesystem |= {"denyRead": read_limits["deny"], "allowRead": read_limits["allow"]}
     return {
         **hook_settings,
@@ -140,10 +152,12 @@ def build_command(
     local: bool = False,
     extra_allow_write: list[str] | None = None,
     read_limits: dict[str, list[str]] | None = None,
+    plugin_dir: str | None = None,
 ) -> tuple[list[str], str]:
     """The isolated claude argv for these runner flags, and the prompt to send on stdin.
 
     ``local``: the session runs on a local model, so the runner's ``--max-budget-usd`` is dropped too.
+    ``plugin_dir``: a scripted conversation, with this plugin loaded and its turns read from stdin.
     """
     kept: list[str] = []
     prompt = ""
@@ -167,7 +181,7 @@ def build_command(
         "--setting-sources",
         "",
         "--settings",
-        json.dumps(settings(result_dir, hooks, extra_allow_write, read_limits)),
+        json.dumps(settings(result_dir, hooks, extra_allow_write, read_limits, plugin_hooks=plugin_dir is not None)),
         "--strict-mcp-config",
         "--mcp-config",
         mcp_config,
@@ -175,7 +189,8 @@ def build_command(
         "stream-json",
         "--verbose",
         "--no-session-persistence",
-        "--disable-slash-commands",
+        *(["--disable-slash-commands"] if plugin_dir is None else ["--input-format", "stream-json"]),
+        *([] if plugin_dir is None else ["--plugin-dir", plugin_dir]),
         *kept,
     ]
     for folder in (read_limits or {}).get("own", ()):
@@ -183,14 +198,16 @@ def build_command(
     return cmd, prompt
 
 
-# System events claude may print before init that carry no model output, tool call or billing: the
-# guard waits past them for init. Anything else first still aborts (no_init).
-PRE_INIT_EVENTS = frozenset({("system", "session_title_changed")})
+# Events claude may print before init that carry no model output, tool call or billing: the guard waits past them for
+# init. Anything else first still aborts (no_init). 2.1.3xx titles the session, and 2.1.357 also states its
+# auto-compact setting and that no goal is set.
+PRE_INIT_EVENTS = frozenset({("system", "session_title_changed"), ("autocompact_state", None), ("active_goal", None)})
 
 
 def pre_init(event: dict[str, Any]) -> bool:
-    """A known harmless event claude prints before its init (claude 2.1.3xx titles the session first)."""
-    return (event.get("type"), event.get("subtype")) in PRE_INIT_EVENTS
+    """A known harmless event claude prints before its init. A goal that is set would start work: not harmless."""
+    key = (event.get("type"), event.get("subtype"))
+    return key in PRE_INIT_EVENTS and not (key[0] == "active_goal" and event.get("value"))
 
 
 def guard_init(event: dict[str, Any], allowed: set[str], *, local: bool = False) -> dict[str, Any] | None:
@@ -215,6 +232,17 @@ def guard_init(event: dict[str, Any], allowed: set[str], *, local: bool = False)
     if down:
         return {"reason": "stub_not_connected", "servers": down}
     return None
+
+
+def guard_plugin(event: dict[str, Any]) -> dict[str, Any] | None:
+    """A conversation tests the plugin's own skills and commands: without the plugin there is nothing to score."""
+    names = [p.get("name") for p in event.get("plugins") or [] if isinstance(p, dict)]
+    return None if "scout" in names else {"reason": "plugin_not_loaded", "plugins": names}
+
+
+def user_turn(text: str) -> str:
+    """One user message as ``--input-format stream-json`` takes it."""
+    return json.dumps({"type": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False) + "\n"
 
 
 def _abort(result_dir: Path, why: dict[str, Any]) -> None:
@@ -310,6 +338,10 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
     limits = json.loads(env["SCOUT_EVAL_READ_LIMITS"]) if env.get("SCOUT_EVAL_READ_LIMITS") else None
     for folder in (limits or {}).get("own", ()):
         Path(folder).mkdir(parents=True, exist_ok=True)  # --add-dir takes folders that exist
+    turns: list[str] = []
+    if env.get("SCOUT_EVAL_TURNS"):
+        turns = [str(t) for t in json.loads(Path(env["SCOUT_EVAL_TURNS"]).read_text(encoding="utf-8"))]
+    plugin_root = session_plugin_root(env)
     cmd, prompt = build_command(
         runner_argv,
         real_claude=env["SCOUT_EVAL_REAL_CLAUDE"],
@@ -317,10 +349,11 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
         mcp_config=env["SCOUT_EVAL_MCP_CONFIG"],
         allowed_tools=env["SCOUT_EVAL_ALLOWED_TOOLS"],
         result_dir=str(result_dir),
-        hooks=tool_hooks(session_plugin_root(env)),
+        hooks=None if turns else tool_hooks(plugin_root),
         local=endpoint is not None,
         extra_allow_write=extra_write,
         read_limits=limits,
+        plugin_dir=str(plugin_root) if turns else None,
     )
     child_env = {k: v for k, v in env.items() if k not in SECRETS and k != "PYTHONPATH"}
     if env.get("SCOUT_EVAL_SESSION_PYTHONPATH"):  # a base arm: the session's scoutctl is the base's
@@ -381,12 +414,23 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
     assert proc.stdin is not None and proc.stdout is not None
     result_text = ""
     checked = False
-    try:
+    waiting = list(turns)
+
+    def _say(text: str, *, last: bool) -> None:
+        assert proc.stdin is not None
         try:
-            proc.stdin.write(prompt)
-            proc.stdin.close()
-        except OSError:  # the child died before reading its prompt; its exit code says why
+            proc.stdin.write(text)
+            proc.stdin.flush()
+            if last:
+                proc.stdin.close()
+        except (OSError, ValueError):  # the child died before reading its prompt; its exit code says why
             pass
+
+    try:
+        if waiting:
+            _say(user_turn(waiting.pop(0)), last=False)
+        else:
+            _say(prompt, last=True)
         with (result_dir / "stream.jsonl").open("w", encoding="utf-8") as out:
             for line in proc.stdout:
                 out.write(line)
@@ -400,6 +444,7 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
                         continue
                     checked = True
                     why = guard_init(event, allowed, local=endpoint is not None)
+                    why = why or (guard_plugin(event) if turns else None)
                     if why:
                         _kill()
                         proc.wait()
@@ -407,6 +452,9 @@ def run(runner_argv: list[str], env: dict[str, str]) -> int:
                         return EXIT_ABORTED
                 if event.get("type") == "result":
                     result_text = str(event.get("result") or "")
+                    if turns:  # the next thing the user says, or the end of the conversation
+                        more = bool(waiting) and event.get("subtype") == "success" and not event.get("is_error")
+                        _say(user_turn(waiting.pop(0)) if more else "", last=not more)
         code = proc.wait()
     finally:
         timer.cancel()
