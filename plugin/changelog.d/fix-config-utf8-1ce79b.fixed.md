@@ -5,4 +5,5 @@
   scheduler, the hooks' time limits, the model and the timezone keep your settings too. `scoutctl budget set` refuses
   to rewrite such a file until it is saved as UTF-8. Where you allowed a model on this machine, a run whose slot names
   no runtime is still skipped if no `agent_runtimes.default` can be read, because the damaged part may have named that
-  model.
+  model. Until the file is
+  saved as UTF-8, automatic updates wait instead of failing halfway, and `notify.command` still tells you about it.
