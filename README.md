@@ -274,7 +274,7 @@ later runs pause until it resets.
 
 ### 🔒 Private by design
 Notes, logs and settings stay on your machine. Mark a note private or local-only, and privacy checks run before every
-commit. The app and engine send no analytics. Details in [PRIVACY.md](PRIVACY.md).
+commit. Scout sends the project nothing unless you turn on a small weekly count. Details in [PRIVACY.md](PRIVACY.md).
 
 </td>
 <td valign="top">
@@ -455,7 +455,8 @@ can move any run to a cheaper model.
 <details>
 <summary><b>Does my data go to you?</b></summary>
 
-No. There is no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude
+No. There is no Scout account or server. The one thing you can choose to share is a weekly count that Scout is in use:
+a random ID and the version number, off unless you turn it on (`scoutctl telemetry`). To do its work, Scout sends content from your tools to Claude
 under your own Claude account, and reads your tools under your own sign-ins. On top of that, the Mac app checks
 GitHub for updates about once an hour while it's open, and, only if you turn on sharing, the folders you choose upload to the place you link.
 Scout's website counts page views anonymously, without cookies. See [PRIVACY.md](PRIVACY.md).

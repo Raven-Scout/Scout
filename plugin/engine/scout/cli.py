@@ -8824,6 +8824,68 @@ def self_update_check(
         typer.echo(msg)
 
 
+telemetry_app = typer.Typer(help="The optional weekly usage count. Off unless you turn it on.")
+app.add_typer(telemetry_app, name="telemetry")
+
+
+@telemetry_app.command("status")
+def telemetry_status() -> None:
+    """Say whether the count is on, and print the exact message it sends. Sends nothing."""
+    import json as _json
+
+    from scout import telemetry
+
+    state = telemetry.load()
+    if not state.enabled:
+        typer.echo("The usage count is off: Scout sends the project nothing. This is what it would send once a week,")
+        typer.echo("with a random ID in place of the zeros:")
+    elif telemetry.blocked():
+        typer.echo("The usage count is on, but DO_NOT_TRACK is set here. While your shell's startup files set it,")
+        typer.echo("nothing is sent. To stop the count for good: scoutctl telemetry off. The message would be:")
+    else:
+        sent = state.last_sent.date().isoformat() if state.last_sent else "never"
+        typer.echo(f"The usage count is on. Last sent: {sent}. The whole message, sent once a week:")
+    typer.echo(_json.dumps(telemetry.message(state.install_id or "00000000-0000-0000-0000-000000000000"), indent=2))
+    typer.echo(f"To: {telemetry.URL}")
+
+
+@telemetry_app.command("on")
+def telemetry_on() -> None:
+    """Turn the weekly usage count on. The owner only, never a run (exit 2)."""
+    import os as _os
+
+    from scout import telemetry
+    from scout.scripts.privacy_migrate import headless_reason
+
+    if why := headless_reason(_os.environ):
+        typer.echo(f"refused: {why}. Only the owner may turn the usage count on; nothing was changed.", err=True)
+        raise typer.Exit(2)
+    if telemetry.blocked():
+        typer.echo("DO_NOT_TRACK is set here, so the usage count stays off; nothing was changed.", err=True)
+        raise typer.Exit(1)
+    telemetry.turn_on()
+    typer.echo("Thank you. " + telemetry.EXPLAIN)
+
+
+@telemetry_app.command("off")
+def telemetry_off() -> None:
+    """Turn the weekly usage count off and delete its random ID."""
+    from scout import telemetry
+
+    was = telemetry.turn_off()
+    typer.echo("The usage count is off, and its random ID is deleted." if was else "The usage count was already off.")
+
+
+@telemetry_app.command("send", hidden=True)
+def telemetry_send() -> None:
+    """Send this week's message if it is on and due (the schedule tick runs this). Exits 0 either way."""
+    import datetime as _dt
+
+    from scout import telemetry
+
+    telemetry.send(_dt.datetime.now(_dt.UTC))
+
+
 vault_app = typer.Typer(help="Upkeep of the vault's own git repository.")
 app.add_typer(vault_app, name="vault")
 

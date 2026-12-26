@@ -187,7 +187,7 @@ Standard variables, or another program's, that Scout reads. You don't set these 
 | `CLOUDSDK_CONFIG` | The Google Cloud CLI's config folder: the run gates protect it. |
 | `DBUS_SESSION_BUS_ADDRESS` | The desktop session's message bus. Linux desktop notifications set it for `notify-send` when it is missing (a cron job has none). |
 | `DOCKER_CONFIG` | Docker's config folder: the run gates protect its `config.json`. |
-| `DO_NOT_TRACK` | Set to `1` (if unset) before the KB's graph backend loads, so it sends no telemetry. |
+| `DO_NOT_TRACK` | Set to `1`, it stops the optional usage count (`scoutctl telemetry`) and the installer's release check. Scout also sets it (if unset) before the KB's graph backend loads, so that sends no telemetry. |
 | `GH_CONFIG_DIR` | Where the GitHub CLI keeps its config and logins: the run gates protect it. |
 | `GIT_CONFIG_COUNT` | How many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads as config. The research pull reads the count a host's git environment already sets, so it can add the fetch's stall limit after them. |
 | `GIT_CONFIG_GLOBAL` | git's global config file: the run gates protect the file it names, and refuse a run's command that sets it. |
