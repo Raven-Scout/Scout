@@ -80,7 +80,8 @@ Protected (each with the form name a deny and the audit row use):
   stays allowed (an experiment's own sandbox allows back only the revisions it names);
 - ``Scout's delegate state``: the vault's ``.scout-state/delegate-mirrors.json``, ``.scout-state/delegate-scan/``,
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
-  temporary files, its lock and each pull's throwaway repository), ``.scout-state/research-pull.json`` (whether
+  temporary files, its lock and each pull's throwaway repository), the folder ``.scout-state/memory-stores/`` (which
+  folder each memory store is, and what Scout put there), ``.scout-state/research-pull.json`` (whether
   research from Agnes comes home on the tick, and how the last pull went), the research pull's two locks beside it
   and ``.scout-cache/research-history.json`` (whether the vault's history holds a note).
 
@@ -962,6 +963,8 @@ def protected_specs(
         add(vault / ".scout-state" / "delegate-mirrors.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / "delegate-scan", DELEGATE_STATE, tree=True)
         add(vault / ".scout-state" / "delegate-inbox", DELEGATE_STATE, tree=True)
+        # Which folder outside the vault each memory store is, and for whom (scout.memory_stores).
+        add(vault / ".scout-state" / "memory-stores", DELEGATE_STATE, tree=True)
         # Whether research from Agnes comes home on the tick (scout.repo_research): the owner's switch.
         add(vault / ".scout-state" / "research-pull.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / "research-pull.lock", DELEGATE_STATE, tree=False)
@@ -2484,6 +2487,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     "delegate-mirrors.json",
     "delegate-scan",
     "delegate-inbox",
+    "memory-stores",
     "research-pull.json",
     "LaunchAgents",
     *AGENT_DIRS,
