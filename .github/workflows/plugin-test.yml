@@ -22,6 +22,11 @@ on:
       - ".github/scripts/macos-subjects.sh"
       - ".github/scripts/changed-paths.sh"
       - ".github/scripts/version-bump-only.sh"
+      # test_agnes_plugin builds the plugin for Agnes and runs its workflow's steps.
+      - ".github/scripts/build-agnes-plugin.sh"
+      - ".github/scripts/agnes-plugin-requirements.txt"
+      - ".github/scripts/agnes-plugin-build-tools.txt"
+      - ".github/workflows/agnes-plugin.yml"
       # The engine parses agent note edits with the reader's options; test_delegate_markup checks they match.
       - "apps/macos/Scout/KnowledgeBase/Web/kb-reader.js"
   pull_request:
@@ -69,7 +74,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired|agnes-plugin)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only|build-agnes-plugin)\.sh$|\.github/scripts/agnes-plugin-(requirements|build-tools)\.txt$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

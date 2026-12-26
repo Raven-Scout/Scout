@@ -222,6 +222,22 @@ def test_write_context_round_trip(tmp_path: Path) -> None:
 # ----- Linear own activity and 🔴 project channels --------------------------
 
 
+def test_odd_frontmatter_leaves_the_other_notes_in_the_file(tmp_path: Path) -> None:
+    notes = {
+        "good.md": "type: task\nname: Good",
+        "date.md": "type: task\nname: Date\n2026-12-01: x",
+        "list.md": "type: task\nname: [a, b]",
+        "words.md": "type: task\nname: Words\nrelationships: [Sam]",
+    }
+    (tmp_path / "knowledge-base").mkdir()
+    for name, front in notes.items():
+        (tmp_path / "knowledge-base" / name).write_text(f"---\n{front}\n---\n", encoding="utf-8")
+    write_context(gather("briefing", scout_dir=tmp_path, notes_only=True), tmp_path / "out.json")
+    tasks = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["personal_tasks"]
+    assert {t["name"] for t in tasks} == {"Good", "Date", "Words"}
+    assert "2026-12-01" in tasks[0]
+
+
 def _project(scout_dir: Path, name: str, front: str) -> None:
     path = scout_dir / "knowledge-base" / "projects" / name / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)

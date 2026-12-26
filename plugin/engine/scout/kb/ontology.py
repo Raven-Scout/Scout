@@ -94,6 +94,7 @@ from scout.kb.privacy import (
     visible_to,
 )
 from scout.kb.unaccepted import names_one, unaccepted_keys
+from scout.plural import count
 
 # Per-process frontmatter cache (#77). ``load()`` used to read and YAML-parse
 # every KB file on every call; a 3,000-file KB took ~1 s each time. Now each
@@ -222,6 +223,9 @@ def find_vault(kb_root: str | Path) -> Path:
     )
 
 
+_CONTAINERS = (list, dict, set, tuple)
+
+
 class _Labeller:
     """The KB root's place in the vault, and its policy, for one ``load()``: the policy is loaded once.
 
@@ -305,6 +309,12 @@ class KnowledgeGraph:
         self.relationships: list[dict[str, str]] = []
         # Files whose frontmatter isn't valid YAML: path (vault-relative), error, _source_path, _label.
         self.parse_errors: list[dict[str, Any]] = []
+        # Entities a later note of the same name replaced in ``entities``. Only load() fills it: a graph restored
+        # from the owner's snapshot (scout.kb.note_index) has none, even when there are some.
+        self.same_name: list[dict[str, Any]] = []
+        # What load() left out of a note's ``relationships`` because it isn't written as one: entity, message.
+        # validate() reports it.
+        self.bad_relationships: list[dict[str, str]] = []
         # Set by validate(): dangling targets the vault's schema accepts as known gaps.
         self.known_gaps: list[dict[str, str]] = []
         self._slug_index: dict[str, str] = {}
@@ -354,6 +364,8 @@ class KnowledgeGraph:
         self.entities = {}
         self.relationships = []
         self.parse_errors = []
+        self.same_name = []
+        self.bad_relationships = []
         self.known_gaps = []
         self._slug_index = {}
         self._alias_index = {}
@@ -413,14 +425,38 @@ class KnowledgeGraph:
                 continue
             frontmatter["_source_path"] = str(md_file)
             frontmatter["_label"] = label.to_json()
+            if isinstance(name, _CONTAINERS):  # no dict key, so one such note would fail the whole load
+                self.parse_errors.append(
+                    {
+                        "path": rel_path,
+                        "error": "the name isn't text",
+                        "_source_path": str(md_file),
+                        "_label": frontmatter["_label"],
+                    }
+                )
+                continue
             raw_relationships = frontmatter.pop("relationships", [])
+            if name in self.entities:
+                self.same_name.append(self.entities[name])
             self.entities[name] = frontmatter
             pending.append((name, raw_relationships))
 
         self._build_indexes()
         hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
         for name, raw_relationships in pending:
+            if raw_relationships and not isinstance(raw_relationships, list):
+                message = "relationships isn't a list, so none of it was used"
+                self.bad_relationships.append({"entity": name, "message": message})
+                continue
+            unusable = 0
             for rel in raw_relationships or []:
+                if (
+                    not isinstance(rel, dict)
+                    or not isinstance(rel.get("target", ""), str)
+                    or isinstance(rel.get("type", ""), _CONTAINERS)
+                ):
+                    unusable += 1
+                    continue
                 target = self._resolve_target(rel.get("target", ""))
                 rel_type = rel.get("type", "")
                 if target not in self.entities and (
@@ -434,6 +470,12 @@ class KnowledgeGraph:
                     inverse = self._get_inverse(rel_type)
                     if inverse:
                         self.relationships.append({"source": target, "type": inverse, "target": name})
+            if unusable:
+                message = (
+                    f"{count(unusable, 'entry', 'entries')} in relationships without a type and a target in words, "
+                    "so not used"
+                )
+                self.bad_relationships.append({"entity": name, "message": message})
 
         if self.store is None:
             with _CACHE_LOCK:
@@ -690,7 +732,8 @@ class KnowledgeGraph:
         """Validate all entities against the schema. Returns list of errors.
 
         Beyond the schema checks: each file in ``parse_errors`` (its
-        vault-relative path as ``entity``), and each relationship target that
+        vault-relative path as ``entity``), what isn't written as a relationship
+        (``bad_relationships``), and each relationship target that
         resolves to no entity, unless the schema's ``validation:`` block lists
         it. A dangling target listed under ``known_gaps`` lands in
         ``self.known_gaps`` (``entity``, ``type``, ``target``, ``reason``;
@@ -728,6 +771,8 @@ class KnowledgeGraph:
 
         for pe in self.parse_errors:
             errors.append({"entity": pe["path"], "message": f"YAML parse failure: {pe['error']}"})
+
+        errors += self.bad_relationships
 
         seen: set[tuple[str, str, str]] = set()
         for rel in self.relationships:

@@ -400,14 +400,17 @@ def get_personal_tasks(scout_dir: Path, reader: str | None = None, *, graph: Any
     frontmatter plus ``path`` and ``visibility``. Empty on any failure, and
     for a reader that sees nothing. ``graph`` is one already loaded (None: none).
     """
-    out: list[dict[str, Any]] = []
-    for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task"):
-        label = entity.get("_label") or {}
-        row = {k: v for k, v in entity.items() if not k.startswith("_")}
-        row["path"] = label.get("path", "")
-        row["visibility"] = "normal" if label.get("visibility") == "normal" else "private"
-        out.append(row)
+    out = [task_row(entity) for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task")]
     return sorted(out, key=lambda r: r["path"])
+
+
+def task_row(entity: dict[str, Any]) -> dict[str, Any]:
+    """One task entity of the graph as a ``personal_tasks`` row."""
+    label = entity.get("_label") or {}
+    row = {k: v for k, v in entity.items() if not str(k).startswith("_")}
+    row["path"] = label.get("path", "")
+    row["visibility"] = "normal" if label.get("visibility") == "normal" else "private"
+    return row
 
 
 _SLACK_CHANNEL_ID = re.compile(r"\b[CG][A-Z0-9]{8,}\b")
@@ -482,11 +485,16 @@ def gather(
     scout_dir: Path | None = None,
     tz_name: str | None = None,
     now: datetime | None = None,
+    notes_only: bool = False,
+    graph: Any = _LOAD,
 ) -> SessionContext:
     """Collect all routine pre-session data into a :class:`SessionContext`.
 
     Side-effect heavy: walks the KB, runs git, runs gh twice, loads the
     labelled knowledge graph. Each upstream call is wrapped to never raise.
+
+    ``notes_only`` asks neither GitHub nor Linear and leaves ``git_recent`` empty, for a run that isn't on the
+    owner's computer (:mod:`scout.hosted.prepare`). ``graph`` is one already loaded (None: none).
     """
     target = scout_dir or paths.data_dir()
     # Explicit tz_name wins (invalid names fall back inside the resolver);
@@ -519,6 +527,8 @@ def gather(
     linear_since, linear_truncated = "", False
     if not full:
         linear_status = "skipped"
+    elif notes_only:
+        linear_status = "skipped: notes only"
     elif any(t in session_type for t in NO_LINEAR_SESSIONS):
         linear_status = f"skipped: {session_type} session"
     else:
@@ -526,7 +536,8 @@ def gather(
         linear_rows, linear_since, linear_truncated = linear.issues, linear.since, linear.truncated
         linear_due = linear.assigned_due
         linear_status = f"{linear.status}: {linear.error}" if linear.error else linear.status
-    graph = _graph(target, reader)
+    if graph is _LOAD:
+        graph = _graph(target, reader)
     run_notes_before, linear_report_before = get_daily_before(target, now_dt.date()) if full else ([], [])
     past_due_source, past_due = get_past_due_tasks(target, now_dt.date()) if full else ("", [])
     project_rows, people = get_kb_sections(target, reader, labels, graph, now_dt.date())
@@ -544,10 +555,10 @@ def gather(
         open_audit_patterns=get_open_audit_patterns(target, today) if full else {},
         surface_triggers=get_surface_triggers(personal_tasks, today),
         day_counts=get_day_counts(target, today) if full else {},
-        git_recent=get_git_recent(target, reader=reader),
+        git_recent=[] if notes_only else get_git_recent(target, reader=reader),
         kb_file_dates=kb_dates,
-        pr_authored=get_pr_authored(),
-        pr_review_requested=get_pr_review_requested(),
+        pr_authored=[] if notes_only else get_pr_authored(),
+        pr_review_requested=[] if notes_only else get_pr_review_requested(),
         personal_tasks=personal_tasks,
         linear_own_activity=linear_rows,
         linear_own_activity_since=linear_since,
@@ -749,13 +760,18 @@ def get_linear_own_activity(scout_dir: Path, now: datetime) -> OwnActivity:
     return fetch_own_activity(scout_dir, now=now)
 
 
-def write_context(ctx: SessionContext, output_path: Path) -> None:
-    """Atomically write the gathered context as JSON, within the size budget (``session_context_kb.fit_budget``)."""
+def to_json(ctx: SessionContext) -> str:
+    """The gathered context as JSON, within the size budget (``session_context_kb.fit_budget``)."""
     from scout.scripts.session_context_kb import fit_budget
 
+    return json.dumps(fit_budget(asdict(ctx)), indent=2, default=str)
+
+
+def write_context(ctx: SessionContext, output_path: Path) -> None:
+    """Atomically write :func:`to_json`."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
-        safe_write.atomic_write_text(output_path, json.dumps(fit_budget(asdict(ctx)), indent=2, default=str))
+        safe_write.atomic_write_text(output_path, to_json(ctx))
 
 
 def run(session_type: str = "unknown", *, data_dir: Path | None = None) -> Path:
@@ -806,6 +822,8 @@ __all__ = [
     "get_unaccepted_research",
     "main",
     "run",
+    "task_row",
+    "to_json",
     "write_context",
 ]
 

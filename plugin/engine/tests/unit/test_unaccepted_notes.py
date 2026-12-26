@@ -1048,7 +1048,7 @@ REVIEWED = {
     "cli.py::_register_bootstrap.cli_bootstrap_privacy_migrate": "who gets the report; hidden notes are dropped",
     "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",
     "hooks/kb_read_gate.py::decide": "whether a reader may open notes with Read at all",
-    "hooks/kb_pre_filter.py::run": "who gets a ranking; an agent's folder is never ranked",
+    "hooks/kb_pre_filter.py::score": "who gets a ranking; an agent's folder is never ranked",
     "lab/cli.py::_labels": "lab threads and project study notes only, never an agent's folder",
     "scripts/pre_session_data.py::gather": "who gets the daily file, Linear, Telegram; agents' notes are never dated",
     "scripts/pre_session_data.py::get_kb_sections": "passes `full` on: a path in the agents' folder needs a label",

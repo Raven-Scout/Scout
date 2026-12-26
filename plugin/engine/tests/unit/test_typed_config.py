@@ -502,6 +502,31 @@ def test_a_file_of_many_bad_keys_gives_a_bounded_list(tmp_path: Path) -> None:
     assert cfg.problems[-1].message == f"and {80_000 - tc.MAX_PROBLEMS + 1} more problems not listed"
 
 
+def test_a_wrong_value_is_known_however_long_the_list_is() -> None:
+    layer: dict[str, object] = {f"junk{i}": i for i in range(200)}
+    layer |= {
+        "connectors": {"enabled": "slack"},
+        "privacy": "old",
+        "user": {"timezone": "Europe/Prague"},
+        "timezone": 5,
+    }
+    cfg = tc.build(layer, "f")
+    wrong = [
+        k for k in ("connectors.enabled", "privacy.local_only_add", "timezone", "user.timezone") if cfg.is_wrong(k)
+    ]
+    assert wrong == ["connectors.enabled", "privacy.local_only_add", "timezone"]
+    with pytest.raises(tc.UnknownSettingError):
+        cfg.is_wrong("connectors.enabeld")
+
+
+def test_no_other_key_passes_for_one_of_the_schema() -> None:
+    """is_wrong compares keys as a problem shows them."""
+    keys = {*tc._BY_ANY_KEY, *tc.SECTIONS}
+    assert [k for k in keys if tc._shown_key(k) != k] == []
+    cfg = tc.build({"timezone\n": 5, "privacy ": "old", 5: 1, "x" * 500: 1}, "f")
+    assert len(cfg.problems) == 4 and not any(cfg.is_wrong(k) for k in tc._BY_ANY_KEY)
+
+
 def test_a_problem_shows_each_kind_of_default() -> None:
     def s(default: object) -> tc.Setting:
         return tc.Setting("k", "str", default, "")

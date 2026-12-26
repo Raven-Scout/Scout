@@ -12,6 +12,7 @@ on:
       - ".github/workflows/plugin-lint.yml"
       - ".github/scripts/changed-paths.sh"
       - ".github/scripts/version-bump-only.sh"
+      - ".github/scripts/build-agnes-plugin.sh"
 
 # Read-only token: checkout and lint, nothing writes back.
 permissions:
@@ -37,7 +38,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|install\.sh$|scripts/|apps/macos/scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.claude-plugin/|\.github/workflows/plugin-lint\.yml$|\.github/scripts/(changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|install\.sh$|scripts/|apps/macos/scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|\.claude-plugin/|\.github/workflows/plugin-lint\.yml$|\.github/scripts/(changed-paths|version-bump-only|build-agnes-plugin)\.sh$)'
 
   lint:
     needs: changes

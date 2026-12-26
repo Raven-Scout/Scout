@@ -658,12 +658,14 @@ SCHEMA: Final[tuple[Setting, ...]] = (
     _s("plugin", "mapping", {}, "version stamps: version_at_last_setup, version_at_last_update, applied_migrations"),
     _s("instance", "mapping", {}, "the instance's name and name_lower"),
     _s("instance_name", "str", "", "a probe vault's instance name (agent_runtimes.gate_probe, hook_probe)"),
+    _s("connectors.enabled", "list", [], "the connectors the runs may use"),
+    _s("privacy.local_only_add", "list", [], "more paths that never leave this computer (scout.kb.privacy)"),
     _s("schedule", "mapping", {}, "an older vault's schedule block (the schedule lives in .scout-state/schedule.yaml)"),
 )
 
 # Sections whose other children belong to someone else: only the keys above are checked in them.
 #   plan, thresholds  an older vault's budget block (the aliases above) and other plan state
-#   connectors        enabled, inputs.*: bootstrap's and the connectors' own
+#   connectors        inputs.*: bootstrap's and the connectors' own
 #   privacy           the privacy policy, read and checked by scout.kb.privacy
 #   kb                kb.backend is a name or {kind: name} (scout.kb.backend checks it)
 #   agent_runtimes    agent_runtimes.<runtime id>.model, for each registered runtime
@@ -859,7 +861,11 @@ class ScoutConfig:
     """The vault's settings, each of its declared type. Build it with :func:`load`; never mutate what it gives."""
 
     def __init__(
-        self, file: str, values: Mapping[str, object], set_by_vault: Iterable[str], problems: Iterable[Problem]
+        self,
+        file: str,
+        values: Mapping[str, object],
+        set_by_vault: Iterable[str],
+        problems: Iterable[Problem],
     ):
         self.file = file
         self._values = dict(values)
@@ -882,6 +888,17 @@ class ScoutConfig:
         if setting.nullable and not optional:
             raise TypeError(f"{key} can be unset: read it with get_optional_{kind}")
         return self._values[key]
+
+    def is_wrong(self, key: str) -> bool:
+        """Whether the vault has something at ``key`` (or an alias of a setting), or at a section above it, that can't
+        be used. Ask this when the default must not pass for what the owner wrote: :attr:`problems` is cut, and
+        :meth:`problems_in` doesn't look at the sections above. (A key of the schema is shown as it is written, and no
+        other key is shown like one: :func:`_shown_key`.)"""
+        if key not in _BY_ANY_KEY:
+            raise UnknownSettingError(key)
+        parts = key.split(".")
+        here = {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
+        return any(problem.key in here for problem in self._all_problems)
 
     def from_vault(self, key: str) -> bool:
         """Whether the vault (or a ``SCOUT_USER_*`` variable) gave ``key`` a good value."""

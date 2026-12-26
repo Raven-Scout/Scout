@@ -935,6 +935,45 @@ def policy_from_config_text(text: str | None) -> Policy:
 ALL_DELEGATES: frozenset[str] = frozenset({"*"})
 
 
+def repeated_privacy_key(text: str) -> str | None:
+    """The first key written twice in a ``scout-config.yaml`` text that makes ``privacy:`` settings disappear, since
+    loading keeps only the last: ``privacy`` itself, or a key in it by its path (``privacy.local_only_add``)."""
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return None
+    return "privacy" if "privacy" in _repeats(root) else _first_repeat(_child(root, "privacy"), "privacy")
+
+
+def _repeats(node: Any) -> set[str]:
+    """The keys a composed mapping has more than once."""
+    seen: set[str] = set()
+    twice: set[str] = set()
+    if isinstance(node, yaml.MappingNode):
+        for k, _ in node.value:
+            key = _key(k)  # a plain-string key, as loading keeps it: a !!null duet is no second duet
+            if key is None:
+                continue
+            (twice if key in seen else seen).add(key)
+    return twice
+
+
+def _first_repeat(node: Any, path: str, above: frozenset[int] = frozenset()) -> str | None:
+    """The path of a repeated key at any depth below ``node``, which is at ``path``. ``above``: the nodes it is in,
+    since an alias can lead back to one."""
+    if id(node) in above:
+        return None
+    if isinstance(node, yaml.MappingNode):
+        if twice := _repeats(node):
+            return f"{path}.{min(twice)}"
+        below = [(v, f"{path}.{_key(k)}") for k, v in node.value]
+    elif isinstance(node, yaml.SequenceNode):
+        below = [(v, path) for v in node.value]
+    else:
+        return None
+    return next((found for v, at in below if (found := _first_repeat(v, at, above | {id(node)}))), None)
+
+
 def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
     """The delegates a repeated key touches, and whether any mapping in the ``privacy:`` block (or ``privacy:``
     itself) repeats a key. A delegate is touched when its id is written twice under ``privacy.delegates`` or its own
@@ -947,31 +986,13 @@ def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
         return frozenset(), False
     privacy = _child(root, "privacy")
 
-    def repeats(node: Any) -> set[str]:
-        seen: set[str] = set()
-        twice: set[str] = set()
-        if isinstance(node, yaml.MappingNode):
-            for k, _ in node.value:
-                key = _key(k)  # a plain-string key, as loading keeps it: a !!null duet is no second duet
-                if key is None:
-                    continue
-                (twice if key in seen else seen).add(key)
-        return twice
-
-    def walk(node: Any) -> bool:
-        if isinstance(node, yaml.MappingNode):
-            return bool(repeats(node)) or any(walk(v) for _, v in node.value)
-        if isinstance(node, yaml.SequenceNode):
-            return any(walk(v) for v in node.value)
-        return False
-
-    any_repeat = walk(privacy) or "privacy" in repeats(root)
-    if "privacy" in repeats(root) or "delegates" in repeats(privacy):
+    any_repeat = _first_repeat(privacy, "privacy") is not None
+    if "privacy" in _repeats(root) or "delegates" in _repeats(privacy):
         return ALL_DELEGATES, True
     delegates = _child(privacy, "delegates")
-    touched = repeats(delegates)
+    touched = _repeats(delegates)
     if isinstance(delegates, yaml.MappingNode):
-        touched |= {key for k, v in delegates.value if (key := _key(k)) is not None and walk(v)}
+        touched |= {key for k, v in delegates.value if (key := _key(k)) is not None and _first_repeat(v, key)}
     return frozenset(touched), any_repeat
 
 

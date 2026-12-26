@@ -6,7 +6,8 @@
 #     tools:
 #       <the tool's name on Agnes>: [other names the shared sections use for it]
 #
-# A tool the text names must be listed here. No name may appear twice.
+# A tool the text names must be listed here. No name may appear twice. Linear's connector has one of two sets of names
+# (phases/connectors/linear.md), so both are listed as tools and the text gives both.
 # agnes_tools: Agnes's own tools, which belong to no connection.
 
 schema_version: 1
@@ -31,7 +32,10 @@ connectors:
   linear:
     connection: Linear
     tools:
+      ListIssues: []
       list_issues: []
+      QueryIssueActivity: []
+      QueryProjectActivity: []
       list_comments: []
       get_status_updates: []
   slack:

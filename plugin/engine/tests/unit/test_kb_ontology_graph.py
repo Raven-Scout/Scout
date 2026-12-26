@@ -396,6 +396,31 @@ def test_validate_flags_an_invalid_relationship_type(tmp_path: Path) -> None:
     assert "Invalid relationship type: invented_by" in _messages(errors, "Alex")
 
 
+@pytest.mark.parametrize(
+    ("written", "said"),
+    [
+        ("manages Priya", "isn't a list"),
+        ("{type: manages, target: Priya}", "isn't a list"),
+        ("[manages Priya, {type: manages, target: 5}, {type: [manages], target: Priya}]", "3 entries"),
+        ("[{type: manages, target: Priya}, Sam]", "1 entry"),
+        ("[]", None),
+        ("", None),
+    ],
+)
+def test_validate_names_relationships_that_are_not_written_as_one(
+    tmp_path: Path, written: str, said: str | None
+) -> None:
+    """The rest of the note and its good entries still count, and the note's own words aren't repeated."""
+    _entity(tmp_path, "people/alex.md", f"name: Alex\ntype: person\nrelationships: {written}\n")
+    _entity(tmp_path, "people/priya.md", "name: Priya\ntype: person\n")
+    graph = _graph(tmp_path).load()
+    assert "Alex" in graph.entities and not graph.parse_errors
+    about = [m for m in _messages(graph.validate(), "Alex") if "Orphaned" not in m]
+    assert [said in m and "Priya" not in m for m in about if said] == ([True] if said else [])
+    assert len(about) == (1 if said else 0)
+    assert len(graph.relationships) == (2 if said == "1 entry" else 0)
+
+
 def test_validate_flags_an_orphaned_entity(tmp_path: Path) -> None:
     _entity(tmp_path, "people/sam.md", "name: Sam\ntype: person\n")
     errors = _graph(tmp_path).load().validate()
