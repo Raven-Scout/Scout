@@ -407,6 +407,22 @@ def test_a_spend_nobody_can_read_counts_as_the_runs_cap(vault: Path) -> None:
     assert run_cost.lost_run_cap(vault, RUN, cap=5.0) == run_cost._retry_floor(5.0)
 
 
+@pytest.mark.parametrize("runner", sorted(lost_runs._RUNNERS))
+def test_the_cap_is_read_from_every_runner_as_the_installer_writes_it(vault: Path, runner: str) -> None:
+    from scout.scripts.phase_assembly import render_template
+
+    template = Path(__file__).parents[3] / "templates" / f"run-{runner}.sh.tmpl"
+    text = render_template(template.read_text(encoding="utf-8"), {"MAX_BUDGET": "5.00"})
+    (vault / f"run-{runner}.sh").write_text(text, encoding="utf-8")
+    assert lost_runs._cap(vault, runner) == 5.0
+
+
+@pytest.mark.parametrize("cap", ["5", "5.00", '"5.00"'])
+def test_the_cap_may_be_quoted(vault: Path, cap: str) -> None:
+    _runner_script(vault, cap)
+    assert lost_runs._cap(vault, "scout") == 5.0
+
+
 def test_a_runtime_that_reports_tokens_counts_them(vault: Path) -> None:
     """The daily token ceiling reads them from the row, under the runtime's own name."""
     from scout.agent_runtimes import registry, run_events

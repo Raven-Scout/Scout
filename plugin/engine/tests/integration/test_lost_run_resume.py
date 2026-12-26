@@ -231,6 +231,10 @@ def test_a_run_without_commits_starts_over_within_the_cap(tmp_path: Path, monkey
         _kill(fired["pid_spawned"], signal.SIGKILL)
     assert rig.tick() is None  # REOFFER_MAX
     assert len(read_outcomes(rig.vault)) == 3
+    # No transcript says what they cost: each counts as its whole cap.
+    tracker = rig.vault / ".scout-logs" / "usage-tracker.jsonl"
+    rows = [json.loads(line) for line in tracker.read_text(encoding="utf-8").splitlines()]
+    assert [r["budget_spent"] for r in rows if r.get("cost_source") == "cap"] == [5.0] * 3
 
 
 def test_a_stop_is_left_alone_but_a_restart_is_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

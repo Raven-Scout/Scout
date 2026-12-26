@@ -58,7 +58,7 @@ _WATCHER_LAG = timedelta(minutes=4)
 _LOG_HEAD_BYTES = 256 * 1024
 _RUNTIME_LINE = re.compile(r"^=== agent runtime: ([a-z0-9][a-z0-9-]{0,40}) ===$", re.MULTILINE)
 _MODEL_LINE = re.compile(r"^=== model: ([a-z0-9][a-z0-9.-]{0,80}) ===$", re.MULTILINE)
-_CAP_ARG = re.compile(r"--max-budget-usd (\d+(?:\.\d+)?)(?=\s)")
+_CAP_ARG = re.compile(r'--max-budget-usd ("?)(\d+(?:\.\d+)?)\1(?=\s)')
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 
 
@@ -480,7 +480,7 @@ def _cap(vault: Path, runner: str | None) -> float:
         text = (vault / f"run-{runner}.sh").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return 0.0
-    return max((float(c) for c in _CAP_ARG.findall(text)), default=0.0)
+    return max((float(c) for _, c in _CAP_ARG.findall(text)), default=0.0)
 
 
 def _iso(at: datetime) -> str:
