@@ -85,6 +85,13 @@ CASES = [
     ("warning", "scripts/scout-tz.sh date +%Y printed x, not a year", "install.scout_tz", hg.FIX, hg.UPDATE_SCOUT),
     (
         "warning",
+        "scout/scripts/scout-tz.sh date +%Y printed x, not a year",  # layout v2
+        "install.scout_tz",
+        hg.FIX,
+        hg.UPDATE_SCOUT,
+    ),
+    (
+        "warning",
         "2 leftover undo temp files from an interrupted undo: a, b.",
         "install.undo_leftovers",
         hg.FIX,

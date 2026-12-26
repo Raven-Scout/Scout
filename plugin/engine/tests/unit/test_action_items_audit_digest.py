@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from scout import layout
 from scout.action_items.audit_digest import AUDIT_DIR, AUDIT_FILE, MAX_PATTERNS, is_open, open_patterns
 
 TODAY = dt.date(2026, 12, 13)
@@ -82,6 +83,16 @@ def test_lists_only_open_patterns_with_their_fields(tmp_path: Path) -> None:
         "occurrences": 2,
         "fix": "Alex must re-connect the calendar connector",
     }
+
+
+def test_a_layout_v2_vault_keeps_the_audit_in_its_records(tmp_path: Path) -> None:
+    records = tmp_path / "scout" / "records"
+    records.mkdir(parents=True)
+    (tmp_path / "scout" / "brain").mkdir()
+    (records / "scout-mistake-audit.md").write_text(AUDIT, encoding="utf-8")
+    assert layout.for_vault(tmp_path) is layout.V2
+    digest = open_patterns(tmp_path, TODAY)
+    assert digest["status"] == "ok" and digest["total"] == 3
 
 
 def test_a_regression_counts_from_its_regression_date(tmp_path: Path) -> None:

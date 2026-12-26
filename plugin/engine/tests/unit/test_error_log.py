@@ -90,6 +90,8 @@ def _frame_for(filename: str, vault: Path) -> str:
     ("relative", "shown"),
     [
         ("scripts/run.py", "scripts/run.py:1 in <module>"),
+        ("scout/scripts/run.py", "scout/scripts/run.py:1 in <module>"),  # layout v2
+        ("scout/brain/run.py", "<vault file>:1 in <module>"),
         ("projects/client launch/plan.py", "<vault file>:1 in <module>"),
         ("scripts/old/launch notes.py", "<vault file>:1 in <module>"),
     ],

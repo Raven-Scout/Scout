@@ -1,6 +1,6 @@
 """``.scout-logs/run-events.jsonl``: a start and an end event for every step of a run (#941).
 
-Most rows come from the runner's shell (``scripts/scout-lock.sh``'s ``scout_step``, ``scout_run_begin``
+Most rows come from the runner's shell (``scout/scripts/scout-lock.sh``'s ``scout_step``, ``scout_run_begin``
 and the run's EXIT trap): the run as a whole (``run``), each gate (``lock``, ``lease``, ``gate_probe``,
 ``sandbox_profile`` …), each pre-session hook, the session, the post-run steps and the ``outcome``
 step that writes the run's ledger row. The engine writes its own with :func:`step` (the tick's

@@ -1,6 +1,6 @@
 """The run queue: a run that lost its wait for the session lock runs once the lock frees, not dropped (#936).
 
-Every runner takes the vault's one session lock (scripts/scout-lock.sh) and waits up to ``SCOUT_LOCK_WAIT_SECS``
+Every runner takes the vault's one session lock (scout/scripts/scout-lock.sh) and waits up to ``SCOUT_LOCK_WAIT_SECS``
 (30 minutes) for a busy one. A run that is still waiting then calls ``scoutctl run-queue add`` and exits; its
 ledger row says ``queued``. The schedule tick, every five minutes, starts the queued run again once
 :func:`scout.run_state.run_state` says no run is going or starting (:func:`drain`). That run writes its own
@@ -182,7 +182,7 @@ def kind_of(runner: str | None, mode: str, slot: str = "", schedule: Any = None,
 
 
 def redundant_policy(runner: str, env: Mapping[str, str]) -> str:
-    """#218's redundant-run policy for ``runner``, as scripts/scout-lock.sh reads it (``SCOUT_REDUNDANT_WAIT``)."""
+    """#218's redundant-run policy for ``runner``, as scout-lock.sh reads it (``SCOUT_REDUNDANT_WAIT``)."""
     policy = env.get("SCOUT_REDUNDANT_WAIT", "")
     if policy in REDUNDANT_POLICIES:
         return policy
@@ -432,7 +432,7 @@ def _order(e: Entry) -> tuple[int, int]:
 
 def _superseded(entry: Entry, rows: list[Any], schedule: Any) -> bool:
     """Whether a folded entry's work is done: a run of its kind finished ok after it asked for the lock. As in #218's
-    witness (scripts/scout-lock.sh), a one-off never stands in for it; any other run of the kind does, whatever
+    witness (scout/scripts/scout-lock.sh), a one-off never stands in for it; any other run of the kind does, whatever
     started it. An event trigger's own run is never folded (``add``), but its ok row can stand in."""
     if not entry.folded:
         return False

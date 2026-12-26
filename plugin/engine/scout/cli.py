@@ -3995,7 +3995,7 @@ def cli_run_queue_add(
 ) -> None:
     """Queue a run that lost its wait for the session lock, so the schedule tick starts it again once the lock frees.
 
-    Called by scripts/scout-lock.sh (scout_lock_lost), never by hand. Prints what happened. Exit 0: queued (the
+    Called by scout/scripts/scout-lock.sh (scout_lock_lost), never by hand. Prints what happened. Exit 0: queued (the
     run's row says queued); 4: a run of its kind is already queued (skipped_redundant); 3: not queued, for an
     expired, refused or unreadable run (skipped_lock). See scout/run_queue.py.
     """
@@ -4042,7 +4042,7 @@ run_start_app = typer.Typer(help="The end of a run's start: the sign-in check, t
 app.add_typer(run_start_app, name="run-start")
 
 
-# Exit statuses `scout_prepare_session` reads (scripts/scout-lock.sh): 2 without a `hooks=` line is an engine
+# Exit statuses `scout_prepare_session` reads (scout/scripts/scout-lock.sh): 2 without a `hooks=` line is an engine
 # without `run-start` (click's "no such command"), so this command never uses 2; 128 + N is a run stopped
 # by signal N (130: Ctrl-C), which ends the run there.
 _RUN_START_USAGE = 64
@@ -4079,7 +4079,7 @@ def cli_run_start_prepare(
 ) -> None:
     """Check the run can sign in, then run the runner's pre-session hooks, each within its time budget.
 
-    Called by scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
+    Called by scout/scripts/scout-lock.sh (scout_prepare_session) after the run's gates, never by hand. The hooks'
     output and one line per step go to stderr (the run log); stdout is `login=`, `hooks=` and `hook_timeouts=`
     lines for the runner. Budgets: run_start.hook_timeouts_s in scout-config.yaml. See scout/run_start.py.
     Exit 128 + N when signal N stopped it (130: Ctrl-C), 64 on an unknown runner.
@@ -4105,7 +4105,7 @@ def cli_run_start_materialize(
 ) -> None:
     """Make today's action-items file, within its time budget, for a run a gate skipped.
 
-    Called by scripts/scout-lock.sh (scout_record_skip), never by hand: every run that holds the session
+    Called by scout/scripts/scout-lock.sh (scout_record_skip), never by hand: every run that holds the session
     lock keeps the daily-file invariant, even one that goes no further. Output as `prepare`'s.
     """
     from pathlib import Path as _Path

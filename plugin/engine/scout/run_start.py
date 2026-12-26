@@ -3,7 +3,7 @@
 Every runner (``run-scout.sh``, ``run-dreaming.sh``, ``run-research.sh``, ``run-respond.sh``) takes
 the session lock, then runs its cheap gates (the budget check, the agent runtime, the gate probe, the
 write sandbox, the model), and only then calls ``scoutctl run-start prepare`` through
-``scripts/scout-lock.sh``'s ``scout_prepare_session``. Before #922 the hooks came first, so a run the
+``scout/scripts/scout-lock.sh``'s ``scout_prepare_session``. Before #922 the hooks came first, so a run the
 budget gate was about to skip, or whose login was gone, still paid for them, and a hook that hung
 held the lock for as long as it liked. Now:
 
@@ -35,7 +35,7 @@ has, and what it passes them, is :data:`RUNNER_HOOKS` and :func:`hook_argv`.
 Its stdout is a few ``key=value`` lines for the runner (:meth:`Prepared.lines`). The runner falls
 back to running the hooks itself, untimed, only on exit 2 with no ``hooks=`` line (an engine from
 before #922: click's "no such command"); a run stopped by signal N exits 128 + N, and the runner
-ends there (``scout_prepare_session`` in ``scripts/scout-lock.sh``).
+ends there (``scout_prepare_session`` in ``scout/scripts/scout-lock.sh``).
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 Whatever starts a runner mints one (:func:`for_spawn`): the schedule tick, Run now, a one-off run and a
 connector-event trigger. It reaches the runner as ``SCOUT_RUN_ID`` beside ``SCOUT_RUN_ID_FRESH=1``.
-``scripts/scout-lock.sh`` keeps it only with that flag, clears the flag, and mints its own otherwise
+``scout/scripts/scout-lock.sh`` keeps it only with that flag, clears the flag, and mints its own otherwise
 (a run started by hand, or a runner started from inside another run, which inherited that run's id),
 so every process the run starts sees the run's own id. Its rows carry it as ``run_id``: the run ledger
 (``run-outcomes.jsonl``), ``run-events.jsonl``, the connector-call log, ``session-tokens.jsonl``, the

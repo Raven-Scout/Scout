@@ -2,7 +2,7 @@
 
 A run holds the vault's session lock, ``.scout-logs/.scout-session.lock``, for as long as it works: the lock holds
 the runner's PID, and the run marker beside it (``.scout-session.lock.run``: ``<pid> <mode>``) names its mode
-(scripts/scout-lock.sh). scoutctl work that must not overlap a run (bootstrap, an upgrade, the inbox sync) takes
+(scout/scripts/scout-lock.sh). scoutctl work that must not overlap a run (bootstrap, an upgrade, the inbox sync) takes
 the same lock without a marker. Before a runner takes the lock there is a gap: the tick, Run now, run-once, a
 trigger's run_skill action and the run queue have spawned it and named it in the schedule events
 (``pid_spawned``), but the lock says nothing yet. That runner is *starting*.

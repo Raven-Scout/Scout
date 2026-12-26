@@ -8,7 +8,7 @@ partway through one (a writer killed mid-row), so a torn row costs that row and 
 
 A file at :data:`max_bytes` or more is moved to ``<name>.1.jsonl`` before the next row, replacing the
 one there, so each log holds at most about twice its cap (#939). Readers read the older file first.
-``scripts/scout-lock.sh`` appends ``run-events.jsonl`` rows from the runner's shell the same way.
+``scout/scripts/scout-lock.sh`` appends ``run-events.jsonl`` rows from the runner's shell the same way.
 
 :func:`read` gives every row, oldest first, from the start of each file. :func:`since` and :func:`newest_first`
 read from the end, keeping the newest rows within the read budget; ``since`` can also stop at a time, which only a

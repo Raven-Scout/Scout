@@ -421,6 +421,18 @@ def test_a_row_for_a_run_with_no_log_or_id_is_still_written(vault):
     assert "SCOUT_RUN_ID" not in popen.call_args.kwargs["env"]
 
 
+def test_the_row_goes_through_the_writer_where_a_layout_v2_vault_keeps_it(vault):
+    (vault / "scout" / "brain").mkdir(parents=True)
+    writer = vault / "scout" / "scripts" / "run-outcome.sh"
+    writer.parent.mkdir()
+    writer.write_text("#!/bin/bash\n", encoding="utf-8")
+    writer.chmod(0o755)
+    _add(vault, runner="respond", mode="respond", SCOUT_TRIGGER_ID="telegram-respond")
+    with patch("scout.run_queue.subprocess.Popen") as popen:
+        run_queue.record_row(vault, _one(vault, "respond"), "skipped_lock", "it expired")
+    assert popen.call_args.args[0][0] == str(writer)
+
+
 def test_ancestry_is_just_the_caller_when_ps_cannot_run():
     with patch("scout.run_queue.subprocess.run", side_effect=OSError("no ps")):
         assert run_queue._ancestors(4242) == {4242}
