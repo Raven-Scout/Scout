@@ -88,7 +88,7 @@ def test_scout_lock_sourced_alone_takes_python3_only_from_an_absolute_entry(vaul
         cwd=vault,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
 

@@ -1,8 +1,9 @@
 import Combine
 import Foundation
 
-/// The KB sidebar's "Search notes…" field: the typed query, debounced, and
-/// the hits `KnowledgeBaseService.searchContent` returns for it.
+/// The Knowledge Base's one search box: the typed query, debounced, and
+/// what `KBSearch` finds for it (names first, then text, Scout's records
+/// last).
 ///
 /// The hits follow the tree, not just the query: each rebuilt index runs the
 /// search again. Before, the hits were worked out once, just after typing, so a
@@ -20,7 +21,9 @@ final class KBNoteSearch: ObservableObject {
     @Published var query: String = "" {
         didSet { if query != oldValue { schedule() } }
     }
-    @Published private(set) var hits: [KBSearchHit] = []
+    @Published private(set) var results: KBSearchResults = .empty
+    /// Every hit, in the order shown.
+    var hits: [KBSearchHit] { results.all }
     /// Searches that ran to completion (tests check the debounce with it).
     private(set) var searchesRun = 0
 
@@ -58,14 +61,15 @@ final class KBNoteSearch: ObservableObject {
         while let task = running.values.first { await task.value }
     }
 
-    private static func isSearchable(_ query: String) -> Bool { query.count >= 2 }
+    private static func isSearchable(_ query: String) -> Bool { KBSearch.isSearchable(query) }
 
     private func schedule() {
         latest += 1
         let id = latest
         running.values.forEach { $0.cancel() }
         guard Self.isSearchable(query), service != nil else {
-            if !hits.isEmpty { hits = [] }
+            let cleared = KBSearchResults(query: query, notes: [], records: [])
+            if results != cleared { results = cleared }
             return
         }
         let (delay, sleep) = (debounce, self.sleep)
@@ -75,11 +79,11 @@ final class KBNoteSearch: ObservableObject {
             guard let self, !Task.isCancelled, id == self.latest, let service = self.service else { return }
             let (q, tree, index) = (self.query, service.tree, service.index)
             let found = await Task.detached(priority: .userInitiated) {
-                KnowledgeBaseService.searchContent(q, tree: tree, index: index)
+                KBSearch.search(q, tree: tree, index: index)
             }.value
             self.searchesRun += 1
             guard !Task.isCancelled, id == self.latest else { return }
-            self.hits = found
+            self.results = found
         }
     }
 }

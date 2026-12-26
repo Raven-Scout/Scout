@@ -4,8 +4,8 @@ import Testing
 
 /// "Resolve with Claude": the `scoutctl health resolve-prompt <kind> <key> --json` contract.
 ///
-/// `resolve-prompt.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/resolve-prompt.json` (root CLAUDE.md): one document per
+/// `resolve-prompt.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/resolve-prompt.json`, bundled (root CLAUDE.md): one document per
 /// kind under `finding`, `connector` and `run`. When it is regenerated, update the pins in
 /// `parsesEachKind`.
 @Suite("Resolve prompt contract")

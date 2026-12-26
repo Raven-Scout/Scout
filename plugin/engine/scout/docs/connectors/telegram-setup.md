@@ -3,9 +3,9 @@
 Telegram outbound lets a Scout session push notifications to your phone, in a
 Telegram chat. Once set up, it carries the session-wrap message too, alongside
 the Slack DM unless you choose one channel (see §7).
-It is **outbound only by design** in v0.4: Scout sends; you receive. There is
-no return-bridge yet (inbound replies as feedback signals are v0.7+ territory
-per the event-architecture spec).
+Out of the box it is **outbound only**: Scout sends; you receive. Scout can
+also answer the messages you send the bot, but that is off by default; §8
+says how to turn it on.
 
 The integration uses a Telegram **bot account** that you create via
 [@BotFather](https://t.me/BotFather), paired with a single chat-id (yours).
@@ -19,7 +19,8 @@ by Scout.
 - **Outbound only.** The connector is registered in `connectors.yaml` with
   `capabilities: [outbound]`. The CLI command `scoutctl notify telegram`
   wraps a single Telegram Bot API method (`sendMessage`). No read tools,
-  no inbound webhooks, no polling for replies in v0.4.
+  no inbound webhooks, and no polling for your messages unless you turn on
+  replies (§8).
 - **One chat-id per install.** Your bot has one destination — the chat-id
   you saved during setup. Scout cannot fan out to other chats; the Bot API
   call hardcodes the saved chat-id.
@@ -221,6 +222,36 @@ Urgent items escalates with `--tier action_required`; a routine run posts
 To change the wording or the rule, edit the section in your vault's SKILL.md
 or RESEARCH.md; `/scout-update` keeps your edits.
 
+## 8. Replies to your messages (off by default)
+
+Scout can answer what you send the bot within a few minutes, instead of at the
+next scheduled run. The code ships finished (`scout/telegram_inbound/` and the
+trigger engine's Telegram source), but nothing polls the bot until you add a
+trigger for it:
+
+1. Finish steps 1–5 above, so both secret files exist.
+2. Run `/scout-update`, so the vault has `RESPOND.md` and `run-respond.sh`.
+3. Create `<vault>/.scout-state/triggers.yaml` with:
+
+   ```yaml
+   schema_version: 1
+   triggers:
+     - id: telegram-respond
+       source: telegram
+       match: { type: message }
+       action: { kind: run_skill, skill: scout-respond, runner: run-respond.sh }
+       daily_fire_cap: 20
+       cooldown_seconds: 600
+   ```
+
+4. Check it with `scoutctl trigger validate`. The next 5-minute tick starts
+   polling; `scoutctl telegram inbound-status` shows the last poll and any
+   error.
+
+To turn it off, delete that trigger (or the whole file). Scout then answers your
+messages only at scheduled runs again. Replies work in your private chat with
+the bot only, never in a group.
+
 ## Tier semantics
 
 | Flag                        | Telegram `disable_notification` | Phone behavior     |
@@ -307,10 +338,7 @@ valid across token rotations.
 ## See also
 
 - [`whatsapp-setup.md`](whatsapp-setup.md) — sibling connector doc for the
-  inbound side. Bidirectional Telegram (inbound replies as feedback
-  signals) is v0.7+ per the event-architecture spec; it'll mirror the
-  privacy posture documented in `whatsapp-setup.md` §6 (the lethal
-  trifecta) once we're there.
+  inbound side. For replies to your Telegram messages, see §8.
 - `engine/scout/connectors.yaml` — the `notify:telegram` row that registers
   this connector with the manifest.
 - Telegram Bot API reference: <https://core.telegram.org/bots/api#sendmessage>.

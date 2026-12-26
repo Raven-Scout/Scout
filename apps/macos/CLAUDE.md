@@ -60,35 +60,32 @@ Scout repos — this one, `scout-iOS-app`, and `scout-plugin` — are public.
   `pyproject`/`marketplace.json` owner, `LICENSE`, and the project's own
   `github.com/<org>/…` URLs.
 
-### `parser-corpus.json` is ONE byte-identical file across the plugin and every client
+### Contract fixtures are the engine's files, read from the test bundle
 
-`ScoutTests/Fixtures/parser-corpus.json` is a byte copy of the **canonical**
-`plugin/engine/tests/fixtures/contract/parser-corpus.json` in this monorepo, and
-`scout-iOS-app` vendors another copy in its own repo. It is checksum-guarded on
-both the Swift and Python sides, and `contract.yml` fails the build if this copy
-differs from the canonical one — so you cannot edit just one copy. On any change
-(anonymizing counts), from the repo root:
+The JSON contracts the app decodes (`run-ledger.json`, `claude-auth.json`,
+`parser-corpus.json`, … ) live in ONE place, the engine's
+`plugin/engine/tests/fixtures/contract/`. The `ScoutTests` target has a
+synchronized group, `ContractFixtures`, on that folder, so every file in it is
+copied into the test bundle and `Bundle(for: FixtureAnchor.self).url(forResource:withExtension:)`
+finds it by name (#944). `ContractFixturesTests` checks each one arrives byte for
+byte. Never put a copy under `ScoutTests/Fixtures/`: Xcode refuses two resources
+with one name and `contract.yml` fails on it. The generated fixtures are never
+hand-edited: regenerate one from its engine test (root `CLAUDE.md` lists them),
+and update this app's test expectations for it in the same commit.
 
-1. Edit the **canonical** corpus, `plugin/engine/tests/fixtures/contract/parser-corpus.json`;
-   keep every `expected` field consistent with the parser rules
-   (`ParserContractTests` is the judge).
-2. Update BOTH checksum guards to the new `shasum -a 256` of the file:
-   - `canonicalSHA256` in `apps/macos/ScoutTests/ActionItems/ParserContractTests.swift`
-   - `EXPECTED_SHA256` in `plugin/engine/tests/unit/test_parser_corpus_checksum.py`
-3. Copy it over this app's copy:
-   `cp plugin/engine/tests/fixtures/contract/parser-corpus.json apps/macos/ScoutTests/Fixtures/parser-corpus.json`
-   — and into `ScoutMobileTests/Fixtures/parser-corpus.json` in `Raven-Scout/scout-iOS-app`,
-   which is usually **not** checked out alongside this repo — clone it when you
-   need to touch the corpus. It has no checksum guard of its own, so nothing
-   fails locally if you forget it; the copy just silently drifts.
-4. Verify all three: this app's `ParserContractTests` (on `platform=macOS`),
-   the plugin's `pytest tests/unit/test_parser_contract.py tests/unit/test_parser_corpus_checksum.py`
-   (from `plugin/engine`), and scout-iOS `ParserContractTests`.
-   scout-iOS-app builds via **XcodeGen**, so `xcodegen generate` has to run before
-   its tests will build at all — if that tool is not installed, say so rather than
-   reporting the corpus as fully verified.
-5. Land the plugin and app changes as **one commit** in this repo (the two checksum
-   guards fail the moment the corpus changes without them), and merge the
-   scout-iOS-app PR alongside it.
+`parser-corpus.json` is hand-written: edit the canonical file
+(`ParserContractTests` and the plugin's `test_parser_contract.py` are the
+judges), set `EXPECTED_SHA256` in
+`plugin/engine/tests/unit/test_parser_corpus_checksum.py` to its new
+`shasum -a 256`, and copy it into `ScoutMobileTests/Fixtures/parser-corpus.json`
+in `Raven-Scout/scout-iOS-app`, which vendors a copy in its own repo and is
+usually **not** checked out alongside this one. Nothing here fails if that copy
+drifts. scout-iOS-app builds via **XcodeGen**, so `xcodegen generate` has to run
+before its tests will build at all; if that tool is not installed, say so rather
+than reporting the corpus as fully verified. Merge its PR alongside this one.
 
-`ScoutTests/Fixtures/doctor-run-health.json`, `ScoutTests/Fixtures/connector-alerts.json`, `ScoutTests/Fixtures/usage-summary.json`, `ScoutTests/Fixtures/protection-status.json`, `ScoutTests/Fixtures/delegate-status.json`, `ScoutTests/Fixtures/inbox-review.json`, `ScoutTests/Fixtures/claude-auth.json`, `ScoutTests/Fixtures/run-progress.alive` and `ScoutTests/Fixtures/resolve-prompt.json` are likewise byte copies of generated plugin fixtures — never edit them here; see the root `CLAUDE.md` for how to regenerate and copy them.
+## A new environment variable goes in the registry
+
+An environment variable the app reads (`environment["X"]`, `getenv`) is listed in
+`plugin/engine/scout/env_registry.py` with the plugin's: the plugin test
+`tests/unit/test_env_registry.py` scans `Scout/**/*.swift` and fails on one it doesn't list. See `plugin/CLAUDE.md`.

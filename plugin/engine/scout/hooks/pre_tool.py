@@ -32,6 +32,7 @@ from importlib import import_module
 from types import ModuleType
 from typing import Any
 
+from scout import error_log
 from scout.agent_runtimes.base import GatePayload, HookReply
 
 NAME = "pre-tool"
@@ -177,6 +178,7 @@ def main(argv: list[str]) -> int:
             scheduled = is_scheduled(os.environ)
             reason = decide(rt, translator, sys.stdin.buffer.read(), os.environ)
         except Exception as exc:  # noqa: BLE001 - every failure denies: Codex and Gemini let an error through
+            error_log.record("hook:pre-tool", exc)
             reason = _deny_error(exc)
         out = translator.reply(reason, scheduled=scheduled)
         _emit(out)
@@ -184,8 +186,8 @@ def main(argv: list[str]) -> int:
             from scout.hooks.kb_read_gate import flush_audit
 
             flush_audit()  # after the decision, still under the watchdog
-        except Exception:  # noqa: BLE001, S110 - the decision is out; a lost audit row can't change it
-            pass
+        except Exception:  # noqa: BLE001 - the decision is out; a lost audit row can't change it
+            error_log.record("hook:pre-tool:audit")
         return out.exit_code
     finally:
         if armed:  # pragma: no branch

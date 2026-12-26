@@ -1,9 +1,8 @@
 """`scoutctl delegate status --json` is a contract with the macOS app's Settings ▸ Agent copies card (#550).
 
-``tests/fixtures/contract/delegate-status.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/delegate-status.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below, then ``cp`` it over
-the app copy and update the pins in ``apps/macos/ScoutTests/Engine/DelegateStatusTests.swift``.
+``tests/fixtures/contract/delegate-status.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below, never by hand, and update
+what ``apps/macos/ScoutTests/Engine/DelegateStatusTests.swift`` expects in the same commit.
 
 The vault lists three delegates: ``grok-personal`` synced cleanly to a GitHub mirror under the owner's own user
 (the engine refuses an organisation's), with two files left out as agent config and an old deploy key still live;
@@ -150,9 +149,7 @@ def test_delegate_status_matches_the_shared_fixture(tmp_path: Path, monkeypatch:
     text = render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/delegate-status.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 @pytest.fixture

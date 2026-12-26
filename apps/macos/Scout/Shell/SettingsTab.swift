@@ -35,7 +35,7 @@ nonisolated enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     /// Settings ▸ Engine", the panel's "Update available") lands on its tab.
     init?(anchor: String) {
         switch anchor {
-        case SettingsAnchor.engine:     self = .engine
+        case SettingsAnchor.engine, SettingsAnchor.runProtection, SettingsAnchor.signIn: self = .engine
         case SettingsAnchor.updates:    self = .updates
         case SettingsAnchor.authorship: self = .general
         default:                        return nil

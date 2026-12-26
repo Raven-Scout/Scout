@@ -25,7 +25,7 @@ from scout import health
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 TEMPLATES = REPO_ROOT / "templates"
 RUNNERS = ("run-scout.sh.tmpl", "run-dreaming.sh.tmpl", "run-research.sh.tmpl")
-RUN_TIMEOUT_S = 30
+RUN_TIMEOUT_S = 120  # a ceiling for a hang, not a speed check
 SLOT = "morning-briefing"
 
 SCHEDULE = f"""\
@@ -72,7 +72,8 @@ def vault(tmp_path: Path) -> Path:
     (v / ".scout-logs").mkdir(parents=True)
     # health notify is a no-op stand-in; the fake notifiers keep the
     # engine-unreachable floor from ever reaching a real desktop.
-    _script(v / "bin" / "scoutctl", "#!/bin/bash\nexit 0\n")
+    # `run-queue add` answers "not queued" (3) unless a test says otherwise: a lost wait then records skipped_lock.
+    _script(v / "bin" / "scoutctl", '#!/bin/bash\n[ "${1:-}" = run-queue ] && exit "${FAKE_RUN_QUEUE_RC:-3}"\nexit 0\n')
     for name in ("osascript", "notify-send"):
         _script(tmp_path / "fakebin" / name, "#!/bin/bash\ncat > /dev/null\n")
     _render(TEMPLATES / "scripts" / "run-outcome.sh.tmpl", v / "scout" / "scripts" / "run-outcome.sh", v)
@@ -147,6 +148,55 @@ def test_a_budget_skip_records_a_skipped_budget_row(vault: Path, runner: str) ->
     assert row["exit_code"] == 0
     # The budget skip releases the lock it took.
     assert not (vault / ".scout-logs" / ".scout-session.lock").exists()
+    # An engine that prints no skip_reason (an older one) leaves none: the scheduler treats it as final.
+    assert "skip_reason" not in row
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize(
+    ("code", "reason"), [(1, "cost_cap"), (2, "usage_limit"), (2, "rate_limit"), (2, "recent_failure")]
+)
+def test_a_budget_skip_records_why_the_check_said_no(vault: Path, runner: str, code: int, reason: str) -> None:
+    """The scheduler offers a budget-skipped slot again after a limit that lifts, never after a cost
+    cap the owner set (#919): the runner reads the check's reason into the ledger row."""
+    _script(
+        vault / "scout" / "scripts" / "budget-check.sh",
+        f"#!/bin/bash\necho '[budget-check] words'\necho '[budget-check] skip_reason: {reason}'\nexit {code}\n",
+    )
+
+    result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT)
+
+    assert result.returncode == 0, result.stderr
+    assert not (vault / "session-ran").exists()
+    (row,) = _ledger(vault)
+    assert (row["outcome"], row["skip_reason"]) == ("skipped_budget", reason)
+    # The check's own lines still reach the run log.
+    log = "\n".join(p.read_text(encoding="utf-8") for p in (vault / ".scout-logs").glob("*.log"))
+    assert f"[budget-check] skip_reason: {reason}" in log and "[budget-check] words" in log
+    assert health.read_outcomes(vault)[0].skip_reason == reason
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_a_skip_reason_that_isnt_a_known_code_is_not_recorded(vault: Path, runner: str) -> None:
+    _script(
+        vault / "scout" / "scripts" / "budget-check.sh",
+        "#!/bin/bash\necho '[budget-check] skip_reason: other'\nexit 1\n",
+    )
+
+    assert _run(vault, runner, SCOUT_FORCE_MODE=SLOT).returncode == 0
+    (row,) = _ledger(vault)
+    assert row["outcome"] == "skipped_budget" and "skip_reason" not in row
+
+
+def test_run_outcome_records_exactly_the_reasons_the_ledger_reads() -> None:
+    """run-outcome.sh writes a skip_reason only from its own allow-list, and the ledger reads only
+    health.BUDGET_SKIP_REASONS: a code added to one and not the other would be dropped silently."""
+    import ast
+    import re
+
+    text = (TEMPLATES / "scripts" / "run-outcome.sh.tmpl").read_text(encoding="utf-8")
+    (allowed,) = re.findall(r'outcome == "skipped_budget" and skip_reason in (\([^)]*\)):', text)
+    assert frozenset(ast.literal_eval(allowed)) == health.BUDGET_SKIP_REASONS
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

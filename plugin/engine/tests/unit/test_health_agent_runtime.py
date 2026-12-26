@@ -127,7 +127,7 @@ def _denied_finding(tmp_path: Path, rows: list[dict[str, object]]) -> health.Fin
 def test_a_run_with_denied_calls_is_yellow(tmp_path: Path) -> None:
     rows = [_row(NOW - timedelta(hours=1), extra={**_AGY, "denied_actions": 2})]
     found = _denied_finding(tmp_path, rows)
-    assert found is not None and found.severity == "yellow"
+    assert found is not None and (found.severity, found.group) == ("note", "guarded")
     assert found.summary.startswith("Slot dreaming-nightly's last run had 2 tool calls denied")
     assert found.source == "ledger" and "`scoutctl agent-runtime check --slot dreaming-nightly`" in (found.fix or "")
     assert "<slot>" not in (found.fix or "")

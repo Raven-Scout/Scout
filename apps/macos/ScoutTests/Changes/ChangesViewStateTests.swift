@@ -60,7 +60,7 @@ struct ChangesViewStateTests {
         for calibrating in [false, true] {
             let shown = try await Self.shownText(verified: true, calibrating: calibrating)
             // The page did draw: the card at its top is there.
-            #expect(shown.contains("What Scout is working on"), "page not drawn:\n\(shown)")
+            #expect(shown.contains("This week"), "page not drawn:\n\(shown)")
             #expect(!shown.contains(ChangesView.unverifiedBanner))
             #expect(!shown.contains("Calibrating"), "calibrating banner shown:\n\(shown)")
         }

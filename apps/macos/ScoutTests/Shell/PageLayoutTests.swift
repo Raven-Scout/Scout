@@ -187,36 +187,23 @@ struct PageLayoutTests {
 
     // MARK: - Other width rules
 
-    @Test("Control Center moves its rail under the main column only at the minimum window")
-    func controlCenterRail() {
-        #expect(ControlCenterView.railBelow(pageWidth: nil) == false)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: MainWindowSize.minWidth)) == true)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: 1100)) == true)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: 1280)) == false)
-        #expect(ControlCenterView.railBelow(pageWidth: LayoutSize.pageWidth(window: 1600)) == false)
+    @Test("Health's run detail sits beside the run list only where there's room for both")
+    func healthRunDetailPlacement() {
+        #expect(HealthEveryRunView.detailBeside(pageWidth: nil) == true)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: MainWindowSize.minWidth)) == false)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: 1100)) == false)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: 1280)) == true)
+        #expect(HealthEveryRunView.detailBeside(pageWidth: LayoutSize.pageWidth(window: 1600)) == true)
     }
 
-    @Test("the KB Links/Graph panel narrows so the editor keeps its minimum")
-    func knowledgeBaseRightPanel() {
+    @Test("the KB note reader keeps its minimum beside the tree at every window width")
+    func knowledgeBaseReaderWidth() {
         typealias KB = KnowledgeBaseView
-        // Unknown width: the stored width, clamped to the drag range.
-        #expect(KB.rightPanelWidth(stored: 300, pageWidth: nil) == 300)
-        #expect(KB.rightPanelWidth(stored: 9000, pageWidth: nil) == KB.rightPanelMax)
         for window in LayoutSize.windowWidths {
             let page = LayoutSize.pageWidth(window: window)
-            for stored in [Double(KB.rightPanelMin), 300, Double(KB.rightPanelMax)] {
-                let panel = KB.rightPanelWidth(stored: stored, pageWidth: page)
-                let tree = KB.treeWidth(pageWidth: page, panelShown: true)
-                let editor = page - tree - 1 - 8 - panel
-                #expect(panel >= KB.rightPanelMin)
-                #expect(tree >= KB.minTreeWidth)
-                // At every size the window allows, the editor keeps its minimum.
-                #expect(editor >= KB.minEditorWidth - 0.5, "editor gets \(editor) pt at \(window) pt")
-            }
-            // With no note open (no panel), the tree keeps its full width.
-            #expect(KB.treeWidth(pageWidth: page, panelShown: false) == KB.treeWidth)
+            let reader = page - KB.treeWidth - 1
+            #expect(reader >= KB.minEditorWidth - 0.5, "the reader gets \(reader) pt at \(window) pt")
         }
-        #expect(KB.treeWidth(pageWidth: nil, panelShown: true) == KB.treeWidth)
     }
 
     @Test("the window's minimum is the one these tests check")

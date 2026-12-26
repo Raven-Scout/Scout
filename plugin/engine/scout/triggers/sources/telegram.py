@@ -22,7 +22,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from scout import paths
 from scout.errors import ConfigError
 from scout.telegram_inbound import bot
 from scout.telegram_inbound.classify import is_cheap
@@ -52,10 +51,9 @@ def _iso_z(when: dt.datetime) -> str:
 
 
 def _session_lock_held(vault: Path) -> bool:
-    from scout.kb.live_run import LOCK_NAME
-    from scout.scripts.bootstrap_lock import is_lock_held_by_live_pid
+    from scout.run_state import lock_held
 
-    return is_lock_held_by_live_pid(paths.logs_dir(vault) / LOCK_NAME)
+    return lock_held(vault)
 
 
 class TelegramSource:

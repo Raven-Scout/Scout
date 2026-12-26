@@ -31,9 +31,9 @@ nonisolated extension SidebarItem {
         }
     }
 
-    /// The Go menu's ⌘-number: the page's place in the sidebar's Scout
-    /// section, so ⌘3 is the third row. Settings isn't a page: the App
-    /// section's Settings row opens the ⌘, window (UI audit #10). Spelled
+    /// The Go menu's ⌘-number: the page's place down the sidebar, both
+    /// groups counted, so ⌘3 is the third row. Settings isn't a page: the
+    /// Settings row at the foot opens the ⌘, window (UI audit #10). Spelled
     /// out per page, not derived from the case order: there are only nine
     /// digits, so a new page has to be given
     /// one (or `nil`, no shortcut) on purpose — this switch won't compile
@@ -42,15 +42,23 @@ nonisolated extension SidebarItem {
     var goShortcutKey: Character? {
         switch self {
         case .controlCenter: return "1"
-        case .health:        return "2"
+        case .actionItems:   return "2"
         case .sessions:      return "3"
-        case .actionItems:   return "4"
-        case .schedules:     return "5"
-        case .changes:       return "6"
-        case .lab:           return "7"
-        case .knowledgeBase: return "8"
+        case .knowledgeBase: return "4"
+        case .lab:           return "5"
+        case .health:        return "6"
+        case .schedules:     return "7"
+        case .changes:       return "8"
         }
     }
+
+    /// The sidebar's two groups: what Scout does for the owner, unheaded,
+    /// then the pages about Scout itself under a heading. Together they are
+    /// `allCases`, in order.
+    static let groups: [(title: String?, items: [SidebarItem])] = [
+        (nil, [.controlCenter, .actionItems, .sessions, .knowledgeBase, .lab]),
+        ("Scout itself", [.health, .schedules, .changes]),
+    ]
 
     /// Stable identifier for UI tests: `sidebar-<page>`.
     var accessibilityIdentifier: String {
@@ -108,13 +116,17 @@ private struct GoMenuItems: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        ForEach(SidebarItem.allCases, id: \.self) { item in
-            Button(item.title) {
-                appState.requestedSidebar = item
-                openWindow(id: "main")
-                NSApp.activate(ignoringOtherApps: true)   // as the menu-bar panel does
+        // The sidebar's groups, with a separator between them as the sidebar has.
+        ForEach(Array(SidebarItem.groups.enumerated()), id: \.offset) { index, group in
+            if index > 0 { Divider() }
+            ForEach(group.items, id: \.self) { item in
+                Button(item.title) {
+                    appState.requestedSidebar = item
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)   // as the menu-bar panel does
+                }
+                .keyboardShortcut(item.goShortcutKey.map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) })
             }
-            .keyboardShortcut(item.goShortcutKey.map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) })
         }
     }
 }

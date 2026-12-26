@@ -36,13 +36,16 @@ def test_action_items_phase_states_the_title_limit_the_check_enforces() -> None:
     assert f"≤ {TITLE_MAX} chars" in text  # the file-format template
     assert f"this run's {LEGACY_PER_RUN} longest carried 🔴 titles" in text
     assert "new or changed since the most recent earlier daily file" in text
-    assert "`check-titles` (*Clean Title, Prose Body, Refs Block*)" in _text(RUN_MODES)
+    assert "`scoutctl action-items precommit` (*Pre-Commit Checks*)" in _text(RUN_MODES)
+    assert "*Clean Title, Prose Body, Refs Block*" in _text(RUN_MODES)
     assert f"over {FOCUS_MAX_BULLETS} bullets" in text and f"over {FOCUS_MAX_CHARS} characters" in text
 
 
 def test_action_items_phase_runs_check_titles_before_commit() -> None:
+    """`precommit` runs `check-titles` (#931); the phase names the check and says what to do with it."""
     text = _text(ACTION_ITEMS)
-    assert "scripts/scoutctl action-items check-titles --data-dir {{SCOUT_DIR}}` until it exits 0" in text
+    assert "scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}" in text
+    assert "The `titles` check (*Pre-Commit Checks*) names each title over 80 characters" in text
     # Carried titles are left alone: a rewording with no news would restart the stale clock.
     assert "A rewording restarts the item's stale clock, so leave other carried titles until a run touches" in text
 
@@ -79,7 +82,11 @@ def test_wishlist_phase_runs_check_log_move_before_commit() -> None:
     assert text.index("### Step 3e: Commit") < text.index(run) < text.index("git-safe-commit.sh")
     assert "Exit 2 (it couldn't check)" in text
     # Bounded: a run can't loop on a line it can't reproduce; it restores the card the way git-setup allows.
-    assert "at most 3 tries" in text and "`git show HEAD:<card> > <card>`" in text
+    restore = (
+        "`scout/scripts/scoutctl kb git show <card> > <card>.restore && mv <card>.restore <card> "
+        "|| rm -f <card>.restore`"
+    )
+    assert "at most 3 tries" in text and restore in text
     # The restore mustn't silently undo the run's status update.
     assert "redo only this run's frontmatter `status:` and `## Status` edits (leave the log on the card)" in text
     assert "`log move deferred: <item>`" in text

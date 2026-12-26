@@ -138,7 +138,8 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
     # Before the session the runner resolves the run's agent runtime (spec 2026-11-13 §8.2; first,
     # so the gate probe and the sandbox are that runtime's, #652 S6), runs the gate probe (spec
     # 2026-11-13 §3.5), checks the runtime, asks the engine for the
-    # run's model and takes the integrity check's start state (spec 2026-11-15 §13); the
+    # run's model, makes the sign-in check and runs the pre-session hooks (#922) and takes
+    # the integrity check's start state (spec 2026-11-15 §13); the
     # session itself starts through `agent-runtime exec`; after it, the integrity check,
     # the changes-map scan (spec 2026-11-17 §6), the connector-health roll-up and the run's
     # cost. All against this vault.
@@ -153,16 +154,23 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
     assert lines[1].startswith(f"{vault} gates probe --cached --vault {vault} --claude-bin ")
     assert "--runtime" not in lines[1]  # claude-code's probe is the call it always was
     assert lines[2].startswith(f"{vault} agent-runtime check --slot {slot} --runtime claude-code --bin ")
-    assert lines[3:8] == [
-        f"{vault} model resolve --slot {slot}",
+    assert lines[3] == f"{vault} model resolve --slot {slot}"
+    # Then the sign-in check and the pre-session hooks, in one engine call (#922). This stub
+    # prints no `hooks=` line, so the runner runs them itself, as an older engine would need.
+    runner_kind = template.removeprefix("run-").removesuffix(".sh.tmpl")
+    assert lines[4].startswith(
+        f"{vault} run-start prepare --vault {vault} --runner {runner_kind} --mode {slot} "
+        "--runtime claude-code --claude-bin "
+    )
+    assert lines[5:9] == [
         f"{vault} sandbox snapshot --vault {vault}",
         f"{vault} sandbox verify --vault {vault} --label {slot}",
         f"{vault} changes scan",
         f"{vault} connector-health-report",
     ]
     run_type = {"dreaming-nightly": "dreaming", "research": "research"}.get(slot, slot)
-    assert len(lines) == 9 and lines[8].startswith(f"{vault} budget record-run {run_type} --name scout-{slot}-")
-    assert lines[8].endswith(f"--cap 25 --exit-code {exit_code}")
+    assert len(lines) == 10 and lines[9].startswith(f"{vault} budget record-run {run_type} --name scout-{slot}-")
+    assert lines[9].endswith(f"--cap 25 --exit-code {exit_code}")
     assert "connector-health: 2 sessions in window" in _runner_log(vault)
 
 
