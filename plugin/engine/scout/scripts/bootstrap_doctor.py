@@ -284,10 +284,25 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     A block without a SCOUT_DATA_DIR line (written before #271) runs ~/Scout.
     """
     try:
-        proc = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False, timeout=5)
-    except (subprocess.SubprocessError, FileNotFoundError):
+        proc = subprocess.run(
+            ["crontab", "-l"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=5,
+            env={**os.environ, "LC_ALL": "C"},  # the "no crontab" message is matched in English
+        )
+    except (subprocess.SubprocessError, OSError):
         return [], ["crontab unavailable — skipped job registration check"]
-    # A non-zero `crontab -l` is "no crontab for <user>": nothing is scheduled.
+    from scout.scripts.install_cron import has_no_crontab
+
+    message = " ".join((proc.stderr or proc.stdout or "").split())
+    if proc.returncode != 0 and not has_no_crontab(message):
+        # Not "no jobs": the table couldn't be read, and installing again would be refused for the same reason.
+        return [], [
+            f"crontab -l failed (exit {proc.returncode}: {message or 'no output'}) — skipped job registration check"
+        ]
     block: list[str] = []
     in_block = False
     for line in proc.stdout.splitlines() if proc.returncode == 0 else []:

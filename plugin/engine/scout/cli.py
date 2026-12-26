@@ -5589,15 +5589,18 @@ def _register_schedule() -> None:
             install_hb(home=Path.home(), force=force, bootstrap=True, vault=_paths.data_dir())
             typer.echo("installed launchd plists")
         elif system == "Linux":
-            from scout.scripts.install_cron import install_cron, uninstall_cron
-
-            if uninstall:
-                uninstall_cron(home=Path.home())
-                typer.echo("uninstalled scout-managed crontab block")
-                return
             from scout import paths as _paths
+            from scout.scripts.install_cron import CrontabApplyError, install_cron, uninstall_cron
 
-            install_cron(home=Path.home(), vault=_paths.data_dir())
+            try:
+                if uninstall:
+                    uninstall_cron(home=Path.home())
+                    typer.echo("uninstalled scout-managed crontab block")
+                    return
+                install_cron(home=Path.home(), vault=_paths.data_dir())
+            except CrontabApplyError as e:
+                typer.echo(f"crontab apply failed: {e}", err=True)
+                raise typer.Exit(code=1) from e
             typer.echo("installed scout-managed crontab block")
         else:
             typer.echo(f"unsupported platform: {system}", err=True)
