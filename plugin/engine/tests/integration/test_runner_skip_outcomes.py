@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -113,7 +114,10 @@ def live_holder(vault: Path):
 
 
 def _over_budget(vault: Path) -> None:
-    _script(vault / "scripts" / "budget-check.sh", "#!/bin/bash\necho 'over budget'\nexit 1\n")
+    _script(
+        vault / "scripts" / "budget-check.sh",
+        "#!/bin/bash\necho '[budget-check] over budget'\necho '[budget-check] window: 3h'\nexit 1\n",
+    )
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -185,6 +189,28 @@ def test_a_skip_reason_that_isnt_a_known_code_is_not_recorded(vault: Path, runne
     assert row["outcome"] == "skipped_budget" and "skip_reason" not in row
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Traceback (most recent call last):",
+        "",
+        "[budget-check] ignoring a bad value in scout-config.yaml\nTraceback (most recent call last):",
+    ],
+)
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_a_budget_check_that_crashed_is_not_a_budget_skip_without_a_reason(vault: Path, runner: str, said: str) -> None:
+    """A check that crashed, or found no scoutctl, exits 1 like one that says the budget is spent. The run was
+    skipped as if a cap was reached: never tried again, and nothing said why."""
+    _script(vault / "scripts" / "budget-check.sh", f"#!/bin/bash\necho '{said}' >&2\nexit 1\n")
+
+    assert _run(vault, runner, SCOUT_FORCE_MODE=SLOT).returncode == 0
+
+    assert not (vault / "session-ran").exists()
+    (row,) = _ledger(vault)
+    assert (row["outcome"], row["skip_reason"]) == ("skipped_budget", "check_failed")
+    assert health.read_outcomes(vault)[0].skip_reason == "check_failed"
+
+
 def test_run_outcome_records_exactly_the_reasons_the_ledger_reads() -> None:
     """run-outcome.sh writes a skip_reason only from its own allow-list, and the ledger reads only
     health.BUDGET_SKIP_REASONS: a code added to one and not the other would be dropped silently."""
@@ -229,6 +255,28 @@ def test_a_run_that_was_not_skipped_records_no_skip(vault: Path, runner: str) ->
     (row,) = _ledger(vault)
     assert row["outcome"] == "ok"
     assert row["runner"] == {"run-scout.sh.tmpl": "scout", "run-dreaming.sh.tmpl": "dreaming"}.get(runner, "research")
+
+
+@pytest.mark.parametrize("runner", (*RUNNERS, "run-respond.sh.tmpl"))
+@pytest.mark.parametrize("bad", [b"# caf\xe9\n", b"user:\n  name: Ren\xe9e\n"], ids=["comment", "name"])
+def test_a_config_that_isnt_valid_utf8_does_not_skip_the_run(vault: Path, runner: str, bad: bytes) -> None:
+    """The real budget check: it reads the settings it can, and one line in the run's log says the file is damaged."""
+    (vault / "scout-config.yaml").write_bytes(bad + b"budget:\n  daily_usd: 10\n")
+    _script(
+        vault / "bin" / "scoutctl",
+        f'#!/bin/bash\n[ "${{1:-}}" = budget ] && [ "${{2:-}}" = check ] && exec "{sys.executable}" -m scout.cli "$@"\n'
+        "exit 0\n",
+    )
+    _render(TEMPLATES / "scripts" / "budget-check.sh.tmpl", vault / "scripts" / "budget-check.sh", vault)
+
+    result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT)
+
+    assert result.returncode == 0, result.stderr
+    assert (vault / "session-ran").exists()
+    assert "skipped_budget" not in [row["outcome"] for row in _ledger(vault)]
+    log = "".join(p.read_text(encoding="utf-8") for p in (vault / ".scout-logs").glob("*.log"))
+    assert "daily: $10.00" in log
+    assert log.count("isn't valid UTF-8") == 1
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

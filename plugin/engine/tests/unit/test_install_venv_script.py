@@ -178,11 +178,11 @@ def _existing_venv(tmp_path: Path, check_exit: int) -> Path:
     return venv
 
 
-def _if_stale(tmp_path: Path, venv: Path) -> tuple[subprocess.CompletedProcess[str], str]:
+def _if_stale(tmp_path: Path, venv: Path, *args: str) -> tuple[subprocess.CompletedProcess[str], str]:
     uv = _fake_uv(tmp_path)
     log = tmp_path / "uv.log"
     proc = subprocess.run(
-        ["bash", str(SCRIPT), "--if-stale"],
+        ["bash", str(SCRIPT), "--if-stale", *args],
         env={
             "HOME": str(tmp_path / "home"),
             "PATH": "/usr/bin:/bin",
@@ -216,6 +216,15 @@ def test_if_stale_installs_a_missing_dependency_in_place(tmp_path):
     assert (venv / "bin" / "marker").exists()
 
 
+def test_if_stale_passes_the_requested_extras_to_the_check(tmp_path):
+    venv = _existing_venv(tmp_path, 0)
+    seen = tmp_path / "seen"
+    (venv / "bin" / "python").write_text(f'#!/bin/sh\nfor a; do :; done\necho "$a" > "{seen}"\n', encoding="utf-8")
+    proc, log = _if_stale(tmp_path, venv, "--dev")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert seen.read_text(encoding="utf-8") == "dev\n" and log == ""
+
+
 def test_if_stale_leaves_a_venv_from_another_tree_alone(tmp_path):
     venv = _existing_venv(tmp_path, 3)
     proc, log = _if_stale(tmp_path, venv)
@@ -240,15 +249,26 @@ def test_the_dependency_check_reads_this_engines_pyproject(tmp_path):
     assert check is not None
     engine = PLUGIN_ROOT / "engine"
 
-    def run(deps: str, tree: Path = engine) -> int:
+    def run(deps: str, tree: Path = engine, *, optional: str = "", extras: str = "") -> int:
         pp = tmp_path / "pyproject.toml"
-        pp.write_text(f"[project]\ndependencies = [{deps}]\n", encoding="utf-8")
-        return subprocess.run([sys.executable, "-I", "-c", check.group(1), str(pp), str(tree)], check=False).returncode
+        pp.write_text(
+            f"[project]\ndependencies = [{deps}]\n[project.optional-dependencies]\n{optional}\n", encoding="utf-8"
+        )
+        argv = [sys.executable, "-I", "-c", check.group(1), str(pp), str(tree), extras]
+        return subprocess.run(argv, check=False).returncode
 
     assert run('"pyyaml>=6.0"') == 0
     assert run('"not-a-real-package-x"') == 1
     assert run('"rich[jupyter]"') == 1  # rich is there, its jupyter extra's packages aren't
     assert run('"pyyaml>=6.0"', tmp_path) == 3
+
+    # An extra's packages count only when that extra is asked for (`--dev --if-stale`).
+    optional = 'dev = ["pytest", "not-a-real-package-x"]\nsign-in = ["pytest"]'
+    assert run('"pyyaml>=6.0"', optional=optional) == 0
+    assert run('"pyyaml>=6.0"', optional=optional, extras="dev") == 1
+    assert run('"pyyaml>=6.0"', optional=optional, extras="sign_in, dev") == 1
+    assert run('"pyyaml>=6.0"', optional=optional, extras="sign_in") == 0
+    assert run('"pyyaml>=6.0"', optional='dev = ["pytest>=99"]', extras="dev") == 1
 
     # A version outside the declared bounds is stale too: an in-place venv upgrades when a floor is raised.
     import importlib.metadata as md

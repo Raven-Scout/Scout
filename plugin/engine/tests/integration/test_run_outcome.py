@@ -505,6 +505,11 @@ def test_scout_data_dir_overrides_the_installed_vault_path(vault: Path, outcome:
         pytest.param("Unable to connect to API (ECONNRESET)\n", "network", id="econnreset"),
         pytest.param("getaddrinfo ENOTFOUND api.example.com\n", "network", id="dns"),
         pytest.param("fatal: Unable to create '/v/.git/index.lock': File exists.\n", "git_lock", id="git-lock"),
+        pytest.param(
+            "fatal: cannot lock ref 'HEAD': Unable to create '/v/.git/refs/heads/main.lock': File exists.\n",
+            "git_lock",
+            id="git-branch-lock",
+        ),
         pytest.param("API Error: 429 Too Many Requests\n", "rate_limited", id="http-429"),
         pytest.param("You have hit your usage limit\n", "rate_limited", id="usage-limit"),
         # Claude Code's own quota message names a reset time; it is a rate limit.

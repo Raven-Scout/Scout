@@ -33,6 +33,8 @@ What a run on it doesn't have:
   is left out and the run timeout and daily token ceiling apply instead (``scout.agent_runtimes.limits``).
 - **claude.ai's connectors.** They come with the owner's Claude login, which this session doesn't use. MCP
   servers configured on this machine still load.
+- **WebSearch.** Claude Code leaves the search to the server its model requests go to. A local one runs none, so the
+  model's own words come back as search results, with no error. WebFetch gets the page itself and stays.
 
 Scout doesn't start the server. ``preflight`` (called by ``check``) refuses a run when it isn't answering, so a
 stopped server is one skipped run and not a row of failed retries. It also refuses one when the server doesn't
@@ -64,6 +66,8 @@ NOT_LOCAL: frozenset[Capability] = frozenset({Capability.BUDGET_CAP, Capability.
 DECLARED_CAPABILITIES: frozenset[Capability] = CLAUDE_DECLARED - NOT_LOCAL
 # The runners' permission flags, the ones the gate probe proves the hooks with (gate_probe.PROBE_FLAGS).
 RUN_FLAGS: tuple[str, ...] = ("--permission-mode", "auto")
+# Not offered to the session or its subagents (module docstring). The flag takes a list, so another flag follows it.
+NO_WEB_SEARCH: tuple[str, ...] = ("--disallowedTools", "WebSearch")
 # A run's argv has no --max-budget-usd, so live_run tells it by these (with the vault's path in the prompt).
 MARKER_WORDS: tuple[str, ...] = ("--permission-mode", "--name", "-p")
 # The first Claude Code that can hold every subagent to one model (CLAUDE_CODE_SUBAGENT_MODEL_FORCE).
@@ -253,7 +257,8 @@ class ClaudeCodeLocal(ClaudeCode):
     # -- a run ----------------------------------------------------------------
 
     def headless_argv(self, req: RunRequest) -> Launch:
-        """``claude --permission-mode auto --settings S --model M --name R -p PROMPT``, pointed at the local server.
+        """``claude --permission-mode auto --settings S --disallowedTools WebSearch --model M --name R -p PROMPT``,
+        pointed at the local server.
 
         ``budget_cap`` is ignored (see the module docstring). The environment names the endpoint, the dummy
         key, the model and the server's context window; ``exec.launch_env`` checks it and keeps the owner's Claude
@@ -274,7 +279,8 @@ class ClaudeCodeLocal(ClaudeCode):
             **local_endpoint.session_env(conf.endpoint, model, context_tokens=tokens, switches=switches),
         }
         held = ("--settings", session_settings(model, env))
-        argv = (str(binary), *RUN_FLAGS, *held, "--model", model, "--name", req.run_name, "-p", req.prompt)
+        named = ("--model", model, "--name", req.run_name, "-p", req.prompt)
+        argv = (str(binary), *RUN_FLAGS, *held, *NO_WEB_SEARCH, *named)
         return Launch(argv=argv, env=env, stdin=None)
 
     def classify_failure(self, log_tail: str, exit_code: int) -> rt.Failure:
