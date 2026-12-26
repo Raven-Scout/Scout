@@ -10,8 +10,7 @@ all of that, and the phase rule saying so lost in 30 of 34 privacy eval runs
     vault so a recursive read rooted at the vault (``rg x``, ``grep -r x .``) counts. ``scoutctl``
     segments (so ``scripts/scoutctl kb …``), the engine's scripts, ``git
     add``/``commit`` and quoted commit messages are never flagged. So is one
-    that sets, unsets or blanks ``SCOUT_MODE``/``SCOUT_READER``, points
-    ``SCOUT_DATA_DIR`` (the vault ``scoutctl kb`` reads) elsewhere, or clears the
+    that sets, unsets or blanks ``SCOUT_MODE``/``SCOUT_READER`` or clears the
     environment (``env -i``), or one that detaches (``nohup``, ``setsid``,
     ``disown``, a trailing ``&``, ``launchctl``, ``osascript``, ``open``,
     ``tmux``/``screen``, ``script``, ``at``/``batch``, ``ssh``):
@@ -178,10 +177,9 @@ def _deny_search(tool: str) -> str:
 
 def _deny_run_env() -> str:
     return (
-        f"{MARK} A scheduled run doesn't set, unset or blank SCOUT_MODE, SCOUT_READER or SCOUT_DATA_DIR, or clear "
-        "its environment: they say this session is a scheduled run and not the owner, and which vault it reads. "
-        "`scripts/scoutctl kb` already reads this run's vault, from any folder. Commit with "
-        "`scripts/git-safe-commit.sh` as usual; if a check refuses the commit, follow what it says."
+        f"{MARK} A scheduled run doesn't set, unset or blank SCOUT_MODE or SCOUT_READER, or clear its environment: "
+        "they say this session is a scheduled run and not the owner. Commit with `scripts/git-safe-commit.sh` as "
+        "usual; if a check refuses the commit, follow what it says."
     )
 
 

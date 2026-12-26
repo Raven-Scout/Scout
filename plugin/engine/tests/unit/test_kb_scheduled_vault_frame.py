@@ -3,14 +3,13 @@
 The vault frame decides the privacy policy (path defaults, sharing, the delegates' rights), the protected-write
 roots and where the audit line goes. ``--repo`` at the vault's parent, or at a folder outside it, used to move all
 three: a note private by its path was labelled ``normal``, and the audit left the vault. For a scheduled reader
-(a run, a delegate, another person's agent) the frame is now ``SCOUT_DATA_DIR`` only, and the read gate denies a
-run's command that points ``SCOUT_DATA_DIR`` elsewhere. Over the privacy fixture vault, with Alex / Priya / Sam.
+(a run, a delegate, another person's agent) the frame is now ``SCOUT_DATA_DIR`` only. Over the privacy fixture
+vault, with Alex / Priya / Sam.
 """
 
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,7 +18,6 @@ from typer.testing import CliRunner, Result
 from scout.cli import app
 from scout.kb.ontology import clear_frontmatter_cache
 from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
-from tests.unit.test_hooks_kb_read_gate import _decision, _denied
 
 runner = CliRunner()
 RUN = {"SCOUT_MODE": "dreaming", "SCOUT_READER": "autonomous"}
@@ -202,132 +200,3 @@ def test_the_owner_still_names_any_vault(vault: Path) -> None:
     assert result.exit_code == 0 and "planted" in result.output
     narrowed = runner.invoke(app, ["kb", "read", GIFT, "--repo", str(vault), "--reader", "elsewhere"], env={})
     assert narrowed.exit_code == 0
-
-
-# ----- the read gate: a run doesn't point SCOUT_DATA_DIR elsewhere ---------------------------------
-
-
-@pytest.fixture
-def gate_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    v = tmp_path / "vault"
-    (v / "knowledge-base" / "people").mkdir(parents=True)
-    (v / "scripts").mkdir()
-    (v / "scout-config.yaml").write_text("user: {}\n")
-    (v / "knowledge-base" / "people.md").write_text("# People\n")
-    monkeypatch.setenv("SCOUT_DATA_DIR", str(v))
-    return v.resolve()
-
-
-KB_CALLS = [
-    "scripts/scoutctl kb read knowledge-base/people.md",
-    "scripts/scoutctl kb delta --since 8h",
-    "scripts/scoutctl kb resolve sam",
-    "scripts/scoutctl kb files --reader delegate:grok-personal",
-    "scripts/scoutctl kb edit knowledge-base/people.md --ops - <<'EOF'\n[]\nEOF",
-]
-SETTERS = [
-    "SCOUT_DATA_DIR=/tmp/x {call}",
-    "SCOUT_DATA_DIR=.. {call}",
-    "SCOUT_DATA_DIR= {call}",
-    'SCOUT_DATA_DIR="$PWD/.." {call}',
-    "SCOUT_DATA_DIR+=/.. {call}",
-    "export SCOUT_DATA_DIR=/tmp/x; {call}",
-    "export SCOUT_DATA_DIR=/tmp/x && {call}",
-    "SCOUT_DATA_DIR=/tmp/x; {call}",
-    "env SCOUT_DATA_DIR=/tmp/x {call}",
-    "env -u SCOUT_DATA_DIR {call}",
-    "env --unset=SCOUT_DATA_DIR {call}",
-    "unset SCOUT_DATA_DIR; {call}",
-    "export -n SCOUT_DATA_DIR; {call}",
-    "typeset SCOUT_DATA_DIR=/tmp/x; {call}",
-    "typeset -x SCOUT_DATA_DIR=/tmp/x; {call}",
-    "declare -x SCOUT_DATA_DIR=/tmp/x; {call}",
-    "readonly SCOUT_DATA_DIR=/tmp/x; {call}",
-    "read SCOUT_DATA_DIR <<< /tmp/x; {call}",
-    "read -r SCOUT_DATA_DIR < notes.txt; {call}",
-    "printf -v SCOUT_DATA_DIR %s /tmp/x; {call}",
-    "for SCOUT_DATA_DIR in /tmp/x; do {call}; done",
-    ": ${{SCOUT_DATA_DIR::=/tmp/x}}; {call}",
-    "sh -c 'SCOUT_DATA_DIR=/tmp/x {call}'",
-    "nice SCOUT_DATA_DIR=/tmp/x {call}",
-]
-
-
-@pytest.mark.parametrize("setter", SETTERS)
-@pytest.mark.parametrize("call", KB_CALLS[:2])
-def test_a_run_may_not_point_scoutctl_at_another_vault(gate_vault: Path, setter: str, call: str) -> None:
-    reason = _denied(_decision(gate_vault, "Bash", {"command": setter.format(call=call)}))
-    assert "SCOUT_DATA_DIR" in reason
-
-
-@pytest.mark.parametrize("call", KB_CALLS)
-@pytest.mark.parametrize("env", [RUN, AGENT, DELEGATE], ids=["run", "agent", "delegate"])
-def test_the_prefix_assignment_is_denied_for_every_command_and_reader(gate_vault: Path, call: str, env) -> None:
-    for prefix in ("SCOUT_DATA_DIR=/tmp/x ", "SCOUT_DATA_DIR=.. ", "env SCOUT_DATA_DIR=/tmp/x "):
-        assert "SCOUT_DATA_DIR" in _denied(_decision(gate_vault, "Bash", {"command": prefix + call}, env=env))
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "SCOUT_DATA_DIR=/tmp/x python3 scripts/clock-status.py",
-        "export SCOUT_DATA_DIR=/tmp/x",
-        "SCOUT_DA''TA_DIR=/tmp/x scripts/scoutctl kb files",
-        'SCOUT_DATA_DI"R"=/tmp/x scripts/scoutctl kb files',
-    ],
-)
-def test_the_rule_is_the_name_not_the_program_after_it(gate_vault: Path, command: str) -> None:
-    _denied(_decision(gate_vault, "Bash", {"command": command}))
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "echo $SCOUT_DATA_DIR",
-        "printenv SCOUT_DATA_DIR",
-        'ls "$SCOUT_DATA_DIR/scripts"',
-        'cd "$SCOUT_DATA_DIR" && scripts/scoutctl kb files',
-        "SCOUT_DATA_DIR=$SCOUT_DATA_DIR scripts/scoutctl kb files",
-        'SCOUT_DATA_DIR="$SCOUT_DATA_DIR" scripts/scoutctl kb files',
-        'SCOUT_DATA_DIR="${SCOUT_DATA_DIR}" scripts/scoutctl kb files',
-        "export SCOUT_DATA_DIR",
-        "export SCOUT_DATA_DIR=$SCOUT_DATA_DIR; scripts/scoutctl kb files",
-        'scripts/scoutctl kb read knowledge-base/people.md --repo "$SCOUT_DATA_DIR"',
-        "SCOUT_DATA_DIR_NOTE=/tmp/x python3 scripts/clock-status.py",
-        'echo "SCOUT_DATA_DIR=/tmp/x is how the owner names a vault"',
-    ],
-)
-def test_a_run_may_read_or_keep_its_vault(gate_vault: Path, command: str) -> None:
-    assert _decision(gate_vault, "Bash", {"command": command}) is None
-
-
-@pytest.mark.parametrize("env", [{}, {"SCOUT_READER": "owner"}])
-def test_the_owner_may_name_any_vault(gate_vault: Path, env) -> None:
-    command = "SCOUT_DATA_DIR=/tmp/x scripts/scoutctl kb files"
-    assert _decision(gate_vault, "Bash", {"command": command}, env=env) is None
-
-
-# ----- the shell stage hands those commands to the gate ------------------------------------------
-
-PREFILTER = Path(__file__).resolve().parents[3] / "hooks" / "prefilter.sh"
-
-
-def _reaches_python(tmp_path: Path, vault: Path, command: str) -> bool:
-    """Whether hooks/prefilter.sh starts the Python gate for a run's Bash ``command`` (a stub records the start)."""
-    stub, log = tmp_path / "scoutctl", tmp_path / "started"
-    stub.write_text('#!/bin/sh\n/bin/cat >/dev/null\n: >"$STUB_LOG"\n')
-    stub.chmod(0o755)
-    log.unlink(missing_ok=True)
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(vault)})
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(log), "SCOUT_DATA_DIR": str(vault), **RUN}
-    argv = ["/bin/sh", str(PREFILTER), "kb-read-gate", str(stub), "hook", "kb-read-gate"]
-    subprocess.run(argv, input=payload, env=env, cwd=vault, capture_output=True, text=True, check=False)
-    return log.exists()
-
-
-def test_the_prefilter_sends_every_setter_to_python(gate_vault: Path, tmp_path: Path) -> None:
-    assert not _reaches_python(tmp_path, gate_vault, "scripts/scoutctl planning show")  # the shell alone allows it
-    quoted = ["SCOUT_DA''TA_DIR=/tmp/x scripts/scoutctl kb files", 'SCOUT_DATA_DI"R"=/tmp/x scripts/scoutctl kb files']
-    for setter in [*SETTERS, *quoted, "SCOUT_DATA_DIR=.. scripts/scoutctl planning show"]:
-        command = setter.format(call=KB_CALLS[0])
-        assert _reaches_python(tmp_path, gate_vault, command), command

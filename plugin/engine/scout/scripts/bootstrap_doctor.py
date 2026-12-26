@@ -1120,7 +1120,8 @@ _PRIVACY_GROUP_TEXT = {
     "runner-no-reader": (
         "vault runners don't export SCOUT_READER=autonomous or SCOUT_MODE, so their sessions' reads "
         "aren't marked as unattended",
-        'add `export SCOUT_MODE="<run-name>"` and `export SCOUT_READER=autonomous` before each launches claude',
+        'add `export SCOUT_DATA_DIR="<this vault>"`, `export SCOUT_MODE="<run-name>"` and '
+        "`export SCOUT_READER=autonomous` before each launches claude",
     ),
     "script-raw-kb-read": (
         "vault scripts read the knowledge base directly, not through `scoutctl kb`, so what they produce "

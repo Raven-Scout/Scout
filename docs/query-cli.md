@@ -157,10 +157,11 @@ reader, and how many notes it returned. The log keeps a hash of the arguments, n
 ### What enforces it
 
 `--as` is the agent's own word. An agent that runs as your user account could still call
-`scoutctl kb read` as you. What holds it is the ambient reader: set `SCOUT_READER=delegate:<agent>` in
-the environment you start that agent in (a wrapper script or launcher), and every `scoutctl` read in it
-is pinned there. `--as` can't name another agent or widen it, and the call is refused (exit 3) if it tries. A
-pinned agent that `privacy.delegates` doesn't list sees nothing (`info` reports its view as `"kind": "none"`).
+`scoutctl kb read` as you. What holds it is the ambient reader: set `SCOUT_READER=delegate:<agent>`, and
+`SCOUT_DATA_DIR` to your vault's path, in the environment you start that agent in (a wrapper script or
+launcher), and every `scoutctl` read in it is pinned there. Without `SCOUT_DATA_DIR`, `scoutctl kb` is
+refused for a pinned agent (exit 3). `--as` can't name another agent or widen it, and the call is refused
+(exit 3) if it tries. A pinned agent that `privacy.delegates` doesn't list sees nothing (`info` reports its view as `"kind": "none"`).
 For an agent on another machine, a delegate checkout (`scoutctl delegate init`) is the boundary.
 
 ## Telling your agent about it

@@ -697,8 +697,9 @@ def _runner_message(rel: str) -> str:
     return (
         f"{rel} doesn't export SCOUT_READER=autonomous or SCOUT_MODE, so the session it starts doesn't read "
         "the vault as a scheduled run, and its reads aren't marked as unattended. "
-        "Add these two lines before it launches claude: "
-        '`export SCOUT_MODE="<run-name>"` and `export SCOUT_READER=autonomous`.'
+        "Add these three lines before it launches claude: "
+        '`export SCOUT_DATA_DIR="<this vault>"`, `export SCOUT_MODE="<run-name>"` and '
+        "`export SCOUT_READER=autonomous`."
     )
 
 
