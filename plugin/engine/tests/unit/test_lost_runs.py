@@ -495,3 +495,169 @@ def test_an_unknown_or_resumed_run_is_not_continued(vault: Path) -> None:
 def test_the_boot_time_is_in_the_past() -> None:
     booted = REAL_BOOT_TIME()
     assert booted is not None and booted < datetime.now(UTC)
+
+
+# ----- when something can't be read, written or started --------------------------
+
+
+def _one_run(**kw) -> lost_runs.Run:
+    (run,) = lost_runs.unended(_run_events(**kw), since=START - HOUR)
+    return run
+
+
+def test_the_boot_time_on_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The struct timeval sysctl fills in; the macOS leg reads the real one (the test above)."""
+    import ctypes
+
+    result = 0
+
+    def sysctl(name: bytes, value, size, new, newlen: int) -> int:
+        assert name == b"kern.boottime" and new is None and newlen == 0
+        value[0] = 1_800_000_000
+        return result
+
+    monkeypatch.setattr(lost_runs.sys, "platform", "darwin")
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: type("Libc", (), {"sysctlbyname": staticmethod(sysctl)}))
+    assert REAL_BOOT_TIME() == datetime.fromtimestamp(1_800_000_000, UTC)
+    result = -1
+    assert REAL_BOOT_TIME() is None
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: object())
+    assert REAL_BOOT_TIME() is None
+
+
+def test_a_group_that_may_not_be_asked_counts_as_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(_pid: int, _sig: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(lost_runs.os, "killpg", refused)
+    assert lost_runs._group_alive(DEAD) is True
+
+
+def test_the_brokers_record_beats_the_time_window(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Someone else's commit in that time is not the run's when its broker recorded which were."""
+    from types import SimpleNamespace
+
+    from scout.changes import run_commits
+
+    mine = _commit(vault, "kb: the run's", SESSION + MIN)
+    theirs = _commit(vault, "typed by hand", SESSION + 2 * MIN)
+    monkeypatch.setattr(run_commits, "broker_runs", lambda _v, _s: [SimpleNamespace(run="b1", ts=SESSION + SEC)])
+    monkeypatch.setattr(run_commits, "broker_commits", lambda _v, run: (mine,) if run == "b1" else None)
+    found = lost_runs.commits_of(vault, SESSION, NOW)
+    assert found is not None and (found.shas, found.exact) == ((mine,), True)
+
+    def broken(_v: Path, _s: datetime) -> list:
+        raise ValueError("not a ledger")
+
+    monkeypatch.setattr(run_commits, "broker_runs", broken)
+    found = lost_runs.commits_of(vault, SESSION, NOW)
+    assert found is not None and set(found.shas) == {mine, theirs} and not found.exact
+
+
+def test_events_that_are_no_runners_are_passed_over() -> None:
+    assert lost_runs.unended(_run_events()[1:], since=START - HOUR) == []  # its start was rotated away
+    assert lost_runs.unended(_run_events(pid=1), since=START - HOUR) == []
+
+
+def test_only_a_real_file_is_the_runs_log(vault: Path) -> None:
+    logs = vault / ".scout-logs"
+    _log(vault)
+    (logs / "scout-2026-05-28_08-30.log").rename(vault / "elsewhere.log")
+    (logs / "scout-2026-05-28_08-30.log").symlink_to(vault / "elsewhere.log")
+    (logs / "scout-2026-05-28_08-31.log").mkdir()
+    (logs / "scout-2026-05-28_08-32.log").write_text("=== run id: another ===\n", encoding="utf-8")
+    assert lost_runs._run_log(logs, _one_run()) == (None, "")
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload", "said"),
+    [
+        ("slot.fired", {"manual": True}, "manual"),
+        ("trigger.fired", {}, "event"),
+        ("queue.fired", {"trigger": "heartbeat"}, "heartbeat"),
+        ("queue.fired", {"trigger": "made-up"}, "manual"),
+    ],
+)
+def test_what_started_the_run_is_read_from_its_event(vault: Path, kind: str, payload: dict, said: str) -> None:
+    rows = [
+        {"ts": _ts(START), "kind": "slot.fired", "payload": {"run_id": NEXT}},
+        {"ts": _ts(START), "kind": kind, "payload": {"run_id": RUN, **payload}},
+    ]
+    _write(vault, f"schedule-events-{START:%Y-%m-%d}.jsonl", rows)
+    assert lost_runs._trigger(vault / ".scout-logs", _one_run()) == said
+
+
+def test_a_full_disk_leaves_the_run_for_the_next_tick(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def full(*_a: object, **_k: object) -> None:
+        raise OSError("No space left on device")
+
+    _write(vault, "run-events.jsonl", _run_events())
+    _lock(vault)
+    with monkeypatch.context() as m:
+        m.setattr(lost_runs.jsonl_log, "append", full)
+        assert _settle(vault) == []
+    assert "ledger row not written: OSError" in capsys.readouterr().err
+    with monkeypatch.context() as m:
+        m.setattr(lost_runs.safe_write, "atomic_write_text", full)
+        assert _settle(vault) == [RUN]  # settled by its row, whatever becomes of the state file
+    assert "lost-runs.json not written: OSError" in capsys.readouterr().err
+    assert _settle(vault, NOW + 5 * MIN) == [] and len(_raw_rows(vault)) == 1
+
+
+def test_a_spend_that_fails_does_not_keep_the_run_from_being_settled(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*_a: object, **_k: object) -> None:
+        raise RuntimeError("no")
+
+    _write(vault, "run-events.jsonl", _run_events())
+    _lock(vault)
+    monkeypatch.setattr(run_cost, "record_lost", broken)
+    assert _settle(vault) == [RUN] and "spend not recorded: RuntimeError" in capsys.readouterr().err
+
+
+def test_a_runner_that_names_no_kind_has_no_known_cap(vault: Path) -> None:
+    rows = _run_events()
+    rows[0]["runner"] = "made-up"
+    _write(vault, "run-events.jsonl", rows)
+    _lock(vault)
+    assert _settle(vault) == [RUN]
+    assert "runner" not in _raw_rows(vault)[0] and _tracker(vault) == []
+
+
+def test_health_is_told_outside_any_run(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[tuple[list[str], dict]] = []
+    monkeypatch.setenv("SCOUT_RUN_ID", NEXT)
+    monkeypatch.setenv("SCOUT_MODE", MODE)
+    monkeypatch.setattr(lost_runs.subprocess, "Popen", lambda argv, **kw: started.append((list(argv), kw)))
+    lost_runs._notify(vault)
+    ((argv, kw),) = started
+    assert argv[-3:] == ["health", "notify", "--quiet"] and kw["start_new_session"] is True
+    assert kw["env"]["SCOUT_DATA_DIR"] == str(vault)
+    assert not {"SCOUT_RUN_ID", "SCOUT_MODE"} & set(kw["env"])
+
+    def refused(*_a: object, **_k: object) -> None:
+        raise OSError
+
+    monkeypatch.setattr(lost_runs.subprocess, "Popen", refused)
+    lost_runs._notify(vault)
+    assert "health not notified: OSError" in capsys.readouterr().err
+
+
+def test_exec_records_the_sessions_group_inside_a_run_only(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout import run_steps
+    from scout.agent_runtimes import exec as rt_exec
+
+    record = rt_exec._record_group(vault)
+    record(4242)  # exec called by hand, outside a run
+    assert list(run_steps.read(vault)) == []
+    monkeypatch.setenv("SCOUT_RUN_ID", RUN)
+    record(4242)
+    marks = [
+        (e["run_id"], e["event"], e["pgid"]) for e in run_steps.read(vault) if e["step"] == run_steps.SESSION_GROUP
+    ]
+    assert marks == [(RUN, "start", 4242), (RUN, "end", 4242)]
