@@ -502,6 +502,23 @@ def test_install_all_on_linux_uses_cron(monkeypatch: pytest.MonkeyPatch) -> None
     assert calls == ["install", "uninstall"]
 
 
+@pytest.mark.parametrize("flags", [[], ["--uninstall"]])
+def test_install_all_on_linux_says_why_the_crontab_was_left_alone(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    from scout.scripts.install_cron import CrontabApplyError
+
+    def boom(**_kwargs: object) -> None:
+        raise CrontabApplyError("could not read your crontab, so it was left as it is")
+
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr("scout.scripts.install_cron.install_cron", boom)
+    monkeypatch.setattr("scout.scripts.install_cron.uninstall_cron", boom)
+    result = runner.invoke(cli.app, ["schedule", "install-all", *flags])
+    assert result.exit_code == 1
+    assert "could not read your crontab, so it was left as it is" in result.output
+
+
 def test_install_all_rejects_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("platform.system", lambda: "Windows")
     result = runner.invoke(cli.app, ["schedule", "install-all"])

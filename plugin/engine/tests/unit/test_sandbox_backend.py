@@ -208,7 +208,7 @@ def test_the_gate_probe_keeps_its_env_only_mode(linux: None, monkeypatch: pytest
 
 def test_a_scheduled_run_keeps_its_documented_unavailable_mode(linux: None, tmp_path: Path) -> None:
     result = launch.prepare(tmp_path, {"HOME": str(tmp_path)})
-    assert (result.status, result.reason, result.profile) == ("unavailable", "no OS write sandbox for linux yet", "")
+    assert (result.status, result.reason, result.profile) == ("unavailable", launch.LINUX_VIEW_OFF, "")
 
 
 def test_a_run_told_the_sandbox_is_there_still_fails_closed(linux: None, tmp_path: Path) -> None:
@@ -245,7 +245,7 @@ def scheduler_switch(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_doctor_names_no_backend(linux: None, scheduler_switch: None, tmp_path: Path) -> None:
     warnings, notes = bootstrap_doctor._check_run_sandbox(vault=tmp_path, home=tmp_path)
-    assert (warnings, notes) == ([], ["run sandbox: unavailable (no OS write sandbox for linux yet)"])
+    assert (warnings, notes) == ([], [f"run sandbox: unavailable ({launch.LINUX_VIEW_OFF})"])
 
 
 def test_doctor_names_sandbox_exec_when_it_is_missing(

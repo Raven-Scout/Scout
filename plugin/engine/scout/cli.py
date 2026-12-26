@@ -5589,15 +5589,18 @@ def _register_schedule() -> None:
             install_hb(home=Path.home(), force=force, bootstrap=True, vault=_paths.data_dir())
             typer.echo("installed launchd plists")
         elif system == "Linux":
-            from scout.scripts.install_cron import install_cron, uninstall_cron
-
-            if uninstall:
-                uninstall_cron(home=Path.home())
-                typer.echo("uninstalled scout-managed crontab block")
-                return
             from scout import paths as _paths
+            from scout.scripts.install_cron import CrontabApplyError, install_cron, uninstall_cron
 
-            install_cron(home=Path.home(), vault=_paths.data_dir())
+            try:
+                if uninstall:
+                    uninstall_cron(home=Path.home())
+                    typer.echo("uninstalled scout-managed crontab block")
+                    return
+                install_cron(home=Path.home(), vault=_paths.data_dir())
+            except CrontabApplyError as e:
+                typer.echo(f"crontab apply failed: {e}", err=True)
+                raise typer.Exit(code=1) from e
             typer.echo("installed scout-managed crontab block")
         else:
             typer.echo(f"unsupported platform: {system}", err=True)
@@ -7587,7 +7590,7 @@ def _register_bootstrap() -> None:
     _INSTANCE_NAME_HELP = "Name for this Scout instance (recorded in scout-config.yaml)."
     _USER_NAME_HELP = "Your name (recorded in scout-config.yaml)."
     _USER_EMAIL_HELP = "Your email address (recorded in scout-config.yaml)."
-    _PLATFORM_HELP = "Platform to install for: macos | linux."
+    _PLATFORM_HELP = "Platform to install for: macos | linux | auto (this computer's)."
     _NO_JOBS_HELP = "Skip installing the scheduled jobs (launchd/cron)."
     _USER_SLACK_ID_HELP = "Your Slack member ID (Slack → your profile → ⋮ → Copy member ID)."
     _GITHUB_USERNAME_HELP = "Your GitHub username."
@@ -7696,7 +7699,7 @@ def _register_bootstrap() -> None:
         timezone: str = typer.Option(
             "", "--timezone", help="IANA zone override. Default: follow the computer's own timezone."
         ),
-        platform: str = typer.Option("macos", "--platform", help=_PLATFORM_HELP),
+        platform: str = typer.Option("auto", "--platform", help=_PLATFORM_HELP),
         skip_jobs: bool = typer.Option(False, "--no-jobs", help=_NO_JOBS_HELP),
         skip_claude: bool = typer.Option(False, "--skip-claude", hidden=True, help=_SKIP_CLAUDE_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
@@ -7725,7 +7728,7 @@ def _register_bootstrap() -> None:
         _warn_skip_claude(skip_claude)
         from scout import __version__
         from scout import paths as _paths
-        from scout.scripts.bootstrap import BootstrapConfig, install, resolve_claude_bin
+        from scout.scripts.bootstrap import BootstrapConfig, host_platform, install, resolve_claude_bin
         from scout.scripts.bootstrap_auto import AutoAction, result_dict
 
         managed_by = _resolve_managed_by(managed_by)
@@ -7739,7 +7742,7 @@ def _register_bootstrap() -> None:
             user_name=user_name,
             user_email=user_email,
             timezone=timezone,
-            platform=platform,
+            platform=host_platform("macos") if platform == "auto" else platform,
             plugin_version=__version__,
             enabled_connectors=set(c.strip() for c in connectors.split(",") if c.strip()),
             connector_inputs={
@@ -8057,7 +8060,7 @@ def _register_bootstrap() -> None:
             "", "--timezone", help="IANA zone override. Default: follow the computer's own timezone."
         ),
         max_budget: str = typer.Option("5.00", "--max-budget", help=_MAX_BUDGET_HELP),
-        platform: str = typer.Option("macos", "--platform", help=_PLATFORM_HELP),
+        platform: str = typer.Option("auto", "--platform", help=_PLATFORM_HELP),
         connectors: str = typer.Option("", "--connectors", help="Comma-separated enabled connector names"),
         skip_jobs: bool = typer.Option(
             True,
@@ -8078,7 +8081,7 @@ def _register_bootstrap() -> None:
         """
         from scout import __version__
         from scout import paths as _paths
-        from scout.scripts.bootstrap import BootstrapConfig, migrate_legacy, resolve_claude_bin
+        from scout.scripts.bootstrap import BootstrapConfig, host_platform, migrate_legacy, resolve_claude_bin
         from scout.scripts.bootstrap_auto import AutoAction, result_dict
 
         managed_by = _resolve_managed_by(managed_by)
@@ -8092,7 +8095,7 @@ def _register_bootstrap() -> None:
             user_name=user_name,
             user_email=user_email,
             timezone=timezone,
-            platform=platform,
+            platform=host_platform("macos") if platform == "auto" else platform,
             plugin_version=__version__,
             enabled_connectors=set(c.strip() for c in connectors.split(",") if c.strip()),
             connector_inputs={

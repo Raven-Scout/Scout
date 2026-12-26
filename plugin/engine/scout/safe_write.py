@@ -109,12 +109,18 @@ def atomic_write_bytes_at(
 
     The temp file and the rename both go through ``dir_fd``, so the write lands in that folder even if a link is put
     at the folder's name after it was opened. ``name`` must be one plain file name. Raises OSError on failure.
+    In a scheduled run's Linux view a file in a read-only folder is written in place (:func:`_write_in_place`).
     """
     if name in ("", ".", "..") or "/" in name or "\0" in name:
         raise UnsafeFileError(name, "a name that isn't one plain file")
     if mode is None:
         mode = _kept_mode(name, dir_fd)
-    tmp, fd = _new_temp(name, dir_fd, 0o600 if mode is not None else NEW_FILE_MODE)
+    try:
+        tmp, fd = _new_temp(name, dir_fd, 0o600 if mode is not None else NEW_FILE_MODE)
+    except OSError as e:
+        if e.errno != errno.EROFS or not _in_linux_view():
+            raise
+        return _write_in_place(dir_fd, name, data, fsync=fsync, before_rename=before_rename, refused=e)
     try:
         try:
             if mode is not None:
@@ -137,6 +143,48 @@ def atomic_write_bytes_at(
     if fsync:
         with contextlib.suppress(OSError):  # not every filesystem syncs a folder; the file itself is synced
             os.fsync(dir_fd)
+    return True
+
+
+def _in_linux_view() -> bool:
+    from scout.sandbox.backend import in_linux_view
+
+    return in_linux_view()
+
+
+def _write_in_place(
+    dir_fd: int,
+    name: str,
+    data: bytes,
+    *,
+    fsync: bool,
+    before_rename: Callable[[], bool] | None,
+    refused: OSError,
+) -> bool:
+    """The write in a scheduled run's Linux view, for a file the run may change in a folder it can't add to
+    (:mod:`scout.sandbox.linux_view`: the brain files and ``inbox.md`` in the vault's root).
+
+    There a file can't be replaced, only written over, so a crash part way leaves it part old and part new. Only a
+    regular file with one name; ``refused``, the replacement's own error, is raised for any other or a missing one.
+    """
+    try:
+        fd = os.open(name, os.O_WRONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        raise refused from None  # missing, a link, or a file the run may not change
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise refused
+        if before_rename is not None and not before_rename():
+            return False
+        done = 0
+        while done < len(data):
+            done += os.pwrite(fd, data[done:], done)
+        os.ftruncate(fd, len(data))
+        if fsync:
+            os.fsync(fd)
+    finally:
+        os.close(fd)
     return True
 
 

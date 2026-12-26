@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -998,3 +999,47 @@ def test_nofollow_dir_makes_missing_folders_or_says_none(tmp_path: Path) -> None
     log = base / "x" / "y" / "log"
     assert log.read_text() == "row\n" and _stat.S_IMODE(log.stat().st_mode) == 0o600
     assert _stat.S_IMODE((base / "x").stat().st_mode) == 0o700
+
+
+# -- in a scheduled run's Linux view, where a folder can refuse a new file and its files still be writable ------------
+
+
+@pytest.fixture
+def refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_new_file(*_a: object) -> tuple[str, int]:
+        raise OSError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(safe_write, "_new_temp", no_new_file)
+    monkeypatch.setattr("scout.sandbox.backend.in_linux_view", lambda: True)
+
+
+@pytest.mark.parametrize("text", ["new\n", "a much longer text than before\n", ""])
+def test_the_linux_view_writes_a_root_file_in_place(refused: None, tmp_path: Path, text: str) -> None:
+    f = tmp_path / "SKILL.md"
+    f.write_text("the old text\n")
+    inode = f.stat().st_ino
+    safe_write.atomic_write_text(f, text)
+    assert f.read_text() == text and f.stat().st_ino == inode
+    assert not safe_write.atomic_write_bytes(f, b"no", before_rename=lambda: False) and f.read_text() == text
+
+
+def test_in_place_never_makes_a_file_or_writes_through_a_link(refused: None, tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.write_text("kept")
+    (tmp_path / "link").symlink_to(target)
+    os.link(target, tmp_path / "hard")
+    for name in ("missing", "link", "hard"):
+        with pytest.raises(OSError, match="Read-only file system"):
+            safe_write.atomic_write_text(tmp_path / name, "x")
+    assert target.read_text() == "kept" and not (tmp_path / "missing").exists()
+
+
+def test_a_read_only_folder_outside_the_view_is_still_an_error(
+    refused: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("scout.sandbox.backend.in_linux_view", lambda: False)
+    f = tmp_path / "SKILL.md"
+    f.write_text("old")
+    with pytest.raises(OSError, match="Read-only file system"):
+        safe_write.atomic_write_text(f, "new")
+    assert f.read_text() == "old"

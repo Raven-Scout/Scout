@@ -807,7 +807,8 @@ def _started_by_the_run(vault: Path, lock: Path) -> bool:
     at least as long as the lock file is old (so a PID reused after a crash isn't
     taken for the run).
 
-    Without ``ps`` (a sandboxed run can't start the setuid ``/bin/ps``): the
+    Without ``ps`` (a sandboxed run can't start the setuid ``/bin/ps``; in a
+    Linux run view it shows no process outside the view, the holder included): the
     commit hook's no-ps rule (:func:`scout.kb.live_run.run_without_ps`: marker
     and lock name the same live PID), and this process carries a run's
     environment (:func:`scout.kb.reader.is_scheduled`: ``SCOUT_MODE``, or a

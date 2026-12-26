@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -801,6 +802,15 @@ def resolve_brain_file(vault: Path, kind: str) -> ResolveResult:
     return ResolveResult(name=name, recorded_base=recorded, removed_sidecar=removed)
 
 
+def host_platform(default: str) -> str:
+    """This computer's platform as a :class:`BootstrapConfig` names it; ``default`` when Scout has no scheduler here.
+
+    An upgrade goes by this, not by the ``platform:`` recorded in scout-config.yaml: a vault copied from a Mac, or a
+    settings file without the line, sent a Linux upgrade to launchctl.
+    """
+    return {"Darwin": "macos", "Linux": "linux"}.get(platform.system(), default)
+
+
 def config_from_vault(
     vault: Path,
     *,
@@ -854,7 +864,7 @@ def config_from_vault(
         user_name=user.get("name", ""),
         user_email=user.get("email", ""),
         timezone=existing.get("timezone") or "",  # "" = follow the host (#279)
-        platform=existing.get("platform", "macos"),
+        platform=host_platform(existing.get("platform") or "macos"),
         plugin_version=plugin_version,
         enabled_connectors=enabled,
         connector_inputs=dict(inputs or {}),
