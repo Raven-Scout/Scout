@@ -6,7 +6,8 @@ A usage audit of scheduled runs found two gaps the pre-session step can close:
   project's ``knowledge/`` notes. :func:`project_knowledge` lists, for each
   active project, the front page's **Go deeper** map and every note under its
   ``knowledge/`` folder with the note's ``as_of``, so the run knows what to read
-  before it rewrites "Where it stands".
+  before it rewrites "Where it stands". :func:`split_project_maps` puts each
+  project's map in its own file, so a run loads only the ones it needs.
 - **People.** The leave-state and leadership-ping rules need a person's leave
   state and manager, and runs rarely looked them up. :func:`people_context`
   precomputes both from the same fields the rules name: a person's ``status:``,
@@ -22,6 +23,7 @@ Nothing here raises: a part that can't be built is empty.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import re
@@ -29,6 +31,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from scout import safe_write
 from scout.kb.privacy import under_from_agents
 
 # ----- size budget ---------------------------------------------------------------
@@ -733,6 +736,8 @@ def _trim_projects(section: dict[str, Any], limit: int) -> dict[str, Any]:
         if _size(out) <= limit:
             return out
         for r in rows:
+            if "map" in r:  # its lists are in the project's own file (split_project_maps)
+                continue
             r["go_deeper"] = list(r.get("go_deeper") or [])[:cap]
             r["knowledge"] = list(r.get("knowledge") or [])[: max(cap, 1)]
             r["truncated"] = True
@@ -814,12 +819,63 @@ def fit_budget(data: dict[str, Any], max_bytes: int = SESSION_CONTEXT_MAX_BYTES)
     return out
 
 
+# ----- one file per project map ----------------------------------------------------
+
+# Beside session-context.json, in .scout-cache/.
+PROJECT_MAPS_DIR = "project-knowledge"
+# What stays in the row a run reads up front. The rest is in the project's own file.
+_MAP_ROW_KEYS = ("project", "path", "visibility", "as_of", "knowledge_total")
+
+
+def split_project_maps(data: dict[str, Any], cache_dir: Path) -> dict[str, Any]:
+    """``data`` with each ``project_knowledge`` row's map moved to a file of its own.
+
+    ``<cache_dir>/project-knowledge/<project>.json`` holds the row whole, and the row keeps
+    ``_MAP_ROW_KEYS`` plus ``map``, that file's vault-relative path. Every run reads the context at its
+    start and carries it to its end, while a map is only needed for a project whose page the run edits.
+
+    Nothing is lost when a file can't be written: that row stays whole, as before the split. Files of
+    projects no longer listed are removed.
+    """
+    section = data.get("project_knowledge")
+    if not isinstance(section, dict) or not isinstance(section.get("projects"), list):
+        return data
+    rows = section["projects"]
+    folder = cache_dir / PROJECT_MAPS_DIR
+    try:
+        if folder.is_symlink():
+            return data
+        folder.mkdir(parents=True, exist_ok=True)
+        stale = {p.name for p in folder.glob("*.json")}
+    except OSError:
+        return data
+    out: list[Any] = []
+    for row in rows:
+        name = f"{row['project']}.json" if isinstance(row, dict) and row.get("project") else None
+        if name is None:
+            out.append(row)
+            continue
+        try:
+            safe_write.atomic_write_text(folder / name, json.dumps(row, indent=2, default=str))
+        except (OSError, ValueError):
+            out.append(row)
+            continue
+        stale.discard(name)
+        short = {key: row[key] for key in _MAP_ROW_KEYS if key in row}
+        out.append({**short, "map": f"{cache_dir.name}/{PROJECT_MAPS_DIR}/{name}"})
+    for name in stale:
+        with contextlib.suppress(OSError):
+            (folder / name).unlink()
+    return {**data, "project_knowledge": {**section, "projects": out}}
+
+
 __all__ = [
     "GRAPH_CONTEXT_ENV",
     "GRAPH_CONTEXT_MAX_BYTES",
     "PEOPLE_CONTEXT_MAX_BYTES",
     "PROJECT_KNOWLEDGE_MAX_BYTES",
     "LAB_MAX_BYTES",
+    "PROJECT_MAPS_DIR",
     "SESSION_CONTEXT_MAX_BYTES",
     "fit_budget",
     "graph_context",
@@ -831,4 +887,5 @@ __all__ = [
     "people_context",
     "project_knowledge",
     "should_precompute_graph_context",
+    "split_project_maps",
 ]

@@ -98,7 +98,8 @@ class SessionContext:
     # These three come next so a plain Read of the file reaches them before the long kb_file_dates.
     # Each active project's Go deeper map and its knowledge/ notes with their as_of: read the ones a
     # front page edit touches first (scout.scripts.session_context_kb.project_knowledge).
-    # {"projects": [...], "total", "truncated"}.
+    # {"projects": [...], "total", "truncated"}. The written file holds one short row per project,
+    # whose "map" names the file with the rest (session_context_kb.split_project_maps).
     project_knowledge: dict[str, Any] = field(default_factory=dict)
     # Leave states, and role and manager relations for the people today's items name, plus the
     # owner's managers (session_context_kb.people_context): the leave and leadership-ping rules.
@@ -750,12 +751,18 @@ def get_linear_own_activity(scout_dir: Path, now: datetime) -> OwnActivity:
 
 
 def write_context(ctx: SessionContext, output_path: Path) -> None:
-    """Atomically write the gathered context as JSON, within the size budget (``session_context_kb.fit_budget``)."""
-    from scout.scripts.session_context_kb import fit_budget
+    """Atomically write the gathered context as JSON, within the size budget (``session_context_kb.fit_budget``).
+
+    Each project's Go deeper map and note list go to a file of their own beside it
+    (``session_context_kb.split_project_maps``): a run reads the context whole, and needs a map only
+    for a project whose page it edits. The maps are split off before the budget is applied, so they
+    aren't shortened to fit a file they are no longer in; one that stays in the context still is."""
+    from scout.scripts.session_context_kb import fit_budget, split_project_maps
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    data = fit_budget(split_project_maps(asdict(ctx), output_path.parent))
     with contextlib.suppress(OSError):
-        safe_write.atomic_write_text(output_path, json.dumps(fit_budget(asdict(ctx)), indent=2, default=str))
+        safe_write.atomic_write_text(output_path, json.dumps(data, indent=2, default=str))
 
 
 def run(session_type: str = "unknown", *, data_dir: Path | None = None) -> Path:
