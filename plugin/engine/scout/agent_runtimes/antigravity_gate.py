@@ -73,7 +73,7 @@ KNOWN_ARGS: Mapping[str, frozenset[str]] = {
     # home's ~/.gemini/antigravity-cli/brain/<conversation>/). A run can't write there anyway: the write gate
     # protects all of ~/.gemini, so agy artifacts stay out of runs on purpose (plan 2E.2, review of #899 N3).
     "write_file": frozenset({"Path", "Content", "Append", "Overwrite", "ArtifactMetadata"}),
-    "edit_file": frozenset({"Path", "Target", "Replacement", "ArtifactMetadata"}),
+    "edit_file": frozenset({"Path", "Target", "Replacement", "Edits", "ArtifactMetadata"}),
     "search_web": frozenset({"query", "domain"}),
     "invoke_subagent": frozenset({"Model", "Prompt", "Role", "TypeName", "Workspace"}),
     "define_subagent": frozenset(
@@ -176,13 +176,30 @@ def to_gate_payload(raw: bytes) -> GatePayload:
     elif name == "write_file":
         calls = [call("Write", {"file_path": path(), "content": string("Content")})]
     elif name == "edit_file":
-        edit = {
-            "file_path": path(),
-            "old_string": string("Target"),
-            "new_string": string("Replacement"),
-            "replace_all": True,
-        }
-        calls = [call("Edit", edit)]
+        has_single = "Target" in args and "Replacement" in args
+        raw_edits = args.get("Edits")
+        if raw_edits is not None and not (raw_edits == [] and has_single):
+            if args.get("Target") is not None or args.get("Replacement") is not None:
+                raise ValueError("edit_file cannot mix Edits with Target or Replacement")
+            if not isinstance(raw_edits, list) or not raw_edits:
+                raise ValueError("edit_file's Edits must be a non-empty list")
+            edits: list[dict[str, Any]] = []
+            for item in raw_edits:
+                if not isinstance(item, dict) or set(item) != {"Target", "Replacement"}:
+                    raise ValueError("edit_file's Edits items must have exactly Target and Replacement")
+                old, new = item["Target"], item["Replacement"]
+                if not isinstance(old, str) or not old or not isinstance(new, str):
+                    raise ValueError("edit_file's Edits Target must be non-empty text and Replacement must be text")
+                edits.append({"old_string": old, "new_string": new, "replace_all": True})
+            calls = [call("MultiEdit", {"file_path": path(), "edits": edits})]
+        else:
+            edit = {
+                "file_path": path(),
+                "old_string": string("Target"),
+                "new_string": string("Replacement"),
+                "replace_all": True,
+            }
+            calls = [call("Edit", edit)]
     elif name == "search_web":
         calls = [call("WebSearch", {"query": string("query")})]
     else:

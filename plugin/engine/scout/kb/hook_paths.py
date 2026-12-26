@@ -168,6 +168,9 @@ AGENT_AUTH_NAME = "scout-agent-auth.json"
 # (scout.claude_auth.record_login_state): health warns from it before the login lapses, so a run that could write it
 # could silence that warning. Also a protected token. Keep in step with claude_auth.LOGIN_STATE_NAME.
 CLAUDE_LOGIN_NAME = "scout-claude-login.json"
+# Antigravity's free conformance probe cache (scout.agent_runtimes.agy_probe, plan 2E.2): outside the vault so a
+# scheduled run can't forge a passing probe or inject capabilities. Also a protected token.
+AGENT_PROBES_NAME = "scout-agent-runtime-probes.json"
 # The note index (scout.kb.note_index, #940): one derived SQLite file per vault, holding private notes' links and the
 # full readers' stored graphs. Outside the vault, so a run can't link, swap or plant the file the owner's engine then
 # opens and writes. Also a protected token.
@@ -234,6 +237,7 @@ OWNER_STATE_NAMES: tuple[str, ...] = (
     CHANGES_OWNER_NAME,
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
+    AGENT_PROBES_NAME,
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
     GATE_PROBE_NAME,
@@ -2470,6 +2474,7 @@ PROTECTED_TOKENS: tuple[str, ...] = (
     CHANGES_OWNER_NAME,
     KB_GATE_SCRIPTS_NAME,
     AGENT_AUTH_NAME,
+    AGENT_PROBES_NAME,
     CLAUDE_LOGIN_NAME,
     NOTE_INDEX_NAME,
     GATE_PROBE_NAME,
