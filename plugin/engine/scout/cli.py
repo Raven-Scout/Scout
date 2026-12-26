@@ -2814,6 +2814,69 @@ def kb_edit(
     _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)
 
 
+@kb_app.command("undo")
+def kb_undo(
+    commits: list[str] = typer.Argument(..., help="The saves to undo: commit ids from `kb delta`."),
+    note: list[str] = typer.Option([], "--note", help="Undo only this note's changes. Repeat for more notes."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change; write nothing."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Undo without asking."),
+    as_json: bool = typer.Option(False, "--json", help="Print the preview or the result as JSON."),
+    repo: Path | None = _REPO,
+) -> None:
+    """Take back what saves did to the notes, and keep every later edit (owner only).
+
+    Undoes the files under knowledge-base/ that these saves changed, in one new commit. Edits made since to other
+    lines stay. Anything you typed in these notes while the run was going was saved with it and goes back too, so
+    check the lines first (--dry-run). Several saves are undone together, newest first; a merge is never undone, only
+    the saves it brought in. If one note can't be undone (the same lines were
+    edited again, it has unsaved edits, or it would become readable by more people), nothing is written and the
+    answer says why; name the others with --note to undo them alone. Undo the new commit to get the changes back.
+    Refused while a run is live.
+
+    Exit 1 = refused or not confirmed, nothing was written (unless it says otherwise); 2 = a bad commit id or --note.
+    """
+    import json
+    import os
+
+    from scout.kb import undo
+    from scout.repo_sync import RepoSyncError, headless_gate
+
+    root = _kb_repo(repo)
+    try:
+        headless_gate(os.environ, "Undoing a change to the notes")
+        plan = undo.preview(root, commits, note)
+        if not as_json:
+            for f in plan.files:
+                if f.diff:
+                    print(f"--- {f.old_path or f.path}\n+++ {f.path}\n{f.diff}")
+                    if f.diff_cut:
+                        print("(the rest of this note's changes isn't shown)")
+            for line in plan.lines():
+                print(line)
+        if plan.ops and not plan.refused and not dry_run:
+            if not yes and (as_json or not _interactive()):
+                raise RepoSyncError("not_confirmed", "Preview only: nothing was written. Re-run with --yes to undo.")
+            if not yes and not typer.confirm("Undo these changes?"):
+                print("Nothing was written.")
+                raise typer.Exit(1)
+            plan = undo.undo(root, commits, note)
+    except RepoSyncError as e:
+        if as_json:
+            print(json.dumps({"schema_version": undo.SCHEMA_VERSION, "error": e.code, "message": e.message}, indent=2))
+        print(e.message, file=sys.stderr)
+        raise typer.Exit(2 if e.code == "bad_arguments" else 1) from None
+    if as_json:
+        print(json.dumps(plan.to_json(), indent=2))
+    elif plan.undone:
+        print(f"Undone in {plan.commit}. To get the changes back: scoutctl kb undo {plan.commit}")
+    elif plan.refused:
+        print("Nothing was written.", file=sys.stderr)
+    elif not plan.ops:
+        print("Nothing to undo.")
+    if plan.refused:
+        raise typer.Exit(1)
+
+
 @kb_app.command("delta")
 def kb_delta(
     since: str = typer.Option(

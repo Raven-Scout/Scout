@@ -35,6 +35,8 @@ nonisolated enum KBChangeSource: Hashable, Sendable {
     case session
     /// A change made in this app (a comment, a small fix).
     case app
+    /// The owner took a save's changes back (`scoutctl kb undo`).
+    case undo
     case other
 
     /// A description split into the words before its colon (without the
@@ -57,6 +59,7 @@ nonisolated enum KBChangeSource: Hashable, Sendable {
         case "work": return .workSession
         case "scout": return .session
         case "app": return .app
+        case "undo": return .undo
         default: return .other
         }
     }
@@ -68,6 +71,7 @@ nonisolated enum KBChangeSource: Hashable, Sendable {
         case .workSession: return "Work session"
         case .session: return "A session with you"
         case .app: return "You, in the app"
+        case .undo: return "You"
         case .other: return "Scout"
         }
     }
@@ -96,6 +100,8 @@ nonisolated struct KBChangeEntry: Identifiable, Equatable, Sendable {
     let notes: [Note]
     /// Scout's own records (`KBTreeGrouping.isRecord`): logs, audits, queues.
     let records: [Note]
+    /// Every save's id, newest first: what an undo names.
+    var saveIDs: [String] = []
 }
 
 /// The rules behind "New and changed". Pure, so tests pin them.
@@ -163,7 +169,8 @@ nonisolated enum KBChanges {
             id: newest.commit.sha, source: source, newest: newest.date, oldest: cluster[0].date,
             sentence: sentence(newest.commit.subject), saves: cluster.count,
             notes: all.filter { !KBTreeGrouping.isRecord($0.path) },
-            records: all.filter { KBTreeGrouping.isRecord($0.path) })
+            records: all.filter { KBTreeGrouping.isRecord($0.path) },
+            saveIDs: cluster.reversed().map(\.commit.sha))
     }
 
     /// A save's description as a sentence: the session's name off the

@@ -1,0 +1,130 @@
+{
+  "preview": {
+    "schema_version": 1,
+    "undone": false,
+    "commit": null,
+    "commits": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "files": [
+      {
+        "path": "knowledge-base/people/alex.md",
+        "old_path": null,
+        "action": "restored",
+        "added": 9,
+        "removed": 0,
+        "diff": "@@ -0,0 +1,9 @@\n+# Alex\n+\n+The first line.\n+\n+The second line.\n+\n+The third line.\n+\n+The last line.",
+        "diff_cut": false
+      },
+      {
+        "path": "knowledge-base/projects/shelf.md",
+        "old_path": "knowledge-base/archive/shelf.md",
+        "action": "moved",
+        "added": 0,
+        "removed": 0,
+        "diff": "",
+        "diff_cut": false
+      },
+      {
+        "path": "knowledge-base/topics/garden.md",
+        "old_path": null,
+        "action": "edited",
+        "added": 1,
+        "removed": 1,
+        "diff": "@@ -2,7 +2,7 @@\n \n The first line.\n \n-The 2nd line.\n+The second line.\n \n The third line.\n ",
+        "diff_cut": false
+      },
+      {
+        "path": "knowledge-base/topics/new-idea.md",
+        "old_path": null,
+        "action": "removed",
+        "added": 0,
+        "removed": 1,
+        "diff": "@@ -1 +0,0 @@\n-# New idea",
+        "diff_cut": false
+      }
+    ],
+    "already": [
+      "knowledge-base/topics/boat.md"
+    ],
+    "refused": [],
+    "other_files": 1
+  },
+  "blocked": {
+    "schema_version": 1,
+    "undone": false,
+    "commit": null,
+    "commits": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "files": [
+      {
+        "path": "knowledge-base/people/alex.md",
+        "old_path": null,
+        "action": "restored",
+        "added": 9,
+        "removed": 0,
+        "diff": "@@ -0,0 +1,9 @@\n+# Alex\n+\n+The first line.\n+\n+The second line.\n+\n+The third line.\n+\n+The last line.",
+        "diff_cut": false
+      },
+      {
+        "path": "knowledge-base/topics/new-idea.md",
+        "old_path": null,
+        "action": "removed",
+        "added": 0,
+        "removed": 1,
+        "diff": "@@ -1 +0,0 @@\n-# New idea",
+        "diff_cut": false
+      }
+    ],
+    "already": [
+      "knowledge-base/topics/boat.md"
+    ],
+    "refused": [
+      {
+        "path": "knowledge-base/archive/shelf.md",
+        "reason": "unsaved-edits",
+        "message": "The note has edits that aren't saved to the vault's history yet."
+      },
+      {
+        "path": "knowledge-base/people/priya.md",
+        "reason": "would-open-up",
+        "message": "Undoing this would let more readers see the note. Change its privacy by hand first."
+      },
+      {
+        "path": "knowledge-base/topics/garden.md",
+        "reason": "edited-since",
+        "message": "The same lines were edited again after this save, or the note was moved or removed."
+      }
+    ],
+    "other_files": 1
+  },
+  "done": {
+    "schema_version": 1,
+    "undone": true,
+    "commit": "bbbbbbbbbbbb",
+    "commits": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "files": [
+      {
+        "path": "knowledge-base/people/alex.md",
+        "old_path": null,
+        "action": "restored",
+        "added": 9,
+        "removed": 0,
+        "diff": "@@ -0,0 +1,9 @@\n+# Alex\n+\n+The first line.\n+\n+The second line.\n+\n+The third line.\n+\n+The last line.",
+        "diff_cut": false
+      }
+    ],
+    "already": [],
+    "refused": [],
+    "other_files": 1
+  },
+  "refusal": {
+    "schema_version": 1,
+    "error": "bad_arguments",
+    "message": "refused: 'not-a-save' isn't the id of a save in this vault"
+  }
+}

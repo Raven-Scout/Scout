@@ -133,6 +133,22 @@ final class KBChangesService: ObservableObject {
         }
     }
 
+    /// What takes a listed change back, through the same engine and for the
+    /// same Scout folder. The list is read again after it.
+    func undoModel(for request: KBUndoRequest) -> KBUndoModel {
+        KBUndoModel(request: request, scoutctl: scoutctl, runner: runner,
+                    argumentsPrefix: argumentsPrefix, vault: vault) { [weak self] in
+            await self?.refreshAfterChange()
+        }
+    }
+
+    /// Reads the list anew: a read already running may have started before
+    /// the change, so it is waited for first.
+    func refreshAfterChange() async {
+        await readTask?.value
+        await refreshAndWait()
+    }
+
     /// `refresh()`, and wait for it (tests).
     func refreshAndWait() async {
         refresh()
