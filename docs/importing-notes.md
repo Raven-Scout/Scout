@@ -27,11 +27,12 @@ The preview lists each of these with the reason:
 
 - notes in a folder named Private, or with `private: true` or `visibility: private`;
 - notes that hold a key or token of a kind Scout recognises (it doesn't spot an ordinary password);
+- files that end in `.markdown` instead of `.md`;
 - files that aren't text, are over 1 MB, are links to somewhere else, or are still in iCloud;
 - what you name with `--exclude`, such as `--exclude Templates --exclude 'Daily/2024-*'`.
 
-`--include` takes the same paths and patterns, and brings in a private or key-holding note anyway. Dot-folders
-(`.obsidian`, `.trash`) are never read.
+`--include` takes the same paths and patterns, and brings in a private or key-holding note anyway; the preview names
+the ones that hold a key. Dot-folders (`.obsidian`, `.trash`) are never read.
 
 ## Private
 
@@ -41,8 +42,10 @@ only if you allowed that agent private notes, and Agnes gets it if you linked th
 A private note's name is private too: Scout refuses to send a message that contains one, and leaves out the lines that
 say it when it shows your vault to an agent that may not read private notes. For notes called "Berlin" or "Machine
 learning" that gets in the way, so a name Scout already uses in its own notes isn't treated so, and the preview counts
-the ones that are. `--open-names` frees them all, on the first import or any later one. A note whose name is free gets
-a few letters after its file name, as in `Berlin-1a2b3c4d.md`.
+the ones that are. This goes name by name: a note called "Fertility clinic" with the alias "Berlin" keeps its own name
+private. `--open-names` frees them all, on the first import or any later one. A note whose file name is free gets a few
+letters after it, as in `Berlin-1a2b3c4d.md`; so does one whose file name holds a character such as `?`, which stays
+private under its real name.
 
 ## Changing things in Scout
 

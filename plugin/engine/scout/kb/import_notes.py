@@ -19,11 +19,13 @@ is gone from the folder is kept and named.
 
 **Names.** A private note's file name, title and aliases are private words: Scout refuses to send a message holding
 one (:mod:`scout.kb.outbound`). Kept for every note of a big folder, that would stop Scout saying "Python", or
-today's date. So a copy whose name Scout already uses openly in its own notes, that is another note's name, or that
-has no letters in it, gets an *open* name: a suffix on its file name (``Python-1a2b3c4d.md``), its title and aliases
-only under ``original:``. Its text is as private as any other's. The rest keep their names protected; the preview
-counts them, and ``open_names`` opens them all. The suffix also keeps Scout's own ``[[Priya]]`` from reaching an
-imported ``Priya``.
+today's date. So a name that Scout already uses openly in its own notes, that is another note's name, or that has no
+letters in it, is left *open*. That is settled name by name, once, and written in the copy (``open_names``): an open
+title or alias stands only there and under ``original:``, and a file whose own name is open gets a suffix
+(``Python-1a2b3c4d.md``). A note's other names stay protected, as its text does. The preview counts the protected ones,
+and ``open_names`` opens them all. What an agent filed (``from-agents/``) opens nothing. The suffix also keeps Scout's
+own ``[[Priya]]`` from reaching an imported ``Priya``. A file whose name had to change for another reason has the
+suffix too, and keeps its real name as an alias.
 
 **Left out**, each counted with its reason: notes marked private, or in a folder named Private, and notes that hold
 what looks like a key (both can be asked for by glob), and what can't be read as a note.
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import os
 import re
 import unicodedata
@@ -71,12 +74,14 @@ _TOO_BIG = f"over {MAX_NOTE_BYTES // 1_000_000} MB"
 _NOT_DOWNLOADED = "still in iCloud, not on this computer"
 _LINKED = "a link to somewhere else"
 _EXCLUDED = "left out by --exclude"
+_OTHER_ENDING = "named .markdown (only .md files come in)"
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f\\:*?\"<>|\[\]#^%]")
 _ICLOUD = re.compile(r"\.(.+\.md)\.icloud", re.IGNORECASE)
 _SHA_LINE = re.compile(rb"^import_sha256: ([0-9a-f]{64})\n", re.MULTILINE)
 _NAMING = ("name", "title", "aliases")
+_MARKED = re.compile(r"""["']?visibility["']?\s*:\s*\[?\s*["']?private\b""", re.IGNORECASE)
 
 
 class ImportRefused(Exception):
@@ -96,20 +101,20 @@ class Note:
     def stem(self) -> str:
         return self.rel.rpartition("/")[2][:-3]
 
-    def naming(self) -> dict[str, Any]:
-        """The properties that name it, those that are text or a list of texts."""
-        out = {}
-        for key in _NAMING:
-            value = self.properties.get(key)
-            if isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                out[key] = value
-        return out
+    def naming(self) -> dict[str, list[str]]:
+        """The properties that name it."""
+        return _naming(self.properties)
 
     def names(self) -> list[str]:
-        named = [self.stem]
-        for value in self.naming().values():
-            named += [value] if isinstance(value, str) else value
+        named = [self.stem, *(n for values in self.naming().values() for n in values)]
         return [n for n in named if n.strip()]
+
+
+def _naming(header: Mapping[str, Any]) -> dict[str, list[str]]:
+    """``header``'s names as the privacy check reads them: a number is a name too, and a bare word a list of one."""
+    from scout.kb.outbound import _strings
+
+    return {key: values for key in _NAMING if (values := _strings(header.get(key)))}
 
 
 @dataclass
@@ -120,6 +125,8 @@ class Copy:
     source: str
     import_id: str
     intact: bool  # still, byte for byte, what an import wrote
+    opened: frozenset[str] = frozenset()  # the names it was given that aren't private words
+    kept: frozenset[str] = frozenset()  # and those in its header that are
 
 
 @dataclass
@@ -149,6 +156,7 @@ class Plan:
     left_out: dict[str, list[str]] = field(default_factory=dict)
     left_attachments: list[str] = field(default_factory=list)
     protected: list[str] = field(default_factory=list)  # names Scout won't send while these notes are private
+    with_key: list[str] = field(default_factory=list)  # hold what looks like a key, and --include brings them in
     missing_links: int = 0
     readers: list[str] = field(default_factory=list)  # who else will have the notes
 
@@ -174,6 +182,7 @@ class Plan:
             "gone_from_folder": self.gone,
             "left_out": self.left_out,
             "left_out_attachments": self.left_attachments,
+            "included_with_key": self.with_key,
             "protected_names": self.protected,
             "links_to_nothing_imported": self.missing_links,
             "readers": self.readers,
@@ -247,16 +256,20 @@ def _holds_key(text: str) -> bool:
 
 def _read_folder(
     folder: Path, exclude: Sequence[str], include: Sequence[str], left: Callable[[str, str], None]
-) -> tuple[dict[str, Note], list[str]]:
-    """The notes that come in, and the path of every other file."""
+) -> tuple[dict[str, Note], list[str], list[str]]:
+    """The notes that come in, the path of every other file, and the notes among the first that hold a key."""
     from scout.first_run.privacy import marked_private
 
     notes: dict[str, Note] = {}
     others: list[str] = []
+    with_key: list[str] = []
     for rel in _walk(folder, left):
         if any_covers(tuple(exclude), rel):
-            if rel.lower().endswith(".md"):
+            if rel.lower().endswith((".md", ".markdown")):
                 left(_EXCLUDED, rel)
+            continue
+        if rel.lower().endswith(".markdown"):
+            left(_OTHER_ENDING, rel)
             continue
         if not rel.lower().endswith(".md"):
             others.append(rel)
@@ -273,19 +286,31 @@ def _read_folder(
             left(_UNREADABLE, rel)
         elif any_covers(tuple(include), rel):
             notes[rel] = _parse(rel, text)
+            if _holds_key(text):
+                with_key.append(rel)
         elif any(part.lower() == "private" for part in rel.split("/")[:-1]) or marked_private(text):
             left(MARKED_PRIVATE, rel)
-        elif _visibility_private(note := _parse(rel, text)):
+        elif _visibility_private(note := _parse(rel, text), text):
             left(MARKED_PRIVATE, rel)
         elif _holds_key(text):
             left(HOLDS_KEY, rel)
         else:
             notes[rel] = note
-    return notes, others
+    return notes, others, with_key
 
 
-def _visibility_private(note: Note) -> bool:
-    return str(note.properties.get("visibility", "")).strip().lower() == "private"
+def _visibility_private(note: Note, text: str) -> bool:
+    """Whether its header says ``visibility: private``, as YAML or, when it isn't quite, on a line of its own."""
+    from scout.kb.outbound import _strings
+
+    for key, value in note.properties.items():
+        if str(key).strip().lower() == "visibility" and "private" in (v.lower() for v in _strings(value)):
+            return True
+    first, *rest = text.split("\n")
+    if first.rstrip() != "---":
+        return False
+    header = itertools.takewhile(lambda line: line.rstrip() not in ("---", "..."), rest)
+    return any(_MARKED.match(line) for line in header)
 
 
 # ----- a copy, written and recognised ------------------------------------------------------------
@@ -307,12 +332,13 @@ def _intact(data: bytes) -> bool:
     return m is not None and hashlib.sha256(data[: m.start()] + data[m.end() :]).hexdigest() == m[1].decode()
 
 
-def _note_copy(note: Note, path: str, import_id: str, folder: Folder, landing: Callable[[str], str | None],
-               ) -> tuple[bytes, Rewritten]:  # fmt: skip
+def _note_copy(note: Note, path: str, opened: frozenset[str], import_id: str, folder: Folder,
+               landing: Callable[[str], str | None]) -> tuple[bytes, Rewritten]:  # fmt: skip
     done = rewrite(note.body, note.rel, path, folder, landing)
     header: dict[str, Any] = {"visibility": VISIBILITY, "imported_from": note.rel, "import_id": import_id}
-    if not _is_open(path, note.rel):
-        header |= note.naming()
+    header |= _kept_naming(note, path, opened)
+    if opened:
+        header["open_names"] = sorted(opened)
     body = done.text
     if note.properties:
         header["original"] = rewrite_values(note.properties, note.rel, path, folder, landing, done)
@@ -341,7 +367,10 @@ def _copy_of(path: str, data: bytes) -> Copy | None:
     source, import_id = header.get("imported_from"), header.get("import_id")
     if not isinstance(source, str) or import_id is None:
         return None
-    return Copy(path, source, str(import_id), _intact(data))
+    opened = header.get("open_names")
+    kept = {n for values in _naming(header).values() for n in values}
+    return Copy(path, source, str(import_id), _intact(data),
+                frozenset(map(str, opened)) if isinstance(opened, list) else frozenset(), frozenset(kept))  # fmt: skip
 
 
 # ----- names -------------------------------------------------------------------------------------
@@ -349,10 +378,6 @@ def _copy_of(path: str, data: bytes) -> Copy | None:
 
 def _suffix(rel: str) -> str:
     return "-" + hashlib.sha256(rel.encode("utf-8", "surrogateescape")).hexdigest()[:8]
-
-
-def _is_open(path: str, rel: str) -> bool:
-    return path[:-3].endswith(_suffix(rel))
 
 
 def _part(name: str) -> str:
@@ -370,34 +395,69 @@ def _path(rel: str, into: str, opened: bool) -> str:
     return "/".join((into, *map(_part, folders), stem + (_suffix(rel) if opened or changed else "") + ".md"))
 
 
-def _open_names(notes: Mapping[str, Note], into: str, vault_notes: Mapping[str, tuple[str, bool]]) -> set[str]:
-    """The notes of ``notes`` whose names can't be private words (module docstring).
+def _plain_name(stem: str) -> str:
+    """A file's own name as someone would say it, without the characters a disk or a link can't hold."""
+    return " ".join(_UNSAFE.sub(" ", unicodedata.normalize("NFC", stem)).split())
+
+
+def _is_word(name: str, path: str, alias: bool) -> bool:
+    """Whether ``name`` alone makes a private word (:func:`scout.kb.outbound.note_from_text`): not "Budget"."""
+    from scout.kb.outbound import MIN_TERM_CHARS, _names_a_proper_noun, _ordinary
+
+    return len(name) >= MIN_TERM_CHARS and (alias or _names_a_proper_noun(path, {}) or not _ordinary(name))
+
+
+def _kept_naming(note: Note, path: str, opened: frozenset[str]) -> dict[str, Any]:
+    """The names a copy at ``path`` says as its own: those not ``opened``, and its file's when ``path`` doesn't."""
+    out: dict[str, Any] = {}
+    for key, values in note.naming().items():
+        if kept := [v for v in values if v not in opened]:
+            out[key] = kept[0] if key != "aliases" and len(kept) == 1 else kept
+    stem = unicodedata.normalize("NFC", note.stem)
+    if note.stem not in opened and path.rpartition("/")[2][:-3] != stem:
+        plain = _plain_name(stem)
+        if _is_word(plain, path, False):
+            aliases = out.pop("aliases", [])
+            out["aliases"] = list(dict.fromkeys([*aliases, plain, " ".join(stem.split())]))
+    return out
+
+
+def _open_names(names: Mapping[str, Sequence[str]], notes: Mapping[str, Note], into: str,
+                vault_notes: Mapping[str, tuple[str, bool]]) -> dict[str, set[str]]:  # fmt: skip
+    """Those of each note's ``names`` that can't be private words (module docstring).
 
     ``vault_notes``: every note the vault has besides the copies, as ``(text, is private)``.
     """
+    from scout.kb.privacy import under_from_agents
     from scout.kb.wikilinks import frontmatter_head_info
 
+    # An agent names and writes what is under from-agents/, so nothing there may open a name of the owner's.
+    scouts = {rel: held for rel, held in vault_notes.items() if not under_from_agents(rel)}
     taken: set[tuple[str, ...]] = set()
-    for rel, (text, _private) in vault_notes.items():
+    for rel, (text, _private) in scouts.items():
         taken |= {_words(name) for name in (rel.rpartition("/")[2][:-3], *frontmatter_head_info(text)[1])}
-    opened: set[str] = set()
-    unsaid: dict[tuple[str, ...], set[str]] = {}  # a private word, as its own words -> the notes that have it
-    for rel, note in notes.items():
-        if _agents_read(rel) or any(_words(n) in taken or not any(c.isalpha() for c in n) for n in note.names()):
-            opened.add(rel)
-        else:
-            for term in _protected_names(_path(rel, into, False), note):
-                unsaid.setdefault(_words(term), set()).add(rel)
+    opened: dict[str, set[str]] = {rel: set() for rel in names}
+    unsaid: dict[tuple[str, ...], list[tuple[str, str]]] = {}  # a private word, as its own words -> whose it is
+    for rel, own in names.items():
+        note = notes[rel]
+        aliases = note.naming().get("aliases", [])
+        for name in own:
+            words = _words(name)
+            if words in taken or not any(c.isalpha() for c in name) or (name == note.stem and _agents_read(rel)):
+                opened[rel].add(name)
+            elif words and _is_word(name, f"{into}/{rel}", name in aliases):
+                unsaid.setdefault(words, []).append((rel, name))
     lengths: dict[str, set[int]] = {}
-    for name in unsaid:
-        lengths.setdefault(name[0], set()).add(len(name))
-    for text, private in vault_notes.values():
+    for words in unsaid:
+        lengths.setdefault(words[0], set()).add(len(words))
+    for text, private in scouts.values():
         if private:
             continue
-        words = _words(text)
-        for i, word in enumerate(words):
+        said = _words(text)
+        for i, word in enumerate(said):
             for n in lengths.get(word, ()):
-                opened |= unsaid.get(words[i : i + n], set())
+                for rel, name in unsaid.get(said[i : i + n], ()):
+                    opened[rel].add(name)
     return opened
 
 
@@ -414,10 +474,11 @@ def _agents_read(rel: str) -> bool:
     return unicodedata.normalize("NFKC", rel.rpartition("/")[2]).casefold() in AGENT_FILES
 
 
-def _protected_names(path: str, note: Note) -> tuple[str, ...]:
+def _protected_names(note: Note, path: str, opened: frozenset[str]) -> list[str]:
     from scout.kb.outbound import note_from_text
 
-    return note_from_text(path, f"---\n{_dump(note.naming())}---\n").terms
+    terms = note_from_text(path, f"---\n{_dump(_kept_naming(note, path, opened))}---\n").terms
+    return [t for t in terms if not t.endswith(_suffix(note.rel))]
 
 
 # ----- the plan ----------------------------------------------------------------------------------
@@ -511,14 +572,14 @@ def plan_import(
     def left(why: str, rel: str) -> None:
         plan.left_out.setdefault(why, []).append(rel)
 
-    notes, others = _read_folder(folder, exclude, include, left)
+    notes, others, plan.with_key = _read_folder(folder, exclude, include, left)
     plan.notes = len(notes)
     ours: dict[str, Copy] = {}
     for c in copies:
         if c.import_id == import_id or (moved and c.path.startswith(plan.into + "/")):
             ours.setdefault(c.source, c)
 
-    at = _place(plan, notes, ours, vault_notes, open_names)
+    at, opened = _place(plan, notes, ours, vault_notes, open_names)
     pictures = _Attachments(plan, set(others))
     by_name = {n: rel for rel in sorted(notes, reverse=True) for n in notes[rel].names()[1:]}
     links = Folder([*notes, *others, *(r for rels in plan.left_out.values() for r in rels)], by_name)
@@ -529,10 +590,9 @@ def plan_import(
     same: list[str] = []
     for rel, note in sorted(notes.items()):
         path, held = at[rel], ours.get(rel)
-        data, done = _note_copy(note, path, import_id, links, landing)
+        data, done = _note_copy(note, path, opened[rel], import_id, links, landing)
         plan.missing_links += done.missing
-        if not _is_open(path, rel):
-            plan.protected += _protected_names(path, note)
+        plan.protected += _protected_names(note, path, opened[rel])
         if held is None:
             plan.new.append(Write(path, data, rel, _bytes_at(vault, path)))
             continue
@@ -549,7 +609,9 @@ def plan_import(
     plan.gone = sorted(c.path for src, c in ours.items() if src not in notes and src not in out)
     # A note imported before and left out now (a key was added, an --exclude): its copy stays, and is named too.
     plan.gone += sorted(c.path for src, c in ours.items() if src in out)
-    plan.protected = sorted(set(plan.protected), key=lambda n: (len(n.split()), n.casefold()))
+    plan.protected = sorted(
+        {_words(n): n for n in plan.protected}.values(), key=lambda n: (len(n.split()), n.casefold())
+    )
     plan.unchanged = len(same)
     plan.uncommitted = _uncommitted(plan, {*same, *pictures.there})
     plan.readers = _readers(vault, policy)
@@ -557,24 +619,40 @@ def plan_import(
 
 
 def _place(plan: Plan, notes: Mapping[str, Note], ours: Mapping[str, Copy],
-           vault_notes: Mapping[str, tuple[str, bool]], open_names: bool) -> dict[str, str]:  # fmt: skip
-    """Each note's copy's path: where its copy is already, else a new one no other file has in any letter case."""
-    fresh = {rel: n for rel, n in notes.items() if rel not in ours}
-    opened = set(notes) if open_names else _open_names(fresh, plan.into, vault_notes)
-    at = {}
-    for rel in notes:
-        if (held := ours.get(rel)) is not None and not (
-            open_names and held.intact and not _is_open(held.path, rel) and held.path.startswith(plan.into + "/")
-        ):
+           vault_notes: Mapping[str, tuple[str, bool]], open_names: bool,
+           ) -> tuple[dict[str, str], dict[str, frozenset[str]]]:  # fmt: skip
+    """Each note's copy's path, and which of its names are open.
+
+    Its path is where its copy is already, else a new one no other file has in any letter case. A name its copy has
+    already stays as it is there; one the note got since is settled now.
+    """
+    before: dict[str, set[str]] = {}
+    unsettled: dict[str, list[str]] = {}
+    at: dict[str, str] = {}
+    for rel, note in notes.items():
+        held = ours.get(rel)
+        before[rel] = set(held.opened) if held else set()
+        known = held.opened | held.kept | {note.stem} if held else frozenset()
+        unsettled[rel] = [n for n in note.names() if n not in known]
+        if held and not (open_names and held.intact and note.stem not in held.opened
+                         and held.path.startswith(plan.into + "/")):  # fmt: skip
             at[rel] = held.path
+    settled = {} if open_names else _open_names(unsettled, notes, plan.into, vault_notes)
+    opened: dict[str, frozenset[str]] = {}
+    for rel, note in notes.items():
+        names = set(note.names())
+        now = names if open_names else (before[rel] | settled[rel]) & names
+        if rel in at and note.stem not in before[rel]:
+            now = now - {note.stem}  # its copy stays where it is, under that name
+        opened[rel] = frozenset(now)
     used = {fold(p) for p in (*at.values(), *(c.path for c in ours.values()), *vault_notes)}
     for rel in sorted(set(notes) - set(at)):
-        path = _path(rel, plan.into, rel in opened)
+        path = _path(rel, plan.into, notes[rel].stem in opened[rel])
         if fold(path) in used:
             path = _path(rel, plan.into, True)
         used.add(fold(path))
         at[rel] = path
-    return at
+    return at, opened
 
 
 class _Attachments:
@@ -691,6 +769,9 @@ def lines(plan: Plan) -> list[str]:
                        f"doesn't copy: {_some(plan.left_attachments)}")  # fmt: skip
         if {MARKED_PRIVATE, HOLDS_KEY} & set(plan.left_out):
             out.append("  To bring one of the private or key-holding notes in anyway: --include '<path or pattern>'")
+    if plan.with_key:
+        out += ["", f"Holding what looks like a key or token, and coming in because of --include: "
+                f"{_some(plan.with_key)}"]  # fmt: skip
     if plan.missing_links:
         out += ["", f"{count(plan.missing_links, 'link')} to something that isn't coming in stay as written."]
     if plan.protected:
