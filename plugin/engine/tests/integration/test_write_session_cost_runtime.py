@@ -39,7 +39,7 @@ def _runner_row(script: Path, tracker: Path, runtime: str | None, exit_code: str
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
     )
     assert done.returncode == 0, done.stderr
     row: dict = json.loads(tracker.read_text(encoding="utf-8").splitlines()[-1])

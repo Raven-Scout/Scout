@@ -592,9 +592,9 @@ struct ActionItemPage: View {
                     .font(DS.font(.caption))
                     .foregroundStyle(DS.Ink.p3)
             }
-            if !task.comments.isEmpty {
-                CommentListView(comments: task.comments, onEdit: editComment, onDelete: deleteComment)
-            }
+            // Built for an item without comments too: an open editor outlives the last one (it shows
+            // nothing else).
+            CommentListView(comments: task.comments, onEdit: editComment, onDelete: deleteComment)
             // Open from the start, as the prototype's box is, on a day that takes writes. On a day that turned
             // read only it stays, disabled, only when it holds a draft, so nothing typed before midnight is lost.
             if CommentRules.canComment(task), Self.showsComposer(dayWritable: dayWritable, keepsDraft: draftPending) {
@@ -614,22 +614,37 @@ struct ActionItemPage: View {
     }
 
     // Typed properties: Xcode 26.3 (CI) can't type-check the `cond ? nil : { … }` ternaries inline.
-    private var editComment: (@MainActor (Int, String) async -> Bool)? {
-        guard dayWritable, CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
-        return { index, newText in
-            guard let selector = task.commentSelector(at: index) else { return false }
-            return await runOp(.editComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
-                                            selector: selector, newText: newText))
+    private var editComment: CommentListView.Edit? { commentWrites.edit }
+    private var deleteComment: CommentListView.Delete? { commentWrites.delete }
+
+    private var commentWrites: (edit: CommentListView.Edit?, delete: CommentListView.Delete?) {
+        Self.commentWrites(for: task, enabled: dayWritable
+                            && CommentRules.canChangeComments(task, writesEnabled: writesEnabled)) { op in
+            await runOp(op)
         }
     }
 
-    private var deleteComment: (@MainActor (Int) async -> Void)? {
-        guard dayWritable, CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
-        return { index in
-            guard let selector = task.commentSelector(at: index) else { return }
-            await runOp(.deleteComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
-                                       selector: selector))
+    /// A comment row's Save and Delete for `task`, both nil unless `enabled`. The index is used here,
+    /// synchronously, and the write that runs async takes no arguments: built with Xcode 26.3 (CI), an async
+    /// handler got 0 for the index it was passed (#1084). The row hides Edit for a comment without a selector;
+    /// this is the backstop, so a guessed index is never sent.
+    static func commentWrites(for task: ActionTask, enabled: Bool,
+                              run: @escaping @MainActor (WriteOp) async -> Bool)
+        -> (edit: CommentListView.Edit?, delete: CommentListView.Delete?) {
+        guard enabled else { return (nil, nil) }
+        let edit: CommentListView.Edit = { index, newText in
+            guard let selector = task.commentSelector(at: index) else { return nil }
+            let op = WriteOp.editComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
+                                         selector: selector, newText: newText)
+            return { await run(op) }
         }
+        let delete: CommentListView.Delete = { index in
+            guard let selector = task.commentSelector(at: index) else { return nil }
+            let op = WriteOp.deleteComment(subject: task.matchableSubject, shortPrefix: task.shortPrefix,
+                                           selector: selector)
+            return { await run(op) }
+        }
+        return (edit, delete)
     }
 
     // MARK: - Side column (the prototype's `.drail`)

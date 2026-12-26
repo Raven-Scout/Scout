@@ -4,7 +4,9 @@ agy keeps every conversation, transcript and its local server's state in ``$HOME
 no variable moves that folder (a′ isn't honoured in 1.5.17, findings §7.4.3). A run started with the owner's
 ``HOME`` could read, rename or delete the owner's own conversations through that server or the files. So each
 scheduled agy run gets a ``HOME`` of its own: an APFS clone of a template made outside any run, with no
-conversation in it, removed when the runner exits.
+conversation in it, removed when the runner exits. Codex CLI and Gemini CLI runs get one the same way (#889): both
+keep their sign-in, sessions and transcripts under ``$HOME`` (``~/.codex``, ``~/.gemini``), so a run started with the
+owner's ``HOME`` would read the owner's sessions and use the owner's own config.
 
 Where they live: ``~/.scout-agent-homes/<runtime>/template`` and ``…/runs/<owner pid>-<random>``, under the
 account's home (:func:`scout.kb.hook_paths.account_home`, never ``$HOME``), outside every temp dir (so the run
@@ -56,8 +58,27 @@ PRUNE: Mapping[str, tuple[str, ...]] = {
         ".gemini/antigravity-cli/log",
         ".gemini/antigravity-cli/cli.log",
         ".gemini/antigravity-cli/crashes",
+        # What the owner typed in `agent-runtime signin`'s session (plan 2C.5).
+        ".gemini/antigravity-cli/history.jsonl",
+    ),
+    # Codex keeps its sessions, their index and its log under CODEX_HOME (a run's is ``<home>/.codex``). Nothing
+    # starts in the template (codex needs no first start), so these are there only if the owner ran codex in it.
+    "codex": (
+        ".codex/sessions",
+        ".codex/archived_sessions",
+        ".codex/history.jsonl",
+        ".codex/log",
+    ),
+    # Gemini CLI keeps chat checkpoints and transcripts in tmp/ and shell history in history/ (findings §8.2).
+    "gemini": (
+        ".gemini/tmp",
+        ".gemini/history",
     ),
 }
+# Removed from each clone, never from the template: what agy's updater writes even with auto-update off
+# (`update_status.json`, `update.lock`; 2C.4 v2 spike, agy 1.5.26). The template's is the owner's to see
+# (install.UPDATER's note); a run has no use for it, and a stale lock shouldn't reach the next run (plan 2C.5).
+CLONE_PRUNE: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity-cli/updater",)}
 # What a template may never hold, by runtime: install, `install --check` and prepare refuse it. agy rewrites
 # `bin/agentapi` (`exec <agy> agentapi "$@"`) before a shell call, so a template with it would hand every clone a shim
 # a run could have planted. A first start doesn't write it (2C.4 spike, agy 1.5.25), and each run's clone is thrown
@@ -69,8 +90,43 @@ FORBIDDEN: Mapping[str, tuple[str, ...]] = {"antigravity": (".gemini/antigravity
 # profile judges the real paths. Only these: the last 50 scheduled runs used git locally (identity only) and gh for
 # reads, and nothing of ssh, npm or uv (coordinator's replay corpus, 2026-12-07). Jordan chose the same GitHub
 # access as Claude runs (2026-12-08).
-ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {"antigravity": ("git", "gh")}
+ACCOUNT_CONFIG: Mapping[str, tuple[str, ...]] = {
+    "antigravity": ("git", "gh"),
+    # The same as agy's: Jordan decided codex and gemini runs get git and gh config by default (2026-12-19, #889).
+    "codex": ("git", "gh"),
+    "gemini": ("git", "gh"),
+}
+# How the owner signs a runtime's template in, by registered id, for the doctor's and health's fix; a runtime with
+# none here can't be signed in yet (agy: findings §7.4.5).
+SIGN_IN: Mapping[str, str] = {
+    # `install` after a sign-in, before `--check`: it removes what the sign-in left in the template (codex's log or
+    # history, a PRUNE entry `--check` would count as drift, and skip recording the sign-in for) and makes the
+    # sign-in files readable by the owner only.
+    "codex": (
+        "sign the template in once with your ChatGPT account: CODEX_HOME=~/.scout-agent-homes/codex/template/.codex "
+        "codex login (an API key works too: see docs/runtimes.md), then scoutctl agent-runtime install codex, then "
+        "scoutctl agent-runtime install codex --check"
+    ),
+    "gemini": (
+        "sign the template in once: a sign-in method in ~/.scout-agent-homes/gemini/template/.gemini/settings.json "
+        "and its key in that folder's .env (see docs/runtimes.md), then scoutctl agent-runtime install gemini, then "
+        "scoutctl agent-runtime install gemini --check"
+    ),
+}
+
+
+def sign_in_how(runtime_id: str) -> str:
+    """How the owner signs ``runtime_id``'s template in, lower case and without a full stop: :data:`SIGN_IN`'s steps,
+    else ``scoutctl agent-runtime signin`` (agy's, plan 2C.5)."""
+    return SIGN_IN.get(runtime_id) or f"run scoutctl agent-runtime signin {runtime_id}"
+
+
 _GIT_CONFIG = ".gitconfig"  # git's own, read before the config folder's git/config
+# The XDG config and data folders every run home starts with, empty and private (#906 review). The run sandbox
+# protects ~/.config and ~/.local/share (and $XDG_CONFIG_HOME, $XDG_DATA_HOME) by name, so a run can't make them in
+# its own home: a CLI that reads them finds real, empty folders, never a missing one it would try to create.
+# ``install`` makes them in the template and :func:`prepare` in each clone, in case the template lacks them.
+XDG_FOLDERS: tuple[str, ...] = (".config", ".local/share")
 # A run home's name: the runner's pid (so a dead runner's leftover can be told) and a random part.
 _NAME_RE = re.compile(r"^([1-9][0-9]{0,9})-[0-9a-f]{12}$")
 
@@ -167,10 +223,12 @@ def _inside(home: Path, rel: str) -> Path:
     return path
 
 
-def prune(home: Path, runtime_id: str) -> list[str]:
-    """Remove :data:`PRUNE`'s entries from ``home`` (a template or a clone); the ones that were there, relative.
-    :class:`RunHomeError` when a folder on the way to one is a link (:func:`_inside`), before removing anything."""
-    paths = [(rel, _inside(home, rel)) for rel in PRUNE.get(runtime_id, ())]
+def prune(home: Path, runtime_id: str, *, clone: bool = False) -> list[str]:
+    """Remove :data:`PRUNE`'s entries from ``home`` (a template or a clone), and with ``clone``
+    :data:`CLONE_PRUNE`'s; the ones that were there, relative. :class:`RunHomeError` when a folder on the way to one
+    is a link (:func:`_inside`), before removing anything."""
+    rels = (*PRUNE.get(runtime_id, ()), *(CLONE_PRUNE.get(runtime_id, ()) if clone else ()))
+    paths = [(rel, _inside(home, rel)) for rel in rels]
     removed: list[str] = []
     for rel, path in paths:
         if path.is_symlink() or path.is_file():
@@ -181,6 +239,45 @@ def prune(home: Path, runtime_id: str) -> list[str]:
             continue
         removed.append(rel)
     return removed
+
+
+def xdg_links(home: Path) -> list[str]:
+    """Each folder of :data:`XDG_FOLDERS` (or one on the way to it) in ``home`` that is a link: a CLI would read or
+    write through it, outside the home."""
+    found: list[str] = []
+    for rel in XDG_FOLDERS:
+        path = home
+        for part in Path(rel).parts:
+            path = path / part
+            if path.is_symlink() and f"{path} is a link" not in found:
+                found.append(f"{path} is a link")
+    return found
+
+
+def make_xdg_folders(home: Path) -> list[str]:
+    """Make each of :data:`XDG_FOLDERS` missing from ``home`` (a template or a clone), mode 0700; the ones made,
+    relative. One already there is kept as it is. :class:`RunHomeError` when one, or a folder on the way to it, is a
+    link or not a folder: it is never written through."""
+    if found := xdg_links(home):
+        raise RunHomeError(f"{found[0]}: refusing to make the XDG folders through it")
+    made: list[str] = []
+    for rel in XDG_FOLDERS:
+        path = home
+        for part in Path(rel).parts:
+            path = path / part
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            except OSError as e:
+                raise RunHomeError(f"couldn't make {path}: {e}") from e
+            else:
+                path.chmod(0o700)  # whatever the umask
+                if path == home / rel:
+                    made.append(rel)
+            if path.is_symlink() or not path.is_dir():
+                raise RunHomeError(f"{path} is a link or isn't a folder")
+    return made
 
 
 def forbidden(home: Path, runtime_id: str) -> list[str]:
@@ -299,7 +396,12 @@ def prepare(runtime_id: str, *, owner_pid: int | None = None, base: Path | None 
                 f"the {runtime_id} template has a link agy would write through ({links[0]}): "
                 f"scoutctl agent-runtime install {runtime_id} --check"
             )
-        prune(dest, runtime_id)
+        # A sign-in file that is a link, has another name or others can read: the CLI (a run, or the doctor's
+        # sign-in check, which runs unsandboxed) would read or refresh it outside the clone (#889 review, B1).
+        if problems := _sign_in_problems(runtime_id, dest):
+            raise RunHomeError(problems[0])
+        prune(dest, runtime_id, clone=True)
+        make_xdg_folders(dest)  # a template an older install made has none (#906 review)
         return check(dest, runtime_id, base)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
@@ -310,6 +412,12 @@ def _clone_links(runtime_id: str, home: Path) -> list[str]:
     from scout.agent_runtimes import install
 
     return install.links(runtime_id, home)
+
+
+def _sign_in_problems(runtime_id: str, home: Path) -> list[str]:
+    from scout.agent_runtimes import install
+
+    return install.sign_in_file_problems(runtime_id, home)[1]
 
 
 def remove(path: Path | str, runtime_id: str, base: Path | None = None) -> None:
@@ -366,7 +474,10 @@ def from_env(runtime_id: str, env: Mapping[str, str], base: Path | None = None) 
 
 __all__ = [
     "ACCOUNT_CONFIG",
+    "CLONE_PRUNE",
+    "SIGN_IN",
     "ENV",
+    "sign_in_how",
     "FORBIDDEN",
     "PRUNE",
     "account_config_env",

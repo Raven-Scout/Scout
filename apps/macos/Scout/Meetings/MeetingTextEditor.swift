@@ -79,9 +79,23 @@ struct MeetingTextEditor: View {
 
     private var font: NSFont {
         switch style {
-        case .part: return KBLiveEditor.Coordinator.mono(DS.TextStyle.label.pointSize)
-        case .notes: return KBLiveEditor.Coordinator.serif(DS.TextStyle.headline.pointSize)
+        case .part: return Self.mono(DS.TextStyle.label.pointSize)
+        case .notes: return Self.serif(DS.TextStyle.headline.pointSize)
         }
+    }
+
+    /// The brand faces at the reader's text size, else the system's nearest (as the Knowledge Base's live
+    /// editor drew them before it went).
+    static func serif(_ size: CGFloat) -> NSFont {
+        let size = DS.scaled(size)
+        if DS.BrandFont.available, let font = NSFont(name: DS.BrandFont.newsreader(.regular), size: size) { return font }
+        return NSFont(name: "New York", size: size) ?? NSFont.systemFont(ofSize: size)
+    }
+
+    static func mono(_ size: CGFloat) -> NSFont {
+        let size = DS.scaled(size)
+        if DS.BrandFont.available, let font = NSFont(name: DS.BrandFont.jetBrainsMono(.regular), size: size) { return font }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
     /// `.secedit`'s 1.6 over the mono face's own 1.32; `.notesarea`'s 1.55 over the serif's.

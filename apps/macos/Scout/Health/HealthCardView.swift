@@ -96,13 +96,33 @@ nonisolated struct HealthCardDetails: Equatable, Sendable {
     }
 }
 
+/// What the Health page's buttons do outside the card: the app's own screens a Health item's fix
+/// opens (spec §4.6.1). A nil handler hides its button.
+struct HealthCardHandlers {
+    /// The review sheet for one agent's suggestions.
+    var reviewInbox: ((String) -> Void)? = nil
+    /// Updates the engine the app manages; nil when the app doesn't manage it.
+    var runEngineUpgrade: (() -> Void)? = nil
+    /// Repairs the engine the app manages; nil when the app doesn't manage it.
+    var repairEngine: (() -> Void)? = nil
+    /// The schedule editor, open on one schedule.
+    var editSchedule: ((String) -> Void)? = nil
+    /// Settings, at one card's anchor (`SettingsAnchor`).
+    var openSettingsAt: ((String) -> Void)? = nil
+    /// Settings ▸ Agent copies' "Sync now" for one agent.
+    var syncDelegate: ((String) async -> Void)? = nil
+
+    /// Whether the app manages the engine, so it can update and repair it itself.
+    var appManagedEngine: Bool { runEngineUpgrade != nil }
+}
+
 /// One card on the Health page. Closed, it shows only what a person reads without decoding: what
 /// is wrong or waiting, at most one line on what to do, and one button where the app can do
 /// something about it. The engine's own words, commands, paths, ids and risk wait behind
 /// "Technical details", with "Copy details" and the lesser actions.
 struct HealthCardView: View {
     let card: HealthPanelModel.Card
-    var group: HealthGroup = .needsYou
+    var group: HealthGroup = .waiting
     /// The Scout folder: the run ledger gives a finding's log relative to it.
     var vaultDirectory: URL? = nil
     /// The ledger rows, which say which sign-in fixes a streak of failures and what stopped recent runs.
@@ -113,6 +133,7 @@ struct HealthCardView: View {
     /// Marks a warning reviewed (`true`) or shows it again; nil where reviewing isn't offered.
     /// Returns what went wrong, or nil.
     var setReviewed: ((HealthSummary.Review, Bool) async -> String?)? = nil
+    var handlers = HealthCardHandlers()
 
     @Environment(\.signInToClaude) private var signInToClaude
     @Environment(\.claudeSignInMode) private var mode
@@ -122,6 +143,7 @@ struct HealthCardView: View {
     @State private var showDetails = false
     @State private var copied = false
     @State private var checking = false
+    @State private var syncing = false
     @State private var saving = false
     /// Marking reviewed didn't work.
     @State private var failure: String?
@@ -133,7 +155,8 @@ struct HealthCardView: View {
     static let investigateTitle = "Investigate with Claude"
 
     var body: some View {
-        let words = HealthPlainWords.words(for: card, context: .init(runs: runs, mode: mode, group: group))
+        let words = HealthPlainWords.words(for: card, context: .init(runs: runs, mode: mode, group: group,
+                                                                          appManagedEngine: handlers.appManagedEngine))
         let details = HealthCardDetails(card: card)
         return VStack(alignment: .leading, spacing: 4) {
             Text(words.title)
@@ -166,12 +189,15 @@ struct HealthCardView: View {
         .accessibilityLabel(words.title)
     }
 
-    /// Red for something broken until the owner acts, amber for anything else that needs them,
-    /// grey for what needs nothing and for what they have already reviewed.
+    /// Red for something broken until the owner acts, amber for what waits for them or has a quick
+    /// fix, grey for what needs nothing and for what they have already reviewed.
     private func stripe(_ details: HealthCardDetails) -> Color {
         if details.reviewedAt != nil { return DS.Ink.p4 }
-        if card.isProblem { return DS.Status.err }
-        return group == .needsYou ? DS.Status.warn : DS.Ink.p4
+        switch group {
+        case .broken: return DS.Status.err
+        case .waiting, .fix: return DS.Status.warn
+        case .guarded, .fyi: return DS.Ink.p4
+        }
     }
 
     // MARK: The closed card's buttons
@@ -224,10 +250,54 @@ struct HealthCardView: View {
                 .buttonStyle(.ds(.primary, size: .small))
                 .disabled(checking)
             }
+        case .openSettingsCard(let target):
+            if let open = handlers.openSettingsAt {
+                Button(target.buttonTitle) { open(target.anchor) }
+                    .buttonStyle(.ds(.primary, size: .small))
+            }
         case .fixWithClaude(let findingID):
             if let resolveService {
                 HealthClaudeButton(title: Self.fixTitle, subject: .finding(findingID), service: resolveService,
                                    launchError: $launchError)
+            }
+        case .reviewInbox(let key):
+            if let review = handlers.reviewInbox {
+                Button(HealthCardAction.reviewInboxTitle) { review(key) }
+                    .buttonStyle(.ds(.primary, size: .small))
+            }
+        case .updateScout:
+            if let upgrade = handlers.runEngineUpgrade {
+                Button(HealthCardAction.updateScoutTitle, action: upgrade)
+                    .buttonStyle(.ds(.primary, size: .small))
+            }
+        case .updateWithClaude:
+            if let folder = vaultDirectory ?? resolveService?.scoutDirectory {
+                LaunchClaudeMenu(title: HealthCardAction.updateWithClaudeTitle,
+                                 help: "Open Claude with /scout-update, which updates Scout's engine in your Scout folder",
+                                 asyncPrompt: { "/scout-update" }, scoutDirectory: folder, launchError: $launchError)
+                    .modifier(ButtonChrome())
+            }
+        case .editSchedule(let slot):
+            if let edit = handlers.editSchedule {
+                Button(HealthCardAction.editScheduleTitle) { edit(slot) }
+                    .buttonStyle(.ds(.primary, size: .small))
+            }
+        case .repairEngine:
+            if let repair = handlers.repairEngine {
+                Button(HealthCardAction.repairTitle, action: repair)
+                    .buttonStyle(.ds(.primary, size: .small))
+            }
+        case .syncDelegate(let key):
+            if let sync = handlers.syncDelegate {
+                Button(syncing ? "Syncing…" : HealthCardAction.syncTitle) {
+                    syncing = true
+                    Task {
+                        await sync(key)
+                        syncing = false
+                    }
+                }
+                .buttonStyle(.ds(.primary, size: .small))
+                .disabled(syncing)
             }
         }
     }
@@ -353,10 +423,31 @@ struct HealthClaudeButton: View {
                     scoutDirectory: service.scoutDirectory,
                     launchError: $launchError
                 )
+                .modifier(ButtonChrome())
             } else {
                 Color.clear.frame(width: 0, height: 0)
             }
         }
         .task(id: subject) { supported = await service.isSupported() }
+    }
+}
+
+/// A secondary button's fill and outline, for a Claude menu on a card: outlined like the card's
+/// other buttons ("Mark reviewed"); bare, it read as text.
+private struct ButtonChrome: ViewModifier {
+    static let chrome = DS.buttonColors(.secondary, enabled: true)
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if let fill = Self.chrome.fill {
+                    RoundedRectangle(cornerRadius: DS.buttonCornerRadius).fill(fill.color)  // ds-guard: not a card — a button's chrome
+                }
+            }
+            .overlay {
+                if let stroke = Self.chrome.stroke {
+                    RoundedRectangle(cornerRadius: DS.buttonCornerRadius).strokeBorder(stroke.color, lineWidth: 0.5)  // ds-guard: not a card — a button's chrome
+                }
+            }
     }
 }

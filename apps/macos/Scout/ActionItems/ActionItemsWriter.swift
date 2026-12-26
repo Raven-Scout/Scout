@@ -5,13 +5,15 @@ enum CommentSelector: Sendable, Equatable {
     /// 1-based index as `scoutctl --index` counts: user-authored sub-bullets
     /// and the `/scout-plan` markers (the `snoozed-until` marker is filtered).
     /// A card builds it with `ActionTask.commentSelector(at:)`, which has
-    /// none for a comment the engine can't reach.
-    case index(Int)
+    /// none for a comment the engine can't reach. `shown` is the comment
+    /// the user acted on: the write is refused when another one is at that
+    /// index by now.
+    case index(Int, shown: TaskComment? = nil)
     /// Case-insensitive substring of the comment body.
     case text(String)
 }
 
-enum WriteOp: Sendable {
+enum WriteOp: Sendable, Equatable {
     case addComment(subject: String, shortPrefix: String?, text: String, author: String)
     case deleteComment(subject: String, shortPrefix: String?, selector: CommentSelector)
     case editComment(subject: String, shortPrefix: String?, selector: CommentSelector, newText: String)
@@ -115,6 +117,15 @@ enum WriteOp: Sendable {
         }
     }
 
+    /// The comment an edit or delete was meant for, when its selector is a
+    /// place that another comment can move into.
+    var shownComment: TaskComment? {
+        switch self {
+        case .deleteComment(_, _, .index(_, let shown)), .editComment(_, _, .index(_, let shown), _): return shown
+        default: return nil
+        }
+    }
+
     var shortPrefix: String? {
         switch self {
         case .addComment(_, let p, _, _),
@@ -186,8 +197,8 @@ enum WriteOp: Sendable {
 
     private static func selectorArguments(_ s: CommentSelector) -> [String] {
         switch s {
-        case .index(let n):   return ["--index", String(n)]
-        case .text(let body): return ["--text", body]
+        case .index(let n, _): return ["--index", String(n)]
+        case .text(let body):  return ["--text", body]
         }
     }
 }
@@ -196,9 +207,9 @@ enum ActionItemsWriterError: Error, Equatable {
     enum Classification: Equatable { case noMatch, ambiguous, environment, other }
     case cliNonZeroExit(exitCode: Int32, stderr: String, classification: Classification)
     case processFailed(Error)
-    /// A task with no `[#TAG]` is found by its text, so a day file that
-    /// changed since the list was shown could hand the write a different
-    /// line. Refused instead (C10).
+    /// A task with no `[#TAG]` is found by its text, and a comment by its
+    /// place, so a day file that changed since the list was shown could hand
+    /// the write a different line. Refused instead (C10).
     case stale(file: String)
 
     static func == (lhs: ActionItemsWriterError, rhs: ActionItemsWriterError) -> Bool {
@@ -269,7 +280,8 @@ actor ActionItemsWriter {
     /// `shownDigest` is the SHA-256 of the day file the list was parsed from.
     /// An op without a `[#TAG]` is refused with `.stale` when the file no
     /// longer hashes to it; a tagged op is resolved by scoutctl on the current
-    /// bytes, so it needs no such check.
+    /// bytes, so it needs no such check. A comment edit or delete, tagged or
+    /// not, is refused too when its comment is no longer at its index.
     @discardableResult
     func submit(_ op: WriteOp, displayedDate: Date, shownDigest: Data? = nil) async throws -> WriteResult {
         let previous = tail
@@ -317,11 +329,11 @@ actor ActionItemsWriter {
         let dateISO = ActionItemsDay.stem(for: displayedDate)
         let dailyFile = actionItemsDirectory.appendingPathComponent("action-items-\(dateISO).md")
 
-        // Stale check and undo baseline. A file we can't read here is left to
-        // scoutctl to report; the write just won't be undoable.
-        let before = try? FileSnapshot.capture(dailyFile)
-        if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest {
-            throw ActionItemsWriterError.stale(file: dailyFile.lastPathComponent)
+        // Stale check and undo baseline. Unless the op names a comment, a file
+        // we can't read here is left to scoutctl to report; the write just
+        // won't be undoable.
+        let before = try await Self.baseline(for: op, of: dailyFile, shownDigest: shownDigest) {
+            try? FileSnapshot.capture(dailyFile)
         }
 
         let result: ProcessResult
@@ -358,6 +370,53 @@ actor ActionItemsWriter {
         try? await gitService?.commitPaths([rel], message: "action-items: \(op.verb) \(slug)")
 
         return WriteResult(stderr: stderr, change: change, undoUnavailable: unavailable)
+    }
+
+    /// The file as it is right before scoutctl runs, checked: throws `.stale`
+    /// when `op` could now reach another line than the one it was meant for.
+    /// nil when the file can't be read, which refuses a comment's edit or
+    /// delete and leaves any other op to scoutctl.
+    ///
+    /// Finding a comment parses the day, which can take hundreds of
+    /// milliseconds, so the file is read again after it and checked again if
+    /// it changed. One that changes on every try is refused.
+    static func baseline(
+        for op: WriteOp, of file: URL, shownDigest: Data?, read: () -> FileSnapshot?
+    ) async throws -> FileSnapshot? {
+        let stale = ActionItemsWriterError.stale(file: file.lastPathComponent)
+        var before = read()
+        for _ in 0..<3 {
+            if op.shortPrefix == nil, let shownDigest, let before, before.digest != shownDigest { throw stale }
+            // Even when the digest matches: the page may have reloaded since
+            // the selector was made.
+            guard let shown = op.shownComment else { return before }
+            // Unchecked, the write could reach any comment.
+            guard let data = before?.data else { throw stale }
+            let (tag, subject) = (op.shortPrefix, op.subject)
+            let moved = await Task.detached(priority: .userInitiated) {
+                Self.hasMoved(shown, tag: tag, subject: subject, in: data, of: file)
+            }.value
+            if moved { throw stale }
+            let now = read()
+            if now == before { return before }
+            before = now
+        }
+        throw stale
+    }
+
+    /// Whether `shown`, its `engineIndex` included, is no longer one of the
+    /// task's comments. True too when the app can't find the task: scoutctl
+    /// reads more line forms as tasks than the app does (a `- [#TAG]` bullet
+    /// without a checkbox), so it could still write to another comment.
+    nonisolated private static func hasMoved(
+        _ shown: TaskComment, tag: String?, subject: String, in data: Data, of file: URL
+    ) -> Bool {
+        guard let text = String(data: data, encoding: .utf8),
+              let day = try? ActionItemsParser.parse(text: text, sourceURL: file, sourceBytes: data.count)
+        else { return true }
+        return !day.sections.flatMap(ActionItemsArrangement.allTasks).contains {
+            (tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag) && $0.comments.contains(shown)
+        }
     }
 
     /// The byte-undoable change for `op`, or why there is none. (nil, nil)

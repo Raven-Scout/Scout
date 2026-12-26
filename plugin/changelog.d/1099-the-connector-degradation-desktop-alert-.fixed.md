@@ -1,0 +1,1 @@
+- The connector-degradation desktop alert now also fires on Linux (via `notify-send`), instead of failing silently when `osascript` is absent.

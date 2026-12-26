@@ -70,7 +70,11 @@ struct TodayNeedsYouTests {
         #expect(rows.count <= TodayNeedsYou.maxRows)
         #expect(rows.map(\.button) == ["Open Settings", "Open Health", "Open Changes", "Open Lab", "Open Sessions"])
         #expect(Set(rows.map(\.id)).count == rows.count)
-        #expect(TodayNeedsYou.Destination.allCases.count == TodayNeedsYou.maxRows)
+        // Six places can hold a decision; with every one of them waiting, five rows show.
+        #expect(TodayNeedsYou.Destination.allCases.count == TodayNeedsYou.maxRows + 1)
+        let all = TodayNeedsYou.rows(healthFindings: ["auth.expired"], sessions: 1, lab: 3, labProposals: 3,
+                                     changes: 2, engineNeedsAttention: true, agentProposals: 2)
+        #expect(all.count == TodayNeedsYou.maxRows)
     }
 
     @Test("each row is one plain sentence with its count")
@@ -78,7 +82,8 @@ struct TodayNeedsYouTests {
         let rows = TodayNeedsYou.rows(sessions: 1, lab: 3, labProposals: 3, changes: 2)
         let byPage = Dictionary(uniqueKeysWithValues: rows.map { ($0.destination, $0.sentence) })
         #expect(byPage[.lab] == "3 research threads are proposed: accept or decline")
-        #expect(byPage[.changes]?.hasPrefix("2 changes ") == true)
+        // The Changes count holds the one-time question and harmful changes too, so it says "things".
+        #expect(byPage[.changes] == "2 things on the Changes page need your OK or a second look")
         #expect(byPage[.sessions]?.hasPrefix("1 Claude session is ") == true)
         for row in rows {
             #expect(!row.sentence.contains("\n"))
@@ -500,6 +505,86 @@ struct TodayNextTests {
         let failed = Self.next(upcoming: [], error: "no answer")
         #expect(failed.kind == .unavailable)
         #expect(!failed.line.contains("no answer"), "the engine's own words stay off the page")
+    }
+}
+
+// MARK: - Runs card
+
+@MainActor
+@Suite("Today — Runs card")
+struct TodayRunsTests {
+    private static func coming(_ slot: String, _ type: RunType, at iso: String) -> UpcomingRun {
+        UpcomingRun(id: "\(slot)-\(iso)", slotKey: slot, type: type, scheduledAt: T.utc(iso))
+    }
+
+    /// 11:00 and 10:00 PM today (local), 8:00 and 11:00 tomorrow.
+    private static let schedule = [
+        coming("midday-consolidation", .consolidation, at: "2026-03-10T17:00:00Z"),
+        coming("dreaming", .dreaming, at: "2026-03-11T04:00:00Z"),
+        coming("morning-briefing", .morningBriefing, at: "2026-03-11T14:00:00Z"),
+        coming("midday-consolidation", .consolidation, at: "2026-03-11T17:00:00Z"),
+    ]
+
+    private static func runs(upcoming: [UpcomingRun] = schedule, historyLoaded: Bool = true,
+                             ledger: [RunLedgerEntry] = [], pause: ControlCenterStatus.Pause? = nil) -> TodayRuns {
+        let next = TodayNext.compose(scheduleLoaded: true, historyLoaded: historyLoaded, upcoming: upcoming,
+                                     pause: pause, now: T.now, calendar: T.calendar, locale: T.locale)
+        return TodayRuns.compose(next: next, upcoming: upcoming, historyLoaded: historyLoaded, ledgerRuns: ledger,
+                                 pause: pause, now: T.now, calendar: T.calendar, locale: T.locale)
+    }
+
+    @Test("the next run is named with its local time and how long until it")
+    func next() {
+        let runs = Self.runs()
+        #expect(runs.nextName == Self.schedule[0].displayName)
+        #expect(runs.nextTime?.contains("11:00") == true)
+        #expect(runs.countdown == "in 1 h 30 min")
+    }
+
+    @Test("the runs after the next one follow it, at most three, and say when a day turns")
+    func later() {
+        let runs = Self.runs()
+        #expect(runs.later.map(\.name) == Self.schedule.dropFirst().map(\.displayName))
+        #expect(runs.later[1].time.hasSuffix("tomorrow"))
+        #expect(runs.laterHeading == "After that")
+        let tonight = Self.runs(upcoming: Array(Self.schedule.prefix(2)))
+        #expect(tonight.laterHeading == "Later today")
+        #expect(tonight.later.count == 1)
+    }
+
+    @Test("while runs are paused the next run is the first after the pause, with the pause beside it")
+    func paused() {
+        // The limit lifts at 1:00 in the afternoon here, after the 11:00 run.
+        let runs = Self.runs(pause: ControlCenterStatus.Pause(until: T.utc("2026-03-10T19:00:00Z"), hitAt: nil))
+        #expect(runs.next.kind == .paused)
+        #expect(runs.nextName == Self.schedule[1].displayName)
+        #expect(runs.countdown == "in 12 h 30 min")
+        #expect(runs.pauseNote?.contains("1:00") == true)
+        #expect(runs.later.map(\.name) == Self.schedule.suffix(2).map(\.displayName))
+        #expect(Self.runs().pauseNote == nil)
+    }
+
+    @Test("the latest runs come newest first, at most five, in the run rows' words")
+    func recent() {
+        let ledger = (1 ... 7).map { hour in
+            T.run("morning-briefing", finished: String(format: "2026-03-10T%02d:00:00Z", hour + 6), commits: 0)
+        }
+        let runs = Self.runs(ledger: ledger)
+        #expect(runs.recent.count == TodayRuns.recentLimit)
+        #expect(runs.recent.first?.time.contains("7:00") == true, "\(runs.recent.first?.time ?? "")")
+        #expect(runs.recent.allSatisfy { $0.outcome == HealthPanelModel.line(ledger[0]).outcome })
+        #expect(Self.runs(historyLoaded: false, ledger: ledger).recent.isEmpty)
+    }
+
+    @Test("the countdown is in minutes, then hours and minutes, and gone a day or more ahead")
+    func countdown() {
+        let now = T.now
+        #expect(TodayRuns.countdown(to: now.addingTimeInterval(30), now: now) == "in under a minute")
+        #expect(TodayRuns.countdown(to: now.addingTimeInterval(12 * 60), now: now) == "in 12 min")
+        #expect(TodayRuns.countdown(to: now.addingTimeInterval(3600), now: now) == "in 1 h")
+        #expect(TodayRuns.countdown(to: now.addingTimeInterval(3600 + 4 * 60), now: now) == "in 1 h 4 min")
+        #expect(TodayRuns.countdown(to: now.addingTimeInterval(25 * 3600), now: now) == nil)
+        #expect(TodayRuns.countdown(to: now.addingTimeInterval(-60), now: now) == nil)
     }
 }
 

@@ -53,8 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         false
     }
 
-    /// Unsaved KB drafts (`KBDraftStore`) and slot-form drafts
-    /// (`SlotDraftStore`) live in memory, so quitting would lose them. Ask
+    /// Unsaved meeting text (`KBDraftStore`: what a meeting page's editor
+    /// could not save) and slot-form drafts (`SlotDraftStore`) live in
+    /// memory, so quitting would lose them. Knowledge-base notes keep no
+    /// drafts: a fix saves itself as it is finished. Ask
     /// first. A meeting page saves as you type: what its editors hold is
     /// saved first (bounded), and only what is still unsaved after that (a
     /// change on disk, a failed write) is asked about.

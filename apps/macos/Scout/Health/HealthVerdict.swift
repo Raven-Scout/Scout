@@ -1,9 +1,9 @@
 import Foundation
 
-/// The sentence at the top of the Health page: whether Scout is running as it should, and whether the
-/// owner has anything to do. Composed from the worst current fact, in this order: runs can't happen,
-/// runs are paused (with when they resume, in local time), something is broken, something waits for
-/// the owner, all well. Pure, so it is tested without a view.
+/// The sentence at the top of the Health page: the headline every health surface shares
+/// (`HealthSummary.headline`), in this order: something is broken, runs are paused (with when they
+/// resume, in local time), something waits for the owner or has a quick fix, all well. Pure, so it is
+/// tested without a view.
 nonisolated struct HealthVerdict: Equatable, Sendable {
     nonisolated enum Level: Equatable, Sendable {
         /// The run history hasn't been read yet, or the engine's own check hasn't answered.
@@ -12,15 +12,15 @@ nonisolated struct HealthVerdict: Equatable, Sendable {
         case ok
         /// A usage limit holds the runs; they resume by themselves.
         case paused
-        /// Something only the owner can do, with nothing broken.
+        /// Something waits for the owner, or has a quick fix, with nothing broken.
         case needsYou
-        /// Runs can't happen, or something is broken until the owner acts.
+        /// Something is broken until the owner acts.
         case problem
         /// This engine doesn't report run health, so the page can't say.
         case unknown
     }
 
-    /// Whether the engine's own check has answered. Its warnings are cards too, so until it has,
+    /// Whether the engine's own check has answered. Its lines are cards too, so until it has,
     /// the page can't say that nothing needs the owner.
     nonisolated enum EngineCheck: Equatable, Sendable { case pending, done, failed }
 
@@ -31,83 +31,79 @@ nonisolated struct HealthVerdict: Equatable, Sendable {
     /// Whether the owner has to do anything.
     let needsAction: Bool
 
-    /// Red findings that mean scheduled runs aren't happening at all.
+    /// Red findings that mean scheduled runs aren't happening at all (Today's status reads them).
     static let blocking: Set<String> = ["auth.expired", "runs.failing", "scheduler.stalled"]
     /// The finding the engine raises while a Claude usage limit holds the runs (`ScoutStatus` reads the same one).
     static let pausedFindingID = "runs.paused"
 
     static let loadingSentence = "Reading the run history…"
+    static let pendingSentence = "Still checking Scout's engine…"
 
     /// - Parameters:
     ///   - ledger: the run ledger, nil until its first read lands.
-    ///   - engineCheck: whether the engine's own warnings are in yet.
-    ///   - needsYou: how many cards are in "Needs you".
-    ///   - hasProblem: whether one of those is broken until the owner acts (a red finding, an engine error).
-    ///   - otherCards: how many cards are in the two closed groups.
-    static func compose(ledger: RunLedger?, engineCheck: EngineCheck, needsYou: Int, hasProblem: Bool = false,
-                        otherCards: Int = 0, now: Date = Date(), calendar: Calendar = .current,
+    ///   - engineCheck: whether the engine's own lines are in yet.
+    ///   - broken: the first broken item's title, nil when nothing is broken.
+    ///   - waiting: how many items wait for the owner.
+    ///   - fixes: how many have a quick fix.
+    static func compose(ledger: RunLedger?, engineCheck: EngineCheck, broken: String? = nil, waiting: Int = 0,
+                        fixes: Int = 0, now: Date = Date(), calendar: Calendar = .current,
                         locale: Locale = .current) -> HealthVerdict {
         guard let ledger else {
             return HealthVerdict(level: .loading, sentence: loadingSentence, needsAction: false)
         }
         let findings = ledger.health?.findings ?? []
         let detail = lastFinished(ledger.runs, now: now, calendar: calendar, locale: locale)
-        func verdict(_ level: Level, _ lead: String, none: String? = nil) -> HealthVerdict {
-            let tail = needsClause(needsYou, engineCheck: engineCheck, none: none)
-            return HealthVerdict(level: level, sentence: [lead, tail].compactMap { $0 }.joined(separator: " "),
-                                 detail: detail, needsAction: needsYou > 0 || level == .problem)
+        let counted = waiting + fixes > 0
+        let headline = HealthSummary.headline(broken: broken, waiting: waiting, fixes: fixes)
+        /// The engine's own check, when it hasn't answered: what the page can't say yet.
+        let owed: String? = switch engineCheck {
+        case .done: nil
+        case .pending: pendingSentence
+        case .failed: "Scout's engine check didn't answer, so this list may be incomplete."
+        }
+        func verdict(_ level: Level, _ parts: [String?]) -> HealthVerdict {
+            HealthVerdict(level: level, sentence: joined(parts), detail: detail,
+                          needsAction: level == .problem || waiting > 0)
         }
 
-        if let blocked = findings.first(where: { $0.severity == "red" && blocking.contains($0.id) }) {
-            return verdict(.problem, blockedSentence(blocked, runs: ledger.runs, now: now))
+        if broken != nil {
+            return verdict(.problem, [headline, owed])
         }
         if let paused = findings.first(where: { $0.id == pausedFindingID }) {
-            return verdict(.paused, pausedSentence(until: RunLedgerTime.parse(paused.until), now: now,
-                                                   calendar: calendar, locale: locale),
-                           none: "Nothing to do.")
-        }
-        if hasProblem {
-            return verdict(.problem, "Something is wrong with Scout.")
+            let pause = pausedSentence(until: RunLedgerTime.parse(paused.until), now: now, calendar: calendar, locale: locale)
+            let rest = counted ? headline : owed == nil ? "Nothing to do." : nil
+            return verdict(.paused, [pause, rest, owed])
         }
         if ledger.health == nil {
-            return verdict(.unknown, "This engine doesn't report how scheduled runs are doing.")
+            return verdict(.unknown, ["This engine doesn't report how scheduled runs are doing.", counted ? headline : nil, owed])
         }
-        if needsYou > 0 {
-            return HealthVerdict(level: .needsYou, sentence: needsClause(needsYou, engineCheck: engineCheck, none: nil) ?? "",
-                                 detail: detail, needsAction: true)
+        if counted {
+            return verdict(.needsYou, [headline, owed])
         }
-        // Nothing needs the owner as far as the run history goes. Only the engine's own check can
+        // Nothing waits for the owner as far as the run history goes. Only the engine's own check can
         // confirm it: before it answers, the page says it is still looking, never "all well".
         switch engineCheck {
         case .pending:
-            return HealthVerdict(level: .loading, sentence: "Still checking Scout's engine…", detail: detail,
-                                 needsAction: false)
+            return HealthVerdict(level: .loading, sentence: pendingSentence, detail: detail, needsAction: false)
         case .failed:
             return HealthVerdict(level: .problem,
                                  sentence: "Scout's engine check didn't answer, so this page can't say whether everything is fine.",
                                  detail: detail, needsAction: true)
         case .done:
-            let lead: String? = ledger.runs.isEmpty ? "No scheduled runs in the last two weeks."
-                : otherCards == 0 ? "Scout is running normally." : nil
-            return HealthVerdict(level: .ok, sentence: [lead, "Nothing needs you."].compactMap { $0 }.joined(separator: " "),
-                                 detail: detail, needsAction: false)
+            let lead = ledger.runs.isEmpty ? "No scheduled runs in the last two weeks." : headline
+            return HealthVerdict(level: .ok, sentence: lead, detail: detail, needsAction: false)
         }
     }
 
     // MARK: Pieces
 
-    /// "2 things need you.", then what the engine's own check still owes. `none` is said when the
-    /// count is zero and the check is in; nil says nothing then.
-    static func needsClause(_ n: Int, engineCheck: EngineCheck, none: String?) -> String? {
-        let count = n == 0 ? nil : "\(PlainText.count(n, "thing")) \(n == 1 ? "needs" : "need") you."
-        let parts: [String?]
-        switch engineCheck {
-        case .done: parts = [count ?? none]
-        case .pending: parts = [count, "Still checking Scout's engine…"]
-        case .failed: parts = [count, "Scout's engine check didn't answer, so this list may be incomplete."]
-        }
-        let text = parts.compactMap { $0 }.joined(separator: " ")
-        return text.isEmpty ? nil : text
+    /// Sentences in a row: the headline alone reads as it does everywhere else; beside another
+    /// sentence, each but the last ends with a full stop.
+    static func joined(_ parts: [String?]) -> String {
+        let parts = parts.compactMap { $0 }
+        return parts.enumerated().map { i, part in
+            i < parts.count - 1 && !part.hasSuffix(".") && !part.hasSuffix("…") ? part + "." : part
+        }.joined(separator: " ")
     }
 
     /// Runs held by a Claude usage limit: when they resume, in the Mac's own time. The engine sends
@@ -121,22 +117,6 @@ nonisolated struct HealthVerdict: Equatable, Sendable {
             return "A Claude usage limit paused the runs. It has reset, and the next scheduled run picks up."
         }
         return "Runs are paused until \(when(lifts, now: now, calendar: calendar, locale: locale)) by a Claude usage limit, and start again by themselves."
-    }
-
-    /// Why no scheduled run is happening, in the words the cards and run rows already use.
-    static func blockedSentence(_ finding: RunHealth.Finding, runs: [RunLedgerEntry], now: Date) -> String {
-        switch finding.id {
-        case "auth.expired":
-            return "\(ClaudeSignIn.cannotSignInTitle), so Scout isn't running."
-        case "scheduler.stalled":
-            return "\(RunOutcomeDisplay.plainProblem(finding, now: now).title), so no runs are starting."
-        default:
-            let newest = runs.filter { $0.outcome == "failed" }.max { $0.finishedAt < $1.finishedAt }
-            guard let failureClass = newest?.failureClass, failureClass != "ok" else {
-                return "Scheduled runs keep failing."
-            }
-            return "Scheduled runs keep failing. \(DisplayName.failureClass(failureClass).why)"
-        }
     }
 
     /// "Last finished run: Morning briefing, today at 8:04 AM."; nil when no run in the ledger finished.

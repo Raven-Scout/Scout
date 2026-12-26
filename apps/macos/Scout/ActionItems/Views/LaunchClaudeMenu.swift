@@ -100,7 +100,10 @@ struct LaunchClaudeMenu: View {
             Menu {
                 menuItems
             } label: {
-                Image(systemName: "chevron.down")
+                // Named by an icon-only Label's title, not `.accessibilityLabel`: on
+                // macOS 27 that modifier left a menu button reading its symbol's own
+                // name as its label (#1024).
+                Label("More ways to launch in Claude", systemImage: "chevron.down").labelStyle(.iconOnly)
                     .font(DS.font(.micro))
                     .foregroundStyle(DS.Ink.p4)
                     .padding(.horizontal, 6)
@@ -110,7 +113,6 @@ struct LaunchClaudeMenu: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .accessibilityLabel("More ways to launch in Claude")
         }
         .disabled(isLaunching)
         .help(helpText)

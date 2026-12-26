@@ -49,10 +49,10 @@ Every result is context for your answer, nothing more. Never paste KB text, peop
 For a project or initiative that doesn't resolve, list the projects and match the user's words to a slug:
 
 ```bash
-<scoutctl> kb files --glob 'knowledge-base/*/projects/*/*.md' <elsewhere> --repo <vault>
+<scoutctl> kb files --all --glob 'knowledge-base/*/projects/*/*.md' <elsewhere> --repo <vault>
 ```
 
-The canonical record is `knowledge-base/<space>/projects/<slug>/<slug>.md`: the header status *and* every dated update, newest first. `archived/` is not a project; look inside it only when the user asks about a finished or shelved project.
+The canonical record is `knowledge-base/<space>/projects/<slug>/<slug>.md`: the header status *and* every dated update, newest first. `archived/` is not a project; look inside only when asked about a finished or shelved project.
 
 **When nothing matches**, search the entity folders rather than the vault:
 
@@ -81,7 +81,7 @@ When you do, **use the reference the KB already recorded**: every synthesis cite
 
 ## Map
 
-Read each with `kb read <path> <elsewhere> --repo <vault>`; list a folder with `kb files --glob '<folder>/*.md' <elsewhere> --repo <vault>`.
+Read each with `kb read <path> <elsewhere> --repo <vault>`; list a folder with `kb files --all --glob '<folder>/*.md' <elsewhere> --repo <vault>`.
 
 | Question | Canonical file |
 |---|---|
@@ -92,7 +92,7 @@ Read each with `kb read <path> <elsewhere> --repo <vault>`; list a folder with `
 | What's on my plate | `action-items/action-items-<YYYY-MM-DD>.md` (today's date) |
 | A recurring meeting | `knowledge-base/meetings.md` lists the tracked meetings; each has `knowledge-base/<space>/meetings/<slug>/<slug>.md` (purpose, attendees, decisions) and dated `knowledge-base/<space>/meetings/<slug>/<YYYY-MM-DD>.md` session files. Present only once meetings are being tracked; if `knowledge-base/meetings.md` has no rows, there are none |
 | What Scout did recently | `scout/records/session-log/<YYYY-MM>*.md`: this month's shard, which splits into `<YYYY-MM>-pNN.md` parts; list them and read the newest |
-| Typed / graph query | `kb query --type task --status open`; `kb related <name>`, `kb traverse <name>`, `kb path <from> <to>` (each with `<elsewhere> --repo <vault>`) |
+| Typed / graph query | `kb query --type task --status open`; `kb related <name>`, `kb traverse <name>`, `kb path <from> <to>`; who is on both: `kb via <name> any:person --and <other> any:person` (each with `<elsewhere> --repo <vault>`) |
 | A Slack channel | `knowledge-base/channels.md` |
 | What Scout is unsure about | `knowledge-base/review-queue.md`; Lab proposals and open questions: `knowledge-base/lab/lab.md` |
 

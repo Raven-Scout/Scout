@@ -257,10 +257,24 @@ seconds_or() {  # value default
 }
 PRERUN_REFRESH_TIMEOUT_S="$(seconds_or "${SCOUT_PRERUN_REFRESH_TIMEOUT_S:-}" 60)"
 LOGIN_REFRESH=""      # off | token | other_runtime | unavailable | ok | rejected | failed | timed_out
+RUNNER_REFRESH_TAKEN=0  # 1 once the runner's SCOUT_LOGIN_REFRESH has been used (it covers the first attempt only)
 prerun_refresh() {
     if [ "${SCOUT_PRERUN_REFRESH:-1}" = "0" ]; then LOGIN_REFRESH=off; return 0; fi
     if [ -n "$TOKEN_SOURCE" ]; then LOGIN_REFRESH=token; return 0; fi
     if [ "${SCOUT_AGENT_RUNTIME:-claude-code}" != "claude-code" ]; then LOGIN_REFRESH=other_runtime; return 0; fi
+    # The runner's sign-in check made this same call a moment ago, before the pre-session hooks (#922;
+    # scout-lock.sh's scout_prepare_session): its outcome stands for the first attempt. A retry after the
+    # sign-in race refreshes again, here.
+    if [ "$RUNNER_REFRESH_TAKEN" -eq 0 ]; then
+        RUNNER_REFRESH_TAKEN=1
+        case "${SCOUT_LOGIN_REFRESH:-}" in
+            ok | rejected | failed | timed_out)
+                LOGIN_REFRESH="$SCOUT_LOGIN_REFRESH"
+                echo "=== Claude sign-in: the runner's sign-in check already refreshed the login ($LOGIN_REFRESH) ===" >> "$LOG_FILE"
+                return 0
+                ;;
+        esac
+    fi
     if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ]; then
         LOGIN_REFRESH=unavailable
         echo "=== Claude sign-in: no pre-run login refresh (the runner passed no scoutctl) ===" >> "$LOG_FILE"

@@ -1,0 +1,1 @@
+- An agent copy's note edit now works on a layout v2 vault. It may target a note under `projects/`, `people/`, `topics/` or `sources/` in a space whose visibility is `normal`; an edit in a private space, or in a space the vault doesn't have, is refused at review. Before, every note edit on a v2 vault was refused.

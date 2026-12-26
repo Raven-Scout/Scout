@@ -66,13 +66,19 @@ extension ActionItemsLayout {
         in sections: [ActionSection], subject: String, shortPrefix: String?
     ) -> (section: UUID, index: Int)? {
         for section in sections where section.kind != .done {
-            let index = section.tasks.firstIndex { task in
-                guard !task.done else { return false }
-                if let shortPrefix { return task.shortPrefix == shortPrefix }
-                return task.matchableSubject == subject
+            if let index = reopenedRow(in: section.tasks, subject: subject, shortPrefix: shortPrefix) {
+                return (section.id, index)
             }
-            if let index { return (section.id, index) }
         }
         return nil
+    }
+
+    /// The open row a reopened task is now, by its tag, else by its title.
+    static func reopenedRow(in tasks: [ActionTask], subject: String, shortPrefix: String?) -> Int? {
+        tasks.firstIndex { task in
+            guard !task.done else { return false }
+            if let shortPrefix { return task.shortPrefix == shortPrefix }
+            return task.matchableSubject == subject
+        }
     }
 }

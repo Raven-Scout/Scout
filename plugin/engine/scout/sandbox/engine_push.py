@@ -1518,13 +1518,27 @@ def _private_dir(path: Path) -> None:
 # -- records -------------------------------------------------------------------------------------------------------
 
 
+def _slot(env: Mapping[str, str]) -> str | None:
+    """The run's schedule from its environment, when it is a well-formed label; None for the owner's own push."""
+    from scout.changes import run_commits
+
+    mode = run_commits.mode_label(env.get("SCOUT_MODE"))
+    return None if mode == "unknown" else mode
+
+
 def record(vault: Path, result: PushResult, *, run: str | None, source: str, env: Mapping[str, str]) -> None:
     """The ``engine_push`` event: in the broker's own log (health reads it; a run can't write it) and the vault's.
     Best effort: the outcome stands without it."""
     from scout import safe_write
     from scout.events import now_iso
 
-    row = {"ts": now_iso(), "kind": EVENT, "source": source, "payload": result.payload(run)}
+    payload = result.payload(run)
+    # The schedule this run belongs to (a scheduled runner exports its slot key as SCOUT_MODE): health counts a
+    # schedule's repeated refusals by it, never by the broker's per-run id.
+    slot = _slot(env)
+    if slot:
+        payload["slot"] = slot
+    row = {"ts": now_iso(), "kind": EVENT, "source": source, "payload": payload}
     try:
         base = push_dir(env)
         _private_dir(base)
@@ -1536,7 +1550,7 @@ def record(vault: Path, result: PushResult, *, run: str | None, source: str, env
         from scout import paths
         from scout.events import append_event
 
-        append_event(paths.logs_dir(vault), kind=EVENT, source=source, payload=result.payload(run))
+        append_event(paths.logs_dir(vault), kind=EVENT, source=source, payload=payload)
     except Exception:  # noqa: BLE001, S110 - an unwritable vault log never turns a stage into a failure
         pass
 

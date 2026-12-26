@@ -1568,3 +1568,47 @@ struct MeetingFileEditorTests {
         #expect(try appCommits(vault) == ["app: edit platform-standup/2026-12-08"])
     }
 }
+
+/// How a meeting editor opens its file under a held draft (`KBDraftStore`): moved here from the Knowledge Base
+/// editor, which keeps no drafts any more.
+@Suite("Meeting file editor: opening under a held draft")
+@MainActor
+struct MeetingFileEditorLoadTests {
+    private func dirty(_ text: String = "edited") -> KBDraft {
+        KBDraft(text: text, originalText: "original",
+                baselineContents: "original", baselineDate: Date(timeIntervalSince1970: 1))
+    }
+
+    @Test("reopening a file restores its unsaved draft over disk, baseline included")
+    func openRestoresDraft() {
+        let result = MeetingFileEditor.resolveLoad(
+            diskText: "changed on disk", fileExists: true, diskDate: Date(), stashed: dirty())
+        // The baseline is what the user typed against, so saving still
+        // reports the external change instead of overwriting it.
+        #expect(result == .editing(dirty(), restored: true))
+    }
+
+    @Test("a clean stash is ignored and disk wins")
+    func cleanStashIgnored() {
+        let date = Date(timeIntervalSince1970: 5)
+        let result = MeetingFileEditor.resolveLoad(
+            diskText: "disk", fileExists: true, diskDate: date,
+            stashed: .fromDisk("old", date: nil))
+        #expect(result == .editing(.fromDisk("disk", date: date), restored: false))
+    }
+
+    /// The draft was saved by the editor that held it before its own store entry was cleared: the file opens
+    /// clean, never as an unsaved draft that then "changed on disk".
+    @Test("a held draft the disk already has opens clean")
+    func aDraftTheDiskHasOpensClean() {
+        let date = Date(timeIntervalSince1970: 5)
+        let held = KBDraft(text: "typed", originalText: "before", baselineContents: "before", baselineDate: nil)
+        let result = MeetingFileEditor.resolveLoad(diskText: "typed", fileExists: true, diskDate: date, stashed: held)
+        #expect(result == .editing(.fromDisk("typed", date: date), restored: false))
+    }
+
+    @Test("a file that exists but can't be read is unreadable")
+    func unreadable() {
+        #expect(MeetingFileEditor.resolveLoad(diskText: nil, fileExists: true, diskDate: nil, stashed: nil) == .unreadable)
+    }
+}

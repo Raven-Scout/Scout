@@ -199,7 +199,8 @@ struct SlotDraft: Equatable {
         let re = try! NSRegularExpression(pattern: #"^[a-z][a-z0-9-]*$"#)
         let range = NSRange(s.startIndex..<s.endIndex, in: s)
         if re.firstMatch(in: s, range: range) == nil { return SlotValidationMessage.badName }
-        return yamlReservedNames.contains(s) ? SlotValidationMessage.reservedName(s) : nil
+        if yamlReservedNames.contains(s) { return SlotValidationMessage.reservedName(s) }
+        return DisplayName.oneOffKind(s) != nil ? SlotValidationMessage.oneOffName(s) : nil
     }
 
     /// Names the engine's YAML loader (PyYAML's SafeLoader, YAML 1.1) reads
@@ -270,6 +271,11 @@ nonisolated enum SlotValidationMessage {
     static let badTime = "Pick a time"
     static func reservedName(_ key: String) -> String {
         "“\(key)” can't be a schedule name: the schedule file would read it as yes, no or empty. Pick another name."
+    }
+    /// The engine keeps `briefing-oneoff` and the like for the Schedules
+    /// page's one-off runs (`OneOffRuns`), and won't load a schedule named so.
+    static func oneOffName(_ key: String) -> String {
+        "“\(key)” is the name of Scout's one-off \(key.split(separator: "-").first ?? "") run. Pick another name."
     }
     static let noWeekdays = "Pick at least one day"
     static let emptyScript = "\(SlotFieldLabel.script) can't be empty. Open More and enter the script to start, usually run-scout.sh."

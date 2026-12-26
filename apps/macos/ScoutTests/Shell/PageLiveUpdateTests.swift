@@ -101,20 +101,6 @@ struct PageLiveUpdateTests {
                 "\(after.element(settings).map(\.description) ?? "no row")")
     }
 
-    @Test("the status bar's cost follows the usage summary")
-    func statusBarCost() async throws {
-        let vault = try LiveVault(); defer { vault.tearDown() }
-        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
-
-        vault.script.usage = try LiveVault.fixture("usage-summary")
-        await vault.state.scoutUsageService.refresh()
-        let today = try #require(vault.state.scoutUsageService.summary?.today)
-        let cost = UsageFormat.shortCost(today)
-
-        let after = await tree.nodes { $0.shows(cost) }
-        #expect(after.shows(cost), "no \(cost) on screen")
-    }
-
     // MARK: - Pages
 
     @Test("Control Center's status line gives no verdict until the ledger is read, then says the problem")
@@ -136,23 +122,19 @@ struct PageLiveUpdateTests {
         #expect(!after.shows(loading))
     }
 
-    @Test("Control Center's usage card follows the usage summary")
-    func controlCenterUsageCard() async throws {
+    @Test("Health's usage line follows the usage summary")
+    func healthUsageLine() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
-        // The card is under "Runs, usage and connectors", opened here as the owner's click leaves it.
-        vault.state.defaults.set(true, forKey: ControlCenterView.machineryKey)
-        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
+        let tree = await LiveAccessibilityTree(vault.window(.health)); defer { tree.close() }
 
         vault.script.usage = try LiveVault.fixture("usage-summary")
         await vault.state.scoutUsageService.refresh()
-        let today = try #require(vault.state.scoutUsageService.summary?.today)
-        // The card's own line ("cost " + the full figure; the status bar shows the short one).
-        let line = "cost " + UsageFormat.cost(today)
-        let tokens = UsageFormat.tokens(today.tokens.inputOutput)
+        let summary = try #require(vault.state.scoutUsageService.summary)
+        // Today and this week together: the status bar shows only today's short figure.
+        let line = HealthMachinerySections.usageLine(summary, error: nil)
 
-        let after = await tree.nodes { $0.shows(line) && $0.shows(tokens) }
+        let after = await tree.nodes { $0.shows(line) }
         #expect(after.shows(line), "no \"\(line)\" on screen")
-        #expect(after.shows(tokens), "no \"\(tokens)\" on screen")
     }
 
     @Test("Control Center's status line follows the run list and run health")
@@ -175,46 +157,39 @@ struct PageLiveUpdateTests {
         #expect(!after.shows(loading))
     }
 
-    @Test("Control Center's run list shows a run that lands")
-    func controlCenterRunsList() async throws {
+    @Test("Health's history, once the ledger loads, says no run is on record without calling it a failure")
+    func healthHistoryNoRunDay() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
-        // The list is under "Runs, usage and connectors", opened here as the owner's click leaves it.
-        vault.state.defaults.set(true, forKey: ControlCenterView.machineryKey)
-        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
-        let before = await tree.nodes { $0.shows(SessionsListView.emptyText) }
-        #expect(before.shows(SessionsListView.emptyText))
+        let tree = await LiveAccessibilityTree(vault.window(.health)); defer { tree.close() }
+        // No run in the whole window: the days before today can't be told from days before Scout
+        // ran at all, so they read as nothing on record, not as days nothing got through on.
+        let failure = RunHistory.sentence(RunHistory.Counts(), isToday: false, dayCount: 1)
 
-        try vault.writeTodayRunLog()
-        let runs = try await vault.state.sessionLogService.loadInitial()
-        let run = try #require(runs.first, "the run log must parse")
-        // The row's own text: the list shows the start in full, the Now strip only relative.
-        let started = run.startedAt.formatted(date: .abbreviated, time: .shortened)
+        vault.script.ledger = LiveVault.healthyLedger
+        await vault.state.runLedgerService.refresh()
 
-        let after = await tree.nodes { $0.shows(started) }
-        #expect(after.shows(started), "no \"\(started)\" on screen")
-        #expect(!after.shows(SessionsListView.emptyText))
+        let after = await tree.nodes { $0.shows("No runs on record.") }
+        #expect(after.shows("No runs on record."), "no \"No runs on record.\" on screen")
+        #expect(!after.shows(failure))
+        #expect(after.shows(HealthView.everyRunButton))
     }
 
-    @Test("Today shows the runs list, usage and connectors until the owner closes them, and remembers that")
-    func todayFoldsTheMachinery() async throws {
-        let link = ControlCenterView.machineryTitle
+    @Test("Today shows no run list, usage or connector card, only a link to Health")
+    func todayHasNoMachinery() async throws {
+        let vault = try LiveVault(); defer { vault.tearDown() }
+        // Usage that the old usage card would have drawn.
+        vault.script.usage = try LiveVault.fixture("usage-summary")
+        await vault.state.scoutUsageService.refresh()
+        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
 
-        // Never set: open.
-        let open = try LiveVault(); defer { open.tearDown() }
-        #expect(ControlCenterView.machineryShown(open.state.defaults))
-        let openTree = await LiveAccessibilityTree(open.window(.controlCenter)); defer { openTree.close() }
-        let shown = await openTree.nodes { $0.shows(SessionsListView.emptyText) }
-        #expect(shown.shows(link), "no \"\(link)\" on screen")
-        #expect(shown.shows(SessionsListView.emptyText), "the runs list isn't drawn on a first visit")
-
-        // Closed by the owner: stays closed on the next visit.
-        let closed = try LiveVault(); defer { closed.tearDown() }
-        closed.state.defaults.set(false, forKey: ControlCenterView.machineryKey)
-        #expect(!ControlCenterView.machineryShown(closed.state.defaults))
-        let closedTree = await LiveAccessibilityTree(closed.window(.controlCenter)); defer { closedTree.close() }
-        let hidden = await closedTree.nodes { $0.shows(link) }
-        #expect(hidden.shows(link), "no \"\(link)\" on screen")
-        #expect(!hidden.shows(SessionsListView.emptyText), "the runs list is drawn although the owner closed it")
+        let link = ControlCenterView.healthLinkTitle
+        let page = await tree.nodes { $0.shows(link) }
+        #expect(page.shows(link), "no \"\(link)\" on screen")
+        // The runs list (its empty state and its search), the usage card and the connector grid.
+        #expect(!page.shows(SessionsListView.emptyText))
+        #expect(!page.shows(SessionsListView.searchPrompt))
+        #expect(!page.shows("tokens in + out"))
+        #expect(!page.shows("CONNECTOR HEALTH"))
     }
 
     @Test("Today's Needs you section isn't drawn until something waits, then names the page that takes it")
@@ -222,7 +197,7 @@ struct PageLiveUpdateTests {
         let vault = try LiveVault(); defer { vault.tearDown() }
         let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
         let button = TodayNeedsYou.Destination.lab.button
-        let before = await tree.nodes { $0.shows(ControlCenterView.machineryTitle) }
+        let before = await tree.nodes { $0.shows(ControlCenterView.healthLinkTitle) }
         #expect(TodayNeedsYouSection.rows(vault.state).first { $0.destination == .lab } == nil)
         #expect(!before.shows(button))
 

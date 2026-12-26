@@ -19,7 +19,7 @@
 - Notification: at 5 days or fewer left, login mode only, at most one a day, yellow stage only.
 - App wording: **Sign in to Claude again** (login), **Set up the fallback sign-in** (token).
 - Never run `claude`, `claude auth login`, or `scoutctl auth clear|sign-in|setup-token|login` against the live setup. Tests use a fake `claude`.
-- Affected tests only, under `~/.scout-worktrees/.build-lock` taken first. Never `tests/unit/test_hook_probe.py`. Engine coverage ≥98%. Lint: ruff (cwd `plugin/engine`), `mypy scout`, versioning check.
+- Affected tests only, under the shared build lock (`scripts/build-lock.py -- …`; it replaced the `~/.scout-worktrees/.build-lock` mkdir line, #934). Never `tests/unit/test_hook_probe.py`. Engine coverage ≥98%. Lint: ruff (cwd `plugin/engine`), `mypy scout`, versioning check.
 
 ## Review Focus
 

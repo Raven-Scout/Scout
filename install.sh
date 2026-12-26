@@ -10,6 +10,10 @@
 # Environment: SCOUT_NO_RELEASE_CHECK=1 (or DO_NOT_TRACK=1) skips the release check below, which
 # downloads one public file from GitHub Releases. Set it on bash, not curl:
 #   curl -fsSL …/install.sh | SCOUT_NO_RELEASE_CHECK=1 bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "run this installer with bash: curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash" >&2
+  exit 1
+fi
 set -euo pipefail
 
 MARKETPLACE="Raven-Scout/Scout"

@@ -4,10 +4,17 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 
 ## Current docs
 
-| Topic | Design | Plan |
-| --- | --- | --- |
-| Schedules tab (full CRUD on `com.scout.*.plist`, auto-reload, scoped git commits) | [schedules-design.md](./schedules-design.md) | [schedules-plan.md](./schedules-plan.md) |
-| App-managed engine (Scout.app installs and owns the engine) | [superpowers/specs/2026-09-08-app-managed-engine-design.md](./superpowers/specs/2026-09-08-app-managed-engine-design.md) | [superpowers/plans/2026-09-08-app-managed-engine.md](./superpowers/plans/2026-09-08-app-managed-engine.md) |
+| Topic | What it covers |
+| --- | --- |
+| [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
+| [MCP server](mcp-server.md) | Server setup and tools. |
+| [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
+| [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
+| [Environment reference](reference/environment.md) | Configuration and environment variables. |
+| [Design and implementation history](superpowers/README.md) | Design notes, plans, and follow-ups. |
+| [Website](index.html) | Landing page, [styles](site.css), [scripts](site.js), [privacy policy](privacy.html) and [terms](terms.html). |
+| [Historical schedules design](schedules-design.md) | Original design for scheduling. |
+| [Historical schedules plan](schedules-plan.md) | Original implementation plan for scheduling. |
 
 ## Where things go
 
@@ -15,8 +22,8 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 - **Implementation plans** live here as `<topic>-plan.md`. Each breaks a design into bite-sized TDD tasks with failing tests, real code, and commits. They're most useful during execution but stay around as a narrative record of how a feature was built.
 - **Decisions** that are hard to reverse live in `adr/` as `NNNN-slug.md`, one per file; the glossary is `CONTEXT.md` at the repo root.
 - **Agent-skill configuration** (issue tracker, triage labels, domain docs) lives in `agents/`.
-- **The `BACKLOG.md` at the repo root** is the running list of things to tackle next. Shipped items move to its "Shipped" section with the date.
+- **The [macOS backlog](../apps/macos/BACKLOG.md)** is the running list of things to tackle next. Shipped items move to its "Shipped" section with the date.
 
 ## Writing a new one
 
-If you're using the [superpowers](https://github.com/anthropic-experimental/superpowers) plugin, the `brainstorming` and `writing-plans` skills produce these files naturally. Otherwise, mimic the two files already here for structure — prose-first, YAGNI-aware, explicit about non-goals and test strategy.
+If you're using the [superpowers](https://github.com/anthropic-experimental/superpowers) plugin, the `brainstorming` and `writing-plans` skills produce these files naturally. Otherwise, mimic the linked design and plan for structure — prose-first, YAGNI-aware, explicit about non-goals and test strategy.

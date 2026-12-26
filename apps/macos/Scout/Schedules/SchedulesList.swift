@@ -8,7 +8,8 @@ struct SchedulesList: View {
     let agenda: SchedulesAgenda
     let newDraftSlot: Slot?
     @Binding var selectedSlotKey: String?
-    /// Run-health warnings by schedule (`RunOutcomeDisplay.slotWarnings`).
+    /// Run-health lines by schedule (`RunOutcomeDisplay.slotWarnings`): warnings, and a Skip
+    /// schedule's run skipped because the Mac was asleep, as information.
     var warnings: [String: [RunOutcomeDisplay.SlotWarning]] = [:]
     /// Schedules holding edits that aren't saved yet.
     var unsavedKeys: Set<String> = []

@@ -36,6 +36,7 @@ def cli_mark_done(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Mark a task done (or reopen it with --undo)."""
     from scout.action_items.mark_done import mark_done
 
     if (subject is None) == (by_id is None):
@@ -76,6 +77,7 @@ def cli_snooze(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Snooze a task until a date."""
     from scout.action_items.snooze import snooze
 
     if (subject is None) == (by_id is None):
@@ -122,6 +124,7 @@ def cli_add_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Add a comment beneath a task."""
     from scout.action_items.add_comment import add_comment
 
     if (subject is None) == (by_id is None):
@@ -154,6 +157,7 @@ def cli_delete_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Delete a comment from a task."""
     from scout.action_items.delete_comment import delete_comment
 
     if (subject is None) == (by_id is None):
@@ -193,6 +197,7 @@ def cli_edit_comment(
         help="Daily markdown file (default: today). When given, its grandparent is the data dir.",
     ),
 ) -> None:
+    """Replace the text of a comment on a task."""
     from scout.action_items.edit_comment import edit_comment
 
     if (subject is None) == (by_id is None):
@@ -225,6 +230,7 @@ def cli_edit_comment(
 def cli_render(
     path: Path | None = typer.Argument(None),
 ) -> None:
+    """Render a daily action-items file as the HTML dashboard."""
     from scout import paths
     from scout.action_items.render import render
 
@@ -364,16 +370,26 @@ def cli_set_actual(
 def cli_list(
     path: Path | None = typer.Argument(None),
     include_done: bool = typer.Option(False, "--include-done"),
-    priority: str | None = typer.Option(None, "--priority"),
+    priority: str | None = typer.Option(
+        None, "--priority", help="Only items of this priority: high, medium, low, or its emoji (🔴 🟡 🟢)."
+    ),
     section: str | None = typer.Option(None, "--section"),
     json_out: bool = typer.Option(False, "--json"),
     with_plan: bool = typer.Option(False, "--with-plan", help="With --json: add each item's estimate/block/actual."),
 ) -> None:
+    """List the tasks in a daily file, as text or JSON."""
     from scout import paths
-    from scout.action_items.list import format_items, list_items
+    from scout.action_items.list import PRIORITY_ALIASES, format_items, list_items
 
     if with_plan and not json_out:
         raise typer.BadParameter("--with-plan needs --json", param_hint="--with-plan")
+    if priority is not None and priority not in PRIORITY_ALIASES:
+        raise typer.BadParameter(
+            f"unknown priority {priority!r}; expected one of {', '.join(PRIORITY_ALIASES)}",
+            param_hint="--priority",
+        )
+    if path is not None and not path.exists():
+        raise ActionItemError(f"list: file not found: {path}")
     target = path or paths.action_items_daily_path()
     items = list_items(target, include_done=include_done, priority=priority, section=section)
     if json_out:
@@ -443,8 +459,12 @@ def cli_materialize(
     banner, so no session or app surface ever renders a missing/stub list.
     Deterministic and idempotent — a no-op when the file already exists.
     Runner preambles call this before every session (Pattern #110 backstop).
+
+    First, on every call, daily files dated more than 7 days before the day
+    move into `action-items/archive/` (the action-items phase's Step 0). A
+    name the archive already holds stays where it is: nothing is overwritten.
     """
-    from scout.action_items.materialize import materialize
+    from scout.action_items.materialize import archive_old_daily_files, materialize, target_day
 
     target_date: _dt.date | None = None
     if date is not None:
@@ -453,6 +473,18 @@ def cli_materialize(
         except ValueError as e:
             raise ActionItemError(f"--date: invalid date {date!r}") from e
 
+    # The archive counts back from the real today (or the eval's pinned day), never from a later
+    # --date: a future --date must not sweep this week's files into archive/.
+    today = target_day(data_dir)[0]
+    archived = archive_old_daily_files(data_dir, min(target_date, today) if target_date else today)
+    for name in archived.moved:
+        sys.stdout.write(f"materialize: archived action-items/{name} -> action-items/archive/{name}\n")
+    for name in archived.kept:
+        sys.stderr.write(
+            f"materialize: left action-items/{name} in place: archive/ already has one, or it would not move\n"
+        )
+    if archived.error:
+        sys.stderr.write(f"materialize: archiving old daily files failed: {archived.error}\n")
     created = materialize(data_dir=data_dir, date=target_date)
     if created is None:
         sys.stdout.write("materialize: nothing to do (daily file exists or no prior file within 7 days)\n")
@@ -707,7 +739,8 @@ def cli_check_continuity(
 
     Counts the unique open `[#TAG]` rows in today's file plus the working
     backlog.md against the latest earlier daily file plus the committed
-    backlog, less the rows closed today and those auto-archived today, and
+    backlog, less the rows closed today (open before, checked today) and
+    those auto-archived today, and
     lists the ids open before but not now, for the dropoff audit. Run it
     before committing. Exit codes: 0 = the count holds, 1 = it dropped
     (expand the collapsed items), 2 = cannot check.
@@ -1179,6 +1212,49 @@ def _list_long_titles(name: str, day: str, data_dir: Path | None, json_out: bool
             f"  [#{t.tag}] {t.chars} chars · {t.section or '-'} · {'carried' if t.carried else 'new'}"
             f" · unchanged since {t.last_changed} · archives {t.archive_due} if untouched\n"
         )
+
+
+@app.command("precommit")
+def cli_precommit(
+    date: str | None = typer.Option(
+        None, "--date", help="Day whose file to check, YYYY-MM-DD (default: today in the configured timezone)."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
+    context: Path | None = typer.Option(
+        None, "--context", help="Pre-fetched context (default: <vault>/.scout-cache/session-context.json)."
+    ),
+    mode: str | None = typer.Option(
+        None,
+        "--mode",
+        envvar="SCOUT_MODE",
+        help="This run's mode (default: $SCOUT_MODE). A weekend-briefing skips the Linear and Slack checks.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
+) -> None:
+    """Run every pre-commit check on today's action items, in order, and list what passed and failed.
+
+    In order: tags (every task line has a [#TAG], none on two open tasks),
+    checked-rows (checked rows only in ✅ Recently Completed), layout (the fixed
+    sections in order, 🪵 Run notes last with at most 3 runs), parents (an open
+    parent has two or more open children, no Action:), check-continuity,
+    check-review-requests, check-tier-ceiling, check-demotion, check-titles,
+    check-linear-delta (Linear connected) and check-red-polls (Slack connected),
+    both skipped on a weekend-briefing, and check-size (a warning). A failing
+    check's own findings and fix instructions are printed under it. Run it
+    before committing a briefing or consolidation. Exit codes: 0 = all passed,
+    1 = some failed (fix them, run it again), 2 = none failed but some warned
+    or could not run (add the 🪵 Run notes lines it prints, then commit).
+    """
+    from scout.action_items.precommit import render, run_precommit
+
+    day = _check_day("precommit", date, data_dir)
+    report = run_precommit(data_dir=data_dir, day=day, context=context, mode=mode or None)
+    if json_out:
+        sys.stdout.write(_json.dumps(report.to_json(), ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write(render(report))
+    if report.exit_code:
+        raise typer.Exit(code=report.exit_code)
 
 
 @app.command("retitle")

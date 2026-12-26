@@ -7,7 +7,10 @@ Three layers, built fresh for every sample:
 2. the hand-written base overlay in ``tests/eval/vault/``;
 3. the scenario's own ``vault/`` overlay;
 4. the scenario's ``brain/<KIND>.md``, appended to that built brain file (a
-   vault-local brain edit, such as a Telegram copy of the wrap);
+   vault-local brain edit, such as a Telegram copy of the wrap). With
+   ``brain_files`` (``eval run --brain-file``), a named brain file (a vault's
+   actual ``SKILL.md``, say) replaces the built one first, so a scenario runs
+   against the brain a mature install follows rather than the assembled one (#929);
 5. the scenario's ``scout-config.add.yaml``, top-level keys added to the vault's
    ``scout-config.yaml`` (a key it already has is an error). Such a scenario also gets the
    kb-lint pre-commit hook, installed after the fixture commit, so its ``kb_lint`` rules
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +32,7 @@ from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 import scout
+from scout.repo_research import HISTORY_CACHE_REL
 from scout.scripts.bootstrap import BootstrapConfig, install
 
 from .arms import ArmSpec, apply_arm
@@ -96,6 +101,60 @@ def _append_brain(src: Path, dest: Path, today: date) -> None:
         target.write_text(target.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + text, encoding="utf-8")
 
 
+BRAIN_NAMES = ("SKILL.md", "DREAMING.md", "RESEARCH.md", "RESPOND.md")
+_BASE_DIR_RE = re.compile(r"^\*\*BASE_DIR:\*\* `([^`\n]+)`", re.MULTILINE)
+
+
+def parse_brain_files(values: list[str] | None) -> dict[str, Path]:
+    """``--brain-file`` values (``PATH``, or ``NAME=PATH`` when the file isn't named like a brain file) →
+    {brain file name: path}. Raises ValueError for an unknown name, a missing file or a name given twice."""
+    out: dict[str, Path] = {}
+    for value in values or []:
+        name, sep, path_text = value.partition("=")
+        if not sep:
+            name, path_text = Path(value).name, value
+        name = name if name.endswith(".md") else f"{name}.md"
+        name = name.upper().removesuffix(".MD") + ".md"
+        if name not in BRAIN_NAMES:
+            raise ValueError(
+                f"--brain-file {value}: say which brain file it stands for (e.g. SKILL.md={path_text}); "
+                f"one of {', '.join(BRAIN_NAMES)}"
+            )
+        path = Path(path_text).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"--brain-file {value}: no such file")
+        if name in out:
+            raise ValueError(f"--brain-file names {name} twice")
+        out[name] = path
+    return out
+
+
+def use_brain_file(dest: Path, name: str, src: Path) -> None:
+    """Put ``src`` in place of the fixture vault's built ``name``. Its ``**BASE_DIR:**`` folder (the vault it came
+    from) is rewritten to the fixture vault wherever it appears as a whole path (itself, or under the home folder
+    as ``~/…``, ``$HOME/…`` or ``${HOME}/…``), so the session works in the fixture and never in the vault the file
+    came from."""
+    text = src.read_text(encoding="utf-8")
+    m = _BASE_DIR_RE.search(text)
+    if m is None:
+        raise ValueError(f"--brain-file {src}: no **BASE_DIR:** line, so its vault paths can't be rewritten")
+    source_vault = m.group(1).rstrip("/")
+    if not source_vault.startswith("/") or len(source_vault) < 2:
+        raise ValueError(f"--brain-file {src}: its BASE_DIR {source_vault!r} isn't an absolute folder")
+    forms = [re.escape(source_vault)]
+    home = str(Path.home()).rstrip("/")
+    if source_vault.startswith(home + "/"):  # the same folder written as ~/…, $HOME/… or ${HOME}/…
+        rest = re.escape(source_vault[len(home) :])
+        forms += [f"~{rest}", rf"\$HOME{rest}", rf"\$\{{HOME\}}{rest}"]
+    # Whole paths only: not the tail of a longer one, and not a sibling folder that starts the same (<vault>-other).
+    spelled = re.compile(rf"(?<![\w.~$/-])(?:{'|'.join(forms)})(?![\w.-])")
+    text = spelled.sub(lambda _m: str(dest), text)
+    from scout import layout
+
+    # Where this vault keeps its brain files: scout/brain/ on layout v2, the root before.
+    (dest / layout.for_vault(dest).brain(name.removesuffix(".md"))).write_text(text, encoding="utf-8")
+
+
 def _git_env(today: date) -> dict[str, str]:
     """Fixed identity and config, and no inherited GIT_* (a hook's GIT_DIR would redirect the commit)."""
     stamp = f"{today.isoformat()}T06:00:00+00:00"
@@ -128,9 +187,11 @@ def build_vault(
     checkout: Checkout | None = None,
     scheduler_tick: datetime | None = None,
     arm_spec: ArmSpec | None = None,
+    brain_files: dict[str, Path] | None = None,
 ) -> Path:
     """Build the fixture vault. ``checkout`` (a comparison's base arm) installs from that
-    checkout's own engine and phases instead of this one's."""
+    checkout's own engine and phases instead of this one's. ``brain_files`` ({``SKILL.md``: path})
+    replace built brain files (see :func:`use_brain_file`)."""
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"eval vault destination is not empty: {dest}")
     inputs = {
@@ -144,6 +205,8 @@ def build_vault(
         _install_from(checkout, dest, connectors, inputs)
     else:
         _install_here(dest, connectors, inputs, today)
+    for name, src in sorted((brain_files or {}).items()):
+        use_brain_file(dest, name, src)
     _overlay(BASE_OVERLAY, dest, today)
     if scenario_dir is not None and (scenario_dir / "vault").is_dir():
         _overlay(scenario_dir / "vault", dest, today)
@@ -166,6 +229,8 @@ def build_vault(
     # Install makes its own repo (#433): an undated commit and a kb-lint hook. Drop it, so
     # the fixture's history is the one dated commit below, the same for every checkout arm.
     shutil.rmtree(dest / ".git", ignore_errors=True)
+    # What install's health check cached about that repository's history goes with it.
+    (dest / HISTORY_CACHE_REL).unlink(missing_ok=True)
     _git(dest, env, "init", "-q", "-b", "main")
     # No detached auto-maintenance: its .git/maintenance.lock outlives the commit and races a caller's rmtree.
     _git(dest, env, "config", "maintenance.auto", "false")

@@ -1,5 +1,11 @@
 # Scout architecture — C4 model
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 C4 diagrams for the Scout plugin and engine, as of plugin version 0.9.0. The
 diagrams are Mermaid source in these markdown files, so GitHub renders them
 inline and any change is a reviewable diff.

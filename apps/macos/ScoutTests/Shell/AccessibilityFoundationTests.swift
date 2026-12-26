@@ -95,8 +95,10 @@ struct AccessibilityFoundationTests {
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's two page groups, in the order it draws them.
-        for (index, item) in SidebarItem.allCases.enumerated() {
+        // Down the sidebar, both groups counted, in the order it draws them.
+        let drawn = SidebarItem.groups.flatMap(\.items)
+        #expect(drawn == SidebarItem.allCases)
+        for (index, item) in drawn.enumerated() {
             #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is row \(index + 1)")
         }
         // Settings isn't a page: it is the ⌘, window only (UI audit #10).
@@ -142,7 +144,6 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.lab.goShortcutKey == "4")
         #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
         #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
-        #expect(SidebarItem.lab.statusLabel == "lab")
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {
             switch item {
