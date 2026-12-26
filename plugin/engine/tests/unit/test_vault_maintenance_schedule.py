@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -693,10 +694,16 @@ def test_the_tick_spawns_maintenance_detached_with_its_output_logged(
 
 
 def _tick(vault: Path, now: datetime, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """One whole tick at ``now``; returns the argv of every process it started."""
+    """One whole tick at ``now``; returns the argv of every process it started. The git it asks along the way runs."""
     spawned: list[list[str]] = []
+    real_popen = subprocess.Popen
 
     class FakePopen:
+        def __new__(cls, argv: list[str], **kw: Any) -> Any:
+            if Path(str(argv[0])).name == "git":
+                return real_popen(argv, **kw)
+            return super().__new__(cls)
+
         def __init__(self, argv: list[str], **_kw: object) -> None:
             spawned.append([str(a) for a in argv])
             self.pid = 4000 + len(spawned)

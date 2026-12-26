@@ -1,0 +1,1 @@
+- Scheduled runs can't read the macOS system log. They can still write to it.

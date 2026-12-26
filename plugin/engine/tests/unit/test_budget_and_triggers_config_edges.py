@@ -13,6 +13,7 @@ Two modules, two opposite contracts, both under-covered at the edges:
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -289,10 +290,15 @@ def test_decide_proceeds_when_the_tracker_becomes_unreadable(tmp_path: Path, mon
     silently stop every session."""
     tracker = _tracker(tmp_path / "usage-tracker.jsonl", _row(10, exit_code=1, budget_spent=99.0))
 
-    def boom(*_a: object, **_k: object):
-        raise OSError("permission denied")
+    real = os.open
 
-    monkeypatch.setattr(Path, "open", boom)
+    def boom(path: object, *a: object, **k: object) -> int:
+        # The tracker and its rotated copy are read through scout.jsonl_log, which opens with os.open (#939).
+        if Path(str(path)).name.startswith(tracker.stem):
+            raise PermissionError("permission denied")
+        return real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", boom)
     assert decide(tracker, BudgetConfig(), now=NOW).exit_code == EXIT_PROCEED
 
 

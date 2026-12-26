@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from scout import run_id as run_ids
 from scout import safe_write
 from scout.schedule import check_runner
 from scout.triggers.config import Trigger
@@ -83,10 +84,11 @@ def run(
     # The run reads the vault as the owner's unattended reader (#453, spec §6.2),
     # whatever runner the trigger names (a vault-local one may not export it).
     env["SCOUT_READER"] = "autonomous"
+    run_id = run_ids.for_spawn(env)  # the run's own id (#941)
 
     from scout import layout
 
     if layout.move_in_progress(vault):
         return {"skill": skill, "runner": runner, "pid": None, "skipped": "layout move in progress"}
     pid = spawn([str(vault / layout.for_vault(vault).runner(runner))], env)
-    return {"skill": skill, "runner": runner, "pid": pid, "event_payload_path": str(payload_path)}
+    return {"skill": skill, "runner": runner, "pid": pid, "event_payload_path": str(payload_path), "run_id": run_id}

@@ -102,7 +102,7 @@ def write_fixture(log_dir: Path) -> None:
 @pytest.fixture
 def vault(fake_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (fake_data_dir / "scout-config.yaml").write_text("user:\n  timezone: America/New_York\n", encoding="utf-8")
-    monkeypatch.setattr(chr_mod, "fire_macos_notification", lambda _alerts: None)
+    monkeypatch.setattr(chr_mod, "fire_desktop_notification", lambda _alerts: None)
     write_fixture(fake_data_dir / ".scout-logs")
     return fake_data_dir
 

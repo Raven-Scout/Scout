@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 from scout import run_protection
 from scout.cli import app
 from scout.sandbox import launch
+from tests._gate_probe import write_entry, write_raw
 from tests.unit.test_run_protection_contract import SCHEDULE
 
 runner = CliRunner()
@@ -74,7 +75,7 @@ def _probe(vault: Path, *, ok: bool, unsafe: str = "", at: datetime = NOW - time
         "checked_at": at.isoformat(),
         "unsafe": unsafe,
     }
-    (vault / ".scout-state" / "gate-probe.json").write_text(json.dumps(data), encoding="utf-8")
+    write_entry(vault, data)
 
 
 def _no_precheck(_v, _e):
@@ -329,7 +330,7 @@ def test_runs_skipped_by_the_probe_say_it_once(vault: Path, env: dict[str, str])
 
 
 def test_a_corrupt_probe_cache_reads_as_not_checked(vault: Path, env: dict[str, str]) -> None:
-    (vault / ".scout-state" / "gate-probe.json").write_text("{nope", encoding="utf-8")
+    write_raw("{nope")
     assert _report(vault, env)["gate_probe"]["status"] == "not_checked"
 
 
@@ -385,7 +386,7 @@ def test_text_a_run_can_write_is_shape_checked(vault: Path, env: dict[str, str])
         "checked_at": (NOW - timedelta(hours=1)).isoformat(),
         "unsafe": "",
     }
-    (vault / ".scout-state" / "gate-probe.json").write_text(json.dumps(probe), encoding="utf-8")
+    write_entry(vault, probe)
     _ledger(
         vault,
         {

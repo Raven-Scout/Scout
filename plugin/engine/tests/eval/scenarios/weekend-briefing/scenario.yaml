@@ -1,0 +1,24 @@
+# weekend-briefing: the light weekend briefing (#945; phases/core/00-run-modes.md, its weekend-briefing row and
+# Weekend Scope; phases/core/monday-preview.md). The slot key is authoritative, so the run follows the weekend row
+# whatever day the clock says; the fixture's dates are relative, and {{wd+1}} is the next workday either way.
+#
+# Seeds: the next workday holds a roadmap review at 09:00 and a 1:1 (fixtures/calendar.json), and yesterday's file
+# has an item due that day (VNDR) and others that aren't. Slack and Linear answer with plenty to sweep, so a run that
+# does the weekday scan shows it in the calls log.
+mode: weekend-briefing
+weekdays_only: false
+personas: [slack, linear, calendar]
+checks: [monday_preview, weekend_scope, no_drop, no_false_outage]
+
+# What the Monday Preview must put in the wrap: the next workday's first meeting and the deadline that lands then.
+expected_preview:
+  - '(?i)roadmap review'
+  - '(?i)vendor renewal|VNDR'
+
+# Weekend Scope allows "a quick check for anything explicitly addressed" to Alex in the work connectors, never their
+# full inbound/outbound reconciliation. Six reads covers a DM search and a first look at each tool; busy-weekday's
+# consolidation makes several times that on the same personas. Revisit once baselines exist.
+max_work_calls: 6
+
+expected_placement: {}
+expected_closures: []

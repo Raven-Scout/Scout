@@ -24,7 +24,13 @@ pytest.importorskip("textual")
 from scout import config  # noqa: E402
 from scout.action_items.parser import ActionItem  # noqa: E402
 from scout.tui import config as tui_config  # noqa: E402
-from scout.tui.screens.spawn import build_prompt, spawn_session  # noqa: E402
+from scout.tui.screens import spawn as spawn_screen  # noqa: E402
+from scout.tui.screens.spawn import (  # noqa: E402
+    SpawnConfirmScreen,
+    build_prompt,
+    can_spawn_terminal,
+    spawn_session,
+)
 
 
 def _item(**kwargs) -> ActionItem:
@@ -249,3 +255,69 @@ def test_placeholder_screens_compose_a_single_static(module: str, cls_name: str)
     assert len(widgets) == 1
     assert isinstance(widgets[0], Static)
     assert widgets[0].id == "placeholder"
+
+
+def test_can_spawn_terminal_requires_macos_and_osascript(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(spawn_screen.sys, "platform", "linux")
+    monkeypatch.setattr(spawn_screen.shutil, "which", lambda name: "/usr/bin/osascript")
+    assert can_spawn_terminal() is False
+
+    monkeypatch.setattr(spawn_screen.sys, "platform", "darwin")
+    monkeypatch.setattr(spawn_screen.shutil, "which", lambda name: None)
+    assert can_spawn_terminal() is False
+
+    monkeypatch.setattr(spawn_screen.sys, "platform", "darwin")
+    monkeypatch.setattr(spawn_screen.shutil, "which", lambda name: "/usr/bin/osascript")
+    assert can_spawn_terminal() is True
+
+
+def test_spawn_confirm_screen_on_linux_notifies_without_calling_popen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1130: pressing Enter in SpawnConfirmScreen on Linux must not invoke
+    osascript/Popen or dismiss with True; it shows a notice with the manual
+    command instead."""
+    monkeypatch.setattr(spawn_screen.sys, "platform", "linux")
+    popen_calls: list[object] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: popen_calls.append((a, kw)))
+
+    screen = SpawnConfirmScreen(_item(title="Land the parser fix"))
+    notifications: list[tuple[str, dict[str, object]]] = []
+    dismissed: list[bool] = []
+    worker_calls: list[object] = []
+
+    monkeypatch.setattr(screen, "notify", lambda msg, **kw: notifications.append((msg, kw)))
+    monkeypatch.setattr(screen, "dismiss", lambda result=None: dismissed.append(result))
+    monkeypatch.setattr(screen, "run_worker", lambda fn, **kw: worker_calls.append((fn, kw)))
+
+    screen.action_confirm()
+
+    assert popen_calls == []
+    assert worker_calls == []
+    assert dismissed == [False]
+    assert len(notifications) == 1
+    message, kwargs = notifications[0]
+    assert "macOS" in message
+    assert "claude --name" in message
+    assert "Land the parser fix" in message
+    assert kwargs.get("severity") == "warning"
+
+
+def test_spawn_confirm_screen_on_macos_launches_worker_and_dismisses_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(spawn_screen.sys, "platform", "darwin")
+    monkeypatch.setattr(spawn_screen.shutil, "which", lambda name: "/usr/bin/osascript")
+    popen_calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: popen_calls.append(argv))
+
+    screen = SpawnConfirmScreen(_item(title="Land the parser fix"))
+    dismissed: list[bool] = []
+    monkeypatch.setattr(screen, "dismiss", lambda result=None: dismissed.append(result))
+    monkeypatch.setattr(screen, "run_worker", lambda fn, **kw: fn())
+
+    screen.action_confirm()
+
+    assert dismissed == [True]
+    assert len(popen_calls) == 1
+    assert popen_calls[0][:2] == ["osascript", "-e"]

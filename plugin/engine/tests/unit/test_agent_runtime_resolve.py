@@ -68,8 +68,8 @@ def test_no_schedule_and_no_config_is_claude_code(tmp_path: Path) -> None:
 
 
 def test_unknown_runtime_in_env_or_config_is_an_error_naming_it(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="SCOUT_AGENT_RUNTIME.*'codex'"):
-        resolve_runtime(_vault(tmp_path), None, environ={"SCOUT_AGENT_RUNTIME": "codex"})
+    with pytest.raises(ConfigError, match="SCOUT_AGENT_RUNTIME.*'grok-build'"):
+        resolve_runtime(_vault(tmp_path), None, environ={"SCOUT_AGENT_RUNTIME": "grok-build"})
     v = _vault(tmp_path / "c", config="agent_runtimes:\n  default: grok\n")
     with pytest.raises(ConfigError, match="agent_runtimes.default.*'grok'"):
         resolve_runtime(v, None, environ={})

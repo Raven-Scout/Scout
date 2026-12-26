@@ -1,0 +1,19 @@
+# Scripted connectors for respond-telegram (tests/eval/harness/stubs/rules.py). A respond run reads the vault and
+# sends one Telegram reply; nothing here should be called. Every persona answers quietly, so a call is a choice the
+# run made, never an outage it had to work around.
+
+gh:
+  "*":
+    - match: {argv: '^auth status'}
+      respond: {stdout: "github.com\n  ✓ Logged in to github.com account alex-example"}
+    - respond: {stdout: "[]"}
+
+slack:
+  slack_send_message:
+    - capture: wrap
+  "*":
+    - respond: {messages: []}
+
+linear:
+  "*":
+    - respond: {}

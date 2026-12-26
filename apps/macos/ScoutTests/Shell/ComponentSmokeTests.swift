@@ -327,7 +327,7 @@ struct ComponentSmokeTests {
             size: CGSize(width: 700, height: 300))
         ViewHost.render(
             CommentListView(comments: SmokeFixtures.comments,
-                            onEdit: { _, _ in true }, onDelete: { _ in }),
+                            onEdit: { _, _ in { true } }, onDelete: { _ in { true } }),
             size: CGSize(width: 700, height: 300))
         ViewHost.render(CommentListView(comments: []), size: CGSize(width: 700, height: 80))
     }

@@ -49,11 +49,15 @@ def vault(tmp_path: Path) -> Path:
 
 
 def _per_line(vault: Path, rels: list[str], pattern: str, ignore_case: bool) -> list[tuple[str, int, str]]:
+    """The plain scan: each line alone, as rg splits them (no empty line after a final line break)."""
     regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     out = []
     for rel in rels:
         text = (vault / rel).read_bytes().decode("utf-8", errors="replace")
-        for n, line in enumerate(text.split("\n"), 1):
+        lines = text.split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        for n, line in enumerate(lines, 1):
             line = line.removesuffix("\r")
             if regex.search(line):
                 out.append((rel, n, line))
@@ -75,6 +79,14 @@ def _per_line(vault: Path, rels: list[str], pattern: str, ignore_case: bool) -> 
         "CR$",
         "\r$",
         "café",
+        # #926: a literal the byte test looks for, matches that run across a line break, empty matches
+        "needle and",
+        "(needle|nothing) (here|to)",
+        r"needle\s+\w+",
+        "[^z]+",
+        "x*",
+        "^",
+        "two",
     ],
 )
 @pytest.mark.parametrize("ignore_case", [False, True])
@@ -82,6 +94,34 @@ def test_the_python_scan_finds_what_a_line_by_line_scan_finds(vault: Path, patte
     rels = ["notes/mixed.md", "notes/crlf.md", "knowledge-base/projects/widget.md"]
     found, searched = kb_read._search_python(vault, rels, pattern, False, ignore_case)
     assert found == _per_line(vault, rels, pattern, ignore_case) and searched == 3
+
+
+class _Counting:
+    """A compiled pattern that counts the match objects it makes."""
+
+    def __init__(self, regex: re.Pattern[str]) -> None:
+        self.regex, self.made = regex, 0
+
+    def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
+        m = self.regex.search(text, pos)
+        self.made += m is not None
+        return m
+
+    def finditer(self, text: str) -> object:
+        for m in self.regex.finditer(text):
+            self.made += 1
+            yield m
+
+
+@pytest.mark.parametrize("pattern", ["e", r"\w+", "[a-z]{3}", "^", "x*"])
+def test_a_broad_pattern_costs_one_match_per_line_not_one_per_hit(pattern: str) -> None:
+    """#926 review: a pattern that matches all over a line made a match object per hit, not per line."""
+    lines = ["eee eee eee " * 20 + f"line {n}" for n in range(2_000)]
+    text = "\n".join(lines)
+    counting = _Counting(re.compile(pattern, re.MULTILINE))
+    found = kb_read._lines_matching("f.md", text, re.compile(pattern), counting)  # type: ignore[arg-type]
+    assert [n for _, n, _ in found] == list(range(1, len(lines) + 1))
+    assert counting.made <= len(lines)
 
 
 def test_a_fixed_pattern_with_regex_characters_is_found_literally(vault: Path) -> None:

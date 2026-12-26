@@ -256,6 +256,10 @@ LEFT_OUT_REASONS = {
 }
 LEFT_OUT_LISTED = 10  # paths a note names; the JSON result has them all
 MAX_PASSES = 6  # removing a line can join a term split across it; re-scan until clean
+# Frontmatter keys no delegate is ever served, whatever they name (#1039 §9.2): a filed agent note's
+# ``subject:`` may name a note hidden from a delegate now or later. Every delegate copy drops them, through
+# redact_lines: the mirror, and the reads :mod:`scout.delegate_view` serves.
+DELEGATE_DROPPED_KEYS = frozenset({"subject"})
 # The agent's guide (#550 V3): Scout's own instructions at the mirror's root, in place of the vault's. A vault's
 # AGENTS.md / CLAUDE.md are for the owner's scheduled runs on the laptop, which write; a delegate only reads.
 GUIDE_PATHS = ("AGENTS.md", "CLAUDE.md")
@@ -859,7 +863,9 @@ def push(vault: Path, remote: str, commit: str, expect: str | None) -> None:
 # ----- policy --------------------------------------------------------------------------------
 
 
-def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) -> tuple[Policy, list[Policy]]:
+def delegate_policy(
+    vault: Path, head: str, delegate: str, blobs: BlobReader, *, live: Policy | None = None
+) -> tuple[Policy, list[Policy]]:
     """The policy this delegate's mirror of ``head`` is built under, and the policies whose Local-Only rules apply.
 
     The stricter of the live ``scout-config.yaml`` and the one committed at
@@ -870,9 +876,12 @@ def delegate_policy(vault: Path, head: str, delegate: str, blobs: BlobReader) ->
     ``profile: owner`` in both counts as both of those. A file under either one's
     ``never`` globs stays out. Its ``delegates`` names this delegate alone, as a
     plain delegate: local-only paths stay home whatever the profile.
+
+    ``live``: the live policy as the caller already loaded it (the owner's grants included), so what it keyed
+    on is what this builds under (:mod:`scout.delegate_view`); else it is loaded here.
     """
     reader = f"delegate:{delegate}"
-    live = load_policy(vault)
+    live = load_policy(vault) if live is None else live
     overlay_gate(live)
     entry = _blob_at(vault, head, paths.VAULT_MARKER)
     if entry is None:
@@ -1063,22 +1072,57 @@ def _yaml_block(lines: Sequence[str], i: int, start: int, end: int) -> range:
     return range(j, stop)
 
 
+def _key_of(line: str) -> str | None:
+    """The key a top-level frontmatter line sets (quotes stripped, case-folded), or None for any other line."""
+    if not line or line[0] in " \t#-[{?" or ":" not in line:
+        return None
+    return line.split(":", 1)[0].strip().strip("'\"").casefold()
+
+
+def _holds_dropped_key(text: str) -> bool:
+    """Whether ``text``'s frontmatter still sets a :data:`DELEGATE_DROPPED_KEYS` key however it is written
+    (a flow mapping, a complex key), or can't be read to tell."""
+    block = classifier_block(text)
+    if block is None:
+        return False
+    joined = "\n".join(block).casefold()
+    # Most notes need no parse: no such word, and no escape that could spell one in a quoted key.
+    if "\\" not in joined and not any(key in joined for key in DELEGATE_DROPPED_KEYS):
+        return False
+    try:
+        data = load_frontmatter_yaml("\n".join(block))
+    except yaml.YAMLError:
+        return any(_key_of(line) in DELEGATE_DROPPED_KEYS for line in block)
+    if not isinstance(data, Mapping):
+        return False
+    return any(str(k).strip().casefold() in DELEGATE_DROPPED_KEYS for k in data)
+
+
 def redact_lines(
     text: str, scanner: Scanner | PrivateTerms, *, markdown: bool, rel: str = ""
 ) -> tuple[str, int] | None:
     """``text`` without the lines that name a hidden file, and how many lines went.
 
-    None when it can't be made clean in :data:`MAX_PASSES` passes.
+    A note also loses every top-level frontmatter key no delegate is served (:data:`DELEGATE_DROPPED_KEYS`),
+    with the lines under it. None when it can't be made clean in :data:`MAX_PASSES` passes, or when such a
+    key is set in a form a line can't remove (a flow mapping).
     """
     scan = scanner if isinstance(scanner, Scanner) else Scanner(scanner)
     lines = text.split("\n")
     fm_end = _frontmatter_end(lines) if markdown else None
     gone: set[int] = set()
+    if fm_end is not None:
+        for i in range(1, fm_end):
+            if _key_of(lines[i]) in DELEGATE_DROPPED_KEYS:
+                gone.update(_yaml_block(lines, i, 1, fm_end))
     for _ in range(MAX_PASSES):
         kept = [i for i in range(len(lines)) if i not in gone]
         hits = scan.lines("\n".join(lines[i] for i in kept), rel)
         if not hits:
-            return "\n".join(lines[i] for i in kept), len(gone)
+            out = "\n".join(lines[i] for i in kept)
+            if markdown and _holds_dropped_key(out):
+                return None
+            return out, len(gone)
         for n in hits:
             i = kept[n - 1]
             if fm_end is not None and 0 < i < fm_end:
@@ -1505,8 +1549,8 @@ def _privacy_only(rules: LocalOnlyRules) -> bool:
     return rules.outside_sync_only(paths.VAULT_MARKER)
 
 
-def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader) -> Visibility:
-    policy, policies = delegate_policy(vault, head, delegate, blobs)
+def visibility(vault: Path, head: str, delegate: str, blobs: BlobReader, *, live: Policy | None = None) -> Visibility:
+    policy, policies = delegate_policy(vault, head, delegate, blobs, live=live)
     rules = LocalOnlyRules.build(policies, ())
     if policy.delegates[0].ignore_sync_only:  # the upload allowlist is for Agnes: this agent sees past it
         rules = dataclasses.replace(rules, sync_only=())
@@ -1752,14 +1796,20 @@ class ScanMemo:
 
 
 def plan(
-    vault: Path, head: str, delegate: str, blobs: BlobReader, *, memo: ScanMemo | None = None
+    vault: Path,
+    head: str,
+    delegate: str,
+    blobs: BlobReader,
+    *,
+    memo: ScanMemo | None = None,
+    live: Policy | None = None,
 ) -> tuple[Plan, Policy, LocalOnlyRules, Scanner]:
     """The mirror of vault commit ``head`` for ``delegate``, and what it was redacted against. Reads only.
 
     With ``memo``, a file whose path and blob were scanned under the same
-    fingerprint reuses that result instead of being scanned again.
+    fingerprint reuses that result instead of being scanned again. ``live``: :func:`delegate_policy`'s.
     """
-    seen = visibility(vault, head, delegate, blobs)
+    seen = visibility(vault, head, delegate, blobs, live=live)
     policy, rules = seen.policy, seen.rules
     out = Plan(delegate=delegate, hidden_paths=set(seen.hidden), vault=_vault_mark(vault))
     out.agent_files = sorted(seen.agent_files)

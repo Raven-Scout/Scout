@@ -175,9 +175,11 @@ def test_a_hung_claude_whose_log_keeps_moving_is_reaped(vault: Path, holders: li
     log = _run_log(vault, holder)
     _wait_for(lambda: (vault / "claude-pids").exists(), "the holder's claude")
     _wait_for(lambda: (_beat(vault) or rp.Heartbeat(1, 0, 0, 1, "")).stalled_s >= 4, "the stall to pass 4 s", 30)
-    size = log.stat().st_size
+    size, since = log.stat().st_size, time.time()
     _wait_for(lambda: log.stat().st_size > size, "the keepalive to write the run log")
-    assert time.time() - log.stat().st_mtime < 2, "the run log moves while claude is hung"
+    # Written while claude was hung: after the wait began (a second's slack for a coarse mtime), not "under 2 s
+    # ago", which a loaded runner's scheduling alone can break.
+    assert log.stat().st_mtime >= since - 1, "the run log moves while claude is hung"
 
     # Run health calls it stuck on the reaper's ceiling: the same line, the same number.
     (finding,) = health.progress_findings(vault, now=datetime.now(UTC), env={"SCOUT_LOCK_MAX_AGE_SECS": "3"})

@@ -34,7 +34,7 @@ scout/scripts/scoutctl changes due --json
 
 **Never run the owner-only commands** `approve`, `reject`, `undo`, `wrong`, `auto-rollback` or `calibrated` (`scoutctl changes <command>`): they are {{USER_NAME}}'s decisions, and they exit 2 in a run anyway.
 
-**Engine back-port reminder (every run).** An applied proposal or governance patch to `scout/brain/SKILL.md`, `scout/brain/DREAMING.md` or `scout/brain/RESEARCH.md` edits only the vault brain; the rule must also land in the engine's `phases/`, or the next `/scout-update` re-render sidecars it. Scan `scout/records/dreaming-proposals.md` (`Applied` entries) and `governance-pending/applied/` for applied changes whose back-port isn't merged; if any are owed, put a standing reminder in the wrap (and carry it as an action item):
+**Engine back-port reminder (every run).** A rule in `phases.local/` survives every `/scout-update`, but one applied to `scout/brain/SKILL.md`, `scout/brain/DREAMING.md` or `scout/brain/RESEARCH.md` directly edits only the vault brain: it must also land in the engine's `phases/` (or move to `phases.local/`), or the next `/scout-update` re-render sidecars it. Scan `scout/records/dreaming-proposals.md` (`Applied` entries) and `governance-pending/applied/` for applied changes whose back-port isn't merged; if any are owed, put a standing reminder in the wrap (and carry it as an action item):
 
 > ⚠️ Engine back-port owed: N applied change(s) not yet merged into the engine `phases/` — run `scoutctl phases backport` (dry-run first), then `--apply --plugin-root` into a clone under `~/.scout-worktrees/`, review the diff, and open a PR. **Never auto-run it** — it writes the shared/distributable engine, so it stays operator-triggered.
 

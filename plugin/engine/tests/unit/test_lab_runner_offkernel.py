@@ -5,7 +5,7 @@ wherever ``sandbox-exec`` doesn't exist: the ubuntu legs. These run the runner's
 the same :func:`scout.lab.runner.run_experiment`: the gate, the polls, the kill path, the run log, the meter and
 every way a run is refused. The stand-ins hold nothing in a sandbox, so a test here never claims a denial.
 
-- The stand-in ``sandbox-exec`` (``profile.SANDBOX_EXEC`` is pointed at it) checks it was given ``-f <profile>``,
+- The stand-in ``sandbox-exec`` (``backend.current`` is pointed at it) checks it was given ``-f <profile>``,
   records its pid (the script's, since everything after it ``exec``s) and ``exec``s the rest of its argv.
 - The stand-in probe calls a process "this run's sandbox" when its process group is one of those pids: only
   processes the test itself started, so the runner's freeze-and-kill sweep never reaches anything else.
@@ -28,7 +28,7 @@ import pytest
 
 from scout.errors import LabError
 from scout.lab import paths, runner, sandbox
-from scout.sandbox import profile
+from scout.sandbox import backend, profile
 from tests.unit import lab_runner_helpers as h
 
 MIB = 1 << 20
@@ -110,7 +110,8 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Kernel:
     bin_dir = tmp_path / "fakebin"
     bin_dir.mkdir()
     monkeypatch.setattr(profile, "available", lambda: True)
-    monkeypatch.setattr(profile, "SANDBOX_EXEC", _stand_in(bin_dir / "sandbox-exec", kernel.leaders))
+    stand_in = _stand_in(bin_dir / "sandbox-exec", kernel.leaders)
+    monkeypatch.setattr(backend, "current", lambda: backend.SandboxExec(stand_in))
     monkeypatch.setattr(runner, "_nproc_limit", lambda _max: _nproc())  # the real count is tested on its own
     monkeypatch.setattr(runner.sandbox, "SandboxProbe", lambda: _Probe(kernel))
     monkeypatch.setattr(runner.sandbox, "OpenFiles", lambda max_fds=1024: _OpenFiles(kernel, max_fds))
@@ -297,7 +298,7 @@ def test_a_sandbox_exec_that_rejects_the_profile_is_an_error(
     tmp_path: Path, fake: _Kernel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rejecting = _stand_in(tmp_path / "rejecting", fake.leaders, 'echo "sandbox-exec: bad profile" >&2; exit 65\n')
-    monkeypatch.setattr(profile, "SANDBOX_EXEC", rejecting)
+    monkeypatch.setattr(backend, "current", lambda: backend.SandboxExec(rejecting))
     vault = h.make_vault(tmp_path)
     with pytest.raises(LabError, match=r"could not apply the experiment profile \(exit 65\)"):
         h.run(vault, tmp_path, "echo ran > ran.txt")

@@ -291,9 +291,8 @@ ALLOWED = [
     "PATH=tmp:$PATH; for f in a b; do echo $f; done",
     "PATH=tmp:$PATH /bin/ls",
     "PATH=tmp:$PATH; f() { echo hi; }; f",
-    # the table, pointed at a system program or only cleared
+    # the table only cleared (a name bound even to a system program is refused: test_kb_read_gate_hash_bindings)
     "hash -r; ls",
-    "hash c=/bin/cat; c docs/a.md",
     "rehash; ls",
     # emulate with code that does nothing a run may not
     "emulate sh -c 'echo hi'",
@@ -301,7 +300,6 @@ ALLOWED = [
     "(( PATH == 1 )) && ls",
     "env -P /usr/bin /bin/ls docs",
     "env -P /bin ls docs",
-    "hash -p /bin/cat -- c; c docs/a.md",
     # round 3 of #879: the twins of its findings
     "echo PATH = x; ls",
     "x=abc; echo ${x:1}; ls",
@@ -347,7 +345,7 @@ ALLOWED = [
     "x=$(git rev-parse HEAD); echo ${x:0:7}; git log -1",
     'out=$(grep -c x a.md); [ "$out" -eq 0 ] && echo none; ls',
     "for i in $(seq 1 3); do echo $((i * 2)); done; ls",
-    'read x; n=$((n+1)); grep -c "$x" notes.txt',
+    'read x; n=$((n+1)); grep -c -e "$x" notes.txt',  # a read word is a pattern only after -e
     # `grep -n … | cut -d: -f1` prints line numbers (the #879 replay's midday runs), single and doubled
     "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; ls",
     "F=action-items/today.md; L=$(grep -n 'Waiting' $F | cut -d: -f1); sed -n \"${L},$((L+20))p\" $F; "

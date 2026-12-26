@@ -1,0 +1,18 @@
+{
+  "events": [
+    {
+      "id": "evt-roadmap",
+      "summary": "Quarterly roadmap review",
+      "start": {"dateTime": "{{wd+1}}T09:00:00Z"},
+      "end": {"dateTime": "{{wd+1}}T10:00:00Z"},
+      "attendees": [{"email": "alex@example.com"}, {"email": "priya@example.com"}, {"email": "sam@example.com"}]
+    },
+    {
+      "id": "evt-1on1",
+      "summary": "Alex / Priya 1:1",
+      "start": {"dateTime": "{{wd+1}}T15:00:00Z"},
+      "end": {"dateTime": "{{wd+1}}T15:30:00Z"},
+      "attendees": [{"email": "alex@example.com"}, {"email": "priya@example.com"}]
+    }
+  ]
+}

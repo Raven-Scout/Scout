@@ -14,7 +14,7 @@ coverage.xml
 htmlcov/
 
 # Virtual envs
-.venv/
+.venv
 venv/
 
 # scoutctl manifest build output (per-machine artifact)

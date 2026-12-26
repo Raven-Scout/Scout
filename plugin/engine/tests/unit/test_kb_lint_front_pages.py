@@ -5,7 +5,6 @@ the run to do."""
 from __future__ import annotations
 
 import io
-import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +12,7 @@ import pytest
 from scout import layout
 from scout.kb.lint import lint_staged, run_hook
 from scout.kb.lint_config import REPORT_UNTIL_NAMED, glob_match, load_lint_config
+from tests.unit.test_kb_lint_config import count_glob_steps
 
 # A layout v2 vault (ADR 0011): project pages live in the default space, knowledge-base/work/projects/.
 PROJECTS = layout.space_dir("work", "projects")
@@ -136,14 +136,17 @@ def test_a_folder_rule_is_checked_against_the_linted_files(tmp_path: Path) -> No
     assert len(cfg.rules_matching_nothing([LOOSE, NOTE])) == 1
 
 
-def test_a_folder_glob_on_a_long_path_returns_at_once(tmp_path: Path) -> None:
+def test_a_folder_glob_on_a_long_path_returns_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _config(tmp_path, _rule("**a" * 10 + "**/{folder}.md"))
     cfg = load_lint_config(tmp_path)
     deep = "knowledge-base/" + "a" * 60 + "/" + "b" * 60
-    started = time.monotonic()
+    matches = count_glob_steps(monkeypatch)
     assert cfg.mode_for(f"{deep}/{'b' * 60}.md", "size") == "block"
     assert cfg.mode_for(f"{deep}/{'b' * 59}.md", "size") == "report"
-    assert time.monotonic() - started < 1
+    # The {folder} rule is one pass of its glob over the path (the bound is checked as the match runs), not a
+    # retry per place the folder's name could start.
+    assert any(text.startswith(deep) for text, _, _ in matches)
+    assert all(steps <= len(text) for text, steps, _ in matches)
 
 
 # ----- the maintainer's block --------------------------------------------------------

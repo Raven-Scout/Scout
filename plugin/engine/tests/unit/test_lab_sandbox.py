@@ -21,7 +21,7 @@ import pytest
 from scout.errors import LabError
 from scout.kb import privacy
 from scout.lab import paths, runner, sandbox
-from scout.sandbox import profile
+from scout.sandbox import backend, profile
 from tests.unit import lab_runner_helpers as h
 
 kernel = pytest.mark.skipif(not profile.available(), reason="needs sandbox-exec")
@@ -733,7 +733,7 @@ def test_the_own_folder_allow_back_beats_a_covering_deny_but_not_the_seals(tmp_p
     sb.write_text(text, "utf-8")
 
     def cat(path: Path) -> subprocess.CompletedProcess[str]:
-        argv = [str(profile.SANDBOX_EXEC), "-f", str(sb), "/bin/cat", str(path)]
+        argv = [str(backend.SANDBOX_EXEC), "-f", str(sb), "/bin/cat", str(path)]
         return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
 
     own = cat(exp / "in.csv")

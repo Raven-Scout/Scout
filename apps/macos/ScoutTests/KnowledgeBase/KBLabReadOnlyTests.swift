@@ -5,9 +5,8 @@ import Testing
 
 /// Lab pages (`knowledge-base/lab/`) are read-only in the Knowledge Base: the
 /// Lab tab changes them, through the engine. The writer refuses every change
-/// to one before touching it, a rename elsewhere leaves the links in them as
-/// written, no draft is kept for one, and the editor shows a notice in place
-/// of its edit controls (`KBLabPages`).
+/// to one before touching it, and the reader shows a notice instead of taking
+/// comments or fixes (`KBLabPages`).
 @Suite("KB — Lab pages are read-only")
 struct KBLabReadOnlyWriterTests {
 
@@ -38,7 +37,7 @@ struct KBLabReadOnlyWriterTests {
 
     private func bytes(_ url: URL) throws -> Data { try Data(contentsOf: url) }
 
-    @Test("an edit, a delete and a rename of a Lab page are refused, and its bytes stay as they were")
+    @Test("an edit of a Lab page is refused, and its bytes stay as they were")
     func labPageRefused() async throws {
         let root = try makeVault(); defer { try? FileManager.default.removeItem(at: root) }
         let lab = root.appendingPathComponent("knowledge-base/lab/x/x.md")
@@ -49,35 +48,8 @@ struct KBLabReadOnlyWriterTests {
         await #expect(throws: KBWriterError.labPage("x.md")) {
             try await writer.save(fileURL: lab, contents: "# Thread x\n", baselineContents: Self.page, label: "x")
         }
-        await #expect(throws: KBWriterError.labPage("x.md")) {
-            try await writer.delete(fileURL: lab, label: "x")
-        }
-        await #expect(throws: KBWriterError.labPage("x.md")) {
-            try await writer.renameUpdatingLinks(fileURL: lab, to: "y", links: nil)
-        }
-        await #expect(throws: KBWriterError.labPage("x.md")) {
-            try await writer.rename(fileURL: lab, to: "y")
-        }
         #expect(try bytes(lab) == before)
-        #expect(!FileManager.default.fileExists(atPath: lab.deletingLastPathComponent().appendingPathComponent("y.md").path))
         #expect(git.all.isEmpty)
-    }
-
-    @Test("the Lab folder itself can't be deleted or renamed, and no note is created in it")
-    func labFolderRefused() async throws {
-        let root = try makeVault(); defer { try? FileManager.default.removeItem(at: root) }
-        let kb = root.appendingPathComponent("knowledge-base")
-        let labFolder = kb.appendingPathComponent("lab")
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: root, gitService: nil)
-
-        await #expect(throws: KBWriterError.labPage("lab")) { try await writer.delete(fileURL: labFolder, label: "lab") }
-        await #expect(throws: KBWriterError.labPage("lab")) { try await writer.rename(fileURL: labFolder, to: "lab-old") }
-        await #expect(throws: KBWriterError.labPage("x")) {
-            try await writer.createFile(in: labFolder.appendingPathComponent("x"), name: "notes", initialContents: "# notes\n")
-        }
-        #expect(FileManager.default.fileExists(atPath: labFolder.appendingPathComponent("x/x.md").path))
-        #expect(!FileManager.default.fileExists(atPath: kb.appendingPathComponent("lab-old").path))
-        #expect(!FileManager.default.fileExists(atPath: labFolder.appendingPathComponent("x/notes.md").path))
     }
 
     @Test("a differently cased path is still the Lab")
@@ -106,7 +78,7 @@ struct KBLabReadOnlyWriterTests {
         #expect(try String(contentsOf: lab, encoding: .utf8) == Self.page)
     }
 
-    @Test("a page outside the Lab is still saved, renamed and deleted")
+    @Test("a page outside the Lab is still saved")
     func otherPagesStillEditable() async throws {
         let root = try makeVault(); defer { try? FileManager.default.removeItem(at: root) }
         let kb = root.appendingPathComponent("knowledge-base")
@@ -116,44 +88,11 @@ struct KBLabReadOnlyWriterTests {
 
         try await writer.save(fileURL: alex, contents: "# Alex\n\nLeads the team.\n", baselineContents: "# Alex\n", label: "alex")
         #expect(try String(contentsOf: alex, encoding: .utf8) == "# Alex\n\nLeads the team.\n")
-        let moved = try await writer.rename(fileURL: alex, to: "alexandra")
-        #expect(moved.lastPathComponent == "alexandra.md")
-        try await writer.delete(fileURL: moved, label: "alexandra")
-        #expect(!FileManager.default.fileExists(atPath: moved.path))
         // A note named "lab" outside the Lab folder is an ordinary note.
-        let labNote = try await writer.createFile(in: kb, name: "lab", initialContents: "# lab\n")
-        #expect(labNote.lastPathComponent == "lab.md")
-        #expect(git.all.count == 4)
-    }
-
-    @MainActor
-    @Test("a rename elsewhere leaves the links inside Lab pages as written, and says so")
-    func renameSkipsLabLinks() async throws {
-        let root = try makeVault(); defer { try? FileManager.default.removeItem(at: root) }
-        let kb = root.appendingPathComponent("knowledge-base")
-        let lab = kb.appendingPathComponent("lab/x/x.md")
-        let service = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS(), drafts: KBDraftStore())
-        await service.reparseAndWait()
-        let plan = KBRenameLinkPlan.make(renaming: "knowledge-base/people/alex.md", index: service.index,
-                                         scoutDirectory: service.scoutDirectory, drafts: service.drafts)
-        #expect(plan.labPages == ["knowledge-base/lab/x/x.md"])
-        #expect(plan.notes.map(\.lastPathComponent) == ["hub.md"])
-
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: root, gitService: nil)
-        let result = try await writer.renameUpdatingLinks(
-            fileURL: kb.appendingPathComponent("people/alex.md"), to: "alexandra", links: plan)
-        #expect(result.links.skipped == [.init(path: "knowledge-base/lab/x/x.md", reason: .labPage)])
-        #expect(result.links.notesUpdated == 1)
-        #expect(try String(contentsOf: kb.appendingPathComponent("hub.md"), encoding: .utf8) == "Owner: [[alexandra]].\n")
-        #expect(try String(contentsOf: lab, encoding: .utf8) == Self.page)
-
-        // A plan that lists a Lab page among the notes to update (made
-        // elsewhere) still never writes it.
-        let forced = KBRenameLinkPlan(index: service.index, oldPath: "knowledge-base/people/alexandra.md",
-                                      notes: [lab], skipped: [])
-        let again = try await writer.renameUpdatingLinks(fileURL: result.url, to: "alex", links: forced)
-        #expect(again.links.skipped == [.init(path: "knowledge-base/lab/x/x.md", reason: .labPage)])
-        #expect(try String(contentsOf: lab, encoding: .utf8) == Self.page)
+        let labNote = kb.appendingPathComponent("lab.md")
+        try "# lab\n".write(to: labNote, atomically: true, encoding: .utf8)
+        try await writer.save(fileURL: labNote, contents: "# lab\n\nNotes.\n", baselineContents: "# lab\n", label: "lab")
+        #expect(git.all.count == 2)
     }
 
     @Test("what counts as the Lab")
@@ -216,29 +155,10 @@ struct KBLabReadOnlyWriterTests {
                                   baselineContents: Self.page, label: "x")
         }
         await #expect(throws: KBWriterError.labPage("x.md")) {
-            try await writer.delete(fileURL: kb.appendingPathComponent("people/../lab/x/x.md"), label: "x")
+            try await writer.save(fileURL: kb.appendingPathComponent("people/../lab/x/x.md"), contents: "gone\n",
+                                  baselineContents: Self.page, label: "x")
         }
         #expect(try String(contentsOf: kb.appendingPathComponent("lab/x/x.md"), encoding: .utf8) == Self.page)
-    }
-
-    @Test("the knowledge base itself, which holds the Lab, can't be deleted or renamed")
-    func kbRootRefused() async throws {
-        let root = try makeVault(); defer { try? FileManager.default.removeItem(at: root) }
-        let kb = root.appendingPathComponent("knowledge-base")
-        let lab = kb.appendingPathComponent("lab/x/x.md")
-        let git = Commits()
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: root, gitService: git)
-        await #expect(throws: KBWriterError.labPage("knowledge-base")) { try await writer.delete(fileURL: kb, label: "kb") }
-        await #expect(throws: KBWriterError.labPage("knowledge-base")) { try await writer.rename(fileURL: kb, to: "kb-old") }
-        await #expect(throws: KBWriterError.labPage("knowledge-base")) {
-            try await writer.renameUpdatingLinks(fileURL: kb, to: "kb-old", links: nil)
-        }
-        #expect(try String(contentsOf: lab, encoding: .utf8) == Self.page)
-        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("kb-old").path))
-        #expect(git.all.isEmpty)
-        // A note at the knowledge base's root is still created there.
-        _ = try await writer.createFile(in: kb, name: "today", initialContents: "# today\n")
-        #expect(FileManager.default.fileExists(atPath: kb.appendingPathComponent("today.md").path))
     }
 
     @Test("folders named like the Lab, and a nested copy's lab folder, stay editable")
@@ -249,7 +169,8 @@ struct KBLabReadOnlyWriterTests {
         for rel in ["labs", "lab-notes", "archive/knowledge-base/lab"] {
             let folder = kb.appendingPathComponent(rel)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let note = try await writer.createFile(in: folder, name: "n", initialContents: "a\n")
+            let note = folder.appendingPathComponent("n.md")
+            try "a\n".write(to: note, atomically: true, encoding: .utf8)
             try await writer.save(fileURL: note, contents: "b\n", baselineContents: "a\n", label: "n")
             #expect(try String(contentsOf: note, encoding: .utf8) == "b\n", "\(rel)")
         }
@@ -268,24 +189,7 @@ struct KBLabReadOnlyWriterTests {
 @Suite("KB — Lab pages in the editor")
 struct KBLabReadOnlyEditorTests {
 
-    private static let dirty = KBDraft(text: "edited", originalText: "original",
-                                       baselineContents: "original", baselineDate: nil)
-
-    @Test("no draft is kept for a Lab page of a vault the store protects; a nested copy's keeps its draft")
-    func noLabDrafts() {
-        let store = KBDraftStore()
-        store.protectLab(of: URL(fileURLWithPath: "/vault"))
-        let lab = URL(fileURLWithPath: "/vault/knowledge-base/lab/x/x.md")
-        let alex = URL(fileURLWithPath: "/vault/knowledge-base/people/alex.md")
-        let nested = URL(fileURLWithPath: "/vault/knowledge-base/archive/knowledge-base/lab/old.md")
-        for url in [lab, alex, nested] { store.update(Self.dirty, for: url) }
-        #expect(store.draft(for: lab) == nil)
-        #expect(store.draft(for: alex) == Self.dirty)
-        #expect(store.draft(for: nested) == Self.dirty)
-        #expect(store.unsavedFileNames == ["alex.md", "old.md"])
-    }
-
-    /// Review N2/N3: the editor asks the writer's own question, so a note
+    /// Review N2/N3: the editor asks    /// Review N2/N3: the editor asks the writer's own question, so a note
     /// shown editable saves, and one that wouldn't save shows read-only.
     @Test("the editor's Lab test is the writer's: a symlink into the Lab reads as a Lab page, a nested copy doesn't")
     func editorMatchesWriter() async throws {
@@ -301,31 +205,28 @@ struct KBLabReadOnlyEditorTests {
         let shortcut = kb.appendingPathComponent("shortcut.md")
         try FileManager.default.createSymbolicLink(at: shortcut, withDestinationURL: kb.appendingPathComponent("lab/x/x.md"))
 
-        let drafts = KBDraftStore()
-        let service = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS(), drafts: drafts)
+        let service = KnowledgeBaseService(scoutDirectory: root, fileEvents: NoopFS())
         await service.reparseAndWait()
         let writer = KnowledgeBaseFileWriter(scoutDirectory: root, gitService: nil)
 
         #expect(service.isLabPage(shortcut))
         #expect(KBEditorView.Access.for(isLabPage: service.isLabPage(shortcut), isMarkdown: true).canEdit == false)
-        drafts.update(Self.dirty, for: shortcut)
-        #expect(drafts.draft(for: shortcut) == nil)
 
         let nested = nestedDir.appendingPathComponent("old.md")
         #expect(!service.isLabPage(nested))
-        drafts.update(Self.dirty, for: nested)
-        #expect(drafts.draft(for: nested) == Self.dirty)
+        #expect(KBEditorView.Access.for(isLabPage: service.isLabPage(nested), isMarkdown: true).canEdit)
         try await writer.save(fileURL: nested, contents: "edited", baselineContents: "# old\n", label: "old")
         #expect(try String(contentsOf: nested, encoding: .utf8) == "edited")
     }
 
-    @Test("a Lab page opens read-only with the notice; other notes keep every control")
+    @Test("a Lab page opens read-only with the notice; other notes take comments and fixes")
     func access() {
         typealias A = KBEditorView.Access
-        #expect(A.for(isLabPage: true, isMarkdown: true) == A(canEdit: false, showsLabNotice: true, modes: [.read]))
-        #expect(A.for(isLabPage: true, isMarkdown: false) == A(canEdit: false, showsLabNotice: true, modes: [.source]))
-        #expect(A.for(isLabPage: false, isMarkdown: true)
-                == A(canEdit: true, showsLabNotice: false, modes: [.read, .rich, .source]))
+        #expect(A.for(isLabPage: true, isMarkdown: true) == A(canEdit: false, showsLabNotice: true))
+        #expect(A.for(isLabPage: true, isMarkdown: false) == A(canEdit: false, showsLabNotice: true))
+        #expect(A.for(isLabPage: false, isMarkdown: true) == A(canEdit: true, showsLabNotice: false))
+        // A file that isn't a note is shown as text, read-only.
+        #expect(A.for(isLabPage: false, isMarkdown: false) == A(canEdit: false, showsLabNotice: false))
         #expect(KBLabPages.notice == "Lab pages are changed from the Lab tab.")
     }
 
@@ -357,57 +258,5 @@ struct KBLabReadOnlyEditorTests {
         let real = LayoutHarness.size(of: column, proposing: CGSize(width: width, height: 600))
         #expect(real.height == 600)
         #expect(real.width <= width + 0.5, "the column asked for \(real.width) pt at \(width) pt wide")
-    }
-
-    @Test("the rename sheet and its result say Lab pages keep the old name")
-    func renameWording() {
-        typealias Links = KBEditorView.RenameLinks
-        let lab = "knowledge-base/lab/x/x.md"
-        let links = Links.make(inbound: [.init(path: "knowledge-base/hub.md", links: 2), .init(path: lab, links: 1)],
-                               unsavedPaths: [], labPaths: [lab])
-        // The toggle counts only what it updates; the Lab page is named apart.
-        #expect(links == Links(links: 2, notes: 1, unsaved: 0, lab: 1, labLinks: 1))
-        #expect(links.toggleTitle == "Update 2 links in 1 note")
-        #expect(links.labNote == "1 link in 1 Lab page won't be updated: the Knowledge Base doesn't change Lab pages, "
-                + "so it stays on the old name and stops working. Undo the rename to make it work again.")
-        #expect(Links(links: 1, notes: 1, unsaved: 0).labNote == nil)
-        // Only Lab pages link here: still something to say.
-        let onlyLabLinks = Links.make(inbound: [.init(path: lab, links: 2)], unsavedPaths: [], labPaths: [lab])
-        #expect(!onlyLabLinks.isEmpty)
-        #expect(onlyLabLinks.notes == 0)
-        #expect(onlyLabLinks.labNote?.hasPrefix("2 links in 1 Lab page won't be updated") == true)
-
-        let onlyLab = Links.outcomeNotice(
-            KBRenameLinkReport(linksUpdated: 2, notesUpdated: 1, skipped: [.init(path: lab, reason: .labPage)]),
-            commitProblem: nil)
-        #expect(onlyLab?.message == "Not updated: x (a Lab page). Its links still use the old name; "
-                + "undo the rename to make them work again. The Knowledge Base doesn't change Lab pages.")
-        let mixed = Links.outcomeNotice(
-            KBRenameLinkReport(skipped: [.init(path: "knowledge-base/hub.md", reason: .unsavedEdits),
-                                         .init(path: lab, reason: .labPage)]),
-            commitProblem: nil)
-        #expect(mixed?.message.hasSuffix("fix the notes that aren't Lab pages by hand, or undo the rename. "
-                                         + "The Knowledge Base doesn't change Lab pages.") == true)
-        // Nothing says the Lab tab fixes a link: it can't.
-        #expect(onlyLab?.message.contains("Lab tab") == false)
-        #expect(links.labNote?.contains("Lab tab") == false)
-    }
-
-    @Test("the New note sheet doesn't offer the Lab's folders")
-    func newNoteFolders() {
-        let kb = URL(fileURLWithPath: "/vault/knowledge-base")
-        func dir(_ rel: String, _ children: [KBNode]) -> KBNode {
-            KBNode(kind: .directory, url: URL(fileURLWithPath: "/vault/\(rel)"), relativePath: rel,
-                   name: (rel as NSString).lastPathComponent, ext: "", children: children)
-        }
-        func file(_ rel: String) -> KBNode {
-            KBNode(kind: .file, url: URL(fileURLWithPath: "/vault/\(rel)"), relativePath: rel,
-                   name: (rel as NSString).lastPathComponent, ext: "md", children: [])
-        }
-        let tree = [dir("knowledge-base/lab", [dir("knowledge-base/lab/x", [file("knowledge-base/lab/x/x.md")])]),
-                    dir("knowledge-base/people", [file("knowledge-base/people/alex.md")])]
-        let isLab = { (url: URL) in KBLabPages.contains(url, scoutDirectory: URL(fileURLWithPath: "/vault")) }
-        #expect(KnowledgeBaseView.directories(in: tree, kbRoot: kb, isLab: isLab).map(\.label)
-                == ["knowledge-base", "knowledge-base/people"])
     }
 }

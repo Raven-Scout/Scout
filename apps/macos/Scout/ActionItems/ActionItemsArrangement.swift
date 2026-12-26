@@ -34,6 +34,24 @@ nonisolated enum ActionItemsArrangement {
         return out
     }
 
+    /// A top-level row with the sub-rows under it, so a move never separates them.
+    static func families(_ tasks: [ActionTask]) -> [[ActionTask]] {
+        var out: [[ActionTask]] = []
+        for task in tasks {
+            if task.indentLevel > 0, !out.isEmpty {
+                out[out.count - 1].append(task)
+            } else {
+                out.append([task])
+            }
+        }
+        return out
+    }
+
+    /// Every item in a section: its own rows and the ones the file keeps inside a closed block.
+    static func allTasks(in section: ActionSection) -> [ActionTask] {
+        section.tasks + section.collapsed.flatMap(\.tasks)
+    }
+
     static func arrange(
         _ sections: [ActionSection],
         parents: [UUID: UUID],

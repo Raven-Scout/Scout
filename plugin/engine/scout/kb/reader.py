@@ -1,8 +1,9 @@
 """Reader resolution for the privacy commands (#453, spec §4.1).
 
-A reader says whose eyes a command's output is for: ``owner`` and
-``autonomous`` see every file (labelled); ``agent:<principal>`` sees nothing in
-v1. ``<principal>`` is ``person:<email>`` or ``group:<id>`` (spec §12.2).
+A reader says whose eyes a command's output is for: ``owner`` sees every file
+(labelled); ``autonomous``, a scheduled run, every file but an agent's note the
+owner hasn't accepted; ``agent:<principal>`` sees nothing in v1.
+``<principal>`` is ``person:<email>`` or ``group:<id>`` (spec §12.2).
 ``delegate:<id>`` is one of the owner's own agents running off the laptop
 (#550 §4.1): it sees what ``privacy.delegates.<id>`` in the policy lets it
 (:func:`scout.kb.privacy.visible_to`), and nothing when it isn't listed.

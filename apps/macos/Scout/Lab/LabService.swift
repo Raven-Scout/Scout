@@ -63,6 +63,8 @@ final class LabService: ObservableObject {
     private var findingReading: String?
     /// Proposals whose page is being read for `proposedDays`.
     private var proposalReads: Set<String> = []
+    /// Every thread page read so far, by slug (`cachedThread`).
+    private var threadCache: [String: LabThreadDocument] = [:]
 
     /// - Parameter scoutctl: the engine binary, or nil while it is gated (`AppState`'s `gatedEngine`,
     ///   as the Changes tab).
@@ -118,15 +120,28 @@ final class LabService: ObservableObject {
     /// How many times `slug`'s folder has changed: part of an open page's reload key.
     func threadEdit(_ slug: String) -> Int { threadEdits[slug, default: 0] }
 
-    /// One thread's page, straight from the engine.
+    /// One thread's page, straight from the engine. Each page read is kept
+    /// (`cachedThread`), so reopening a thread shows it at once; a thread the engine no
+    /// longer has is forgotten.
     func thread(_ slug: String) async throws -> LabThreadDocument {
-        let data = try await run(Self.showArguments(slug))
+        let doc: LabThreadDocument
         do {
-            return try LabDecode.thread(data)
-        } catch {
-            throw LabServiceError.failed(Self.message(for: error))
+            let data = try await run(Self.showArguments(slug))
+            do {
+                doc = try LabDecode.thread(data)
+            } catch {
+                throw LabServiceError.failed(Self.message(for: error))
+            }
+        } catch LabServiceError.noSuchThread(let name) {
+            threadCache[slug] = nil
+            throw LabServiceError.noSuchThread(name)
         }
+        threadCache[slug] = doc
+        return doc
     }
+
+    /// The last page read for `slug`, if any. Not published: a page reads it once, when it opens.
+    func cachedThread(_ slug: String) -> LabThreadDocument? { threadCache[slug] }
 
     // MARK: - The findings pane
 
@@ -233,9 +248,9 @@ final class LabService: ObservableObject {
 
     private nonisolated static func message(for error: Error) -> String {
         if case LabDecodeError.unsupportedSchema(let version) = error {
-            return "Scout's engine reports the lab in a newer format (\(version)); update the app."
+            return "Scout wrote the Lab in a newer format (\(version)) than this app reads; update the app."
         }
-        return "Scout's engine sent a lab the app can't read (\(error.localizedDescription))."
+        return "Scout sent a Lab this app can't read (\(error.localizedDescription))."
     }
 
     // MARK: - Watching

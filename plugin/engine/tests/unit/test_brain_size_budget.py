@@ -114,6 +114,18 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-12-07, merging main into de-scout-next: every kind re-pinned to the merged measure. Layout v2's longer paths
 # (above) now apply to main's Lab, Changes tab and kb-edit text too (scout/scripts/scoutctl, scout/brain/...,
 # scout/records/...), on top of each side's own growth: SKILL 49,371, DREAMING 25,133, RESEARCH 11,834, RESPOND 6,763.
+# 2026-12-13 (#931 part 1): SKILL re-pinned to the new measure (48,450 on main -> 47,292, -1,158): the action-items
+# phase runs one `scoutctl action-items precommit` instead of eight check commands and two greps, each with its
+# own exit-code text; its new `layout` and `parents` checks replace prose, and duplicated text is gone (one file
+# template in the fixed section order, the board's placement steps, the restated budget and run-notes rules).
+# 2026-12-13 (#931 part 2): SKILL re-pinned to the new measure (47,292 -> 47,194, -98): the pre-session step now
+# writes the mistake audit's Open patterns, the task surface-rule verdicts and the day counts into the session
+# context, and `materialize` does Step 0's archive move, so the phase reads lists instead of explaining the reading,
+# the date arithmetic and the move. The bigger saving is at run time: no whole-audit read per run. Its review
+# added +54 back: a `judge` row's conditions, date distances included, are the run's to decide on daily tasks too.
+# 2026-12-21, merging main into de-scout-next again: every kind re-pinned to the merged measure. Main's #931 trims
+# (above) meet layout v2's longer paths and its space, identity-note and records rules, and main's own growth since
+# its last pin is inside these too: SKILL 48,225, DREAMING 25,753, RESEARCH 12,027, RESPOND 6,780.
 # 2026-12-14, Questions: every pin raised by this change's added text only (measured before and after on the same
 # tree). write-protocol.md's question markers, the only place a run learns to ask (the syntax, the nine reasons
 # with when to use each, where markers go, checking `scoutctl questions list` first), reach every mode (+545).
@@ -126,7 +138,10 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # does not parse is rewritten in this run, or its question reaches nobody); SKILL and DREAMING +29 more for Process
 # Answers removing an entry with `scoutctl questions done <id>` in place of a hand edit (an answer sent meanwhile
 # was lost) and for `+N more in Questions` being a line under the table, never a row (it was collected as a question).
-PINS = {"SKILL": 50_474, "DREAMING": 26_235, "RESEARCH": 12_462, "RESPOND": 7_391}
+# 2026-12-26, merging de-scout-next into the Questions branch: every kind re-pinned to the merged measure (the
+# 2026-12-21 pins above plus the Questions text and #1072's context-note rules): SKILL 50,016, DREAMING 27,012,
+# RESEARCH 12,744, RESPOND 7,497.
+PINS = {"SKILL": 50_016, "DREAMING": 27_012, "RESEARCH": 12_744, "RESPOND": 7_497}
 GROWTH = 0.05
 SHRINK = 0.10
 

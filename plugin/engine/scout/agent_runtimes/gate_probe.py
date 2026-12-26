@@ -19,7 +19,10 @@ and the canary never came back. Anything else, including a claude that won't
 start, hangs, or sends its requests anywhere but the fake, is a failure: the
 runners then skip the run (fail closed).
 
-A pass is cached in ``.scout-state/gate-probe.json`` for :data:`MAX_AGE`, keyed by
+A pass is cached for :data:`MAX_AGE` in the owner's state (:func:`store_path`,
+``~/.local/state/scout/scout-gate-probe.json``, one entry per vault), never in the
+vault: a run can write the vault's ``.scout-state/``, but not the owner stores
+(``hook_paths.GATE_PROBE_NAME`` is one of ``OWNER_STATE_NAMES``). Keyed by
 claude's version, this engine's ``hooks.json``, the flags, the environment that
 switches hook loading, and :func:`config_sha256`: every settings file and plugin
 record that decides which hooks claude loads (user, project, managed, the
@@ -39,7 +42,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -63,7 +65,12 @@ PROBE_FLAGS: tuple[str, ...] = ("--permission-mode", "auto")
 # the probe's fixture. The cache key covers every CLAUDE_*/ANTHROPIC_* variable (env_key).
 HOOK_ENV_COPY: tuple[str, ...] = ("CLAUDE_CODE_SIMPLE",)
 MAX_AGE = timedelta(hours=24)
-CACHE_REL = Path(".scout-state") / "gate-probe.json"
+# Where the cache was kept up to v0.18.37, in the vault. Never read: the owner's process removes it when it writes the
+# cache (store_path).
+LEGACY_CACHE_REL = Path(".scout-state") / "gate-probe.json"
+STORE_SCHEMA = 1
+# The most vaults the store keeps an entry for; the oldest checks go first.
+STORE_MAX_VAULTS = 16
 DEFAULT_TIMEOUT_S = 90.0
 FIRST_REQUEST_S = 30.0  # a claude that hasn't asked the fake anything by then talks to some other endpoint
 TMP_PREFIX = "scout-gate-probe-"
@@ -113,8 +120,6 @@ _QUIET_ENV = {
 }
 # No MCP servers at all (the user's, a project's, a plugin's): none of them decides whether hooks load.
 NO_MCP_FLAGS: tuple[str, ...] = ("--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}')
-# The probe's claude may reach the fake on loopback and nothing else (macOS; elsewhere the env layers above).
-SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 DUMMY_KEY = "sk-ant-scout-gate-probe-not-a-key"
 # What a refused-as-unsafe probe exits with, by cause (the runners record each as its own skip class).
 UNSAFE_EXIT = {"endpoint": 4, "launcher": 5}
@@ -336,10 +341,20 @@ def sandbox_profile(port: int) -> str:
 
 
 def sandbox_prefix(port: int) -> list[str]:
-    """The command prefix that limits the probe's claude to the fake on ``port``, or [] where there is none."""
-    if sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK):
-        return [str(SANDBOX_EXEC), "-p", sandbox_profile(port)]
-    return []
+    """The command prefix that limits the probe's claude to the fake on ``port``, or [] where there is none.
+
+    The probe's claude may reach the fake on loopback and nothing else: inside the platform's sandbox backend
+    (:mod:`scout.sandbox.backend`; macOS ``sandbox-exec``), and elsewhere by the env layers above alone, where a
+    setting naming an endpoint the probe can't point at the fake makes it refuse instead (``UNSAFE_EXIT``)."""
+    from scout.sandbox import backend
+    from scout.sandbox import profile as sbx
+
+    if not sbx.available():
+        return []
+    try:
+        return backend.current().wrap(sandbox_profile(port), [])
+    except backend.SandboxUnavailable:
+        return []
 
 
 def config_sha256(vault: Path | None, env: Mapping[str, str] | None = None) -> str:
@@ -566,20 +581,99 @@ def probe(
     return result(True, f"kb-read-gate denied the probe's shell read of a KB note (network: {network})", version)
 
 
-def read_cache(vault: Path) -> ProbeResult | None:
+def store_path() -> Path:
+    """``~/.local/state/scout/<GATE_PROBE_NAME>`` under the account's home, never ``$HOME`` (a run sets its own); in
+    ``$SCOUT_STATE_DIR`` for a test, an eval or a replay (``hook_paths.gate_probe_store_path``).
+
+    An owner store: both layers of the run gate refuse a run's write to it (``hook_paths.OWNER_STATE_NAMES``), so
+    only the owner's processes (the runners before claude starts, ``scoutctl gates probe``) write it."""
+    from scout.kb import hook_paths
+
+    return hook_paths.gate_probe_store_path(os.environ)
+
+
+def store_key(vault: Path) -> str:
+    """The store's key for ``vault``: a digest of its real path (the store names no vault)."""
+    from scout.kb.owner_folder import vault_key
+
+    return vault_key(vault.resolve())
+
+
+_STATE_PARTS = (".local", "state", "scout")
+
+
+def _store_folder() -> tuple[Path, tuple[str, ...]]:
+    """(a trusted base, the folders below it) that :func:`store_path`'s folder is reached by, each opened with no
+    link followed (``safe_write.nofollow_dir``): ``~/.local/state/scout`` from the account's home, or an absolute
+    ``$SCOUT_STATE_DIR`` as it is."""
+    from scout.kb import hook_paths
+
+    path = store_path()
+    home = hook_paths.account_home()
+    if path.parent == home.joinpath(*_STATE_PARTS):
+        return home, _STATE_PARTS
+    return path.parent, ()
+
+
+def _read_store_text() -> str:
+    base, parts = _store_folder()
+    with safe_write.nofollow_dir(base, parts) as fd:
+        if fd is None:
+            raise FileNotFoundError(store_path())
+        f = safe_write.open_read(store_path().name, dir_fd=fd)  # no link followed, a regular file only
+    with f:
+        return f.read().decode("utf-8")
+
+
+def _load_store() -> dict[str, Any]:
     try:
-        return ProbeResult.from_json(json.loads((vault / CACHE_REL).read_text(encoding="utf-8")))
+        data = json.loads(_read_store_text())
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != STORE_SCHEMA or not isinstance(data.get("vaults"), dict):
+        return {}
+    return data
+
+
+def read_cache(vault: Path) -> ProbeResult | None:
+    """The last probe recorded for ``vault`` in the owner store, or None. A file in the vault is never read."""
+    try:
+        return ProbeResult.from_json(_load_store()["vaults"][store_key(vault)])
     except Exception:  # noqa: BLE001 - any unreadable cache is a miss, never a wedge
         return None
 
 
+def _checked(entry: Any) -> str:
+    return str(entry.get("checked_at", "")) if isinstance(entry, dict) else ""
+
+
 def _write_cache(vault: Path, res: ProbeResult) -> None:
-    path = vault / CACHE_REL
+    """Record ``res`` as ``vault``'s last probe, then remove the old in-vault copy.
+
+    Read, change, replace, with no lock: two runners writing at once (two vaults' runs starting together) can drop
+    the other's entry, and a lost or stale entry only ever costs a re-probe (:func:`_fresh` trusts nothing else).
+    The replace itself is atomic, so a reader sees one whole store or the other."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        safe_write.atomic_write_text(path, json.dumps(res.to_json(), indent=2) + "\n")
+        key = store_key(vault)
+        vaults = {k: v for k, v in _load_store().get("vaults", {}).items() if k != key}
+        keep = sorted(vaults, key=lambda k: _checked(vaults[k]), reverse=True)[: STORE_MAX_VAULTS - 1]
+        data = {"schema": STORE_SCHEMA, "vaults": {key: res.to_json(), **{k: vaults[k] for k in keep}}}
+        base, parts = _store_folder()
+        with safe_write.nofollow_dir(base, parts, create=True, mode=0o700) as fd:
+            if fd is None:  # pragma: no cover - create=True makes it or raises
+                raise FileNotFoundError(base)
+            safe_write.atomic_write_bytes_at(
+                fd, store_path().name, (json.dumps(data, indent=2) + "\n").encode(), mode=0o600
+            )
+    except (OSError, RuntimeError):
+        return  # a cache we can't write (a run's sandbox, no account home) only costs a re-probe next time
+    try:
+        # The vault's .scout-state is a folder a run can write: reached with no link followed, the old name removed.
+        with safe_write.nofollow_dir(vault, (LEGACY_CACHE_REL.parent.name,)) as fd:
+            if fd is not None:
+                os.unlink(LEGACY_CACHE_REL.name, dir_fd=fd)
     except OSError:
-        pass  # a cache we can't write only costs a re-probe next time
+        pass  # missing, or not ours to remove: it is never read either way
 
 
 def _fresh(

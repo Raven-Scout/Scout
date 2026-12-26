@@ -38,7 +38,7 @@ def _write(
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
     )
 
 

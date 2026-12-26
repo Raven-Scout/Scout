@@ -50,7 +50,7 @@ def _today(report: health.RunHealth) -> health.Finding:
     return next(f for f in report.findings if f.id == health.FAILED_TODAY_FINDING_ID)
 
 
-def test_a_failure_today_stays_yellow_after_another_slot_succeeds(tmp_path):
+def test_a_failure_today_stays_listed_after_another_slot_succeeds(tmp_path):
     v = _vault(tmp_path)
     _ledger(
         v,
@@ -60,8 +60,9 @@ def test_a_failure_today_stays_yellow_after_another_slot_succeeds(tmp_path):
         ],
     )
     report = health.evaluate(v, now=NOW)
-    assert report.severity == "yellow"
-    assert _ids(report) == {"runs.failed_today": "yellow"}
+    # Its next run usually clears it: for your information (spec 2026-12-12).
+    assert report.severity == "green"
+    assert _ids(report) == {"runs.failed_today": "note"}
     finding = report.findings[0]
     assert finding.summary == (
         "morning-briefing (at 08:00, unknown) failed today and hasn't finished a run since. "
@@ -94,7 +95,7 @@ def test_a_skip_of_the_same_slot_clears_nothing(tmp_path):
             _row(NOW - timedelta(hours=1), "morning-briefing", outcome="skipped_budget"),
         ],
     )
-    assert _ids(health.evaluate(v, now=NOW)) == {"runs.failed_today": "yellow"}
+    assert _ids(health.evaluate(v, now=NOW)) == {"runs.failed_today": "note"}
 
 
 def test_yesterdays_failure_is_not_todays(tmp_path):
@@ -152,7 +153,7 @@ def test_a_slot_in_the_trailing_streak_is_left_to_runs_failing(tmp_path):
         ],
     )
     report = health.evaluate(v, now=NOW)
-    assert _ids(report) == {"runs.failing": "yellow", "runs.failed_today": "yellow"}
+    assert _ids(report) == {"runs.failing": "yellow", "runs.failed_today": "note"}
     summary = _today(report).summary
     assert "overnight-research" in summary and "morning-briefing" not in summary
 

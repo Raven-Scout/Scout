@@ -1,9 +1,8 @@
 """`scoutctl budget usage --json`: Scout's own scheduled-run usage, for the app's usage card.
 
-``tests/fixtures/contract/usage-summary.json`` is the canonical copy of the JSON
-shape; the app keeps a byte copy at ``apps/macos/ScoutTests/Fixtures/usage-summary.json``
-(``contract.yml`` compares them). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite the
-canonical file from the deterministic vault below, then ``cp`` it over the app copy.
+``tests/fixtures/contract/usage-summary.json`` is the only copy of the JSON
+shape; the app's tests read it from their bundle (#944). Set ``SCOUT_REGEN_CONTRACT=1``
+to rewrite it from the deterministic vault below, never by hand.
 """
 
 from __future__ import annotations
@@ -172,9 +171,7 @@ def test_usage_summary_matches_the_shared_fixture(vault: Path, home: Path) -> No
     text = _render(vault, home)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/usage-summary.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_exercises_the_contract_shape(vault: Path, home: Path) -> None:

@@ -87,7 +87,7 @@ def test_a_corrupt_record_is_no_consent(home: Path, vault: Path) -> None:
     assert [c.provider for c in consent.consented(vault)] == ["anthropic"]
 
 
-def test_check_refuses_unconsented_provider(home: Path, vault: Path) -> None:
+def test_check_refuses_unconsented_provider(home: Path, vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     dummy = DummyRuntime("dummy", provider="openai", caps=TIER_F_REQUIRES, binary=Path("/bin/true"))
     r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "provider_not_consented"
@@ -95,6 +95,9 @@ def test_check_refuses_unconsented_provider(home: Path, vault: Path) -> None:
     assert r.exit_code == rt_check.EXIT_REFUSE
     # Consent doesn't lift the local-only exclusion, which the read gate learns in Phase 2.
     consent.consent(vault, "openai")
+    r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
+    assert r is not None and r.code == "sandbox_not_enforced"  # a scheduled run's check runs in the run sandbox
+    monkeypatch.setenv("SCOUT_SANDBOX_STATUS", "enforced")
     r = rt_check.check(vault, dummy, reader="autonomous", mode="research", interactive=False)
     assert r is not None and r.code == "local_only_unenforced"
 

@@ -100,3 +100,47 @@ def test_cc_cache_alias_still_writes_digest_with_legacy_flags(
     digest = (fake_data_dir / ".scout-cache" / "cc-sessions.md").read_text(encoding="utf-8")
     assert "last 12h" in digest
     assert "CC session cache written to" in result.stdout
+
+
+def test_list_rejects_unknown_state_before_reading_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.sessions import index
+    from scout.sessions.model import STATES
+
+    def unexpected_read():
+        pytest.fail("invalid state must not read or build the session index")
+
+    monkeypatch.setattr(index, "_load_index_dict", unexpected_read)
+    for args in (["--state", "runing"], ["--state", "running", "--state", "runing"]):
+        result = runner.invoke(app, ["session", "list", *args])
+        assert result.exit_code == 2
+        assert result.stdout == ""
+        assert "runing" in result.stderr
+        assert ", ".join(STATES) in result.stderr
+        assert "Traceback" not in result.stderr
+
+
+def test_list_state_help_names_every_valid_state() -> None:
+    from scout.sessions.model import STATES
+
+    result = runner.invoke(app, ["session", "list", "--help"])
+    assert result.exit_code == 0
+    for state in STATES:
+        assert state in result.stdout
+
+
+@pytest.mark.parametrize("states", [["running"], ["running", "waiting"], []])
+def test_list_valid_states_filter_fake_index(monkeypatch: pytest.MonkeyPatch, states: list[str]) -> None:
+    from scout.sessions import index
+    from scout.sessions.model import STATES
+
+    sessions = [
+        {"id": state, "state": state, "project_key": "demo", "is_archived": False, "is_scout_run": False}
+        for state in STATES
+    ]
+    monkeypatch.setattr(index, "_load_index_dict", lambda: {"sessions": sessions})
+    flags = [argument for state in states for argument in ("--state", state)]
+    result = runner.invoke(app, ["session", "list", "--json", *flags])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert [row["state"] for row in json.loads(result.stdout)] == [
+        state for state in STATES if not states or state in states
+    ]

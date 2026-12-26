@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scout: your work, as files you own</title>
-<meta name="description" content="Scout is an open-source background agent for Claude Code. It reads your work tools on a schedule, cross-checks them, and leaves you a short, sourced list of what needs you. Everything it learns goes into plain Markdown on your Mac, one git commit per run.">
+<title>Scout: a cited, permissioned knowledge graph your agents can query</title>
+<meta name="description" content="Scout is an open-source knowledge layer above your agents' memory. On a schedule it reads your work tools with your own Claude Code sign-in, cross-checks them, and keeps a knowledge base of plain Markdown you own, where every note cites its sources and carries a privacy label. Your agents query it, each seeing only its own view.">
 <meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Scout: your work, as files you own">
-<meta property="og:description" content="An open-source background agent for Claude Code. A short, sourced list of what needs you each morning, and a knowledge base in a folder you own.">
+<meta property="og:title" content="Scout: a cited, permissioned knowledge graph your agents can query">
+<meta property="og:description" content="An open-source knowledge layer for Claude Code: cited notes with privacy labels, in plain Markdown you own, that your agents query through a CLI or an MCP server you host. And a short, sourced list of what needs you each morning.">
 <meta property="og:url" content="https://raven-scout.github.io/Scout/">
 <meta property="og:image" content="https://raven-scout.github.io/Scout/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -75,10 +75,10 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
       <div>
-        <a class="hero-news" href="#agents"><b>Preview</b><span>Your vault, in an always-on agent: Claude Duet reads it over MCP</span><span aria-hidden="true">→</span></a>
+        <a class="hero-news" href="#agents"><b>Released</b><span>Your vault, in an always-on agent: Claude Duet reads it over MCP</span><span aria-hidden="true">→</span></a>
         <p class="kicker">Scout · for Claude Code</p>
-        <h1 id="hero-title">Your work, as files you own.</h1>
-        <p class="lede">Scout is a background agent for Claude Code. Through the day it reads your Slack, email, calendar, tickets and meeting notes, checks them against each other, and leaves you a short list of what needs you, with its sources. Everything it learns goes into plain Markdown in <code>~/Scout</code> on your Mac, one git commit per run. In the <a href="#lab">Lab</a>, it keeps a few research threads going for weeks, and you choose what it studies.</p>
+        <h1 id="hero-title">A cited, permissioned knowledge graph your agents can query.</h1>
+        <p class="lede">Scout is an open-source knowledge layer above your agents' memory. Through the day it reads your Slack, email, calendar, tickets and meeting notes, checks them against each other, and keeps plain Markdown in <code>~/Scout</code> where every note cites its sources and carries a privacy label. Your agents query it, each seeing only its own view. Each morning you also get a short, sourced list of what needs you, and in the <a href="#lab">Lab</a>, Scout keeps a few research threads going for weeks.</p>
         <div class="ctas">
           <a class="btn btn-primary" href="https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
@@ -516,8 +516,8 @@ On track for the December beta.
           <li><b>Claude Code</b><span><code>/scout-ask</code> answers from your notes; <code>/scout-work</code> works today's list.</span></li>
           <li><b>Slack or Telegram</b><span>A short summary after each run, if you connect one, and now and then one question no tool can answer.</span></li>
           <li><b>Your team</b><span>Share chosen folders. Everything private stays on your Mac.</span></li>
-          <li><b>Claude Duet</b><span>An always-on agent on the web and your phone reads your vault over MCP. In preview: <a href="#agents">see how</a>.</span></li>
-          <li class="soon"><b>Other agents</b><span>Antigravity, Codex and Gemini CLIs are planned, not supported yet.</span></li>
+          <li><b>Claude Duet</b><span>An always-on agent on the web and your phone reads your vault over MCP, through a server you run. Duet itself is Anthropic's research preview: <a href="#agents">see how</a>.</span></li>
+          <li><b>Other agents</b><span>Any agent that can run a command reads it with <code>scoutctl query</code>. Running Scout's own runs on Antigravity, Codex or Gemini CLI isn't supported yet.</span></li>
         </ul>
         <figure class="mock-fig chat-fig">
           <div class="demo chat" id="chat">
@@ -565,7 +565,7 @@ On track for the December beta.
           <figcaption>Illustration of Claude Duet answering from a Scout vault and proposing a change. Names are invented.</figcaption>
         </figure>
       </div>
-      <p class="note"><b>Preview.</b> This works today on the maintainer's own vault, with the server running on their Mac. The query CLI (<a href="https://github.com/Raven-Scout/Scout/pull/845">#845</a>) and the MCP server (<a href="https://github.com/Raven-Scout/Scout/pull/853">#853</a>) are merged into main; browsing and proposals (<a href="https://github.com/Raven-Scout/Scout/pull/884">#884</a>) and a fix for slow calls (<a href="https://github.com/Raven-Scout/Scout/pull/885">#885</a>) are in review. No release includes it yet.</p>
+      <p class="note"><b>Released, self-hosted.</b> The query CLI, the MCP server, browsing and proposals are in every release since v0.18.28. There's no hosted Scout: you run the server yourself, on your Mac through Tailscale Funnel or on a small host, and add it to Claude as a custom connector. Set it up with <a href="https://github.com/Raven-Scout/Scout/blob/main/docs/mcp-server.md">the MCP server guide</a> or <a href="https://github.com/Raven-Scout/Scout/blob/main/docs/query-cli.md">the query CLI guide</a>. Claude Duet itself is Anthropic's research preview; any other client that takes a custom MCP connector works too.</p>
     </div>
   </section>
 
@@ -734,7 +734,7 @@ On track for the December beta.
         </details>
         <details>
           <summary>Does it only run on Claude Code?</summary>
-          <div><p>Yes, for now. Other agents are planned, but none of them is supported yet. Planned: Google's Antigravity CLI first, then OpenAI's Codex CLI and Google's Gemini CLI, which will start as previews. Also planned: hosted agents such as Grok Bot and Claude Duet reading a filtered copy of your notes.</p></div>
+          <div><p>Scout's scheduled runs do, for now. Google's Antigravity CLI, OpenAI's Codex CLI and Google's Gemini CLI are in progress but not supported yet. Reading the vault is another matter: any agent can query it with <code>scoutctl query</code>, and Claude Duet or any other client that takes a custom MCP connector can read it through <code>scoutctl mcp serve</code>, each with its own view. <a href="https://github.com/Raven-Scout/Scout/blob/main/docs/runtimes.md">Which agents do what</a>.</p></div>
         </details>
         <details>
           <summary>Can I undo what it does?</summary>

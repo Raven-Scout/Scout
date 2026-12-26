@@ -1,9 +1,8 @@
 """`scoutctl inbox review … --json` is a contract with the macOS app's inbox review sheet (#550 V4b3).
 
-``tests/fixtures/contract/inbox-review.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/inbox-review.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below, then ``cp`` it over
-the app copy and update the pins in ``apps/macos/ScoutTests/Engine/InboxReviewTests.swift``.
+``tests/fixtures/contract/inbox-review.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below, never by hand, and update
+what ``apps/macos/ScoutTests/Engine/InboxReviewTests.swift`` expects in the same commit.
 
 One document holds each output the app reads, under a key per command:
 
@@ -180,9 +179,7 @@ def test_inbox_review_matches_the_shared_fixture(tmp_path: Path, monkeypatch: py
     text = render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/inbox-review.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 @pytest.fixture

@@ -38,6 +38,9 @@
   }
 
   // ---------- markdown ----------
+  // The engine checks an agent's note edit against the note as parsed with these
+  // options (plugin/engine/scout/delegate_markup.py, READER_OPTIONS and
+  // READER_LINKIFY): change both together; its tests compare them.
   const md = window.markdownit({
     html: true,
     linkify: true,

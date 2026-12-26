@@ -379,12 +379,15 @@ def test_reply_is_sent_once_when_the_marker_shows(fake_claude: Path) -> None:
 
 def test_a_quiet_cli_after_success_is_ended(fake_claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FAKE_LOGIN_MODE", "linger")
+    # A short quiet spell, so the run ends in about half a second; the CLI lingers for 60 s, the time limit is
+    # 60 s, and the bound sits halfway (dozens of times the run, however loaded the machine).
+    monkeypatch.setattr(si, "_SETTLED_SECONDS", 0.3)
     started = time.monotonic()
     code, _raw = si.run_cli_on_pty(
         [str(fake_claude), "auth", "login", "--claudeai"], on_event=lambda _e: None, settled=_login_settled, timeout=60
     )
     assert code == 0
-    assert time.monotonic() - started < si._SETTLED_SECONDS + 5
+    assert time.monotonic() - started < 30  # ended once quiet, not at the time limit
 
 
 def test_a_cli_that_never_settles_runs_to_the_time_limit(fake_claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:

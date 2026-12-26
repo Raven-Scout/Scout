@@ -411,7 +411,7 @@ def _prior_state(vault: Path) -> None:
 @pytest.fixture
 def frozen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(report, "_default_now", lambda: NOW)
-    monkeypatch.setattr(report, "fire_macos_notification", lambda alerts: None)
+    monkeypatch.setattr(report, "fire_desktop_notification", lambda alerts: None)
 
 
 def test_without_the_measurement_each_claude_ai_connector_alerts(fake_data_dir: Path, frozen: None) -> None:

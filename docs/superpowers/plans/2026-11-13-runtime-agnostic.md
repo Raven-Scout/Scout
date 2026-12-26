@@ -188,7 +188,8 @@ def test_second_request_records_tool_result_and_ends_turn(): ...
   - `@dataclass(frozen=True) class ProbeResult: ok: bool; reason: str; claude_version: str | None; hooks_sha256: str; flags: tuple[str, ...]; checked_at: str`
   - `def probe(claude_bin: Path, *, plugin_root: Path, flags: Sequence[str], timeout_s: float = 60.0) -> ProbeResult`
   - `def cached_probe(vault: Path, claude_bin: Path, *, plugin_root: Path, flags: Sequence[str]) -> ProbeResult`:
-    reads and writes `<vault>/.scout-state/gate-probe.json`, and re-probes
+    reads and writes the owner store `~/.local/state/scout/scout-gate-probe.json`
+    (one entry per vault; it was `<vault>/.scout-state/gate-probe.json` up to v0.18.37), and re-probes
     when the version, `hooks.json` sha256 or flags differ.
   - CLI: `scoutctl gates probe --claude-bin PATH [--cached] [--json]`.
     Exit 0 = gates live; exit 3 = refused (reason on stderr).

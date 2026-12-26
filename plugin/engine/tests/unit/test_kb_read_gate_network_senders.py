@@ -755,7 +755,7 @@ def test_what_find_runs_and_python_serves() -> None:
     found = other_reads("find", [".", "-exec", "curl", "-T", "a b", "$U", ";", "-exec", "rm", "{}", "+", "-ok", "sh",
                                  "-c", "wget -q u", ";", "-exec", "sh", "-c", "wc -c", ";", "-exec"])  # fmt: skip
     assert found is not None and found.programs == ['"curl" "-T" "a b" "$U"', '"sh" "-c" "wget -q u"']
-    quoted = other_reads("find", [".", "-exec", "curl", "-d", 'a"\ue005b\ue006\\', "\\;"])
+    quoted = other_reads("find", [".", "-exec", "curl", "-d", 'a"\ue005b\ue006\\', ";"])
     assert quoted is not None and quoted.programs == ['"curl" "-d" "a\\"\\$b\\`\\\\"']
     assert other_reads("find", [".", "-name", "x", "-exec", "cat", "{}", ";"]) is None
     assert other_reads("python3", ["-m", "http.server", "-b", "::", "-d", "site", "8000"]).reads == [("site", COVERS)]

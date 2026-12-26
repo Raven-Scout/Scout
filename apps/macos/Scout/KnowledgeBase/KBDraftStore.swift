@@ -24,14 +24,15 @@ struct KBDraft: Equatable {
     }
 }
 
-/// Unsaved KB editor drafts, held for the app's lifetime so that navigating
-/// to another note, a wikilink, the overview or another page never discards
-/// edits. The editor writes its state here on every change; reopening a file
-/// restores the draft. Only dirty drafts are kept.
+/// Unsaved meeting-file text, held for the app's lifetime: a meeting page's
+/// editor (`MeetingFileEditor`) puts here what it could not save (a change on
+/// disk, a failed write), so leaving the page never discards it and reopening
+/// the file restores it. Only dirty drafts are kept. (The Knowledge Base
+/// editor keeps none: a fix saves itself as it is finished.)
 ///
 /// In memory only: `AppDelegate` asks before quitting while any remain.
-/// Observable for the tree's draft marks: it publishes only when a file
-/// gains or loses a draft, not on every keystroke into one.
+/// Observable: it publishes only when a file gains or loses a draft, not on
+/// every keystroke into one.
 @MainActor
 final class KBDraftStore: ObservableObject {
     /// The store the app's single `KnowledgeBaseService` uses, and the one

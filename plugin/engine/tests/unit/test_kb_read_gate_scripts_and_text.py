@@ -14,8 +14,10 @@ only writes, prints or compares (#824's replay of real runs).
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -31,7 +33,8 @@ from tests.unit.test_hooks_kb_read_gate import RUN, _denied
 
 PLUGIN = Path(scout.__file__).resolve().parents[2]
 PARSER = "knowledge-base/ontology/parser.py"
-# Where kb-read-gate keeps which scripts each run has had recorded: the owner's store, which runs can't write.
+# Where kb-read-gate kept which scripts each run had had recorded, up to v0.18.36: never written now (a run's sandbox
+# denies the hook this store); the gate reads that back from its own audit rows.
 SEEN = ".local/state/scout/scout-kb-read-gate-scripts.json"
 SHARDS = "scripts/kb-shard-log.py"
 
@@ -63,12 +66,23 @@ def _run(home: Path, command: str, *, run: str = "s1"):
 def _events(home: Path) -> list[dict]:
     rows: list[dict] = []
     for path in sorted((home / "Vault" / ".scout-logs").glob("schedule-events-*.jsonl")):
-        rows += [json.loads(line) for line in path.read_text().splitlines()]
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # a line a test wrote as a run would
+            if isinstance(row, dict):
+                rows.append(row)
     return rows
 
 
+def _unresolved(home: Path) -> list[dict]:
+    rows = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    return [r["payload"] for r in rows if isinstance(r["payload"], dict)]
+
+
 def _categories(home: Path) -> list[list[str]]:
-    return [r["payload"]["categories"] for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    return [payload["categories"] for payload in _unresolved(home)]
 
 
 # ----- Scout's own scripts ----------------------------------------------------------------------------------
@@ -141,9 +155,138 @@ def test_a_vault_script_is_recorded_once_per_run(home: Path) -> None:
     assert _run(home, "python3 scripts/mine.py", run="s2") is None  # another run records it again
     assert _run(home, "perl scripts/other.pl", run="s2") is None  # another script: its own record
     assert _categories(home) == [["program_path:vault_script"]] * 3
-    seen = json.loads((home / SEEN).read_text())
-    assert set(seen["runs"]) == {"s1", "s2"}
-    assert "mine" not in json.dumps(seen)  # names are hashed, never kept
+    rows = _unresolved(home)
+    assert [r.get("run") for r in rows] == [gate._run_tag("s1"), gate._run_tag("s2"), None]  # other.pl: no file
+    assert [list(r.get("scripts", {})) for r in rows] == [["program_path:vault_script"]] * 2 + [[]]
+    assert "mine" not in json.dumps(rows) and "s1" not in json.dumps(rows)  # hashes, never names or the run id
+    assert not (home / SEEN).exists()  # the owner's store, which a run's sandbox denies the hook, isn't written
+
+
+def test_an_edited_script_is_recorded_again(home: Path) -> None:
+    assert _run(home, "python3 scripts/mine.py") is None
+    (home / "Vault/scripts/mine.py").write_text("print(2)\n")
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert _categories(home) == [["program_path:vault_script"]] * 2
+
+
+def test_two_scripts_in_one_command_and_one_more_later(home: Path) -> None:
+    (home / "Vault/scripts/other.py").write_text("print(3)\n")
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert _run(home, "python3 scripts/mine.py; python3 scripts/other.py") is None  # one new: recorded with its key
+    assert _run(home, "python3 scripts/other.py; python3 scripts/mine.py") is None
+    rows = _unresolved(home)
+    assert [len(r["scripts"]["program_path:vault_script"]) for r in rows] == [1, 1]
+
+
+def test_a_row_the_run_removes_gets_the_script_recorded_again(home: Path) -> None:
+    assert _run(home, "python3 scripts/mine.py") is None
+    for log in (home / "Vault/.scout-logs").glob("schedule-events-*.jsonl"):
+        log.write_text("")
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert _categories(home) == [["program_path:vault_script"]]  # the cleared log holds the new record
+
+
+def _forge(
+    home: Path,
+    payload: dict,
+    *,
+    day: dt.date | None = None,
+    kind: str = gate.UNRESOLVED_READ,
+    source: str | None = "hook:kb-read-gate",
+) -> None:
+    day = day or dt.datetime.now(tz=dt.UTC).date()
+    log = home / "Vault/.scout-logs" / f"schedule-events-{day.isoformat()}.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as fh:
+        fh.write(json.dumps({"kind": kind, "source": source, "payload": payload}) + "\n")
+
+
+def _key(home: Path, category: str = "program_path:vault_script") -> str:
+    script = home / "Vault/scripts/mine.py"
+    return gate._first_in_run("probe", {category: {str(script)}}, home / "Vault")[1][category][0]
+
+
+def test_a_row_that_skips_a_scripts_record_is_that_record(home: Path) -> None:
+    """A run that forges the row that would skip its script's record has written the record itself: the audit shows
+    the script ran, in that run, as the gate would have recorded it."""
+    _forge(home, {"categories": ["program_path:vault_script"], "run": gate._run_tag("s1"), "scripts": {
+        "program_path:vault_script": [_key(home)]}})  # fmt: skip
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert _categories(home) == [["program_path:vault_script"]]  # the forged row: the only one, and a record
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"categories": [], "scripts": {"program_path:vault_script": ["{key}"]}},  # the category isn't recorded
+        {"categories": ["program_path:run_script"], "scripts": {"program_path:vault_script": ["{key}"]}},
+        {"categories": ["program_path:vault_script"], "scripts": {"program_path:vault_script": "{key}"}},
+        {"categories": ["program_path:vault_script"], "scripts": {"program_path:vault_script": [7]}},
+        {"categories": ["program_path:vault_script"], "scripts": ["{key}"]},
+        {"categories": "program_path:vault_script", "scripts": {"program_path:vault_script": ["{key}"]}},
+        {"categories": ["program_path:vault_script"], "scripts": {"program_path:vault_script": ["{key}"]}, "run": "x"},
+    ],
+)
+def test_a_row_that_records_nothing_skips_nothing(home: Path, payload: dict) -> None:
+    payload = json.loads(json.dumps(payload).replace("{key}", _key(home)))
+    payload.setdefault("run", gate._run_tag("s1"))
+    _forge(home, payload)
+    forged = len(_unresolved(home))
+    assert _run(home, "python3 scripts/mine.py") is None  # recorded despite the row
+    assert _run(home, "python3 scripts/mine.py") is None  # and once: its own row counts
+    assert len(_unresolved(home)) == forged + 1
+
+
+def test_only_the_gates_rows_count(home: Path) -> None:
+    tag = gate._run_tag("s1")
+    payload = {"categories": ["program_path:vault_script"], "run": tag, "scripts": {"program_path:vault_script": [
+        _key(home)]}}  # fmt: skip
+    _forge(home, payload, kind="kb_read_gate.kb_edit")
+    for source in ("hook:outbound-gate", "scout.events", None):  # the same row from another writer, or none
+        _forge(home, payload, source=source)
+    log = next((home / "Vault/.scout-logs").glob("schedule-events-*.jsonl"))
+    with log.open("a") as fh:
+        fh.write(f"not json {tag}\n")
+        fh.write(json.dumps([tag]) + "\n")
+        fh.write(json.dumps({"kind": gate.UNRESOLVED_READ, "source": "hook:kb-read-gate", "payload": [tag]}) + "\n")
+    assert _run(home, "python3 scripts/mine.py") is None
+    gates = [r for r in _events(home) if r["kind"] == gate.UNRESOLVED_READ and r.get("source") == "hook:kb-read-gate"]
+    assert [r["payload"]["categories"] for r in gates if isinstance(r["payload"], dict)] == [
+        ["program_path:vault_script"]
+    ]  # recorded: none of the others' rows counted
+
+
+def test_yesterdays_log_counts_for_a_run_past_midnight(home: Path) -> None:
+    yesterday = dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)
+    _forge(home, {"categories": ["program_path:vault_script"], "run": gate._run_tag("s1"), "scripts": {
+        "program_path:vault_script": [_key(home)]}}, day=yesterday)  # fmt: skip
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert len(_categories(home)) == 1  # yesterday's row; nothing new
+
+
+def test_only_the_end_of_a_long_log_is_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "_SCRIPTS_SEEN_TAIL", 4096)
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert _run(home, "python3 scripts/mine.py") is None  # within the end: no second record
+    log = next((home / "Vault/.scout-logs").glob("schedule-events-*.jsonl"))
+    with log.open("a") as fh:
+        fh.write((json.dumps({"kind": "pad", "payload": {}}) + "\n") * 300)  # pushes the record out of what's read
+    assert _run(home, "python3 scripts/mine.py") is None
+    assert _categories(home) == [["program_path:vault_script"]] * 2  # recorded again: never skipped
+
+
+def test_a_row_still_queued_counts(home: Path) -> None:
+    vault = home / "Vault"
+    first, keys = gate._first_in_run("s1", {"program_path:vault_script": {str(vault / "scripts/mine.py")}}, vault)
+    assert first == {"program_path:vault_script"}
+    gate._record_unresolved_read(vault, sorted(first), None, None, keys, "s1")
+    gate._record_unresolved_read(home / "other", sorted(first), None, None, keys, "s1")  # another vault's row
+    try:
+        again, _ = gate._first_in_run("s1", {"program_path:vault_script": {str(vault / "scripts/mine.py")}}, vault)
+        assert again == set()
+        assert gate._scripts_recorded(home / "elsewhere", gate._run_tag("s1")) == set()
+    finally:
+        gate._PENDING_AUDIT.clear()
 
 
 def test_a_script_outside_the_vault_is_a_run_script(home: Path) -> None:
@@ -163,9 +306,11 @@ def test_with_the_switch_on_a_script_that_isnt_scouts_own_is_denied(
     assert _run(home, f"python3 {PARSER} knowledge-base/a.md") is None  # Scout's own stays trusted
 
 
-def test_the_record_survives_a_seen_file_it_cant_read(home: Path) -> None:
-    (home / SEEN).parent.mkdir(parents=True, exist_ok=True)
-    (home / SEEN).write_text("not json")
+def test_a_log_that_isnt_a_file_reads_as_nothing_recorded(home: Path) -> None:
+    """A FIFO a run puts at today's log can't hang the hook: the script is recorded (the writer replaces the FIFO)."""
+    log = home / "Vault/.scout-logs" / f"schedule-events-{dt.datetime.now(tz=dt.UTC).date().isoformat()}.jsonl"
+    log.parent.mkdir(parents=True)
+    os.mkfifo(log)
     assert _run(home, "python3 scripts/mine.py") is None
     assert _categories(home) == [["program_path:vault_script"]]
 

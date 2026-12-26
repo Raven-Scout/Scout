@@ -2,8 +2,8 @@ import Foundation
 
 /// How scheduled runs sign in to Claude (#894), as the engine's `scoutctl auth … --json` reports it.
 ///
-/// A contract: `ScoutTests/Fixtures/claude-auth.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/claude-auth.json` (`contract.yml` compares them). Every
+/// A contract: the tests decode the engine's generated
+/// `plugin/engine/tests/fixtures/contract/claude-auth.json`. Every
 /// document carries `schema_version`; a newer one than this build knows is refused, so the card
 /// says to update instead of guessing. No document ever carries the sign-in's secret: the engine
 /// runs `claude setup-token` or `claude auth login`, checks and stores the result itself, and the app

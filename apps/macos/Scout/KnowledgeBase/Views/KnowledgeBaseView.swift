@@ -2,10 +2,10 @@ import SwiftUI
 import AppKit
 
 /// Knowledge Base tab: a place to read what Scout knows, over
-/// `~/Scout/knowledge-base/`. Left is the tree (with full-text search);
-/// center shows the selected note to read and comment on, or, with none
-/// open, what Scout wrote lately (`KBOverviewView`); right shows the note's
-/// links and local graph. Notes are edited in Obsidian: the page offers no
+/// `~/Scout/knowledge-base/`. Left is the one search box over the tree;
+/// center shows the selected note to read and comment on, with what links
+/// to it at its foot, or, with none open, what Scout wrote lately
+/// (`KBOverviewView`). Notes are edited in Obsidian: the page offers no
 /// new note, rename or delete. A comment or a small fix in place goes
 /// through `KnowledgeBaseFileWriter` (atomic + git-committed).
 struct KnowledgeBaseView: View {
@@ -25,132 +25,25 @@ struct KnowledgeBaseView: View {
         get { service.selectedPath }
         nonmutating set { service.selectedPath = newValue }
     }
-    /// The note the overview map should select ("Show on full map").
+    /// The note the overview map should select (a note's "Connections").
     @State private var mapFocus: String? = nil
+    /// With `mapFocus`: the map shows only it and its linked notes.
+    @State private var mapFocusConnections = false
     /// This visit to the page: the view is rebuilt each time the page is
     /// picked, so a new one each time (`KBChangesService.look`).
     @State private var visit = UUID()
-    /// The sidebar search; its hits follow the tree as well as the query.
+    /// The page's one search box; its hits follow the tree as well as the query.
     @StateObject private var search = KBNoteSearch()
     @FocusState private var searchFocused: Bool
-    /// The New-note sheet. Nothing on the page opens it now (notes are made
-    /// in Obsidian); the sheet and `createFile` are left for a later cleanup.
-    @State private var showNewFile = false
-    @State private var errorMessage: String? = nil
-    /// A rename that moved the note but couldn't commit it. Shown here, not in
-    /// the editor: the editor is replaced when the note reopens at its new path.
-    @State private var renameProblem: String? = nil
-    /// A rename that worked but left some linking notes on the old name.
-    @State private var renameNotice: (title: String, message: String)? = nil
-    /// Width of the Links/Graph panel — drag its left edge to resize. Persisted.
-    @AppStorage("kbRightPanelWidth") private var rightPanelWidth: Double = 300
-    /// The page's width, so the Links/Graph panel never squeezes the editor.
-    @State private var pageWidth: CGFloat?
-    /// Whether the Links/Graph panel shows beside a note: by page width
-    /// until the user picks, then their pick. Persisted.
-    @AppStorage("kbLinksPanel") private var linksPanelChoice: LinksPanelChoice = .auto
+    /// What leaving a note does: go to the overview at once. A fix still
+    /// open in the note saves itself as the note closes.
+    private func requestOverview() { selectedPath = nil }
 
-    enum LinksPanelChoice: String { case auto, shown, hidden }
-
-    /// Below this page width (a window of about 1400 pt) the Links panel
-    /// starts hidden: beside the tree it left the reader about 410 pt at
-    /// 1280 pt, and the header collapsed (UI audit T1).
-    static let linksPanelAutoWidth: CGFloat = 1180
-
-    nonisolated static func linksPanelShown(choice: LinksPanelChoice, pageWidth: CGFloat?) -> Bool {
-        switch choice {
-        case .shown: return true
-        case .hidden: return false
-        case .auto: return (pageWidth ?? .infinity) >= linksPanelAutoWidth
-        }
-    }
-
-    /// The header button's choice: the opposite of what's on screen.
-    nonisolated static func toggledLinksPanel(shown: Bool) -> LinksPanelChoice { shown ? .hidden : .shown }
-
-    private var linksPanelShown: Bool {
-        Self.linksPanelShown(choice: linksPanelChoice, pageWidth: pageWidth)
-    }
-
-    /// The note the home button (or the path's root) was asked to leave while
-    /// it has an unsaved draft: the alert says the draft is kept.
-    @State private var leavingDraft: KBNode? = nil
-
-    /// What leaving a note for the overview does: go at once, or first say
-    /// that its unsaved draft stays behind (UI audit T1).
-    enum LeaveStep: Equatable { case leave, confirm }
-    nonisolated static func leaveStep(hasUnsavedDraft: Bool) -> LeaveStep { hasUnsavedDraft ? .confirm : .leave }
-
-    /// The leave alert's buttons. "Stay" has the cancel role, so Esc never
-    /// discards anything; keeping the draft is the default.
-    enum LeaveChoice: CaseIterable {
-        case keepDraft, discard, stay
-
-        var title: String {
-            switch self {
-            case .keepDraft: return "Keep Draft and Leave"
-            case .discard: return "Discard Edits"
-            case .stay: return "Stay"
-            }
-        }
-
-        var role: ButtonRole? {
-            switch self {
-            case .keepDraft: return nil
-            case .discard: return .destructive
-            case .stay: return .cancel
-            }
-        }
-    }
-
-    private func requestOverview() {
-        guard let node = selectedNode else { selectedPath = nil; return }
-        switch Self.leaveStep(hasUnsavedDraft: service.drafts.draft(for: node.url)?.isDirty == true) {
-        case .leave: selectedPath = nil
-        case .confirm: leavingDraft = node
-        }
-    }
-
-    private func finishLeaving(_ choice: LeaveChoice) {
-        guard let node = leavingDraft else { return }
-        leavingDraft = nil
-        switch choice {
-        case .keepDraft: selectedPath = nil
-        case .discard:
-            service.drafts.discard(for: node.url)
-            selectedPath = nil
-        case .stay: break
-        }
-    }
-
+    /// The tree's width.
     static let treeWidth: CGFloat = 268
+    /// The narrowest the note reader gets beside the tree, at the window's
+    /// minimum size.
     static let minEditorWidth: CGFloat = 380
-    static let rightPanelMin: CGFloat = 220
-    static let rightPanelMax: CGFloat = 640
-
-    /// The Links/Graph panel's width: the stored one, narrowed when the page
-    /// can't fit it beside the tree and a `minEditorWidth` editor. At the
-    /// minimum window a wide stored panel left the editor ~310 pt (UI audit C6).
-    nonisolated static func rightPanelWidth(stored: Double, pageWidth: CGFloat?) -> CGFloat {
-        let wanted = min(max(CGFloat(stored), rightPanelMin), rightPanelMax)
-        guard let pageWidth else { return wanted }
-        // Tree, its divider, the resize handle (8) and the editor.
-        let room = pageWidth - treeWidth - 1 - 8 - minEditorWidth
-        return max(rightPanelMin, min(wanted, room))
-    }
-
-    /// The narrowest the tree gets when a note and its Links/Graph panel are open.
-    static let minTreeWidth: CGFloat = 200
-
-    /// The tree's width: `treeWidth`, narrowed (to `minTreeWidth` at most)
-    /// when a note's Links/Graph panel is open on a page too narrow for the
-    /// tree, a `minEditorWidth` editor and a `rightPanelMin` panel side by
-    /// side, which a window near the 1070 pt minimum is (UI audit #8).
-    nonisolated static func treeWidth(pageWidth: CGFloat?, panelShown: Bool) -> CGFloat {
-        guard panelShown, let pageWidth else { return treeWidth }
-        let room = pageWidth - 1 - 8 - minEditorWidth - rightPanelMin
-        return max(minTreeWidth, min(treeWidth, room))
-    }
 
     private var selectedNode: KBNode? {
         guard let selectedPath else { return nil }
@@ -158,31 +51,11 @@ struct KnowledgeBaseView: View {
     }
 
     var body: some View {
-        let panelShown = selectedNode?.isEditable == true && linksPanelShown
         HStack(spacing: 0) {
-            leftPane.frame(width: Self.treeWidth(pageWidth: pageWidth, panelShown: panelShown))
+            leftPane.frame(width: Self.treeWidth)
             divider
             centerPane.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if panelShown, let node = selectedNode {
-                // The handle starts a drag from the width on screen, not the
-                // stored one: when the page clamps a wide stored panel, a drag
-                // from the stored width would do nothing until it caught up.
-                PaneResizeHandle(
-                    width: Binding(
-                        get: { Double(Self.rightPanelWidth(stored: rightPanelWidth, pageWidth: pageWidth)) },
-                        set: { rightPanelWidth = $0 }),
-                    minWidth: Self.rightPanelMin, maxWidth: Self.rightPanelMax)
-                KBRightPanel(relPath: node.relativePath, service: service,
-                             onNavigate: { navigate(toPath: $0) },
-                             onShowOnMap: { path in
-                                 mapFocus = path
-                                 service.overviewPane = .map
-                                 selectedPath = nil
-                             })
-                    .frame(width: Self.rightPanelWidth(stored: rightPanelWidth, pageWidth: pageWidth))
-            }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         // ⇧⌘F searches every note from anywhere on the page; ⌘F does too
         // until a note is open, when it finds in that note instead (UI audit
         // #77; `KBEditorView` binds it then).
@@ -226,38 +99,6 @@ struct KnowledgeBaseView: View {
         // A request still waiting on the index when the user leaves is
         // dropped, so it can't fire on some later visit.
         .onDisappear { pendingNote.wrappedValue = nil }
-        .sheet(isPresented: $showNewFile) {
-            KBNewFileSheet(
-                directories: Self.directories(in: service.tree, kbRoot: service.kbDirectory,
-                                              isLab: { service.isLabPage($0) }),
-                defaultDirectory: defaultNewFileDirectory(),
-                onCreate: createFile
-            )
-        }
-        .alert("Couldn't create note", isPresented: Binding(
-            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { errorMessage = nil }
-        } message: { Text(errorMessage ?? "") }
-        .alert("Renamed, but not committed", isPresented: Binding(
-            get: { renameProblem != nil }, set: { if !$0 { renameProblem = nil } }
-        )) {
-            Button("OK", role: .cancel) { renameProblem = nil }
-        } message: { Text(renameProblem ?? "") }
-        .alert("Leave \(leavingDraft?.displayName ?? "this note") with unsaved edits?", isPresented: Binding(
-            get: { leavingDraft != nil }, set: { if !$0 { leavingDraft = nil } }
-        )) {
-            ForEach(LeaveChoice.allCases, id: \.self) { choice in
-                Button(choice.title, role: choice.role) { finishLeaving(choice) }
-            }
-        } message: {
-            Text("Your edits stay as a draft: the note is marked in the list, and opening it again shows them and offers to save or discard them.")
-        }
-        .alert(renameNotice?.title ?? "", isPresented: Binding(
-            get: { renameNotice != nil }, set: { if !$0 { renameNotice = nil } }
-        )) {
-            Button("OK", role: .cancel) { renameNotice = nil }
-        } message: { Text(renameNotice?.message ?? "") }
     }
 
     /// Whether the tree shows its loading state: the first scan hasn't
@@ -326,10 +167,12 @@ struct KnowledgeBaseView: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(DS.font(.caption)).foregroundStyle(DS.Ink.p4)
-            TextField("Search notes…", text: $search.query)
+            TextField("Find a note or search…", text: $search.query)
                 .textFieldStyle(.plain).font(DS.font(.label)).foregroundStyle(DS.Ink.p1)
                 .focused($searchFocused)
-                .help(ShortcutLabel.help("Search every note", AppShortcut.searchNotes))
+                // Return opens the first hit: a name typed whole opens its note.
+                .onSubmit { if let first = search.hits.first { navigate(toPath: first.path) } }
+                .help(ShortcutLabel.help("Find a note by name, or search every note's text", AppShortcut.searchNotes))
             if !search.query.isEmpty {
                 Button { search.query = "" } label: {
                     Image(systemName: "xmark.circle.fill").font(DS.font(.caption)).foregroundStyle(DS.Ink.p4)
@@ -369,48 +212,63 @@ struct KnowledgeBaseView: View {
         }
     }
 
+    @ViewBuilder
     private var tree: some View {
-        KBDraftMarks(drafts: service.drafts, scoutDirectory: service.scoutDirectory,
-                     tree: service.tree) { draftPaths in
-            if let privacy {
-                KBBadgedTreeView(service: service, privacy: privacy, draftPaths: draftPaths,
-                                 selectedPath: $service.selectedPath, expanded: $service.expanded)
-            } else {
-                KBTreeView(nodes: service.browseTree, selectedPath: $service.selectedPath,
-                           expanded: $service.expanded, draftPaths: draftPaths)
-            }
+        if let privacy {
+            KBBadgedTreeView(service: service, privacy: privacy,
+                             selectedPath: $service.selectedPath, expanded: $service.expanded)
+        } else {
+            KBTreeView(nodes: service.browseTree, selectedPath: $service.selectedPath,
+                       expanded: $service.expanded)
         }
     }
 
+    /// What the search box found: a sentence when there's something to say
+    /// (too short, nothing, or only Scout's records), the owner's notes, then
+    /// Scout's records under their own heading.
     private var searchResults: some View {
-        ScrollView {
+        let results = search.results
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
-                if search.hits.isEmpty {
-                    Text(search.query.count < 2 ? "Type to search…" : "No results")
+                if let message = results.message {
+                    Text(message)
                         .font(DS.font(.label)).foregroundStyle(DS.Ink.p4)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12).padding(.vertical, 10)
                 }
-                ForEach(search.hits) { hit in
-                    Button { navigate(toPath: hit.path) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(hit.name).font(DS.font(.label, weight: .medium)).foregroundStyle(DS.Ink.p1)
-                            Text(hit.path).font(DS.font(.caption2, .mono)).foregroundStyle(DS.Ink.p4).lineLimit(1)
-                            if !hit.snippet.isEmpty {
-                                // Plain text: a snippet is a cut of a note (table pipes, `**`), inside a button.
-                                Text(PlainText.strippingMarkdown(hit.snippet))
-                                    .font(DS.font(.caption2)).foregroundStyle(DS.Ink.p3)
-                                    .lineLimit(2).multilineTextAlignment(.leading)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plainHit)
+                ForEach(results.notes) { hit in hitRow(hit) }
+                if !results.records.isEmpty {
+                    Text(KBSearchResults.recordsHeading)
+                        .font(DS.font(.caption2, weight: .semibold)).foregroundStyle(DS.Ink.p4)
+                        .padding(.horizontal, 10).padding(.top, results.notes.isEmpty ? 2 : 12).padding(.bottom, 4)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(results.records) { hit in hitRow(hit) }
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 8)
         }
+    }
+
+    /// One hit: its name, where it lives, and its first paragraph (or, for
+    /// a note found by its text, the line that matched).
+    private func hitRow(_ hit: KBSearchHit) -> some View {
+        Button { navigate(toPath: hit.path) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hit.name).font(DS.font(.label, weight: .medium)).foregroundStyle(DS.Ink.p1)
+                Text(KBSearchHit.place(hit.path)).font(DS.font(.caption2)).foregroundStyle(DS.Ink.p4).lineLimit(1)
+                    .truncationMode(.middle)
+                if !hit.snippet.isEmpty {
+                    // Plain text: a snippet is a cut of a note (table pipes, `**`), inside a button.
+                    Text(PlainText.strippingMarkdown(hit.snippet))
+                        .font(DS.font(.caption2)).foregroundStyle(DS.Ink.p3)
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHit)
     }
 
     // MARK: - Center pane
@@ -422,28 +280,17 @@ struct KnowledgeBaseView: View {
                 node: node,
                 service: service,
                 writer: writerBox.writer,
-                onDeleted: { selectedPath = nil },
-                onRenamed: { url in
-                    selectedPath = KnowledgeBaseService.relativePath(of: url, in: service.scoutDirectory)
-                },
-                onRenameProblem: { renameProblem = $0 },
-                onRenameNotice: { renameNotice = ($0, $1) },
                 onOverview: { requestOverview() },
-                onMoved: { from, to in
-                    // Follow an undone or redone rename only if the note is
-                    // still the one on screen.
-                    let fromPath = KnowledgeBaseService.relativePath(of: from, in: service.scoutDirectory)
-                    if selectedPath == fromPath {
-                        selectedPath = KnowledgeBaseService.relativePath(of: to, in: service.scoutDirectory)
-                    }
-                },
-                linksPanelShown: linksPanelShown,
-                onToggleLinksPanel: { linksPanelChoice = Self.toggledLinksPanel(shown: linksPanelShown) },
-                onOpenLab: openLab
+                onOpenLab: openLab,
+                onConnections: { path in showConnections(of: path) },
+                onNavigate: { navigate(toPath: $0) },
+                privacy: privacy,
+                changes: privacy?.changes
             )
             .id(node.id)
         } else {
             KBOverviewView(service: service, onNavigate: { navigate(toPath: $0) }, mapFocus: mapFocus,
+                           mapFocusConnections: mapFocusConnections,
                            changes: privacy?.changes, visit: visit)
         }
     }
@@ -481,43 +328,18 @@ struct KnowledgeBaseView: View {
     private func navigate(toPath path: String) {
         service.open(path)
         search.query = ""
-        // A "Show on full map" request is spent once you move on to a note.
+        // A "Connections" request is spent once you move on to a note.
         mapFocus = nil
+        mapFocusConnections = false
     }
 
-    /// Directory the New-note sheet defaults to: the folder of the current
-    /// selection, else the KB root. Never the Lab: no note is created there
-    /// from the Knowledge Base (`KBLabPages`).
-    private func defaultNewFileDirectory() -> URL {
-        if let node = selectedNode, !service.isLabPage(node.url) {
-            return node.isDirectory ? node.url : node.url.deletingLastPathComponent()
-        }
-        return service.kbDirectory
-    }
-
-    private func createFile(name: String, directory: URL) {
-        Task {
-            do {
-                // "acme.com" titles "acme.com", not "acme".
-                let slug = name.lowercased().hasSuffix(".md") ? String(name.dropLast(3)) : name
-                let title = slug.replacingOccurrences(of: "-", with: " ")
-                let initial = "# \(title)\n\n"
-                let dest = try await writerBox.writer.createFile(
-                    in: directory, name: name, initialContents: initial)
-                await MainActor.run {
-                    service.reload()
-                    showNewFile = false
-                    navigate(toPath: KnowledgeBaseService.relativePath(of: dest, in: service.scoutDirectory))
-                }
-            } catch {
-                await MainActor.run {
-                    // The file itself was created when only the commit failed.
-                    if case KBWriterError.commitFailed = error { service.reload() }
-                    errorMessage = KBWriterError.message(for: error)
-                    showNewFile = false
-                }
-            }
-        }
+    /// A note's "Connections": the map, on that note and the notes linked
+    /// to or from it.
+    private func showConnections(of path: String) {
+        mapFocus = path
+        mapFocusConnections = true
+        service.overviewPane = .map
+        selectedPath = nil
     }
 
     // MARK: - Tree helpers
@@ -530,20 +352,6 @@ struct KnowledgeBaseView: View {
         return nil
     }
 
-    /// All directory nodes (plus the KB root) for the New-note folder picker,
-    /// without the Lab's: Lab pages are changed from the Lab tab (`KBLabPages`).
-    static func directories(in nodes: [KBNode], kbRoot: URL,
-                            isLab: (URL) -> Bool = { _ in false }) -> [(label: String, url: URL)] {
-        var result: [(label: String, url: URL)] = [(label: "knowledge-base", url: kbRoot)]
-        func walk(_ nodes: [KBNode]) {
-            for node in nodes where node.isDirectory && !isLab(node.url) {
-                result.append((label: node.relativePath, url: node.url))
-                walk(node.children)
-            }
-        }
-        walk(nodes)
-        return result
-    }
 }
 
 /// The tree with privacy lock badges. Asks the engine for the labels of the
@@ -552,7 +360,6 @@ struct KnowledgeBaseView: View {
 private struct KBBadgedTreeView: View {
     @ObservedObject var service: KnowledgeBaseService
     @ObservedObject var privacy: KBPrivacyLabelService
-    var draftPaths: Set<String> = []
     @Binding var selectedPath: String?
     @Binding var expanded: Set<String>
     @State private var reparses = 0
@@ -568,125 +375,10 @@ private struct KBBadgedTreeView: View {
         let nodes = service.browseTree
         let visible = KBPrivacyLabelService.visibleFiles(in: nodes, expanded: expanded)
         KBTreeView(nodes: nodes, selectedPath: $selectedPath, expanded: $expanded,
-                   privatePaths: privacy.privatePaths, draftPaths: draftPaths)
+                   privatePaths: privacy.privatePaths)
             .onReceive(service.$tree) { _ in reparses &+= 1 }
             .task(id: RefreshKey(paths: visible.map(\.relativePath), reparses: reparses)) {
                 await privacy.refresh(visible)
             }
-    }
-}
-
-/// Hands its content the notes with unsaved drafts (tree ids), redrawn when
-/// a note gains or loses one. Only notes the tree still has: a note renamed
-/// or deleted outside the app keeps its draft (the quit prompt still lists
-/// it), but no longer marks a folder it has left.
-private struct KBDraftMarks<Content: View>: View {
-    @ObservedObject var drafts: KBDraftStore
-    let scoutDirectory: URL
-    let tree: [KBNode]
-    @ViewBuilder let content: (Set<String>) -> Content
-
-    var body: some View {
-        content(KBDraftStore.shownDraftPaths(drafts.relativePaths(in: scoutDirectory), tree: tree))
-    }
-}
-
-/// Sheet for creating a new note: name + target folder.
-struct KBNewFileSheet: View {
-    let directories: [(label: String, url: URL)]
-    let defaultDirectory: URL
-    let onCreate: (_ name: String, _ directory: URL) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var directoryPath: String = ""
-
-    private var selectedURL: URL {
-        directories.first { $0.url.path == directoryPath }?.url ?? defaultDirectory
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New note").dsFont(.headline, .serif, weight: .semibold).foregroundStyle(DS.Ink.p1)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("FOLDER").font(DS.font(.caption2, weight: .medium)).tracking(0.6).foregroundStyle(DS.Ink.p4)
-                    .accessibilityHidden(true)
-                Picker("Folder", selection: $directoryPath) {
-                    ForEach(directories, id: \.url.path) { dir in
-                        Text(dir.label).tag(dir.url.path)
-                    }
-                }
-                .labelsHidden().pickerStyle(.menu)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("NAME").font(DS.font(.caption2, weight: .medium)).tracking(0.6).foregroundStyle(DS.Ink.p4)
-                    .accessibilityHidden(true)
-                TextField("my-note", text: $name)
-                    .accessibilityLabel("Name")
-                    .textFieldStyle(.roundedBorder).font(DS.font(.body))
-                    .onSubmit(create)
-                if let problem = KnowledgeBaseFileWriter.noteNameProblem(name) {
-                    Text(problem).font(DS.font(.caption2)).foregroundStyle(DS.Status.err)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text(".md is added automatically").font(DS.font(.caption2)).foregroundStyle(DS.Ink.p4)
-                }
-            }
-
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.dsSecondary).keyboardShortcut(.cancelAction)
-                Button("Create") { create() }.buttonStyle(.dsPrimary).keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
-                              || KnowledgeBaseFileWriter.noteNameProblem(name) != nil)
-            }
-        }
-        .padding(20).frame(width: 380)
-        .onAppear { directoryPath = defaultDirectory.path }
-    }
-
-    private func create() {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, KnowledgeBaseFileWriter.noteNameProblem(trimmed) == nil else { return }
-        onCreate(trimmed, selectedURL)
-    }
-}
-
-/// A draggable vertical divider that resizes the pane to its right. Drag left to
-/// widen, right to narrow; shows a resize cursor on hover. Width is clamped to
-/// [minWidth, maxWidth].
-struct PaneResizeHandle: View {
-    @Binding var width: Double
-    let minWidth: Double
-    let maxWidth: Double
-
-    @State private var dragStartWidth: Double? = nil
-
-    var body: some View {
-        Rectangle()
-            .fill(DS.Rule.soft)
-            .frame(width: 0.5)
-            .overlay(
-                Rectangle()
-                    .fill(Color.clear)
-                    .frame(width: 9)
-                    .contentShape(Rectangle())
-                    .onHover { inside in
-                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                    }
-                    .gesture(
-                        DragGesture(coordinateSpace: .global)
-                            .onChanged { value in
-                                let base = dragStartWidth ?? width
-                                if dragStartWidth == nil { dragStartWidth = width }
-                                // Divider sits on the pane's left edge: dragging
-                                // left (negative dx) widens the pane.
-                                width = min(maxWidth, max(minWidth, base - Double(value.translation.width)))
-                            }
-                            .onEnded { _ in dragStartWidth = nil }
-                    )
-            )
     }
 }

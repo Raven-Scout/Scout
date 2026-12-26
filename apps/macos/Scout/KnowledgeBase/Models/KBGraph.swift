@@ -165,14 +165,6 @@ nonisolated struct KBBacklink: Identifiable, Equatable {
     var id: String { path }
 }
 
-/// A content-search hit.
-nonisolated struct KBSearchHit: Identifiable, Equatable {
-    let path: String
-    let name: String
-    let snippet: String
-    var id: String { path }
-}
-
 // MARK: - Graph
 
 nonisolated struct KBGraphNode: Identifiable, Equatable {

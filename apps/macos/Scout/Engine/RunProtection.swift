@@ -4,8 +4,8 @@ import Foundation
 /// scheduled run — the write sandbox, the last privacy-check probe, the last run's integrity
 /// check, the commit and Telegram broker, and each slot's agent runtime and limits.
 ///
-/// A contract with the engine: `ScoutTests/Fixtures/protection-status.json` is a byte copy of
-/// the engine's generated `plugin/engine/tests/fixtures/contract/protection-status.json`.
+/// A contract with the engine: the tests decode its generated
+/// `plugin/engine/tests/fixtures/contract/protection-status.json`.
 /// Status values stay strings, so a value this build doesn't know never fails the decode;
 /// the presentation model (`RunProtectionModel`) says "Unknown" for it instead.
 /// Paths (`log`) are relative to the vault.

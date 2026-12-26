@@ -95,8 +95,10 @@ struct AccessibilityFoundationTests {
     func goShortcutsFollowTheSidebar() {
         let keys = SidebarItem.allCases.compactMap(\.goShortcutKey)
         #expect(Set(keys).count == keys.count, "two pages share a Go shortcut")
-        // The sidebar's two page groups, in the order it draws them, skipping the one row without a key.
-        let keyed = SidebarItem.allCases.filter { $0.goShortcutKey != nil }
+        // Down the sidebar, both groups counted, in the order it draws them, skipping the one row without a key.
+        let drawn = SidebarItem.groups.flatMap(\.items)
+        #expect(drawn == SidebarItem.allCases)
+        let keyed = drawn.filter { $0.goShortcutKey != nil }
         for (index, item) in keyed.enumerated() {
             #expect(item.goShortcutKey == Character(String(index + 1)), "\(item.title) is keyed row \(index + 1)")
         }
@@ -147,7 +149,6 @@ struct AccessibilityFoundationTests {
         #expect(SidebarItem.lab.goShortcutKey == "4")
         #expect(SidebarItem.lab.badgeDescription(3) == "3 need you")
         #expect(SidebarItem.lab.badgeDescription(1) == "1 needs you")
-        #expect(SidebarItem.lab.statusLabel == "lab")
         // Exhaustive on purpose: this stops compiling if a Research page comes back.
         for item in SidebarItem.allCases {
             switch item {

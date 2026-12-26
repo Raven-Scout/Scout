@@ -62,7 +62,7 @@ cd <SCOUT_DIR> && git status
 ### 1c: Budget & Cost
 
 ```bash
-cat <SCOUT_DIR>/.scout-logs/usage-tracker.jsonl 2>/dev/null | tail -20
+cat <SCOUT_DIR>/.scout-logs/usage-tracker.1.jsonl <SCOUT_DIR>/.scout-logs/usage-tracker.jsonl 2>/dev/null | tail -20
 ```
 
 - What's the recent spending trend?

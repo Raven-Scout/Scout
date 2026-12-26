@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from scout import error_log
 from scout.sessions._atomic import atomic_write_text
 from scout.sessions.cli_home import encode_dirname
 from scout.sessions.model import LastTurn, TranscriptInfo, dt_to_iso, parse_iso
@@ -560,6 +561,7 @@ def transcript_info(
         try:
             entry = _tail(path, st, prior.checkpoint, prior.info.first_prompt, home_prefix, stats)
         except Exception:  # 1b spec §4: any failure in a tail parse falls back to a full parse
+            error_log.record("sessions.transcript:tail")
             entry = None
         if entry is not None:
             stats.transcripts_tail_parsed += 1

@@ -39,6 +39,40 @@ def test_version_prints_engine_version(runner: CliRunner) -> None:
     assert result.stdout.strip() == __version__
 
 
+def test_version_option_prints_engine_version(runner: CliRunner) -> None:
+    result = runner.invoke(cli.app, ["--version"])
+    assert result.exit_code == 0
+    assert result.stdout.strip() == __version__
+
+
+def test_version_option_wins_over_a_subcommand(runner: CliRunner) -> None:
+    # Eager: answers before the subcommand runs, as `git --version status` does.
+    result = runner.invoke(cli.app, ["--version", "manifest", "show"])
+    assert result.exit_code == 0
+    assert result.stdout.strip() == __version__
+
+
+def test_root_help_lists_version_option_and_keeps_its_summary(runner: CliRunner) -> None:
+    result = runner.invoke(cli.app, ["--help"])
+    assert result.exit_code == 0
+    assert "--version" in result.stdout
+    assert "Scout engine control CLI." in result.stdout
+
+
+def test_no_arguments_still_prints_help(runner: CliRunner) -> None:
+    result = runner.invoke(cli.app, [])
+    assert "Usage:" in result.output
+    assert "--version" in result.output
+
+
+def test_main_version_option_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr("sys.argv", ["scoutctl", "--version"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code in (0, None)
+    assert capsys.readouterr().out.strip() == __version__
+
+
 def test_manifest_show_emits_valid_json_with_version(runner: CliRunner) -> None:
     result = runner.invoke(cli.app, ["manifest", "show"])
     assert result.exit_code == 0

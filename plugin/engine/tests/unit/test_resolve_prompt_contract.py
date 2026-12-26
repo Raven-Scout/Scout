@@ -1,9 +1,8 @@
 """`scoutctl health resolve-prompt <kind> <key> --json` is a contract with the macOS app's "Resolve with Claude".
 
-``tests/fixtures/contract/resolve-prompt.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/resolve-prompt.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below, then ``cp`` it over
-the app copy and update the pins in ``apps/macos/ScoutTests/Engine/ResolvePromptContractTests.swift``.
+``tests/fixtures/contract/resolve-prompt.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below, never by hand, and update
+what ``apps/macos/ScoutTests/Engine/ResolvePromptContractTests.swift`` expects in the same commit.
 
 The file holds one document per kind, as ``{"finding": …, "connector": …, "run": …}``: the integrity-restore
 finding of a run whose check put a protected file back on a branch, a critical connector alert, and a failed run.
@@ -67,9 +66,7 @@ def test_resolve_prompt_matches_the_shared_fixture(tmp_path, monkeypatch):
     text = _render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/resolve-prompt.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_has_every_kind_and_key(tmp_path, monkeypatch):

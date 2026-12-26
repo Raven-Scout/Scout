@@ -1,5 +1,5 @@
 {
-  "_note": "Topic board files, read by the engine (side_entries.py, dismissed.py, topic_names.py) and the app (SideEntry, DismissedFileLoader, TopicNamesParser). Keys are links exactly as written, never percent-encoded. Edit this canonical copy, then cp it to apps/macos/ScoutTests/Fixtures/topic-board-files.json; contract.yml fails on drift.",
+  "_note": "Topic board files, read by the engine (side_entries.py, dismissed.py, topic_names.py) and the app (SideEntry, DismissedFileLoader, TopicNamesParser). Keys are links exactly as written, never percent-encoded. This is the only copy: edit it here, and the app's tests read it from their bundle (#944).",
   "side_entries": [
     {
       "bullet": "Slack · Oct 10 — [Priya asked about the retention window](https://acme-co.slack.com/archives/C0123456789/p1700000000000000)",

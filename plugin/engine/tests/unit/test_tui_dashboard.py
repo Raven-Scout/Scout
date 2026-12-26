@@ -583,6 +583,7 @@ def test_s_opens_the_spawn_modal_and_launching_is_deferred_to_a_worker(
     from scout.tui.screens.spawn import SpawnConfirmScreen
 
     launched: list[Any] = []
+    monkeypatch.setattr("scout.tui.screens.spawn.can_spawn_terminal", lambda: True)
     monkeypatch.setattr("scout.tui.screens.spawn.spawn_session", lambda item: launched.append(item.title) or "cmd")
 
     async def body() -> None:
@@ -603,6 +604,45 @@ def test_s_opens_the_spawn_modal_and_launching_is_deferred_to_a_worker(
 
     _run(body)
     assert launched == ["Land the parser fix"]
+
+
+def test_s_spawn_modal_on_linux_does_not_launch_or_report_launched(
+    daily: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1130: on non-macOS hosts, confirming spawn skips the worker and does
+    not tell the user that a session launched."""
+    from scout.tui.screens.spawn import SpawnConfirmScreen
+
+    launched: list[Any] = []
+    notices: list[str] = []
+    monkeypatch.setattr("scout.tui.screens.spawn.can_spawn_terminal", lambda: False)
+    monkeypatch.setattr("scout.tui.screens.spawn.spawn_session", lambda item: launched.append(item.title) or "cmd")
+
+    async def body() -> None:
+        async with ScoutApp().run_test() as pilot:
+            screen = pilot.app.screen
+            assert isinstance(screen, DashboardScreen)
+            orig_notify = pilot.app.notify
+            monkeypatch.setattr(
+                pilot.app,
+                "notify",
+                lambda msg, *a, **kw: notices.append(str(msg)) or orig_notify(msg, *a, **kw),
+            )
+            _highlight(screen, "Land the parser fix")
+            await pilot.pause()
+
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(pilot.app.screen, SpawnConfirmScreen)
+
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(pilot.app.screen, DashboardScreen)
+
+    _run(body)
+    assert launched == []
+    assert any("macOS" in msg and "claude --name" in msg for msg in notices)
+    assert not any("Session launched" in msg for msg in notices)
 
 
 def test_escape_cancels_the_spawn_modal(daily: Path, monkeypatch: pytest.MonkeyPatch) -> None:

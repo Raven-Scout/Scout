@@ -73,7 +73,16 @@ nonisolated struct AgentCopiesModel: Equatable, Sendable {
     /// The inbox in one line and its tone, or nil for no inbox.
     static func inboxText(_ inbox: DelegateStatus.Inbox?) -> (String, Tone)? {
         guard let inbox else { return nil }
-        if let refusal = inbox.refusal { return ("Inbox: the last pull was refused. \(refusal.reason)", .bad) }
+        if let refusal = inbox.refusal {
+            // The count from earlier pulls still stands: a refusal is shown beside it, not instead of it.
+            let waiting: String
+            switch inbox.review ?? 0 {
+            case 0: waiting = ""
+            case 1: waiting = " 1 proposal from earlier pulls still waits for your review."
+            case let n: waiting = " \(n) proposals from earlier pulls still wait for your review."
+            }
+            return ("Inbox: the last pull was refused. \(refusal.reason)\(waiting)", .bad)
+        }
         var parts: [String] = []
         let tone: Tone
         switch inbox.review ?? 0 {

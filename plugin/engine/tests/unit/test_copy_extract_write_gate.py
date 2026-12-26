@@ -1245,7 +1245,9 @@ def test_a_ditto_target_too_big_to_look_through_for_links_is_refused(
 )
 def test_ditto_extracting_after_a_step_that_may_make_links_is_denied(vault: Path, scratch: Path, form: str) -> None:
     reason = _denied(_bash(vault, form.format(S=scratch)))
-    if "PATH=" not in form:  # a run that sets PATH is refused for that, before this rule is asked
+    # A run that sets PATH is refused for that, and a grep --filter for running a program on what it reads, before
+    # this rule is asked.
+    if "PATH=" not in form and "--filter" not in form:
         assert hook_paths.LINKS_UNSEEN in reason
 
 

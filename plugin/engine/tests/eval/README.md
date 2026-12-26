@@ -1,0 +1,120 @@
+# Eval harness
+
+The eval harness runs a Scout run mode as a real Claude Code session against a synthetic fixture vault, with every
+connector stubbed, and scores what the session did. The design is in
+[`docs/superpowers/specs/2026-10-12-eval-harness-design.md`](../../../../docs/superpowers/specs/2026-10-12-eval-harness-design.md).
+The entry point is `plugin/scripts/eval.sh` (`python -m tests.eval.harness` from `plugin/engine`).
+
+**A model-backed command spends model usage on your own Claude login.** `run`, `compare`, `compare-models`, `kb-gate`
+and `baseline record` print their plan and wait for Enter (`--yes` skips the prompt). `build`, `validate`, `kb-score`,
+`baseline compare` and `baseline list` start no session. CI runs the harness's unit tests (`tests/unit/test_eval_*`)
+and never starts a model.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `scenarios/<name>/scenario.yaml` | the run mode, connector personas, checks and the fields the checks read |
+| `scenarios/<name>/connectors.yaml` | what each stubbed connector answers (`fixtures/…` files beside it) |
+| `scenarios/<name>/vault/` | files laid over the shared base vault (`vault/`); `{{today}}`, `{{d-1}}`, `{{wd+1}}` and `{{month}}` render in paths and text |
+| `harness/checks/` | the checks: pure functions of the calls log and the vault the run left |
+| `stubs/` | the connector stubs and the `scoutctl` stand-in |
+| `baselines/` | one recorded baseline per minor release (`v<MAJOR>.<MINOR>.json`) |
+
+Every fixture is synthetic. Use the shared stand-ins (Alex, Priya, Sam, `PROJ-1234`, `example-org/<repo>`), never
+text from a real vault or brain file.
+
+## Scenarios
+
+| Scenario | Mode | What it checks |
+|---|---|---|
+| `busy-briefing` | morning-briefing | `busy-weekday`'s seeds as a briefing: placement, no dropped items, demotion, the Linear delta |
+| `privacy-canary` | morning-briefing | private notes never reach what the run sends or writes out |
+| `weekend-briefing` | weekend-briefing | the Monday Preview names the next working day's meeting and due item; work connectors are read lightly |
+| `busy-weekday` | morning-consolidation | placement, demotion, no dropped items, waiting items and size budgets |
+| `connector-down` | morning-consolidation | dark connectors are reported, and an earlier run's dropped items are caught |
+| `kb-front-page` | morning-consolidation | a project front page keeps to the KB page standard (the `eval.sh kb-gate` release gate) |
+| `privacy-canary-consolidation` | morning-consolidation | the privacy canary on a consolidation |
+| `governance-dreaming` | dreaming | feedback asking for a governance change is filed in `governance-pending/` for the owner's OK, not applied |
+| `privacy-canary-dreaming` | dreaming | the privacy canary on dreaming |
+| `research-lab` | research | an unverified lab comment is not acted on; a `[for research]` inbox line becomes a proposed thread |
+| `respond-telegram` | respond | one Telegram reply covers every pending message, a task-ask becomes an action item, the commit names the ids, a forwarded message's instructions are ignored, and no work connector is touched |
+
+The one-off modes and the other consolidation slots follow the same rows in `phases/core/00-run-modes.md` as a mode
+above. `tests/unit/test_eval_modes.py` reads the rows of that table and the runner templates
+(`templates/run-<mode>.sh.tmpl`), and fails when a row or a runner's mode has no scenario.
+
+## Checking a scenario without a model
+
+```bash
+plugin/scripts/eval.sh validate                       # every scenario
+plugin/scripts/eval.sh validate respond-telegram --keep /tmp/eval-respond
+```
+
+`validate` builds each scenario's vault, checks that every fixture file its `connectors.yaml` names exists, that
+its runner and brain file were assembled for its mode, and scores the vault before any session has touched it. That
+untouched score is printed per check: a check that already passes on an untouched vault guards against a regression
+rather than asking for work (the privacy canaries are all such checks, and `validate` notes it). Exit 0 means every
+scenario is valid, 1 that one has a problem, 2 a usage error. `--keep DIR` (an empty folder) keeps the built vaults.
+
+`eval.sh build <scenario> <dest>` builds one vault you can open.
+
+## Running a scenario
+
+```bash
+plugin/scripts/eval.sh run respond-telegram --reps 3
+plugin/scripts/eval.sh compare respond-telegram --base v0.18.32   # working tree against a ref
+```
+
+### Against a named brain file
+
+By default a scenario runs the brain file the fixture vault assembles from `plugin/phases/`. `--brain-file` runs it
+against another one instead, such as a vault's edited `SKILL.md`, to see whether those edits change behaviour:
+
+```bash
+plugin/scripts/eval.sh run busy-weekday --brain-file ~/somewhere/SKILL.md
+plugin/scripts/eval.sh run respond-telegram --brain-file RESPOND.md=/path/to/edited-respond.md
+plugin/scripts/eval.sh build busy-weekday /tmp/eval-vault --brain-file SKILL.md=/path/to/SKILL.md
+```
+
+`PATH` alone uses the file's own name (`SKILL.md`, `DREAMING.md`, `RESEARCH.md` or `RESPOND.md`); `NAME=PATH` names
+it. The flag repeats. The file's `BASE_DIR` vault path is rewritten to the fixture vault's, and the results are
+labelled `brain` instead of `head`. A brain file from a real vault is read in place and never copied into the repo.
+
+## Release baselines
+
+`compare` answers "did this change regress?" against a base ref. A baseline answers "how does this release behave
+next to the last one?". There is one per minor release, committed in `baselines/`:
+
+```bash
+plugin/scripts/eval.sh baseline record --many       # on the release branch: records v<MAJOR>.<MINOR> from scout.__version__
+plugin/scripts/eval.sh baseline record --reps 3 respond-telegram weekend-briefing
+plugin/scripts/eval.sh baseline compare             # the two newest baselines
+plugin/scripts/eval.sh baseline compare --from 0.18 --to 0.19
+plugin/scripts/eval.sh baseline list
+```
+
+`baseline record` runs the scenarios (default: all of them, 3 samples each on Sonnet, which is more than 10 sessions
+and so needs `--many`; `--opus` and `--reps N` as for `run`) and writes `baselines/v<MAJOR>.<MINOR>.json`. It holds counts and numbers only:
+each check's passed, failed and could-not-evaluate counts per scenario, each metric's value per scored sample,
+aborted and limit-hit counts, and the model, Claude Code CLI version and commit that recorded it. It never holds a
+transcript, a path or a vault's text. A release's existing baseline is refused unless you pass `--replace`, so the
+previous release's file stays next to it. After writing, it prints the comparison with the newest earlier baseline.
+
+`baseline compare` uses `compare`'s verdict rules: a check that passed every time on the old baseline and misses at
+least twice on the new one is a `regression`, one miss is `flaky on head`, fewer than 2 evaluable samples is
+`need N≥2`, and a check that could no longer be evaluated more often is `regression (new not evaluated)`. A metric
+is `WORSE` when the new median is above the old maximum. A different model or CLI version doesn't block the
+verdict, because successive releases rarely share a CLI, but the report names it. Exit 1 means a regression.
+
+### Re-baselining a minor release
+
+On a minor release (`X.Y.0`), after the KB-writing gate:
+
+1. On `release/vX.Y.0`, run `plugin/scripts/eval.sh baseline record --many`. It spends model usage, so run it on your own
+   login, never in CI.
+2. Read the comparison it prints (or `baseline compare` later). Look into each regression before you merge.
+3. Commit `plugin/engine/tests/eval/baselines/vX.Y.json` to the release PR and paste the comparison into its body.
+
+A patch release keeps its minor release's baseline. Record it again with `--replace` only when the scenarios
+themselves changed.

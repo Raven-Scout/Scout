@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from pathlib import Path
 
 import pytest
@@ -1385,9 +1384,10 @@ def test_split_blocks_cost_is_bounded_not_quadratic(monkeypatch: pytest.MonkeyPa
     initial full-block parse), never one call per line of the trailing run.
     Without this, a `|` scalar with thousands of significant `#`-led content
     lines took ~40s to split; a block that can't load alone followed by
-    thousands of ordinary comments took ~4.5s. Both must now be near-instant,
-    checked deterministically via a counting monkeypatch rather than a wall-
-    clock budget."""
+    thousands of ordinary comments took ~4.5s. Each `safe_load` reads the
+    whole block, so the call count is the cost; it is checked deterministically
+    via a counting monkeypatch, never a wall-clock budget (a 1 s one failed at
+    1.34 s on a loaded macOS runner, where the split takes 0.06 s on a dev Mac)."""
     calls = [0]
     real_safe_load = yaml.safe_load
 
@@ -1407,12 +1407,9 @@ def test_split_blocks_cost_is_bounded_not_quadratic(monkeypatch: pytest.MonkeyPa
         + "  alpha:\n    display_name: A\n    probe: p\n"
     )
     calls[0] = 0
-    start = time.perf_counter()
     result = yaml_blocks.split_blocks(text, indent=2, after_key="connectors")
-    elapsed = time.perf_counter() - start
     assert result is not None
     assert calls[0] <= 10, f"expected a bounded call count, got {calls[0]}"
-    assert elapsed < 1.0, f"expected well under 1s, took {elapsed}s"
 
     # A block that can't load alone (an alias to a sibling's anchor), followed
     # by 10,000 ordinary comments: every parse attempt in the old algorithm
@@ -1426,12 +1423,9 @@ def test_split_blocks_cost_is_bounded_not_quadratic(monkeypatch: pytest.MonkeyPa
         + "  gamma:\n    display_name: G\n    probe: g\n"
     )
     calls[0] = 0
-    start = time.perf_counter()
     result2 = yaml_blocks.split_blocks(text2, indent=2, after_key="connectors")
-    elapsed2 = time.perf_counter() - start
     assert result2 is not None
     assert calls[0] <= 15, f"expected a bounded call count, got {calls[0]}"
-    assert elapsed2 < 1.0, f"expected well under 1s, took {elapsed2}s"
 
     # Per segment, the trim itself (the full-block parse plus the candidate
     # cuts, all through `_safe_load_or_sentinel`) costs at most 3 loads, and

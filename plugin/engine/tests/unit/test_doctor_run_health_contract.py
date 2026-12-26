@@ -1,8 +1,7 @@
 """The doctor's ``run_health`` JSON is a contract with the macOS app.
 
-``tests/fixtures/contract/doctor-run-health.json`` is the canonical copy; the app keeps a byte copy at
-``apps/macos/ScoutTests/Fixtures/doctor-run-health.json`` (``contract.yml`` compares them). Set
-``SCOUT_REGEN_CONTRACT=1`` to rewrite the canonical file from the deterministic vault below.
+``tests/fixtures/contract/doctor-run-health.json`` is the only copy; the app's tests read it from their bundle
+(#944). Set ``SCOUT_REGEN_CONTRACT=1`` to rewrite it from the deterministic vault below, never by hand.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from scout import doctor_triage, health, update_outcomes
+from scout.sandbox import engine_push
 from scout.scripts import bootstrap_doctor
 from scout.scripts.bootstrap_auto import doctor_dict
 
@@ -41,6 +41,14 @@ slots:
     missed_window_hours: 4
     on_miss: skip
     cooldown_minutes: 0
+  dreaming-evening:
+    type: dreaming
+    runner: run-dreaming.sh
+    fires_at_local: "18:30"
+    weekdays: [Mon, Tue, Wed, Thu, Fri, Sat, Sun]
+    missed_window_hours: 4
+    on_miss: skip
+    cooldown_minutes: 0
 """
 
 
@@ -63,6 +71,10 @@ def _build_vault(root: Path) -> Path:
         (v / rel).write_text("x\n", encoding="utf-8")
     state, logs = v / ".scout-state", v / ".scout-logs"
     (state / "last-assembled").mkdir(parents=True)
+    # One plugin-owned file the vault edited, which upgrades keep: its note offers review_drift.
+    rendered = state / "last-rendered" / "scripts" / "heartbeat.sh"
+    rendered.parent.mkdir(parents=True)
+    rendered.write_text("plugin\n", encoding="utf-8")
     logs.mkdir()
     for name in ("SKILL", "DREAMING", "RESEARCH", "RESPOND"):
         (state / "last-assembled" / f"{name}.md").write_text("x\n", encoding="utf-8")
@@ -91,9 +103,15 @@ def _build_vault(root: Path) -> Path:
     # login. Its last fire is that last run's session end, 2 s before the ledger row's finished_at
     # (§13.1). weekly-research fired on its own Wednesday slot and left no outcome (slot.fired_silent).
     starts = (NOW - timedelta(hours=100), NOW - timedelta(hours=78), NOW - timedelta(hours=54))
+    # dreaming-evening is set to Skip and last ran five days ago, before the oldest briefing row (a yellow
+    # slot.stale): the Mac was asleep at its time since. The tick dropped last night's run (a slot.skipped event,
+    # reason mac-asleep), so the stale finding and the slot.asleep_skipped note both carry cause "asleep_skip",
+    # which clients word by.
+    dream = datetime(2026, 10, 6, 18, 30, tzinfo=UTC)
     fires = {
         "morning-briefing": _ts(starts[-1] + timedelta(seconds=60 - 2)),
         "weekly-research": _ts(datetime(2026, 10, 7, 14, 0, tzinfo=UTC)),
+        "dreaming-evening": _ts(dream + timedelta(seconds=60 - 2)),
     }
     (state / "last-fire.json").write_text(json.dumps({"schema_version": 1, "last_fire": fires}), encoding="utf-8")
     rows = []
@@ -111,6 +129,19 @@ def _build_vault(root: Path) -> Path:
                 "log": None,
             }
         )
+    rows.insert(
+        0,
+        {
+            "slot": "dreaming-evening",
+            "mode": "dreaming",
+            "started_at": int(dream.timestamp()),
+            "finished_at": int(dream.timestamp()) + 60,
+            "duration_s": 60,
+            "exit_code": 0,
+            "failure_class": "ok",
+            "log": None,
+        },
+    )
     # The newest failure's log survives, so its finding quotes the CLI's own error and links the log (#445).
     rows[-1]["log"] = "scout-2026-10-09_06-00.log"
     (logs / rows[-1]["log"]).write_text(
@@ -126,6 +157,24 @@ def _build_vault(root: Path) -> Path:
     }
     day = (NOW - timedelta(minutes=5)).date().isoformat()
     (logs / f"schedule-events-{day}.jsonl").write_text(json.dumps(tick) + "\n", encoding="utf-8")
+    dropped_at = datetime(2026, 10, 10, 20, 0, tzinfo=UTC)
+    asleep = {
+        "id": "y",
+        "ts": _ts(dropped_at),
+        "kind": "slot.skipped",
+        "source": "cli:schedule_tick",
+        "payload": {
+            "slot_key": "dreaming-evening",
+            "reason": "mac-asleep",
+            "slot_type": "dreaming",
+            "target_local": "2026-10-10T18:30:00+00:00",
+            "asleep_since_utc": "2026-10-10T17:00:00Z",
+            "asleep_until_utc": "2026-10-10T20:00:00Z",
+        },
+    }
+    (logs / f"schedule-events-{dropped_at.date().isoformat()}.jsonl").write_text(
+        json.dumps(asleep) + "\n", encoding="utf-8"
+    )
     # A headless engine's last self-update (#360): gives the app its "Updates" row (update.last).
     update_outcomes.append(
         v,
@@ -144,12 +193,46 @@ def _build_vault(root: Path) -> Path:
     return v
 
 
+def _refused_push(home: Path) -> None:
+    """One engine push the names check refused yesterday: run health shows it in the guarded group."""
+    folder = engine_push.push_dir({"HOME": str(home)})
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "status": "refused",
+        "check": "names",
+        "branch": "scout/fix-typo",
+        "commits": 1,
+        "files": 1,
+        "bytes": 120,
+        "added_lines": 2,
+        # The broker's own folder name, random per run; the slot is the schedule health counts repeats by.
+        "run": "scout-broker.Q7fK2a",
+        "slot": "dreaming-evening",
+    }
+    row = {"ts": _ts(NOW - timedelta(days=1)), "payload": payload}
+    (folder / engine_push.EVENTS_NAME).write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+    # One branch a run staged and the owner hasn't reviewed: its card offers review_engine_branch.
+    review = folder / engine_push.REVIEW_DIR
+    review.mkdir()
+    record = {
+        "name": "fix-typo",
+        "branch": "scout/fix-typo",
+        "at": _ts(NOW - timedelta(hours=20)),
+        "run": "scout-broker.Q7fK2a",
+        "status": "pending",
+        "commits": 1,
+        "diffstat": {"files": 1, "insertions": 2, "deletions": 0},
+    }
+    (review / "fix-typo.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def _render(tmp_path: Path, monkeypatch) -> str:
     monkeypatch.setattr(health, "vault_birth", lambda _v: NOW - timedelta(days=60))
     monkeypatch.setattr(health, "tick_job_installed", lambda home=None: True)
     monkeypatch.setattr(health, "recent_commits", lambda *a, **k: [])
     v = _build_vault(tmp_path)
     home = tmp_path / "home"
+    _refused_push(home)
     (backup,) = doctor_triage.apply(v, [REVIEWED], {}, home=home).entries
     doctor_triage.set_review(v, backup.id, backup.fingerprint, home=home, now=NOW - timedelta(days=1))
     report = bootstrap_doctor.run_doctor(vault=v, check_jobs=False, home=home, now=NOW)
@@ -161,9 +244,7 @@ def test_doctor_run_health_matches_the_shared_fixture(tmp_path, monkeypatch):
     text = _render(tmp_path, monkeypatch)
     if REGEN:
         CANONICAL.write_text(text, encoding="utf-8")
-    assert CANONICAL.read_text(encoding="utf-8") == text, (
-        "regenerate with SCOUT_REGEN_CONTRACT=1, then cp it to apps/macos/ScoutTests/Fixtures/doctor-run-health.json"
-    )
+    assert CANONICAL.read_text(encoding="utf-8") == text, "regenerate it with SCOUT_REGEN_CONTRACT=1 (never by hand)"
 
 
 def test_the_fixture_exercises_the_contract_shape(tmp_path, monkeypatch):
@@ -195,13 +276,36 @@ def test_the_fixture_exercises_the_contract_shape(tmp_path, monkeypatch):
     auth = next(f for f in rh["findings"] if f["id"] == "auth.expired")
     assert auth["detail"] == "OAuth token has expired"
     assert auth["log"] == "/Users/alex/Scout/.scout-logs/scout-2026-10-09_06-00.log"
-    assert all({"detail", "log", "until"} <= set(f) for f in rh["findings"])
+    assert all({"detail", "log", "until", "cause"} <= set(f) for f in rh["findings"])
     assert sorted(rh["slots"][0]) == ["key", "last_fire", "last_outcome", "type"]
     outcomes = [s["last_outcome"] for s in rh["slots"]]
-    assert len(outcomes) == 2 and sum(o is None for o in outcomes) == 1
+    assert len(outcomes) == 3 and sum(o is None for o in outcomes) == 1
+    # A Skip schedule the Mac slept through: both findings about it carry the cause clients word by.
+    by_id = {f["id"]: f for f in rh["findings"]}
+    assert by_id["slot.stale:dreaming-evening"]["cause"] == "asleep_skip"
+    assert by_id["slot.asleep_skipped:dreaming-evening"]["severity"] == "note"
+    assert by_id["slot.asleep_skipped:dreaming-evening"]["cause"] == "asleep_skip"
+    assert by_id["engine.push_refused"]["cause"] == "vault_words"  # the names check refused it
+    causes = {i: f["cause"] for i, f in by_id.items() if not i.endswith(":dreaming-evening")}
+    assert all(c is None for i, c in causes.items() if i != "engine.push_refused")
+    # Every finding says which check it comes from, its group and what the app may offer (redesign step 1).
+    assert all({"check", "group", "action"} <= set(f) for f in rh["findings"])
+    assert by_id["auth.expired"]["group"] == "broken" and by_id["auth.expired"]["check"] == "auth.expired"
+    assert by_id["engine.push_refused"]["group"] == "guarded" and by_id["engine.push_refused"]["severity"] == "note"
+    assert by_id["slot.stale:dreaming-evening"]["check"] == "slot.stale"
+    review = by_id["engine.review_pending"]
+    assert review["action"] == {"kind": "review_engine_branch", "target": "fix-typo"}
+    # The doctor's lines as items: one per warning (reviewed included) and note, each with check and group.
+    items = d["items"]
+    assert [i["id"] for i in items if i["source"] == "warning"] == [e["id"] for e in triage]
+    assert {i["check"] for i in items if i["source"] == "warning"} >= {"privacy.blocked", "install.runner_backup"}
+    assert all(sorted(i) == sorted(ITEM_KEYS) for i in items)
+    (edits,) = [i for i in items if i["check"] == "install.vault_edits"]
+    assert edits["action"]["kind"] == "review_drift" and edits["group"] == "fyi"
     assert "pytest" not in json.dumps(d)
 
 
+ITEM_KEYS = ("id", "check", "group", "severity", "action", "text", "items", "source", "review", "covered_by")
 TRIAGE_KEYS = ("id", "kind", "risk", "reason", "summary", "items", "fingerprint", "reviewed_at", "reviewable")
 
 

@@ -10,7 +10,7 @@ single source of truth; writes never go through RelateDB.
 1. Non-reading ``agent:*`` readers (:func:`~scout.kb.privacy.reads_any` is false)
    never create, open, or stat any store on disk and always get empty results.
 2. Separate physical snapshots are built per reader class (``full`` for
-   ``owner``/``autonomous``, ``elsewhere``, and ``delegate_<slug>_<hash>`` for
+   ``owner``, ``autonomous``, ``elsewhere``, and ``delegate_<slug>_<hash>`` for
    each delegate), because RelateDB has no row-level access control.
 3. Snapshots are built into a temporary ``0600`` ``.rl`` file, checkpointed on
    close, atomically moved into place with ``os.replace``, and activated by
@@ -51,7 +51,6 @@ from scout.kb.name_resolution import NOT_FOUND, RESOLVED, EntityResolution, reso
 from scout.kb.ontology import KnowledgeGraph
 from scout.kb.privacy import (
     CLASSIFIER_VERSION,
-    FULL_READERS,
     Policy,
     load_policy,
     normalize_rel,
@@ -126,10 +125,10 @@ def _import_relate() -> Any:
 
 def reader_slot(reader: str) -> str:
     """Map a resolved ``reader`` to its isolated snapshot slot name."""
-    if reader in FULL_READERS:
+    if reader == "owner":
         return "full"
-    if reader == ELSEWHERE_READER:
-        return "elsewhere"
+    if reader in ("autonomous", ELSEWHERE_READER):
+        return reader
     did = delegate_id(reader)
     if did is not None:
         slug = _SAFE_SLUG_RE.sub("_", did).strip("_")[:32] or "id"
@@ -232,6 +231,27 @@ def _decode_json_field(raw: Any, *, lossless: bool = False) -> Any:
         except (ValueError, TypeError, KeyError):
             return None
     return None
+
+
+_FULLTEXT_TERM_RE = re.compile(r"\w+")
+_FULLTEXT_MAX_TERMS = 64
+
+
+def fulltext_terms(text: str) -> str:
+    """Reduce free text to plain lower-case search terms the full-text parser accepts.
+
+    Callers pass prose (an action-items file, a meeting title) where the parser reads
+    ``field:``, ``+``, ``(...)`` and ``[...]`` as query syntax and refuses the whole query.
+    Space-separated terms are ORed, so this keeps the query's meaning as a bag of words.
+    """
+    seen: dict[str, None] = {}
+    for term in _FULLTEXT_TERM_RE.findall(text.lower()):
+        term = term.strip("_")
+        if term and term not in seen:
+            seen[term] = None
+            if len(seen) >= _FULLTEXT_MAX_TERMS:
+                break
+    return " ".join(seen)
 
 
 class RelateBackend:
@@ -745,6 +765,9 @@ class RelateBackend:
     ) -> list[dict[str, Any]]:
         """Full-text ranked search over KB notes, optionally scoped to a project's neighbourhood."""
         if limit <= 0 or not query_text.strip() or not reads_any(self._reader):
+            return []
+        query_text = fulltext_terms(query_text)
+        if not query_text:
             return []
         if project:
             rows = self._query_ro(

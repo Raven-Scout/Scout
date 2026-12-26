@@ -36,6 +36,12 @@
 			path = ScoutTests;
 			sourceTree = "<group>";
 		};
+		5AC0FFEE2F9599AB000000C0 /* ContractFixtures */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = ContractFixtures;
+			path = ../../plugin/engine/tests/fixtures/contract;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -62,6 +68,7 @@
 			children = (
 				BEEE45562F95613D0078191D /* Scout */,
 				BEEE45672F9599AA0078191D /* ScoutTests */,
+				5AC0FFEE2F9599AB000000C0 /* ContractFixtures */,
 				BEEE45552F95613D0078191D /* Products */,
 			);
 			sourceTree = "<group>";
@@ -117,6 +124,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				BEEE45672F9599AA0078191D /* ScoutTests */,
+				5AC0FFEE2F9599AB000000C0 /* ContractFixtures */,
 			);
 			name = ScoutTests;
 			productName = ScoutTests;
@@ -392,7 +400,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.18.30;
+				MARKETING_VERSION = 0.18.38;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.Scout.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -426,7 +434,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.18.30;
+				MARKETING_VERSION = 0.18.38;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.Scout;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -447,7 +455,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.18.30;
+				MARKETING_VERSION = 0.18.38;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.ScoutTests.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -466,7 +474,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.18.30;
+				MARKETING_VERSION = 0.18.38;
 				PRODUCT_BUNDLE_IDENTIFIER = com.scout.ScoutTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;

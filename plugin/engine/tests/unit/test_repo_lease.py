@@ -171,6 +171,24 @@ def test_a_manual_sync_during_a_run_reuses_its_token_and_keeps_its_lease(
     assert rl.release(linked, host, "r1") and host.lease is None and rl.load(linked) is None
 
 
+@pytest.mark.parametrize("owner", ["run", rl.STEP_OWNER])
+def test_a_sync_borrows_a_run_s_lease_but_never_an_engine_step_s(
+    linked: Path,
+    host: FakeHost,  # noqa: F811
+    runner_proc: subprocess.Popen,
+    owner: str,
+) -> None:
+    lease, _ = rl.acquire_for_run(linked, host, run_id="r1", what="research-pull", pid=runner_proc.pid, owner=owner)
+    if owner == "run":
+        with rl.for_push(linked, host) as borrowed:
+            assert borrowed == (lease.token, lease.generation)
+    else:
+        with pytest.raises(rs.RepoSyncError) as e, rl.for_push(linked, host):
+            pass
+        assert e.value.code == rl.HELD_CODE
+    assert rl.load(linked).owner == owner and host.lease["token"] == lease.token  # type: ignore[union-attr,index]
+
+
 def test_a_sync_reusing_a_lost_run_lease_is_refused(
     linked: Path,
     host: FakeHost,  # noqa: F811

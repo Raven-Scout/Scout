@@ -283,13 +283,14 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     static func readySummary(_ d: DoctorReport) -> ReadySummary {
-        let lines = d.errors + d.warnings
+        // Lines run health already reports (spec §4.6.1) are said once, as the finding.
+        let lines = d.openErrors + d.openWarnings
         switch d.severity {
         case .green:
             return ReadySummary(title: "Everything checks out", detail: "Scout's health check found nothing to fix.",
                                 tone: .ok, details: lines)
         case .yellow:
-            let n = d.warnings.count
+            let n = d.openWarnings.count
             // A warning-level check with no warning lines (an older engine,
             // or lines it didn't name): don't print "0 things".
             guard n > 0 else {

@@ -18,8 +18,8 @@ import Foundation
 /// The file's modification time is the watcher's last sample; the line is
 /// trusted only while that is within `fresh for`, so a dead watcher (or a Mac
 /// that just woke) is never read as a stall, and the caller falls back to the
-/// log. `ScoutTests/Fixtures/run-progress.alive` is a byte copy of the engine's
-/// generated `plugin/engine/tests/fixtures/contract/run-progress.alive`.
+/// log. The tests parse the engine's generated
+/// `plugin/engine/tests/fixtures/contract/run-progress.alive`.
 struct RunProgress: Equatable, Sendable {
     let runnerPID: Int
     let progressAt: Date

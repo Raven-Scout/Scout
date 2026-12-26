@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from scout import cli
 from scout.action_items.cli import app
 
 runner = CliRunner()
@@ -299,8 +300,30 @@ def test_list_include_done_and_filters(vault: Path) -> None:
 def test_list_rejects_unknown_priority(vault: Path) -> None:
     target = _seed(vault, "# Action Items\n\n## To Do\n\n- [ ] 🔴 red task\n")
     result = runner.invoke(app, ["list", str(target), "--priority", "urgent"])
-    assert result.exit_code != 0
-    assert "unknown priority" in _err(result)
+    # A mistyped option is a usage error (2) that names the accepted values, not a crash.
+    assert result.exit_code == 2
+    err = _err(result)
+    assert "unknown priority" in err
+    for accepted in ("high", "medium", "low", "🔴", "🟡", "🟢"):
+        assert accepted in err
+    assert "internal error" not in err
+
+
+def test_list_unknown_priority_through_main_exits_2_not_70(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`main()` turns any escaping exception into "internal error" (exit 70), so
+    a mistyped --priority has to be rejected before it can raise one."""
+    target = _seed(vault, "# Action Items\n\n## To Do\n\n- [ ] 🔴 red task\n")
+    monkeypatch.setattr("sys.argv", ["scoutctl", "action-items", "list", str(target), "--priority", "bogus"])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    err = capsys.readouterr().err.lower()
+    assert "bogus" in err
+    assert "internal error" not in err
 
 
 def test_list_plain_output_is_the_formatter(vault: Path) -> None:

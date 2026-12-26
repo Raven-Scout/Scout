@@ -27,7 +27,7 @@ final class DisplayProfileService: ObservableObject {
     /// Set when the last write failed (permissions, full disk); cleared by the
     /// next successful write.
     @Published private(set) var writeError: String?
-    /// The List/Board view for this session. The toolbar switch sets it and it
+    /// The List/Board view for this session. The page's switch sets it and it
     /// is never written. It starts from the profile's default view and follows
     /// the default whenever that changes.
     @Published var currentView: ActionItemsViewMode

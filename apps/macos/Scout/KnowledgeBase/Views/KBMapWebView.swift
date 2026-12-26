@@ -5,6 +5,12 @@ import AppKit
 nonisolated struct KBMapLoad: Encodable {
     let mode: String
     let focus: String?
+    /// Show only `focus` and the notes linked to or from it (a note's
+    /// "Connections").
+    var connections: Bool = false
+    /// The groups the page switches off on its first load: Scout's records
+    /// (`KBMapWebView.hiddenAtOpen`). The legend turns them back on.
+    var hidden: [String] = []
     let payload: KBMapPayload
     /// Where each note sat when the vault map last settled, by note id.
     var positions: [String: [Double]] = [:]
@@ -175,9 +181,10 @@ nonisolated struct KBMapPanels: Codable, Equatable {
 }
 
 /// The knowledge map (`kb-map.html`): the whole vault on the overview, or one
-/// note's neighbourhood in the note's side panel. Rebuilds whenever the
-/// service reparses; the page keeps every node where it was, so a reparse
-/// doesn't throw the layout away.
+/// note's neighbourhood. Rebuilds whenever the service reparses; the page
+/// keeps every node where it was, so a reparse doesn't throw the layout away.
+/// The vault map opens with Scout's records switched off, so it shows the
+/// owner's own notes; the legend switches them back on.
 struct KBMapWebView: View {
     enum Mode: Equatable {
         /// Every note in the vault.
@@ -190,6 +197,8 @@ struct KBMapWebView: View {
     let mode: Mode
     /// A note to fly to and select once the map has loaded (vault mode).
     var focus: String? = nil
+    /// With `focus`: show only it and the notes linked to or from it.
+    var focusConnections: Bool = false
     /// Open a note in the editor.
     let onOpen: (String) -> Void
 
@@ -211,8 +220,18 @@ struct KBMapWebView: View {
             .onChange(of: focus) { _, new in
                 guard let new, new != deliveredFocus else { return }
                 deliveredFocus = new
-                bridge.send("focus", ["id": new])
+                bridge.send("focus", ["id": new, "connections": focusConnections])
             }
+    }
+
+    /// The groups switched off when the vault map opens: every group the
+    /// tree files under Scout's records (`KBTreeGrouping`), so the map shows
+    /// the owner's own notes first. A vault with none of the owner's groups
+    /// has nothing else to show, so nothing is switched off there.
+    nonisolated static func hiddenAtOpen(groups: [String]) -> [String] {
+        let own = Set(KBTreeGrouping.knowledgeOrder.map(\.rawValue))
+        guard groups.contains(where: own.contains) else { return [] }
+        return groups.filter { !own.contains($0) }
     }
 
     private struct LoadKey: Equatable {
@@ -273,6 +292,8 @@ struct KBMapWebView: View {
         if newFocus != nil { deliveredFocus = newFocus }
         bridge.send("load", data: KBMapLoad(mode: center == nil ? "full" : "local",
                                             focus: newFocus,
+                                            connections: newFocus != nil && focusConnections,
+                                            hidden: center == nil ? Self.hiddenAtOpen(groups: payload.groups.map(\.key)) : [],
                                             payload: payload,
                                             positions: center == nil ? KBMapLayoutCache.current() : [:],
                                             panels: KBMapPanels.load()))

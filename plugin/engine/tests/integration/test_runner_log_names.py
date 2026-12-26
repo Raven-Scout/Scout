@@ -25,7 +25,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
 TEMPLATES = REPO_ROOT / "templates"
 RUNNERS = {"run-scout.sh.tmpl": "scout", "run-dreaming.sh.tmpl": "dreaming", "run-research.sh.tmpl": "research"}
-RUN_TIMEOUT_S = 30
+RUN_TIMEOUT_S = 120  # a ceiling for a hang, not a speed check
 SLOT = "morning-briefing"
 STAMP = "2026-11-17_09-03-25"
 MINUTE = "2026-11-17_09-03"

@@ -3,8 +3,8 @@
 Read-only: no lock, no network, no write. Of the secrets, only the state's signing key is read, to verify
 the state; no deploy key or push token is.
 The document is versioned (:data:`SCHEMA_VERSION`); the canonical example is
-``tests/fixtures/contract/delegate-status.json``, which the macOS app keeps a
-byte copy of.
+``tests/fixtures/contract/delegate-status.json``, which the macOS app's tests
+read.
 
 **Everything read is shape-checked.** ``.scout-state/delegate-mirrors.json``
 lives in the vault, where a run, a replayed commit or a hand edit can write. Its

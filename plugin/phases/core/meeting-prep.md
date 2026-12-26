@@ -15,7 +15,7 @@ After querying all connectors and before writing action items, generate prep fil
 Read the list of tracked meetings with `scout/scripts/scoutctl kb read knowledge-base/meetings.md`. Each row names a series, its space and its calendar match patterns; the series lives in `knowledge-base/<space>/meetings/<slug>/`, with its home file `<slug>.md`. For each meeting on today's calendar:
 1. Normalize the event title (lowercase, strip whitespace)
 2. Match it against each row's Calendar match patterns. Open a series' home file only once it matched (a private space's attendees stay out of runs that don't need them)
-3. If matched and no dated file (`knowledge-base/<space>/meetings/<slug>/YYYY-MM-DD.md`) exists yet, create it (`scout/scripts/scoutctl kb files --glob 'knowledge-base/<space>/meetings/<slug>/*.md'` lists them)
+3. If matched and no dated file (`knowledge-base/<space>/meetings/<slug>/YYYY-MM-DD.md`) exists yet, create it (`scout/scripts/scoutctl kb files --all --glob 'knowledge-base/<space>/meetings/<slug>/*.md'` lists them)
 
 ### Step 2: Generate prep content
 

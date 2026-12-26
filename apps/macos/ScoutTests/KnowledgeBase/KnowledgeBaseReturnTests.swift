@@ -34,7 +34,7 @@ struct KnowledgeBaseReturnTests {
     ]
 
     private func service(_ root: URL, _ events: any FileSystemEventSource) -> KnowledgeBaseService {
-        KnowledgeBaseService(scoutDirectory: root, fileEvents: events, drafts: KBDraftStore())
+        KnowledgeBaseService(scoutDirectory: root, fileEvents: events)
     }
 
     // MARK: - What was open

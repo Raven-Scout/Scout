@@ -1,5 +1,11 @@
 # Dynamic view — one scheduled run
 
+> **Historical — describes plugin version 0.9.0, and is not kept up to date.**
+> Since then Scout became one repo for the plugin (`plugin/`) and the macOS app
+> (`apps/macos/`), and the engine grew well past these diagrams. For the current
+> truth read the code, the root `CLAUDE.md` and `plugin/CLAUDE.md`,
+> `plugin/README.md`, and `plugin/CHANGELOG.md` for what changed after 0.9.0.
+
 What happens between a launchd tick and the wrap-up DM for a weekday morning
 briefing. The same shape applies to consolidation, dreaming and research runs;
 the differences are the runner script, the brain file and which pre-session
@@ -14,7 +20,7 @@ C4Dynamic
   Container_Ext(launchd, "launchd", "com.scout.schedule-tick, StartInterval 300")
 
   Container(engine, "scoutctl", "engine", "kb-pre-filter, pre-session data, session cc-cache, action-items materialize, budget check, backfill-prefixes, Stop hooks")
-  Container(runner, "run-scout.sh", "vault runtime script", "session lock, pre-session hooks, budget gate, claude-with-retry, post-session bookkeeping")
+  Container(runner, "run-scout.sh", "vault runtime script", "session lock, budget gate, sign-in check, pre-session hooks, claude-with-retry, post-session bookkeeping")
   Container(session, "Scout session", "claude -p, opus, permission-mode auto, max-budget-usd", "Reads SKILL.md, follows the Run Modes row for the mode, cross-checks, writes the vault, commits, sends the DM")
 
   Container_Ext(cc, "Claude Code", "fires the Stop hooks in hooks.json when the session ends")
@@ -61,13 +67,21 @@ C4Dynamic
    stays eligible on the next tick. The runner is spawned detached with
    `SCOUT_FORCE_MODE` set to the slot key and `SCOUT_DATA_DIR` set to the vault,
    and the fire is recorded as a row in `usage-tracker.jsonl`.
-4. **Pre-session hooks trade shell seconds for session tokens.** `run-scout.sh`
-   runs `hook kb-pre-filter`, `pre-session data`, `session cc-cache --hours 24`
-   and `action-items materialize`, each writing one file into `.scout-cache/`
-   (or ensuring today's action-items file exists) that the brain file tells the
-   session to read instead of re-deriving. Hooks never block a run; failures
-   fall back to live queries. Then `budget check` decides whether to continue.
-   After the session exits, the same edge carries `backfill-prefixes`.
+4. **Pre-session hooks trade shell seconds for session tokens.** They run last
+   before the session, after the cheap gates (`budget check`, the gate probe,
+   the sandbox, the model) and a sign-in check, so a run that is skipped or
+   can't sign in never pays for them (#922; `scoutctl run-start prepare`).
+   `run-scout.sh` runs `hook kb-pre-filter`, `pre-session data`, `session
+   cc-cache --hours 24` and `action-items materialize`, each writing one file
+   into `.scout-cache/` (or ensuring today's action-items file exists) that the
+   brain file tells the session to read instead of re-deriving. Each has a time
+   budget (`run_start.hook_timeouts_s`); one that runs past it has its process
+   group stopped and the run goes on with what it left from earlier runs, and
+   the ledger row names it (`hook_timeouts`). Today's action-items file is the
+   exception to "never pays": a run a gate skips, or whose login Claude
+   rejected, still makes it, so no session or app surface sees a missing list.
+   Hooks never block a run; failures fall back to live queries. After the
+   session exits, the same edge carries `backfill-prefixes`.
 5. **Budget is a gate, backoff is a memory.** `budget check` exits 1 when the
    rolling-window spend crosses `daily_budget × window/24 × skip_pct`, and 2
    when a `rate_limit` row or a non-zero exit sits inside the backoff window.

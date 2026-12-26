@@ -105,17 +105,27 @@ The Sparkle signing and appcast steps live in [`scripts/sparkle-release.sh`](scr
 ```
 Scout/                 # main target source
   ActionItems/         # parser, writer, views for daily action-items markdown
+  Assets.xcassets/     # app icon + asset catalog
   Changes/             # Changes tab: change cards, needs-OK strip, engagement trend, consent
   ControlCenter/       # sessions dashboard, upcoming-runs strip, on-battery banner
+  Engine/              # managed engine install/upgrade, Claude Code sign-in, connectors
+  Health/              # Health page: cards, machinery status, run history
+  Help/                # Doctor, diagnostics export, help commands
   KnowledgeBase/       # KB browser: note view, backlinks, graph
   Lab/                 # Lab tab: research threads, read and written through `scoutctl lab`
   Models/              # shared types (Run, Slot, UpcomingRun, Schedule, …)
+  Onboarding/          # first-run setup + engine upgrade sheet
+  Profile/             # display profile model, codec, service
+  Resources/           # bundled fonts + connector/uv snapshots
   Schedules/           # master/detail editor for ~/Scout/.scout-state/schedule.yaml
   Services/            # file watcher, git, launchctl, plist I/O, ScheduleEditService
+  Sessions/            # session index, handoff, resume, formatting
   Shell/               # AppState, sidebar, main window, settings, menu bar
   Utilities/           # DesignSystem (DS namespace) + helpers
-ScoutTests/            # unit + integration tests (~900 @Test funcs / ~140 suites)
-docs/                  # design specs + implementation plans
+ScoutTests/            # unit + integration tests
+changelog.d/           # changelog fragments, assembled at release
+design/                # app icon source
+scripts/               # build, coverage + release scripts
 ```
 
 ## Development
@@ -143,9 +153,18 @@ bundled from the same commit, signs and notarizes it, and publishes one `vX.Y.Z`
 ```bash
 scripts/release.sh prepare            # opens the release PR (auto-picks patch/minor)
 scripts/release.sh finalize v0.16.0   # after the PR merges
+scripts/release.sh finalize v0.16.0 --allow-failed-ci "<reason>"   # only for a known flaky CI failure
 scripts/release.sh rc v0.16.0-rc.1    # a pre-release, cut from release/v0.16.0 after prepare
 SKIP_NOTARIZE=1 SKIP_RELEASE=1 scripts/release.sh rc v0.16.0-rc.1   # dry run on the local release branch; publishes nothing
 ```
+
+`finalize` and `rc` publish only a commit CI passed on: they wait for `plugin-test`, `contract`,
+`plugin-lint` and `app-ci` to finish on it (up to 60 minutes) and refuse if one failed, didn't run
+to the end (cancelled, never started), or GitHub can't be asked. `--allow-failed-ci` covers only
+tests that ran and failed, and its reason goes into the release notes. A dry run (`SKIP_RELEASE=1`)
+doesn't check. Each workflow is judged by its jobs, not its run's conclusion: its required check
+(the aggregate job of the same name) and every other job except the non-blocking ones
+`ADVISORY_JOBS` in `plugin/engine/scout/scripts/release_ci.py` names, such as app-ci's Xcode 27 leg.
 
 The script calls [`scripts/sparkle-release.sh`](scripts/sparkle-release.sh) to sign Sparkle's nested helpers and to generate and sign the appcast ([Raven-Scout/Scout#317](https://github.com/Raven-Scout/Scout/pull/317)). The older app-only `scripts/release-app.sh` refuses any build that embeds Sparkle, so use the root script.
 

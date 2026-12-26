@@ -116,7 +116,8 @@ def test_each_runner_runs_dry_at_its_v2_path(upgraded: tuple[Path, bootstrap.Upg
     assert proc.returncode == 0, proc.stderr
     ledger = vault / ".scout-logs" / "run-outcomes.jsonl"
     rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
-    assert rows and rows[-1]["outcome"] == "skipped_lock"
+    # A run that loses the lock wait is queued for the next tick (#936), no longer skipped.
+    assert rows and rows[-1]["outcome"] == "queued"
 
 
 def test_removing_the_links_also_unignores_their_paths(upgraded: tuple[Path, bootstrap.UpgradeResult]) -> None:

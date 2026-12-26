@@ -4,9 +4,9 @@ import Testing
 
 /// The progress watcher's line (`RunProgress`) and how `SessionLogService` reads it (review of #701).
 ///
-/// `run-progress.alive` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/run-progress.alive` (root CLAUDE.md; `contract.yml` compares
-/// them). When it is regenerated, update the pins in `parsesTheSharedFixture`.
+/// `run-progress.alive` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/run-progress.alive`, bundled (root CLAUDE.md).
+/// When it is regenerated, update the pins in `parsesTheSharedFixture`.
 @MainActor
 @Suite("RunProgress — the progress watcher's line")
 struct RunProgressTests {

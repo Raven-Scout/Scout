@@ -3,7 +3,7 @@ import AppKit
 
 /// Compact command center shown from Scout's menu-bar icon. Window style is
 /// intentional: it supports richer status and schedule rows while keeping the
-/// full Scout window optional.
+/// full Scout window optional. The urgent count is a link to Action Items.
 struct MenuBarExtraContent: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var updates: UpdateService
@@ -80,22 +80,25 @@ struct MenuBarExtraContent: View {
                 .foregroundStyle(DS.Accent.ink)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(DS.Accent.wash))
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Scout")
-                    .dsFont(.title, .serif, weight: .semibold)
-                    .foregroundStyle(DS.Ink.p1)
-                Text("Quick control")
-                    .font(DS.font(.caption2, weight: .medium))
-                    .foregroundStyle(DS.Ink.p4)
-            }
-            .fixedSize()
+            Text("Scout")
+                .dsFont(.title, .serif, weight: .semibold)
+                .foregroundStyle(DS.Ink.p1)
+                .fixedSize()
             Spacer()
             if state.urgentActionCount > 0 {
-                DSPill("\(state.urgentActionCount) urgent", tone: .urgent, symbol: "exclamationmark.circle.fill")
+                // A link to where the urgent items are, not just a count.
+                Button {
+                    state.requestedSidebar = .actionItems
+                    openMainWindow()
+                } label: {
+                    DSPill("\(state.urgentActionCount) urgent", tone: .urgent, symbol: "exclamationmark.circle.fill")
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plainHit) // ds-guard: hit area — the pill is the link to Action Items
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
-                .help("Urgent action items waiting for attention")
-                .accessibilityElement(children: .ignore)
+                .help("Open the urgent action items")
                 .accessibilityLabel("\(state.urgentActionCount) urgent action items")
+                .accessibilityHint("Opens Action Items")
             }
             Button {
                 openMainWindow()

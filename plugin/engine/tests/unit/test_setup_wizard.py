@@ -327,6 +327,19 @@ def test_invoke_scoutctl_returns_the_exit_code():
     assert sw.invoke_scoutctl(["no-such-command"]) == 2
 
 
+def test_connectors_help_does_not_contain_stale_version_notes():
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["connectors", "--help"])
+    assert result.exit_code == 0
+    assert "read-only" not in result.output
+    assert "v0.4" not in result.output
+    assert "The connector roster" in result.output
+
+
 def test_cli_setup_yes_wires_flags_into_options_and_runs(monkeypatch, tmp_path):
     """The rest of `setup_cmd`'s body (the --vault override, building SetupOptions,
     and the final exit-code-from-run_setup path) isn't reached by the
@@ -1107,3 +1120,17 @@ def test_default_deps_has_token_reads_the_store(monkeypatch, tmp_path):
     assert deps.has_token() is False
     claude_auth.save_token(claude_auth.default_store(), "sk-ant-oat01-FAKE-TEST-TOKEN-0000000000000000")
     assert deps.has_token() is True
+
+
+def test_setup_help_descriptions():
+    runner = CliRunner()
+    result = runner.invoke(app, ["setup", "--help"], env={"COLUMNS": "400"})
+    output = " ".join(result.output.split())
+
+    assert result.exit_code == 0
+    assert "Name of the Scout instance." in output
+    assert "Your Slack member ID." in output
+    assert "Your GitHub username." in output
+    assert "GitHub repositories to watch" in output
+    assert "Run the first briefing immediately after setup." in output
+    assert "Path to the Claude CLI executable." in output

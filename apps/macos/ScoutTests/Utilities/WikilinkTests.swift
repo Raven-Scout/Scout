@@ -39,7 +39,6 @@ struct WikilinkTests {
         let (text, targets) = Self.cases[i]
         #expect(Wikilink.matches(in: text).map(\.target) == targets, "\(text.debugDescription)")
         #expect(KnowledgeBaseService.extractWikilinks(text) == targets, "extract: \(text.debugDescription)")
-        #expect(KBLinkRewrite.matches(in: text).map(\.target) == targets, "rename: \(text.debugDescription)")
         #expect(Self.renderedTargets(text) == targets, "rendered: \(text.debugDescription)")
     }
 
@@ -105,7 +104,6 @@ struct WikilinkTests {
         let elapsed = ContinuousClock().measure {
             _ = Wikilink.matches(in: text)
             _ = KnowledgeBaseService.extractWikilinks(text)
-            _ = KBLinkRewrite.matches(in: text)
             _ = TaskBodyParser.splitTrailingLinks(text)
         }
         #expect(elapsed < .seconds(2), "\(name): \(elapsed)")

@@ -27,6 +27,19 @@ final class ScheduleService: ObservableObject {
     private let argumentsPrefix: [String]
     private let clock: any ClockSource
     private var pollTimer: Timer?
+    /// The newest read's number: an older read that finishes late (a hung one) never overwrites a newer answer.
+    private var generation = 0
+
+    /// Reads still running (#938): the timer's `tick()` skips while one runs, unless it has hung (`ReadGate`).
+    /// Other callers (file events, a user action) still read at once.
+    var readGate = ReadGate.forInterval(60)
+    var isReading: Bool { readGate.isReading }
+
+    /// The timer's read: skipped while an earlier read is still running and not hung.
+    func tick() async {
+        guard readGate.tickMayRead() else { return }
+        await refresh()
+    }
 
     init(
         scoutctl: URL,
@@ -45,7 +58,7 @@ final class ScheduleService: ObservableObject {
                                  // a double-call doesn't orphan a still-firing one.
         Task { await self.refresh() }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.tick() }
         }
     }
 
@@ -75,7 +88,10 @@ final class ScheduleService: ObservableObject {
     /// `upcoming.first` and get the soonest fire. The window is
     /// `lookAheadHours`, so every configured slot is in the list.
     func refresh() async {
-        defer { if !hasLoaded { hasLoaded = true } }
+        let readToken = readGate.begin()
+        defer { readGate.end(readToken) }
+        generation += 1
+        let mine = generation
         let output: ProcessResult
         do {
             output = try await runner.run(
@@ -88,9 +104,13 @@ final class ScheduleService: ObservableObject {
             )
         } catch {
             // Exec failed entirely (scoutctl not on path, etc.).
+            guard mine == generation else { return }
+            hasLoaded = true
             self.lastError = formatRunnerError(error)
             return
         }
+        guard mine == generation else { return }
+        hasLoaded = true
         do {
             let parsed = try JSONDecoder().decode([RawUpcomingRun].self, from: output.stdout)
             let decoded = parsed.compactMap { raw in

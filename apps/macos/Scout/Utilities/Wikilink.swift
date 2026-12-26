@@ -11,7 +11,7 @@ import Foundation
 ///
 /// `InlineMarkdownText` renders exactly these as links, and the knowledge
 /// base counts exactly these as links and backlinks
-/// (`KnowledgeBaseService.extractWikilinks`, `KBLinkRewrite`), as do a task's
+/// (`KnowledgeBaseService.extractWikilinks`), as do a task's
 /// trailing link chips (`TaskBodyBlock`) and its `Refs:` line
 /// (`ActionItemsParser.parseRefs`). Before, only the renderer refused `[`
 /// and newlines, so a note could show a backlink that never rendered as a link.

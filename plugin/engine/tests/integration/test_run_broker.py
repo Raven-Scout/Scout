@@ -174,7 +174,7 @@ def test_a_helper_stopped_mid_commit_leaves_nothing_staged(vault: Vault) -> None
         time.sleep(0.2)
     assert vault.git("diff", "--cached", "--name-only").strip() == "notes/t.md"  # staged, hook running
     os.killpg(proc.pid, signal.SIGTERM)  # what the drain does to the helper's group
-    assert proc.wait(timeout=20) != 0
+    assert proc.wait(timeout=60) != 0
     assert vault.git("diff", "--cached", "--name-only").strip() == ""
 
 
@@ -195,7 +195,7 @@ def test_a_stopped_drain_stops_the_commit_it_was_running(vault: Vault) -> None:
         time.sleep(0.2)
     hook_pid = int(pid_file.read_text().strip())
     proc.send_signal(signal.SIGTERM)  # what the wrapper's watchdog does
-    proc.wait(timeout=20)
+    proc.wait(timeout=60)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:

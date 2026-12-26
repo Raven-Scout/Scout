@@ -207,3 +207,15 @@ def test_run_surfaces_write_failure_instead_of_swallowing(tmp_path, monkeypatch,
 def test_command_presence_check_is_not_a_github_call():
     assert classify("Bash", {"command": "command -v gh"}) == "bash:command"
     assert classify("Bash", {"command": "command gh pr list"}) == "github"
+
+
+def test_custom_connectors_that_cant_be_read_label_nothing_custom(fake_data_dir: Path, monkeypatch):
+    """A broken custom-connector file never breaks the hook (#941 keeps it in the engine error log)."""
+    from scout.hooks import connector_log
+
+    def boom(*_a):
+        raise ValueError("bad yaml")
+
+    monkeypatch.setattr(cc, "bash_binaries", boom)
+    assert connector_log._custom_bash_connectors() == {}
+    assert classify("Bash", {"command": "gh pr list"}) == "github"

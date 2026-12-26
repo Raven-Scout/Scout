@@ -20,9 +20,17 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from scout.scripts import connector_health_report as chr_mod
 
 # ----- helpers (mirrors test_scripts_connector_health_required_in_types.py) ----
+
+
+@pytest.fixture(autouse=True)
+def _no_desktop_notification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alert path sends a desktop notification; keep it off the real notifier."""
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda *a, **k: True)
 
 
 def _make_call(

@@ -89,7 +89,10 @@ struct TaskActionsView: View {
                     }
                 }
             } label: {
-                Image(systemName: "chevron.down")
+                // Named by an icon-only Label's title, not `.accessibilityLabel`: on
+                // macOS 27 that modifier left a menu button reading its symbol's own
+                // name as its label (#1024).
+                Label("Copy format", systemImage: "chevron.down").labelStyle(.iconOnly)
                     .font(DS.font(.micro))
                     .foregroundStyle(DS.Ink.p4)
                     .padding(.horizontal, 6)
@@ -97,7 +100,6 @@ struct TaskActionsView: View {
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
-            .accessibilityLabel("Copy format")
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Choose a copy format")

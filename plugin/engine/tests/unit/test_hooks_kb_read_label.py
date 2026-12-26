@@ -168,6 +168,32 @@ def test_a_label_that_cant_be_computed_is_private(vault, monkeypatch):
     assert row["private_paths"] == 1
 
 
+def test_a_read_log_that_fails_still_labels_and_keeps_the_error(vault, monkeypatch):
+    from scout import error_log, jsonl_log
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    errors = error_log.errors_path(vault)
+    errors.unlink(missing_ok=True)
+    monkeypatch.setattr("scout.kb.read_log.log_event", boom)
+    assert "[private]" in _context(hook.run(stdin=_payload(vault, PRIVATE), env=RUN))
+    assert [r["where"] for r in jsonl_log.read(errors)] == ["hook:kb-read-label:log"]
+
+
+def test_a_payload_that_isnt_json_gets_no_label(vault):
+    assert hook.run(stdin=io.StringIO("not json"), env=RUN) is None
+
+
+def test_a_label_context_that_raises_is_private(vault, monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(hook, "label_context", boom)
+    text = _context(hook.run(stdin=_payload(vault, NORMAL), env=RUN))
+    assert "could not label" in text and "treat it as [private]" in text
+
+
 def test_an_unreadable_note_is_private(vault):
     # classify() fails closed on a markdown file it can't open.
     target = vault / "knowledge-base" / "people" / "locked.md"

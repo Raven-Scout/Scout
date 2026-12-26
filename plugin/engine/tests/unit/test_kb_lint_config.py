@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
-import time
+import dataclasses
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -360,14 +361,57 @@ LONG_GLOB = "**a" * 10 + "**b"  # 22 `*`: kb-lint used to drop any glob over 6
 LONG_PATH = "knowledge-base/" + "a" * 60 + "/notb.md"
 
 
-def test_a_long_path_modes_glob_applies_and_returns_at_once(tmp_path: Path) -> None:
+class _Counted(dict[Any, Any]):
+    """A compiled glob's lookup table that counts its reads and stops the match once they pass ``bound``."""
+
+    def __init__(self, table: dict[Any, Any], bound: int) -> None:
+        super().__init__(table)
+        self.reads = 0
+        self.bound = bound
+
+    def _read(self) -> None:
+        self.reads += 1
+        assert self.reads <= self.bound, f"the match read its table more than {self.bound} times"
+
+    def __getitem__(self, key: Any) -> Any:
+        self._read()
+        return super().__getitem__(key)
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        self._read()
+        return super().get(key, default)
+
+
+def count_glob_steps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, int]]:
+    """Count the work of every glob match from here on: per match, (the path, the characters it stepped, the
+    free moves it followed). One pass reads each character's step once and follows at most one move per
+    wildcard per character; a matcher that retries a choice reads them again, and the count stops it at
+    once, before it can run for minutes (#565: ``**a`` ten times over took over 20 s on a long path)."""
+    real = lint_config._fullmatch
+    matches: list[tuple[str, int, int]] = []
+
+    def counted(compiled: Any, text: str) -> bool:
+        steps = _Counted(compiled.steps, len(text))
+        moves = _Counted(compiled.move_ends, len(text) * max(1, len(compiled.move_ends)))
+        try:
+            return real(dataclasses.replace(compiled, steps=steps, move_ends=moves), text)
+        finally:
+            matches.append((text, steps.reads, moves.reads))
+
+    monkeypatch.setattr(lint_config, "_fullmatch", counted)
+    return matches
+
+
+def test_a_long_path_modes_glob_applies_and_returns_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _path_modes(tmp_path, f"  path_modes:\n    - {{glob: '{LONG_GLOB}.md', mode: block}}\n")
     cfg = load_lint_config(tmp_path)
     assert cfg.warnings == ()
-    started = time.monotonic()
+    matches = count_glob_steps(monkeypatch)
     assert cfg.mode_for(LONG_PATH, "mega-line") == "block"
     assert cfg.mode_for("knowledge-base/" + "a" * 60 + "/keep.md", "mega-line") == "report"
-    assert time.monotonic() - started < 1
+    # Both paths went through the many-star glob, each in one pass (the bound is checked as the match runs).
+    assert sum(len(text) > 60 for text, _, _ in matches) >= 2
+    assert all(steps <= len(text) for text, steps, _ in matches)
 
 
 def test_a_long_exclude_in_a_rule_sends_the_path_on(tmp_path: Path) -> None:

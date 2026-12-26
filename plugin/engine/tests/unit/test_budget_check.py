@@ -563,3 +563,59 @@ def test_verbose_run_says_when_running_on_engine_defaults(
     (tmp_path / "scout-config.yaml").write_text("user:\n  email: alex@example.com\n")
     run(verbose=True)
     assert "engine defaults" in capsys.readouterr().out
+
+
+# ----- why it said no (#919): the runner records it in the skip's ledger row ----
+
+
+@pytest.mark.parametrize(
+    ("row", "code"),
+    [
+        ({"type": "rate_limit", "resets_at": "2026-05-28T13:00:00Z"}, "usage_limit"),
+        ({"type": "rate_limit"}, "rate_limit"),
+        ({"exit_code": 1}, "recent_failure"),
+        ({"budget_spent": 100.0}, "cost_cap"),
+        ({"budget_spent": 1.0}, ""),
+    ],
+)
+def test_decide_names_why_it_said_no(tmp_path: Path, row: dict[str, object], code: str) -> None:
+    """A limit that lifts by itself (usage_limit, rate_limit, recent_failure) or a cap the owner set
+    (cost_cap): the scheduler offers the slot again only after the first kind."""
+    tracker = tmp_path / "tracker.jsonl"
+    tracker.write_text(_row(_now() - timedelta(minutes=10), **row))
+    decision = decide(tracker, BudgetConfig(failure_backoff_min=60), now=_now())
+    assert decision.code == code
+    assert decision.should_proceed is (code == "")
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"type": "rate_limit", "resets_at": "2026-05-28T13:00:00Z", "budget_spent": 0.0},
+        {"type": "rate_limit", "budget_spent": 0.0},
+        {"exit_code": 1, "budget_spent": 0.0},
+    ],
+)
+def test_decide_names_the_cost_cap_over_a_limit_that_also_holds(tmp_path: Path, held: dict[str, object]) -> None:
+    """Over the owner's cap while a limit or a failure also holds: the skip is the cap's, so the scheduler
+    does not spend an offer on a run the cap would skip anyway."""
+    tracker = tmp_path / "tracker.jsonl"
+    tracker.write_text(
+        _row(_now() - timedelta(minutes=30), budget_spent=100.0) + _row(_now() - timedelta(minutes=10), **held)
+    )
+    decision = decide(tracker, BudgetConfig(failure_backoff_min=60), now=_now())
+    assert (decision.exit_code, decision.code) == (EXIT_SKIP_OVER_BUDGET, "cost_cap")
+
+
+def test_run_verbose_prints_the_skip_reason_only_when_it_says_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    (tmp_path / ".scout-logs").mkdir()
+    assert run(verbose=True) == EXIT_PROCEED
+    assert "skip_reason" not in capsys.readouterr().out
+    (tmp_path / ".scout-logs" / "usage-tracker.jsonl").write_text(
+        _row(datetime.now(UTC) - timedelta(minutes=5), exit_code=1)
+    )
+    assert run(verbose=True) == EXIT_BACKOFF
+    assert "[budget-check] skip_reason: recent_failure" in capsys.readouterr().out.splitlines()

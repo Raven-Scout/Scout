@@ -117,3 +117,22 @@ def test_action_items_list_surfaces_short_prefix(tmp_path: Path) -> None:
     # contain "[#" — otherwise the formatter is leaking an empty bracket.
     sent_line = [ln for ln in r.stdout.splitlines() if "announcement" in ln]
     assert sent_line and "[#" not in sent_line[0]
+
+
+def test_action_items_list_rejects_missing_explicit_path(tmp_path: Path) -> None:
+    target = tmp_path / "misspelled.md"
+    env = {**os.environ, "SCOUT_DATA_DIR": str(tmp_path / "Scout")}
+    for options in ((), ("--json",), ("--json", "--with-plan")):
+        result = _scoutctl("action-items", "list", str(target), *options, env=env)
+        assert result.returncode == 21
+        assert result.stdout == ""
+        assert f"list: file not found: {target}" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert not target.exists()
+
+
+def test_action_items_list_without_daily_file_still_returns_empty_json(tmp_path: Path) -> None:
+    env = {**os.environ, "SCOUT_DATA_DIR": str(tmp_path)}
+    result = _scoutctl("action-items", "list", "--json", env=env)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == []

@@ -16,9 +16,65 @@ enum WindowEvents {
         return ((global?["AppleKeyboardUIMode"] as? Int) ?? 0) & 2 != 0
     }
 
+    /// Waits until `condition` holds, for up to `ms`, and says whether it did:
+    /// on a slow runner a fixed wait can end before the window has caught up.
+    @discardableResult
+    static func wait(upTo ms: Int = 5000, until condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(ms)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return true
+    }
+
+    /// Whether a text view of the page's own (not a field's editor) has the keys.
+    static func editorHasTheKeys(in window: NSWindow) -> Bool {
+        guard let editor = window.firstResponder as? NSTextView else { return false }
+        return editor.isEditable && !editor.isFieldEditor
+    }
+
+    /// Clicks the button in `frames` (top-down, from the content's top-left)
+    /// that opens an editor, and returns once the editor has the keys. It
+    /// clicks again only while no editor is open, taking the frames in turn
+    /// when there are more places to try, and gives the keys to one
+    /// that opened without: in a window that isn't key, because someone is
+    /// using the Mac, SwiftUI sometimes drops the focus an editor asks for as
+    /// it opens. For tests about what is typed; one about who gets the keys
+    /// clicks once and waits for `editorHasTheKeys`.
+    static func openEditor(from frames: CGRect..., in window: NSWindow) async throws -> Bool {
+        func editor(in view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+            return view.subviews.lazy.compactMap(editor).first
+        }
+        var opened: NSTextView?
+        for attempt in 0..<5 where opened == nil {
+            let frame = frames[attempt % frames.count]
+            click(atTop: frame.midY, x: frame.midX, in: window)
+            try await wait(upTo: 2000) {
+                opened = window.contentView.flatMap(editor)
+                return opened != nil
+            }
+        }
+        guard let opened else { return false }
+        if try await wait(upTo: 1000, until: { editorHasTheKeys(in: window) }) { return true }
+        window.makeFirstResponder(opened)
+        return try await wait { editorHasTheKeys(in: window) }
+    }
+
     /// Types `text` into the window, one key event pair per character.
     static func type(_ text: String, in window: NSWindow) {
         for character in text { press((String(character), 0), in: window) }
+    }
+
+    /// ⌘↵, the key equivalent of a comment editor's Save. Says whether an
+    /// enabled button took it.
+    static func commit(in window: NSWindow) -> Bool {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36) else { return false }
+        return window.performKeyEquivalent(with: event)
     }
 
     /// `modifiers`: held for the press, as for ⌘↵.

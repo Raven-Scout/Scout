@@ -142,8 +142,8 @@ def test_exec_print_argv(vault: Path) -> None:
 
 def test_exec_unknown_runtime_never_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _capture_execve(monkeypatch)
-    code, out, _ = _cli(*_exec_args(runtime="codex"))
-    assert code == 2 and "unknown agent runtime 'codex'" in out
+    code, out, _ = _cli(*_exec_args(runtime="grok-build"))
+    assert code == 2 and "unknown agent runtime 'grok-build'" in out
     assert calls == []
 
 
@@ -354,8 +354,10 @@ def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch
 def test_resolve(vault: Path) -> None:
     code, out, _ = _cli("agent-runtime", "resolve", "--slot", "morning-briefing", "--json")
     assert code == 0 and json.loads(out) == {"runtime": "claude-code", "source": "builtin"}
-    code, out, _ = _cli("agent-runtime", "resolve", env={"SCOUT_AGENT_RUNTIME": "codex"})
-    assert code == 1 and "codex" in out
+    code, out, _ = _cli("agent-runtime", "resolve", env={"SCOUT_AGENT_RUNTIME": "grok-build"})
+    assert code == 1 and "grok-build" in out
+    code, out, _ = _cli("agent-runtime", "resolve", "--json", env={"SCOUT_AGENT_RUNTIME": "codex"})
+    assert code == 0 and json.loads(out)["runtime"] == "codex"
 
 
 def test_check_exit_codes(vault: Path) -> None:
@@ -389,7 +391,7 @@ def test_list_and_show(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}:/usr/bin:/bin")  # never the real agy
     code, out, _ = _cli("agent-runtime", "list", "--json")
     rows = {r["id"]: r for r in json.loads(out)}
-    assert code == 0 and sorted(rows) == ["antigravity", "claude-code"]
+    assert code == 0 and sorted(rows) == ["antigravity", "claude-code", "codex", "gemini"]
     assert rows["claude-code"]["provider"] == "anthropic" and rows["claude-code"]["consented"] is True
     assert rows["antigravity"]["consented"] is False
     code, out, _ = _cli("agent-runtime", "show", "--json")
@@ -625,7 +627,8 @@ def test_list_shows_antigravity_and_its_default(vault: Path, monkeypatch: pytest
     code, out, _ = _cli("agent-runtime", "list", "--json")
     assert code == 0, out
     rows = {r["id"]: r for r in json.loads(out)}
-    assert set(rows) == {"antigravity", "claude-code"}
+    assert set(rows) == {"antigravity", "claude-code", "codex", "gemini"}
+    assert (rows["codex"]["default_model"], rows["gemini"]["default_model"]) == ("gpt-6.2-sol", "auto")
     agy = rows["antigravity"]
     assert (agy["provider"], agy["binary"], agy["default_model"], agy["models"]) == (
         "google",

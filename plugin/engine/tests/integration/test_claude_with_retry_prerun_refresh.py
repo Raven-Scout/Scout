@@ -98,7 +98,10 @@ class Rig:
             "SCOUT_NO_CAFFEINATE": "1",
             **env,
         }
-        return subprocess.run([str(self.wrapper), str(self.log), str(claude)], env=full, capture_output=True, text=True)
+        # A ceiling for a hang (a refresh nobody stops), not a speed check.
+        return subprocess.run(
+            [str(self.wrapper), str(self.log), str(claude)], env=full, capture_output=True, text=True, timeout=300
+        )
 
     def calls(self) -> list[str]:
         return self.order.read_text().splitlines() if self.order.exists() else []
@@ -157,8 +160,13 @@ def test_a_refresh_that_ignores_term_is_killed(tmp_path: Path, home: Path) -> No
     )
     claude = rig.claude()
     started = time.monotonic()
-    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1")
-    assert time.monotonic() - started < 20
+    # The watchdog's 1 s, then TERM, then KILL 3 s on: about 5 s on a dev Mac, though each of its 0.2 s steps forks a
+    # `sleep`, so a loaded runner takes longer. Without the watchdog's 1 s it would wait the refresh timeout's
+    # 600 s plus 15, and the run's timeout above ends that.
+    res = rig.run(
+        claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1", SCOUT_PRERUN_REFRESH_TIMEOUT_S="600"
+    )
+    assert time.monotonic() - started < 120
     assert res.returncode == 0, res.stderr
     assert rig.calls() == ["claude"]
     assert rig.record()["login_refresh"] == "timed_out"
@@ -254,8 +262,11 @@ def test_a_hung_refresh_is_stopped_by_the_watchdog(tmp_path: Path, home: Path) -
     rig = Rig(tmp_path)
     scoutctl, claude = rig.scoutctl(hang=True), rig.claude()
     started = time.monotonic()
-    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1")
-    assert time.monotonic() - started < 20
+    # See test_a_refresh_that_ignores_term_is_killed for the bound.
+    res = rig.run(
+        claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_PRERUN_REFRESH_WATCHDOG_S="1", SCOUT_PRERUN_REFRESH_TIMEOUT_S="600"
+    )
+    assert time.monotonic() - started < 120
     assert res.returncode == 0, res.stderr
     assert rig.calls()[-1] == "claude"
     assert rig.record()["login_refresh"] == "timed_out"
@@ -270,6 +281,44 @@ def test_a_retry_after_a_sign_in_race_refreshes_again(tmp_path: Path, home: Path
     assert res.returncode == 0, res.stderr
     assert [c.split(" ", 1)[0] for c in rig.calls()] == ["refresh", "claude", "refresh", "claude"]
     assert rig.text().count("=== Claude sign-in: pre-run login refresh done") == 2
+
+
+@pytest.mark.parametrize("outcome", ["ok", "rejected", "failed", "timed_out"])
+def test_the_runners_sign_in_check_stands_for_the_first_attempt(tmp_path: Path, home: Path, outcome: str) -> None:
+    """The runner made the call before the pre-session hooks (#922): the wrapper doesn't make it again."""
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_LOGIN_REFRESH=outcome)
+    assert res.returncode == 0, res.stderr
+    assert rig.calls() == ["claude"]
+    assert rig.record()["login_refresh"] == outcome
+    assert f"the runner's sign-in check already refreshed the login ({outcome})" in rig.text()
+
+
+@pytest.mark.parametrize("value", ["", "token", "off", "nonsense"])
+def test_a_runner_value_that_isnt_a_refresh_is_ignored(tmp_path: Path, home: Path, value: str) -> None:
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_LOGIN_REFRESH=value)
+    assert res.returncode == 0, res.stderr
+    assert [c.split(" ", 1)[0] for c in rig.calls()] == ["refresh", "claude"]
+
+
+def test_a_retry_after_a_sign_in_race_refreshes_even_after_the_runners_check(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    scoutctl = rig.scoutctl()
+    claude = rig.claude(outputs=((RACE, 1), ("session complete", 0)))
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), SCOUT_RETRY_MAX="2", SCOUT_LOGIN_REFRESH="ok")
+    assert res.returncode == 0, res.stderr
+    assert [c.split(" ", 1)[0] for c in rig.calls()] == ["claude", "refresh", "claude"]
+
+
+def test_a_token_wins_over_the_runners_check(tmp_path: Path, home: Path) -> None:
+    rig = Rig(tmp_path)
+    scoutctl, claude = rig.scoutctl(), rig.claude()
+    res = rig.run(claude, SCOUTCTL_BIN=str(scoutctl), CLAUDE_CODE_OAUTH_TOKEN=FAKE, SCOUT_LOGIN_REFRESH="rejected")
+    assert res.returncode == 0, res.stderr
+    assert rig.record()["login_refresh"] == "token"
 
 
 def test_a_retry_after_another_transient_error_does_not_refresh_again(tmp_path: Path, home: Path) -> None:

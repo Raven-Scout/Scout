@@ -204,7 +204,7 @@ final class MeetingFileEditor {
             status = .missing
             return
         }
-        switch KBEditorView.resolveLoad(diskText: diskText, fileExists: exists, diskDate: diskDate, stashed: stashed) {
+        switch Self.resolveLoad(diskText: diskText, fileExists: exists, diskDate: diskDate, stashed: stashed) {
         case .unreadable:
             set(KBDraft.fromDisk(nil, date: diskDate))
             unreadable = true
@@ -223,6 +223,25 @@ final class MeetingFileEditor {
                 scheduleSave()
             }
         }
+    }
+
+    /// What the editor opens with.
+    enum LoadResult: Equatable {
+        case editing(KBDraft, restored: Bool)
+        case unreadable
+    }
+
+    /// An unsaved draft for this file wins over disk (it keeps the baseline it was typed against, so saving still
+    /// detects an external change). A file that exists but can't be read is never shown as an empty document. A
+    /// draft whose text is the disk's, byte for byte, is saved already (the editor that held it saved it, or is
+    /// saving it): disk wins, clean. Pure, so tests can pin the rules.
+    static func resolveLoad(diskText: String?, fileExists: Bool, diskDate: Date?,
+                            stashed: KBDraft?) -> LoadResult {
+        if let stashed, stashed.isDirty, !sameBytes(diskText, stashed.text) {
+            return .editing(stashed, restored: true)
+        }
+        if diskText == nil && fileExists { return .unreadable }
+        return .editing(.fromDisk(diskText, date: diskDate), restored: false)
     }
 
     private static func sameBytes(_ one: String?, _ other: String?) -> Bool {

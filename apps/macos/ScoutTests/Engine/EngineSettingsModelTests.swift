@@ -12,7 +12,7 @@ struct EngineSettingsModelTests {
                                     doctor: DoctorReport(severity: .green, errors: [], warnings: []), lastError: nil, bundledVersion: "0.10.0")
         #expect(m.sourceLabel == "App-managed")
         #expect(m.installedVersionLabel == "0.10.0")
-        #expect(m.healthLabel == "Healthy")
+        #expect(m.healthLabel == "Scout is running normally")
         #expect(m.healthIsOK)
         #expect(!m.canUpdate)
     }
@@ -37,9 +37,12 @@ struct EngineSettingsModelTests {
         let m2 = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true),
                                      doctor: DoctorReport(severity: .red, errors: ["launchd: com.scout.heartbeat not registered"], warnings: ["w"]),
                                      lastError: nil, bundledVersion: nil)
-        #expect(m2.healthLabel == "Needs attention")
+        // An engine error no table words is still broken: the headline says so, in the Health page's words.
+        #expect(m2.healthLabel == "Scout isn't working: Something in Scout's setup is broken")
         #expect(m2.healthTone == .err)
-        #expect(m2.messages == ["launchd: com.scout.heartbeat not registered", "w"])
+        #expect(!m2.healthIsOK)
+        // The list is the Health page's; Settings carries only why there is no report.
+        #expect(m2.problemMessage == nil)
     }
 
     @Test func atBundledVersionShowsNeitherUpdateNorHandOff() {
@@ -56,7 +59,7 @@ struct EngineSettingsModelTests {
                                     doctor: DoctorReport(severity: .green, errors: [], warnings: []), lastError: nil, bundledVersion: nil)
         #expect(m.healthLabel == "Scout folder not set up")
         #expect(!m.healthIsOK)
-        #expect(m.messages.isEmpty)
+        #expect(m.problemMessage == nil)
     }
 
     // MARK: F2 — a doctor that could not run
@@ -73,13 +76,13 @@ struct EngineSettingsModelTests {
                                     lastError: "could not run scoutctl: ENOENT /s", bundledVersion: nil)
         #expect(m.healthLabel == "Could not run doctor")
         #expect(!m.healthIsOK)
-        #expect(m.messages == ["could not run scoutctl: ENOENT /s"])
+        #expect(m.problemMessage == "could not run scoutctl: ENOENT /s")
     }
 
     @Test func noDoctorAndNoErrorIsStillUnknown() {
         let m = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true), doctor: nil, lastError: nil, bundledVersion: nil)
         #expect(m.healthLabel == "Unknown")
-        #expect(m.messages.isEmpty)
+        #expect(m.problemMessage == nil)
     }
 
     /// Gating states keep their own labels/messages even with a doctor error.
@@ -87,14 +90,14 @@ struct EngineSettingsModelTests {
         let err = "doctor output not understood: Traceback"
         let unset = EngineSettingsModel(state: .managed(install, vaultBootstrapped: false), doctor: nil, lastError: err, bundledVersion: nil)
         #expect(unset.healthLabel == "Scout folder not set up")
-        #expect(!unset.messages.contains(err))
+        #expect(unset.problemMessage != err)
         let broken = EngineSettingsModel(state: .broken(install, reason: "engine pointer names a missing scoutctl: /s"),
                                          doctor: nil, lastError: err, bundledVersion: nil)
         #expect(broken.healthLabel == "Broken")
-        #expect(broken.messages == ["engine pointer names a missing scoutctl: /s"])
+        #expect(broken.problemMessage == "engine pointer names a missing scoutctl: /s")
         let missing = EngineSettingsModel(state: .notInstalled, doctor: nil, lastError: err, bundledVersion: nil)
         #expect(missing.healthLabel == "Not installed")
-        #expect(missing.messages.isEmpty)
+        #expect(missing.problemMessage == nil)
     }
 
     // MARK: Ruling 41 — a real action for every state the app can act on
@@ -326,47 +329,34 @@ struct EngineSettingsModelTests {
         #expect(model(runHealth(.green)).showsRuns)
     }
 
-    // MARK: every finding, grouped by severity (card C3)
+    // MARK: every finding, in the Health groups (card C3, Health groups step 1)
 
-    @Test func findingGroupsListEveryFindingWorstFirst() {
-        func f(_ id: String, _ sev: String, _ summary: String, log: String? = nil) -> RunHealth.Finding {
-            RunHealth.Finding(id: id, severity: sev, since: nil, summary: summary, fix: id == "a" ? "" : "fix \(id)",
-                              source: "x", detail: id == "b" ? "the run's own line" : nil, log: log)
+    @Test func everyFindingIsInTheSummaryByGroupAndSettingsShowsOnlyTheHeadline() {
+        func f(_ id: String, _ sev: String, _ summary: String) -> RunHealth.Finding {
+            RunHealth.Finding(id: id, severity: sev, since: nil, summary: summary, fix: "fix \(id)", source: "x")
         }
         let rh = runHealth(.red, findings: [
             f("n", "note", "a note"), f("a", "red", "first red"), f("y", "yellow", "a warning"),
-            f("b", "red", "second red", log: "/tmp/scout-2026-11-16_07-00.log"), f("z", "purple", "a severity from the future"),
+            f("b", "red", "second red"), f("z", "purple", "a severity from the future"),
         ])
         let m = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true),
                                     doctor: DoctorReport(severity: .red, errors: ["install error"], warnings: ["install warning"], runHealth: rh),
                                     lastError: nil, bundledVersion: nil)
-        let groups = m.findingGroups
-        #expect(groups.map(\.severity) == [.problem, .warning, .note])
-        // Within a severity, scheduled runs come before the install (R1's shared order).
-        #expect(groups[0].items.map(\.summary) == ["first red", "second red", "install error"])
-        #expect(groups[1].items.map(\.summary) == ["a warning", "a severity from the future", "install warning"])
-        #expect(groups[2].items.map(\.summary) == ["a note"])
-        // Every finding, not just the first actionable one.
-        #expect(groups.flatMap(\.items).count == 7)
-        let second = groups[0].items[1]
-        #expect(second.detail == "the run's own line")
-        #expect(second.fix == "fix b")
-        #expect(second.logURL?.lastPathComponent == "scout-2026-11-16_07-00.log")
-        #expect(groups[0].items[0].fix == nil)   // an empty fix is no fix
-        #expect(Set(groups.flatMap(\.items).map(\.id)).count == 7)   // ids stay unique for ForEach
-        #expect(m.findingCountsLabel == "3 problems · 3 warnings · 1 note")
-    }
-
-    @Test func findingGroupsEmptyWhenNothingToShow() {
-        #expect(model(runHealth(.green)).findingGroups.isEmpty)
-        #expect(model(runHealth(.green)).findingCountsLabel == nil)
-        #expect(EngineSettingsModel(state: .notInstalled, doctor: nil, lastError: nil, bundledVersion: nil).findingGroups.isEmpty)
+        let issues = m.summary.issues
+        // Broken first, then what waits for the owner, then notes; scheduled runs before the install.
+        #expect(issues.map(\.title) == ["first red", "second red", "install error",
+                                         "a warning", "a severity from the future", "install warning", "a note"])
+        #expect(issues.map(\.group) == [.broken, .broken, .broken, .waiting, .waiting, .waiting, .fyi])
+        #expect(Set(issues.map(\.id)).count == 7)   // ids stay unique for ForEach
+        #expect(m.healthLabel.hasPrefix("Scout isn't working: "))
+        #expect(m.healthTone == .err)
     }
 
     @Test func greenWithWarningsIsNotPlainHealthy() {
         let m = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true),
                                     doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w"]), lastError: nil, bundledVersion: nil)
         #expect(m.healthIsOK)
+        #expect(m.healthLabel == "1 thing waits for you")
         #expect(m.healthTone == .warn)
         #expect(model(runHealth(.green)).healthTone == .ok)
     }
@@ -406,8 +396,8 @@ struct EngineSettingsModelTests {
                                 doctor: DoctorReport(severity: .green, errors: [], warnings: [], runHealth: rh),
                                 lastError: nil, bundledVersion: nil).healthLabel
         }
-        #expect(label(red) == "Needs attention")
-        #expect(label(yellow) == "Needs a look")
+        #expect(label(red).hasPrefix("Scout isn't working: "))
+        #expect(label(yellow) == "1 thing waits for you")
     }
 
     /// UI audit T4: "1 problem · 3 warnings" read "Healthy, with warnings" because the install's
@@ -419,8 +409,7 @@ struct EngineSettingsModelTests {
         let m = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true),
                                     doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w1", "w2", "w3"], runHealth: red),
                                     lastError: nil, bundledVersion: nil)
-        #expect(m.findingCountsLabel == "1 problem · 3 warnings")
-        #expect(m.healthLabel == "Needs attention")
+        #expect(m.healthLabel.hasPrefix("Scout isn't working: "))
         #expect(m.healthTone == .err)
         #expect(!m.healthIsOK)
         #expect(m.runsLabel == "Failing")
@@ -428,9 +417,9 @@ struct EngineSettingsModelTests {
         // Warnings alone are amber; nothing at all is green.
         let warn = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true),
                                        doctor: DoctorReport(severity: .yellow, errors: [], warnings: ["w"]), lastError: nil, bundledVersion: nil)
-        #expect(warn.healthTone == .warn && warn.healthLabel == "Needs a look")
+        #expect(warn.healthTone == .warn && warn.healthLabel == "1 thing waits for you")
         #expect(model(runHealth(.green)).healthTone == .ok)
-        #expect(model(runHealth(.green)).healthLabel == "Healthy")
+        #expect(model(runHealth(.green)).healthLabel == "Scout is running normally")
     }
 
     @Test func groupedWarningsAreOneItemWithTheirFiles() {
@@ -439,12 +428,13 @@ struct EngineSettingsModelTests {
         let doctor = DoctorReport(severity: .yellow, errors: [], warnings: ["runner backup present: run-scout.sh.bak.1", summary],
                                   warningGroups: [.init(kind: "privacy.script-raw-kb-read", summary: summary, items: files)])
         let m = EngineSettingsModel(state: .managed(install, vaultBootstrapped: true), doctor: doctor, lastError: nil, bundledVersion: nil)
-        let warnings = m.findingGroups.first { $0.severity == .warning }?.items ?? []
+        let warnings = m.summary.issues(.warning)
         #expect(warnings.count == 2)
         let grouped = warnings[1]
-        #expect(grouped.summary == "34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels")
+        #expect(grouped.title == "34 scripts in your Scout folder read the knowledge base directly, without Scout's privacy labels")
         #expect(grouped.items == files)
         #expect(grouped.fix?.contains("scoutctl kb files") == true)
-        #expect(m.findingCountsLabel == "2 warnings")
+        // The backup waits for the owner; the scripts are a quick fix (the app's fallback table).
+        #expect(m.healthLabel == "1 thing waits for you · 1 quick fix")
     }
 }

@@ -106,6 +106,7 @@ SKILL_READS = [
     ["related", "priya"],
     ["traverse", "priya"],
     ["path", "priya", "sam"],
+    ["via", "priya", "any"],
     ["entity", "sam"],
     ["name-lookup", "Sammy"],
     ["delta", "--since", "52w"],

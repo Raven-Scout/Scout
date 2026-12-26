@@ -4,9 +4,9 @@ import Foundation
 /// vault's run ledger, `.scout-logs/run-outcomes.jsonl`, newest first, plus the
 /// run-health report every surface shares.
 ///
-/// A contract: `ScoutTests/Fixtures/run-ledger.json` is a byte copy of the
-/// engine's generated `plugin/engine/tests/fixtures/contract/run-ledger.json`
-/// (`contract.yml` compares them). Unknown keys are ignored, and every enum-like
+/// A contract: the tests decode the engine's generated
+/// `plugin/engine/tests/fixtures/contract/run-ledger.json`. Unknown keys are
+/// ignored, and every enum-like
 /// value stays a `String`, so a new outcome or failure class never fails the
 /// decode: it only falls back to generic wording. A bumped `schema_version`
 /// is a breaking change, and `parse` refuses it.
@@ -168,7 +168,9 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
     var runStatus: RunStatus {
         switch outcome {
         case "ok": return .success
-        case "skipped_lock": return .skippedConcurrency
+        // `queued` (#936): the run lost its wait for the lock and the engine's run
+        // queue starts it again; its own row follows. Shown as a lock wait.
+        case "skipped_lock", "queued": return .skippedConcurrency
         case "skipped_budget": return .skippedBudget
         case "skipped_gates": return .skippedGates
         case "skipped_sandbox": return .skippedSandbox
@@ -184,12 +186,12 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
         }
     }
 
-    var isSkip: Bool { outcome.hasPrefix("skipped_") }
+    var isSkip: Bool { outcome.hasPrefix("skipped_") || outcome == "queued" }
 
     /// Worth the owner's attention: failed, skipped for safety, ran without
     /// write protection, or had a protected file put back.
     var needsAttention: Bool {
-        if outcome != "ok" && !["skipped_lock", "skipped_redundant", "skipped_budget", "skipped_lease"].contains(outcome) {
+        if outcome != "ok" && !["skipped_lock", "queued", "skipped_redundant", "skipped_budget", "skipped_lease"].contains(outcome) {
             return true
         }
         return RunOutcomeDisplay.sandboxIsConcern(sandbox) || RunOutcomeDisplay.integrityIsConcern(integrity)

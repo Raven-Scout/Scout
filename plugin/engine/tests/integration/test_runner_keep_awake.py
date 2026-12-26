@@ -71,4 +71,8 @@ def test_scout_no_caffeinate_takes_none(tmp_path: Path, power_assertions: Path) 
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_every_runner_keeps_awake_before_it_waits_for_the_lock(runner: str) -> None:
     text = (TEMPLATES / runner).read_text(encoding="utf-8")
-    assert re.search(r'^\. "\$LOCK_LIB"\nscout_keep_awake\nif ! scout_lock_acquire; then$', text, re.M), runner
+    assert re.search(
+        r'^\. "\$LOCK_LIB"\nscout_run_begin\nscout_keep_awake\nif ! scout_step lock scout_lock_acquire; then$',
+        text,
+        re.M,
+    ), runner

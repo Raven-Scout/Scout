@@ -332,6 +332,42 @@ struct LabServiceTests {
         #expect(await runner.recorded() == [prefix + ["lab", "show", "anything", "--json"]])
     }
 
+    /// A thread read once is kept, so reopening it shows that copy at once; the next read
+    /// replaces it, a failed read leaves it, and a thread that is gone is forgotten.
+    @Test func aReadThreadIsKeptForItsNextOpening() async throws {
+        let first = try fixture("lab-thread")
+        var changed = try #require(JSONSerialization.jsonObject(with: first) as? [String: Any])
+        changed["understanding"] = "Something newer."
+        let second = try JSONSerialization.data(withJSONObject: changed)
+        let runner = StubLabRunner([ok(first), ok(second), failed(1, "Error: lab lock busy"),
+                                    failed(1, "Error: no lab thread 'summary-drift'")])
+        let service = makeService(runner: runner)
+        #expect(service.cachedThread("summary-drift") == nil)
+        #expect(LabThreadRefresh.openingPhase(cached: service.cachedThread("summary-drift")) == .loading)
+
+        let a = try await service.thread("summary-drift")
+        #expect(service.cachedThread("summary-drift") == a)
+        // Reopened: the kept copy shows at once, before any read.
+        #expect(LabThreadRefresh.openingPhase(cached: service.cachedThread("summary-drift")) == .loaded(a))
+        #expect(await runner.recorded().count == 1)
+
+        // The read behind it differs: it replaces the copy on screen and the kept one.
+        let b = try await service.thread("summary-drift")
+        #expect(b != a)
+        #expect(b.understanding == "Something newer.")
+        #expect(LabThreadRefresh.settle(current: .loaded(a), read: .loaded(b)).phase == .loaded(b))
+        #expect(service.cachedThread("summary-drift") == b)
+
+        // A failed read keeps the kept copy.
+        await #expect(throws: LabServiceError.self) { try await service.thread("summary-drift") }
+        #expect(service.cachedThread("summary-drift") == b)
+
+        // A thread that is gone is forgotten.
+        await #expect(throws: LabServiceError.noSuchThread("summary-drift")) { try await service.thread("summary-drift") }
+        #expect(service.cachedThread("summary-drift") == nil)
+        #expect(service.cachedThread("another") == nil)
+    }
+
     @Test func failureMapping() {
         #expect(LabService.failure(exitCode: 2, stderr: "Error: No such command 'lab'.") == .engineTooOld)
         #expect(LabService.failure(exitCode: 1, stderr: "Error: no lab thread 'x-y'\n") == .noSuchThread("x-y"))

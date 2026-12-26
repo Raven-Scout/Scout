@@ -83,6 +83,7 @@ from typing import Any, Protocol
 
 import scout
 from scout import paths, safe_write
+from scout.kb import agent_git
 from scout.kb.lint_config import glob_match
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -93,8 +94,11 @@ from scout.kb.privacy import (
     decode_head,
     load_policy,
     policy_from_config_text,
+    under_from_agents,
     unreadable_policy,
+    visible_to,
 )
+from scout.kb.unaccepted import unaccepted_paths
 from scout.plural import agree, are, count
 
 SCHEMA_VERSION = 1
@@ -1160,7 +1164,7 @@ def load_token(vault: Path) -> str:
 
 def _test_vault(vault: Path, env: Mapping[str, str]) -> bool:
     named = env.get(TEST_VAULT_ENV, "")
-    live = (Path.home() / paths.DEFAULT_DATA_DIR_NAME).resolve()
+    live = paths.default_vault().resolve()
     return bool(named) and Path(named).expanduser().resolve() == vault.resolve() != live
 
 
@@ -1602,7 +1606,12 @@ def _replay_message(meta: CommitMeta, rev: str) -> str:
 
 
 def replay_one(
-    vault: Path, rules: LocalOnlyRules, parent: str, rev: str, skipped: list[dict[str, str]] | None = None
+    vault: Path,
+    rules: LocalOnlyRules,
+    parent: str,
+    rev: str,
+    skipped: list[dict[str, str]] | None = None,
+    identity: Mapping[str, str] | None = None,
 ) -> str | None:
     """Apply mirror commit ``rev`` (on ``parent``) to the vault as one commit; its sha, or None if empty.
 
@@ -1612,7 +1621,8 @@ def replay_one(
     three ways; a conflict stops the sync before anything is written, with the
     merge left in ``<path>.proposed-merge``. A file written outside
     ``privacy.sync_only`` is listed in ``skipped``: it can't come home, and the
-    sync's push takes it off the mirror's tip.
+    sync's push takes it off the mirror's tip. ``identity`` (``GIT_AUTHOR_NAME`` and the like) replaces the names
+    and emails the mirror commit carries; its dates are kept.
     """
     head = _head(vault)
     lines: list[str] = []
@@ -1660,7 +1670,7 @@ def replay_one(
         git(vault, "update-index", "-z", "--index-info", env=idx, input="\0".join(lines) + "\0")
         tree = git(vault, "write-tree", env=idx).stdout.strip()
     meta = commit_meta(vault, rev)
-    new = _commit_tree(vault, tree, [head], _replay_message(meta, rev), meta.env())
+    new = _commit_tree(vault, tree, [head], _replay_message(meta, rev), {**meta.env(), **(identity or {})})
     proc = git(vault, "read-tree", "-m", "-u", head, new, check=False)
     if proc.returncode != 0:
         raise RepoSyncError(
@@ -1670,6 +1680,45 @@ def replay_one(
         )
     git(vault, "update-ref", "-m", "scoutctl repo sync: replay from Agnes", "HEAD", new, head)
     return new
+
+
+def replay_commits(
+    vault: Path,
+    rules: LocalOnlyRules,
+    state: LinkState,
+    revs: Sequence[str],
+    result: Result,
+    progress: Callable[[str], None] | None = None,
+    identity: Mapping[str, str] | None = None,
+) -> None:
+    """Bring mirror commits ``revs``, the first on ``state.last_mirror``, home in order, saving the state after each
+    (``identity``: as :func:`replay_one`'s).
+
+    A commit a replay or a landed push already holds is recorded, not replayed again (:func:`_holds_replay`,
+    :func:`_holds_push`); the rest go through :func:`replay_one`, into ``result.replayed``.
+    """
+    parent = state.last_mirror
+    unrecorded = _unrecorded_replays(vault, state)
+    noted = load_pending_pushes(vault)
+    for rev in revs:
+        if rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev):
+            state.pairs.append({"laptop": unrecorded[rev], "mirror": rev, "kind": RECOVERED_KIND})
+            result.replay_skipped.extend(_outside_sync_only(vault, rules, parent, rev))
+        elif rev in noted and _holds_push(vault, rules, noted[rev], parent, rev):
+            state.pairs.append({"laptop": noted[rev], "mirror": rev, "kind": RECOVERED_PUSH_KIND})
+            result.replay_skipped.extend(
+                skip
+                for skip in _outside_sync_only(vault, rules, parent, rev)
+                if _blob_at(vault, noted[rev], skip["path"]) != _blob_at(vault, rev, skip["path"])
+            )
+        elif (new := replay_one(vault, rules, parent, rev, result.replay_skipped, identity)) is not None:
+            result.replayed.append(new)
+            state.pairs.append({"laptop": new, "mirror": rev, "kind": "replay"})
+            if progress:
+                progress(f"replayed {rev[:12]} from Agnes as {new[:12]}")
+        state.last_mirror = rev
+        parent = rev
+        save_state(vault, state)
 
 
 # ----- sync ------------------------------------------------------------------------------------------
@@ -1756,28 +1805,8 @@ def _sync_under_lease(
                 "again with --replace-remote",
             )
         revs = git(vault, "rev-list", "--reverse", "--first-parent", f"{state.last_mirror}..{remote}").stdout.split()
-        parent = state.last_mirror
-        unrecorded = _unrecorded_replays(vault, state)
-        noted = load_pending_pushes(vault)
-        for rev in revs:
-            if rev in unrecorded and _holds_replay(vault, rules, unrecorded[rev], parent, rev):
-                state.pairs.append({"laptop": unrecorded[rev], "mirror": rev, "kind": RECOVERED_KIND})
-                result.replay_skipped.extend(_outside_sync_only(vault, rules, parent, rev))
-            elif rev in noted and _holds_push(vault, rules, noted[rev], parent, rev):
-                state.pairs.append({"laptop": noted[rev], "mirror": rev, "kind": RECOVERED_PUSH_KIND})
-                result.replay_skipped.extend(
-                    skip
-                    for skip in _outside_sync_only(vault, rules, parent, rev)
-                    if _blob_at(vault, noted[rev], skip["path"]) != _blob_at(vault, rev, skip["path"])
-                )
-            elif (new := replay_one(vault, rules, parent, rev, result.replay_skipped)) is not None:
-                result.replayed.append(new)
-                state.pairs.append({"laptop": new, "mirror": rev, "kind": "replay"})
-                if progress:
-                    progress(f"replayed {rev[:12]} from Agnes as {new[:12]}")
-            state.last_mirror = rev
-            parent = rev
-            save_state(vault, state)
+        agent_git.hide_before_replay(vault, state.last_mirror, remote)
+        replay_commits(vault, rules, state, revs, result, progress)
     if status.pending_server_commits > 0:
         result.notes.append(
             f"Agnes reported {count(status.pending_server_commits, 'commit')} on top of the last push, so this sync "
@@ -2272,7 +2301,7 @@ class Preview:
 
     @property
     def total(self) -> int:
-        return len(self.paths)
+        return sum(self.by_folder.values())  # `paths` may leave out what the reader can't see
 
     def to_json(self, *, with_paths: bool) -> dict[str, Any]:
         out = {**dataclasses.asdict(self), "total": self.total}
@@ -2317,8 +2346,12 @@ class Preview:
         return out
 
 
-def preview(vault: Path, *, depth: int = 2) -> Preview:
-    """Read-only: no network, no token, nothing written to the vault or its object store."""
+def preview(vault: Path, *, depth: int = 2, reader: str = "owner") -> Preview:
+    """Read-only: no network, no token, nothing written to the vault or its object store.
+
+    An agent's note the owner hasn't accepted, in HEAD or on disk, is counted but not named for a ``reader`` who
+    can't see it, and neither is a folder it is in.
+    """
     vault = vault.resolve()
     state = load_state(vault)
     policy = load_policy(vault)
@@ -2336,21 +2369,28 @@ def preview(vault: Path, *, depth: int = 2) -> Preview:
     finally:
         builder.close()
     uploaded = sorted([*(e.path for e in plan.kept), POLICY_PATH])
+    hidden = {lb.path for lb in plan.labels if lb.unaccepted and not visible_to(lb, reader, policy)}
+    hidden |= unaccepted_paths(vault, reader, policy)
     by_folder: dict[str, int] = {}
     for rel in uploaded:
-        folder = "/".join(rel.split("/")[:-1][: max(depth, 1)]) or "."
+        levels = min(depth, 2) if rel in hidden else depth  # two: knowledge-base/from-agents
+        folder = "/".join(rel.split("/")[:-1][: max(levels, 1)]) or "."
         by_folder[folder] = by_folder.get(folder, 0) + 1
     confirmed = state.confirmed_sync if state is not None else ()
     return Preview(
         head=head,
         sync_only=None if pinned is None else list(pinned),
         config_sync_only=None if policy.sync_only is None else list(policy.sync_only),
-        paths=uploaded,
+        paths=[rel for rel in uploaded if rel not in hidden],
         by_folder=by_folder,
         kept=plan.stripped,
         private=sum(1 for label in plan.labels if label.visibility == "private"),
         host_local_only_paths=builder.host_entries,
-        trading_unconfirmed=[p for p in trading_candidates(vault, rules) if p not in set(confirmed)],
+        trading_unconfirmed=[
+            p
+            for p in trading_candidates(vault, rules)
+            if p not in set(confirmed) and (reader == "owner" or not under_from_agents(p))
+        ],
         uncommitted_sharing=uncommitted_sharing,
     )
 

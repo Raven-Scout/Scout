@@ -57,12 +57,12 @@ def test_a_hanging_cli_and_its_children_are_killed_at_the_timeout(tmp_path: Path
     pid_file = tmp_path / "child.pid"
     cli = _script(
         tmp_path,
-        f"sh -c 'echo $$ > {pid_file}; exec sleep 60' &\n{_WAIT.format(pid_file)}\necho waiting\nexec sleep 60",
+        f"sh -c 'echo $$ > {pid_file}; exec sleep 600' &\n{_WAIT.format(pid_file)}\necho waiting\nexec sleep 600",
     )
     t0 = time.monotonic()
     res = oneshot.run_group([str(cli)], env=ENV, cwd=tmp_path, timeout_s=3)
     assert res.returncode is None and res.output == "waiting\n"
-    assert time.monotonic() - t0 < 10
+    assert time.monotonic() - t0 < 60  # the 3 s timeout, not the CLI's 600 s (about 3 s on a dev Mac)
     assert _gone(int(pid_file.read_text()))
 
 

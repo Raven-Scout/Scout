@@ -24,7 +24,7 @@ The commit history is as valuable as the files themselves. When verifying KB cla
 
 ### Changing the vault's git
 
-Commit only with `scout/scripts/git-safe-commit.sh "<message>" <paths…>`: it prints `committed <sha>` (exit 6: queued for after the session, no SHA yet). In a scheduled run git reads history but can't change the repository: to move or delete, `mv`/`rm` and pass every path to the helper; to restore, `git show HEAD:<path> > <path>`; to untrack, list it in `.gitignore`, move it aside, commit its path, move it back.
+Commit only with `scout/scripts/git-safe-commit.sh "<message>" <paths…>`: it prints `committed <sha>` (exit 6: queued for after the session, no SHA yet). In a scheduled run, read the vault's git through `scout/scripts/scoutctl`, never with `git` itself: `kb delta` for history, `kb git head` for HEAD, `kb git status [-u] [<paths>]`, `kb git diff [--cached] <paths>`, and `kb git show <path>` for a file as HEAD has it. The run can't change the repository: to move or delete, `mv`/`rm` and pass every path to the helper; to restore, `scout/scripts/scoutctl kb git show <path> > <path>.restore && mv <path>.restore <path> || rm -f <path>.restore` (never `> <path>` itself: a failed show would leave it empty; a restored script loses its executable bit, so `chmod +x` it again); to untrack, list it in `.gitignore`, move it aside, commit its path, move it back.
 
 ### Vault Git-Delta Narration (consolidation/briefing — mandatory before composing)
 

@@ -20,7 +20,8 @@
 #     scout/scripts/run-outcome.sh clear-stale-locks
 #
 # <outcome> is given only for a deliberate skip (#401): skipped_lock (another
-# session held the vault lock), skipped_budget (the budget check said no),
+# session held the vault lock), queued (it held it for the whole wait, and the
+# run queue starts the run again: #936), skipped_budget (the budget check said no),
 # skipped_redundant, skipped_gates (the gate probe found claude not loading
 # Scout's privacy hooks), skipped_sandbox (the write sandbox expected here couldn't be set up),
 # skipped_runtime (`scoutctl agent-runtime check` refused the run's agent runtime, spec 2026-11-13 §8.3),
@@ -32,6 +33,9 @@
 # always leaves a row and `scoutctl health` can tell "fired and skipped" from
 # "fired and vanished". Anything else is ignored, and the row's outcome is ok or
 # failed from the exit code. An older helper ignores the extra argument.
+# A skipped_budget row also records why (`skip_reason`, from SCOUT_SKIP_REASON: usage_limit,
+# rate_limit, recent_failure, cost_cap or token_cap), so the scheduler can offer the slot again
+# after a limit that lifts by itself and never after a cap the owner set (#919).
 #
 # Each row also says which runner wrote it (`runner`, from SCOUT_RUNNER_KIND, which
 # scout/scripts/scout-lock.sh reads to spot a redundant run), what started it
@@ -214,13 +218,20 @@ cmd_record() {
     case "$code" in ''|*[!0-9]*) code=1 ;; esac
     local lease_class=""
     case "$outcome" in
-        skipped_lock|skipped_budget|skipped_redundant|skipped_gates|skipped_sandbox|skipped_runtime) ;;
+        skipped_lock|queued|skipped_budget|skipped_redundant|skipped_gates|skipped_sandbox|skipped_runtime) ;;
         gates_unsafe_endpoint|gates_unsafe_launcher) lease_class="$outcome"; outcome="skipped_gates"; code=0 ;;
         lease_held|lease_unavailable) lease_class="$outcome"; outcome="skipped_lease"; code=0 ;;
         *) if [ "$code" -eq 0 ]; then outcome="ok"; else outcome="failed"; fi ;;
     esac
     case "$started" in ''|*[!0-9]*) started=0 ;; esac
     finished="$(date +%s)"
+    # The run queue (#936) records a queued run that expired at its expiry, not at the tick that noticed.
+    case "${SCOUT_FINISHED_AT:-}" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$SCOUT_FINISHED_AT" -ge "$started" ] && [ "$SCOUT_FINISHED_AT" -le "$finished" ]; then
+               finished="$SCOUT_FINISHED_AT"
+           fi ;;
+    esac
     duration=$(( finished - started ))
     [ "$duration" -lt 0 ] && duration=0
     klass="$(classify_failure "$log" "$code")"
@@ -275,6 +286,11 @@ row = {
     "commits_in_window": int(commits) if commits else None,
     "newest_commit": newest or None,
 }
+# The run's id (#941; scout/scripts/scout-lock.sh sets it), which its rows in run-events.jsonl, the connector-call log,
+# session-tokens.jsonl and the engine error log carry too; left out for rows from older runners.
+run_id = os.environ.get("SCOUT_RUN_ID", "")
+if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,63}", run_id):
+    row["run_id"] = run_id
 # The run's length in awake time (the runner's SCOUT_RUN_AWAKE_S; time the host slept doesn't count), and
 # its agent runtime (spec 2026-11-13 §8.2); both left out for rows from older runners.
 awake_s = os.environ.get("SCOUT_RUN_AWAKE_S", "")
@@ -297,8 +313,15 @@ if os.environ.get("SCOUT_AGENT_RUNTIME_FALLBACK", "") == "resolve_failed":
 runner = os.environ.get("SCOUT_RUNNER_KIND")
 if runner in ("scout", "dreaming", "research", "respond"):
     row["runner"] = runner
+skip_reason = os.environ.get("SCOUT_SKIP_REASON", "")
+if outcome == "skipped_budget" and skip_reason in ("usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"):
+    row["skip_reason"] = skip_reason
 if resets_at:
     row["resets_at"] = int(resets_at)
+# A run the run queue started again, or one it dropped (#936): when the run first asked for the session lock.
+queued_since = os.environ.get("SCOUT_QUEUED_SINCE", "")
+if queued_since.isdigit() and 0 < int(queued_since) <= int(finished):
+    row["queued_since"] = int(queued_since)
 # The calls the run's runtime denied (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's own
 # permission engine together. Left out when there were none, and for Claude Code, which keeps no events file.
 try:
@@ -331,6 +354,16 @@ if integrity in ("clean", "restored", "unrestored", "error", "unchecked"):
 git_config_pin = os.environ.get("SCOUT_GIT_CONFIG_PIN", "")
 if git_config_pin in ("pinned", "preset", "xdg", "include", "home", "unknown"):
     row["git_config_pin"] = git_config_pin
+# The pre-session hooks (#922; scout-lock.sh's scout_prepare_session): the ones stopped at their time budget
+# (the run went on with what they left from earlier runs), "skipped_sign_in" when none but today's action-items
+# file was started because Claude rejected the login, and "failed" when `scoutctl run-start` failed (the hooks
+# then ran untimed). Each left out when there's nothing to say, and for rows from older runners.
+hook_timeouts = [h for h in os.environ.get("SCOUT_HOOK_TIMEOUTS", "").split(",") if h]
+known_hooks = ("kb_pre_filter", "pre_session_data", "cc_session_cache", "materialize_daily_file")
+if hook_timeouts and all(h in known_hooks for h in hook_timeouts):
+    row["hook_timeouts"] = sorted(set(hook_timeouts), key=known_hooks.index)
+if os.environ.get("SCOUT_PRE_SESSION_HOOKS", "") in ("skipped_sign_in", "failed"):
+    row["pre_session_hooks"] = os.environ["SCOUT_PRE_SESSION_HOOKS"]
 # The model the runner passed to claude (scoutctl model resolve), so health and
 # eval can attribute a run's cost; left out for rows from older runners.
 model = os.environ.get("SCOUT_MODEL", "").strip().lower()

@@ -133,6 +133,7 @@ _OUTCOMES = frozenset(
         "skipped_gates",
         "skipped_sandbox",
         "skipped_runtime",
+        "queued",
     }
 )
 _FAILURE_CLASSES = frozenset(

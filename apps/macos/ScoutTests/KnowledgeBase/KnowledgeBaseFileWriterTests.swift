@@ -42,44 +42,6 @@ struct KnowledgeBaseFileWriterTests {
         try String(contentsOf: url, encoding: .utf8)
     }
 
-    // MARK: - normalizedFileName
-
-    @Test("a bare name gains the default .md extension")
-    func normalizedFileName_appendsMarkdownExtension() throws {
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("alex") == "alex.md")
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("  alex  ") == "alex.md")
-    }
-
-    @Test("an existing extension is preserved")
-    func normalizedFileName_keepsExplicitExtension() throws {
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("notes.txt") == "notes.txt")
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("a.md") == "a.md")
-    }
-
-    @Test("a caller-supplied default extension is honoured")
-    func normalizedFileName_customDefaultExtension() throws {
-        #expect(try KnowledgeBaseFileWriter.normalizedFileName("x", defaultExtension: "txt") == "x.txt")
-    }
-
-    @Test("an empty or whitespace-only name is rejected")
-    func normalizedFileName_rejectsEmpty() {
-        #expect(throws: KBWriterError.emptyName) {
-            try KnowledgeBaseFileWriter.normalizedFileName("")
-        }
-        #expect(throws: KBWriterError.emptyName) {
-            try KnowledgeBaseFileWriter.normalizedFileName("   \n ")
-        }
-    }
-
-    @Test("path separators and dot names cannot escape the chosen directory")
-    func normalizedFileName_rejectsPathSeparators() {
-        for bad in ["../evil", "a/b", #"a\b"#, ".", ".."] {
-            #expect(throws: KBWriterError.self) {
-                try KnowledgeBaseFileWriter.normalizedFileName(bad)
-            }
-        }
-    }
-
     // MARK: - relativePathInRepo
 
     @Test("a path inside the repo becomes repo-relative")
@@ -212,138 +174,6 @@ struct KnowledgeBaseFileWriterTests {
         #expect(try read(file) == "x")
     }
 
-    // MARK: - createFile
-
-    @Test("createFile writes the note and commits its creation")
-    func createFile_writesAndCommits() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let git = RecordingGit()
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: git)
-
-        let url = try await writer.createFile(
-            in: kbRoot(scout), name: "priya", initialContents: "# Priya\n")
-
-        #expect(url.lastPathComponent == "priya.md")
-        #expect(try read(url) == "# Priya\n")
-        #expect(git.commits.first?.paths == ["knowledge-base/priya.md"])
-        #expect(git.commits.first?.message == "app: create knowledge-base/priya.md")
-    }
-
-    @Test("createFile refuses to overwrite an existing note")
-    func createFile_alreadyExists() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        try "existing".write(to: kbRoot(scout).appendingPathComponent("a.md"),
-                             atomically: true, encoding: .utf8)
-
-        await #expect(throws: KBWriterError.alreadyExists("a.md")) {
-            _ = try await writer.createFile(in: kbRoot(scout), name: "a", initialContents: "new")
-        }
-        #expect(try read(kbRoot(scout).appendingPathComponent("a.md")) == "existing")
-    }
-
-    @Test("createFile rejects an empty name")
-    func createFile_emptyName() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        await #expect(throws: KBWriterError.emptyName) {
-            _ = try await writer.createFile(in: kbRoot(scout), name: "  ", initialContents: "")
-        }
-    }
-
-    @Test("createFile refuses a directory outside the knowledge base")
-    func createFile_outsideKnowledgeBase() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        await #expect(throws: KBWriterError.self) {
-            _ = try await writer.createFile(in: scout, name: "a", initialContents: "")
-        }
-    }
-
-    // MARK: - delete
-
-    @Test("delete removes the file and commits the removal")
-    func delete_removesAndCommits() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let git = RecordingGit()
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: git)
-        let file = kbRoot(scout).appendingPathComponent("gone.md")
-        try "bye".write(to: file, atomically: true, encoding: .utf8)
-
-        try await writer.delete(fileURL: file, label: "gone.md")
-
-        #expect(!FileManager.default.fileExists(atPath: file.path))
-        #expect(git.commits.first?.paths == ["knowledge-base/gone.md"])
-        #expect(git.commits.first?.message == "app: delete gone.md")
-    }
-
-    @Test("deleting a file that isn't there reports notFound")
-    func delete_missingFile() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        await #expect(throws: KBWriterError.notFound("nope.md")) {
-            try await writer.delete(
-                fileURL: kbRoot(scout).appendingPathComponent("nope.md"), label: "nope.md")
-        }
-    }
-
-    // MARK: - rename
-
-    @Test("rename moves the file and commits both paths")
-    func rename_movesAndCommitsBothPaths() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let git = RecordingGit()
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: git)
-        let file = kbRoot(scout).appendingPathComponent("old.md")
-        try "body".write(to: file, atomically: true, encoding: .utf8)
-
-        let dest = try await writer.rename(fileURL: file, to: "new")
-
-        #expect(dest.lastPathComponent == "new.md")
-        #expect(try read(dest) == "body")
-        #expect(!FileManager.default.fileExists(atPath: file.path))
-        #expect(git.commits.first?.paths == ["knowledge-base/old.md", "knowledge-base/new.md"])
-        #expect(git.commits.first?.message
-                == "app: rename knowledge-base/old.md → knowledge-base/new.md")
-    }
-
-    @Test("rename keeps the original extension when the new name omits one")
-    func rename_preservesOriginalExtension() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        let file = kbRoot(scout).appendingPathComponent("notes.txt")
-        try "x".write(to: file, atomically: true, encoding: .utf8)
-
-        let dest = try await writer.rename(fileURL: file, to: "renamed")
-        #expect(dest.lastPathComponent == "renamed.txt")
-    }
-
-    @Test("rename onto an existing name is refused")
-    func rename_destinationExists() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        let a = kbRoot(scout).appendingPathComponent("a.md")
-        let b = kbRoot(scout).appendingPathComponent("b.md")
-        try "a".write(to: a, atomically: true, encoding: .utf8)
-        try "b".write(to: b, atomically: true, encoding: .utf8)
-
-        await #expect(throws: KBWriterError.alreadyExists("b.md")) {
-            _ = try await writer.rename(fileURL: a, to: "b")
-        }
-        #expect(try read(a) == "a")
-        #expect(try read(b) == "b")
-    }
-
-    @Test("renaming a file that isn't there reports notFound")
-    func rename_missingSource() async throws {
-        let scout = try makeScoutDir(); defer { try? FileManager.default.removeItem(at: scout) }
-        let writer = KnowledgeBaseFileWriter(scoutDirectory: scout, gitService: RecordingGit())
-        await #expect(throws: KBWriterError.notFound("nope.md")) {
-            _ = try await writer.rename(
-                fileURL: kbRoot(scout).appendingPathComponent("nope.md"), to: "x")
-        }
-    }
-
     // MARK: - serialization
 
     @Test("concurrent writes are serialized and all land")
@@ -355,8 +185,9 @@ struct KnowledgeBaseFileWriterTests {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for i in 0..<8 {
                 group.addTask {
-                    _ = try await writer.createFile(
-                        in: self.kbRoot(scout), name: "note-\(i)", initialContents: "\(i)")
+                    _ = try await writer.save(
+                        fileURL: self.kbRoot(scout).appendingPathComponent("note-\(i).md"),
+                        contents: "\(i)", baselineContents: nil, label: "note-\(i)")
                 }
             }
             try await group.waitForAll()

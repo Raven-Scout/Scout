@@ -554,7 +554,7 @@ def test_a_lane_gone_dark_during_a_usage_limit_pause_is_held_back(live):
     report = health.evaluate(live, now=NOW)
 
     assert not [f for f in report.findings if f.id.startswith("lane.")]
-    assert {f.id: f.severity for f in report.findings if f.id.startswith("runs.")} == {"runs.paused": "yellow"}
+    assert {f.id: f.severity for f in report.findings if f.id.startswith("runs.")} == {"runs.paused": "note"}
 
 
 def test_a_lane_already_dark_before_the_pause_is_still_reported(live):

@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from scout import paths
-from scout.scripts.engine_pointer import read_pointer
 
 # The Stop hook has 10 s in all; one git call must never use much of it.
 _GIT_TIMEOUT_S = 2.0
@@ -72,17 +71,13 @@ def installed_vault(env: Mapping[str, str]) -> Path:
     A folder in a linked git worktree stands for the same folder in the main worktree (:func:`main_worktree`).
 
     Raises ``ValueError("no home directory")`` when none of those can be found."""
-    explicit = env.get("SCOUT_DATA_DIR")
-    if explicit:
-        return main_worktree(_resolved(explicit))
+    if env.get("SCOUT_DATA_DIR"):
+        return main_worktree(_resolved(paths.resolve_vault(env=env, walk_up=False).value))
     try:
         home = Path(env.get("HOME") or Path.home())
     except RuntimeError:  # Path.home() when no home directory can be found
         raise ValueError("no home directory") from None
-    pointer = read_pointer(home=home)
-    if pointer is not None and pointer.vault:
-        return main_worktree(_resolved(pointer.vault))
-    return main_worktree(_resolved(home / paths.DEFAULT_DATA_DIR_NAME))
+    return main_worktree(_resolved(paths.resolve_vault(env=env, walk_up=False, pointer=True, home=home).value))
 
 
 def _worktrees(root: Path) -> list[Path]:

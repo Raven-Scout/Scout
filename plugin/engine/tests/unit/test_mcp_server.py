@@ -21,7 +21,7 @@ from scout import mcp_server as ms
 from scout.cli import app, delegate_write_refusal
 from scout.kb import agent_query as aq
 from scout.kb.ontology import clear_frontmatter_cache
-from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault
+from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, commit_files
 
 runner = CliRunner()
 
@@ -44,6 +44,7 @@ def shared_vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
     vault = build_privacy_vault(tmp_path_factory.mktemp("mcp"))
     config = vault / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    commit_files(vault, "list the delegates")
     return vault
 
 
@@ -293,7 +294,8 @@ def test_changes_list_and_links_answer_like_the_cli(server: ms.ScoutMCP) -> None
     hidden = tool(server, "list", "gemini", folder="knowledge-base/people")["structuredContent"]["results"]
     assert [n["path"] for n in hidden["notes"]] == [PRIYA]
     links = tool(server, "links", "gemini", ref="priya")["structuredContent"]["results"]
-    assert links["links_to"] == [] and links["unresolved"] == ["sam"]
+    # The line that links sam is redacted from gemini's view, as from its mirror: no link, not even unresolved.
+    assert links["links_to"] == [] and links["unresolved"] == []
     for agent in ("gemini", "stranger"):
         for verb, args in (("changes", {"since": "1w"}), ("list", {"folder": ""}), ("links", {"ref": "widget"})):
             no_canaries(json.dumps(tool(server, verb, agent, **args)))
@@ -307,7 +309,8 @@ def test_changes_stops_at_its_limit(server: ms.ScoutMCP, monkeypatch: pytest.Mon
     monkeypatch.setattr(delta_mod, "commit_changes", lambda root, c: seen.append(c.sha) or real(root, c))
     out = tool(server, "changes", "duet", since="1w", limit=1)["structuredContent"]
     assert len(out["results"]) == 1 and out["truncated"] is True
-    assert len(seen) == 2  # the one it shows and the one that says there are more: not the whole week
+    # The fixture's config commit (no note), the one it shows and the one that says there are more: not the week.
+    assert len(seen) == 3
 
 
 @pytest.fixture
@@ -411,7 +414,7 @@ def test_a_call_that_never_gets_a_worker_is_told_busy_and_doesnt_run(
 
 def test_a_proposal_behind_a_stuck_one_is_told_busy(server: ms.ScoutMCP) -> None:
     server.busy_wait = 0.05
-    with server._lock, pytest.raises(ms._Busy):  # proposals still go one at a time
+    with server._proposal_lock(""), pytest.raises(ms._Busy):  # proposals still go one at a time
         with server._turn():
             pass
 
@@ -513,6 +516,7 @@ def own_vault(tmp_path: Path) -> Path:
     vault = build_privacy_vault(tmp_path)
     config = vault / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
+    commit_files(vault, "list the delegates")
     return vault
 
 
@@ -537,8 +541,10 @@ def test_a_kept_answer_never_goes_to_a_retry_after_the_owner_narrowed_the_view(
     _until(lambda: any("kept for its retry" in line for line in lines))
     server.call_timeout = ms.CALL_TIMEOUT_S
     again = tool(server, "related", "duet", name="priya")["structuredContent"]
-    assert again["reader"] == "elsewhere"  # built afresh for the view duet has now
-    assert runs == ["priya", "priya"]
+    # Never the kept answer: duet is still listed in the committed config, so the live config dropping it
+    # refuses it (never reads it as elsewhere), and nothing runs for the retry.
+    assert again["reader"] is None and again["error"]["kind"] == "view_unavailable"
+    assert runs == ["priya"]
 
 
 def test_a_call_after_the_policy_changed_doesnt_join_a_run_under_the_old_one(

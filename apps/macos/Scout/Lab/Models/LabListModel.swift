@@ -21,9 +21,9 @@ nonisolated struct LabRow: Identifiable, Equatable {
     let progress: String
     /// The engine's raw `last_run` stamp; the views format it.
     let lastRun: String?
-    /// ⚗ shows when an experiment is planned or running.
+    /// "Experiment" shows when an experiment is planned or running.
     let hasExperiment: Bool
-    /// 💬 shows when this is above 0.
+    /// "Scout replied" shows when this is above 0.
     let unseenReplies: Int
     /// Why the thread is under "Needs you"; nil in every other group.
     let needsYouReason: String?
@@ -269,25 +269,26 @@ nonisolated enum LabWalkthrough {
             LabWalkthroughStep(
                 title: "Scout proposes, you approve",
                 body: "Research runs suggest new threads under *Needs you*. Nothing is researched until "
-                    + "you approve it; reject what you don't want, and close a thread when it's done.",
+                    + "you approve it: Approve or Decline right on the card, and close a thread when it's done.",
                 part: .proposals),
             LabWalkthroughStep(
                 title: "Read a thread in a minute",
-                body: "*Where it stands* says what the thread believes now and how old that is. "
-                    + "*Latest results* lists what finished and what's running, newest first.",
+                body: "*What Scout believes now* comes first. *What changed* lists what finished and "
+                    + "what's running, newest first.",
                 part: .page),
             LabWalkthroughStep(
                 title: "Steer with comments",
-                body: "Comment on a thread, a question or an experiment. Scout answers it in its next "
-                    + "research run, before other work. 💬 marks a new reply.",
+                body: "At the foot of a thread, comment on it, on one of its questions or on an experiment, "
+                    + "or ask it a new question. Scout answers in its next research run, before other work. "
+                    + "*Scout replied* marks a new reply.",
                 part: .comments),
             LabWalkthroughStep(
                 title: "Experiments",
                 body: experimentsOn == true
                     ? "Experiments are on: Scout may run small scripts to test a question. "
-                        + "⚗ marks a thread with one planned or running."
-                    : "Experiments are off, so Scout only reads and writes. They stay off until you "
-                        + "turn them on in Scout's run-broker config.",
+                        + "A thread with one planned or running is marked *Experiment*."
+                    : "Experiments are off, so Scout only reads and writes. A thread never runs "
+                        + "an experiment until they are turned on.",
                 part: .experiments),
         ]
     }

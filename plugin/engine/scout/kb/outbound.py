@@ -78,6 +78,7 @@ import functools
 import html
 import os
 import re
+import sys
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -89,9 +90,11 @@ import yaml
 
 from scout.kb.ordinary_words import ORDINARY_WORDS
 from scout.kb.privacy import (
+    FROM_AGENTS,
     FULL_READERS,
     Policy,
     classifier_block,
+    facts_from_frontmatter,
     load_frontmatter_yaml,
     load_policy,
     read_head,
@@ -356,7 +359,13 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     proper = _names_a_proper_noun(rel, data)
     names = [slug]
     named = [slug] if proper or not _ordinary(slug) else []
-    for key in ("name", "aliases", "title"):
+    # An agent's note (under from-agents/, not promoted) is named by the agent, not the owner: its name, aliases
+    # and title (an older accepted note's title is the agent's ``about``) are no private terms, or one agent could
+    # redact an entity from every delegate's mirror and get the owner's sends naming it refused (delegate inbox
+    # Phase 0, H10). Its path terms stay. A ``source:`` claiming ``delegate:`` elsewhere doesn't make a note an
+    # agent's, so an owner's note keeps its terms (#1043 N2).
+    agents = rel.startswith(FROM_AGENTS) and not facts_from_frontmatter(data).promoted  # #1043 N2
+    for key in () if agents else ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)
             if key == "aliases" or proper or not _ordinary(n):
@@ -1054,13 +1063,16 @@ def _refuse_agents(reader: str) -> None:
 def cmd_check_outbound(vault: Path, reader: str, path: str, surface: str) -> Output:
     """``kb check-outbound``: exit 1 with the offending line numbers, else 0 (``ok``).
 
-    A file that can't be read is a ``UsageError`` (exit 2); its content is never echoed.
-    So is a ledger of shared reads that can't be read: the check can't say what it covers.
+    ``-`` reads the draft from stdin. A file that can't be read is a ``UsageError`` (exit 2); its content is never
+    echoed. So is a ledger of shared reads that can't be read: the check can't say what it covers.
     """
     _refuse_agents(reader)
     try:
-        with open(os.fspath(path), "rb") as fh:
-            text = fh.read().decode("utf-8", errors="replace")  # bad UTF-8 never skips the check
+        if path == "-":  # the draft on stdin: how a sandboxed run's broker gets it (scout.sandbox.kb_broker)
+            text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        else:
+            with open(os.fspath(path), "rb") as fh:
+                text = fh.read().decode("utf-8", errors="replace")  # bad UTF-8 never skips the check
     except OSError as e:
         raise UsageError(f"can't read {path}: {e.strerror or type(e).__name__}") from e
     lines = _checked(vault, text, surface)

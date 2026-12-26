@@ -85,6 +85,12 @@ struct SchedulesView: View {
             }
         }
         .background(DS.Paper.base)
+        // A Health card's "Edit schedule" opens its schedule (`AppState.openSchedule(slot:)`).
+        .onChange(of: appState.pendingScheduleSlot, initial: true) { _, slot in
+            guard let slot else { return }
+            selectedSlotKey = slot
+            appState.pendingScheduleSlot = nil
+        }
         .task {
             // A new slot added before leaving the page comes back with it.
             // (ScheduleEditService reconciles stored drafts on every load.)
@@ -128,7 +134,7 @@ struct SchedulesView: View {
     /// history has been read: the page promises no start before then.
     private func hold(now: Date) -> SchedulesAgenda.Hold {
         guard appState.runLedgerService.state != .loading else { return .unknown }
-        guard let pause = TodayNextLine.pause(appState, now: now) else { return .none }
+        guard let pause = TodayRunsSection.pause(appState, now: now) else { return .none }
         return .held(until: pause.until)
     }
 
@@ -204,13 +210,13 @@ struct SchedulesView: View {
     }
 
     private func startOneOff(_ kind: OneOffRunKind) {
-        guard OneOffRuns.engineCanStartThem, !oneOff.isStarting else { return }
+        guard OneOffRuns.engineCanStartThem, !oneOff.holdsTheButtons else { return }
         oneOff = .starting(kind)
         Task {
             let failure = await OneOffRuns.start(
                 kind, runner: appState.runner, scoutctl: appState.scoutctlExecutable,
                 argumentsPrefix: appState.scoutctlArgumentsPrefix, workingDirectory: appState.scoutDirectory)
-            oneOff = failure.map { .failed(kind, details: $0) } ?? .started(kind)
+            oneOff = failure.map { .failed(kind, details: $0.details, reason: $0.reason) } ?? .started(kind)
             // "Started" is news for a minute, not a standing fact.
             try? await Task.sleep(for: .seconds(60))
             if oneOff == .started(kind) { oneOff = .idle }

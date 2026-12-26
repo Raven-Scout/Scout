@@ -205,7 +205,13 @@ UNSEEN = live_run.UNSEEN_INPUT
         (
             ["find", "s", "-exec", "true", ";x", "-exec", "cp", "a", "b", ";"],
             "",
-            [(["true"], [], ""), (["cp", "a", "b"], [], "")],
+            # `;x` ends the command for macOS find, and is an argument for bfs and GNU find: both are judged
+            [
+                (["true"], [], ""),
+                (["true", ";x", "-exec", "cp", "a", "b"], [], ""),
+                (["cp", "a", "b"], [], ""),
+                (["cp", "a", "b"], [], ""),
+            ],
         ),
         (
             ["find", "s", "-exec", "cp", "x", "+", "y", "{}", "+"],
@@ -405,7 +411,7 @@ def test_the_reviews_forms_are_denied(present: Path, home: Path, form: str) -> N
         "find {S} -name x -execdir cp /tmp/x y \\;",
         # Not `~`: since #865 a search of a folder that holds secrets is a secret read of its own.
         "find {S} -maxdepth 0 -execdir true \\;",
-        "find notes -name '*.md' -print0 | xargs -0 grep -l TODO",
+        "find notes -name '*.md' -print0 | xargs -0 grep -l TODO --",
         "ls notes | xargs -I{{}} cp notes/{{}} {S}/n/",
         "echo {S}/a | xargs rm",
         "find {S} -name '*.tmp' | xargs rm",

@@ -134,6 +134,20 @@ extension FocusContainerWindowTests {
 
     private func wait(_ ms: Int = 200) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
+    /// Waits until `condition` holds, for up to `ms`, and says whether it
+    /// did. A list's `@FocusState` follows its `DSFocusSinkView` a few turns
+    /// after the sink takes the keys; on a slow runner that took longer than
+    /// a fixed wait, so the state read false with the sink holding the keys.
+    @discardableResult
+    private func until(_ ms: Int = 2000, _ condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(ms)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await wait(50)
+        }
+        return true
+    }
+
     private func holder(_ window: NSWindow) -> String {
         window.firstResponder.map { String(describing: type(of: $0)) } ?? "nothing"
     }
@@ -197,12 +211,12 @@ extension FocusContainerWindowTests {
             defer { window.close() }
             try await arriveFromTheSidebar(log, in: window)
             log.clickRow(FreshRows.tasks[0].id)
-            try await wait(300)
+            try await until { log.cursor == FreshRows.tasks[0].id && log.listFocused }
             #expect(log.cursor == FreshRows.tasks[0].id, "the tap didn't make the row current")
             #expect(log.listFocused && window.firstResponder is DSFocusSinkView,
                     "the keys are on \(holder(window)), not the list")
             WindowEvents.press(WindowEvents.down, in: window)
-            try await wait()
+            try await until { log.cursor == FreshRows.tasks[1].id }
             #expect(log.cursor == FreshRows.tasks[1].id, "↓ after the tap did nothing")
         }
     }
@@ -242,6 +256,10 @@ extension FocusContainerWindowTests {
             while !log.listFocused, stops < 20 {
                 WindowEvents.press(WindowEvents.tab, in: window)
                 try await wait(120)
+                // Once the sink has the keys, let the list's focus state
+                // catch up before pressing Tab again: pressing on while it
+                // lagged walked past the list and counted extra stops.
+                if window.firstResponder is DSFocusSinkView { try await until { log.listFocused } }
                 stops += 1
             }
             #expect(log.listFocused, "Tab never reached the list; it stopped on \(holder(window))")

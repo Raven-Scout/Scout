@@ -120,6 +120,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from functools import lru_cache
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -140,7 +141,9 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
-CLASSIFIER_VERSION = 6  # 6: a shared: source caps federation at none; 5: delegate_source/delegate_scope (V4b2)
+# 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
+# 5: delegate_source/delegate_scope (V4b2)
+CLASSIFIER_VERSION = 7
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -187,6 +190,9 @@ DELEGATE_NEVER = (".scout-inbox/**",)
 # here counts as an agent's text (``Label.delegate_source``) unless its frontmatter records the
 # owner's promotion (``promoted_from: delegate:<id>``): a hand-made or broken note here fails closed.
 FROM_AGENTS = "knowledge-base/from-agents/"
+# What the owner's agents proposed (#550 V4b, ``hook_paths.AGENT_TEXT_DIR``): untrusted text no reader but the owner
+# sees, through any verb. A scheduled run's sandbox also denies reading it.
+AGENT_TEXT_PREFIX = ".scout-inbox/agents/"
 _FROM_AGENT = "[from-agent] "
 _DELEGATE_REF_RE = re.compile(r"^delegate:([a-z0-9][a-z0-9-]{0,39})\Z")
 
@@ -417,6 +423,8 @@ class Label:
     limit; empty: none, as a malformed value reads). ``delegate_author``: the
     agent whose text it is (``source: delegate:<id>`` or ``promoted_from``),
     for the ``[from-agent: …]`` mark ``kb`` prints, promoted or not.
+    ``unaccepted`` is internal too: a note under :data:`FROM_AGENTS` the owner hasn't accepted
+    (:func:`holds_unaccepted`); :func:`visible_to` hides it from ``autonomous``.
     """
 
     path: str
@@ -433,6 +441,7 @@ class Label:
     delegate_source: bool = field(default=False, compare=False)
     delegate_scope: tuple[str, ...] | None = field(default=None, compare=False)
     delegate_author: str | None = field(default=None, compare=False)
+    unaccepted: bool = field(default=False, compare=False)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -1331,6 +1340,8 @@ class NoteFacts:
     ``promoted_from: delegate:<id>`` key. ``delegate_scope``: the ``delegate_scope``
     ids (None when the key is absent; empty when it isn't a list of delegate ids).
     ``delegate_author``: the id a ``delegate:<id>`` source or ``promoted_from`` names.
+    ``accepted``: the owner accepted the note (a date in ``accepted_at``, or
+    ``promoted``); it only matters under :data:`FROM_AGENTS` (:func:`holds_unaccepted`).
     """
 
     state: Literal["ok", "unparseable", "unreadable"] = "ok"
@@ -1344,6 +1355,7 @@ class NoteFacts:
     promoted: bool = False
     delegate_scope: tuple[str, ...] | None = None
     delegate_author: str | None = None
+    accepted: bool = False
 
 
 def note_facts(text: str | None, *, unreadable: bool = False) -> NoteFacts:
@@ -1393,7 +1405,24 @@ def facts_from_frontmatter(fm: Mapping[str, Any]) -> NoteFacts:
         promoted=promoted,
         delegate_scope=_parse_delegate_scope(fm["delegate_scope"]) if "delegate_scope" in fm else None,
         delegate_author=author,
+        accepted=_accepted(fm, promoted),
     )
+
+
+def _accepted(fm: Mapping[str, Any], promoted: bool) -> bool:
+    """A promoted note, or an ``accepted_at`` that is a YAML date or timestamp, or a string that is an ISO 8601
+    date or timestamp (``Z`` or an offset allowed, surrounding spaces ignored). Placeholders, booleans, numbers
+    and lists are not an acceptance."""
+    at = fm.get("accepted_at")
+    if promoted or isinstance(at, date):
+        return True
+    if not isinstance(at, str):
+        return False
+    try:
+        datetime.fromisoformat(at.strip())
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_delegate_scope(value: Any) -> tuple[str, ...]:
@@ -1425,6 +1454,19 @@ def holds_delegate(rel_path: str, facts: NoteFacts) -> bool:
     """``Label.delegate_source``: a ``delegate:`` source, a :data:`FROM_AGENTS` note not promoted, or unreadable
     frontmatter (fail closed)."""
     return facts.state != "ok" or facts.delegate_source or (rel_path.startswith(FROM_AGENTS) and not facts.promoted)
+
+
+def under_from_agents(rel_path: str) -> bool:
+    """Whether the vault-relative ``rel_path`` is under :data:`FROM_AGENTS` (case-insensitive)."""
+    return rel_path.casefold().startswith(FROM_AGENTS)
+
+
+def holds_unaccepted(rel_path: str, facts: NoteFacts) -> bool:
+    """``Label.unaccepted``: a note under :data:`FROM_AGENTS` that isn't accepted, or whose frontmatter can't be
+    read (fail closed). Anything but a stored ``accepted`` of exactly True counts as not accepted."""
+    if not under_from_agents(rel_path):
+        return False
+    return facts.state != "ok" or facts.accepted is not True
 
 
 def _level(level: CeilingLevel) -> int:
@@ -1502,6 +1544,7 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
             warnings=("file-unreadable",) if facts.state == "unreadable" else ("frontmatter-unparseable",),
             shared_source=True,
             delegate_source=True,
+            unaccepted=holds_unaccepted(rel, facts),
         )
 
     visibility: Visibility
@@ -1551,6 +1594,7 @@ def label_from_facts(rel_path: str, facts: NoteFacts, policy: Policy) -> Label:
         delegate_source=by_delegate,
         delegate_scope=facts.delegate_scope,
         delegate_author=facts.delegate_author,
+        unaccepted=holds_unaccepted(rel, facts),
     )
 
 
@@ -1683,10 +1727,16 @@ def reads_any(reader: str) -> bool:
     return reader in FULL_READERS or reader == ELSEWHERE_READER or delegate_id(reader) is not None
 
 
+def agent_text(rel_path: str) -> bool:
+    """Whether the vault-relative ``rel_path`` is in the agent text folder (:data:`AGENT_TEXT_PREFIX`, any case)."""
+    return (rel_path.casefold().rstrip("/") + "/").startswith(AGENT_TEXT_PREFIX)
+
+
 def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     """Whether ``reader`` may see the labelled file at all (spec §4.1; #550 §4.1).
 
-    ``owner`` and ``autonomous`` see every file (labelled); every
+    ``owner`` sees every file (labelled), and ``autonomous`` every file but an
+    agent's note the owner hasn't accepted (``Label.unaccepted``); every
     ``agent:<principal>`` reader sees nothing. A ``delegate:<id>`` listed in
     ``policy`` sees a file that isn't local-only, and a private one only with
     ``include_private``; never a path in :data:`DELEGATE_NEVER` (the phone
@@ -1713,6 +1763,10 @@ def visible_to(label: Label, reader: str, policy: Policy | None = None) -> bool:
     (``local_only.always``), the phone inbox, a shared-in note or an agent's
     unpromoted text: everything the owner sees, less those.
     """
+    if label.unaccepted and reader == "autonomous":
+        return False
+    if reader != "owner" and agent_text(label.path):
+        return False
     if reader in FULL_READERS:
         return True
     if label.delegate_source:

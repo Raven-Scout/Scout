@@ -5,8 +5,8 @@ import Testing
 /// Settings ▸ Engine ▸ Run protection (card C9): the `scoutctl protection status --json`
 /// contract, its plain-language model, the service's commands, and the owner-only switch.
 ///
-/// `protection-status.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/protection-status.json` (root CLAUDE.md). When it is
+/// `protection-status.json` is the engine's generated
+/// `plugin/engine/tests/fixtures/contract/protection-status.json`, bundled (root CLAUDE.md). When it is
 /// regenerated, update the pins in `decodesTheSharedFixture`.
 @Suite("Run protection")
 @MainActor

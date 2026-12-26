@@ -30,6 +30,8 @@ xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/
 if [ "${1:-}" = "--uninstall" ]; then
   "$launchctl" bootout "$domain/$label" 2>/dev/null || true
   rm -f "$plist"
+  # The engine-version record `bootstrap doctor` reads (#946): with no server, it must not outlive it.
+  rm -f "$HOME/.local/state/scout/mcp-server-$port.json"
   echo "Stopped the Scout MCP server and removed its launchd job."
   echo "$dir still holds the venv, tokens and log; delete it to remove those too."
   echo "To stop publishing the port: tailscale funnel --https=443 off"

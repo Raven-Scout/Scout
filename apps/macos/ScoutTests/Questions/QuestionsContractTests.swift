@@ -4,9 +4,8 @@ import Testing
 
 /// The `scoutctl questions list --json` contract.
 ///
-/// `questions.json` is a byte copy of the engine's generated
-/// `plugin/engine/tests/fixtures/contract/questions.json` (root CLAUDE.md). When it is regenerated,
-/// update the pins here.
+/// `questions.json` is the engine's generated `plugin/engine/tests/fixtures/contract/questions.json`, which the
+/// test target bundles (root CLAUDE.md). When it is regenerated, update the pins here.
 @Suite("Questions contract")
 struct QuestionsContractTests {
     private final class FixtureAnchor {}

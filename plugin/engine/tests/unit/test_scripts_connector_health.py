@@ -201,6 +201,7 @@ def test_pattern_48_suppression_never_wired(fake_data_dir, monkeypatch):
 
 
 def test_slack_dark_two_prior_healthy_fires_critical(fake_data_dir, monkeypatch):
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda *a, **k: True)
     monkeypatch.setattr(chr_mod, "_default_now", _frozen_now)
     log_dir = fake_data_dir / ".scout-logs"
 
@@ -303,6 +304,7 @@ def test_pattern_54_cross_mode_liveness_suppresses_critical(fake_data_dir, monke
 
 
 def test_pattern_54_errors_this_run_still_alert(fake_data_dir, monkeypatch):
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda *a, **k: True)
     """Liveness suppression must NOT mask a real failure: error calls in the
     current run still alert even if the connector was healthy recently."""
     monkeypatch.setattr(chr_mod, "_default_now", _frozen_now)
@@ -403,6 +405,7 @@ def test_chronic_skip_only_in_required_slot_type(fake_data_dir, monkeypatch):
 
 
 def test_warning_rule_high_error_rate(fake_data_dir, monkeypatch):
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda *a, **k: True)
     monkeypatch.setattr(chr_mod, "_default_now", _frozen_now)
     log_dir = fake_data_dir / ".scout-logs"
 
@@ -480,6 +483,7 @@ def test_no_baseline_no_alert(fake_data_dir, monkeypatch):
 
 
 def test_render_includes_alert_section_and_remediation(fake_data_dir, monkeypatch):
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda *a, **k: True)
     monkeypatch.setattr(chr_mod, "_default_now", _frozen_now)
     log_dir = fake_data_dir / ".scout-logs"
 
@@ -644,42 +648,28 @@ def test_outbound_only_connectors_excluded_from_warnings(fake_data_dir, monkeypa
 # interpolated into the AppleScript source.
 
 
-def test_fire_macos_notification_passes_data_as_argv_not_source(monkeypatch):
+def test_fire_desktop_notification_passes_hostile_name_as_data(monkeypatch):
     import scout.scripts.connector_health_report as chr_mod
-    from scout.scripts.connector_health_report import Alert, fire_macos_notification
+    from scout.scripts.connector_health_report import Alert, fire_desktop_notification
 
-    calls = {}
-
-    def fake_run(args, **kwargs):
-        calls["args"] = args
-        calls["input"] = kwargs.get("input")
-
-        class _R:
-            returncode = 0
-
-        return _R()
-
-    monkeypatch.setattr(chr_mod.subprocess, "run", fake_run)
+    calls = []
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda title, body: calls.append((title, body)) or True)
 
     evil = 'evil" with title "x" \n do shell script "touch /tmp/pwned'
-    fire_macos_notification([Alert("CRITICAL", evil, "down", "slack", "")])
+    fire_desktop_notification([Alert("CRITICAL", evil, "down", "slack", "")])
 
-    # The malicious name is a discrete argv element, verbatim — not escaped
-    # into and not present in the script source read from stdin.
-    assert evil in calls["args"]
-    assert "on run argv" in calls["input"]
-    assert evil not in calls["input"]
-    # osascript reads the script from stdin (`-`), data follows as arguments.
-    assert calls["args"][:2] == ["osascript", "-"]
+    # The name reaches notify_desktop.send as a plain body string; notify_desktop
+    # passes it as argv, never into the AppleScript source (#51).
+    assert calls == [("Scout: connector degradation", evil)]
 
 
-def test_fire_macos_notification_noop_on_empty(monkeypatch):
+def test_fire_desktop_notification_noop_on_empty(monkeypatch):
     import scout.scripts.connector_health_report as chr_mod
-    from scout.scripts.connector_health_report import fire_macos_notification
+    from scout.scripts.connector_health_report import fire_desktop_notification
 
     called = {"n": 0}
-    monkeypatch.setattr(chr_mod.subprocess, "run", lambda *a, **k: called.__setitem__("n", called["n"] + 1))
-    fire_macos_notification([])
+    monkeypatch.setattr(chr_mod.notify_desktop, "send", lambda *a, **k: called.__setitem__("n", called["n"] + 1))
+    fire_desktop_notification([])
     assert called["n"] == 0
 
 

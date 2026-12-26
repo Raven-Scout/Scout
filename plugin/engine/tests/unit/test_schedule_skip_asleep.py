@@ -163,18 +163,17 @@ def test_a_skip_slot_deferred_by_a_higher_priority_run_still_runs(vault):
 
 
 def test_a_tick_that_ran_long_does_not_make_a_gap_for_the_next(vault):
-    # A tick that holds the lock for twenty minutes (a slow sync) blocks the ticks behind it, but each of
-    # those still stamps the time it ran before it gives up on the lock.
-    lock = vault / ".scout-state" / st.LOCK_FILENAME
-    lock.touch()
-    import fcntl
+    # launchd never runs two ticks of the job at once: a tick that runs 18:20-18:45 (a slow sync step) delays
+    # the next one to 18:50. The Mac was awake throughout, so the long tick stamps its end as well as its start.
+    clock = {"now": _at(18, 20)}
 
-    _seen(vault, _at(18, 20))
-    with open(lock, "w") as held:
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for hh, mm in ((18, 25), (18, 30), (18, 35), (18, 40)):
-            with patch.object(st, "_now", return_value=_at(hh, mm)):
-                assert tick_run().kind == "schedule.tick.skipped"
+    def slow_tick(**_kwargs):
+        clock["now"] = _at(18, 45)
+        return st.Event(id="x", ts="x", kind="schedule.tick.completed", source="t", payload={})
+
+    _seen(vault, _at(18, 15))
+    with patch.object(st, "_now", side_effect=lambda: clock["now"]), patch.object(st, "_do_tick", slow_tick):
+        tick_run()
     fired, skipped = _tick(vault, _at(18, 50))
     assert fired == ["dreaming-evening"]
     assert skipped == []

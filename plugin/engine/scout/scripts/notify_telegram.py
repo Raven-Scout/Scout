@@ -1,7 +1,8 @@
 """Telegram Bot API outbound — wraps sendMessage behind ``scoutctl notify telegram``.
 
 Reads ``~/.scout-secrets/telegram-bot-token`` and ``~/.scout-secrets/telegram-chat-id``
-(both gitignored, mode 600). Tier controls Telegram's ``disable_notification`` flag:
+(both gitignored, mode 600; ``$SCOUT_SECRETS_DIR`` moves the folder, as for Linear).
+Tier controls Telegram's ``disable_notification`` flag:
 
   - ``info``            → ``disable_notification=True``  (silent push)
   - ``action_required`` → ``disable_notification=False`` (loud push)
@@ -128,8 +129,11 @@ GROUP_CHAT = "telegram_group_chat"
 
 
 def secrets_dir() -> Path:
-    """The secrets directory, resolved per call (not at import: HOME can change)."""
-    return Path.home() / ".scout-secrets"
+    """The secrets directory, resolved per call (not at import: HOME can change). ``$SCOUT_SECRETS_DIR`` moves it,
+    as it does for ``scout.linear_activity`` and the run gates (``scout.kb.hook_paths.secrets_dirs``): an eval
+    sample points it at its own folder, so a respond run never opens the owner's real Telegram secrets."""
+    override = os.environ.get("SCOUT_SECRETS_DIR")
+    return Path(override) if override else Path.home() / ".scout-secrets"
 
 
 def _iso(moment: datetime) -> str:

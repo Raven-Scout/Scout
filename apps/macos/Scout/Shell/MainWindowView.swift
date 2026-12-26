@@ -23,6 +23,20 @@ struct MainWindowView: View {
     /// Told each bottom inset the detail column inherits, for the window test that pins it at 0 on macOS 26.
     private let inheritedInsetProbe: ((CGFloat) -> Void)?
 
+    /// The app's own screens a Health card's button opens (spec §4.6.1). Update and repair only
+    /// where the app manages the engine; elsewhere the card offers Claude instead.
+    private var healthHandlers: HealthCardHandlers {
+        let managed = appState.engineHealth.state.isManaged
+        let upgrade: (() -> Void)? = managed ? { [appState] in Task { await appState.runEngineUpgrade() } } : nil
+        return HealthCardHandlers(
+            reviewInbox: { [appState] key in appState.agentInboxReview = AgentInboxReview(id: key) },
+            runEngineUpgrade: upgrade,
+            repairEngine: upgrade,
+            editSchedule: { [appState] slot in appState.openSchedule(slot: slot) },
+            openSettingsAt: { anchor in HelpActions.showSettings(openSettings, at: anchor) },
+            syncDelegate: { [appState] key in await appState.delegateStatus.sync(key) })
+    }
+
     /// `initialSelection` lets the layout tests render the whole window on
     /// any page; the app always opens on the Daily Briefing.
     init(initialSelection: SidebarItem = MainWindowView.defaultPage,
@@ -62,6 +76,8 @@ struct MainWindowView: View {
                         labBadge: appState.labBadge,
                         questionsBadge: appState.questionsBadge,
                         settingsBadge: updates.availableCount,
+                        agentProposals: appState.agentInbox.badge,
+                        agentInboxUnknown: appState.agentInbox.cannotTell,
                         settingsAttention: appState.engineNeedsAttention,
                         healthAttention: appState.runHealthNeedsAttention,
                         tabsGated: appState.engineGatesTabs)
@@ -132,6 +148,11 @@ struct MainWindowView: View {
                 ClaudeSignInSheet(service: appState.claudeSignIn, flow: appState.claudeSignInFlow,
                                   close: { appState.showsClaudeSignIn = false })
             }
+            // What the owner's agents proposed, from Today's "Needs you" (until now only Settings ▸ Engine).
+            .sheet(item: $appState.agentInboxReview, onDismiss: { appState.agentInboxReviewClosed() }) { target in
+                InboxReviewSheet(service: appState.inboxReview, delegate: target.id,
+                                 onClose: { appState.agentInboxReview = nil })
+            }
             .environment(\.signInToClaude, StableAction { [appState] (flow: ClaudeSignIn.Flow) in
                 appState.requestClaudeSignIn(flow)
             })
@@ -147,7 +168,7 @@ struct MainWindowView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            StatusBarView(viewLabel: selection.statusLabel)
+            StatusBarView()
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { statusBarHeight = $0 }
         }
         .onAppear {
@@ -218,7 +239,8 @@ struct MainWindowView: View {
             ControlCenterView()
         case .health:
             HealthView(openSettings: { HelpActions.showEngineSettings(openSettings) },
-                       logsDirectory: appState.scoutDirectory.appendingPathComponent(".scout-logs"))
+                       logsDirectory: appState.scoutDirectory.appendingPathComponent(".scout-logs"),
+                       handlers: healthHandlers)
                 .environmentObject(appState.runLedgerService)
                 .environmentObject(appState.engineHealth)
         case .sessions:
@@ -260,7 +282,9 @@ struct MainWindowView: View {
                 .environmentObject(appState.scheduleEditService)
                 .environmentObject(appState.modelSettingsService)
         case .changes:
-            ChangesView(vaultDirectory: appState.scoutDirectory)
+            ChangesPage(ledger: appState.runLedgerService, engineHealth: appState.engineHealth,
+                        vaultDirectory: appState.scoutDirectory,
+                        openHealth: { [appState] in appState.requestedSidebar = .health })
                 .environmentObject(appState.changesService)
                 .environmentObject(appState.changesDecisions)
                 .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
@@ -278,8 +302,12 @@ struct MainWindowView: View {
     }
 }
 
-/// The main window's pages. Settings isn't one: it is the ⌘, window
-/// (UI audit #10), which the sidebar's Settings row opens.
+/// The main window's pages, in sidebar order: first what Scout does for the
+/// owner (Today, the list, Claude sessions, and the two places Scout's
+/// knowledge lives), then the pages about Scout itself. The case order is
+/// the sidebar's and the Go menu's (`SidebarItem.groups`). Settings isn't a
+/// page: it is the ⌘, window (UI audit #10), which the sidebar's Settings
+/// row opens.
 /// `nonisolated`: a plain value the pure dimming rule (`SidebarView.isDimmed`)
 /// compares off the main actor.
 nonisolated enum SidebarItem: Hashable, CaseIterable {
@@ -289,20 +317,4 @@ nonisolated enum SidebarItem: Hashable, CaseIterable {
     static let workPages: [SidebarItem] = [.actionItems, .questions, .meetings, .sessions, .lab, .knowledgeBase]
     /// The sidebar's second group: the pages about Scout itself.
     static let systemPages: [SidebarItem] = [.controlCenter, .health, .schedules, .changes]
-
-    /// Short label shown in the bottom status bar's "view" cell.
-    var statusLabel: String {
-        switch self {
-        case .controlCenter: return "control"
-        case .health:        return "health"
-        case .sessions:      return "sessions"
-        case .actionItems:   return "briefing"
-        case .questions:     return "questions"
-        case .meetings:      return "meetings"
-        case .schedules:     return "schedules"
-        case .changes:       return "changes"
-        case .lab:           return "lab"
-        case .knowledgeBase: return "knowledge"
-        }
-    }
 }

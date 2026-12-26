@@ -1,0 +1,58 @@
+name: Bug report
+description: Report a problem you can reproduce in Scout.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For setup questions, use [Discussions](https://github.com/Raven-Scout/Scout/discussions/categories/q-a).
+        Please [report security issues privately](https://github.com/Raven-Scout/.github/blob/main/SECURITY.md).
+        This report is public. Leave out vault contents, personal data and credentials.
+  - type: input
+    id: version
+    attributes:
+      label: Scout version
+      description: Include the commit if you are running a development checkout.
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: How did you install Scout?
+      options:
+        - Mac app
+        - install.sh
+        - Development checkout
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use made-up examples and replace private paths with placeholders.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: Include only the lines needed to understand the error. Remove vault contents, personal data, tokens and credentials first.
+      render: text

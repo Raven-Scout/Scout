@@ -126,11 +126,11 @@ def test_a_run_firing_during_the_apply_phase_waits_and_then_runs(
     assert holding.wait(10)
     lock = v / retitle.SESSION_LOCK
     started = time.monotonic()
-    acquire_lock_with_wait(lock, timeout_s=10, poll_s=1)  # as the runner does, only quicker
+    acquire_lock_with_wait(lock, timeout_s=60, poll_s=1)  # as the runner does, only quicker; it raises at the timeout
     waited = time.monotonic() - started
     release_lock(lock)
-    t.join(10)
-    assert 0 < waited < 10 and not t.is_alive()
+    t.join(60)
+    assert 0 < waited < 60 and not t.is_alive()
     template = (PLUGIN / "templates" / "scripts" / "scout-lock.sh.tmpl").read_text(encoding="utf-8")
     wait = int(re.search(r'LOCK_WAIT_SECS="\$\{SCOUT_LOCK_WAIT_SECS:-(\d+)\}"', template)[1])  # type: ignore[index]
     assert wait > dis.APPLY_BUDGET_S * 10

@@ -248,11 +248,11 @@ ALLOWED = [
     ("", "cd scripts && cat `find .`"),
     ("", "(cd docs && cat $(find .))"),
     ("", "cd docs && cd .. && cd scripts && cat $(find .)"),
-    ("", "grep -r TODO $(echo docs)"),
+    ("", "grep -r TODO -- $(echo docs)"),  # --: a substitution's words are operands (#1036)
     ("", "find $(echo docs) -name '*.md'"),
-    ("docs", "grep -l TODO $(ls)"),
-    ("", "grep -l TODO $(ls docs)"),
-    ("", "grep -l TODO $(ls *.yaml)"),
+    ("docs", "grep -l TODO -- $(ls)"),
+    ("", "grep -l TODO -- $(ls docs)"),
+    ("", "grep -l TODO -- $(ls *.yaml)"),
     ("", "GREP -l x action-items/*"),  # BSD grep: context/ is only "Is a directory"
 ]
 
@@ -370,9 +370,19 @@ def test_a_read_inside_a_linked_folder_is_allowed(logical: Path) -> None:
 def test_an_unplaced_cd_makes_a_later_relative_read_unresolved(home: Path) -> None:
     from tests.unit.test_kb_read_gate_expansions import _events
 
-    assert _gate(home, "pushd docs >/dev/null; pushd >/dev/null; cat a.md") is None  # recorded, not denied
+    # A name no KB path ends with: recorded, not denied (one a KB note has may be that note: kb_tail).
+    assert _gate(home, 'cd "$(echo docs)"; cat list.txt') is None
     (row,) = [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
     assert row["payload"]["categories"] == ["command_output"]
+
+
+def test_a_bare_pushd_swaps_with_the_stacks_top(home: Path) -> None:
+    from tests.unit.test_kb_read_gate_expansions import _events
+
+    # Back in the session's folder, with docs on the stack: a.md there is no KB note.
+    assert _gate(home, "pushd docs >/dev/null; pushd >/dev/null; cat a.md") is None
+    assert not [r for r in _events(home) if r["kind"] == "kb_read_gate.unresolved_read"]
+    assert _denied(_gate(home, "pushd knowledge-base >/dev/null; pushd >/dev/null; popd >/dev/null; cat a.md"))
 
 
 def test_data_heredoc_bodies_are_not_walked_as_commands(home: Path) -> None:
@@ -479,10 +489,10 @@ GIT_MUST_DENY = [
 ]
 GIT_ALLOWED = [
     ("docs", "cat $(git ls-files '../*.py')"),
-    ("", "grep -l x $(git ls-files '*.py')"),
-    ("", "grep -rl x $(git ls-files '*.py')"),
+    ("", "grep -l x -- $(git ls-files '*.py')"),
+    ("", "grep -rl x -- $(git ls-files '*.py')"),
     ("", "cat $(git ls-files docs)"),
-    ("", "rg TODO $(git ls-files scripts)"),
+    ("", "rg TODO -- $(git ls-files scripts)"),
 ]
 
 
@@ -547,6 +557,8 @@ def test_run_models() -> None:
         (["-O3", "-j4", "-S", "dfs", "docs"], [], ["docs"]),
         (["docs", "-exec", "grep", "x", "{}", ";", "."], ["docs"], ["docs", "."]),
         (["docs", "-exec", "cat", "{}", "+", "lib"], ["docs"], ["docs", "lib"]),
+        # a quoted `'\\;'` is the command's own word: `;` ends it, so -fprintf is no option here (#1036's follow-up)
+        (["docs", "-exec", "true", "\\;", "-fprintf", ";", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-fprintf", "out", "%p", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-depth", "3", "-exit", "1", "lib"], ["docs"], ["docs", "lib"]),
         (["docs", "-newermt", "2026-01-01", "lib"], ["docs"], ["docs", "lib"]),
@@ -818,7 +830,7 @@ def test_a_link_walk_that_errors_fails_closed(home: Path, monkeypatch: pytest.Mo
         ("cat > s.sh <<'EOF'\nls\nEOF\nsh s.sh", "cat > s.sh <<'EOF'\nsh s.sh", ["ls"]),  # written, then run
         ("cat <<EOF", "cat <<EOF", []),  # no body at all
         ("cat <<'EOF'\nx\nno end", "cat <<'EOF'\nx\nno end", []),  # unterminated: walked whole
-        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nx\nEOF\nls', []),  # a delimiter joined to more: unsure
+        ('cat <<"E"OF\nx\nEOF\nls', 'cat <<"E"OF\nls', ["x"]),  # it ends at EOF, as in the shell, and is judged
         ("echo '<<EOF'\nls", "echo '<<EOF'\nls", []),  # quoted: no here-document
         ("# <<EOF\nls", "# <<EOF\nls", []),
     ],
@@ -1312,8 +1324,8 @@ def test_cd_to_the_repository_top_is_placed_only_at_the_vault(home: Path) -> Non
     [
         "pushd scripts >/dev/null; grep -rn x .; popd >/dev/null; grep -rn x docs",
         "pushd docs >/dev/null; popd >/dev/null; find scripts -name '*.py'",
-        "for f in $(git ls-files '*.py'); do grep -n x $f; done",
-        "for f in `ls scripts`; do grep -n x scripts/$f; done",
+        "for f in $(git ls-files '*.py'); do grep -n x -- $f; done",
+        "for f in `ls scripts`; do grep -n x -- scripts/$f; done",
     ],
 )
 def test_a_pushd_popd_pair_and_a_loop_over_output_are_allowed(home: Path, command: str) -> None:

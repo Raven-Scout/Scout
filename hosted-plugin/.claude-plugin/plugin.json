@@ -1,0 +1,19 @@
+{
+  "name": "scout-hosted",
+  "description": "Ask your Scout knowledge base from Claude: projects, people, topics, decisions and what changed, read from your own vault on Scout's hosted server. Read-only, with proposed changes you review. This plugin holds only instructions and the server's address; it runs no programs on your computer.",
+  "author": {
+    "name": "Raven Scout",
+    "url": "https://github.com/Raven-Scout"
+  },
+  "homepage": "https://github.com/Raven-Scout/Scout",
+  "repository": "https://github.com/Raven-Scout/Scout",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://scout-hosted.example.com/privacy",
+  "icon": ".claude-plugin/icon.png",
+  "keywords": [
+    "knowledge-management",
+    "knowledge-graph",
+    "memory",
+    "mcp"
+  ]
+}

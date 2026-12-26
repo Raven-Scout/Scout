@@ -184,6 +184,8 @@ def test_connectors_show_unknown_key_is_a_config_error() -> None:
     assert result.exit_code != 0
     assert isinstance(result.exception, ConfigError)
     assert "unknown connector: not-a-connector" in str(result.exception)
+    assert "(known: " in str(result.exception)
+    assert "github" in str(result.exception)
 
 
 def test_connectors_reload_reports_success() -> None:
@@ -696,6 +698,28 @@ def test_notify_telegram_transport_error_exits_two(monkeypatch: pytest.MonkeyPat
 # ---------------------------------------------------------------------------
 # bootstrap
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["bootstrap", "install"],
+        ["bootstrap", "upgrade"],
+        ["bootstrap", "migrate-legacy"],
+        ["bootstrap", "auto"],
+        ["self-update", "run"],
+        ["self-update", "check"],
+    ],
+)
+def test_bootstrap_and_self_update_options_all_have_help(argv: list[str]) -> None:
+    """Every option on these commands describes itself in --help (#1129)."""
+    import typer.main
+
+    command = typer.main.get_command(cli.app)
+    for name in argv:
+        command = command.commands[name]  # type: ignore[attr-defined]
+    blank = [param.name for param in command.params if not (param.help or "").strip()]
+    assert blank == [], f"{' '.join(argv)} options without help: {blank}"
 
 
 def _install_argv(*extra: str) -> list[str]:
@@ -1544,3 +1568,11 @@ def test_tui_without_textual_raises_actionable_error(monkeypatch: pytest.MonkeyP
     assert result.exit_code != 0
     assert isinstance(result.exception, ActionItemError)
     assert ".[full]" in str(result.exception)
+
+
+def test_action_items_commands_all_have_help_text() -> None:
+    import typer.main
+
+    group = typer.main.get_command(cli.app).commands["action-items"]
+    blank = [name for name, cmd in group.commands.items() if not cmd.hidden and not (cmd.help or "").strip()]
+    assert blank == []

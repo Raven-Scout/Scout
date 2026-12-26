@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from scout import layout
+from tests._gate_probe import runner_state_env
 
 PLUGIN = Path(__file__).resolve().parents[2].parent
 TEMPLATES = PLUGIN / "templates"
@@ -272,6 +273,8 @@ def test_runner_token_ceiling_is_skipped_budget(tmp_path: Path, name: str, slot_
     assert not argv_file.exists()
     assert "past its daily token ceiling" in _log(scout_dir)
     assert _outcomes(scout_dir)[-1]["outcome"] == "skipped_budget"
+    # A cap the owner set: the scheduler never offers the slot again (#919).
+    assert _outcomes(scout_dir)[-1]["skip_reason"] == "token_cap"
 
 
 @pytest.mark.parametrize(("name", "slot_key"), RUNNERS)
@@ -416,6 +419,7 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     for label, extra in (("exec", {}), ("direct", {"SCOUT_TEST_OLD_ENGINE": "1"})):
         env = _env(slot_key, HOME=str(home), CLAUDE_OUT=str(tmp_path / label), **extra)
         env["PYTHONPATH"] = str(ENGINE)
+        env.update(runner_state_env(tmp_path))  # the gate-probe cache stays out of the real owner store
         result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=120)
         assert result.returncode == 0, result.stderr + _log(scout_dir)
         seen[label] = _seen(tmp_path / label)
@@ -437,6 +441,7 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
         for noise in (
             "_", "SCOUT_RUN_STARTED", "SCOUT_RUN_AWAKE_STARTED", "SCOUT_TEST_OLD_ENGINE",
             "SCOUT_AGENT_RUNTIME_FALLBACK", "SCOUT_RUN_LOG",
+            "SCOUT_RUN_ID",  # minted per run (#941)
         ):  # fmt: skip
             env.pop(noise, None)
         env.pop("CLAUDE_OUT")

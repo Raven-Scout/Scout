@@ -442,7 +442,7 @@ def test_run_and_connector_prompts_never_contain_file_content(tmp_path):
 
 
 def test_gate_prompts_never_tell_claude_to_run_the_probe(tmp_path, monkeypatch):
-    # `gates probe --cached` starts claude and writes .scout-state/gate-probe.json unless a fresh pass is cached.
+    # `gates probe --cached` starts claude and writes the owner's gate-probe cache unless a fresh pass is cached.
     vault = build_vault(tmp_path, rows=[_row(datetime(2026, 11, 19, 17, 3, tzinfo=UTC), 0, outcome="skipped_gates")])
     _with_findings(monkeypatch, _finding("gates.not_loaded"), _finding("gates.probe_unsafe"))
     prompts = [
@@ -580,6 +580,7 @@ READ_ONLY = (
     "scoutctl connectors list",
     "scoutctl connectors probe-registry --json",
     "scoutctl agent-runtime show",
+    "scoutctl run-queue list --json",
     "git worktree list --porcelain",
     "git status",
     "git show --stat ",

@@ -39,6 +39,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import IO, Any
 
+from scout import error_log
 from scout.kb.usage.match import KB_CALL_RE, vault_rel
 
 GATE = "front-page-reads"
@@ -249,6 +250,7 @@ def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -
         payload = json.load(stdin if stdin is not None else sys.stdin)
         text = check(payload, reader=resolve_reader(None, env)) if isinstance(payload, dict) else None
     except Exception:  # noqa: BLE001 — warn only: a check that can't run adds nothing
+        error_log.record("hook:front-page-reads")
         return None
     if text is None:
         return None

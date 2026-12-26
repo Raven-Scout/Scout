@@ -434,6 +434,24 @@ def test_an_error_answer_records_nothing(vault: Path) -> None:
     assert lines(vault, NOTE) == []
 
 
+def test_a_read_log_that_fails_still_records_and_keeps_the_error(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout import error_log, jsonl_log
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("scout.kb.read_log.log_event", boom)
+    assert context(record(vault, owner=OWNER, path=NOTE)).startswith(shared_read_record.MARK)
+    assert lines(vault, SENTENCE) == [1]
+    rows = list(jsonl_log.read(error_log.errors_path(vault)))
+    assert [r["where"] for r in rows] == ["hook:shared-read-record:log"]
+
+
+def test_a_payload_that_isnt_json_gets_the_rule(vault: Path) -> None:
+    out = shared_read_record.run(stdin=io.StringIO("not json"), env={})
+    assert out is not None and context(out) == f"{shared_read_record.MARK} {shared_read_record.RULE}"
+
+
 def test_another_tool_is_not_recorded(vault: Path) -> None:
     stdin = io.StringIO(json.dumps(payload(vault, "knowledge_search", blocks(read_response()))))
     assert shared_read_record.run(stdin=stdin, env={}) is None

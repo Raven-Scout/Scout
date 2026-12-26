@@ -124,12 +124,23 @@ nonisolated enum DisplayName {
             default:         return "Manual run"
             }
         }
+        if let kind = oneOffKind(key) { return "\(kind.title) (one-off)" }
         if isHandRunKey(key) {
             let family = String(key.dropLast("-manual".count))
             return family.isEmpty ? "Manual run" : "\(humanize(family)) (manual)"
         }
         return slotKey(key)
     }
+
+    /// The kind of a one-off run's key (`briefing-oneoff`, from the
+    /// Schedules page's one-off buttons or `scoutctl schedule run-once`),
+    /// or nil for any other key. Such a run belongs to no schedule.
+    static func oneOffKind(_ key: String) -> OneOffRunKind? {
+        guard key.hasSuffix(oneOffSuffix) else { return nil }
+        return OneOffRunKind(rawValue: String(key.dropLast(oneOffSuffix.count)))
+    }
+
+    static let oneOffSuffix = "-oneoff"
 
     /// The key a run-ledger row names its run by: `slot`, or `mode` when the
     /// slot is missing, `unknown`, or not shaped like a key the engine writes;
@@ -143,10 +154,10 @@ nonisolated enum DisplayName {
     }
 
     /// A key for a run started by hand outside any schedule (`manual`,
-    /// `dreaming-manual`, `research-manual`), whose name already says
-    /// "(manual)".
+    /// `dreaming-manual`, `research-manual`, or a one-off such as
+    /// `briefing-oneoff`), whose name already says "(manual)" or "(one-off)".
     static func isHandRunKey(_ key: String) -> Bool {
-        key == "manual" || key.hasSuffix("-manual")
+        key == "manual" || key.hasSuffix("-manual") || oneOffKind(key) != nil
     }
 
     /// The engine's slot/mode shape, `[A-Za-z0-9][A-Za-z0-9._-]{0,80}`. A

@@ -26,6 +26,18 @@ from tests.unit.privacy_vault_helpers import build_privacy_vault, git_env
 runner = CliRunner()
 PRIYA = "knowledge-base/people/priya.md"
 SAM = "knowledge-base/people/sam.md"
+# Notes only one agent reads (delegate_scope), as a note edit needs: Priya's note is read by both agents.
+DUETS = "knowledge-base/people/ana.md"
+DUETS_TEXT = (
+    "---\nname: ana\ntype: person\nvisibility: normal\ndelegate_scope: [duet]\n---\n\n# Ana\n\n"
+    "Engineer at example-org, on the widget project.\nShe reviews every release.\n"
+)
+GEMINIS = "knowledge-base/people/ben.md"
+GEMINIS_TEXT = (
+    "---\nname: ben\ntype: person\nvisibility: normal\ndelegate_scope: [gemini]\n---\n\n# Ben\n\n"
+    "Designer at example-org.\n"
+    "Pairs with [[sam]] at example-org on the widget.\n"
+)
 DELEGATES_BLOCK = """\
   delegates:
     gemini: {}
@@ -56,7 +68,10 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config = v / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + DELEGATES_BLOCK, encoding="utf-8")
     # Committed, as a real vault's is: what a delegate was shown is read under the committed config too.
-    _run("git", "-C", str(v), "-c", "commit.gpgsign=false", "commit", "-qam", "list the delegates", "--no-verify")
+    for rel, text in ((DUETS, DUETS_TEXT), (GEMINIS, GEMINIS_TEXT)):
+        (v / rel).write_text(text, encoding="utf-8")
+    _run("git", "-C", str(v), "add", "-A")
+    _run("git", "-C", str(v), "-c", "commit.gpgsign=false", "commit", "-qm", "list the delegates", "--no-verify")
     links = {
         d: dm.DelegateLink(id=d, remote=str(tmp_path / f"{d}-mirror.git"), linked_at="2026-11-19T00:00:00Z",
                            account_unshared=True)
@@ -158,26 +173,34 @@ def test_an_observation_is_pushed_and_the_owner_takes_it(server: ms.ScoutMCP, va
 
 def test_a_note_edit_is_checked_against_the_note_then_pushed(server: ms.ScoutMCP, vault: Path, inbox: Path) -> None:
     edits = [{"old": "Engineer at example-org", "new": "Staff engineer at example-org"}]
-    out = tool(server, "propose_note_edit", path=PRIYA, edits=edits, reason="promoted")
+    out = tool(server, "propose_note_edit", path=DUETS, edits=edits, reason="promoted")
     assert out["isError"] is False, out
     ulid = out["structuredContent"]["results"]["id"]
     assert di.pull(vault, "duet").taken == [ulid]
     copy = dp.parse(f"inbox/duet/{ulid}.json", di.copy_path(vault, "duet", ulid).read_bytes(), "duet")
-    assert copy.kind == "note_edit" and copy.body["edits"] == edits and copy.body["path"] == PRIYA
-    assert "Engineer at example-org" in (vault / PRIYA).read_text(encoding="utf-8")  # nothing applied
+    assert copy.kind == "note_edit" and copy.body["edits"] == edits and copy.body["path"] == DUETS
+    assert "Engineer at example-org" in (vault / DUETS).read_text(encoding="utf-8")  # nothing applied
 
 
 @pytest.mark.parametrize(
     ("arguments", "kind"),
     [
-        ({"path": PRIYA, "edits": [{"old": "not in the note", "new": "x"}]}, "edit_doesnt_apply"),
-        ({"path": PRIYA, "edits": [{"old": "type: person", "new": "type: robot"}]}, "edit_doesnt_apply"),
-        ({"path": PRIYA, "edits": [{"old": "e", "new": "x"}]}, "edit_doesnt_apply"),  # many times
-        ({"path": PRIYA, "edits": ["Engineer"]}, "proposal_bad_field"),
-        ({"path": PRIYA, "edits": "Engineer"}, "bad_arguments"),
+        ({"path": DUETS, "edits": [{"old": "not in the note", "new": "x"}]}, "edit_doesnt_apply"),
+        ({"path": DUETS, "edits": [{"old": "type: person", "new": "type: robot"}]}, "edit_doesnt_apply"),
+        ({"path": DUETS, "edits": [{"old": "e", "new": "x"}]}, "edit_doesnt_apply"),  # many times
+        (
+            {"path": DUETS, "edits": [{"old": "Engineer", "new": "A"}, {"old": " at example-org", "new": "B"}]},
+            "edit_doesnt_apply",
+        ),  # two edits that touch
+        ({"path": DUETS, "edits": [{"old": "Engineer at ", "new": "<"}]}, "edit_doesnt_apply"),  # makes a tag
+        ({"path": PRIYA, "edits": [{"old": "Engineer at example-org", "new": "x"}]}, "edit_doesnt_apply"),  # shared
+        ({"path": DUETS, "edits": ["Engineer"]}, "proposal_bad_field"),
+        ({"path": DUETS, "edits": "Engineer"}, "bad_arguments"),
         ({"path": "notes/a.md", "edits": [{"old": "a", "new": "b"}]}, "proposal_bad_field"),
-        ({"path": PRIYA, "edits": [{"old": "Engineer at example-org", "new": "x" * 5000}]}, "proposal_bad_field"),
-        ({"path": PRIYA, "edits": [{"old": "Engineer at example-org", "new": "x"}], "extra": 1}, "bad_arguments"),
+        ({"path": "knowledge-base/review-queue.md", "edits": [{"old": "a", "new": "b"}]}, "proposal_bad_field"),
+        ({"path": DUETS, "edits": [{"old": "Engineer at example-org", "new": "x" * 5000}]}, "proposal_bad_field"),
+        ({"path": DUETS, "edits": [{"old": "Engineer at example-org", "new": "<b>x</b>"}]}, "proposal_bad_field"),
+        ({"path": DUETS, "edits": [{"old": "Engineer at example-org", "new": "x"}], "extra": 1}, "bad_arguments"),
     ],
 )
 def test_a_note_edit_that_couldnt_apply_is_refused_before_anything_is_written(
@@ -264,35 +287,73 @@ def test_a_clone_that_cant_be_written_is_a_tool_error(server: ms.ScoutMCP, monke
     assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "inbox_unwritable", out
 
 
-def test_an_edit_on_a_line_naming_a_hidden_note_is_refused(vault: Path, inbox: Path, tmp_path: Path) -> None:
-    """gemini can't see Sam, so Priya's lines that name him aren't in the part of her note it was shown: an
-    edit to one would be a guess at text it never read, and would tell it that text is there."""
-    c = tmp_path / "gemini-clone"
-    _run("git", "clone", "-q", str(inbox), str(c))
-    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"gemini": c})
-    edits = [{"old": "Engineer at example-org, works with", "new": "Lead at example-org, works with"}]
-    out = tool(srv, "propose_note_edit", "gemini", path=PRIYA, edits=edits)
-    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "edit_doesnt_apply", out
-    assert "sam" not in json.dumps(out["structuredContent"]["error"]).lower()
-    assert _main_files(inbox) == set()
-    duet = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"duet": c})
-    shown = tool(duet, "propose_note_edit", path=PRIYA, edits=edits)
-    assert shown["isError"] is False, shown  # duet sees Sam: the same edit is fine
+def test_a_server_without_the_markdown_parser_says_so(server: ms.ScoutMCP, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP server's own venv (never the one bootstrap doctor reads) without markdown-it-py[linkify]: a
+    distinct answer naming the fix, never edit_doesnt_apply, which would send the agent hunting its own mistake."""
+    from scout import delegate_markup
+
+    monkeypatch.setattr(delegate_markup, "parser_missing", lambda: ["linkify_it"])
+    edits = [{"old": "Engineer at example-org", "new": "Staff engineer at example-org"}]
+    out = tool(server, "propose_note_edit", path=DUETS, edits=edits, reason="promoted")
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "server_incomplete", out
+    assert out["structuredContent"]["error"]["message"] == ms.PARSER_MISSING
 
 
-def test_an_edit_refusal_counts_only_what_the_agent_was_shown(vault: Path, inbox: Path, tmp_path: Path) -> None:
-    """ "example-org" is in Priya's note twice, once on a line naming Sam: gemini is shown it once, so a count of
-    two would tell it the hidden line holds it."""
+def _gemini(inbox: Path, vault: Path, tmp_path: Path) -> ms.ScoutMCP:
     c = tmp_path / "gemini-clone"
     _run("git", "-C", str(inbox.parent), "clone", "-q", str(inbox), str(c))
-    srv = ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"gemini": c})
-    out = tool(srv, "propose_note_edit", "gemini", path=PRIYA, edits=[{"old": "example-org", "new": "acme"}])
-    error = out["structuredContent"]["error"]
-    assert out["isError"] is True and error["kind"] == "edit_doesnt_apply", out
-    assert "doesn't appear exactly once" in error["message"]
-    assert "times" not in error["message"] and "2" not in error["message"]  # no count of the hidden copies
-    many = tool(srv, "propose_note_edit", "gemini", path=PRIYA, edits=[{"old": "e", "new": "x"}])
-    assert "as you're shown it" in many["structuredContent"]["error"]["message"]  # a count of what it was shown
+    return ms.ScoutMCP(vault, ms.TokenStore.parse(TOKEN_LINES, "t"), {}, inboxes={"gemini": c})
+
+
+def test_an_edit_on_a_line_naming_a_hidden_note_is_refused(vault: Path, inbox: Path, tmp_path: Path) -> None:
+    """gemini can't see Sam, so Ben's line that names him isn't in the part of the note it was shown: an edit to
+    it would be a guess at text it never read, and would tell it that text is there."""
+    srv = _gemini(inbox, vault, tmp_path)
+    out = tool(srv, "propose_note_edit", "gemini", path=GEMINIS, edits=[{"old": "Pairs with", "new": "Works with"}])
+    assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "edit_doesnt_apply", out
+    assert out["structuredContent"]["error"]["message"] == ms.EDIT_DOESNT_APPLY
+    assert "sam" not in json.dumps(out["structuredContent"]["error"]).lower()
+    assert _main_files(inbox) == set()
+    shown = tool(srv, "propose_note_edit", "gemini", path=GEMINIS, edits=[{"old": "Designer", "new": "Lead designer"}])
+    assert shown["isError"] is False, shown  # a line it was shown: fine
+
+
+def test_an_edit_refusal_says_nothing_about_lines_the_agent_wasnt_shown(
+    vault: Path, inbox: Path, tmp_path: Path
+) -> None:
+    """ "example-org" is in Ben's note twice, once on a line naming Sam, which gemini isn't shown. The check
+    counts only what gemini is shown, so its answer is the same whatever the hidden line holds (the owner's
+    review counts the whole note, and refuses it there), and every refusal is the one same message."""
+    srv = _gemini(inbox, vault, tmp_path)
+    once = tool(srv, "propose_note_edit", "gemini", path=GEMINIS, edits=[{"old": "example-org", "new": "acme"}])
+    assert once["isError"] is False, once
+    messages = {
+        tool(srv, "propose_note_edit", "gemini", path=GEMINIS, edits=edits)["structuredContent"]["error"]["message"]
+        for edits in (
+            [{"old": "e", "new": "x"}],  # many times in what it is shown
+            [{"old": "not in the note", "new": "x"}],
+            [{"old": "Pairs with", "new": "x"}],  # only on the hidden line
+            [{"old": "Designer", "new": "A"}, {"old": " at", "new": "B"}],  # touching edits
+        )
+    }
+    assert messages == {ms.EDIT_DOESNT_APPLY}
+
+
+def test_a_note_edit_is_checked_against_the_commit_not_the_working_tree(server: ms.ScoutMCP, vault: Path) -> None:
+    """Nothing the owner hasn't committed changes the answer: an uncommitted note is denied as a missing one
+    is, and a copy of ``old`` on an uncommitted line doesn't make it appear twice."""
+    new = "knowledge-base/topics/uncommitted.md"
+    (vault / new).parent.mkdir(parents=True, exist_ok=True)
+    (vault / new).write_text("---\nname: uncommitted\ntype: topic\n---\n\nDraft body.\n", encoding="utf-8")
+    for path in (new, "knowledge-base/topics/no-such-note.md"):
+        out = tool(server, "propose_note_edit", path=path, edits=[{"old": "Draft", "new": "Final"}])
+        assert out["isError"] is True and out["structuredContent"]["error"]["kind"] == "denied", (path, out)
+    # A note only this agent reads (#1043: a shared one takes no agent edits).
+    with (vault / DUETS).open("a", encoding="utf-8") as fh:
+        fh.write("Not committed: also on the widget project.\n")
+    edits = [{"old": "the widget project.", "new": "the gadget project."}]
+    out = tool(server, "propose_note_edit", path=DUETS, edits=edits)
+    assert out["isError"] is False, out
 
 
 def test_a_slow_fetch_stops_before_the_rebase(

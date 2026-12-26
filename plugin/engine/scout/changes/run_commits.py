@@ -159,6 +159,11 @@ def _mode(label: object) -> str:
     return label if isinstance(label, str) and _MODE_RE.fullmatch(label) else "unknown"
 
 
+def mode_label(label: object) -> str:
+    """A run's mode as the ledgers record it: the label when well formed, else ``unknown``."""
+    return _mode(label)
+
+
 def mode_lane(mode: str) -> str:
     """The lane a run's mode names (``morning-briefing`` → briefing, ``dreaming-manual`` → dreaming), else ``run``."""
     words = mode.split("-")

@@ -38,8 +38,8 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -439,6 +439,14 @@ class MigrationReport:
 
     def __bool__(self) -> bool:
         return bool(self.visibility_values or self.private_links or self.local_only_proposals)
+
+    def without(self, hidden: Collection[str]) -> MigrationReport:
+        """The report with the notes at ``hidden`` left out, for a reader who may not see them."""
+        return replace(
+            self,
+            visibility_values=[p for p in self.visibility_values if p not in hidden],
+            private_links=[(p, lines) for p, lines in self.private_links if p not in hidden],
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {
