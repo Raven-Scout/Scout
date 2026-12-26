@@ -26,7 +26,8 @@ shape below; anything else is refused with a reason code, never repaired.
   The engine's own command checks what the shape can't (an estimate on the
   owner's grid, a block window); its refusal becomes the proposal's outcome.
 - ``kind: note_edit``: ``path`` (a ``knowledge-base/<folder>/…/<name>.md`` note in one of
-  :data:`NOTE_EDIT_FOLDERS`, the KB's entity and note folders; never Scout's own
+  :data:`NOTE_EDIT_FOLDERS`, the KB's entity and note folders, or on layout v2 in a space's
+  :data:`NOTE_EDIT_SPACE_FOLDERS`, the space checked at accept; never Scout's own
   records, no folder or file starting with a dot),
   ``edits`` (1–10 ``{old, new}`` pairs, applied in order) and an optional
   ``reason`` (one line, at most 300). ``old`` (1–2000 characters) is text the
@@ -110,6 +111,10 @@ NOTE_EDIT_FOLDERS: tuple[tuple[str, ...], ...] = (
     ("sources",),
     ("ontology", "entities"),
 )
+# On layout v2 (ADR 0011) the note folders sit in a space: knowledge-base/<space>/<one of these>/. Parsing takes
+# any space key that isn't a Scout-wide folder; whether the vault has that space, and whether it is one agents may
+# edit (visibility normal, never private), is checked at accept (delegate_review), where the vault is known.
+NOTE_EDIT_SPACE_FOLDERS: tuple[str, ...] = ("projects", "people", "topics", "sources")
 # Scout's record files, which runs read as their state: refused by name at any depth, even inside an allowed
 # folder (each part's stem, NFC and case-folded: "Session-Log.md", "projects/x/review-queue/"). The kb-lint
 # ``log_globs`` the engine ships (scout/defaults/scout-config.yaml: session log, mistake audit, the queues, a
@@ -293,16 +298,31 @@ def _note_path(value: Any) -> str:
     parts = value.split("/")
     stem = parts[-1][: -len(".md")]
     folders = tuple(parts[1:-1])
-    inside = any(folders[: len(allowed)] == allowed for allowed in NOTE_EDIT_FOLDERS)
+    inside = any(folders[: len(allowed)] == allowed for allowed in NOTE_EDIT_FOLDERS) or note_space(value) is not None
     if any(part.endswith(".") or part != part.strip() for part in [*parts[:-1], stem]) or not inside:
         raise ProposalError(
             "bad_field",
             "path isn't a note a delegate may edit: only notes under knowledge-base/ "
-            + ", ".join("/".join(f) + "/" for f in NOTE_EDIT_FOLDERS),
+            + ", ".join("/".join(f) + "/" for f in NOTE_EDIT_FOLDERS)
+            + ", or in a space's "
+            + ", ".join(f + "/" for f in NOTE_EDIT_SPACE_FOLDERS),
         )
     if record_path(value):
         raise ProposalError("bad_field", "path names one of Scout's record files, which agents can't edit")
     return value
+
+
+def note_space(rel: str) -> str | None:
+    """The space key when ``rel`` is ``knowledge-base/<space>/<note folder>/…`` (layout v2), else None. A key is
+    a name a space may have (:data:`scout.config.SPACE_KEY_RE`, no Scout-wide folder); the vault's registry is
+    not consulted here."""
+    from scout.config import RESERVED_SPACE_KEYS, SPACE_KEY_RE
+
+    parts = rel.split("/")
+    if len(parts) < 4 or parts[0] != "knowledge-base" or parts[2] not in NOTE_EDIT_SPACE_FOLDERS:
+        return None
+    space = parts[1]
+    return space if SPACE_KEY_RE.match(space) and space not in RESERVED_SPACE_KEYS else None
 
 
 @functools.cache

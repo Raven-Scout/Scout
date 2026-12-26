@@ -489,6 +489,19 @@ def _refuse(why: str, rel: str) -> RepoSyncError:
     return RepoSyncError("note_edit_refused", f"refused: {why} ({rel}); nothing was written")
 
 
+def _editable_space(vault: Path, space: str) -> bool:
+    """Whether a delegate's note edit may land in ``knowledge-base/<space>/``: a layout v2 vault whose registry
+    lists the space with visibility ``normal``. A private space, one the vault doesn't have, a v1 vault and a
+    registry that can't be read all say no."""
+    from scout import layout
+    from scout.config import spaces_or_none
+
+    if layout.for_vault(vault) is not layout.V2:
+        return False
+    spaces = spaces_or_none(vault)
+    return spaces is not None and any(s.key == space and s.visibility == "normal" for s in spaces)
+
+
 def _body_start(text: str) -> int:
     """Where a note's body starts: just past its frontmatter's closing line, or 0 when it has none."""
     lines = text.split("\n")
@@ -644,6 +657,9 @@ def _accept_note_edit(
         dp._note_path(rel)  # the folder allowlist again: a proposal taken by an older engine never passed it
     except dp.ProposalError as e:
         raise _refuse("the note isn't in a folder agents may edit", rel) from e
+    space = dp.note_space(rel)
+    if space is not None and not _editable_space(vault, space):
+        raise _refuse(f"the note isn't in a space agents may edit ({space})", rel)
     from scout.kb.lint_config import load_lint_config
 
     if dp.record_path(rel, load_lint_config(vault).log_globs):  # the vault's own log_globs too

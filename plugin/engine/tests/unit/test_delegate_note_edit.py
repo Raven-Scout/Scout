@@ -449,3 +449,70 @@ def test_the_audit_counts_accepted_text_with_markup_and_never_prints_it(noted: P
     out = runner.invoke(app, ["inbox", "review", "audit"])
     assert out.exit_code == 0 and flagged in out.output and "April" not in out.output and "Office" not in out.output
     assert "titled with the agent's about (no longer private terms): 1" in out.output
+
+
+# ----- layout v2: notes in a space ---------------------------------------------------------------------
+
+V2_NOTE = "knowledge-base/work/projects/widget/widget.md"
+PRIVATE_NOTE = "knowledge-base/personal/projects/garden/garden.md"
+ELSEWHERE_NOTE = "knowledge-base/side/projects/widget/widget.md"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [V2_NOTE, "knowledge-base/work/people/ana.md", "knowledge-base/work/topics/plan.md", PRIVATE_NOTE],
+)
+def test_a_note_path_in_a_space_is_taken_and_names_its_space(path: str) -> None:
+    p = dp.make(D, "note_edit", {"path": path, "edits": [{"old": "a", "new": "b"}]})
+    assert p.body["path"] == path and dp.note_space(path) == path.split("/")[1]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "knowledge-base/work/meetings/weekly/2026-12-01.md",  # not a note folder
+        "knowledge-base/work/x.md",
+        "knowledge-base/work/projects.md",
+        "knowledge-base/Work/projects/x.md",  # not a space key
+        "knowledge-base/lab/projects/x.md",  # a Scout-wide folder is never a space
+        "knowledge-base/from-agents/projects/x.md",
+        "knowledge-base/work/projects/widget/decisions-log.md",  # a record, in a space too
+    ],
+)
+def test_a_path_that_only_looks_like_a_space_note_is_refused(path: str) -> None:
+    with pytest.raises(dp.ProposalError):
+        dp.make(D, "note_edit", {"path": path, "edits": [{"old": "a", "new": "b"}]})
+
+
+@pytest.fixture
+def noted_v2(vault: Path, tmp_path: Path) -> Path:
+    (vault / "scout" / "brain").mkdir(parents=True)  # what makes a vault layout v2
+    _commit(vault, DAILY, TASKS, "daily")
+    for rel in (V2_NOTE, PRIVATE_NOTE, ELSEWHERE_NOTE):
+        _commit(vault, rel, NOTE_TEXT, rel)
+    _link(vault, D, _bare(tmp_path, "grok"))
+    return vault
+
+
+def test_an_edit_to_a_note_in_a_normal_space_is_accepted(noted_v2: Path) -> None:
+    ulid = _edit(noted_v2, ("ships in March", "ships in April"), path=V2_NOTE)
+    decision = dr.accept(noted_v2, ulid, confirm=ulid)
+    assert decision.outcome == "accepted" and decision.note == V2_NOTE
+    assert "ships in April" in (noted_v2 / V2_NOTE).read_text(encoding="utf-8")
+    assert dr._editable_space(noted_v2, "work")
+    assert not dr._editable_space(noted_v2, "personal")  # private
+    assert not dr._editable_space(noted_v2, "side")  # not a space this vault has
+
+
+@pytest.mark.parametrize("path", [PRIVATE_NOTE, ELSEWHERE_NOTE])
+def test_an_edit_in_a_private_space_or_one_the_vault_lacks_is_refused(noted_v2: Path, path: str) -> None:
+    assert "refused" in _refused_at_accept(noted_v2, ("ships in March", "ships in April"), path=path)
+
+
+def test_a_space_path_on_a_layout_v1_vault_is_refused(noted: Path) -> None:
+    assert not dr._editable_space(noted, "work")
+
+
+def test_an_unreadable_space_registry_allows_no_space(noted_v2: Path) -> None:
+    (noted_v2 / "scout-config.yaml").write_text("spaces: [oops\n", encoding="utf-8")
+    assert not dr._editable_space(noted_v2, "work")
