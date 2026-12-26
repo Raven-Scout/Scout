@@ -85,6 +85,8 @@ warn_unused_ignores = true
 module = [
     "scout.claude_sign_in",
     "scout.health_notify",
+    "scout.kb.import_links",
+    "scout.kb.import_notes",
     "scout.lab",
     "scout.lab.*",
     "scout.research_review",

@@ -2075,6 +2075,81 @@ def _pick_groups(directory: object) -> list[str]:
     return picked
 
 
+@kb_app.command("import")
+def kb_import(
+    folder: Path = typer.Argument(..., help="The folder of notes to bring in, such as an Obsidian vault."),
+    name: str | None = typer.Option(None, "--name", help="What to call it in Scout (default: the folder's own name)."),
+    exclude: list[str] = typer.Option(
+        [], "--exclude", help="Leave out what matches this path or pattern, such as 'Templates/**'. Repeatable."
+    ),
+    include: list[str] = typer.Option(
+        [], "--include", help="Bring in matching notes left out as private or as holding a key. Repeatable."
+    ),
+    open_names: bool = typer.Option(
+        False, "--open-names", help="Let Scout say these notes' names in messages. The notes stay private."
+    ),
+    moved: bool = typer.Option(
+        False, "--moved", help="This is a folder you imported before, now in another place or renamed."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would come in; write nothing."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Import without asking (after reading the preview)."),
+    as_json: bool = typer.Option(False, "--json", help="Print the preview, and what was written, as JSON."),
+    repo: Path | None = typer.Option(None, "--repo", help="The Scout vault (default: yours, wherever you run this)."),
+) -> None:
+    """Copy a folder of your own notes into the knowledge base, marked private (owner only).
+
+    Your folder is only read. Links between the notes keep working, and running it again brings in only what is new
+    or changed; a copy you edited in Scout is never written over. Shows a preview and asks first.
+
+    Exit 1 = refused or not confirmed.
+    """
+    import json
+    import os
+
+    from scout import paths
+    from scout.kb import import_notes
+    from scout.repo_sync import RepoSyncError, headless_gate
+
+    def refuse(message: str) -> NoReturn:
+        _share_refused(message, as_json)
+
+    try:
+        headless_gate(os.environ, "kb import")
+        plan = import_notes.plan_import(
+            repo or paths.data_dir(), folder, name=name, exclude=exclude, include=include,
+            open_names=open_names, moved=moved,
+        )  # fmt: skip
+    except (import_notes.ImportRefused, RepoSyncError) as e:
+        refuse(str(e))
+    if not as_json:
+        for line in import_notes.lines(plan):
+            print(line)
+    todo = bool(plan.writes or plan.uncommitted)
+    result = import_notes.Result()
+    if todo and not dry_run:
+        if not yes:
+            if as_json or not _interactive():
+                if as_json:
+                    print(json.dumps({**plan.to_json(), "written": 0, "commits": []}, indent=2))
+                print("Preview only: nothing was written. Run it again with --yes to import.", file=sys.stderr)
+                raise typer.Exit(1)
+            if not typer.confirm("Import these notes?"):
+                print("Nothing was written.")
+                raise typer.Exit(1)
+        try:
+            result = import_notes.apply(plan, env=os.environ, progress=lambda line: print(line, file=sys.stderr))
+        except import_notes.ImportRefused as e:
+            refuse(str(e))
+    if as_json:
+        print(json.dumps({**plan.to_json(), "written": result.written, "commits": result.commits}, indent=2))
+    elif dry_run:
+        print("Dry run: nothing was written.")
+    elif result.commits:
+        print(f"Imported. To undo it: git -C {plan.vault} revert --no-edit {' '.join(reversed(result.commits))}")
+    else:
+        print("Nothing to import: Scout has it all.")
+
+
 @kb_app.command("share")
 def kb_share(
     target: str = typer.Argument(..., help="A folder (shared as <folder>/**) or one note of the vault."),

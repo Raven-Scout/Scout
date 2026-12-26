@@ -251,6 +251,8 @@ kb_lint:
     - "action-items/topic-names.md"
     - "action-items/dismissed.md"
     - "knowledge-base/from-agents/**"
+    # The owner's own notes, copied by `scoutctl kb import`: never a rewrite target.
+    - "knowledge-base/personal/imported/**"
     # The backlog is a task list: a shrink pass would have to drop tasks.
     - "action-items/backlog.md"
   log_globs:
