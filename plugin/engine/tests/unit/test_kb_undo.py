@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from scout import delegate_apply as da
+from scout.changes import actions
 from scout.cli import app, delegate_write_refusal
 from scout.kb import undo as ku
+from scout.kb.privacy import classify, load_policy
 from scout.repo_sync import RepoSyncError
 
 from .privacy_vault_helpers import git
@@ -268,6 +273,48 @@ def test_a_folder_swapped_for_a_link_is_never_written_through(vault: Path, tmp_p
     assert (outside / "demo.md").read_text() == TEXT.replace("One", "1")
 
 
+def test_an_older_save_of_a_refused_note_isnt_tried(vault: Path) -> None:
+    one = save(vault, "work: 1", {A: TEXT.replace("One", "1")})
+    save(vault, "app: mine", {A: TEXT.replace("One", "1").replace("Three", "mine")})
+    two = save(vault, "work: 2", {A: TEXT.replace("One", "1").replace("Three", "3")})
+    save(vault, "app: mine again", {A: TEXT.replace("One", "1").replace("Three", "mine again")})
+    out = undo(vault, one, two)
+    assert (out.refused, out.files) == ([(A, "edited-since")], [])
+
+
+def test_saves_that_cancel_out_leave_the_note_as_it_is(vault: Path) -> None:
+    one = save(vault, "work: 1", {A: TEXT.replace("One", "1")})
+    two = save(vault, "work: 2", {A: TEXT})
+    save(vault, "app: later", {A: TEXT.replace("Five", "5")})
+    out = undo(vault, one, two)
+    assert (out.already, out.files, out.commit) == ([A], [], None)
+
+
+def test_text_that_isnt_utf8_is_undone_without_a_diff(vault: Path) -> None:
+    sha = save(vault, "work: latin", {A: b"caf\xe9\n"})
+    out = undo(vault, sha)
+    assert [(f.action, f.diff) for f in out.files] == [("edited", None)]
+    assert (vault / A).read_text() == TEXT
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "opens"),
+    [
+        ({"local_only": True}, {}, True),
+        ({"unaccepted": True}, {}, True),
+        ({}, {"local_only": True}, False),
+        ({"delegate_scope": ("a",)}, {"delegate_scope": ("a", "b")}, True),
+        ({"delegate_scope": ("a",)}, {}, True),
+        ({"delegate_scope": ("a", "b")}, {"delegate_scope": ("a",)}, False),
+    ],
+)
+def test_every_limit_on_who_reads_a_note_counts(
+    vault: Path, before: dict[str, Any], after: dict[str, Any], opens: bool
+) -> None:
+    plain = classify(A, TEXT, load_policy(vault))
+    assert ku._opens(replace(plain, **before), replace(plain, **after)) is opens
+
+
 def test_what_was_undone_already_is_only_said(vault: Path) -> None:
     one = save(vault, "work: 1", {A: TEXT.replace("One", "1"), B: "b\n"})
     two = save(vault, "work: 2", {A: TEXT.replace("One", "uno")})
@@ -295,6 +342,17 @@ def test_other_bad_arguments(vault: Path) -> None:
     git(vault, "checkout", "-q", "-b", "other", "HEAD^")
     with pytest.raises(RepoSyncError, match="isn't in the history"):
         undo(vault, sha)
+
+
+def test_no_save_too_many_and_a_folder_inside_the_vault(vault: Path) -> None:
+    sha = save(vault, "work: edit", {A: "a\n"})
+    for shas in ((), (sha,) * (ku.MAX_COMMITS + 1)):
+        with pytest.raises(RepoSyncError) as e:
+            ku.preview(vault, shas)
+        assert e.value.code == "bad_arguments"
+    with pytest.raises(RepoSyncError, match="top folder") as e:
+        ku.preview(vault / KB, [sha])
+    assert e.value.code == "git_unreadable"
 
 
 def test_the_first_save_is_refused(vault: Path) -> None:
@@ -420,6 +478,65 @@ def test_an_edit_made_just_before_the_write_is_kept(vault: Path, monkeypatch: py
     assert (vault / A).read_text() == "typed just now\n"
 
 
+def test_a_commit_that_landed_before_it_failed_is_kept(vault: Path) -> None:
+    sha = save(vault, "work: edit", {A: "a\n"})
+
+    def lands_then_fails(root: Path, message: str, rels: list[str]) -> str:
+        commit(root, message, rels)
+        raise RepoSyncError("commit_failed", "timed out")
+
+    with pytest.raises(RepoSyncError, match="timed out") as e:
+        ku.undo(vault, [sha], env={}, commit=lands_then_fails)
+    assert e.value.code == "commit_unclear"
+    assert (vault / A).read_text() == TEXT
+    assert git(vault, "status", "--porcelain") == ""
+
+
+def test_a_note_that_cant_be_written(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = save(vault, "work: edit", {A: "a\n"})
+    before = snapshot(vault)
+
+    def full(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(actions, "_write", full)
+    with pytest.raises(RepoSyncError, match="disk full") as e:
+        undo(vault, sha)
+    assert e.value.code == "write_failed"
+    assert snapshot(vault) == before
+
+
+# ----- when git can't answer ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("silent", ["--topo-order", "--min-parents=2", "diff-tree", "status"])
+def test_nothing_is_written_when_git_cant_answer(vault: Path, monkeypatch: pytest.MonkeyPatch, silent: str) -> None:
+    one, merge = merged(vault, {A: "a\n"})
+    before = snapshot(vault)
+
+    def quiet(real: Callable[..., Any]) -> Callable[..., Any]:
+        return lambda root, *args, **kw: None if silent in args else real(root, *args, **kw)
+
+    monkeypatch.setattr(actions, "_git", quiet(actions._git))
+    monkeypatch.setattr(actions, "_git_bytes", quiet(actions._git_bytes))
+    with pytest.raises(RepoSyncError) as e:
+        undo(vault, merge, one)
+    assert e.value.code == "git_unreadable"
+    assert snapshot(vault) == before
+
+
+def test_a_save_git_cant_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = save(vault, "work: edit", {A: "a\n"})
+    with monkeypatch.context() as m:
+        m.setattr(actions, "_sides", lambda *_a: None)
+        assert why(undo(vault, sha)) == {A: "unreadable"}
+    monkeypatch.setattr(actions, "name_status", lambda *_a: None)
+    with pytest.raises(RepoSyncError, match="can't be read") as e:
+        undo(vault, sha)
+    assert e.value.code == "git_unreadable"
+    assert (vault / A).read_text() == "a\n"
+
+
 # ----- the command -------------------------------------------------------------------------------
 
 
@@ -444,6 +561,19 @@ def test_the_command_previews_then_undoes(vault: Path) -> None:
     assert (vault / A).read_text() == TEXT
     code, out, _ = cli(vault, sha, "--yes")
     assert (code, "Nothing to undo." in out) == (0, True)
+
+
+def test_the_command_asks_before_it_undoes(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = save(vault, "work: edit", {A: "".join(f"{n}\n" for n in range(ku.MAX_DIFF_LINES + 1))})
+    monkeypatch.setattr("scout.cli._interactive", lambda: True)
+    before = snapshot(vault)
+    res = CliRunner().invoke(app, ["kb", "undo", sha, "--repo", str(vault)], input="n\n")
+    assert (res.exit_code, snapshot(vault)) == (1, before)
+    assert "Nothing was written." in res.stdout
+    assert "the rest of this note's changes isn't shown" in res.stdout
+    res = CliRunner().invoke(app, ["kb", "undo", sha, "--repo", str(vault)], input="y\n")
+    assert res.exit_code == 0
+    assert (vault / A).read_text() == TEXT
 
 
 def test_the_command_says_why_not(vault: Path) -> None:
