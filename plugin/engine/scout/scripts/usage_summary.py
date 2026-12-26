@@ -29,6 +29,13 @@ gives it the engine's figures instead, from ``.scout-logs/usage-tracker.jsonl``:
   ``cost_source`` is ``unpriced`` (the row's figure is not a measurement). The
   period's kind is ``none`` (no runs), one of those three when every run agrees
   (``priced`` when the rest are ``reported``), else ``partial``.
+- **The gate** (``gate``): what the budget check would decide now, since it doesn't
+  compare today's cost with the daily budget. It sums a rolling window (5 hours by
+  default) and skips a run once that reaches its share of the daily budget:
+  ``spent_usd`` against ``skip_at_usd``, with ``over`` saying it does. ``raise_to_usd``
+  is a daily budget at which a run could start now (:func:`scout.scripts.budget_config.raise_to_usd`),
+  null when none is needed or offered. ``spent_usd`` counts every tracker row the check
+  counts, so it can be more than ``today``'s cost.
 
 The JSON shape is a contract with the app (``tests/fixtures/contract/usage-summary.json``).
 """
@@ -45,7 +52,7 @@ from typing import Any
 from scout import paths
 from scout.config import resolve_timezone
 from scout.plural import count
-from scout.scripts import budget_check
+from scout.scripts import budget_check, budget_config
 from scout.scripts.run_cost import SOURCE_ATTEMPT, TRACKER_FILENAME, projects_dir, transcript_dirs
 
 SCHEMA_VERSION = 1
@@ -220,8 +227,21 @@ def _summarize_period(period: _Period, dirs: list[Path]) -> dict[str, Any]:
     }
 
 
+def _gate(config: budget_check.BudgetConfig, rows: list[tuple[datetime, dict]]) -> dict[str, Any]:
+    """The budget check's cost decision over *rows*, the rolling window's (``budget_check.decide``)."""
+    spent = budget_check.window_cost_of_rows(rows)
+    return {
+        "daily_usd": config.daily_budget_usd,
+        "window_hours": config.window_hours,
+        "spent_usd": round(spent, 4),
+        "skip_at_usd": config.skip_threshold_usd,
+        "over": spent >= config.skip_threshold_usd,
+        "raise_to_usd": budget_config.raise_to_usd(config, spent),
+    }
+
+
 def summarize(vault: Path | None = None, *, now: datetime | None = None, home: Path | None = None) -> dict[str, Any]:
-    """Scout's scheduled-run usage for the vault's today and this week (Monday first)."""
+    """Scout's scheduled-run usage for the vault's today and this week (Monday first), and the budget gate now."""
     target = vault or paths.data_dir()
     tz = resolve_timezone(target)
     now = now or datetime.now(UTC)
@@ -233,6 +253,9 @@ def summarize(vault: Path | None = None, *, now: datetime | None = None, home: P
 
     today = _Period(day_start, day_end)
     week = _Period(week_start, week_end)
+    config = budget_check.load_config(paths.config_path(target))
+    window_start = now - timedelta(hours=config.window_hours)
+    window_rows: list[tuple[datetime, dict]] = []
     tracker = paths.logs_dir(target) / TRACKER_FILENAME
     for row in budget_check.iter_tracker_rows(tracker):
         ts = budget_check.row_ts(row)
@@ -241,6 +264,8 @@ def summarize(vault: Path | None = None, *, now: datetime | None = None, home: P
         for period in (today, week):
             if period.start <= ts < period.end:
                 period.rows.append((ts, row))
+        if ts >= window_start:
+            window_rows.append((ts, row))
 
     dirs = transcript_dirs(target, projects_dir(home))
     return {
@@ -250,6 +275,7 @@ def summarize(vault: Path | None = None, *, now: datetime | None = None, home: P
         "generated_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "today": _summarize_period(today, dirs),
         "week": _summarize_period(week, dirs),
+        "gate": _gate(config, window_rows),
     }
 
 
@@ -271,6 +297,11 @@ def describe(summary: dict[str, Any]) -> str:
             f"in {t['input']:,} · out {t['output']:,} · cache read {t['cache_read']:,} · "
             f"cache write {t['cache_creation']:,}; cost {cost}"
         )
+    gate = summary["gate"]
+    lines.append(
+        f"  last {gate['window_hours']}h: ${gate['spent_usd']:.2f} spent; a run is skipped at "
+        f"${gate['skip_at_usd']:.2f} (daily budget ${gate['daily_usd']:.2f})"
+    )
     return "\n".join(lines)
 
 

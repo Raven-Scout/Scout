@@ -246,4 +246,34 @@ struct BudgetSettingsServiceTests {
         }
         #expect(service.settings == nil)
     }
+
+    @Test("raising the daily budget sets that one knob and republishes")
+    @MainActor
+    func raiseSetsOnlyTheDailyBudget() async throws {
+        let raised = defaultsJSON.replacingOccurrences(of: "\"daily_usd\": 50.0", with: "\"daily_usd\": 60.0")
+        let (service, runner) = makeService(stdouts: [defaultsJSON, raised])
+        try await service.raiseDaily(to: 60)
+        #expect(try #require(service.settings).dailyUSD == 60)
+        let calls = await runner.recordedCalls()
+        #expect(calls.map(\.arguments) == [["budget", "show", "--json"],
+                                           ["budget", "set", "--daily-usd", "60", "--json"]])
+    }
+
+    /// The offer was drawn before the budget was raised further, by hand or in Settings.
+    @Test("raising never lowers a budget that is already higher")
+    @MainActor
+    func raiseNeverLowers() async throws {
+        let (service, runner) = makeService(stdouts: [vaultJSON])
+        try await service.raiseDaily(to: 60)
+        #expect(try #require(service.settings).dailyUSD == 200)
+        #expect(await runner.recordedCalls().map(\.arguments) == [["budget", "show", "--json"]])
+    }
+
+    @Test("a raise that can't read the budget writes nothing")
+    @MainActor
+    func raiseFailureSurfaces() async throws {
+        let (service, runner) = makeService(stdouts: [""], exitCode: 1, stderr: "boom: no vault")
+        await #expect(throws: (any Error).self) { try await service.raiseDaily(to: 60) }
+        #expect(await runner.recordedCalls().count == 1)
+    }
 }

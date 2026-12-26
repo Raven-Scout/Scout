@@ -20,6 +20,8 @@ struct SettingsWindowTests {
         // A Health card's "Open Run protection" / "Open Sign-in" land on the Engine tab.
         #expect(SettingsTab(anchor: SettingsAnchor.runProtection) == .engine)
         #expect(SettingsTab(anchor: SettingsAnchor.signIn) == .engine)
+        // A run skipped for being over budget opens the budget.
+        #expect(SettingsTab(anchor: SettingsAnchor.budget) == .runs)
         #expect(SettingsTab(anchor: "settings-nowhere") == nil)
     }
 
