@@ -23,8 +23,10 @@ struct CommentComposerView: View {
     let task: ActionTask
     let displayedDate: Date
     /// Writes the comment; returns whether it landed. On false the composer
-    /// keeps the text so a failed write never eats what the user typed.
-    let onSubmit: (String) async -> Bool
+    /// keeps the text so a failed write never eats what the user typed. `@MainActor`, never a plain async
+    /// closure: while it was a plain one, CI's Xcode 26.3 build crashed (EXC_BAD_ACCESS in swift_retain) when
+    /// ⌘↵ posted a comment on an action item page. The other comment and snooze closures follow it.
+    let onSubmit: @MainActor (String) async -> Bool
     /// Where the draft lives while the page is away (`PageDrafts`): the box starts from it and writes each
     /// change back, so a page drawn again on Back has what was typed. Nil: the box keeps its own.
     let draft: Binding<String>?
@@ -36,7 +38,7 @@ struct CommentComposerView: View {
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
     init(task: ActionTask, displayedDate: Date, draft: Binding<String>? = nil,
-         onSubmit: @escaping (String) async -> Bool) {
+         onSubmit: @escaping @MainActor (String) async -> Bool) {
         self.task = task
         self.displayedDate = displayedDate
         self.draft = draft

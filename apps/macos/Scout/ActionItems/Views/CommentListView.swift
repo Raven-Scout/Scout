@@ -13,10 +13,10 @@ struct CommentListView: View {
     let comments: [TaskComment]
     /// Invoked when the user clicks edit on a comment. The closure receives
     /// the 1-based index of the comment and the new body text.
-    var onEdit: ((Int, String) async -> Bool)? = nil
+    var onEdit: (@MainActor (Int, String) async -> Bool)? = nil
     /// Invoked when the user clicks delete on a comment. The closure
     /// receives the 1-based index of the comment.
-    var onDelete: ((Int) async -> Void)? = nil
+    var onDelete: (@MainActor (Int) async -> Void)? = nil
 
     /// Edit and delete show only for a comment `scoutctl` can reach by
     /// `--index`. For any other form (an inline `//==<< … >>==//` note, a
@@ -54,8 +54,8 @@ struct CommentListView: View {
 private struct CommentRow: View {
     let index: Int
     let comment: TaskComment
-    let onEdit: ((Int, String) async -> Bool)?
-    let onDelete: ((Int) async -> Void)?
+    let onEdit: (@MainActor (Int, String) async -> Bool)?
+    let onDelete: (@MainActor (Int) async -> Void)?
 
     @State private var hovering = false
     @State private var editing = false
