@@ -471,6 +471,20 @@ struct LabThreadModelTests {
                                           headline: "neither tested real pages", verdict: nil, ref: nil))
     }
 
+    /// A study's own note is already its label's link; a run has no note of its own.
+    @Test func aChangeLineLinksTheNotesItsLabelDoesNot() throws {
+        let own = LabNoteRef(path: "research/t1.md", title: "Its own note")
+        let other = LabNoteRef(path: "topics/a.md", title: "A topic")
+        var study = Self.item("study", "T1")
+        study.ref = own.path
+        study.refs = [own, other]
+        #expect(LabThreadModel.changeLine(study).refs == [other])
+        #expect(LabThreadModel.changeLine(Self.item("study", "T2")).refs == [])
+
+        let lines = LabThreadModel.whatChanged(try Self.thread())
+        #expect(lines.map { $0.refs.map(\.title) } == [[], ["What a refresh costs"], [], [], ["Why length misleads"]])
+    }
+
     @Test func historyLineIsOldestFirst() throws {
         var doc = try Self.thread()
         #expect(LabThreadModel.historyLine(doc, calendar: Self.utc) == "History: approved the thread Nov 20")
@@ -520,6 +534,17 @@ struct LabThreadModelTests {
         #expect(LabThreadModel.sourceName("research/threads/regeneration_cost-notes.md") == "Regeneration cost notes")
         #expect(LabThreadModel.sourceName("summary-drift-notes|Why length fails") == "Why length fails")
         #expect(LabThreadModel.sourceName("") == "")
+    }
+
+    @Test func sourcesAreNewestFirstWithUndatedLast() throws {
+        var doc = try Self.thread()
+        let dates: [(String, String?)] = [("undated-a", nil), ("old", "2026-11-01"), ("tie-a", "2026-11-19"),
+                                          ("undated-b", nil), ("new", "2026-11-22"), ("tie-b", "2026-11-19")]
+        doc.evidence = dates.enumerated().map {
+            LabEvidence(target: $1.0, why: "", line: $0, asOf: $1.1)
+        }
+        #expect(LabThreadModel.sourcesNewestFirst(doc).map(\.target)
+                == ["new", "tie-a", "tie-b", "old", "undated-a", "undated-b"])
     }
 
     @Test func sourcesShowFiveAtATime() {

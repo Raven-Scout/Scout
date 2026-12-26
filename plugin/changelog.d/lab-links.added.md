@@ -1,0 +1,4 @@
+- **Lab findings and answers link to the notes they rest on.** `scoutctl lab show` names the notes behind each finding, answer and Evidence row, and research runs can name them as they write (`--source` on `lab timeline add` and `lab question answer`). A private note is never named or linked for a reader who may not see it, and a normal thread takes no private note as evidence.
+- **`scoutctl lab lint` warns about private notes** listed as Evidence on a normal thread (`lab-evidence`).
+- **`scoutctl lab uses`** says which threads rest on each note.
+- **`scoutctl lab sources backfill`** links past findings from the vault's git history. It prints what it would add and changes nothing until you pass `--apply`, which only you can do, not a scheduled run.

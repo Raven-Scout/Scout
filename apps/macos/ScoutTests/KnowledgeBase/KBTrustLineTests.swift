@@ -124,6 +124,69 @@ struct KBTrustLineTests {
         #expect(l.isEmpty == (mask == 0))
     }
 
+    // MARK: - Used in the Lab
+
+    static let uses = [LabUse(slug: "refresh-savings", title: "What a refresh saves"),
+                       LabUse(slug: "summary-drift", title: "Keeping cached summaries honest")]
+
+    /// The Knowledge Base on an open note with no frontmatter and no privacy or change services,
+    /// so its trust line has nothing to say.
+    private func openNote(uses: [String: [LabUse]], open: @escaping (String) -> Void)
+        async throws -> (live: LiveAccessibilityTree, tearDown: () -> Void) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-uses-\(UUID().uuidString)", isDirectory: true)
+            .resolvingSymlinksInPath()
+        let note = root.appendingPathComponent("knowledge-base/people/alex.md")
+        try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "# Alex\n\nLeads the demo.\n".write(to: note, atomically: true, encoding: .utf8)
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: RuleBasedRunner()))
+        state.knowledgeBaseService.load()
+        await state.knowledgeBaseService.reparseAndWait()
+        state.knowledgeBaseService.selectedPath = "knowledge-base/people/alex.md"
+        let live = await LiveAccessibilityTree(KnowledgeBaseView(labUses: uses, openLabThread: open)
+            .environmentObject(state)
+            .environmentObject(state.vaultUndo)
+            .environmentObject(state.knowledgeBaseService)
+            .environmentObject(state.knowledgeBaseWriterBox))
+        return (live, { live.close(); try? FileManager.default.removeItem(at: root) })
+    }
+
+    @Test("a note names the Lab threads that use it, in the order given, and each opens")
+    func usedInTheLab() async throws {
+        var opened: [String] = []
+        let page = try await openNote(uses: ["knowledge-base/people/alex.md": Self.uses]) { opened.append($0) }
+        defer { page.tearDown() }
+        let nodes = await page.live.elements(until: { $0.shows(LabListCopy.usedInTheLab) })
+        let words = try #require(nodes.firstIndex {
+            $0.label == LabListCopy.usedInTheLab || $0.value == LabListCopy.usedInTheLab })
+        let first = try #require(nodes.firstIndex { $0.label == "Open What a refresh saves" })
+        let second = try #require(nodes.firstIndex { $0.label == "Open Keeping cached summaries honest" })
+        #expect(words < first && first < second)
+        #expect(await page.live.press("Open Keeping cached summaries honest"))
+        #expect(await page.live.press("Open What a refresh saves"))
+        #expect(try await WindowEvents.wait { opened.count == 2 })
+        #expect(opened == ["summary-drift", "refresh-savings"])
+    }
+
+    @Test("a note no thread uses has no Lab line")
+    func notUsedInTheLab() async throws {
+        let page = try await openNote(uses: ["knowledge-base/people/priya.md": Self.uses]) { _ in }
+        defer { page.tearDown() }
+        let nodes = await page.live.elements(until: { $0.shows("Open in Obsidian") })
+        #expect(nodes.shows("Open in Obsidian"))
+        #expect(!nodes.shows(LabListCopy.usedInTheLab))
+    }
+
+    @Test("long thread names wrap inside the page")
+    func labUsesWrap() {
+        let long = (1...4).map { LabUse(slug: "t\($0)", title: "A thread with a long name about cached summaries \($0)") }
+        let narrow = CGSize(width: 300, height: 400)
+        let one = LayoutHarness.size(of: KBEditorView.labUsesView([Self.uses[0]]) { _ in }, proposing: narrow)
+        let many = LayoutHarness.size(of: KBEditorView.labUsesView(long) { _ in }, proposing: narrow)
+        #expect(many.width <= 300.5)
+        #expect(many.height > one.height * 2)
+    }
+
     // MARK: - Comments to Scout
 
     @Test("open comments to Scout are listed in reading order; marker text in code isn't one")

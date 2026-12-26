@@ -1,0 +1,17 @@
+{
+  "notes": {
+    "knowledge-base/topics/regeneration-cost-notes.md": [
+      {
+        "slug": "summary-drift",
+        "title": "Keeping cached summaries honest"
+      }
+    ],
+    "knowledge-base/topics/summary-drift-notes.md": [
+      {
+        "slug": "summary-drift",
+        "title": "Keeping cached summaries honest"
+      }
+    ]
+  },
+  "schema_version": 1
+}

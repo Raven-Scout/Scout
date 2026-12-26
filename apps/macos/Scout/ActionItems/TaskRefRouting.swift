@@ -67,7 +67,7 @@ extension EnvironmentValues {
 
 /// What the Knowledge Base tab does with a note another tab asked it to open.
 enum KBNoteRequest {
-    enum Outcome: Equatable {
+    nonisolated enum Outcome: Equatable {
         /// The index isn't built yet; try again when the service has loaded.
         case wait
         /// Select this repo-relative path.
@@ -76,8 +76,8 @@ enum KBNoteRequest {
         case fallback
     }
 
-    static func outcome(target: String, state: KnowledgeBaseService.State,
-                        resolve: (String) -> String?) -> Outcome {
+    nonisolated static func outcome(target: String, state: KnowledgeBaseService.State,
+                                    resolve: (String) -> String?) -> Outcome {
         switch state {
         case .idle, .loading: return .wait
         case .loaded:         return resolve(target).map(Outcome.open) ?? .fallback

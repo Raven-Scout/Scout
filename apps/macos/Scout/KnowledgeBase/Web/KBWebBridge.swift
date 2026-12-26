@@ -14,7 +14,7 @@ import WebKit
 /// are queued and delivered in order once it does.
 @MainActor
 final class KBWebBridge: NSObject, ObservableObject {
-    let webView: WKWebView
+    let webView: KBWebView
     /// Called for every message the page posts, with its `type` and body.
     var onMessage: ((String, [String: Any]) -> Void)?
     /// Called for a link the page navigated to by itself (a plain `<a>` the
@@ -40,7 +40,7 @@ final class KBWebBridge: NSObject, ObservableObject {
         config.userContentController = content
         config.websiteDataStore = .nonPersistent()
         config.preferences.isElementFullscreenEnabled = false
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = KBWebView(frame: .zero, configuration: config)
         super.init()
         content.add(WeakMessageHandler(self), name: "scout")
         webView.navigationDelegate = self
@@ -175,8 +175,27 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 /// page) outlives SwiftUI's view updates; owners hold it in `@StateObject`.
 struct KBWebViewHost: NSViewRepresentable {
     let bridge: KBWebBridge
-    func makeNSView(context: Context) -> WKWebView { bridge.webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func makeNSView(context: Context) -> KBWebView { bridge.webView }
+    func updateNSView(_ nsView: KBWebView, context: Context) {
+        nsView.takesKeys = context.environment.isEnabled
+    }
+}
+
+/// A web view that has no keys while the view around it is disabled, as a note covered by
+/// another in the Lab is: a plain `WKWebView` keeps them, and Tab still reaches it.
+final class KBWebView: WKWebView {
+    var takesKeys = true {
+        didSet { if !takesKeys { window?.releaseKeys(from: self) } }
+    }
+    override var acceptsFirstResponder: Bool { takesKeys && super.acceptsFirstResponder }
+    override var canBecomeKeyView: Bool { takesKeys && super.canBecomeKeyView }
+}
+
+extension NSWindow {
+    /// Leaves the keys with no view if `view`, or something in it, has them.
+    func releaseKeys(from view: NSView) {
+        if (firstResponder as? NSView)?.isDescendant(of: view) == true { makeFirstResponder(nil) }
+    }
 }
 
 /// The design system's colours and type scale as CSS custom properties, so

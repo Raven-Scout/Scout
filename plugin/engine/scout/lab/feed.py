@@ -3,6 +3,10 @@
 Four sources, merged newest first: finished study notes, the thread's own finished Lab experiments, answered
 questions, and timeline entries that found something (``research run``, or ``owner`` with a ``**Found:**``
 bullet). Timeline entries tagged ``experiment`` and owner status changes are not results. Reading never writes.
+
+Each item's ``refs`` are the notes behind it, as :mod:`scout.lab.refs` finds them: a study's and an experiment's
+own note; the notes an answered question's text names; the notes a timeline entry's ``Evidence:`` bullet names and
+then those its Found line does. The thread's own front page is never one.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from typing import Any
 from scout.lab import paths
 from scout.lab.model import Thread, TimelineEntry
 from scout.lab.parser import parse_experiment
+from scout.lab.refs import NoteRef, Notes, evidence_names, refs_in
 from scout.lab.studies import PREREG_TYPE, STUDY_TYPE, StudyNote, first_sentence, iso_moment, plain
 
 FEED_LIMIT = 50
@@ -30,6 +35,7 @@ class FeedItem:
     verdict: str | None
     date: str | None
     ref: str | None
+    refs: tuple[NoteRef, ...] = ()
 
     @property
     def key(self) -> str:
@@ -44,6 +50,7 @@ class FeedItem:
             "verdict": self.verdict,
             "date": self.date,
             "ref": self.ref,
+            "refs": [r.as_json() for r in self.refs],
         }
 
 
@@ -64,6 +71,7 @@ class ThreadFeed:
     items: list[FeedItem] = field(default_factory=list)  # every item, sorted; callers cap at FEED_LIMIT
     in_progress: list[RunningItem] = field(default_factory=list)
     private: int = 0  # items and running lines left out as not visible
+    names: dict[str, str] = field(default_factory=dict)  # evidence_names, what build read plain names with
 
 
 def _order(moment: str | None) -> tuple[str, int, str]:
@@ -79,6 +87,18 @@ def _bullet(entry: TimelineEntry, label: str) -> str | None:
         if bullet.startswith(prefix):
             return bullet[len(prefix) :].strip()
     return None
+
+
+def _run_refs(entry: TimelineEntry, links: Notes, names: dict[str, str]) -> list[NoteRef]:
+    """The notes of the entry's ``Evidence:`` bullets (plain or bold), where a bare note name counts, then those
+    of its Found line."""
+    found: list[NoteRef] = []
+    for bullet in entry.bullets:
+        for label in ("Evidence:", "**Evidence:**"):
+            if bullet.startswith(label):
+                found += refs_in(bullet[len(label) :], links, names, bare=True)
+    found += refs_in(_bullet(entry, "Found") or "", links, names)
+    return found
 
 
 def _experiment_note(vault: Path, thread: Thread, eid: str) -> tuple[str, dict[str, Any], str] | None:
@@ -104,8 +124,14 @@ def build(
     timeline: list[TimelineEntry],
     notes: list[StudyNote],
     visible: Callable[[str], bool],
+    links: Notes | None = None,
 ) -> ThreadFeed:
+    """The thread's feed for a reader who sees ``visible`` notes. Items carry ``refs`` only when ``links`` is given,
+    which must answer for the same reader."""
     feed = ThreadFeed()
+    if links is not None:
+        feed.names = evidence_names(thread, links)
+    front = paths.front_page(vault, thread.slug).relative_to(vault).as_posix()
     mine = [n for n in notes if n.thread == thread.slug]
     studies = [n for n in mine if n.type == STUDY_TYPE]
     items: list[FeedItem] = []
@@ -117,9 +143,19 @@ def build(
         feed.private += 1
         return False
 
+    def distinct(found: list[NoteRef]) -> tuple[NoteRef, ...]:
+        return tuple(dict.fromkeys(r for r in found if r.path != front))
+
+    def own(rel: str | None) -> tuple[NoteRef, ...]:
+        ref = None if links is None or rel is None else links.ref(rel)
+        return distinct([] if ref is None else [ref])
+
+    def named(text: str | None) -> tuple[NoteRef, ...]:
+        return distinct([] if links is None or not text else refs_in(text, links, feed.names))
+
     for n in studies:
         if n.status == "done" and shown(n.rel):
-            items.append(FeedItem("study", n.sid, n.title, n.headline, n.verdict, n.date, n.rel))
+            items.append(FeedItem("study", n.sid, n.title, n.headline, n.verdict, n.date, n.rel, own(n.rel)))
         elif n.status == "running" and shown(n.rel):
             running.append(RunningItem("study", n.sid, n.title, n.since, n.rel))
 
@@ -144,7 +180,7 @@ def build(
         if e.status == "done":
             date = iso_moment(fm.get("finished")) or iso_moment(e.when)
             headline = first_sentence(plain(e.note)) if e.note else result
-            items.append(FeedItem("experiment", e.eid, e.title, headline, None, date, rel))
+            items.append(FeedItem("experiment", e.eid, e.title, headline, None, date, rel, own(rel)))
         else:
             running.append(
                 RunningItem("experiment", e.eid, e.title, iso_moment(fm.get("started")) or iso_moment(e.when), rel)
@@ -153,7 +189,7 @@ def build(
     for q in thread.answered:
         if q.status == "answered":
             headline = first_sentence(plain(q.note)) if q.note else ""
-            items.append(FeedItem("question", q.qid, q.text, headline, None, iso_moment(q.when), None))
+            items.append(FeedItem("question", q.qid, q.text, headline, None, iso_moment(q.when), None, named(q.note)))
 
     for entry in timeline:
         found = _bullet(entry, "Found")
@@ -163,7 +199,8 @@ def build(
         title = first_sentence(plain(did)) if did else entry.tag
         moment = iso_moment(entry.stamp)
         headline = first_sentence(plain(found)) if found else ""
-        items.append(FeedItem("run", moment or entry.stamp, title, headline, None, moment, None))
+        refs = () if links is None else distinct(_run_refs(entry, links, feed.names))
+        items.append(FeedItem("run", moment or entry.stamp, title, headline, None, moment, None, refs))
 
     feed.items = sorted(items, key=lambda i: _order(i.date), reverse=True)
     feed.in_progress = sorted(running, key=lambda r: _order(r.since), reverse=True)

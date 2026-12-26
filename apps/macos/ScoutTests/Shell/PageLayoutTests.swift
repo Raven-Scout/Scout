@@ -45,9 +45,10 @@ struct PageLayoutTests {
                 .environmentObject(state.changesService)
                 .environmentObject(state.changesDecisions))
         case .lab:
-            view = AnyView(LabListView()
+            view = AnyView(LabListView(privacy: state.knowledgeBasePrivacy)
                 .environmentObject(state.labService)
-                .environment(\.openKBNote, StableAction { [state] in state.requestOpenKBNote($0) }))
+                .environmentObject(state.knowledgeBaseService)
+                .environmentObject(state.knowledgeBaseWriterBox))
         case .knowledgeBase:
             view = AnyView(KnowledgeBaseView()
                 .environmentObject(state.knowledgeBaseService)

@@ -1,6 +1,7 @@
 """``scoutctl lab list --json`` and ``lab show --json`` are a contract with the macOS app.
 
-``tests/fixtures/contract/lab-list.json`` and ``lab-thread.json`` are the canonical copies. Set
+``lab uses --json`` is too. ``tests/fixtures/contract/lab-list.json``, ``lab-thread.json`` and ``lab-uses.json``
+are the canonical copies. Set
 ``SCOUT_REGEN_CONTRACT=1`` to rewrite them from the checked-in fixture thread; never edit them by hand."""
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scout.lab import parser, paths, summary
+from tests.unit.test_lab_summary import add_evidence_notes
 
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 # Read at import: tests/conftest.py scrubs SCOUT_* from the environment before each test runs.
@@ -19,6 +21,7 @@ REGEN = os.environ.get("SCOUT_REGEN_CONTRACT") == "1"
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 CANONICAL_LIST = FIXTURES / "contract" / "lab-list.json"
 CANONICAL_THREAD = FIXTURES / "contract" / "lab-thread.json"
+CANONICAL_USES = FIXTURES / "contract" / "lab-uses.json"
 # The fixture thread's files a delegate sees: the front page and both (normal) experiment notes.
 SEEN = (
     "knowledge-base/lab/summary-drift/summary-drift.md",
@@ -38,6 +41,7 @@ def _vault(root: Path) -> Path:
 
     shutil.copytree(FIXTURES / "lab" / "summary-drift", paths.thread_dir(root, "summary-drift"))
     shutil.copytree(FIXTURES / "lab-projects", root / "knowledge-base" / "projects")
+    add_evidence_notes(root)
     thread = parser.load_thread(root, "summary-drift")
     [q3] = [q for q in thread.open if q.qid == "Q3"]
     for c in q3.comments:
@@ -69,11 +73,18 @@ def test_lab_thread_contract(tmp_path: Path) -> None:
     _check_or_regen(CANONICAL_THREAD, _text(doc))
 
 
+def test_lab_uses_contract(tmp_path: Path) -> None:
+    doc = summary.lab_uses(_vault(tmp_path), full=True)
+    assert doc["schema_version"] == 1 and len(doc["notes"]) == 2
+    _check_or_regen(CANONICAL_USES, _text(doc))
+
+
 def test_contract_carries_no_absolute_paths(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     docs = (
         summary.lab_list(vault, {"knowledge-base/lab/summary-drift/summary-drift.md": "normal"}, full=False, now=NOW),
         summary.lab_thread(vault, "summary-drift", now=NOW),
+        summary.lab_uses(vault, full=True),
     )
     for doc in docs:
         text = json.dumps(doc)
