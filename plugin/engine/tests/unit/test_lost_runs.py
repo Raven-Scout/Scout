@@ -1,13 +1,17 @@
 """Runs that died partway get the ledger row they couldn't write (#1181; scout/lost_runs.py), and only those.
 
-The vaults are temporary, the clock is given, and no process is started: a dead PID is one far above any real one.
+The vaults are temporary and the clock is given. One test starts a process; elsewhere a dead PID
+is one far above any real one.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -265,6 +269,38 @@ def test_a_session_that_outlives_its_runner_is_waited_for(vault: Path, monkeypat
     assert _settle(vault, NOW + 5 * MIN) == [RUN]  # nothing else changed, and it was looked at again
 
 
+def test_a_session_in_its_own_process_group_is_waited_for(vault: Path) -> None:
+    """``agent-runtime exec`` starts the CLI in a session of its own, which outlives a runner killed with its whole
+    group. Real processes: the parent below is exec's own code, and dies as a killed runner does."""
+    code = (
+        "import os, sys; from pathlib import Path; from scout.agent_runtimes import exec as e; "
+        "from scout.agent_runtimes.base import Launch; "
+        "e.run_with_timeout(Launch(argv=('/bin/sleep', '60')), dict(os.environ), timeout_s=60, runtime_name='Q', "
+        "on_start=e._record_group(Path(sys.argv[1])))"
+    )
+    env = {**os.environ, "SCOUT_RUN_ID": RUN}
+    parent = subprocess.Popen([sys.executable, "-c", code, str(vault)], env=env, start_new_session=True)
+    path = vault / ".scout-logs" / "run-events.jsonl"
+    end = time.monotonic() + 30
+    while not path.exists() or '"end"' not in path.read_text(encoding="utf-8"):
+        assert time.monotonic() < end, "the session's group was never recorded"
+        time.sleep(0.05)
+    group = json.loads(path.read_text(encoding="utf-8").splitlines()[0])["pgid"]
+    try:
+        os.killpg(parent.pid, signal.SIGKILL)
+        parent.wait()
+        marks = [_ev(SESSION + SEC, "session_group", e, pid=parent.pid, pgid=group) for e in ("start", "end")]
+        _write(vault, "run-events.jsonl", [*_run_events(), *marks])
+        _lock(vault)
+        assert _settle(vault) == [] and _raw_rows(vault) == []
+    finally:
+        os.killpg(group, signal.SIGKILL)
+    while lost_runs._group_alive(group):
+        assert time.monotonic() < end, "the session is still there"
+        time.sleep(0.05)
+    assert _settle(vault, NOW + 5 * MIN) == [RUN]
+
+
 def test_a_run_a_person_stopped_stays_stopped_after_a_restart(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ended = SESSION + 10 * MIN
     _write(vault, "run-events.jsonl", _run_events(_ev(ended, "run", "end", status="failed", exit_code=143)))
@@ -349,10 +385,51 @@ def test_its_spend_counts_for_the_budget_check_without_a_pause(tmp_path: Path, v
     assert run_cost.lost_run_cap(vault, RUN, cap=3.5) == 1.0  # never less than a retry needs
 
 
+def _runner_script(vault: Path, cap: str = "5.00") -> None:
+    (vault / "run-scout.sh").write_text(
+        f'claude \\\n    --max-budget-usd {cap} \\\n    -p "$PROMPT"\n', encoding="utf-8"
+    )
+
+
+def test_a_spend_nobody_can_read_counts_as_the_runs_cap(vault: Path) -> None:
+    """Three such runs in a row must not each start with a full budget the check never sees."""
+    from scout.scripts import budget_check
+
+    _write(vault, "run-events.jsonl", _run_events())
+    _lock(vault)
+    _runner_script(vault)
+    assert _settle(vault) == [RUN]
+    (row,) = _tracker(vault)
+    assert (row["budget_spent"], row["budget_cap"], row["cost_source"]) == (5.0, 5.0, "cap")
+    assert "exit_code" not in row
+    config = budget_check.load_config(vault / "scout-config.yaml")
+    assert budget_check.window_cost(vault / ".scout-logs" / "usage-tracker.jsonl", config, now=NOW) == 5.0
+    assert run_cost.lost_run_cap(vault, RUN, cap=5.0) == run_cost._retry_floor(5.0)
+
+
+def test_a_runtime_that_reports_tokens_counts_them(vault: Path) -> None:
+    """The daily token ceiling reads them from the row, under the runtime's own name."""
+    from scout.agent_runtimes import registry, run_events
+
+    _write(vault, "run-events.jsonl", _run_events())
+    _lock(vault)
+    _runner_script(vault)
+    _log(vault, "=== agent runtime: antigravity ===")
+    name = f"scout-{MODE}-{SESSION.astimezone():%Y%m%d-%H%M}"
+    events = (Path(__file__).parents[1] / "fixtures" / "agy" / "stream-json-run.jsonl").read_text(encoding="utf-8")
+    (vault / ".scout-logs" / f"{name}.events.jsonl").write_text(events, encoding="utf-8")
+    expected = run_events.summarize_run(registry.get("antigravity"), vault, name)
+    assert expected is not None and expected.tokens
+    assert _settle(vault) == [RUN]
+    (row,) = _tracker(vault)
+    assert (row["agent_runtime"], row["tokens"], row["budget_spent"]) == ("antigravity", expected.tokens, 0.0)
+
+
 def test_a_local_models_run_costs_nothing(tmp_path: Path, vault: Path) -> None:
     _write(vault, "run-events.jsonl", _run_events())
     _lock(vault)
     _log(vault, "=== agent runtime: claude-code-local ===")
+    _runner_script(vault)
     _transcript(tmp_path, vault, usd=3.25)
     assert _settle(vault) == [RUN] and _tracker(vault) == []
 

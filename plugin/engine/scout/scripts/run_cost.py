@@ -58,6 +58,7 @@ from scout.hooks.session_tokens import _compute_cost_usd
 from scout.scripts import budget_check
 
 COST_SOURCE_TRANSCRIPT = "transcript"
+COST_SOURCE_CAP = "cap"  # a run that died, whose cost nobody could read: counted as its whole cap
 TRACKER_FILENAME = "usage-tracker.jsonl"
 SOURCE_ATTEMPT = "attempt"
 
@@ -648,12 +649,16 @@ def record_attempt(
 # ----- a run that died partway (#1181; scout.lost_runs) -------------------
 
 
-def _lost_run_name(vault: Path, run_type: str, *, started: datetime, home: Path | None) -> str | None:
-    """The ``--name`` a dead run's session had, which the runner alone knew: ``<instance>-<mode>-<YYYYmmdd-HHMM>`` in
-    this computer's time, stamped in the minutes before ``started``. Read off the transcripts' titles; None when no
-    transcript carries such a name."""
+def _lost_run_endings(run_type: str, started: datetime) -> tuple[str, ...]:
+    """How the ``--name`` a dead run's session had ends, which the runner alone knew whole:
+    ``<instance>-<mode>-<YYYYmmdd-HHMM>`` in this computer's time, stamped in the minutes before ``started``."""
     minutes = (started.astimezone() - timedelta(minutes=n) for n in range(6))
-    endings = tuple(f"-{run_type}-{at:%Y%m%d-%H%M}" for at in minutes)
+    return tuple(f"-{run_type}-{at:%Y%m%d-%H%M}" for at in minutes)
+
+
+def _lost_run_name(vault: Path, run_type: str, *, started: datetime, home: Path | None) -> str | None:
+    """That name, read off the transcripts' titles; None when no transcript that can be read carries one."""
+    endings = _lost_run_endings(run_type, started)
     floor = started.timestamp() - 60
     for d in transcript_dirs(vault, projects_dir(home)):
         for path in d.glob("*.jsonl"):
@@ -675,31 +680,72 @@ def record_lost(
     ended: datetime,
     run_id: str,
     vault: Path,
+    cap: float,
     model: str | None = None,
+    runtime: AgentRuntime | None = None,
     home: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Append the runner's row for a run whose runner died before it could, or None when nothing says what it cost.
+    """Append the runner's row for a run whose runner died before it could; None when its cost and its cap are both
+    unknown.
 
-    The row is as :func:`record`'s, at the time the run died, with its ``run_id`` and without the two values nobody
-    knows: its cap, and its exit code. The budget check backs off after a failed exit, and this run did not fail at
-    anything a pause would help.
+    The row is as :func:`record`'s, at the time the run died, with its ``run_id`` and without its exit code, which
+    nobody knows: the budget check backs off after a failed exit, and this run did not fail at anything a pause would
+    help. When no transcript says what it cost, it counts as ``cap``, the most it could have (``cost_source: "cap"``):
+    left out, a run that dies again and again would start over with a full budget each time and never be seen.
+    ``runtime``: the one the run used when it reports tokens only; the row then comes from its events file.
     """
-    name = _lost_run_name(vault, run_type, started=started, home=home)
-    if name is None:
+    if runtime is not None:
+        row = _lost_events_row(run_type, runtime, started=started, ended=ended, vault=vault, cap=cap, model=model)
+    elif (name := _lost_run_name(vault, run_type, started=started, home=home)) is not None:
+        cost = measure(vault, name, started=started, home=home)
+        row = tracker_row(
+            run_type=run_type, cost=cost, cap=cap, exit_code=0, started=started, now=ended, vault=vault, model=model
+        )
+    elif cap > 0:
+        row = _runner_row(run_type=run_type, spent=cap, cap=cap, exit_code=0, now=ended, vault=vault, model=model)
+        row["run_started"] = _utc(started)
+        row["cost_source"] = COST_SOURCE_CAP
+    else:
         return None
-    cost = measure(vault, name, started=started, home=home)
-    row = tracker_row(
-        run_type=run_type, cost=cost, cap=0, exit_code=0, started=started, now=ended, vault=vault, model=model
-    )
-    del row["budget_cap"], row["exit_code"]
+    del row["exit_code"]
+    if cap <= 0:
+        del row["budget_cap"]
     row["run_id"] = run_id
     _append(paths.logs_dir(vault) / TRACKER_FILENAME, [row])
     return row
 
 
+def _lost_events_row(
+    run_type: str,
+    runtime: AgentRuntime,
+    *,
+    started: datetime,
+    ended: datetime,
+    vault: Path,
+    cap: float,
+    model: str | None,
+) -> dict[str, Any]:
+    """The row of a dead run whose runtime reports tokens only, from the events file it left. With none the row has no
+    tokens, as :func:`record_events`'s."""
+    from scout.agent_runtimes import run_events
+
+    endings = tuple(f"{e}{run_events.EVENTS_SUFFIX}" for e in _lost_run_endings(run_type, started))
+    names = [
+        p.name.removesuffix(run_events.EVENTS_SUFFIX)
+        for p in paths.logs_dir(vault).glob(f"*{run_events.EVENTS_SUFFIX}")
+        if p.name.endswith(endings)
+    ]
+    summary = run_events.summarize_run(runtime, vault, max(names)) if names else None
+    row = events_row(
+        run_type=run_type, summary=summary, cap=cap, exit_code=0, started=started, now=ended, vault=vault, model=model
+    )
+    row["agent_runtime"], row["provider"] = runtime.id, runtime.provider
+    return row
+
+
 def lost_run_cap(vault: Path, run_id: str, *, cap: float) -> float:
     """What a run that continues the dead run ``run_id`` may spend: what that run left of ``cap``, and never less
-    than a retry needs, so that a run cut off near its end can still finish."""
+    than a retry needs, so that a run cut off near its end, or whose cost nobody could read, can still finish."""
     spent = 0.0
     for row in budget_check.iter_tracker_rows(paths.logs_dir(vault) / TRACKER_FILENAME):
         if row.get("run_id") == run_id and row.get("source") == "runner":
@@ -717,6 +763,7 @@ __all__ = [
     "record_events",
     "TokenCount",
     "runtime_keys",
+    "COST_SOURCE_CAP",
     "COST_SOURCE_TRANSCRIPT",
     "EXIT_NO_RETRY",
     "PRICED_BY_CLAUDE",

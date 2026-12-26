@@ -247,7 +247,13 @@ def test_run_takes_its_timeout_from_the_request(tmp_path: Path, monkeypatch: pyt
     seen: list[int] = []
 
     def fake(
-        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+        launch: Launch,
+        env: dict[str, str],
+        *,
+        timeout_s: int,
+        runtime_name: str,
+        events_to: Path | None = None,
+        on_start: object = None,
     ) -> int:
         seen.append(timeout_s)
         return 0

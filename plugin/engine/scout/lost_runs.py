@@ -11,7 +11,8 @@ row is never enough. The run's own events (``run-events.jsonl``) must show that 
 
 - the session lock was left behind. A runner removes it on every exit but a kill or a power cut. It is read where the
   runner left it, or at :data:`DIED_SUFFIX`, where whoever took the lock over put it. It names the runner's PID and
-  its mtime is when the runner took it. The runner's process group must be gone too: a session can outlive its runner;
+  its mtime is when the runner took it. The runner's process group must be gone too, and so must the session's own
+  (``agent-runtime exec`` starts it in one and records it): a session can outlive its runner;
 - the runner's EXIT trap ended the run in the middle of its session (a signal), and the computer started again after
   that. With no restart since, a person stopped it: it is left as it was, and stays so if the computer restarts later.
 
@@ -19,7 +20,8 @@ row is never enough. The run's own events (``run-events.jsonl``) must show that 
 ran (:mod:`scout.run_resume`), as for a run the retry wrapper resumes.
 
 **Its spend** never reached the usage tracker, which the runner writes last. It is written here, before the slot is
-offered again, so the budget check counts it (``run_cost.record_lost``).
+offered again, so the budget check counts it (``run_cost.record_lost``); a spend nobody can read counts as the run's
+whole cap.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ _WATCHER_LAG = timedelta(minutes=4)
 _LOG_HEAD_BYTES = 256 * 1024
 _RUNTIME_LINE = re.compile(r"^=== agent runtime: ([a-z0-9][a-z0-9-]{0,40}) ===$", re.MULTILINE)
 _MODEL_LINE = re.compile(r"^=== model: ([a-z0-9][a-z0-9.-]{0,80}) ===$", re.MULTILINE)
+_CAP_ARG = re.compile(r"--max-budget-usd (\d+(?:\.\d+)?)(?=\s)")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 
 
@@ -81,6 +84,7 @@ class Run:
     last: datetime  # its last event before any EXIT trap's
     trapped: datetime | None  # when its EXIT trap ended it
     resumed: bool
+    groups: tuple[int, ...] = ()  # the process groups its sessions led (run_steps.SESSION_GROUP)
 
 
 @dataclass(frozen=True)
@@ -203,7 +207,13 @@ def _unended(rid: str, rows: list[tuple[datetime, Mapping[str, Any]]]) -> Run | 
         last=last,
         trapped=trapped,
         resumed=any(r.get("step") == run_resume.RESUME_STEP and r.get("action") == "resume" for _, r in rows),
+        groups=tuple({g for _, r in rows if (g := _group_of(r)) is not None}),
     )
+
+
+def _group_of(row: Mapping[str, Any]) -> int | None:
+    pgid = row.get("pgid") if row.get("step") == run_steps.SESSION_GROUP else None
+    return pgid if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1 else None
 
 
 def judge(
@@ -235,7 +245,7 @@ def judge(
         if lock is None:
             continue
         restarted = boot is not None and boot > run.last
-        if not restarted and _group_alive(run.pid):
+        if not restarted and any(_group_alive(g) for g in (run.pid, *run.groups)):
             waiting = True
             continue
         ended = max(lock.died_by, run.last)
@@ -443,15 +453,34 @@ def _record_spend(vault: Path, lost: Lost, *, runtime: str | None, model: str | 
     from scout.agent_runtimes import registry
     from scout.scripts import run_cost
 
-    if runtime not in (None, registry.BUILTIN_DEFAULT):
-        return  # billed to nobody (a local model), or reported in tokens only
     assert lost.run.session is not None
     try:
+        adapter = None if runtime in (None, registry.BUILTIN_DEFAULT) else registry.get(runtime)
+        if adapter is not None and not getattr(adapter, "keeps_events", False):
+            return  # a local model: billed to nobody
         run_cost.record_lost(
-            lost.run.mode, started=lost.run.session, ended=lost.ended, run_id=lost.run.run_id, vault=vault, model=model
+            lost.run.mode,
+            started=lost.run.session,
+            ended=lost.ended,
+            run_id=lost.run.run_id,
+            vault=vault,
+            model=model,
+            cap=_cap(vault, lost.run.runner),
+            runtime=adapter,
         )
     except Exception as exc:  # noqa: BLE001 - a spend that can't be read must not keep the run from being settled
         print(f"scout: lost runs: spend not recorded: {type(exc).__name__}", file=sys.stderr)
+
+
+def _cap(vault: Path, runner: str | None) -> float:
+    """The runs' cap, from the runner script that passes it to every session. 0 when it can't be read."""
+    if runner is None:
+        return 0.0
+    try:
+        text = (vault / f"run-{runner}.sh").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0.0
+    return max((float(c) for c in _CAP_ARG.findall(text)), default=0.0)
 
 
 def _iso(at: datetime) -> str:
