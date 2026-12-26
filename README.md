@@ -488,6 +488,7 @@ and Calendar, so most people shouldn't. For anything else, start with `scoutctl 
 <summary><b>Do I need Obsidian?</b></summary>
 
 No. The knowledge base is plain Markdown with `[[wikilinks]]`. Obsidian gives you a graph view, but any editor works.
+If you already have notes there, `scoutctl kb import <folder>` [copies them in](docs/importing-notes.md).
 </details>
 
 <details>

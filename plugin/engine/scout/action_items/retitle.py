@@ -647,8 +647,10 @@ def _head(vault: Path) -> str | None:
     return out.stdout.strip() or None if out.returncode == 0 else None
 
 
-def git_safe_commit(vault: Path, message: str, rel_paths: list[str]) -> str:
+def git_safe_commit(vault: Path, message: str, rel_paths: list[str], *, lint_override: str | None = None) -> str:
     """Commit ``rel_paths`` with the vault's own helper; the new HEAD, or ``RetitleError`` when none landed.
+
+    ``lint_override`` is the reason logged for passing the size and line checks (never the privacy ones).
 
     Success is HEAD moving, not the helper's words: it reports ``committed
     <sha>`` on stderr, and an exit code alone can't say whether a commit
@@ -657,8 +659,9 @@ def git_safe_commit(vault: Path, message: str, rel_paths: list[str]) -> str:
     :class:`CommitTimedOut`); the caller then reads HEAD.
     """
     before = _head(vault)
+    override = ["--lint-override", lint_override] if lint_override else []
     proc = subprocess.Popen(
-        [str(vault / COMMIT_HELPER), message, *rel_paths],
+        [str(vault / COMMIT_HELPER), *override, message, *rel_paths],
         cwd=vault,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
