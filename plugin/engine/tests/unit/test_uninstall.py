@@ -292,8 +292,11 @@ def test_a_job_that_only_shares_the_prefix_is_left_to_the_person(home: Path, mac
         machine.loaded.add(label)
         return agents / f"{label}.plist"
 
-    theirs = [job("com.scout.troop", "/usr/local/bin/troop"), job("com.scout.camp", f"{home}/Scout-camp/run.sh")]
-    ours = job("com.scout.mine", "/bin/sh", "-c", f"cd {home}/Scout && ./x.sh")
+    theirs = [
+        job("com.scout.troop", "/usr/local/bin/troop"),
+        job("com.scout.camp", "/usr/bin/rsync", f"{home}/Scout", "/Volumes/Backup"),
+    ]
+    ours = job("com.scout.mine", "/bin/sh", "-c", f"{home}/.local/bin/scoutctl health >> /tmp/x")
     plan = _plan(home, machine, "Darwin")
     assert [any(label in b for b in plan.by_hand) for label in ("com.scout.troop", "com.scout.camp")] == [True, True]
     assert uninstall.carry_out(plan, say=lambda _s: None) is None

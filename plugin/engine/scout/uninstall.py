@@ -360,7 +360,8 @@ def plan(
     pointer = engine_pointer.read_pointer(home=home)
     shim = install_scoutctl_shim.shim_dir(home) / install_scoutctl_shim.SHIM_NAME
     share = home / ".local" / "share" / "scout"
-    places = [share, shim, *_vaults(home, [])]
+    # Not the vault: a person's own job may well back it up, and it stays anyway.
+    places = [share, shim]
     if pointer is not None and pointer.engine_root:
         places.append(Path(pointer.engine_root))
     named = _launchd_jobs(home, run, places) if mac else []
