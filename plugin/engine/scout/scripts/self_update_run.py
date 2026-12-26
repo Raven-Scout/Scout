@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import events, paths, plural, safe_write
+from scout.config_text import is_utf8
 from scout.scripts.engine_pointer import EnginePointer
 from scout.scripts.self_update import ReleaseStatus, UpdateStatus, _semver_tuple, release_status
 from scout.update_outcomes import UpdateOutcome
@@ -442,6 +443,9 @@ def run_update(deps: Deps, *, scheduled: bool, dry_run: bool = False, force: boo
             if backoff is not None:
                 deps.say(f"not now: {backoff}")
                 return Attempt(row=None, reason=backoff, settled=True)
+        if not is_utf8(paths.config_path(deps.vault)):
+            # The doctor only warns about it, but the new engine's `bootstrap auto` refuses such a file.
+            raise att.stop("held", "check", "scout-config.yaml isn't valid UTF-8; save the file as UTF-8")
         sidecars = deps.blocking_sidecars()
         if sidecars:
             raise att.stop(

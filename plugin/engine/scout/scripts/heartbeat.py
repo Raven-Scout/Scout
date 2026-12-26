@@ -40,6 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scout import events, paths, safe_write
+from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides, section_keys
 from scout.typed_config import BY_KEY, bool_default, int_default
 
@@ -145,7 +146,7 @@ def load_config_with_issues(config_path: Path) -> tuple[HeartbeatConfig, list[st
     if not config_path.exists():
         return HeartbeatConfig(), []
     try:
-        text = config_path.read_text(encoding="utf-8")
+        text = read_config_text(config_path)
     except OSError:
         return HeartbeatConfig(), []
 

@@ -358,15 +358,76 @@ def test_decide_proceeds_once_a_named_reset_has_passed(tmp_path: Path) -> None:
     assert decide(tracker, BudgetConfig(failure_backoff_min=60), now=_now()).exit_code == EXIT_PROCEED
 
 
-def test_decide_waits_for_the_latest_named_reset(tmp_path: Path) -> None:
+def test_decide_waits_for_the_newest_named_reset_not_the_latest(tmp_path: Path) -> None:
+    """Claude Code names the limit that holds when the run hits it. A newer message naming an earlier reset is
+    newer news (the older limit lifted early, or never held this long), and health's ``runs.paused`` already reads
+    the newest failure's reset: the gate must not keep runs paused past what the pause says."""
+    tracker = tmp_path / "tracker.jsonl"
+    later = _now() + timedelta(hours=30)
+    sooner = _now() + timedelta(hours=1)
+    tracker.write_text(
+        _row(_now() - timedelta(hours=4), type="rate_limit", resets_at=_z(later))
+        + _row(_now() - timedelta(hours=1), type="rate_limit", resets_at=_z(sooner))
+    )
+
+    assert f"until {_z(sooner)}" in decide(tracker, BudgetConfig(), now=_now()).reason
+    assert decide(tracker, BudgetConfig(), now=sooner + timedelta(minutes=1)).exit_code == EXIT_PROCEED
+
+
+def test_decide_takes_the_newest_reset_by_time_not_by_place_in_the_file(tmp_path: Path) -> None:
+    """Two runs that end together can write their rows out of order."""
+    tracker = tmp_path / "tracker.jsonl"
+    sooner = _now() + timedelta(hours=1)
+    tracker.write_text(
+        _row(_now() - timedelta(hours=1), type="rate_limit", resets_at=_z(sooner))
+        + _row(_now() - timedelta(hours=4), type="rate_limit", resets_at=_z(_now() + timedelta(hours=30)))
+    )
+
+    assert f"until {_z(sooner)}" in decide(tracker, BudgetConfig(), now=_now()).reason
+
+
+def test_decide_takes_the_row_written_last_when_two_resets_share_a_time(tmp_path: Path) -> None:
+    tracker = tmp_path / "tracker.jsonl"
+    sooner = _now() + timedelta(hours=1)
+    at = _now() - timedelta(hours=1)
+    tracker.write_text(
+        _row(at, type="rate_limit", resets_at=_z(_now() + timedelta(hours=30)))
+        + _row(at, type="rate_limit", resets_at=_z(sooner))
+    )
+
+    assert f"until {_z(sooner)}" in decide(tracker, BudgetConfig(), now=_now()).reason
+
+
+def test_decide_keeps_a_named_reset_when_a_newer_limit_names_none(tmp_path: Path) -> None:
+    """A newer limit message the parser couldn't read says nothing about when the named one lifts."""
     tracker = tmp_path / "tracker.jsonl"
     later = _now() + timedelta(hours=30)
     tracker.write_text(
         _row(_now() - timedelta(hours=4), type="rate_limit", resets_at=_z(later))
-        + _row(_now() - timedelta(hours=1), type="rate_limit", resets_at=_z(_now() + timedelta(hours=1)))
+        + _row(_now() - timedelta(hours=1), type="rate_limit")
     )
 
     assert f"until {_z(later)}" in decide(tracker, BudgetConfig(), now=_now()).reason
+
+
+def test_decide_newest_reset_is_per_runtime(tmp_path: Path) -> None:
+    """Without a runtime every row counts: another runtime's newer, sooner reset must not end Claude's pause."""
+    tracker = tmp_path / "tracker.jsonl"
+    later = _now() + timedelta(hours=30)
+    tracker.write_text(
+        _row(_now() - timedelta(hours=4), type="rate_limit", resets_at=_z(later))
+        + _row(
+            _now() - timedelta(hours=1),
+            type="rate_limit",
+            agent_runtime="agy",
+            resets_at=_z(_now() + timedelta(hours=1)),
+        )
+    )
+
+    decision = decide(tracker, BudgetConfig(), now=_now())
+
+    assert f"until {_z(later)}" in decision.reason
+    assert decision.reason.startswith("Claude usage limit")
 
 
 def test_decide_reads_a_zoneless_resets_at_as_utc(tmp_path: Path) -> None:

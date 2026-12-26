@@ -165,11 +165,12 @@ def test_unreadable_yaml_degrades_to_the_defaults(tmp_path: Path, capsys: pytest
     assert capsys.readouterr().err == ""
 
 
-def test_a_file_that_isnt_utf8_degrades_to_the_defaults(tmp_path: Path) -> None:
-    (tmp_path / "scout-config.yaml").write_bytes(b"budget:\n  window_hours: \xff\xfe\n")
+def test_a_file_that_isnt_utf8_loses_only_the_damaged_value(tmp_path: Path) -> None:
+    (tmp_path / "scout-config.yaml").write_bytes(b"budget:\n  window_hours: \xff\xfe\n  daily_usd: 5\n")
     cfg = tc.load(tmp_path)
-    assert cfg.get_int("budget.window_hours") == 5
-    assert [p.message for p in cfg.problems] == ["can't be read (UnicodeDecodeError); using the defaults"]
+    assert cfg.get_int("budget.window_hours") == 5  # the default
+    assert cfg.get_float("budget.daily_usd") == 5.0  # the owner's, below the bad bytes; the default is 50
+    assert [p.key for p in cfg.problems] == ["budget.window_hours"]
 
 
 def test_a_read_error_isnt_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

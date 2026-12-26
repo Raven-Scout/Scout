@@ -629,7 +629,7 @@ def test_run_health_names_the_line_and_not_the_value(tmp_path: Path) -> None:
         pytest.param(b"a: 1\n", None, id="fine"),
         pytest.param(b"", None, id="empty"),
         pytest.param(b"- a\n", "not a mapping", id="not-a-mapping"),
-        pytest.param(b"\xff\xfe\x00", "UnicodeDecodeError", id="binary"),
+        pytest.param(b"\xff\xfe\x00", "ReaderError", id="binary"),
         pytest.param(b"a: [x\n", "ParserError at line 2", id="syntax-error"),
     ],
 )
