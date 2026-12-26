@@ -23,6 +23,7 @@ from scout.plural import agree, count
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from scout import run_resume
     from scout.agent_runtimes.base import AgentRuntime
     from scout.agent_runtimes.consent import LocalTarget as _LocalTarget
     from scout.repo_sync import AgnesHost
@@ -5825,6 +5826,14 @@ def cli_run_failure_resume(
         exact=found is not None and found.exact,
         enabled=not off,
     )
+    _echo_resume(vault, d, found)
+
+
+def _echo_resume(vault: Path, d: run_resume.Decision, found: run_resume.Commits | None) -> None:
+    """The answer both resume commands print, one `key=value` line each."""
+    from scout import run_resume
+
+    commits = None if found is None else len(found.shas)
     listed = found is not None and d.action is not run_resume.Action.NONE
     typer.echo(f"action={d.action}")
     typer.echo(f"reason={d.reason}")
@@ -5834,6 +5843,26 @@ def cli_run_failure_resume(
     shas = found.shas[: run_resume.MAX_LISTED_COMMITS] if listed and found is not None else ()
     typer.echo(f"shas={' '.join(s[:12] for s in shas)}")
     typer.echo(f"why={d.why}")
+
+
+@run_failure_app.command("resume-lost")
+def cli_run_failure_resume_lost(
+    vault: Path = typer.Option(..., "--vault", help="The vault the run is for."),
+    run: str = typer.Option(..., "--run", help="The run that died, by its id (SCOUT_RESUME_RUN)."),
+    cap: float = typer.Option(0.0, "--cap", help="The run's budget in USD, if it has one."),
+) -> None:
+    """Whether a new session continues a run that died partway from its commits (#1181); see scout/lost_runs.py.
+
+    claude-with-retry.sh calls this before its first attempt; never by hand. Records nothing. Prints the lines
+    `run-failure resume` prints, then `started=` (when that run's session started, epoch seconds) and `cap=` (what is
+    left of its budget, or empty).
+    """
+    from scout import lost_runs
+
+    found = lost_runs.resume(vault, run, cap=cap)
+    _echo_resume(vault, found.decision, found.commits)
+    typer.echo(f"started={found.started}")
+    typer.echo(f"cap={'' if found.cap is None else f'{found.cap:.2f}'}")
 
 
 @run_failure_app.command("resume-record")

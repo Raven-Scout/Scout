@@ -330,6 +330,10 @@ def add(
     state = run_state.run_state(vault)
     if state.holder is not None and state.holder in ancestors(os.getpid()):
         return AddResult(ADD_NOT_QUEUED, "refused: this is part of the run holding the lock, which can't queue a run")
+    if env.get("SCOUT_RESUME_RUN"):
+        # It continues a run that died partway (scout.lost_runs). Started again from here it would start from the top;
+        # as a lost wait, the tick offers its slot again as the same resume.
+        return AddResult(ADD_NOT_QUEUED, "not queued: this run continues one that died, which the schedule tick starts")
     slot = env.get("SCOUT_FORCE_MODE", "")
     since = env.get("SCOUT_QUEUED_SINCE", "")
     requested = int(since) if since.isdigit() and 0 < int(since) <= run_start else run_start

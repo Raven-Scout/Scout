@@ -57,7 +57,15 @@ C4Dynamic
    (`run-outcomes.jsonl`) does: inside the slot's missed window, a slot whose
    run lost the wait for the session lock or the writer lease, or failed before
    a session started (`auth_race`, `org_settings`, `start_timeout`), is offered
-   again 10 minutes after that run ended, twice at most. A missed window also
+   again 10 minutes after that run ended, twice at most. A run whose runner died
+   partway (a restart, a power cut) writes no row, so the tick writes it, as
+   `interrupted`, once the session lock it left behind or a later boot shows that
+   it died (`scout/lost_runs.py`). With no commits it is offered again like the
+   others; with commits it is continued from them once, on what is left of its
+   budget, and never started from the top. If its cost can't be read, it counts
+   as its whole cap. A run you stop is left stopped, except after a force-quit
+   (`kill -9`) or when the computer restarts before the next tick: neither can be
+   told from a crash. A missed window also
    runs past midnight: a 22:00 slot with a 6-hour window stays due until 04:00.
    A window of 24 hours or more does not, or the slot would run at wake and again
    at today's target. A run that happened, Run now included, ends the offers.

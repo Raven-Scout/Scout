@@ -912,7 +912,8 @@ _scout_lock_try() {
                 stale_mode=$(head -n 1 "$LOCK_RUN" 2>/dev/null || true)
                 echo "Session PID $LOCK_PID (${stale_mode:-no run marker}) died without releasing the session lock (a crash, or killed$reused) -- found by $MODE at $(date)" >> "$LOG_DIR/failures.log"
                 rm -f "$LOCK_RUN" "$LOCK_ALIVE"
-                rm -f "$LOCK_FILE"
+                # Kept beside the lock: the schedule tick settles the run that died from it (engine/scout/lost_runs.py).
+                mv -f "$LOCK_FILE" "$LOCK_FILE.died" 2>/dev/null || rm -f "$LOCK_FILE"
             fi
             rm -f "$LOCK_GUARD"
         fi

@@ -257,6 +257,9 @@ class OutcomeRow:
     # commits that attempt had made. False / None when it wasn't resumed, and for rows from older runners.
     resumed: bool = False
     resume_commits: int | None = None
+    # The commits of a run that died partway (failure_class interrupted, #1181; scout.lost_runs, which wrote its row):
+    # the next run of its slot continues from them. None for any other row, and when they couldn't be counted.
+    lost_commits: int | None = None
 
 
 @dataclass(frozen=True)
@@ -421,6 +424,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
         resumed=obj.get("resumed") is True,
         resume_commits=_opt_nonneg(obj.get("resume_commits")) if obj.get("resumed") is True else None,
+        lost_commits=_opt_nonneg(obj.get("lost_commits")),
     )
 
 
@@ -708,12 +712,19 @@ _START_TIMEOUT_FIX = (
     "remove that variable, or turn the watch off: budget.per_runtime.claude-code.session_start_seconds: off "
     "in scout-config.yaml"
 )
-# Failure classes where no session started and nothing needs repair: a streak of only these stays yellow
+# The runner died before it could finish (failure_class interrupted; scout.lost_runs wrote its row).
+_INTERRUPTED_FIX = (
+    "These runs were cut off partway: the computer restarted or lost power, or something ended Scout. Scout tries "
+    "such a run once more by itself while it is still due: from the commits it had made, or from the start when it "
+    "had made none. If it keeps happening, check why the computer restarts while Scout is running"
+)
+# Failure classes where nothing needs repair, most because no session started: a streak of only these stays yellow
 # until it has cost as many runs as a recurring failure does, and its fix says what happened.
 _SELF_CLEARING_FIX = {
     "auth_race": _AUTH_RACE_FIX,
     "org_settings": _ORG_SETTINGS_FIX,
     "start_timeout": _START_TIMEOUT_FIX,
+    "interrupted": _INTERRUPTED_FIX,
 }
 
 # Scout's engine didn't answer when the run failed (failure_class engine_unreachable), so nothing could say why, or
@@ -723,6 +734,9 @@ _ENGINE_UNREACHABLE_FIX = (
     "to try again. Run scoutctl bootstrap doctor, and update or reinstall Scout if that fails too. The run's log says "
     "what Claude Code printed"
 )
+
+# What runs.failed_today says first for these classes, whose log can't: the engine or the runner was gone.
+_NAMED_FIX = {"engine_unreachable": _ENGINE_UNREACHABLE_FIX, "interrupted": _INTERRUPTED_FIX}
 
 _RECURRING_FIX = {
     "engine_unreachable": _ENGINE_UNREACHABLE_FIX,
@@ -894,7 +908,7 @@ def failed_today_finding(
         since=first,
         summary=summary,
         fix=(
-            (f"{_ENGINE_UNREACHABLE_FIX}. " if newest.failure_class == "engine_unreachable" else "")
+            (f"{_NAMED_FIX[newest.failure_class]}. " if newest.failure_class in _NAMED_FIX else "")
             + f"Read the failed run's log{log_hint}. This clears when "
             f"{'that schedule' if len(found) == 1 else 'each schedule'} next finishes a run, or run it again now."
         ),
@@ -996,8 +1010,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             )
         else:
             log_hint = f": .scout-logs/{newest.log}" if newest.log else ""
-            # A streak of sign-in races, or of runs that never got a session (_SELF_CLEARING_FIX), only: nothing
-            # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
+            # A streak of sign-in races, of runs that never got a session or were cut off (_SELF_CLEARING_FIX), only:
+            # nothing to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
             # what it is rather than sending anyone to the doctor.
             races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
             red_at = RECURRING_FAILURE_THRESHOLD if races else 2

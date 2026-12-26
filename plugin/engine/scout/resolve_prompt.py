@@ -60,7 +60,7 @@ STANDARD_COMMANDS: tuple[str, ...] = (
 )
 # Failure classes that clear by themselves (the app's Problem.softFailureClasses).
 TRANSIENT_CLASSES = frozenset(
-    {"rate_limited", "auth_race", "org_settings", "start_timeout", "network", "git_lock", "lease_held"}
+    {"rate_limited", "auth_race", "org_settings", "start_timeout", "network", "git_lock", "lease_held", "interrupted"}
 )
 _LOG_SCAN_BYTES = 262144
 _REF_RE = r"(?P<ref>(?:refs/[A-Za-z0-9._/-]{1,200})|HEAD|index)"

@@ -52,7 +52,7 @@ nonisolated struct DiagnosticsScrubber: Sendable {
         "on", "off", "inbound", "outbound", "lookup", "owner", "autonomous", "claude-code", "anthropic",
         "briefing", "consolidation", "dreaming", "research", "manual", "ok", "failed", "unknown", "timeout",
         "budget", "oauth_expired", "auth_race", "network", "git_lock", "rate_limited", "enforced", "unavailable", "conflict",
-        "clean", "restored", "unrestored", "error", "unchecked",
+        "clean", "restored", "unrestored", "error", "unchecked", "interrupted",
     ]
     /// Report fields built from allowlists by the engine. The app checks their shape instead of scrubbing them.
     static let structuredKeys: Set<String> = [

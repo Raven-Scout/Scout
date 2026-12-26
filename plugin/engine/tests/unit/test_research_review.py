@@ -1366,7 +1366,9 @@ def test_a_reject_killed_beside_an_earlier_accepted_note_is_finished_later(resea
     assert note.read_bytes() == data
     assert reject(research_vault, A).commit
     assert os.listdir(research_vault / FOLDER) == [accepted.name] and accepted.read_bytes() == text
-    assert waiting(research_vault) == [] and git(research_vault, "status", "--porcelain") == ""
+    # .scout-logs, which a real vault ignores, keeps the killed command's session lock (scout.lost_runs reads it).
+    changed = git(research_vault, "status", "--porcelain", "--", ".", ":!.scout-logs")
+    assert waiting(research_vault) == [] and changed == ""
 
 
 @pytest.mark.parametrize("step", DECIDE)

@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, jsonl_log, paths, run_queue, run_state, run_steps, safe_write
+from scout import events, jsonl_log, lost_runs, paths, run_queue, run_state, run_steps, safe_write
 from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
@@ -118,6 +118,9 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 # session, or that only a person can unblock (an expired login, the gates, the sandbox), is not
 # offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
 # first attempt had a session, and a new run would start from the top and redo those commits.
+# A run whose runner died partway (a restart, a power cut; #1181) wrote no row: scout.lost_runs writes it, `failed` as
+# `interrupted`, at the start of the tick. It is offered again once it died: one with no commits as a run that did not
+# happen, one with commits only as a run that continues from them (``lost_runs.resume_target``), once.
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
@@ -195,6 +198,7 @@ class SlotCandidate:
     target: _dt.datetime  # tz-aware: today's target, or yesterday's while its missed window is open
     last_fire: _dt.datetime | None  # tz-aware; None if never fired
     attempt: int = 1  # 2 or 3 when the slot already fired for this target and is offered again
+    resumes: str | None = None  # the run that died partway which this one continues from its commits (#1181)
 
 
 @dataclass(frozen=True)
@@ -481,6 +485,7 @@ class Reoffer:
 
     attempt: int | None  # 2 or 3 to offer it now; None to leave it
     why: str
+    resumes: str | None = None  # the run id this offer continues (SlotCandidate.resumes)
 
 
 def _clears_at(
@@ -498,6 +503,9 @@ def _clears_at(
         return None
     if row.outcome in REOFFER_SKIPS or (row.outcome == "failed" and row.failure_class in REOFFER_FAILURES):
         return row.finished_at + REOFFER_GAP
+    if row.outcome == "failed" and row.failure_class == lost_runs.FAILURE_CLASS:
+        # Commits that couldn't be counted may be there, and a run from the top would redo them.
+        return None if row.lost_commits is None else row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
         return None
     # A check that crashed (check_failed) waits as a recent failure does.
@@ -515,6 +523,8 @@ def _ended_as(row: OutcomeRow) -> str:
     """How ``row`` ended, in the ledger's words."""
     if row.outcome == "failed" and row.failure_class:
         resumed = ", after it was resumed from its commits" if row.resumed else ""
+        if not resumed and row.failure_class == lost_runs.FAILURE_CLASS and row.lost_commits is None:
+            resumed = ", with commits that couldn't be counted"
         return f"failed ({row.failure_class}{resumed})"
     return row.outcome
 
@@ -665,6 +675,7 @@ def _next_attempt(
     queued_slots: Callable[[], frozenset[str]] = frozenset,
     killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
     spawned: Callable[[], Iterable[str]] = tuple,
+    can_resume: Callable[[], bool] = lambda: False,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
 
@@ -683,6 +694,10 @@ def _next_attempt(
     slot's rows since ``target``): a run killed while it waited is offered again as one that did not happen.
     ``spawned`` gives the run ids of the slot's spawns since ``target``: those that left no row count toward
     ``REOFFER_MAX`` with the rows, so a killed run and the rows after it share the cap.
+
+    When one of the slot's runs since ``target`` died after its first commit, the offer continues that run
+    (``Reoffer.resumes``) whatever ended the attempts since, and is made only while ``can_resume`` says the runner
+    would: started from the top it would redo those commits.
     """
     mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
     capped = Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
@@ -694,6 +709,14 @@ def _next_attempt(
         unnamed = sum(1 for _, r in mine if r.run_id is None)
         rowless = sum(1 for rid in spawned() if rid not in named)
         return rowed + max(0, rowless - unnamed)
+
+    def offer(attempt: int, why: str) -> Reoffer:
+        dead = lost_runs.resume_target(r for _, r in mine)
+        if dead is None:
+            return Reoffer(attempt, why)
+        if not can_resume():
+            return Reoffer(None, f"{why}; it made commits, and resuming is off or this vault's runner can't")
+        return Reoffer(attempt, f"{why}; it continues from its commits", resumes=dead.run_id)
 
     def unended(why: str, earlier: int) -> Reoffer:
         # The latest fire has no row. ``earlier`` fires for this target ended with one, each of them cleared.
@@ -707,7 +730,7 @@ def _next_attempt(
         clears = max(dead.at, fired) + REOFFER_GAP
         if now < clears:
             return Reoffer(None, f"{ended}; offered again from {_clock(clears, now)}")
-        return Reoffer(fires + 1, ended)
+        return offer(fires + 1, ended)
 
     # A `queued` row is not how a run ended: the run queue starts that run again, and its own row says (#936).
     # One that is the slot's newest row with no live queue entry behind it (the tick died between the queue's write
@@ -741,7 +764,7 @@ def _next_attempt(
     ended = f"its run ended {_ended_as(last)} at {_clock(last.finished_at, now)}"
     if last_clears is not None and now < last_clears:
         return Reoffer(None, f"{ended}; offered again from {_clock(last_clears, now)}")
-    return Reoffer(fires + 1, ended)
+    return offer(fires + 1, ended)
 
 
 def _compute_due_slots(
@@ -755,6 +778,7 @@ def _compute_due_slots(
     queued_slots: Callable[[], frozenset[str]] | None = None,
     run_events: Callable[[], list[dict[str, Any]]] | None = None,
     busy: Callable[[], bool] | None = None,
+    can_resume: Callable[[], bool] = lambda: False,
 ) -> list[SlotCandidate]:
     """Return slots whose target has passed and that are not blocked by a cooldown.
 
@@ -851,12 +875,20 @@ def _compute_due_slots(
                 queued_slots=read_queued,
                 killed=killed_for(key, target, prev_fire),
                 spawned=spawned_for(key, target),
+                can_resume=can_resume,
             )
             if reoffer.attempt is None:
                 note(key, f"{fired}: {reoffer.why}")
                 continue
             candidates.append(
-                SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire, attempt=reoffer.attempt)
+                SlotCandidate(
+                    slot_key=key,
+                    slot=slot,
+                    target=target,
+                    last_fire=prev_fire,
+                    attempt=reoffer.attempt,
+                    resumes=reoffer.resumes,
+                )
             )
             note(key, f"offered again: {reoffer.why}")
             continue
@@ -1391,6 +1423,7 @@ def _spawn_runner(
     trigger: str | None = None,
     run_id: str | None = None,
     recorded_spawn: bool = False,
+    resumes: str | None = None,
 ) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
 
@@ -1426,6 +1459,7 @@ def _spawn_runner(
         trigger=trigger,
         run_id=run_id,
         recorded_spawn=recorded_spawn,
+        resumes=resumes,
     )
 
 
@@ -1439,6 +1473,7 @@ def _spawn(
     run_id: str | None = None,
     base_env: Mapping[str, str] | None = None,
     recorded_spawn: bool = False,
+    resumes: str | None = None,
 ) -> int:
     """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID.
 
@@ -1451,6 +1486,8 @@ def _spawn(
     ``UnrecordedSpawn`` is raised instead. A slot offered again is (#919): the next tick counts it, and
     knows it is not the killed run before it, only from that event. On a full disk the fire's own record in
     the usage tracker is lost too, and the slot would otherwise be started on every tick.
+
+    ``resumes`` is the run that died partway which this one continues (``lost_runs.RESUME_ENV``; #1181).
     """
     from scout.schedule import check_runner
 
@@ -1466,6 +1503,9 @@ def _spawn(
     rid = run_id if run_id is not None and run_ids.valid(run_id) else run_ids.mint()
     env[run_ids.ENV] = rid
     env[run_ids.FRESH_ENV] = "1"
+    env.pop(lost_runs.RESUME_ENV, None)  # never one the tick itself was started with
+    if resumes is not None:
+        env[lost_runs.RESUME_ENV] = resumes
     with run_steps.step(vault, "spawn", run_id=rid, mode=mode) as recorded:
         if recorded_spawn and not recorded:
             raise UnrecordedSpawn(f"{where}: its spawn could not be written to {run_steps.FILENAME}; not started")
@@ -1960,6 +2000,23 @@ def _evaluate_triggers(*, vault: Path, log_dir: Path) -> None:
         )
 
 
+def _settle_lost_runs(*, vault: Path, log_dir: Path) -> None:
+    """Write the ledger rows of runs that died partway (:mod:`scout.lost_runs`), so this tick can offer their slots
+    again. Outside a run only, as the other owner steps. Never raises; a failure is an event."""
+    if _in_a_run():
+        return
+    try:
+        for run_id in lost_runs.settle(vault):
+            _emit_event(log_dir, kind="run.interrupted", source="cli:schedule_tick", payload={"run_id": run_id})
+    except Exception as exc:  # noqa: BLE001 - a run that can't be settled must not stop the schedule
+        _emit_event(
+            log_dir,
+            kind="run.settle_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 def _do_tick(
     *,
     vault: Path,
@@ -1969,6 +2026,8 @@ def _do_tick(
     started_at: float,
     gap: AsleepGap | None = None,
 ) -> Event:
+    # Before anything can start a runner, which would take a dead run's lock over.
+    _settle_lost_runs(vault=vault, log_dir=log_dir)
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
@@ -1990,6 +2049,7 @@ def _do_tick(
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
         busy=busy,
+        can_resume=lambda: lost_runs.can_resume(vault),
     )
     cand_index = candidates_by_key(candidates)
     asleep_already = _read_asleep_skips(state_dir)
@@ -2037,10 +2097,11 @@ def _do_tick(
         slot = schedule[key]
         target = cand_index[key].target
         attempt = cand_index[key].attempt
+        resumes = cand_index[key].resumes
         run_id = run_ids.mint()
         try:
             # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
-            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1)
+            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1, resumes=resumes)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
@@ -2094,6 +2155,8 @@ def _do_tick(
                 "run_id": run_id,
                 # Only when the slot is offered again: its earlier run for this target did not happen.
                 **({"attempt": attempt} if attempt > 1 else {}),
+                # Only when it continues a run that died after its first commit.
+                **({"resumes": resumes} if resumes is not None else {}),
             },
         )
         result.fired.append(key)
@@ -2529,6 +2592,7 @@ def explain() -> str:
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
         busy=busy,
+        can_resume=lambda: lost_runs.can_resume(vault),
     )
     cand_index = candidates_by_key(candidates)
     kept, asleep = _asleep_skips(

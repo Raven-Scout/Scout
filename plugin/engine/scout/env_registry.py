@@ -763,6 +763,21 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
     _v(
+        "SCOUT_RESUME_RUN",
+        (
+            "The id of a run that died partway, which this run continues from its commits (#1181; "
+            "scout/lost_runs.py). The schedule tick sets it; the retry wrapper reads it, and drops it before any "
+            "session."
+        ),
+        default="unset (the run starts from the top)",
+        set_by=("engine",),
+        where=(
+            "engine/scout/lost_runs.py",
+            "engine/scout/run_queue.py",
+            "templates/scripts/claude-with-retry.sh.tmpl",
+        ),
+    ),
+    _v(
         "SCOUT_RETRY_RESUME",
         (
             "`0` stops the retry wrapper resuming a run that failed after its first commit (#937; scout/run_resume.py):"

@@ -1,0 +1,1 @@
+- **A run that a restart cut off says so.** The run shows "Cut off partway" as a warning, with what Scout does next.

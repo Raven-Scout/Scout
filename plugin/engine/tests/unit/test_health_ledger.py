@@ -643,3 +643,24 @@ def test_failures_older_than_two_days_do_not_recur(tmp_path):
         ],
     )
     assert health.evaluate(v, now=NOW).severity == "green"
+
+
+def test_runs_cut_off_partway_say_so_and_stay_yellow_until_three(tmp_path):
+    """#1181: scout.lost_runs writes the row of a run that a restart ended. Nothing to repair in Scout."""
+    v = _vault(tmp_path)
+    rows = [
+        _row(NOW - timedelta(hours=9 - n), code=1, klass="interrupted", lost_commits=n, slot=f"s{n}") for n in range(3)
+    ]
+    for count, severity in ((1, "yellow"), (2, "yellow"), (3, "red")):
+        _ledger(v, rows[:count])
+        report = health.evaluate(v, now=NOW)
+        finding = next(f for f in report.findings if f.id == "runs.failing")
+        assert finding.severity == severity
+        assert "cut off partway" in finding.fix and "tries such a run once more" in finding.fix
+    assert [r.lost_commits for r in health.read_outcomes(v)] == [0, 1, 2]
+
+
+def test_a_lost_commit_count_that_is_no_count_is_unknown(tmp_path):
+    v = _vault(tmp_path)
+    _ledger(v, [_row(NOW, code=1, klass="interrupted", lost_commits=bad) for bad in (None, -1, "two", True)])
+    assert [r.lost_commits for r in health.read_outcomes(v)] == [None] * 4

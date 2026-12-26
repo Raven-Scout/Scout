@@ -500,3 +500,17 @@ def test_a_run_the_queue_started_counts_its_queue_time_as_its_wait(vault: Path) 
     (row,) = _own_rows(vault)
     assert row["outcome"] == "skipped_redundant"
     assert row["queued_since"] == queued_since
+
+
+def test_the_next_run_keeps_a_dead_runs_lock_as_evidence(vault: Path) -> None:
+    """scout.lost_runs reads who held it, and since when, to tell a run that died from one that lost its row."""
+    holder = _holder(vault, hold_s=1, release=False)
+    _gone(holder)
+    taken = _lock(vault).stat().st_mtime
+
+    result = _run(vault, "run-dreaming.sh.tmpl", SCOUT_LOCK_WAIT_SECS="20")
+
+    assert result.returncode == 0, result.stderr
+    kept = _lock(vault).with_name(_lock(vault).name + ".died")
+    assert kept.read_text(encoding="utf-8").strip() == str(holder) and kept.stat().st_mtime == taken
+    assert not _lock(vault).exists()

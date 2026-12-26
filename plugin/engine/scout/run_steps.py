@@ -36,6 +36,7 @@ FILENAME = "run-events.jsonl"
 MAX_BYTES = 2 * 1024 * 1024  # a run writes ~10 KB: two files hold a few months of runs
 EVENT_START = "start"
 EVENT_END = "end"
+SESSION_GROUP = "session_group"  # a marker from `agent-runtime exec`: `pgid`, the process group the session leads
 
 
 def events_path(vault: Path | None = None) -> Path:

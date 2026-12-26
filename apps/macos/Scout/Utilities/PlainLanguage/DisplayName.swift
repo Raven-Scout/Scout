@@ -337,6 +337,11 @@ nonisolated enum DisplayName {
             title: "Took too long",
             why: "The run reached its time limit and Scout stopped it.",
             fix: "If this keeps happening, give this schedule a longer time limit."),
+        // The run's process died partway; the engine's schedule tick wrote its row (scout/lost_runs.py).
+        "interrupted": PlainExplanation(
+            title: "Cut off partway",
+            why: "This Mac restarted or lost power during the run, or something else ended it before it could finish.",
+            fix: "Scout tries it once more by itself if it is still due, and carries on from what it had saved. If this keeps happening, check why the Mac restarts."),
         "leaseheld": PlainExplanation(
             title: "Another app was writing",
             why: "Another app was writing to the Scout folder, so the run waited.",
