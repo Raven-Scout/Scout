@@ -102,6 +102,7 @@ def _vault(tmp_path: Path) -> Path:
     kb = tmp_path / "knowledge-base"
     (kb / "personal").mkdir(parents=True)
     (kb / "people").mkdir()
+    (tmp_path / "scout-config.yaml").write_text("user: {}\n", encoding="utf-8")  # a scheduled reader's vault
     (kb / "personal" / "task-renew-permit.md").write_text(
         "---\ntype: task\n---\n# Renew\n\nCANARY-PRIV-1 body.\n", encoding="utf-8"
     )
@@ -120,7 +121,7 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _run(vault: Path, *args: str, env: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
-    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
+    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_DATA_DIR": str(vault), **(env or {})})
 
 
 def test_classify_json_owner(vault: Path) -> None:

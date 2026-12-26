@@ -259,7 +259,7 @@ nonisolated struct HealthSummary: Equatable, Sendable {
             fix = "Check \(n == 1 ? "it only feeds" : "they only feed") checks inside your Scout folder, then mark this reviewed. Or have \(n == 1 ? "it" : "them") read through `scoutctl kb files`."
         case "privacy.runner-no-reader":
             title = "\(n) run script\(n == 1 ? "" : "s") in your Scout folder \(n == 1 ? "doesn't" : "don't") mark their reads as unattended"
-            fix = "Add `export SCOUT_MODE=\"<run-name>\"` and `export SCOUT_READER=autonomous` to each before it starts Claude."
+            fix = "Add `export SCOUT_DATA_DIR=\"<your Scout folder>\"`, `export SCOUT_MODE=\"<run-name>\"` and `export SCOUT_READER=autonomous` to each before it starts Claude."
         default:
             title = summary
             fix = nil

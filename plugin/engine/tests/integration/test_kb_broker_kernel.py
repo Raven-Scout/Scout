@@ -42,6 +42,7 @@ def _patient_hooks(w: World) -> None:
 
 
 def test_kb_git_and_delta_work_through_the_broker_when_the_run_cant_read_git(world: World) -> None:
+    (world.vault / "scout-config.yaml").write_text("user: {}\n")  # a scheduled kb call needs its vault's
     _deny_git_folder(world)
     script = """
 set -uo pipefail

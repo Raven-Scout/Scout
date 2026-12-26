@@ -92,7 +92,9 @@ def vault(shared_vault: Path) -> Path:
 
 
 def kb(vault: Path, *args: str, reader: str) -> Result:
-    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_READER": reader})
+    return runner.invoke(
+        app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)}
+    )
 
 
 def kb_json(vault: Path, *args: str, reader: str) -> Any:

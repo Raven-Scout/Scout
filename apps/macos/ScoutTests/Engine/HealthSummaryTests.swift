@@ -64,7 +64,8 @@ struct HealthSummaryTests {
         #expect(s.issues.map(\.group) == [.waiting, .waiting, .waiting, .fix])
         #expect(s.issues.map(\.items) == [runners, ["a", "b", "c"], [], files])
         #expect(s.issues[1].fix == nil)
-        // The engine's fix for a runner names both exports (R1 review).
+        // The engine's fix for a runner names every export it needs (R1 review).
+        #expect(s.issues[0].fix?.contains("export SCOUT_DATA_DIR=") == true)
         #expect(s.issues[0].fix?.contains("export SCOUT_MODE=") == true)
         #expect(s.issues[0].fix?.contains("export SCOUT_READER=autonomous") == true)
         #expect(s.headline == "3 things wait for you · 1 quick fix")

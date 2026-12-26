@@ -42,7 +42,7 @@ def vault(built: Path, tmp_path: Path) -> Path:
 
 
 def kb(vault: Path, *args: str, reader: str | None = None) -> Result:
-    env = {"SCOUT_READER": reader} if reader else {}
+    env = {"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)} if reader else {}
     return runner.invoke(app, ["kb", "git", *args, "--repo", str(vault)], env=env)
 
 

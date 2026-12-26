@@ -312,6 +312,7 @@ def test_drift_reports_a_runner_without_the_reader_exports(tmp_path: Path) -> No
     assert [f.path for f in runners] == ["run-commented.sh", "run-extra.sh", "run-inline.sh", "run-owner.sh"]
     msg = runners[0].message
     assert "export SCOUT_READER=autonomous" in msg and "export SCOUT_MODE=" in msg
+    assert "export SCOUT_DATA_DIR=" in msg  # scoutctl kb is refused in a run without it
     assert "CANARY" not in msg and "claude -p" not in msg
 
 

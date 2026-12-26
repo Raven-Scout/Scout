@@ -549,7 +549,11 @@ def test_cli_ranked_flags(walk_vault: Path) -> None:
     runner = CliRunner()
 
     def kb(*args: str, reader: str = "owner") -> Any:
-        return runner.invoke(app, ["kb", "neighbors", *args, "--repo", str(walk_vault)], env={"SCOUT_READER": reader})
+        return runner.invoke(
+            app,
+            ["kb", "neighbors", *args, "--repo", str(walk_vault)],
+            env={"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(walk_vault)},
+        )
 
     res = kb("Atlas", "--ranked", "--seed", "Beacon", "--layer", "people", "--limit", "2", "--json")
     assert res.exit_code == 0, res.output
@@ -630,7 +634,11 @@ def test_cli_ranked_seeds_print_what_they_resolved_to(walk_vault: Path) -> None:
     runner = CliRunner()
 
     def kb(*args: str, reader: str = "owner") -> Any:
-        return runner.invoke(app, ["kb", "neighbors", *args, "--repo", str(walk_vault)], env={"SCOUT_READER": reader})
+        return runner.invoke(
+            app,
+            ["kb", "neighbors", *args, "--repo", str(walk_vault)],
+            env={"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(walk_vault)},
+        )
 
     exact = kb("Atlas", "--ranked", "--json")
     assert exact.exit_code == 0 and exact.stderr == ""

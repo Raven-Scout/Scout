@@ -81,7 +81,7 @@ def own_vault(tmp_path: Path) -> Path:
 
 
 def kb(vault: Path, *args: str, reader: str | None = None, env: dict[str, str] | None = None) -> Result:
-    full_env = dict(env or {})
+    full_env = {"SCOUT_DATA_DIR": str(vault), **(env or {})}
     if reader is not None:
         full_env["SCOUT_READER"] = reader
     return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=full_env)
