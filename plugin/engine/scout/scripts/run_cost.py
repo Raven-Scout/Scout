@@ -46,7 +46,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -643,6 +643,69 @@ def record_attempt(
             f"window cost ${spent:.2f} >= skip threshold ${config.skip_threshold_usd:.2f}",
         )
     return AttemptOutcome(cost, new, True, next_cap, f"window cost ${spent:.2f}")
+
+
+# ----- a run that died partway (#1181; scout.lost_runs) -------------------
+
+
+def _lost_run_name(vault: Path, run_type: str, *, started: datetime, home: Path | None) -> str | None:
+    """The ``--name`` a dead run's session had, which the runner alone knew: ``<instance>-<mode>-<YYYYmmdd-HHMM>`` in
+    this computer's time, stamped in the minutes before ``started``. Read off the transcripts' titles; None when no
+    transcript carries such a name."""
+    minutes = (started.astimezone() - timedelta(minutes=n) for n in range(6))
+    endings = tuple(f"-{run_type}-{at:%Y%m%d-%H%M}" for at in minutes)
+    floor = started.timestamp() - 60
+    for d in transcript_dirs(vault, projects_dir(home)):
+        for path in d.glob("*.jsonl"):
+            try:
+                if path.stat().st_mtime < floor:
+                    continue
+            except OSError:
+                continue
+            title, _ = _title_and_cost(path)
+            if title is not None and title.endswith(endings):
+                return title
+    return None
+
+
+def record_lost(
+    run_type: str,
+    *,
+    started: datetime,
+    ended: datetime,
+    run_id: str,
+    vault: Path,
+    model: str | None = None,
+    home: Path | None = None,
+) -> dict[str, Any] | None:
+    """Append the runner's row for a run whose runner died before it could, or None when nothing says what it cost.
+
+    The row is as :func:`record`'s, at the time the run died, with its ``run_id`` and without the two values nobody
+    knows: its cap, and its exit code. The budget check backs off after a failed exit, and this run did not fail at
+    anything a pause would help.
+    """
+    name = _lost_run_name(vault, run_type, started=started, home=home)
+    if name is None:
+        return None
+    cost = measure(vault, name, started=started, home=home)
+    row = tracker_row(
+        run_type=run_type, cost=cost, cap=0, exit_code=0, started=started, now=ended, vault=vault, model=model
+    )
+    del row["budget_cap"], row["exit_code"]
+    row["run_id"] = run_id
+    _append(paths.logs_dir(vault) / TRACKER_FILENAME, [row])
+    return row
+
+
+def lost_run_cap(vault: Path, run_id: str, *, cap: float) -> float:
+    """What a run that continues the dead run ``run_id`` may spend: what that run left of ``cap``, and never less
+    than a retry needs, so that a run cut off near its end can still finish."""
+    spent = 0.0
+    for row in budget_check.iter_tracker_rows(paths.logs_dir(vault) / TRACKER_FILENAME):
+        if row.get("run_id") == run_id and row.get("source") == "runner":
+            spent = budget_check._spent(row)
+    left = math.floor(round(max(cap - spent, 0.0) * 100, 6)) / 100
+    return max(left, _retry_floor(cap))
 
 
 __all__ = [

@@ -66,9 +66,10 @@ nonisolated struct Problem: Equatable, Hashable, Sendable, Identifiable {
 extension Problem {
     /// A run that failed with a run-ledger `failure_class`.
     /// Failure classes that clear by themselves (a usage limit, a busy
-    /// login, the network, a busy folder): a warning, not an error. Keys are
+    /// login, the network, a busy folder, a restart): a warning, not an error. Keys are
     /// `DisplayName.normalized`.
-    static let softFailureClasses: Set<String> = ["ratelimited", "authrace", "network", "gitlock", "leaseheld"]
+    static let softFailureClasses: Set<String> = ["ratelimited", "authrace", "network", "gitlock", "leaseheld",
+                                                  "interrupted"]
 
     static func isSoftFailureClass(_ raw: String) -> Bool {
         softFailureClasses.contains(DisplayName.normalized(raw))

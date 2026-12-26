@@ -125,7 +125,7 @@ struct DisplayNameTests {
 
     @Test("failure classes explain what happened and what to do", arguments: [
         "oauth_expired", "auth_race", "network", "git_lock", "rate_limited", "budget", "timeout",
-        "lease_held", "lease_unavailable", "gates_unsafe_endpoint", "gates_unsafe_launcher", "unknown",
+        "lease_held", "lease_unavailable", "gates_unsafe_endpoint", "gates_unsafe_launcher", "interrupted", "unknown",
     ])
     func failureClass(raw: String) {
         let e = DisplayName.failureClass(raw)

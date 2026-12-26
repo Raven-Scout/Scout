@@ -151,7 +151,11 @@ def _discard_stale_lock(lock_path: Path, dead_pid: int) -> bool:
             return True  # another waiter cleared it and its winner has since released
         if _read_lock_pid(lock_path) != dead_pid:
             return False  # taken over already: a live PID, or a winner mid-write
-        lock_path.unlink()
+        # Kept beside the lock: the tick settles a run that died from it (scout.lost_runs). The path is free either way.
+        try:
+            os.replace(lock_path, lock_path.with_name(lock_path.name + ".died"))
+        except OSError:
+            lock_path.unlink()
         return True
     finally:
         with contextlib.suppress(FileNotFoundError):

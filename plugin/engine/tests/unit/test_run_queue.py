@@ -907,3 +907,13 @@ def test_the_tick_reads_only_live_slot_entries_as_queued(vault):
 
     assert schedule_tick._queued_slots(vault, NOW) == frozenset({"morning-briefing"})
     assert schedule_tick._queued_slots(vault, NOW + run_queue.QUEUE_TTL) == frozenset()
+
+
+def test_a_run_that_continues_a_dead_one_is_not_queued(vault):
+    """The queue would start it from the top, without the run it continues (#1181). The tick offers it again."""
+    assert _add(vault, runner="scout", mode="morning-briefing").code != run_queue.ADD_NOT_QUEUED
+    other = vault.parent / "Other"
+    (other / ".scout-logs").mkdir(parents=True)
+    (other / ".scout-state").mkdir()
+    got = _add(other, runner="scout", mode="morning-briefing", SCOUT_RESUME_RUN="01DEADRUNAAAAAAAAAAAAAAAA")
+    assert got.code == run_queue.ADD_NOT_QUEUED and "continues one that died" in got.message

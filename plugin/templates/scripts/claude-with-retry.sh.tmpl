@@ -40,6 +40,8 @@
 #   SCOUT_RETRY_BACKOFF_S=60   base backoff seconds (default 60; scales linearly: 60s, 120s, ...)
 #   SCOUT_RETRY_DISABLE=1      single-attempt mode (legacy behavior)
 #   SCOUT_RETRY_RESUME=0       never resume a run from its commits (see RESUMING A RUN FROM ITS COMMITS)
+#   SCOUT_RESUME_RUN=<run id>  set by the schedule tick: continue that run, which died partway, from its
+#                              commits (see CONTINUING A RUN THAT DIED); dropped before any attempt
 #   SCOUT_AUTH_ALERT_INTERVAL_S=86400
 #                              minimum seconds between auth-failure desktop
 #                              notifications (default: one a day)
@@ -666,19 +668,10 @@ R_EXACT=0
 R_SINCE=""
 R_SHAS=""
 R_WHY=""
-decide_resume() {
-    local out_file err_file key value sha
-    R_ACTION=none; R_COMMITS=""; R_EXACT=0; R_SINCE=""; R_SHAS=""; R_WHY=""
-    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ] || [ -z "$F_CLASS" ] || [ "$F_WHY" = "no_engine" ]; then
-        return 0
-    fi
-    out_file="$(temp_file scout-run-resume)" || return 0
-    err_file="$(temp_file scout-engine-said)" || err_file=""
-    bounded "$JUDGE_TIMEOUT_S" "$out_file" \
-        "$SCOUTCTL_BIN" run-failure resume --vault "$BROKER_VAULT" --started "$RESUME_SINCE" --exit-code "$exit_code" \
-        --class "$F_CLASS" --why "$F_WHY" --retry "$F_RETRY" --max-attempts "$MAX_ATTEMPTS" \
-        --resumed "$RESUMED" --broker-run "$BROKER_RUN" ${RESUME_OFF[@]+"${RESUME_OFF[@]}"} 2> "${err_file:-/dev/null}"
-    engine_said "$err_file"
+# read_resume_answer <file> — the engine's `key=value` lines (after a call that worked) into R_*; R_ACTION stays
+# none without commits to go on from.
+read_resume_answer() {
+    local key value sha
     if [ "$BOUNDED_RC" -eq 0 ]; then
         while IFS='=' read -r key value; do
             case "$key" in
@@ -692,13 +685,30 @@ decide_resume() {
                     done
                     ;;
                 why) R_WHY="$value" ;;
+                started) if [[ "$value" =~ ^[0-9]{1,12}$ ]]; then R_STARTED="$value"; fi ;;
+                cap) if [[ "$value" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then R_CAP="$value"; fi ;;
             esac
-        done < "$out_file"
+        done < "$1"
     fi
-    rm -f "$out_file" 2>/dev/null || true
     # A count, never more than three digits of one; none means no commits to go on from.
     case "$R_COMMITS" in ''|*[!0-9]*) R_COMMITS="" ;; ????*) R_COMMITS=999 ;; esac
     if [ -z "$R_COMMITS" ] || [ "$R_COMMITS" -eq 0 ] || [ -z "$R_SHAS" ]; then R_ACTION=none; fi
+}
+decide_resume() {
+    local out_file err_file
+    R_ACTION=none; R_COMMITS=""; R_EXACT=0; R_SINCE=""; R_SHAS=""; R_WHY=""
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ] || [ -z "$F_CLASS" ] || [ "$F_WHY" = "no_engine" ]; then
+        return 0
+    fi
+    out_file="$(temp_file scout-run-resume)" || return 0
+    err_file="$(temp_file scout-engine-said)" || err_file=""
+    bounded "$JUDGE_TIMEOUT_S" "$out_file" \
+        "$SCOUTCTL_BIN" run-failure resume --vault "$BROKER_VAULT" --started "$RESUME_SINCE" --exit-code "$exit_code" \
+        --class "$F_CLASS" --why "$F_WHY" --retry "$F_RETRY" --max-attempts "$MAX_ATTEMPTS" \
+        --resumed "$RESUMED" --broker-run "$BROKER_RUN" ${RESUME_OFF[@]+"${RESUME_OFF[@]}"} 2> "${err_file:-/dev/null}"
+    engine_said "$err_file"
+    read_resume_answer "$out_file"
+    rm -f "$out_file" 2>/dev/null || true
     # One resume a run, whatever the engine answered.
     if [ "$R_ACTION" = "resume" ] && [ "$RESUMED" -ge 1 ]; then
         R_ACTION=stop
@@ -772,6 +782,69 @@ refresh_after_race() {
         fi
     fi
 }
+
+# with_budget <usd> "$@" — BUDGET_ARGS: the run's arguments with --max-budget-usd set to <usd>.
+BUDGET_ARGS=()
+with_budget() {
+    local cap="$1" prev="" arg
+    shift
+    BUDGET_ARGS=()
+    for arg in "$@"; do
+        if [ "$prev" = "--max-budget-usd" ]; then arg="$cap"; fi
+        BUDGET_ARGS+=("$arg")
+        prev="$arg"
+    done
+}
+
+# CONTINUING A RUN THAT DIED (#1181). A run cut off by a restart or a power cut wrote no ledger row; the schedule
+# tick writes it (engine/scout/lost_runs.py) and, when that run had made commits, starts its slot again with
+# SCOUT_RESUME_RUN set to its id. This session then starts as a resumed attempt does above: its own prompt plus the
+# note with those commits, and what that run left of its budget. It is the run's one resume. When the engine can't
+# say what to continue from, no session starts: from the top it would redo them.
+RESUME_RUN="${SCOUT_RESUME_RUN:-}"
+unset SCOUT_RESUME_RUN
+R_STARTED=""
+R_CAP=""
+continue_lost_run() {
+    local out_file err_file mine="$RESUME_SINCE"
+    R_WHY="the engine gave no answer"
+    if [ -n "${SCOUTCTL_BIN:-}" ] && [ -x "$SCOUTCTL_BIN" ] && out_file="$(temp_file scout-run-resume)"; then
+        err_file="$(temp_file scout-engine-said)" || err_file=""
+        bounded "$JUDGE_TIMEOUT_S" "$out_file" \
+            "$SCOUTCTL_BIN" run-failure resume-lost --vault "$BROKER_VAULT" --run "$RESUME_RUN" --cap "${RUN_CAP:-0}" \
+            2> "${err_file:-/dev/null}"
+        engine_said "$err_file"
+        read_resume_answer "$out_file"
+        rm -f "$out_file" 2>/dev/null || true
+    fi
+    [ "$R_ACTION" = "resume" ] || return 1
+    F_CLASS=interrupted
+    F_WHY=interrupted
+    # The note's `--since` counts from that run's start; this run's own commits count from its own.
+    [ -z "$R_STARTED" ] || RESUME_SINCE="$R_STARTED"
+    if ! resume_args "$@"; then
+        R_WHY="there is no prompt to add the note to"
+        return 1
+    fi
+    RESUME_SINCE="$mine"
+    RESUMED=1
+    echo "=== Scout resume: attempt 1 continues the run from its $R_COMMITS commit(s); run $RESUME_RUN died before it finished ===" >> "$LOG_FILE"
+    record_resume resume 0
+    if [ -n "$RUN_CAP" ] && [ -n "$R_CAP" ]; then
+        with_budget "$R_CAP" "${RESUME_ARGS[@]}"
+        RESUME_ARGS=("${BUDGET_ARGS[@]}")
+        echo "=== This session's budget: \$$R_CAP (\$$RUN_CAP less what that run spent) ===" >> "$LOG_FILE"
+        RUN_CAP="$R_CAP"
+    fi
+}
+if [ -n "$RESUME_RUN" ]; then
+    case "$RESUME_RUN" in *[!A-Za-z0-9._:-]*) RESUME_RUN=unknown ;; esac
+    if ! continue_lost_run "$@"; then
+        echo "=== Can't continue run $RESUME_RUN from its commits ($R_WHY) — no session, since one from the top would redo them ===" >> "$LOG_FILE"
+        exit 1
+    fi
+    set -- "${RESUME_ARGS[@]}"
+fi
 
 attempt=1
 exit_code=0
@@ -862,14 +935,8 @@ while :; do
         exit "$exit_code"
     fi
     if [ -n "$RUN_CAP" ] && [[ "$retry_cap" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-        next_args=()
-        prev_arg=""
-        for arg in "$@"; do
-            if [ "$prev_arg" = "--max-budget-usd" ]; then arg="$retry_cap"; fi
-            next_args+=("$arg")
-            prev_arg="$arg"
-        done
-        set -- "${next_args[@]}"
+        with_budget "$retry_cap" "$@"
+        set -- "${BUDGET_ARGS[@]}"
         echo "=== Next attempt's budget: \$$retry_cap (\$$RUN_CAP less what this run's attempts spent) ===" >> "$LOG_FILE"
     fi
 
