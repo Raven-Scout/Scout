@@ -135,6 +135,16 @@ def test_it_asks_first_and_without_a_terminal_only_previews(vault: Path, folder:
     assert not (vault / INTO).exists()
 
 
+def test_the_answer_at_the_question_counts(vault: Path, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = json.loads(runner.invoke(app, ["kb", "import", str(folder), "--json"]).stdout)
+    assert doc["written"] == 0 and len(doc["new"]) == 5  # without a terminal, --json only previews too
+    monkeypatch.setattr("scout.cli._interactive", lambda: True)
+    no = runner.invoke(app, ["kb", "import", str(folder)], input="n\n")
+    assert no.exit_code == 1 and "Nothing was written." in no.output and not (vault / INTO).exists()
+    yes = runner.invoke(app, ["kb", "import", str(folder)], input="y\n")
+    assert yes.exit_code == 0 and "Imported. To undo it" in yes.output and (vault / INTO).is_dir()
+
+
 def test_an_import_copies_the_notes_and_leaves_the_folder_as_it_was(vault: Path, folder: Path) -> None:
     before = _digest(folder)
     assert "Imported. To undo it: git -C" in _run(folder, "--yes")
@@ -436,6 +446,14 @@ def test_markdown_files_with_the_long_ending_are_listed(vault: Path, folder: Pat
     assert im.plan_import(vault, folder).left_out == {im._OTHER_ENDING: ["Old.markdown"]}
 
 
+def test_an_empty_header_and_hidden_files_are_nothing_special(vault: Path, folder: Path) -> None:
+    _put(folder, {"Bare One.md": "---\n---\nText\n", ".hidden.md": "x"})
+    plan = _import(vault, folder, exclude=["img"])
+    assert plan.notes == 6 and not plan.left_out  # a picture left out by --exclude isn't a note left out
+    assert "original" not in _header(_copy(vault, "Bare One"))
+    assert _copy(vault, "Bare One").read_text().endswith("---\nText\n")
+
+
 def test_what_cant_be_read_as_a_note_is_left_out_and_said(vault: Path, folder: Path, tmp_path: Path) -> None:
     _put(folder, {"Big.md": "x" * 1_000_001, "Latin.md": b"caf\xe9", "Nul.md": b"a\0b", ".Cloud.md.icloud": b"bplist"})
     (folder / "Link.md").symlink_to(vault / "knowledge-base/people/priya.md")
@@ -506,6 +524,28 @@ def test_a_folder_that_cant_be_imported_is_refused(vault: Path, folder: Path, wh
         "file": folder / "Python.md",
     }[which]
     assert "refused" in _run(at, "--yes", code=1)
+
+
+def test_a_vault_an_import_couldnt_be_undone_in_is_refused(folder: Path, tmp_path: Path) -> None:
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    with pytest.raises(im.ImportRefused, match="isn't a Scout vault"):
+        im.plan_import(bare, folder)
+    _put(bare, {"scout-config.yaml": "timezone: UTC\n"})
+    with pytest.raises(im.ImportRefused, match="isn't kept in git"):
+        im.plan_import(bare, folder)
+
+
+def test_a_name_that_cant_be_meant_is_refused(vault: Path, folder: Path) -> None:
+    for kw, why in (
+        ({"name": "../up"}, "--name takes"),
+        ({"name": "work", "moved": True}, "nothing is imported as work"),
+    ):
+        with pytest.raises(im.ImportRefused, match=why):
+            im.plan_import(vault, folder, **kw)  # type: ignore[arg-type]
+    _import(vault, folder)
+    with pytest.raises(im.ImportRefused, match="already imported as my-notes"):
+        im.plan_import(vault, folder, name="work")
 
 
 def test_only_the_owner_imports(vault: Path, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -587,6 +627,68 @@ def test_a_copy_that_changes_after_the_preview_stops_the_import(vault: Path, fol
     assert copy.read_text().endswith("mine")
 
 
+def test_a_picture_or_a_moved_copy_that_changes_after_the_preview_stops_the_import(vault: Path, folder: Path) -> None:
+    plan = im.plan_import(vault, folder)
+    _put(folder, {"img/bed map.png": PNG + b"2"})
+    with pytest.raises(im.ImportRefused, match="bed map.png changed while this ran"):
+        im.apply(plan, env={})
+    assert _git(vault, "status", "--porcelain") == "" and not list((vault / INTO).rglob("*.md"))
+
+    _import(vault, folder)
+    plan = im.plan_import(vault, folder, open_names=True)
+    copy = _copy(vault, "Garden Plans")
+    copy.write_text(copy.read_text() + "mine")
+    with pytest.raises(im.ImportRefused, match="Garden Plans.md changed while this ran"):
+        im.apply(plan, env={})
+    assert copy.read_text().endswith("mine")
+
+
+def test_a_copy_that_isnt_a_plain_file_is_left_alone(vault: Path, folder: Path, tmp_path: Path) -> None:
+    _import(vault, folder)
+    copy = _copy(vault, "Python")
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(copy.read_bytes())
+    _put(folder, {"Python.md": "New text.\n"})
+    plan = im.plan_import(vault, folder)
+    copy.unlink()
+    copy.symlink_to(outside)
+    was = outside.read_bytes()
+    with pytest.raises(im.ImportRefused, match="isn't a plain file"):
+        im.apply(plan, env={})
+    assert outside.read_bytes() == was
+
+
+def test_a_stop_while_writing_puts_back_what_was_there(
+    vault: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout import safe_write
+
+    _import(vault, folder)
+    _put(folder, {"Python.md": "New text.\n", "2026-12-20.md": "Another day.\n", "New One.md": "x"})
+    was = _digest(vault)
+    plan = im.plan_import(vault, folder)
+    write, written = safe_write.atomic_write_bytes, []
+
+    def third_fails(path: Path, data: bytes, **kw: bool) -> None:
+        if len(written) == 2:
+            raise KeyboardInterrupt
+        written.append(path)
+        write(path, data, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(safe_write, "atomic_write_bytes", third_fails)
+        with pytest.raises(KeyboardInterrupt):
+            im.apply(plan, env={})
+    assert len(written) == 2 and {p: d for p, (d, _) in _digest(vault).items()} == {p: d for p, (d, _) in was.items()}
+
+
+def test_without_the_vaults_commit_helper_nothing_is_left_behind(vault: Path, folder: Path) -> None:
+    (vault / "scripts/git-safe-commit.sh").unlink()
+    _git(vault, "commit", "-qam", "no helper")
+    assert "no commit landed" in _run(folder, "--yes", code=1)
+    assert _git(vault, "status", "--porcelain") == ""
+
+
 def test_a_vault_that_blocks_big_pages_takes_the_owners_big_notes(vault: Path, folder: Path) -> None:
     """The commit hook's size budgets are for pages Scout writes. Its privacy checks still run."""
     config = "timezone: UTC\nkb_lint: {mode: block}\n"
@@ -616,6 +718,35 @@ def test_the_preview_says_who_else_reads_private_notes(vault: Path, folder: Path
 def test_json_has_the_plan_and_what_was_written(vault: Path, folder: Path) -> None:
     doc = json.loads(_run(folder, "--yes", "--json"))
     assert doc["notes"] == 5 and doc["written"] == 6 and len(doc["commits"]) == 1 and doc["into"] == INTO
+
+
+def test_the_preview_says_what_it_leaves_as_it_is(vault: Path, folder: Path) -> None:
+    _import(vault, folder)
+    copy = _copy(vault, "Python")
+    copy.write_text(copy.read_text() + "mine")
+    _put(
+        folder,
+        {
+            "Python.md": "New text.\n",
+            "Setup.md": "[run](go.sh) ![[big.png]]",
+            "go.sh": "echo",
+            "big.png": b"x" * 10_000_001,
+        },
+    )
+    said = "\n".join(im.lines(im.plan_import(vault, folder)))
+    assert "1 copy edited in Scout, left as you have them: " + copy.relative_to(vault).as_posix() in said
+    assert "2 linked files too big, unreadable or of a kind Scout doesn't copy: " in said
+    assert "--include" not in said  # nothing private or key-holding was left out
+
+
+def test_a_broken_agnes_link_still_counts_as_a_reader(
+    vault: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_vault: Path) -> None:
+        raise RepoSyncError("state", "unreadable")
+
+    monkeypatch.setattr("scout.repo_sync.load_state", broken)
+    assert im.plan_import(vault, folder).readers == ["your Agnes, at the next sync"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
