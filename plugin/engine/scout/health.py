@@ -1366,10 +1366,10 @@ def budget_check_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Findin
 _UNSANDBOXED = {
     "unavailable": (
         "yellow",
-        "there is no OS write sandbox for Scout on this machine yet (macOS only for now), so only the hook gates "
-        "kept it from changing what decides whether they run",
-        "Nothing to do on Linux until Scout ships its sandbox there. On macOS, check that /usr/bin/sandbox-exec "
-        "exists: `scoutctl sandbox status`.",
+        "Scout's OS write sandbox wasn't available on this machine, so only the hook gates kept it from changing what "
+        "decides whether they run",
+        "`scoutctl sandbox status` says why. On Linux the sandbox is a trial and off until you turn it on: install "
+        "bubblewrap, then `scoutctl sandbox linux-view on`. On macOS, check that /usr/bin/sandbox-exec exists.",
     ),
     "conflict": (
         "yellow",

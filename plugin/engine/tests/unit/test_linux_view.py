@@ -313,7 +313,7 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_off_by_default_and_a_run_is_as_it_was(linux: None, vault: Path, env: dict[str, str]) -> None:
     before = sorted(p for p in vault.rglob("*"))
     got = launch.prepare(vault, env)
-    assert (got.status, got.reason, got.profile) == ("unavailable", "no OS write sandbox for linux yet", "")
+    assert (got.status, got.reason, got.profile) == ("unavailable", launch.LINUX_VIEW_OFF, "")
     assert launch.settle_names(vault, env) == [] and sorted(vault.rglob("*")) == before
 
 

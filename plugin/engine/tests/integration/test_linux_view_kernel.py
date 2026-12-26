@@ -307,6 +307,29 @@ def test_a_run_sees_only_its_own_processes_and_none_outlives_it(world: World) ->
         outside.wait()
 
 
+def test_a_runs_own_scoutctl_never_takes_its_session_lock(world: World) -> None:
+    """The runner that holds the lock is outside the view, so its PID names nothing in it: still not a dead holder."""
+    runner = subprocess.Popen(["sleep", "300"])
+    lock = world.vault / ".scout-logs" / ".scout-session.lock"
+    marker = lock.with_name(f"{lock.name}.run")
+    lock.write_text(f"{runner.pid}\n")
+    marker.write_text(f"{runner.pid} consolidation\n")
+    try:
+        scoutctl = f'"{world.scoutctl}"'
+        world.sh(f"{scoutctl} phases apply-local; {scoutctl} action-items fit --apply; true")
+        assert lock.read_text() == f"{runner.pid}\n" and marker.exists()
+        code = (
+            "from pathlib import Path; from scout.scripts import bootstrap_lock as b; "
+            f"p = Path('{lock}'); print(b.is_lock_held_by_live_pid(p), b.remove_stale_lock(p)); b.acquire_lock(p)"
+        )
+        res = world.sh(f'"{sys.executable}" -P -c "{code}"')
+        assert res.stdout.startswith("True") and f"held by live PID {runner.pid}" in res.stderr
+        assert lock.read_text() == f"{runner.pid}\n"
+    finally:
+        runner.kill()
+        runner.wait()
+
+
 def test_a_run_cant_nest_a_namespace_to_undo_the_view(world: World) -> None:
     assert world.sh("unshare -Urm true").returncode != 0
     assert world.sh(f'mount -o remount,rw "{world.vault}"').returncode != 0

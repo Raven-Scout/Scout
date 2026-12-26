@@ -423,3 +423,21 @@ def test_acquire_with_wait_raises_on_timeout(lock_path: Path, monkeypatch: pytes
     monkeypatch.setattr("time.sleep", lambda _s: None)
     with pytest.raises(LockBusyError):
         lock.acquire_lock_with_wait(lock_path, timeout_s=0, poll_s=0)
+
+
+def test_in_a_linux_run_view_a_pid_nothing_here_has_still_holds_the_lock(
+    lock_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder is the runner outside the view, which has its own process list."""
+    monkeypatch.setattr(lock, "in_linux_view", lambda: True)
+    monkeypatch.setattr(lock, "_pid_alive", lambda _pid: False)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text("4242\n")
+    assert lock.is_lock_held_by_live_pid(lock_path)
+    lock.remove_stale_lock(lock_path)
+    with pytest.raises(LockBusyError):
+        lock.acquire_lock(lock_path)
+    assert lock_path.read_text() == "4242\n"
+    monkeypatch.setattr(lock, "in_linux_view", lambda: False)
+    lock.remove_stale_lock(lock_path)
+    assert not lock_path.exists()

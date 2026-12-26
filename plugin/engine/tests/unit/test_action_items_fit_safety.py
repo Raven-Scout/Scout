@@ -281,6 +281,24 @@ def test_the_runs_own_fit_goes_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyP
         pass
 
 
+def test_in_a_linux_run_view_the_runs_own_fit_goes_ahead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ps`` works in the view but shows no holder, so the marker and the run's environment decide."""
+    from scout.action_items.fit import apply_lock
+    from scout.errors import ActionItemError
+
+    vault = _vault(tmp_path)
+    outside = 2**22 + 1  # above any PID Linux gives out
+    _busy(monkeypatch, vault, holder=outside, marker=outside, lock_age_s=0)
+    monkeypatch.setattr("scout.sandbox.backend.in_linux_view", lambda: True)
+    monkeypatch.setenv("SCOUT_MODE", "briefing")
+    with apply_lock(vault):
+        pass
+    monkeypatch.delenv("SCOUT_MODE")
+    monkeypatch.delenv("SCOUT_READER", raising=False)
+    with pytest.raises(ActionItemError, match="refused"), apply_lock(vault):
+        pass
+
+
 @pytest.mark.parametrize(
     ("marker", "lock_age_s"),
     [(None, 0), (1, 0), ("self", 10**7)],  # no marker, marker names another PID, a lock older than its holder

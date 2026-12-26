@@ -96,6 +96,8 @@ def set_note_reads(value: str, env: Mapping[str, str] | None = None) -> Path:
 # Whether scheduled runs on Linux get the bubblewrap view (scout.sandbox.linux_view). Off until it has run real sessions
 # for a while (spec 2026-12-22 §11); no environment variable sets it. Other platforms ignore it.
 LINUX_VIEW_KEY = "linux_view"
+# Why a Linux run has no sandbox while the owner hasn't turned the view on.
+LINUX_VIEW_OFF = "the Linux run sandbox is a trial and off; `scoutctl sandbox linux-view on` turns it on"
 
 
 def linux_view_on(env: Mapping[str, str] | None = None) -> bool:
@@ -202,7 +204,10 @@ def precheck(
     box = backend.for_run(platform or sys.platform, linux_view_on=linux_view_on(env))
     if not (box.available() if isinstance(box, backend.Bubblewrap) else available()):
         # No backend for this platform, or its tool is missing: the documented no-sandbox mode, never a refusal.
-        return Prepared("unavailable", box.unavailable_reason())
+        reason = box.unavailable_reason()
+        if isinstance(box, backend.NoSandbox) and box.platform == "linux":
+            reason = LINUX_VIEW_OFF
+        return Prepared("unavailable", reason)
     if sbx.claude_sandbox_enabled(vault, env):
         return Prepared("conflict", "Claude Code's own Bash sandbox is on (sandbox.enabled), and the two can't nest")
     return None

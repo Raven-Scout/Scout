@@ -389,6 +389,10 @@ def _backslashes(text: str, at: int) -> int:
 
 
 def _alive(pid: int) -> bool:
+    from scout.sandbox.backend import in_linux_view
+
+    if in_linux_view():
+        return True  # a PID from outside: it can't be looked up in here
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
