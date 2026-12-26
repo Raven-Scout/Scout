@@ -11,6 +11,7 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | [MCP server](mcp-server.md) | Server setup and tools. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
 | [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
+| [Command reference](reference/cli/README.md) | Every `scoutctl` command, its arguments and options. |
 | [Environment reference](reference/environment.md) | Configuration and environment variables. |
 | [Design and implementation history](superpowers/README.md) | Design notes, plans, and follow-ups. |
 | [Website](index.html) | Landing page, [styles](site.css), [scripts](site.js), [privacy policy](privacy.html) and [terms](terms.html). |

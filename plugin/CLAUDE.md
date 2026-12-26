@@ -77,6 +77,12 @@ session of `scenarios/kb-front-page/`) is the KB-writing release gate: the
 maintainer runs it before merging a release PR. A change to how runs write
 project pages should keep `tests/unit/test_eval_kb_gate.py`'s golden cases honest.
 
+## A changed `scoutctl` command goes in the reference pages
+
+`docs/reference/cli/` is generated from the command tree. After adding or changing a command, option or
+help text, from `engine/` run `python -m scout.scripts.cli_reference` and commit the result.
+`tests/unit/test_cli_reference.py` fails when a page is out of date.
+
 ## A new environment variable goes in the registry
 
 Every environment variable the engine, hooks, run scripts (`templates/`), run prompts and the macOS app's
