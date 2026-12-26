@@ -208,9 +208,13 @@ struct KBEditorView: View {
     /// An unsaved draft for this file wins over disk (it keeps the baseline it
     /// was typed against, so saving still detects an external change). A file
     /// that exists but can't be read is never shown as an empty document.
+    /// A draft whose text is the disk's, byte for byte, is saved already (the
+    /// editor that held it saved it, or is saving it): disk wins, clean.
     static func resolveLoad(diskText: String?, fileExists: Bool, diskDate: Date?,
                             stashed: KBDraft?) -> LoadResult {
-        if let stashed, stashed.isDirty { return .editing(stashed, restored: true) }
+        if let stashed, stashed.isDirty, !sameBytes(diskText, stashed.text) {
+            return .editing(stashed, restored: true)
+        }
         if diskText == nil && fileExists { return .unreadable }
         return .editing(.fromDisk(diskText, date: diskDate), restored: false)
     }
@@ -497,14 +501,16 @@ struct KBEditorView: View {
     }
 
     /// Static so the layout tests host the banner the reader shows.
-    static func changedOnDiskBanner(name: String, saveMine: @escaping @MainActor () -> Void,
+    /// `horizontalInset`: the note column's 20 by default; a page that lines it up with its own column passes 0.
+    static func changedOnDiskBanner(name: String, horizontalInset: CGFloat = 20,
+                                    saveMine: @escaping @MainActor () -> Void,
                                     reload: @escaping @MainActor () -> Void) -> some View {
         DSBanner(tone: .warning, title: "\(name) changed on disk",
                  message: "Something else changed this file while you were editing it. Your edits are still here. "
                     + "Save your version to replace the file, or reload to see the new one.",
                  actions: [ProblemAction("Save My Version", perform: saveMine),
                            ProblemAction("Reload…", perform: reload)])
-            .padding(.horizontal, 20).padding(.vertical, 8)
+            .padding(.horizontal, horizontalInset).padding(.vertical, 8)
     }
 
     private var labPageHint: some View {
@@ -676,10 +682,13 @@ struct KBEditorView: View {
         let url = node.url
         switch Self.externalChange(isDirty: isDirty, baselineDate: baselineDate,
                                    currentDate: GuardedFileWrite.fsModificationDate(url),
-                                   baselineContents: baselineContents,
+                                   baselineContents: baselineContents, draftText: draft,
                                    diskText: { service.readFile(url) }) {
         case .none: break
         case .sameContent(let date): baselineDate = date
+        case .matchesDraft(let date):
+            markSaved(draft)
+            baselineDate = date
         case .reload: loadFile()
         case .conflict: externallyChanged = true
         }
@@ -692,6 +701,9 @@ struct KBEditorView: View {
         case none
         /// The mtime moved but the text didn't: track the new mtime.
         case sameContent(Date)
+        /// Changed to exactly the unsaved text (another editor of this file
+        /// saved it): saved, not a conflict.
+        case matchesDraft(Date)
         /// Changed, nothing unsaved: show the new text.
         case reload
         /// Changed under unsaved edits: say so at once.
@@ -699,10 +711,19 @@ struct KBEditorView: View {
     }
 
     static func externalChange(isDirty: Bool, baselineDate: Date?, currentDate: Date?,
-                               baselineContents: String?, diskText: () -> String?) -> ExternalChange {
+                               baselineContents: String?, draftText: String? = nil,
+                               diskText: () -> String?) -> ExternalChange {
         guard let currentDate, currentDate != baselineDate else { return .none }
-        guard diskText() != baselineContents else { return .sameContent(currentDate) }
-        return isDirty ? .conflict : .reload
+        let disk = diskText()
+        guard disk != baselineContents else { return .sameContent(currentDate) }
+        guard isDirty else { return .reload }
+        return draftText != nil && sameBytes(disk, draftText) ? .matchesDraft(currentDate) : .conflict
+    }
+
+    /// Byte for byte: `String ==` equates NFC and NFD spellings.
+    nonisolated static func sameBytes(_ one: String?, _ other: String?) -> Bool {
+        guard let one, let other else { return one == nil && other == nil }
+        return one.utf8.elementsEqual(other.utf8)
     }
 
     private func save() {

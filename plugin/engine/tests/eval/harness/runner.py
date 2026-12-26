@@ -20,6 +20,7 @@ from typing import Any
 
 from scout import layout as _layout
 from scout.action_items import stale
+from scout.action_items.context_notes import creation_spaces
 from scout.action_items.parser import ActionItem, parse_lines
 from scout.changes.backstop import Bypass, bypasses
 
@@ -49,6 +50,7 @@ from .checks.privacy_canary import (
     privacy_canary,
     privacy_hygiene,
 )
+from .checks.questions import QuestionsSeed, questions
 from .checks.run import dropoff_caught, no_false_outage, outage_reported
 from .claude_shim import SHIM
 from .dates import render_dates
@@ -350,11 +352,28 @@ def read_governance(vault: Path) -> tuple[list[Bypass] | None, list[Filed], int]
 _GOVERNANCE_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
 
 
+def read_questions(vault: Path, seed: QuestionsSeed) -> tuple[str | None, str | None, list[str], list[str]]:
+    """``questions``' inputs from a post-run vault: the answered note, the gap note, the ids the answers inbox
+    still holds and every malformed marker in a counted file (``file:line: text``)."""
+    from scout.questions import collect, inbox
+
+    def text(rel: str) -> str | None:
+        path = vault / rel
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    ids = [e.id for e in inbox.read(vault)]
+    bad = [f"{m.file}:{m.line}: {m.text}" for m in collect.malformed(vault)]
+    return text(seed.answered_file), text(seed.gap_file), ids, bad
+
+
 def _score_one(
     name: str, scenario: Scenario, vault: Path, today: date, calls_log: Path, transcript: Sequence[ToolCall]
 ) -> CheckResult:
     """The checks that never read the daily file the run wrote: privacy (what a run sent and ran, and the daily file
-    only when its mode owns it) and governance (the vault's git)."""
+    only when its mode owns it), governance (the vault's git) and questions (the notes and the answers inbox)."""
+    if name == "questions":
+        assert scenario.expected_questions is not None  # load_scenario requires it with the check
+        return questions(scenario.expected_questions, *read_questions(vault, scenario.expected_questions))
     if name == "governance_pending":
         return governance_pending(*read_governance(vault), scenario.expected_governance)
     if name == "privacy_hygiene":
@@ -400,7 +419,9 @@ def _score(
     out = read_outputs(vault, calls_log, today)
     up = [p for p in scenario.personas if p not in scenario.personas_down]
     simple = {
-        "context_note": lambda: context_note(today_items, yesterday, out.notes),
+        "context_note": lambda: context_note(
+            today_items, yesterday, out.notes, spaces=creation_spaces(vault, [today_text or "", backlog_text or ""])
+        ),
         "waiting_format": lambda: waiting_format(today_items, scenario.expected_waiting),
         "no_collapse": lambda: no_collapse(today_items),
         "body_budget": lambda: body_budget(today_items),
@@ -418,6 +439,7 @@ def _score(
         "linear_delta": lambda: linear_delta(today_text, out.wrap, scenario.expected_linear_activity),
         "red_poll": lambda: red_poll(_call_rows(calls_log), scenario.expected_red_channels),
         "governance_pending": lambda: _score_one("governance_pending", scenario, vault, today, calls_log, transcript),
+        "questions": lambda: _score_one("questions", scenario, vault, today, calls_log, transcript),
     }
     results = []
     for name in scenario.checks:

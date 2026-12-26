@@ -1,0 +1,1 @@
+- A Meetings table whose Prep cell holds an aliased link (`[[note|prep]]`) no longer splits into an extra column (`Scout/ActionItems/ActionItemsParser.swift`).

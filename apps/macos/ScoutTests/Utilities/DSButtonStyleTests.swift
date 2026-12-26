@@ -55,7 +55,7 @@ struct DSButtonStyleTests {
         }
     }
 
-    @Test("the five roles are visibly different")
+    @Test("the button roles are visibly different")
     func rolesDiffer() {
         let looks = DS.ButtonRole.allCases.map { role -> String in
             let c = DS.buttonColors(role, enabled: true)
@@ -63,6 +63,14 @@ struct DSButtonStyleTests {
         }
         #expect(Set(looks).count == DS.ButtonRole.allCases.count)
         #expect(DS.buttonColors(.primary, enabled: true).fill?.name == DS.Palette.accentFill.name)
+    }
+
+    @Test("the agent primary uses paper text on ink")
+    func agentPrimaryUsesInk() {
+        let colors = DS.buttonColors(.inkPrimary, enabled: true)
+        #expect(colors.fill?.name == DS.Palette.inkP1.name)
+        #expect(colors.label.name == DS.Palette.paperRaised.name)
+        #expect(DS.buttonColors(.inkPrimary, enabled: false).fill?.name == DS.Palette.paperSunk.name)
     }
 
     @Test("sizes use the semantic type scale")

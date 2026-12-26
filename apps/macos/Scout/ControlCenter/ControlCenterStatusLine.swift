@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The top of the Today page: `ControlCenterStatus` as one line, with
+/// The top of the Control Center page: `ControlCenterStatus` as one line, with
 /// "Details" (the Health page) and, while a connector alert is active,
 /// "Connectors" (each alert's reason, its fix and Acknowledge).
 struct ControlCenterStatusLine: View {

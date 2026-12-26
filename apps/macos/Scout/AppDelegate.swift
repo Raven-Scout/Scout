@@ -55,18 +55,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Unsaved KB drafts (`KBDraftStore`) and slot-form drafts
     /// (`SlotDraftStore`) live in memory, so quitting would lose them. Ask
-    /// first.
-    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
-        let notes = KBDraftStore.shared.unsavedFileNames
-        let slots = SlotDraftStore.shared.unsavedSlotNames
-        guard !notes.isEmpty || !slots.isEmpty else { return .terminateNow }
+    /// first. A meeting page saves as you type: what its editors hold is
+    /// saved first (bounded), and only what is still unsaved after that (a
+    /// change on disk, a failed write) is asked about.
+    @MainActor
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard MeetingEditors.anyNeedsFlush else { return askAboutUnsaved(Self.leftUnsaved()) }
+        Task { @MainActor in
+            let left = await Self.leftUnsavedAfterFlushing()
+            app.reply(toApplicationShouldTerminate: askAboutUnsaved(left) == .terminateNow)
+        }
+        return .terminateLater
+    }
+
+    /// What Quit asks about: unsaved notes and schedules, which quitting discards, and meeting files whose text
+    /// is written but whose commit is not made yet, which quitting leaves for the file's next commit.
+    struct Unsaved: Equatable {
+        var notes: [String]
+        var slots: [String]
+        var uncommitted: [String]
+        var isEmpty: Bool { notes.isEmpty && slots.isEmpty && uncommitted.isEmpty }
+    }
+
+    /// Quit's path when a meeting editor holds something: the save and commit of every editor of `holders`
+    /// (every live holder: `MeetingEditors.liveHolders`) first, for up to `limit`, then what is left.
+    @MainActor
+    static func leftUnsavedAfterFlushing(holders: [MeetingEditors]? = nil, drafts: KBDraftStore? = nil,
+                                         slots: SlotDraftStore? = nil,
+                                         within limit: Duration = .seconds(5)) async -> Unsaved {
+        let holders = holders ?? MeetingEditors.liveHolders
+        await MeetingEditors.flush(holders, within: limit)
+        return leftUnsaved(holders: holders, drafts: drafts, slots: slots)
+    }
+
+    /// What is left for Quit to ask about, the meeting files from `holders` (every live holder) only. A meeting
+    /// file whose text is in the file, its commit still to come, is listed as kept, never as discarded.
+    @MainActor
+    static func leftUnsaved(holders: [MeetingEditors]? = nil, drafts: KBDraftStore? = nil,
+                            slots: SlotDraftStore? = nil) -> Unsaved {
+        let onDisk = MeetingEditors.onDiskUncommitted(in: holders ?? MeetingEditors.liveHolders)
+        return Unsaved(notes: (drafts ?? .shared).unsavedFileNames(excluding: onDisk.map(\.fileURL)),
+                       slots: (slots ?? .shared).unsavedSlotNames,
+                       uncommitted: onDisk.map { $0.file.title ?? $0.fileURL.lastPathComponent })
+    }
+
+    @MainActor
+    private func askAboutUnsaved(_ left: Unsaved) -> NSApplication.TerminateReply {
+        guard !left.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "You have unsaved changes"
-        alert.informativeText = Self.unsavedDraftsMessage(notes: notes, slots: slots)
+        alert.messageText = left.notes.isEmpty && left.slots.isEmpty
+            ? "Some changes are not committed yet" : "You have unsaved changes"
+        alert.informativeText = Self.quitMessage(left)
         alert.addButton(withTitle: "Keep Editing")   // first = default, Return
         alert.addButton(withTitle: "Quit Anyway")
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    /// The Quit alert's text: what quitting discards, then what it leaves uncommitted.
+    static func quitMessage(_ left: Unsaved) -> String {
+        var sentences: [String] = []
+        if !left.notes.isEmpty || !left.slots.isEmpty {
+            sentences.append(unsavedDraftsMessage(notes: left.notes, slots: left.slots))
+        }
+        if !left.uncommitted.isEmpty {
+            let shown = left.uncommitted.prefix(5).joined(separator: ", ")
+            let more = left.uncommitted.count > 5 ? " and \(left.uncommitted.count - 5) more" : ""
+            let what = left.uncommitted.count == 1 ? "1 meeting file is" : "\(left.uncommitted.count) meeting files are"
+            sentences.append("\(what) saved but not committed to git yet (\(shown)\(more)). "
+                             + "Quitting keeps the text; the file's next commit includes it.")
+        }
+        return sentences.joined(separator: " ")
     }
 
     static func unsavedDraftsMessage(_ names: [String]) -> String {

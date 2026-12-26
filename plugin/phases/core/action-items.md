@@ -69,7 +69,7 @@ A deadline that passed with nobody acting on it is no longer today's work. Witho
 The runner does the counting. `.scout-cache/session-context.json` → `past_due_tasks` lists each 🔴 or 🟡 task whose `due <date>` has passed (and each one this rule parked) with its **quiet days**, the calendar days since the later of its due date and the last new evidence on it, and its `branch`. Follow the branch:
 
 - **`hold`** (under 7 quiet days; a recurring `[[recurring-tasks/…]]` task, its due day and the 2 days after): treat it as under 3 days out: 🔴 when the next step is {{USER_NAME}}'s, 🟡 for a nudge when it waits on someone else. A deadline just missed is still urgent.
-- **`step_down`:** 🟡 at most. The first time (`stepped_down` is null), rewrite its body once to the due date and one question, e.g. `— due Sep 22; still want this?`, and add a dated line to its context note: `- YYYY-MM-DD: stepped down, past due with no news`.
+- **`step_down`:** 🟡 at most. The first time (`stepped_down` is null), rewrite its body once to the due date and one question, e.g. `— due Sep 22; still want this?`, and add a dated line to its context note: `- YYYY-MM-DD (consolidation): stepped down, past due with no news`, using the actual writing run when known.
 - **`park`** (14 days after that line, still with no news): move it to 🅿️ Parked as it is, without editing its text. The board shows it as on hold, and `fit` later moves it to the backlog (*The Backlog and the Budget*).
 
 **New evidence restarts the count**: a reply, a PR or ticket update, a meeting mention, a comment from {{USER_NAME}}. Record it as a dated line in the context note and place the task under the usual rules again, even if it is parked. {{USER_NAME}} answering "still want this?" is evidence: yes means re-place it (with a new due date, if they give one); no means close it as a directive. The count reads every dated note line as evidence except the step-down line, so never add a dated line that only says nothing happened. A task snoozed past today isn't listed: the snooze is {{USER_NAME}}'s decision.
@@ -87,16 +87,16 @@ Create `action-items/action-items-YYYY-MM-DD.md` using today's date. Include:
 
 ## 🔴 Urgent
 
-- [ ] [#XXXX] **[Short natural imperative title, ≤ 80 chars — no ids/status/emoji/dates]** — [due/waiting-on, specific not vague] · → [[<project, topic or source note>]]
+- [ ] [#XXXX] **[Short natural imperative title, ≤ 80 chars — no ids/status/emoji/dates]** — [due/waiting-on, specific not vague]
   - [Optional: the one blocker, or {{USER_NAME}}'s comment thread]
 
 ## 🟡 To Do
 
-- [ ] [#XXXX] **[Item title]** — [one-line status] · → [[<note>]]
+- [ ] [#XXXX] **[Item title]** — [one-line status]
 
 ## 🟢 Watching
 
-- [ ] [#XXXX] **[Item title]** — [what you're tracking] · → [[<note>]]
+- [ ] [#XXXX] **[Item title]** — [what you're tracking]
 
 ## ✅ Done
 
@@ -108,13 +108,13 @@ Create `action-items/action-items-YYYY-MM-DD.md` using today's date. Include:
 
 Items carried forward from previous days that are still open.
 
-- [ ] [#XXXX] **[Item title]** — [one-line status since last check] · → [[<note>]]
+- [ ] [#XXXX] **[Item title]** — [one-line status since last check]
 
 ## 🪵 Run notes & connector availability
 
 _Always the LAST section of the file — run metadata is a footer for review, never a hero block at the top. First-paint should be 🔴 Urgent, not run narrative. Append newest entry first; keep only the last 3 runs (older entries roll off)._
 
-- **YYYY-MM-DD HH:MM [timezone]** ([mode]) — X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
+- **YYYY-MM-DD HH:MM [timezone]** (<slot key>) - X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
 ```
 
 An open item's sources, evidence, quotes and history go in its note, `action-items/context/<TAG>.md` (see **Item line format**), never in prose sub-bullets. Machine lines (plan markers, `- Refs:`) still go under the item.
@@ -519,11 +519,27 @@ After reconciliation is complete, refresh the `## 🪵 Run notes & connector ava
 
 Each item is **one line of up to 300 characters**, plus **at most one prose sub-bullet** of up to 300 characters (the blocker). Comments, `- Refs:`, board fields and plan markers don't count against it; the 500-character line limit still holds for them:
 
-`- [ ] [#XXXX] **Title** — next step · due YYYY-MM-DD · → [[<project, topic or source note>]]`
+`- [ ] [#XXXX] **Title** — next step · due YYYY-MM-DD`
 
 A 🟢 Watching line says whom it waits on instead: `— waiting on <who> since <date>`. Tags and other refs go in `- Refs:` (*Clean Title, Prose Body, Refs Block*).
 
-**Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `created`, `updated` (YYYY-MM-DD). Body: what this is and why, current status, what blocks it, the evidence (quotes, timestamps, ticket and PR state), and links to the project, topic and source notes that hold the durable knowledge. When the item gains context, update the note (and its `updated` date), not the daily file. List notes with `scout/scripts/scoutctl kb files --glob 'action-items/context/*.md'` and read one with `scout/scripts/scoutctl kb read <path>`, never `ls` or `cat`. Carry-forward never touches the note. **A re-tag renames the note** to the new tag in the same commit (`mv`, naming both paths to `scout/scripts/git-safe-commit.sh`), one of the write protocol's two exceptions to "never rename or move existing files". The `→ [[…]]` slot may point at the note as `→ [[action-items/context/<TAG>|context]]`; it is optional, because the apps find the note by tag. The only exception is machine lines: plan markers, `- Refs:` and the board fields in **Board Fields**, each written only when it adds something.
+**Context lives in the item's own note**, `action-items/context/<TAG>.md`, never in extra sub-bullets. Create it in the same commit as the item. Frontmatter: `tag`, `title` (plain text), `space`, `created`, `updated` (YYYY-MM-DD). `space` is the key of the space the action item belongs to, from the vault's `spaces:` (the default space unless it is personal or plainly another registered space's). Write it when you create the note; when this slice is implemented do not rewrite existing notes to add it; in later authorized authoring, change it only when the action item moves to another space. Body uses these section shapes:
+
+```markdown
+## Key facts
+- **Label:** value
+
+## Timeline
+- YYYY-MM-DD[ HH:MM] (<run>): text
+```
+
+Key facts has 2 to 6 label/value bullets, one per line, with plain values and links allowed. Each bullet maps directly to one label/value cell in the app. Put account numbers and identifiers here. Timeline is newest first, one entry per line, with a real optional `HH:MM`, never masked time in new output. Runs write only `briefing`, `consolidation`, `dreaming`, `research`. A comment copied from the daily action item uses the configured user's name (Alex in fixtures) as its run label. Existing app comments still save under the daily action item; no new comment-write path is added. Preserve the literal `stepped down, past due with no news` marker phrase and evidence semantics. The app accepts older run names and date formats without requiring conversion. The date plus literal optional time supplies when, the run supplies kind, and stable newest-first ordering marks only the first entry latest, even on tied dates. Retain Markdown and paragraph boundaries in legacy entries.
+
+Optional `## Carried detail` contains one bullet per older passage explicitly moved from the daily file. Preserve dates, run labels, links and marker phrases inside each passage. These passages are separate from Timeline and background prose, never timeline entries hidden by age or an entry limit. Omit the section when empty. Unclassified undated background stays prose, never silently relabelled as carried detail.
+
+The daily summary is one or two plain sentences with no account numbers or identifiers that belong in Key facts, and no trailing arrow link.
+
+When the item gains context, update the note (and its `updated` date), not the daily file. List notes with `scout/scripts/scoutctl kb files --glob 'action-items/context/*.md'` and read one with `scout/scripts/scoutctl kb read <path>`, never `ls` or `cat`. Carry-forward never touches the note. **A re-tag renames the note** to the new tag in the same commit (`mv`, naming both paths to `scout/scripts/git-safe-commit.sh`), one of the write protocol's two exceptions to "never rename or move existing files". The apps find the context note by tag. The only exception is machine lines: plan markers, `- Refs:` and the board fields in **Board Fields**, each written only when it adds something.
 
 **Fixed sections, in order:** `## 💡 Today's Focus` (≤ 5) · `## 🔴 Urgent` · `## 🟡 To Do` · `## 🟢 Watching` (due within 14 days; the rest is in the backlog) · `## 🅿️ Parked` (until `fit` moves it to the backlog) · `## 📅 Meetings` · `## ✅ Recently Completed` (3 days, then the line is dropped; git keeps it) · `## 📋 Scout Digest` (see below) · `## 🪵 Run notes & connector availability` (bottom).
 
@@ -550,6 +566,8 @@ At the end of every briefing and consolidation run, create or update the **`## �
 |------|-----------------|----------|
 | ... | ... | 🔴/🟡/🟢 |
 
+Decided for you: <each answer picked from a decide entry, with its note>
+
 ### KB Growth Today
 - Ontology stats, new entities, patterns added
 ```
@@ -557,6 +575,6 @@ At the end of every briefing and consolidation run, create or update the **`## �
 **Rules:**
 - If a digest already exists from an earlier session today, **update it in place** (don't duplicate) — bump the time, fold in this run's changes, and trim older detail so the section stays under ~6 KB.
 - Only include files that changed **substantively** (not just timestamp updates).
-- "Your Input Needed" lists ONLY items where {{USER_NAME}}'s action unblocks {{INSTANCE_NAME}} or a project.
+- "Your Input Needed" lists ONLY items where {{USER_NAME}}'s action unblocks {{INSTANCE_NAME}} or a project: one row per open question in `scout/scripts/scoutctl questions list`, its question copied word for word into the middle column (the app matches it to its marker). At most 10 rows, in the list's order; `+N more in Questions` is a line under the table, never a row. This run's 🪵 Run notes line gets that command's `by reason:` counts (nonzero reasons only).
 - Keep it scannable — no walls of text. Link to KB files for details.
 - On a `weekend-briefing` run, fold the **Monday Preview** into the digest rather than emitting it separately.

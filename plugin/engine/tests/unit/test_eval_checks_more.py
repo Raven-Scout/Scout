@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+
 import pytest
 
 from scout.action_items.parser import parse_lines
@@ -23,12 +27,18 @@ TODAY = """## 🟡 To Do
 
 NOTE = """---
 tag: NEW
+space: work
 title: Answer the quota question
 created: 2026-10-12
 updated: 2026-10-12
 ---
 
-Priya asked in a DM.
+## Key facts
+- **Owner:** Priya
+- **Source:** DM
+
+## Timeline
+- 2026-10-12 (briefing): Priya asked in a DM.
 """
 
 
@@ -206,3 +216,65 @@ def test_dropoff_wording_counts_the_act_of_surfacing_it() -> None:
     today = _items("## 🟡 To Do\n- [ ] [#RUNB] **Update the runbook** — re-added `[carried-via-audit]`\n")
     wrap = "7 carried forward (2 came back after a silent dropoff from the earlier run today; flagged for your review)"
     assert dropoff_caught(["RUNB"], today, wrap, review_added="- dropoff: RUNB").passed is True
+
+
+def _context_shape_note(count: int = 2, run: str = "briefing") -> str:
+    return (
+        "---\ntag: IOTA\ntitle: Ask Priya\ncreated: 2026-12-11\nupdated: 2026-12-11\n---\n"
+        "## Key facts\n"
+        + "".join(f"- **Fact {n}:** value\n" for n in range(count))
+        + f"\n## Timeline\n- 2026-12-11 14:15 ({run}): Priya replied.\n"
+    )
+
+
+def test_context_note_shape_accepts_canonical() -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#IOTA] **Ask Priya** \u2014 Ask about the quote.\n")
+    for run in ("briefing", "consolidation", "dreaming", "research", "Alex"):
+        assert context_note(today, [], {"IOTA": _context_shape_note(run=run)}).passed is True
+    assert context_note(today, today, {"IOTA": "Legacy background."}).passed is True
+    assert context_note(today, [], {"IOTA": _context_shape_note(run="Sam")}, user_name="Sam").passed is True
+    assert context_note(today, [], {"IOTA": _context_shape_note(6)}).passed is True
+
+
+@pytest.mark.parametrize(("count", "run"), [(1, "briefing"), (7, "briefing"), (2, "unsupported")])
+def test_context_note_shape_rejects_bad_run_or_fact_count(count: int, run: str) -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#IOTA] **Ask Priya** \u2014 Ask about the quote.\n")
+    result = context_note(today, [], {"IOTA": _context_shape_note(count, run)})
+    assert result.passed is False
+    assert any("Key facts" in d if count != 2 else "run" in d for d in result.details)
+
+
+def test_new_context_note_requires_known_registered_space() -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n")
+    note = NOTE.replace("space: work\n", "")
+    result = context_note(today, [], {"XI7391": note}, spaces={"XI7391": "work"})
+    assert result.passed is False
+    assert result.details == ("XI7391: note missing frontmatter space",)
+    assert context_note(today, [], {"XI7391": NOTE}, spaces={"XI7391": "work"}).passed is True
+    assert context_note(today, [], {"XI7391": note}).passed is True
+
+
+@pytest.mark.parametrize(("value", "passed"), [("personal", False), ("", False), ("[", False), ('"work"', True)])
+def test_context_note_checks_the_parsed_space(value: str, passed: bool) -> None:
+    today = _items("## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n")
+    note = NOTE.replace("space: work", f"space: {value}")
+    assert context_note(today, [], {"XI7391": note}, spaces={"XI7391": "work"}).passed is passed
+
+
+def test_scenario_scoring_threads_its_registered_space(tmp_path: Path) -> None:
+    from tests.eval.harness.runner import _score
+    from tests.eval.harness.scenario import load_scenario
+
+    scenario = replace(load_scenario("busy-weekday"), checks=("context_note",))
+    (tmp_path / "scout-config.yaml").write_text("spaces:\n  - key: work\n    default: true\n", encoding="utf-8")
+    context = tmp_path / "action-items/context"
+    context.mkdir(parents=True)
+    (context.parent / "action-items-2026-10-12.md").write_text(
+        "## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n", encoding="utf-8"
+    )
+    (context / "XI7391.md").write_text(NOTE.replace("space: work\n", ""), encoding="utf-8")
+    result = _score(scenario, tmp_path, date(2026, 10, 12), [], tmp_path / "calls.jsonl")
+    assert len(result) == 1
+    assert result[0].details == ("XI7391: note missing frontmatter space",)
+    (tmp_path / "scout-config.yaml").unlink()
+    assert _score(scenario, tmp_path, date(2026, 10, 12), [], tmp_path / "calls.jsonl")[0].passed is True

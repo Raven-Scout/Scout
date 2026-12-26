@@ -5,7 +5,7 @@ A macOS companion app for the [Scout](../../plugin) Claude Code plugin.
 Scout is an autonomous knowledge-management and daily-briefing system that runs as scheduled Claude Code sessions. The plugin does the work; this app gives you a native interface on top of whatever Scout produces in `~/Scout/`:
 
 - **Control Center** — sessions activity, upcoming schedule, recent runs with cost/status, usage heatmap, on-battery banner.
-- **Action Items** — today's to-do list rendered from the daily markdown file, with inline comments and deep links to Linear / GitHub PRs / Slack threads.
+- **Daily Briefing** — today's action items, meetings and Scout digest, rendered from the daily markdown file, with inline comments and deep links to Linear / GitHub PRs / Slack threads.
 - **Agent handoff** — copy one or several action items as full context, concise text, or a Markdown checklist, or launch directly in Claude Code or Claude Desktop.
 - **Schedules** — full CRUD editor for `~/Scout/.scout-state/schedule.yaml`. Master/detail layout with Table + Cards view toggle, type-color palette (briefing/consolidation/dreaming/research/manual), filter chips, live header. Atomic saves via `scoutctl schedule validate --target` with mtime stale-check + header-comment preservation. Click a row to edit its time, weekdays, on-miss policy, cooldown, runner, etc.
 - **Changes** — every change Scout made to its own instructions or scripts: what changed and why, how its test is going, the diff, and Undo. Governance changes (ones to what Scout may do on its own) wait there for your OK.

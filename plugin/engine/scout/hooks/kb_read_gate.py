@@ -219,6 +219,14 @@ def _deny_lab_owner_verb() -> str:
     )
 
 
+def _deny_questions_owner_verb() -> str:
+    return (
+        f"{MARK} A scheduled run never answers Scout's questions for the owner: `scoutctl questions "
+        "answer|decide|dismiss|snooze|reopen` are the owner's. A run reads them with `scoutctl questions list` "
+        "and clears one it has acted on with `scoutctl questions done <id>`."
+    )
+
+
 def _deny_engine_owner() -> str:
     return (
         f"{MARK} A scheduled run doesn't promote, discard, list or inspect staged engine branches "
@@ -738,6 +746,7 @@ def _decide_bash(
         LAB_OWNER_FORM,
         MODULE,
         PLANTED,
+        QUESTIONS_OWNER_FORM,
         RESOLVED,
         RUN_SCRIPT_RUN,
         SCRIPT,
@@ -1261,6 +1270,8 @@ def _decide_bash(
         return _deny_lab_owner_verb()
     if escape == ENGINE_OWNER_FORM:
         return _deny_engine_owner()
+    if escape == QUESTIONS_OWNER_FORM:
+        return _deny_questions_owner_verb()
     if escape == "detach":
         return _deny_detach()
     if escape is not None and escape.startswith(COMMAND_WORD_FORM):

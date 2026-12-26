@@ -639,6 +639,7 @@ def test_engine_default_policy_matches_spec(policy: Policy) -> None:
         ".env*",
         ".scout-state/**",
         ".scout-inbox/agents/**",
+        "inbox/answers.md",  # the answers inbox quotes questions from private notes (Questions review I5)
     )
     assert policy.local_only == (".scout-inbox/agents/**",)  # also in `default`, so Agnes is told (#550 V4b1)
     assert policy.sync_allow == (
@@ -649,6 +650,7 @@ def test_engine_default_policy_matches_spec(policy: Policy) -> None:
     assert policy.visibility_defaults == (
         ("knowledge-base/personal/**", "private"),
         (".scout-inbox/**", "private"),
+        ("inbox/answers.md", "private"),
     )
     assert policy.visibility_forced_private == ("knowledge-base/lab/*/experiments/*/**",)
     assert policy.owner_only_surfaces == frozenset(

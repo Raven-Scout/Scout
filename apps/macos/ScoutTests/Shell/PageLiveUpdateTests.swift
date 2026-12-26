@@ -323,17 +323,17 @@ struct PageLiveUpdateTests {
         try vault.writeActionItems(tasks: ["Reply to Priya about the RFC"])
         let tree = await LiveAccessibilityTree(vault.window(.actionItems)); defer { tree.close() }
         await service.load(date: Date())
-        // The page opens short: To Do is one folded line carrying its count,
-        // so the count is what shows the file was read again.
-        let first = await tree.nodes { $0.shows("TO DO, 1") }
-        #expect(first.shows("TO DO, 1"))
-        #expect(!first.shows("TO DO, 2"))
+        // To Do never folds, so its cards are on the page: the new card is
+        // what shows the file was read again.
+        let first = await tree.nodes { $0.shows("Reply to Priya about the RFC") }
+        #expect(first.shows("Reply to Priya about the RFC"))
+        #expect(!first.shows("Water the office plants"))
 
         try vault.writeActionItems(tasks: ["Reply to Priya about the RFC", "Water the office plants"])
         await service.load(date: Date())
 
-        let after = await tree.nodes { $0.shows("TO DO, 2") }
-        #expect(after.shows("TO DO, 2"))
+        let after = await tree.nodes { $0.shows("Water the office plants") }
+        #expect(after.shows("Water the office plants"))
     }
 
     @Test("Knowledge Base shows a note added to the vault")

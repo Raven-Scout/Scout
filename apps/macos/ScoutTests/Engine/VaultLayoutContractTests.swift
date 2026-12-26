@@ -37,11 +37,14 @@ struct VaultLayoutContractTests {
         #expect(p["mistake_audit"] == VaultLayout.mistakeAudit)
         #expect(p["knowledge_base"] == VaultLayout.knowledgeBase)
         #expect(p["people_index"] == VaultLayout.peopleIndex)
+        #expect(p["meetings_registry"] == VaultLayout.meetingsRegistry)
         #expect(p["review_queue"] == VaultLayout.reviewQueue)
         #expect(p["lab_dir"] == VaultLayout.labDir)
         #expect(p["action_items_dir"] == VaultLayout.actionItemsDir)
+        #expect(p["action_items_archive_dir"] == VaultLayout.actionItemsArchiveDir)
         #expect(p["context_notes_dir"] == VaultLayout.contextNotesDir)
         #expect(p["inbox"] == VaultLayout.inbox)
+        #expect(p["answers_inbox"] == VaultLayout.answersInbox)
         #expect(p["inbox_dir"] == VaultLayout.inboxDir)
     }
 
@@ -121,5 +124,6 @@ struct VaultLayoutContractTests {
         let spacePaths = try #require(doc["space_paths"] as? [String: String])
         let projects = try #require(spacePaths["projects"]).replacingOccurrences(of: "{space}", with: VaultLayout.defaultSpace)
         #expect(VaultLayout.defaultProjectsIndex == projects + "/projects.md")
+        #expect(spacePaths["meetings"] == VaultLayout.spaceMeetingsDir)
     }
 }

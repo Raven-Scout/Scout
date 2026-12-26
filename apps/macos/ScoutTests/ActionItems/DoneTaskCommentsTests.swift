@@ -26,7 +26,7 @@ struct DoneTaskCommentsTests {
 
     @Test(arguments: cases)
     func whoCanComment(_ c: (done: Bool, prefix: String?, canComment: Bool)) {
-        #expect(TaskCardView.canComment(Self.task(done: c.done, prefix: c.prefix)) == c.canComment)
+        #expect(CommentRules.canComment(Self.task(done: c.done, prefix: c.prefix)) == c.canComment)
     }
 
     /// R2: with the engine check failing, Edit and Delete on a comment are
@@ -34,38 +34,26 @@ struct DoneTaskCommentsTests {
     @Test(arguments: cases)
     func commentChangesFollowTheEngineCheck(_ c: (done: Bool, prefix: String?, canComment: Bool)) {
         let task = Self.task(done: c.done, prefix: c.prefix)
-        #expect(TaskCardView.canChangeComments(task, writesEnabled: true) == c.canComment)
-        #expect(!TaskCardView.canChangeComments(task, writesEnabled: false))
+        #expect(CommentRules.canChangeComments(task, writesEnabled: true) == c.canComment)
+        #expect(!CommentRules.canChangeComments(task, writesEnabled: false))
     }
 
-    @Test("a card renders with its writes turned off")
-    func cardRendersWithWritesOff() {
+    @Test("an action item page renders with its writes turned off")
+    func pageRendersWithWritesOff() {
         for done in [false, true] {
             ViewHost.render(
-                TaskCardView(
-                    task: Self.task(done: done, prefix: "XI7391"), kind: done ? .done : .todo,
-                    displayedDate: SmokeFixtures.day,
-                    scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
-                    startsExpanded: true,
-                    onCollapse: {},
-                    onOp: { _, _ in Issue.record("a write ran with writes off") })
+                SmokeFixtures.page(Self.task(done: done, prefix: "XI7391"), kind: done ? .done : .todo,
+                                   onOp: { _ in Issue.record("a write ran with writes off") })
                     .environment(\.actionItemsWritesEnabled, false),
-                size: CGSize(width: 900, height: 500))
+                size: CGSize(width: 1100, height: 700))
         }
     }
 
-    @Test("an expanded done card renders with its comments and composer")
-    func expandedDoneCardRenders() {
+    @Test("a done action item page renders with its comments and composer")
+    func donePageRenders() {
         for prefix in ["XI7391", nil] {
-            ViewHost.render(
-                TaskCardView(
-                    task: Self.task(done: true, prefix: prefix), kind: .done,
-                    displayedDate: SmokeFixtures.day,
-                    scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
-                    startsExpanded: true,
-                    onCollapse: {},
-                    onOp: { _, _ in }),
-                size: CGSize(width: 900, height: 500))
+            ViewHost.render(SmokeFixtures.page(Self.task(done: true, prefix: prefix), kind: .done),
+                            size: CGSize(width: 1100, height: 700))
         }
     }
 }

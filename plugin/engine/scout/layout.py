@@ -83,6 +83,7 @@ _V2_PATHS: dict[str, str] = {
     "reports_dir": "reports",
     "inbox_dir": "inbox",
     "inbox": "inbox/inbox.md",
+    "answers_inbox": "inbox/answers.md",
     "drop_dir": "inbox/drop",
 }
 
@@ -108,6 +109,7 @@ _V1_PATHS: dict[str, str] = {
     "organizations_dir": "knowledge-base/ontology/entities",
     "inbox_dir": "",
     "inbox": "inbox.md",
+    "answers_inbox": "answers.md",
     "drop_dir": "drop",
 }
 
@@ -357,6 +359,8 @@ def render_readme(spaces: Iterable[Space], *, engine_version: str) -> str:
         "## Where to put things",
         "",
         f"- `{p['inbox']}`: notes and requests for Scout, picked up on the next run.",
+        f"- `{p['answers_inbox']}`: your answers to Scout's questions, written by the app; "
+        "a run reads them and removes each one.",
         f"- `{p['drop_dir']}/`: files for Scout to read (they stay out of git).",
         "",
         "## What Scout makes for you",

@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scout prototype: Daily Briefing</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap');
+:root{
+  --paper:#FBFBF9;--sunk:#F2F1EC;--raised:#FFFFFF;--ink:#20213A;--ink2:#474860;--ink3:#66677A;
+  --rule:#E4E2DA;--rule2:#D3D0C5;--gold:#BE8A3D;--goldink:#885D1C;--wash:#F9F1E0;
+  --cobalt:#1F54C7;--cobaltwash:#EAF0FC;--urgent:#BF4F33;--urgentwash:#FBEDE8;--todo:#D6A32B;--watch:#5E965E;
+  --work:#4A4B60;--personal:#8A70BD;--hoa:#3F8C8C;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:#d9d7cf;font:14px/1.5 -apple-system,'SF Pro Text',system-ui,sans-serif;color:var(--ink);display:flex;align-items:flex-start;justify-content:center;padding:16px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.win{width:1280px;height:820px;background:var(--paper);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.25);overflow:hidden;display:flex;flex-direction:column;position:relative;transform-origin:top center}
+.titlebar{height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;background:var(--sunk);border-bottom:1px solid var(--rule)}
+.titlebar i{width:12px;height:12px;border-radius:50%}
+.titlebar .t{margin-left:14px;font-weight:600;color:var(--ink2);font-size:13px}
+.app{flex:1;display:flex;min-height:0}
+
+/* sidebar */
+.side{width:212px;flex:none;background:var(--sunk);border-right:1px solid var(--rule);padding:14px 10px;display:flex;flex-direction:column;gap:1px;font-size:13.5px}
+.nav{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:7px;color:var(--ink2);text-align:left;width:100%}
+.nav:hover{background:rgba(0,0,0,.035)}
+.nav.on{background:var(--wash);color:var(--goldink);font-weight:600}
+.nav svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6}
+.nav .n{margin-left:auto;font:500 11px 'JetBrains Mono';color:var(--ink3)}
+.nav .n.q{background:var(--cobalt);color:#fff;border-radius:99px;padding:0 8px;line-height:18px}
+.side .grp{font:600 11px -apple-system,system-ui,sans-serif;letter-spacing:.07em;color:var(--ink3);margin:16px 10px 4px}
+.side .grow{flex:1}
+.side .status{font-size:12px;color:var(--ink3);padding:8px 10px;border-top:1px solid var(--rule);margin-top:6px;line-height:1.45}
+.side .status b{color:var(--ink2);font-weight:500}
+
+/* main */
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.head{padding:22px 32px 14px;display:flex;align-items:flex-end;gap:16px;border-bottom:1px solid var(--rule)}
+.head h1{font:500 30px/1.1 Newsreader,serif;white-space:nowrap}
+.eyebrow{font:600 11px -apple-system,system-ui,sans-serif;letter-spacing:.09em;text-transform:uppercase;color:var(--goldink);margin-bottom:4px}
+.head,.head h1,.toolbar{transition:all .16s ease}
+.toolbar{max-height:60px;overflow:hidden}
+.compact .head{padding:9px 32px 9px;align-items:center;border-bottom:1px solid var(--rule)}
+.compact .head h1{font-size:19px}
+.compact .head .date{display:none}
+.compact .toolbar{max-height:0;padding-top:0;padding-bottom:0;border-bottom:0;opacity:0}
+.fchip{display:none;font:500 12px -apple-system,system-ui,sans-serif;background:var(--wash);color:var(--goldink);border:0;border-radius:5px;padding:2px 8px;margin-left:12px;vertical-align:middle;cursor:pointer}
+.compact .fchip.has{display:inline-block}
+@media (prefers-reduced-motion:reduce){.head,.head h1,.toolbar{transition:none}}
+.head h1 .hday{color:var(--ink2);margin-left:14px;padding-left:14px;border-left:1px solid var(--rule2)}
+.head h1 .wk{font:400 14px -apple-system,system-ui,sans-serif;color:var(--ink3);margin-left:12px}
+.headtools{margin-left:auto;display:flex;align-items:center;gap:10px}
+.search{display:flex;align-items:center;gap:6px;border:1px solid var(--rule2);background:var(--raised);border-radius:7px;height:28px;padding:0 8px;width:250px}
+.search svg{width:13px;height:13px;stroke:var(--ink3);fill:none;stroke-width:1.5;flex:none}
+.search input{border:0;background:none;outline:0;font-size:13px;width:100%;color:var(--ink)}
+.search:focus-within{border-color:var(--cobalt)}
+.more{border:1px solid var(--rule2);background:var(--raised);border-radius:6px;width:28px;height:28px;font-size:16px;line-height:1;color:var(--ink2);cursor:pointer}
+.selbar{display:flex;align-items:center;gap:10px;background:var(--wash);border-radius:10px;padding:8px 12px;font-size:13px;margin-bottom:14px;position:sticky;top:0;z-index:5}
+.selbar button{border:1px solid var(--rule2);background:var(--raised);border-radius:6px;padding:4px 10px;font-size:13px;cursor:pointer}
+.selbar button.pri{background:var(--ink);color:var(--raised);border-color:var(--ink)}
+.selbar button:disabled{opacity:.4;cursor:default}
+.pick{flex:none;width:16px;height:16px;border:1.5px solid var(--ink3);border-radius:4px;margin-top:4px;font-size:11px;line-height:14px;text-align:center;color:var(--raised)}
+.row.picked .pick{background:var(--cobalt);border-color:var(--cobalt)}
+.selmode .qa,.selmode .chev{display:none!important}
+#daybar:empty,#selbar:empty{display:none}
+.daynav{display:flex;align-items:center;gap:4px}
+.daynav button{border:1px solid var(--rule2);background:var(--raised);border-radius:6px;min-width:28px;height:28px;font-size:15px;color:var(--ink2);cursor:pointer}
+.daynav button:disabled{opacity:.35;cursor:default}
+.daynav{position:relative}
+.daynav .dlabel{font:500 12px 'JetBrains Mono';color:var(--ink2);min-width:72px;padding:0 8px}
+.cal{position:absolute;right:0;top:36px;z-index:30;background:var(--raised);border:1px solid var(--rule2);border-radius:12px;padding:12px;box-shadow:0 10px 30px rgba(0,0,0,.14);width:236px}
+.calh{font:500 15px Newsreader,serif;margin-bottom:8px}
+.calw,.calg{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.calw span{font:500 11px 'JetBrains Mono';color:var(--ink3);text-align:center;padding-bottom:4px}
+.daynav .calg button{border:0;background:none;min-width:0;height:28px;font:400 13px -apple-system,system-ui,sans-serif;border-radius:6px}
+.daynav .calg button.has{font-weight:600;color:var(--ink)}
+.daynav .calg button.on{background:var(--ink);color:var(--raised)}
+.daynav .calg button:not(:disabled):not(.on):hover{background:var(--wash)}
+.daynav .today{font-size:12px;padding:0 10px;margin-left:6px}
+.pastbar{background:var(--wash);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--ink2);margin-bottom:14px}
+.pastnote{display:none;font-size:13px;color:var(--ink2)}
+.pastview .pastnote{display:inline}
+.pastview #mainbar .split:not(.light),.pastview #mainbar #snoozeBtn,.pastview #mainbar .btn.pri,.pastview #mainbar .stamp,.pastview .cbox{display:none!important}
+.pastday .qa,.pastday .new,.pastday #asks{display:none!important}
+.nofile{text-align:center;padding:70px 0;color:var(--ink2)}
+.nofile p{font:500 19px Newsreader,serif;margin-bottom:14px}
+.nofile button{border:1px solid var(--rule2);background:var(--raised);border-radius:7px;padding:6px 14px;margin:0 4px;font-size:13px;cursor:pointer}
+.noday #focusbox,.noday #sections,.noday #rail,.noday .toolbar{display:none!important}
+.head .date{color:var(--ink3);font-size:13px;margin-top:4px}
+.seg{display:flex;background:var(--sunk);border:1px solid var(--rule);border-radius:8px;padding:2px;margin-left:auto}
+.seg button{padding:5px 12px;border-radius:6px;font-size:12.5px;color:var(--ink2);display:flex;align-items:center;gap:6px}
+.seg button.on{background:var(--raised);box-shadow:0 1px 2px rgba(0,0,0,.08);color:var(--ink);font-weight:600}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.scroll{flex:1;overflow:auto;display:flex;gap:28px;padding:20px 32px 40px;align-items:flex-start}
+.col{flex:1;min-width:0;display:flex;flex-direction:column;gap:22px}
+.rail{width:300px;flex:none;display:flex;flex-direction:column;gap:22px}
+/* Daily Briefing: the list and the rail are two panes, each with its own scroll */
+#bscroll{overflow:hidden;padding:0;gap:0;align-items:stretch}
+#bscroll>.col{overflow-y:auto;padding:20px 28px 40px 32px;min-height:0}
+#bscroll>.rail{width:340px;overflow-y:auto;padding:20px 24px 40px 16px;min-height:0;border-left:1px solid var(--rule)}
+#bscroll>.col>*,#bscroll>.rail>*{flex-shrink:0}
+/* Scrollbars as macOS draws them: a thin bar with no track, shown only while the pointer is over that pane. */
+#bscroll>.col,#bscroll>.rail,#modal .mb{scrollbar-width:thin;scrollbar-color:transparent transparent}
+#bscroll>.col:hover,#bscroll>.rail:hover,#modal .mb:hover{scrollbar-color:var(--rule2) transparent}
+#bscroll>.col::-webkit-scrollbar,#bscroll>.rail::-webkit-scrollbar,#modal .mb::-webkit-scrollbar{width:8px;background:transparent}
+#bscroll>.col::-webkit-scrollbar-thumb,#bscroll>.rail::-webkit-scrollbar-thumb,#modal .mb::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
+#bscroll>.col:hover::-webkit-scrollbar-thumb,#bscroll>.rail:hover::-webkit-scrollbar-thumb,#modal .mb:hover::-webkit-scrollbar-thumb{background:var(--rule2)}
+
+/* questions strip */
+.asks{background:var(--cobaltwash);border:1px solid #D5E0F7;border-radius:12px;padding:14px 16px 10px}
+.asks .h{display:flex;align-items:baseline;gap:10px;margin-bottom:6px}
+.asks h2{font:500 19px Newsreader,serif;color:var(--cobalt)}
+.asks .h a{margin-left:auto;font-size:12.5px;color:var(--cobalt);cursor:pointer}
+.ask{display:flex;align-items:center;gap:12px;padding:9px 4px;border-top:1px solid #D5E0F7;cursor:pointer}
+.ask:first-of-type{border-top:0}
+.ask .qt{font:400 16px/1.35 Newsreader,serif;flex:1}
+.ansbox{padding:4px 4px 12px 22px;display:flex;flex-direction:column;gap:8px}
+.ansbox .opts{display:flex;flex-wrap:wrap;gap:6px}
+.ansrow{display:flex;gap:8px}
+.ansrow input{flex:1;font:400 15px Newsreader,serif;padding:7px 12px;border:1px solid var(--rule2);border-radius:8px;background:var(--raised);color:var(--ink)}
+.ansrow input:focus{outline:2px solid var(--cobalt);outline-offset:1px}
+.qitem .ansbox{padding:4px 0 0}
+.ask .from{font:400 12px 'JetBrains Mono';color:var(--ink3);white-space:nowrap}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:7px;border:1px solid var(--rule2);background:var(--raised);font:500 13px -apple-system,system-ui,sans-serif;color:var(--ink);white-space:nowrap}
+.btn:hover{border-color:var(--ink3)}
+.btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7}
+.btn.pri{background:var(--ink);color:#fff;border-color:var(--ink)}
+.btn.blue{background:var(--cobalt);color:#fff;border-color:var(--cobalt)}
+.btn.sm{padding:4px 10px;font-size:12.5px}
+
+/* sections */
+h2.sh .sp{text-transform:none;letter-spacing:0}
+h2.sh{display:flex;align-items:center;gap:9px;font:600 12px -apple-system,system-ui,sans-serif;letter-spacing:.06em;color:var(--ink2);margin-bottom:8px;text-transform:uppercase}
+h2.sh .c{font:500 11px 'JetBrains Mono';color:var(--ink3);letter-spacing:0}
+.list{background:var(--raised);border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.row{display:flex;gap:14px;padding:14px 18px;border-top:1px solid var(--rule);cursor:pointer;align-items:flex-start;position:relative}
+.row:first-child{border-top:0}
+.row:hover{background:#FDFCF8}
+.row .pd{margin-top:8px}
+.row .tx{flex:1;min-width:0}
+.row .ti{font:500 17px/1.35 Newsreader,serif;color:var(--ink)}
+.row .su{color:var(--ink2);font-size:13.5px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.sp{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;padding:1px 8px 1px 7px;border-radius:99px;background:var(--sunk);color:var(--ink2)}
+.tag{font:500 11px 'JetBrains Mono';color:var(--ink3)}
+.due{font-size:12px;color:var(--urgent);font-weight:500}
+.due.soft{color:var(--ink3);font-weight:400}
+.new{font-size:11px;font-weight:600;color:var(--goldink);background:var(--wash);border-radius:4px;padding:1px 8px}
+.row .chev{color:var(--ink3);margin-top:6px;font-size:16px}
+.row.closed .ti{text-decoration:line-through;color:var(--ink3)}
+.row.closed .su{opacity:.6}
+.stamp{font:600 11px 'JetBrains Mono';letter-spacing:.08em;border:1.5px solid currentColor;border-radius:4px;padding:1px 6px;transform:rotate(-3deg);display:inline-block;flex:none;margin-top:6px}
+.empty{padding:14px 18px;color:var(--ink3);font-size:13px}
+
+/* rail cards */
+.card{background:var(--raised);border:1px solid var(--rule);border-radius:12px;padding:14px 16px}
+.card h2.ch{font:500 17px Newsreader,serif;margin-bottom:8px;display:flex;align-items:baseline;gap:8px}
+.card h2.ch .c{font:500 11px 'JetBrains Mono';color:var(--ink3)}
+.mt{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--rule)}
+.mt:first-of-type{border-top:0}
+.mt .tm{font:500 12px 'JetBrains Mono';color:var(--ink2);width:44px;flex:none;padding-top:2px}
+.mt .mn{font-size:13.5px;line-height:1.35}
+.mt .prep{font-size:12px;margin-top:2px;display:flex;gap:8px;align-items:baseline}
+.mt .plink{color:var(--cobalt);text-decoration:underline;text-underline-offset:2px}
+.mt .noprep,.mt .mstat{color:var(--ink3)}
+.mt.link{cursor:pointer}
+.mt.link:hover .mn{color:var(--cobalt)}
+.mt .chev{color:var(--ink3);align-self:center}
+.prepsec ul{margin:6px 0 0 18px;font-size:14.5px;line-height:1.55}
+.mwhen{font:500 12px 'JetBrains Mono';color:var(--ink2);width:96px;flex:none}
+.series{border:1px solid var(--rule);border-radius:12px;background:var(--raised);margin-bottom:10px;overflow:hidden}
+.series summary{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;list-style:none}
+.series summary::-webkit-details-marker{display:none}
+.series summary::before{content:'›';color:var(--ink3);transition:transform .15s}
+.series[open] summary::before{transform:rotate(90deg)}
+.series .sn{font:500 17px Newsreader,serif}
+.series .sm{margin-left:auto}
+.series .list{border:0;border-top:1px solid var(--rule);border-radius:0}
+.lnk .lsub{display:block;font-size:12px;color:var(--ink3);margin-top:1px}
+.prephead{display:flex;align-items:center;gap:10px;margin-bottom:-10px}
+.prephead h3.mh5{margin:0;flex:1}
+.mnote{font-size:14.5px;line-height:1.5;padding:8px 12px;border-left:2px solid var(--rule2);margin-bottom:8px;white-space:pre-wrap}
+.notesarea{width:100%;min-height:96px;font:400 15px/1.55 Newsreader,serif;padding:12px 14px;border:1px solid var(--rule2);border-radius:10px;background:var(--raised);color:var(--ink);resize:none;margin-bottom:6px}
+.notesarea:focus{outline:2px solid var(--cobalt);outline-offset:1px}
+.kbsec{border-radius:8px;margin:0 -8px;padding:2px 8px}
+.kbsec:hover{background:var(--sunk)}
+.kbsec.editing{background:none;padding:2px 0;margin:0 -8px}
+.secedit{display:block;width:100%;font:400 13.5px/1.6 'JetBrains Mono',monospace;padding:10px 12px;border:0;border-radius:8px;background:#fff;color:var(--ink);box-shadow:0 0 0 2px var(--cobalt);resize:none;outline:0;overflow:hidden}
+.kbctl{display:flex;align-items:center;gap:8px;flex:none;align-self:flex-start}
+.kbctl .seg{margin-left:0}
+.btn.icon{padding:4px 9px;font-size:15px;line-height:1}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.danger{color:#A33A22;border-color:#D9B3A8}
+.kbfile{display:flex;align-items:center;gap:10px}
+.unsaved{display:none;align-items:center;gap:5px;font-size:12px;color:var(--goldink)}
+.unsaved .dot{width:6px;height:6px;border-radius:50%;background:var(--gold,#BE8A3D)}
+.kbask{display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--rule2);border-radius:10px;background:var(--sunk);font-size:13px}
+.kbask span{flex:1}
+.kbdoc{background:var(--raised);border:1px solid var(--rule);border-radius:12px;padding:20px 26px}
+.kbdoc hr{border:0;border-top:1px solid var(--rule);margin:18px 0}
+.kbl{border-radius:5px;padding:2px 6px;margin:0 -6px;outline:0;font-size:15px;line-height:1.55;min-height:1.55em}
+.kbl.editing{background:#fff;box-shadow:0 0 0 2px var(--cobalt)}
+.kbdoc.rich .kbl{cursor:text}
+.kbdoc.rich .kbl.editing{font-family:'JetBrains Mono',monospace;font-size:13px}
+.kbl.h1{font:500 24px/1.3 Newsreader,serif;margin-bottom:8px}
+.kbl.h2{font:500 20px/1.3 Newsreader,serif;margin:6px -6px 6px}
+.kbl.h3{font:600 12px/1.5 -apple-system,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin-top:14px}
+.kbl.h3.editing{text-transform:none;letter-spacing:0}
+.kbl.li{padding-left:24px;position:relative}
+.kbl.li:before{content:'•';position:absolute;left:9px;color:var(--ink3)}
+.kbl.li.editing:before{content:''}
+.kbl .ph{color:var(--ink3);font-style:italic}
+.kbl code{font:400 13px 'JetBrains Mono',monospace;background:var(--sunk);padding:1px 4px;border-radius:4px}
+.kbsrc{width:100%;min-height:440px;font:400 13px/1.6 'JetBrains Mono',monospace;padding:16px 18px;border:1px solid var(--rule);border-radius:12px;background:var(--raised);color:var(--ink);resize:vertical}
+.kbsrc:focus{outline:2px solid var(--cobalt);outline-offset:1px}
+.prepsec .none{color:var(--ink3);font-size:13.5px;margin-top:6px}
+.mt.past{opacity:.5}
+.focus{font:400 15px/1.5 Newsreader,serif;color:var(--ink2)}
+.runs{font-size:12.5px;color:var(--ink2);display:flex;flex-direction:column;gap:6px}
+.runs div{display:flex;gap:8px;align-items:center}
+.runs .tag{margin-left:auto}
+.link{color:var(--cobalt);cursor:pointer;font-size:12.5px}
+
+.focusbox{background:var(--wash);border:1px solid #EFDDB8;border-radius:12px;padding:14px 18px}
+.focusbox h2{font:500 19px Newsreader,serif;color:var(--goldink);margin-bottom:6px}
+.focusbox ul{list-style:none;display:flex;flex-direction:column}
+.focusbox li{font:400 15.5px/1.45 Newsreader,serif;color:var(--ink2);padding:7px 0;border-top:1px solid #EFDDB8;cursor:pointer}
+.focusbox li:first-child{border-top:0}
+.focusbox li b{color:var(--ink);font-weight:600;margin-right:6px}
+.dgsum{font:400 14.5px/1.45 Newsreader,serif;color:var(--ink2);margin-bottom:10px}
+.dgsum b{color:var(--ink);font-weight:500}
+.dgh{font:600 11px -apple-system,system-ui,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:var(--ink3);margin:12px 0 4px;display:flex;gap:8px;align-items:baseline}
+.dgh .c{font-weight:400;font-size:12px;letter-spacing:0;text-transform:none}
+.dg{padding:8px 0;border-top:1px solid var(--rule);cursor:pointer}
+.dg:first-child{border-top:0}
+.dg .dgn{font-size:13.5px;font-weight:500;color:var(--cobalt);display:flex}
+.dg .dgn .chev{margin-left:auto;color:var(--ink3)}
+.dg .dgw{font:400 13.5px/1.4 Newsreader,serif;color:var(--ink2);margin-top:2px}
+.dg .dgw.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dgline{font:400 14px/1.45 Newsreader,serif;color:var(--ink2);margin:0 0 8px}
+.dgline a{color:var(--cobalt);font-weight:500;text-decoration:none}
+.dgline.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.dgpage{background:var(--raised);border:1px solid var(--rule);border-radius:12px;padding:4px 16px}
+.dg s{color:var(--ink3)}
+.dgkb{font-size:12px;color:var(--ink3);margin-top:10px;padding-top:8px;border-top:1px solid var(--rule)}
+.other{border-top:1px solid var(--rule);margin-top:6px;padding-top:4px}
+.other summary{display:flex;align-items:baseline;gap:10px;padding:10px 0;cursor:pointer;list-style:none;color:var(--ink3)}
+.other summary::-webkit-details-marker{display:none}
+.other summary::before{content:'›';transition:transform .15s}
+.other[open] summary::before{transform:rotate(90deg)}
+.other .on{font:600 12px -apple-system,system-ui,sans-serif;letter-spacing:.07em;text-transform:uppercase}
+.other .c{font:500 11px 'JetBrains Mono'}
+.other .oh{margin-left:auto;font-size:12px}
+.other .in{padding:2px 0 12px 18px;display:flex;flex-direction:column;gap:12px}
+.other h4{font:600 13px -apple-system,system-ui,sans-serif;color:var(--ink2);margin:0 0 4px}
+.other .owhy{font-size:12px;color:var(--ink3);margin:0 0 6px}
+.other .owhy.miss{color:var(--goldink)}
+.other ul{margin:0;padding-left:18px;font:400 15px/1.5 Newsreader,serif;color:var(--ink2)}
+details.run{border-top:1px solid var(--rule);padding:8px 0;font-size:13px}
+details.run:first-of-type{border-top:0}
+details.run summary{list-style:none;display:flex;gap:8px;align-items:center;cursor:pointer}
+details.run summary .tag{margin-left:auto}
+details.run p{font:400 14px/1.45 Newsreader,serif;color:var(--ink2);margin:6px 0 2px 16px}
+/* modal */
+.scrim{position:absolute;inset:40px 0 0 0;background:rgba(32,33,58,.28);display:none;align-items:center;justify-content:center;z-index:10}
+.scrim.open{display:flex}
+.modal{width:820px;max-height:calc(100% - 48px);background:var(--paper);border-radius:14px;box-shadow:0 24px 80px rgba(20,20,40,.35);display:flex;flex-direction:column;overflow:hidden}
+.mh{padding:22px 28px 14px;border-bottom:1px solid var(--rule);display:flex;gap:14px;align-items:flex-start}
+.mh .pd{margin-top:12px;width:10px;height:10px}
+.mh h2{font:500 25px/1.25 Newsreader,serif}
+.mh .x{margin-left:auto;font-size:20px;color:var(--ink3);padding:0 4px;line-height:1}
+.mb{overflow:auto;padding:18px 28px 24px;display:flex;flex-direction:column;gap:20px}
+.mb>*{flex-shrink:0}
+.lede{font:400 17px/1.55 Newsreader,serif;color:var(--ink)}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--rule);border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+.facts div{background:var(--raised);padding:10px 14px}
+.facts dt{font-size:12px;color:var(--ink3);margin-bottom:2px}
+.facts dd{font:500 13.5px -apple-system,system-ui,sans-serif;color:var(--ink)}
+.mb h3.mh5{font:600 12px -apple-system,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin-bottom:10px;display:flex;align-items:center;gap:8px}
+.mb h3.mh5 .c{font:400 12px -apple-system,system-ui,sans-serif;letter-spacing:0;text-transform:none;color:var(--ink3)}
+.tl{display:flex;flex-direction:column;gap:0;border-left:2px solid var(--rule);margin-left:5px}
+.te{position:relative;padding:0 0 16px 20px}
+.te:before{content:"";position:absolute;left:-7px;top:5px;width:12px;height:12px;border-radius:50%;background:var(--paper);border:2px solid var(--rule2)}
+.te.latest:before{border-color:var(--gold);background:var(--gold)}
+.te .when{display:flex;gap:8px;align-items:center;font:500 12px 'JetBrains Mono';color:var(--ink2);margin-bottom:4px}
+.kind{font:500 11px -apple-system,system-ui,sans-serif;border-radius:4px;padding:1px 8px;background:var(--sunk);color:var(--ink2)}
+.te p{font:400 15px/1.55 Newsreader,serif;color:var(--ink)}
+.te p+p{margin-top:6px}
+code{font:12.5px 'JetBrains Mono';background:var(--sunk);padding:0 4px;border-radius:3px}
+.src{font-size:12px;color:var(--ink3);margin-top:4px}
+.src a,.lede a,.te a{color:var(--cobalt);text-decoration:none}
+details.carried{border:1px solid var(--rule);border-radius:10px;background:var(--raised)}
+details.carried summary{padding:10px 14px;cursor:pointer;font-size:13px;color:var(--ink2);list-style:none;display:flex;gap:8px}
+details.carried summary:before{content:"▸";color:var(--ink3)}
+details.carried[open] summary:before{content:"▾"}
+details.carried .in{padding:0 16px 14px;display:flex;flex-direction:column;gap:10px}
+details.carried .in p{font:400 14.5px/1.5 Newsreader,serif;color:var(--ink2)}
+.comments .cm{display:flex;gap:10px;font-size:13.5px;padding:8px 0;border-top:1px solid var(--rule)}
+.comments .cm:first-of-type{border-top:0}
+.comments .cm .tag{white-space:nowrap}
+.mf{border-top:1px solid var(--rule);background:var(--sunk);padding:12px 28px;display:flex;flex-direction:column;gap:10px}
+.mf .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.mf .bar .sp2{flex:1}
+.kbd{font:500 11px 'JetBrains Mono';color:var(--ink3);border:1px solid var(--rule2);border-radius:4px;padding:0 4px;margin-left:2px}
+.btn.pri .kbd{color:#c9c9d6;border-color:#55566e}
+textarea{width:100%;border:1px solid var(--rule2);border-radius:8px;padding:10px 12px;font:15px/1.45 Newsreader,serif;background:var(--raised);resize:none;color:var(--ink);outline:none}
+textarea:focus{border-color:var(--cobalt)}
+.pop{position:absolute;background:var(--raised);border:1px solid var(--rule2);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.15);padding:6px;display:none;z-index:20;min-width:220px}
+.pop.open{display:block}
+.pop button{display:flex;justify-content:space-between;width:100%;padding:7px 10px;border-radius:6px;font-size:13px;text-align:left;gap:16px}
+.pop button:hover{background:var(--sunk)}
+.pop .tag{white-space:nowrap}
+.pop hr{border:0;border-top:1px solid var(--rule);margin:4px 0}
+.composer{display:none;flex-direction:column;gap:8px}
+.composer.open{display:flex}
+.opts{display:flex;gap:8px;flex-wrap:wrap}
+.toast{position:absolute;bottom:138px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:8px;padding:9px 16px;font-size:13px;display:none;z-index:30;gap:14px;align-items:center}
+.toast.open{display:flex}
+.toast button{color:#F0D49C;font-weight:600}
+
+/* questions page */
+.qpage{display:none}
+.qitem{background:var(--raised);border:1px solid var(--rule);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.qitem .qh{display:flex;gap:10px;align-items:flex-start}
+.qitem .qt{font:500 19px/1.3 Newsreader,serif;flex:1}
+.qitem .why{font:400 15px/1.5 Newsreader,serif;color:var(--ink2)}
+.qitem.answered{opacity:.7}
+.qitem .ans{font:italic 400 15px Newsreader,serif;color:var(--ink);background:var(--sunk);border-radius:8px;padding:8px 12px}
+.stub{padding:60px 40px;color:var(--ink3);font:400 18px Newsreader,serif}
+.note{position:fixed;right:16px;bottom:16px;background:#fff;border:1px solid var(--rule2);border-radius:10px;padding:10px 14px;font-size:12px;color:var(--ink2);max-width:260px;box-shadow:0 4px 16px rgba(0,0,0,.1)}
+
+/* detail page (replaces the modal): fills the area beside the sidebar */
+.scrim{inset:40px 0 0 212px;background:var(--paper);align-items:stretch;justify-content:stretch}
+.modal{width:100%;height:100%;max-height:none;border-radius:0;box-shadow:none}
+.crumbs{display:flex;align-items:center;gap:8px;padding:10px 32px;border-bottom:1px solid var(--rule);background:var(--sunk);font-size:13px;color:var(--ink3);flex:none}
+.crumbs .back{display:inline-flex;align-items:center;gap:4px;padding:4px 10px 4px 8px;border:1px solid var(--rule2);border-radius:7px;background:var(--raised);color:var(--ink);font-weight:500;margin-right:6px}
+.crumbs a{color:var(--cobalt);cursor:pointer}
+.crumbs .here{color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
+.crumbs .pn{margin-left:auto;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.crumbs .pn button{border:1px solid var(--rule2);border-radius:6px;background:var(--raised);width:26px;height:24px;color:var(--ink)}
+.crumbs .pn button:disabled{opacity:.35;cursor:default}
+.mh{padding:24px 40px 16px}
+.mh h2{font-size:28px;max-width:900px}
+.mb{padding:22px 40px 28px;flex:1}
+.dgrid{display:flex;gap:36px;align-items:flex-start}
+.dcol{flex:1;min-width:0;max-width:720px;display:flex;flex-direction:column;gap:20px}
+.drail{width:270px;flex:none;display:flex;flex-direction:column;gap:14px;position:sticky;top:0}
+.drail .facts{grid-template-columns:1fr}
+.mf{padding:12px 40px}
+
+/* status bar: the app's persistent bottom strip (StatusBarView.swift) */
+.statusbar{height:26px;flex:none;display:flex;align-items:center;gap:0;padding:0 14px;background:var(--sunk);border-top:1px solid var(--rule);font-size:12px;color:var(--ink3);position:relative;z-index:15}
+.statusbar .cell{display:flex;align-items:center;gap:6px;padding:0 12px;border-left:1px solid var(--rule);white-space:nowrap}
+.statusbar .cell:first-child{border-left:0;padding-left:0}
+.statusbar b{color:var(--ink);font-weight:600}
+.statusbar .mono{font:500 11px 'JetBrains Mono';color:var(--ink2)}
+.statusbar a{color:var(--goldink);font-weight:600;cursor:pointer}
+.statusbar .view{margin-left:auto;border-left:0}
+.scrim{inset:40px 0 26px 212px}
+
+.head{border-bottom:0;padding-bottom:10px}
+.toolbar{display:flex;align-items:center;gap:12px;padding:0 32px 12px;border-bottom:1px solid var(--rule)}
+.toolbar #views{margin-left:auto}
+.toolbar #views button.on{background:var(--ink);color:#fff}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;align-items:flex-start}
+.bcol{background:var(--sunk);border:1px solid var(--rule);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;min-height:120px}
+.bcol h2.sh{margin-bottom:2px}
+.bcard{background:var(--raised);border:1px solid var(--rule);border-radius:9px;padding:10px 12px;cursor:pointer}
+.bcard:hover{border-color:var(--rule2)}
+.bcard .ti{font:500 15px/1.35 Newsreader,serif}
+.cm .who{font:500 11px 'JetBrains Mono';color:var(--goldink);white-space:nowrap;padding-top:2px}
+.cm .who.sc{color:var(--ink3)}
+
+/* comments: a thread with its own input */
+.cbox{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
+.cbox textarea{flex:1}
+.cbox .btn:disabled{opacity:.6;cursor:default}
+/* global prompt bar, on every page (board ticket "Global prompt input on every screen") */
+.askbar{position:absolute;left:212px;right:0;bottom:26px;height:48px;display:flex;align-items:center;gap:10px;padding:0 32px;background:var(--raised);border-top:1px solid var(--rule2);z-index:16}
+.askbar svg{width:17px;height:17px;stroke:var(--gold);fill:none;stroke-width:1.6;flex:none}
+.askbar input{flex:1;border:0;outline:0;background:none;font:16px Newsreader,serif;color:var(--ink)}
+.askbar .ctx{font:500 11px 'JetBrains Mono';background:var(--wash);color:var(--goldink);border-radius:5px;padding:2px 8px}
+.main{padding-bottom:48px}
+.scrim{inset:40px 0 74px 212px}
+
+.split{display:inline-flex}
+.split .btn:first-child{border-radius:7px 0 0 7px}
+.split .caret{border-radius:0 7px 7px 0;border-left:1px solid #55566e;padding:6px 9px}
+#donePop button.btn{justify-content:center}
+
+/* quick actions on a list row */
+.qa{display:flex;gap:4px;flex:none;margin-top:2px}
+.qa button{width:30px;height:30px;border:1px solid var(--rule2);border-radius:7px;background:var(--raised);display:flex;align-items:center;justify-content:center;color:var(--ink2)}
+.qa button:hover{border-color:var(--ink);color:var(--ink)}
+.qa svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7}
+.qa button.wide{width:auto;padding:0 10px;font-size:12.5px;font-weight:500}
+.notebox{border:1px solid var(--rule);border-radius:12px;background:var(--raised);padding:16px 18px;display:flex;flex-direction:column;gap:14px}
+.notebox .nh{display:flex;align-items:baseline;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--rule)}
+.notebox .te:before{background:var(--raised)}
+.notebox .te.latest:before{background:var(--gold)}
+.notebox details.carried{background:var(--paper)}
+
+/* quick actions sit at the end of the item's tag line: no extra height, title keeps the full width */
+.meta .qa{margin:-3px 0 -3px auto;opacity:.55;transition:opacity .12s}
+.row:hover .meta .qa,.row:focus-within .meta .qa,.row.closed .meta .qa{opacity:1}
+.meta .qa button{width:28px;height:26px}
+.meta .qa button.wide{width:auto}
+
+/* refs: chips on the row, links on the detail page (the item's "- Refs:" line) */
+.ref{font-size:12px;color:var(--ink2);border:1px solid var(--rule2);border-radius:5px;padding:0 7px;white-space:nowrap;background:var(--raised)}
+.links{display:flex;flex-direction:column;gap:6px}
+.lnk{display:flex;align-items:center;gap:8px;border:1px solid var(--rule);border-radius:8px;background:var(--raised);padding:7px 10px;font-size:13px;color:var(--ink);text-decoration:none}
+.lnk:hover{border-color:var(--ink3)}
+.lnk .ic{color:var(--goldink);width:14px;text-align:center}
+.lnk .ar{margin-left:auto;color:var(--ink3)}
+.lnk span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.refs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.split.light .caret{border-left:0;padding:6px 9px}
+.split.light .btn:first-child{border-radius:7px 0 0 7px}
+#copyPop{min-width:300px}
+
+#rowAgentPop{min-width:0;padding:8px 10px}
+.rap{display:flex;align-items:center;gap:8px;width:560px}
+.rap svg{width:16px;height:16px;stroke:var(--gold);fill:none;stroke-width:1.6;flex:none}
+.rap .ctx{font:500 11px 'JetBrains Mono';background:var(--wash);color:var(--goldink);border-radius:5px;padding:2px 8px;white-space:nowrap}
+.rap input{flex:1;min-width:0;border:0;outline:0;background:none;font:15px Newsreader,serif;color:var(--ink)}
+.rap select{font:500 12.5px -apple-system,system-ui,sans-serif;border:1px solid var(--rule2);border-radius:7px;background:var(--raised);color:var(--ink);padding:4px 6px}
+</style>
+</head>
+<body>
+<div class="win" id="win">
+  <div class="titlebar"><i style="background:#ec6a5e"></i><i style="background:#f4bf4f"></i><i style="background:#61c554"></i><span class="t">Scout</span></div>
+  <div class="app">
+    <nav class="side" id="side">
+      <button class="nav on" data-page="briefing"><svg viewBox="0 0 16 16"><rect x="2.5" y="2" width="11" height="12" rx="1.5"/><path d="M5 5.5h6M5 8h6M5 10.5h4"/></svg>Daily Briefing<span class="n" id="nOpen"></span></button>
+      <button class="nav" data-page="questions"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4M8 11.6v.1"/></svg>Questions<span class="n q" id="nQ"></span></button>
+      <button class="nav" data-page="meetings"><svg viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/></svg>Meetings</button>
+      <button class="nav" data-page="sessions"><svg viewBox="0 0 16 16"><path d="M3 4h10v7H6l-3 2.5z"/></svg>Sessions</button>
+      <button class="nav" data-page="lab"><svg viewBox="0 0 16 16"><path d="M6 2h4M7 2v4L3.5 12.5a1 1 0 0 0 .9 1.5h7.2a1 1 0 0 0 .9-1.5L9 6V2"/></svg>Lab<span class="n">2 need you</span></button>
+      <button class="nav" data-page="knowledge"><svg viewBox="0 0 16 16"><path d="M3 3h4l1 1h5v9H3z"/></svg>Knowledge Base</button>
+      <div class="grp">SCOUT ITSELF</div>
+      <button class="nav" data-page="control"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h10"/><circle cx="6" cy="4" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="5" cy="12" r="1.3"/></svg>Control Center</button>
+      <button class="nav" data-page="health"><svg viewBox="0 0 16 16"><path d="M2 8.5h3l1.5-3 3 6 1.5-3H14"/></svg>Health<span class="n" style="color:#3A7340">ok</span></button>
+      <button class="nav" data-page="schedules"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>Schedules</button>
+      <button class="nav" data-page="changes"><svg viewBox="0 0 16 16"><path d="M2 12l3.5-4 3 2.5L14 4"/></svg>Changes<span class="n">1 needs OK</span></button>
+      <div class="grow"></div>
+      </nav>
+
+    <main class="main" id="briefing">
+      <div class="head">
+        <div><h1>Daily Briefing<span class="hday" id="daytitle"></span><button class="fchip" id="fchip" title="Show the filters" onclick="document.querySelector('#bscroll>.col').scrollTo({top:0,behavior:'smooth'})"></button></h1><div class="date" id="daysub"></div></div>
+        <div class="headtools">
+          <label class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="q" type="search" placeholder="Search tasks, tickets, people" aria-label="Search tasks, tickets, people" oninput="q=this.value.trim().toLowerCase();render()"></label>
+          <div class="daynav" id="daynav"></div>
+          <button class="more" title="More" aria-label="More actions" onclick="event.stopPropagation();pop('pagePop',this,true)">⋯</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="seg" id="spaces" style="margin-left:0">
+          <button class="on" data-space="all">All spaces</button>
+          <button data-space="work"><span class="dot" style="background:var(--work)"></span>Work</button>
+          <button data-space="personal"><span class="dot" style="background:var(--personal)"></span>Personal</button>
+          <button data-space="hoa"><span class="dot" style="background:var(--hoa)"></span>HOA</button>
+        </div>
+        <div class="seg" id="status" style="margin-left:0">
+          <button class="on" data-status="open">Open</button><button data-status="snoozed">Snoozed</button><button data-status="done">Done</button><button data-status="all">All</button>
+        </div>
+        <div class="seg" id="views">
+          <button class="on" data-view="list">List</button><button data-view="board">Board</button><button data-view="workstreams">Workstreams</button>
+        </div>
+      </div>
+      <div class="scroll" id="bscroll">
+        <div class="col">
+          <div id="daybar"></div><div id="selbar"></div>
+          <div class="focusbox" id="focusbox"><h2 class="ch" id="focush">Today's focus</h2><ul>
+            <li onclick="openItem('TAXDUE')"><b>Pay the tax arrears by Friday</b> The 8-day window from the 26 Nov notice closes this week; paying now avoids the 500 CZK fee. <span class="tag">#TAXDUE</span></li>
+            <li onclick="openItem('RENEW')"><b>Countersign the renewal</b> The client signed on Monday night and legal is waiting. <span class="tag">#RENEW</span></li>
+            <li onclick="if(SHOW_QUESTIONS)openQ('q2')"><b>Retire or keep the weekly job-search review</b> Nothing new for three weeks; one word from you ends it. <span class="tag">question</span></li>
+          </ul></div>
+          <div class="asks" id="asks"></div>
+          <div id="sections"></div>
+        </div>
+        <aside class="rail" id="rail">
+          <div class="card"><h2 class="ch"><span id="meeth">Meetings today</span> <span class="c" id="nMeet"></span></h2><div id="meetings"></div></div>
+          <div class="card"><h2 class="ch">What Scout did <span class="c" id="dgof">digest of 07:30</span></h2>
+            <p class="dgsum"><b>Scout ran 3 sessions today</b> (briefing, consolidation, dreaming). Here is what needs your attention:</p>
+            <h3 class="dgh" id="dghead">Needs your attention</h3>
+            <div id="dglist" class="dglist"></div>
+            <div style="margin-top:10px;display:flex;gap:14px"><span class="link" id="dgmore" onclick="openDigest()">Full digest ›</span><span class="link" onclick="go('health')">All runs in Health ›</span></div></div>
+        </aside>
+      </div>
+    </main>
+
+    <main class="main qpage" id="questions">
+      <div class="head"><div><h1>Questions</h1><div class="date">What Scout could not decide without you. Answer here or reply on Telegram; the next run reads it.</div></div></div>
+      <div class="scroll"><div class="col" id="qlist"></div></div>
+    </main>
+
+    <main class="main qpage" id="meetingsPg">
+      <div class="head"><div><h1>Meetings</h1><div class="date">Every meeting series Scout tracks. Each session has one file with its prep, your notes and Scout's synthesis.</div></div></div>
+      <div class="scroll"><div class="col" id="mlist"></div></div>
+    </main>
+
+    <main class="main qpage" id="other"><div class="stub" id="stubtext"></div></main>
+  </div>
+
+  <div class="askbar">
+    <svg viewBox="0 0 16 16"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z"/></svg>
+    <span class="ctx" id="askctx" style="display:none"></span>
+    <input id="ask" placeholder="Ask Claude about anything in your vault" autocomplete="off">
+    <span class="kbd">⌘K</span>
+    <button class="btn sm" id="askTarget" onclick="pop('agentPop',this)">Claude Code ▾</button>
+    <button class="btn sm pri" onclick="ask()">Ask</button>
+  </div>
+  <div class="statusbar">
+    <div class="cell"><span class="dot" style="background:var(--watch)"></span>Scout · <b>All runs healthy</b></div>
+    <div class="cell">next run <span class="mono">Consolidation · 3h 12m</span></div>
+    <div class="cell">runs today <span class="mono">$2.40</span></div>
+    <div class="cell view">view <span class="mono" id="viewLabel">daily briefing</span></div>
+  </div>
+  <!-- item modal -->
+  <div class="scrim" id="scrim">
+    <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+  </div>
+  <div class="pop" id="snoozePop">
+    <button data-snooze="Tomorrow">Tomorrow <span class="tag">Wed 9 Dec</span></button>
+    <button data-snooze="In 3 days">In 3 days <span class="tag">Fri 11 Dec</span></button>
+    <button data-snooze="Next week">Next week <span class="tag">Tue 15 Dec</span></button>
+    <button data-snooze="In 2 weeks">In 2 weeks <span class="tag">Tue 22 Dec</span></button>
+    <hr><button>Other date…</button>
+  </div>
+  <div class="pop" id="donePop">
+    <div id="doneOpts"><button onclick="act('done')">Done <span class="tag">D</span></button><button onclick="doneWith()">Done with comment… <span class="tag">⇧D</span></button></div>
+    <div id="doneForm" style="display:none;padding:6px;width:320px"><textarea id="dtext" rows="3" placeholder="What happened. Saved as your comment on the item."></textarea><div style="display:flex;gap:8px;margin-top:8px"><button class="btn pri" style="width:auto" onclick="act('done',document.getElementById('dtext').value.trim())">Mark done</button><button class="btn" style="width:auto" onclick="hidePops()">Cancel</button></div></div>
+  </div>
+  <div class="pop" id="pagePop">
+    <button onclick="hidePops();setSel(true)">Select items to copy</button>
+    <hr>
+    <button onclick="hidePops();toast('Revealed '+DAYS[day].file+' in Finder')">Reveal in Finder <span class="tag">the day's file</span></button>
+    <button onclick="hidePops();toast('Opened the day\'s file in Knowledge Base')">Open in Knowledge Base</button>
+  </div>
+  <div class="pop" id="copyPop">
+    <button data-copy="Full context">Full context <span class="tag">item, note, references</span></button>
+    <button data-copy="Concise">Concise <span class="tag">title and next step</span></button>
+    <button data-copy="Markdown checklist">Markdown checklist <span class="tag">- [ ] line</span></button>
+  </div>
+  <div class="pop" id="rowAgentPop">
+    <div class="rap"><svg viewBox="0 0 16 16"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z"/></svg><span class="ctx" id="rapCtx"></span>
+      <input id="rapInput" placeholder="What should the agent do? Leave empty to just open the item." autocomplete="off">
+      <select id="rapTarget" aria-label="Where to start the session"><option>Claude Code in a terminal</option><option>Claude Desktop</option><option>Copy the prompt only</option></select>
+      <button class="btn sm pri" style="width:auto" onclick="rowAgentGo()">Start<span class="kbd" style="color:#c9c9d6;border-color:#55566e">↩</span></button></div>
+  </div>
+  <div class="pop" id="agentPop">
+    <button data-target="Claude Code">Claude Code in a terminal <span class="tag">default</span></button>
+    <button data-target="Claude Desktop">Claude Desktop</button>
+    <hr><button data-target="copy">Copy the prompt only</button>
+  </div>
+  <div class="toast" id="toast"><span id="toastText"></span><button id="undo">Undo</button></div>
+</div>
+<div class="note">Prototype with made-up data. Click any action item or question.</div>
+
+<script>
+const SPACES={work:{label:'Work',color:'var(--work)'},personal:{label:'Personal',color:'var(--personal)'},hoa:{label:'HOA',color:'var(--hoa)'}};
+const PRI={urgent:{label:'Urgent',color:'var(--urgent)'},todo:{label:'To do',color:'var(--todo)'},watch:{label:'Watching',color:'var(--watch)'}};
+
+const items=[
+ {id:'TAXDUE',sources:['n1','n2'],refs:[{k:'xref',label:'#CZVAT'}],pri:'urgent',space:'personal',ws:'Taxes',due:'Pay by Fri 11 Dec',new:false,changed:true,
+  title:'Pay the 3,120 CZK property-tax arrears the tax office is enforcing',
+  sum:'The 26 Nov notice is about property tax only. Pay within 8 days to avoid the 500 CZK enforcement fee.',
+  lede:'The tax office sent an enforcement-stage notice on 26 November. It covers <b>property tax only</b>: 3,120 CZK, as of 24 November. Paying within 8 days of delivery avoids the next step, an enforcement order that costs another 500 CZK. The notice says nothing about the older 21,400 CZK VAT balance; only the tax portal can confirm whether that one is settled.',
+  facts:[['Amount','3,120 CZK'],['Pay by','Fri 11 Dec'],['If late','+500 CZK fee'],['Account','1234-5678901/0710'],['Variable symbol','9012345678'],['Source','Data box, msg 1700000001']],
+  timeline:[
+   {when:'5 Dec 18:3x',kind:'Dreaming',latest:true,p:['Read the notice itself from the data-box archive. It is about <b>property tax, not the VAT balance</b>: "Total arrears 3,120 CZK", pay within 8 days. The enforcement fee below therefore applies to 3,120 CZK (2% is under the minimum, so 500 CZK), not to 21,400.','Whether the 21,400 CZK was paid before 24 Nov is still <i>unconfirmed</i>; the tax portal settles it.'],src:'cz-tax-arrears-interest-and-payment'},
+   {when:'30 Nov 16:3x',kind:'Research',p:['§ 153(3) of the tax code makes this notice mandatory before the first enforcement, so no further warning is due. The next step is an enforcement order, with no appeal against it. A payment deferral costs 400 CZK and takes up to 30 days to decide.'],src:'cz-tax-arrears-interest-and-payment'},
+   {when:'26 Nov 10:51',kind:'Briefing',p:['The tax office delivered "Notice of the amount of arrears, enforcement stage" to the data box. The mail does not state the amount. Moved to urgent: the next step after this notice can be an enforcement order.']}
+  ],
+  carried:['Re-checked 9 Nov (dreaming): the central bank raised the repo rate to 4.00% from 6 Nov, so late interest is now about 12% a year, roughly 7 CZK a day on 21,400 CZK.','Re-queried 12 Oct (briefing): no new notice from the tax office since 25 Sep. Interest keeps running on the VAT balance.','The two September notices, quoted with the amounts exactly as the mail states them: VAT 21,400 CZK (28 Sep) and income tax 820 CZK (28 Sep).','What is measured and what is not: four notices, three amounts, two tax accounts. Not measured: whether either balance is outstanding today. Only the tax portal settles it.'],
+  comments:[{who:'scout',when:'5 Dec',text:'Still open after the notice. Is the VAT balance paid?'},{who:'you',when:'6 Dec',text:'Will check the tax portal on Monday.'}]},
+ {id:'RENEW',sources:['n5'],refs:[{k:'slack',label:'Slack thread'},{k:'person',label:'Jana K.'}],pri:'urgent',space:'work',ws:'Client renewals',due:'Today',new:true,
+  title:'Send the countersigned renewal back to the client',
+  sum:'The client returned the renewal signed on Monday night; legal is waiting for our countersignature before the 15 Dec start.',
+  lede:'The client signed the renewal on Monday evening and sent it to the shared contracts inbox. Legal needs our countersigned copy before the contract starts on 15 December.',
+  facts:[['Contract','Renewal 2027'],['Start','15 Dec'],['Waiting on','You']],
+  timeline:[{when:'8 Dec 07:3x',kind:'Briefing',latest:true,p:['Found the signed PDF in the contracts inbox. Added as urgent because legal asked for it "this week" in the thread.']}],carried:[],comments:[]},
+ {id:'AUTH925',sources:['n6'],refs:[{k:'pr',label:'acme/platform#925'},{k:'linear',label:'PLAT-412'},{k:'person',label:'Petra Novak'}],pri:'todo',space:'work',ws:'Platform',due:'Today',changed:true,
+  title:'Review the auth service PR before standup',
+  sum:'A new push landed overnight after your first review; two of your comments are resolved, one is not.',
+  lede:'The author pushed again at 22:40. Two of your three review comments are resolved; the one about token expiry is still open.',
+  facts:[['PR','platform#925'],['Your comments','2 of 3 resolved'],['Due','Today']],
+  timeline:[{when:'8 Dec 07:3x',kind:'Briefing',latest:true,p:['Moved from Watching to To do: a new push asks for your review again.']}],carried:[],comments:[]},
+ {id:'ROOF',refs:[{k:'person',label:'Roofing Brno s.r.o.'}],sources:['n3','n4'],pri:'todo',space:'hoa',ws:'Roof repair',due:'By Thu',new:true,
+  title:'Get a second quote for the roof repair',
+  sum:'The board wants two quotes before the January meeting; only one contractor has answered.',
+  lede:'The board agreed to compare two quotes before voting in January. One contractor quoted 186,000 CZK; the second has not been asked yet.',
+  facts:[['First quote','186,000 CZK'],['Vote','January meeting']],timeline:[{when:'8 Dec 07:3x',kind:'Briefing',latest:true,p:['Added from the board thread of 7 Dec.']}],carried:[],comments:[]},
+ {id:'CARINS',pri:'todo',space:'personal',ws:'Car',due:'Fri 11 Dec',due_soft:true,
+  title:'Renew the car insurance',sum:'The current policy ends on 31 Dec; the insurer sent a renewal offer 9% higher than last year.',
+  lede:'The renewal offer arrived on 1 December at 9% above last year. Two comparison quotes would take about 20 minutes.',facts:[['Ends','31 Dec'],['Offer','+9%']],timeline:[{when:'1 Dec',kind:'Briefing',latest:true,p:['Offer received.']}],carried:[],comments:[]},
+ {id:'VENDOR',pri:'watch',space:'work',ws:'Pricing',due:'since Tue',due_soft:true,
+  title:'Vendor\'s answer on the pricing tree',sum:'You asked on Tuesday whether the volume tier applies per project or per account.',
+  lede:'Waiting for the vendor to confirm whether the volume tier counts per project or per account.',facts:[['Asked','Tue 1 Dec']],timeline:[{when:'1 Dec',kind:'Briefing',latest:true,p:['Question sent.']}],carried:[],comments:[]},
+ {id:'BOARD',pri:'watch',space:'hoa',ws:'Roof repair',due:'since Mon',due_soft:true,
+  title:'Board\'s reply on the roof budget ceiling',sum:'Two of five board members have answered.',lede:'Two of five board members have answered.',facts:[],timeline:[],carried:[],comments:[]}
+];
+
+// Questions are not in the first version (board ticket "Questions: Scout asks the owner in the app…"). Set to true to see them.
+const SHOW_QUESTIONS=false;
+// A question is a [needs:<reason>: <question>] marker a run left in a vault file, next to the fact it could not settle.
+const REASON={'in-person':'Said in person','head-only':'Only you know','private-channel':'Outside Scout\'s reach','pre-scout':'Before Scout','ambiguous-record':'Records disagree','decision':'Your decision'};
+const questions=[
+ {id:'q1',space:'personal',reason:'private-channel',item:'TAXDUE',note:'n1',file:'knowledge-base/personal/topics/cz-tax-arrears-interest-and-payment.md',
+  q:'Did you already pay the older 21,400 CZK VAT balance?',
+  why:'An older balance of 21,400 CZK is unexplained. The notice of 26 Nov covers property tax only, and the bank account is not connected.',
+  opts:['Yes, it is paid','No, add it as urgent','I will check the tax portal']},
+ {id:'q2',space:'work',reason:'decision',file:'scout/records/dreaming-proposals.md',
+  q:'Retire the weekly job-search review?',
+  why:'The weekly job-search review has found nothing new for three weeks and costs about 0.40 a run.',opts:['Retire it','Keep it monthly']},
+ {id:'q3',space:'work',reason:'ambiguous-record',note:'n5',file:'knowledge-base/work/projects/client-renewals.md',
+  q:'Who owns the renewal thread now: Petra or Jana?',
+  why:'Slack says Petra took the thread over on 3 Dec; the Linear issue is still assigned to Jana.',opts:[]},
+ {id:'q4',space:'hoa',reason:'decision',file:'knowledge-base/hoa/projects/reserve-account.md',answered:'Use the cooperative bank, same as the repair fund.',
+  q:'Which bank should hold the new HOA reserve account?',why:'',opts:[]}
+];
+questions.forEach(q=>q.from=REASON[q.reason]);
+
+const meetings=[
+ {id:'m1',t:'09:30',n:'Platform standup',space:'work',slug:'platform-standup',status:'upcoming',who:'Petra N., Tomas R., Jana K.',last:'7 Dec',
+  since:['AUTH-925 moved to review; the token refresh fix is in PR 412.','Deploy freeze for the holidays starts on 18 Dec.'],
+  open:['Tomas: share the load test numbers','You: decide on the staging cutover date'],
+  inbox:[],points:['Agree who reviews PR 412 today','Staging cutover: before or after the freeze','Load test numbers are a week late']},
+ {id:'m2',t:'11:00',n:'1:1 with Petra',space:'work',slug:'petra-1-1',status:'upcoming',who:'Petra N.',last:'1 Dec',
+  since:['Petra took over the client renewal thread on 3 Dec.'],
+  open:['You: feedback on her onboarding doc','Petra: draft the Q1 hiring plan'],
+  inbox:['Ask about her holiday cover'],points:['Feedback on the onboarding doc','Q1 hiring plan: what is blocking the draft','Holiday cover']},
+ {id:'m3',t:'14:00',n:'Client renewal check-in',space:'work',slug:null,status:'upcoming'},
+ {id:'m4',t:'18:30',n:'HOA board call',space:'hoa',slug:'hoa-board',status:'upcoming',who:'Board members (4)',last:'10 Nov',
+  since:['One roof quote arrived (186,000 CZK); the second contractor has not answered.'],
+  open:['You: chase the second roof quote','Treasurer: send the Q3 statement'],
+  inbox:[],points:['Roof: vote in January needs two quotes','Q3 statement','Date of the next assembly']}
+];
+const mPath=m=>m.path||`knowledge-base/${m.space}/meetings/${m.slug}/${m.file||'2026-12-08'}.md`;
+const series=[
+ {slug:'platform-standup',n:'Platform standup',space:'work',match:'platform standup'},
+ {slug:'petra-1-1',n:'1:1 with Petra',space:'work',match:'petra / david 1:1'},
+ {slug:'hoa-board',n:'HOA board call',space:'hoa',match:'board call'},
+ {slug:'family-budget',n:'Family budget review',space:'personal',match:'budget review'}
+];
+const pastMeetings=[
+ {id:'p1',past:true,file:'2026-12-07',day:'Mon 7 Dec',t:'09:30',n:'Platform standup',space:'work',slug:'platform-standup',status:'done',who:'Petra N., Tomas R., Jana K.',last:'3 Dec',
+  since:['AUTH-925 opened after the token refresh incident.'],open:['Tomas: share the load test numbers'],inbox:[],points:['Who owns AUTH-925','Load test numbers'],
+  notes:['Tomas needs two more days for the load test.'],synth:['AUTH-925 goes to Jana; fix expected this week.','Load test numbers slip to Thursday.','Open: staging cutover date (you).']},
+ {id:'p2',past:true,file:'2026-12-03',day:'Thu 3 Dec',t:'09:30',n:'Platform standup',space:'work',slug:'platform-standup',status:'done',who:'Petra N., Tomas R.',last:'1 Dec',
+  since:['Nothing new.'],open:[],inbox:[],points:['Holiday freeze dates'],notes:[],synth:['Deploy freeze from 18 Dec agreed.']},
+ {id:'p3',past:true,file:'2026-12-01',day:'Tue 1 Dec',t:'11:00',n:'1:1 with Petra',space:'work',slug:'petra-1-1',status:'done',who:'Petra N.',last:'24 Nov',
+  since:['Onboarding doc draft shared on 27 Nov.'],open:[],inbox:[],points:['Onboarding doc','Hiring plan'],notes:['She wants feedback before Friday.'],synth:['You owe feedback on the onboarding doc.','Petra drafts the Q1 hiring plan.']},
+ {id:'p4',past:true,file:'2026-11-10',day:'Tue 10 Nov',t:'18:30',n:'HOA board call',space:'hoa',slug:'hoa-board',status:'done',who:'Board members (4)',last:'13 Oct',
+  since:['Roof inspection report arrived.'],open:[],inbox:[],points:['Roof repair: scope and quotes'],notes:[],synth:['Board wants two quotes before the January vote.','Treasurer sends the Q3 statement.']},
+ {id:'p5',past:true,file:'2026-11-22',day:'Sun 22 Nov',t:'17:00',n:'Family budget review',space:'personal',slug:'family-budget',status:'done',who:'Family',last:'25 Oct',
+  since:['Insurance renewal quote arrived.'],open:[],inbox:[],points:['Insurance renewal','December spending'],notes:[],synth:['Keep the current insurer.']}
+];
+const N=(id,space,kind,name,title,updated,body)=>({id,note:true,space,kind,n:title,updated,path:`knowledge-base/${space}/${kind}s/${name}.md`,md:'# '+title+'\n\n'+body});
+const notes=[
+ N('n1','personal','topic','cz-tax-arrears-interest-and-payment','Tax arrears: interest and payment','5 Dec 2026',
+  '## What this is\nHow arrears on the tax account build up, how interest is counted and how to pay them.\n\n## Current state\n- Property tax arrears: 4,411 CZK, enforced by the notice of 26 Nov.\n- An older balance of 34,225 CZK is unexplained; check the tax portal.\n\n## How to pay\n- Bank transfer with the variable symbol from the notice.\n- Interest stops on the day the payment is credited.\n\n## Sources\n- Notice of 26 Nov 2026 (data box)\n- Tax portal statement, 24 Nov 2026'),
+ N('n2','personal','source','tax-office-notice-2026-11-26','Tax office notice, 26 Nov 2026','26 Nov 2026',
+  '## Summary\nEnforcement notice for property tax only, balance as of 24 Nov. Payment is due within 8 days.\n\n## What it does not cover\n- No VAT balance.\n- No income tax balance.'),
+ N('n3','hoa','project','roof-repair-2027','Roof repair 2027','8 Dec 2026',
+  '## Goal\nRepair the roof over the east wing before winter 2027.\n\n## Status\n- One quote in: 186,000 CZK.\n- Second contractor has not answered.\n- The board votes in January and wants two quotes.\n\n## Decisions\n- 10 Nov: scope limited to the east wing.'),
+ N('n4','hoa','source','board-call-2026-11-10','Board call, 10 Nov 2026','10 Nov 2026',
+  '## Outcome\n- Two quotes needed before the January vote.\n- Treasurer sends the Q3 statement.'),
+ N('n5','work','project','client-renewals','Client renewals','8 Dec 2026',
+  '## Status\n- Renewal contract came back signed on 7 Dec.\n- Legal is waiting for the countersigned copy.\n\n## People\n- Jana K. (legal)\n- Petra N. (owner of the thread since 3 Dec)'),
+ N('n6','work','project','platform-auth','Platform auth','7 Dec 2026',
+  '## Status\n- AUTH-925: token refresh fails after 24 hours. Fix is in review.\n- Load test planned before the staging cutover.\n\n## Open questions\n- Cutover before or after the holiday freeze.')
+];
+notes.forEach(x=>x.base=x.md);
+// The Scout Digest as the contract defines it: a summary sentence, Files to Review, KB Growth. Nothing else.
+const digest=[
+ {note:'n6',why:'AUTH-925 moved to review; the fix is in PR 412. Five reminders did reach Telegram on 7 and 8 Dec.'},
+ {note:'n1',why:'Re-read against the notice: it covers property tax only. The older balance is still unexplained.'},
+ {note:'n3',why:'First roof quote added (186,000 CZK). The second contractor has not answered.'},
+ {note:'n2',why:'New source note for the tax office notice of 26 Nov.'}
+];
+// Sections a run wrote into the daily file that the contract does not define. Shown as written, folded.
+const otherSections=[
+ {h:'Vendor follow-ups',by:'midday consolidation, 8 Dec',why:'Three open threads with suppliers had no task to hang on.',lines:['Roofer: second quote promised by Friday.','Tax advisor: waiting for the corrected statement.']},
+ {h:'Reading list',by:null,why:null,lines:['Two articles saved from the HOA newsletter.']}
+];
+let otherOpen=false;
+function otherHtml(){if(!otherSections.length)return '';
+  const n=otherSections.length;
+  return `<details class="other" ${otherOpen?'open':''} ontoggle="otherOpen=this.open"><summary><span class="on">Also in today's file</span><span class="c">${n} ${n>1?'sections':'section'}</span><span class="oh">added by runs, outside the standard sections</span></summary><div class="in">`+
+    otherSections.map(x=>`<div class="osec"><h4>${x.h}</h4><p class="owhy${x.why?'':' miss'}">${x.why?`Added by ${x.by}. <span class="link" onclick="go('changes')">Reason in Changes ›</span>`:'No reason recorded in Changes.'}</p><ul>${x.lines.map(l=>`<li>${l}</li>`).join('')}</ul></div>`).join('')+`</div></details>`}
+const dgRow=({d,n},clamp)=>`<div class="dg" onclick="openNote('${n.id}')"><div class="dgn">${n.n}<span class="chev">›</span></div><div class="dgw${clamp?' clamp':''}">${d.why}</div></div>`;
+const dgIn=()=>digest.map(d=>({d,n:notes.find(x=>x.id===d.note)})).filter(x=>space==='all'||x.n.space===space);
+function renderDigest(){const ds=dgIn();
+  document.getElementById('dghead').style.display=ds.length?'flex':'none';
+  document.getElementById('dglist').innerHTML=ds.slice(0,3).map(x=>dgRow(x,true)).join('');
+  document.getElementById('dgmore').textContent=ds.length>3?`Full digest (${ds.length}) ›`:'Full digest ›'}
+function openDigest(){
+  trail=[{t:'d',id:'digest'}];current={dg:true};
+  const ds=dgIn();
+  document.getElementById('modal').innerHTML=crumbs()+`
+  <div class="mh"><span class="dot pd" style="background:var(--ink3)"></span><div style="flex:1"><h2>Scout digest</h2><div class="meta"><span class="tag">Tuesday 8 December</span><span class="tag">updated 07:30</span></div></div></div>
+  <div class="mb"><div class="dgrid"><div class="dcol">
+    <p class="lede"><b>Scout ran 3 sessions today</b> (briefing, consolidation, dreaming). Here is what needs your attention:</p>
+    <div class="prepsec"><h3 class="mh5">Files to review<span class="c">${ds.length}</span></h3>${ds.length?`<div class="dgpage">${ds.map(x=>dgRow(x)).join('')}</div>`:'<div class="none">Nothing changed in this space.</div>'}</div>
+    <div class="prepsec"><h3 class="mh5">Knowledge base growth</h3><div class="dgpage" style="padding:10px 16px"><div class="dgw" style="font:400 14.5px/1.5 Newsreader,serif;color:var(--ink2)">Context notes updated (2) and created (1). Dreaming: 14 claims checked, 1 corrected, 13 confirmed. Graph steady at 116 entities and 482 relationships.</div></div></div>
+  </div>
+  <div class="drail"><div class="links"><a class="lnk" href="#" onclick="closeModal();go('health')" ><span class="ic">${REFICON.note}</span><span>Health<span class="lsub">every run and how it went</span></span><span class="ar">›</span></a><a class="lnk" href="#" onclick="closeModal();go('changes');return false"><span class="ic">${REFICON.note}</span><span>Changes<span class="lsub">what Scout changed about itself</span></span><span class="ar">›</span></a></div></div></div></div>`;
+  document.getElementById('scrim').classList.add('open');askCtx();
+}
+const allMeetings=()=>meetings.concat(pastMeetings,notes);
+function openNote(id){if(document.getElementById('scrim').classList.contains('open')&&trail.length){trail.push({t:'m',id});mAskReload=false;openMeeting(id,true);document.querySelector('#modal .mb').scrollTop=0}else openMeeting(id)}
+function sourceLinks(i){const r=(i.sources||[]).map(id=>notes.find(x=>x.id===id));if(!r.length)return '';
+  return `<div><h3 class="mh5">Sources</h3><div class="links">${r.map((x,n)=>`<a class="lnk" href="#" onclick="openNote('${x.id}');return false" title="${x.path}"><span class="ic">${REFICON.note}</span><span>${x.n}<span class="lsub">${n===0?'linked on the item':'linked in the context note'}</span></span><span class="ar">›</span></a>`).join('')}</div></div>`}
+let mSpace='all';
+function renderM(){
+  const chips=['all','work','personal','hoa'].map(k=>`<button class="${mSpace===k?'on':''}" onclick="mSpace='${k}';renderM()">${k==='all'?'All':SPACES[k].label}</button>`).join('');
+  const row=(m,when)=>`<div class="row" onclick="openMeeting('${m.id}')"><div class="mwhen">${when}</div><div class="tx"><div class="ti" style="font-size:15.5px">${m.n}</div><div class="meta">${spChip(m.space)}<span class="tag">${m.past?((m.synth||[]).length?'synthesis written':'no synthesis'):'prep ready'}</span>${(m.notes||[]).length?`<span class="tag">${m.notes.length} note${m.notes.length>1?'s':''}</span>`:''}</div></div><span class="chev">›</span></div>`;
+  const today=meetings.filter(m=>m.slug&&(mSpace==='all'||m.space===mSpace));
+  const ss=series.filter(x=>mSpace==='all'||x.space===mSpace);
+  document.getElementById('mlist').innerHTML=`<div class="seg" style="align-self:flex-start">${chips}</div>
+  <section class="sec"><h2 class="sh">Today <span class="c">${today.length}</span></h2>${today.length?`<div class="list">${today.map(m=>row(m,m.t)).join('')}</div>`:'<div class="empty">No tracked meetings in this space today.</div>'}</section>
+  <section class="sec"><h2 class="sh">Series <span class="c">${ss.length}</span></h2>${ss.map(x=>{
+    const past=pastMeetings.filter(p=>p.slug===x.slug);const td=meetings.find(m=>m.slug===x.slug);
+    return `<details class="series"${td?' open':''}><summary><span class="sn">${x.n}</span>${spChip(x.space)}<span class="tag">${past.length+(td?1:0)} session${past.length+(td?1:0)===1?'':'s'}</span><span class="tag sm">matches "${x.match}"</span></summary>
+      <div class="list">${td?row(td,'Today '+td.t):''}${past.map(p=>row(p,p.day)).join('')}</div></details>`}).join('')}</section>`;
+}
+
+let space='all';const state={};let current=null;let lastUndo=null;
+
+const REFK={pr:['PR','PRs'],linear:['ticket','tickets'],slack:['thread','threads'],person:['person','people'],note:['note','notes'],xref:['linked item','linked items']};
+const REFICON={pr:'⑂',linear:'◆',slack:'#',person:'@',note:'▤',xref:'↔'};
+function refChips(i){const r=i.refs||[];const by={};r.forEach(x=>(by[x.k]=by[x.k]||[]).push(x));
+  return Object.keys(by).filter(k=>k!=='note'&&k!=='xref').map(k=>`<span class="ref" title="${by[k].map(x=>x.label).join(', ')}">${REFICON[k]} ${by[k].length===1&&k!=='pr'?by[k][0].label:by[k].length+' '+REFK[k][by[k].length>1?1:0]}</span>`).join('')}
+function refLinks(i){const r=i.refs||[];if(!r.length)return '';
+  return `<div><h3 class="mh5">References</h3><div class="links">${r.map(x=>`<a class="lnk" href="#" onclick="toast('Opens ${x.k==='note'?'the note in Knowledge Base':x.k==='xref'?'the linked action item':x.k==='person'?'the note about this person':'in the browser'}');return false"><span class="ic">${REFICON[x.k]}</span><span>${x.label}</span><span class="ar">${x.k==='note'||x.k==='xref'||x.k==='person'?'›':'↗'}</span></a>`).join('')}</div></div>`}
+function spChip(s){return `<span class="sp"><span class="dot" style="background:${SPACES[s].color}"></span>${SPACES[s].label}</span>`}
+let view='list',status='open';
+function stat(i){const st=state[i.id];if(status==='all')return true;if(status==='open')return !st||st.label!=='SNOOZED';if(status==='snoozed')return st&&st.label==='SNOOZED';return st&&st.label!=='SNOOZED'}
+let q='',selMode=false,sel=new Set();
+function vis(x){return (space==='all'||x.space===space)&&!(day>0&&x.new)&&(!q||[x.title,x.sum,x.id,x.ws,x.n,x.who].join(' ').toLowerCase().includes(q))}
+function setSel(on){selMode=on;sel.clear();render()}
+function togSel(id){sel.has(id)?sel.delete(id):sel.add(id);render()}
+function selAll(){const ids=[...document.querySelectorAll('#sections .row[data-id]')].map(r=>r.dataset.id);ids.every(i=>sel.has(i))?sel.clear():ids.forEach(i=>sel.add(i));render()}
+function renderSel(){document.getElementById('briefing').classList.toggle('selmode',selMode);
+  document.getElementById('selbar').innerHTML=selMode?`<div class="selbar"><b>${sel.size} selected</b><button onclick="selAll()">Select all shown</button><span style="flex:1"></span><button class="pri" ${sel.size?'':'disabled'} onclick="toast('Copied ${sel.size} item${sel.size===1?'':'s'} with full context');setSel(false)">Copy with full context</button><button onclick="setSel(false)">Done</button></div>`:''}
+// Browsing earlier days: one daily file per day; a day without a file gets an empty state, as in the current app.
+const DAYS=[
+ {file:'2026-12-08',t:'Tuesday, December 8',wk:'Week 50 · Q4',l:'Tuesday 8 December',s:'8 Dec',sub:'updated by the 07:30 briefing',dg:'07:30'},
+ {file:'2026-12-07',t:'Monday, December 7',wk:'Week 50 · Q4',l:'Monday 7 December',s:'7 Dec',sub:'last updated by the 19:06 evening consolidation',dg:'19:06'},
+ {file:'2026-12-06',t:'Sunday, December 6',wk:'Week 49 · Q4',l:'Sunday 6 December',s:'6 Dec',sub:'last updated by the 08:41 weekend briefing',dg:'08:41'},
+ {file:'2026-12-05',t:'Saturday, December 5',wk:'Week 49 · Q4',l:'Saturday 5 December',s:'5 Dec',none:true}
+];
+let day=0,calOpen=false;
+// December 2026 starts on a Tuesday. The mock has files for 6 to 8 Dec; 5 Dec has none; earlier days are not mocked.
+function calHtml(){const cur=+DAYS[day].file.slice(8);let c='';
+  for(let i=0;i<1;i++)c+='<span></span>';
+  for(let n=1;n<=31;n++){const k=DAYS.findIndex(d=>+d.file.slice(8)===n),fut=n>8;
+    c+=`<button class="${n===cur?'on':''}${k>=0&&!DAYS[k].none?' has':''}" ${k<0?'disabled':''} ${fut?'title="No file yet"':k<0?'title="Not in this mock"':''} onclick="calOpen=false;setDay(${k})">${n}</button>`}
+  return `<div class="cal" onclick="event.stopPropagation()"><div class="calh">December 2026</div><div class="calw"><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span></div><div class="calg">${c}</div></div>`}
+document.addEventListener('click',e=>{if(calOpen&&!e.target.closest('#daynav')){calOpen=false;renderDay()}});
+function setDay(n){calOpen=false;day=Math.max(0,Math.min(DAYS.length-1,n));renderDay();render()}
+function renderDay(){const d=DAYS[day],past=day>0;
+  document.getElementById('briefing').classList.toggle('pastday',past);document.body.classList.toggle('pastview',past);
+  document.getElementById('briefing').classList.toggle('noday',!!d.none);
+  document.getElementById('daytitle').textContent=d.t;
+  document.getElementById('daysub').textContent=d.none?'No daily file for this day':(past?'Earlier day · ':'Today · ')+d.wk+' · '+d.sub;
+  document.getElementById('daynav').innerHTML=`<button title="Previous day" aria-label="Previous day" ${day===DAYS.length-1?'disabled':''} onclick="setDay(day+1)">‹</button><button class="dlabel" title="Pick a day" aria-label="Pick a day" onclick="event.stopPropagation();calOpen=!calOpen;renderDay()">${day===0?'Today':d.s} ▾</button><button title="Next day" aria-label="Next day" ${day===0?'disabled':''} onclick="setDay(day-1)">›</button>${past?'<button class="today" onclick="setDay(0)">Today</button>':''}${calOpen?calHtml():''}`;
+  document.getElementById('daybar').innerHTML=d.none?`<div class="nofile"><p>No daily file for ${d.l}.</p><div><button onclick="setDay(day-1)">Next day</button><button onclick="setDay(0)">Today</button></div></div>`:past?`<div class="pastbar">You are looking at <b>${d.l}</b>, as the file stood at the end of that day. Tasks can be changed only on today. <span class="link" onclick="setDay(0)">Go to today ›</span></div>`:'';
+  document.getElementById('focush').textContent=past?'Focus that day':"Today's focus";
+  document.getElementById('meeth').textContent=past?'Meetings on '+d.s:'Meetings today';
+  document.getElementById('dgof').textContent=d.none?'':'digest of '+d.dg;
+}
+
+
+function render(){
+  renderSel();
+  {const f=[];if(space!=='all')f.push(SPACES[space].label);if(status!=='open')f.push(status[0].toUpperCase()+status.slice(1));if(view!=='list')f.push(view[0].toUpperCase()+view.slice(1));
+   const c=document.getElementById('fchip');c.textContent=f.join(' · ');c.classList.toggle('has',f.length>0)}
+  if(!document.getElementById('daynav').innerHTML)renderDay();
+  const open=items.filter(i=>!state[i.id]);
+  document.getElementById('nOpen').textContent=open.length;
+  const qOpen=questions.filter(q=>!q.answered&&!state[q.id]);
+  document.getElementById('nQ').textContent=qOpen.length;
+  // asks
+  const qs=qOpen.filter(vis);
+  document.getElementById('asks').style.display=qs.length&&SHOW_QUESTIONS?'block':'none';
+  document.getElementById('asks').innerHTML=`<div class="h"><h2>Scout is asking</h2><span class="tag">${qs.length} open</span><a onclick="go('questions')">All questions ›</a></div>`+
+    qs.map(q=>`<div class="ask" onclick="openQ('${q.id}')"><span class="dot" style="background:var(--cobalt)"></span><div class="qt">${q.q}</div>${spChip(q.space)}<span class="from">${q.from.split(',')[0]}</span><button class="btn sm ${ansOpen===q.id?'':'blue'}" onclick="event.stopPropagation();toggleAns('${q.id}')">${ansOpen===q.id?'Cancel':'Answer'}</button></div>${ansOpen===q.id?ansBox(q):''}`).join('');
+  // sections
+  let html='';
+  for(const p of ['urgent','todo','watch']){
+    const rows=items.filter(i=>i.pri===p&&vis(i)&&stat(i));
+    html+=`<div class="sec" style="margin-bottom:22px"><h2 class="sh"><span class="dot" style="background:${PRI[p].color}"></span>${PRI[p].label}<span class="c">${rows.filter(r=>!state[r.id]).length}</span></h2><div class="list">`;
+    html+=rows.length?rows.map(rowHtml).join(''):`<div class="empty">Nothing ${p==='watch'?'being watched':'here'}${space!=='all'?' in '+SPACES[space].label:''}.</div>`;
+    html+='</div></div>';
+  }
+  html+=`<div class="sec"><h2 class="sh" style="color:var(--ink3)">Recently completed<span class="c">18</span><span style="margin-left:auto;font:400 12px -apple-system,system-ui,sans-serif;text-transform:none;letter-spacing:0;color:var(--cobalt);cursor:pointer">Show ›</span></h2></div>`;
+  html+=otherHtml();
+  if(view==='board'){
+    const cols=[['urgent','Urgent'],['todo','To do'],['watch','Watching'],['done','Done']];
+    html=`<div class="board">`+cols.map(([k,l])=>{
+      const rows=items.filter(i=>vis(i)&&(k==='done'?(state[i.id]&&state[i.id].label!=='SNOOZED'):(i.pri===k&&!state[i.id])));
+      return `<div class="bcol"><h2 class="sh"><span class="dot" style="background:${k==='done'?'var(--ink3)':PRI[k].color}"></span>${l}<span class="c">${rows.length}</span></h2>`+
+        (rows.map(i=>`<div class="bcard" onclick="openItem('${i.id}')"><div class="ti">${i.title}</div><div class="meta">${spChip(i.space)}<span class="tag">${i.ws}</span>${i.due?`<span class="due ${i.due_soft?'soft':''}">${i.due}</span>`:''}</div></div>`).join('')||`<div class="empty" style="padding:8px 2px">Empty</div>`)+`</div>`}).join('')+`</div>`;
+  }
+  if(view==='workstreams'){
+    const groups={};items.filter(i=>vis(i)&&stat(i)).forEach(i=>(groups[i.ws]=groups[i.ws]||[]).push(i));
+    html=Object.keys(groups).sort().map(w=>`<div class="sec" style="margin-bottom:22px"><h2 class="sh">${w}<span class="c">${groups[w].length}</span>${spChip(groups[w][0].space)}</h2><div class="list">${groups[w].map(rowHtml).join('')}</div></div>`).join('')||'<div class="empty">Nothing here.</div>';
+  }
+  document.getElementById('sections').innerHTML=html;
+  const lst=view!=='board';
+  document.getElementById('rail').style.display=lst?'flex':'none';
+  document.getElementById('focusbox').style.display=view==='list'?'block':'none';
+  if(view!=='list')document.getElementById('asks').style.display='none';
+  document.querySelector('.nav[data-page="questions"]').style.display=SHOW_QUESTIONS?'':'none';
+  // meetings
+  const ms=(day===0?meetings:pastMeetings.filter(m=>m.file===DAYS[day].file)).filter(vis);
+  document.getElementById('nMeet').textContent=ms.length;
+  document.getElementById('meetings').innerHTML=ms.map(m=>`<div class="mt${m.slug?' link':''}" ${m.slug?`onclick="openMeeting('${m.id}')"`:''}><div class="tm">${m.t}</div><div style="flex:1;min-width:0"><div class="mn">${m.n}</div><div class="prep">${m.slug?'<span class="plink">Prep</span>':'<span class="noprep">No prep file</span>'}<span class="mstat">${m.status}</span></div><div style="margin-top:4px">${spChip(m.space)}</div></div>${m.slug?'<span class="chev">›</span>':''}</div>`).join('')||'<div class="empty" style="padding:4px 0">No meetings in this space today.</div>';
+  renderDigest();
+  renderQ();
+}
+function rowHtml(i){
+  const st=state[i.id];
+  const stamp=st?`<span class="stamp" style="color:${st.color}">${st.label}</span>`:`<span class="chev">›</span>`;
+  const acts=st?`<span class="qa" onclick="event.stopPropagation()"><button class="wide" onclick="reopen('${i.id}')">${st.label==='SNOOZED'?'Unsnooze':'Reopen'}</button></span>`:`<span class="qa" onclick="event.stopPropagation()"><button title="Done" aria-label="Mark done" onclick="quick('${i.id}','done',this)"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg></button><button title="Snooze" aria-label="Snooze" onclick="quick('${i.id}','snooze',this)"><svg viewBox="0 0 16 16"><path d="M12 9.5A5 5 0 1 1 6.5 4a4 4 0 0 0 5.5 5.5z"/></svg></button><button title="Copy" aria-label="Copy this item" onclick="quick('${i.id}','copy',this)"><svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 11V3h7"/></svg></button><button title="Start an agent session on this item" aria-label="Start an agent session" onclick="quick('${i.id}','agent',this)"><svg viewBox="0 0 16 16"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z"/></svg></button></span>`;
+  return `<div class="row ${st?'closed':''}${selMode&&sel.has(i.id)?' picked':''}" data-id="${i.id}" onclick="${selMode?`togSel('${i.id}')`:`openItem('${i.id}')`}">${selMode?`<span class="pick" role="checkbox" aria-checked="${sel.has(i.id)}">${sel.has(i.id)?'✓':''}</span>`:''}<span class="dot pd" style="background:${PRI[i.pri].color}"></span><div class="tx"><div class="ti">${i.title}</div><div class="su">${i.sum}</div>${refChips(i)?`<div class="refs">${refChips(i)}</div>`:''}<div class="meta">${spChip(i.space)}<span class="tag">${i.ws}</span>${i.due?`<span class="due ${i.due_soft?'soft':''}">${i.due}</span>`:''}${i.new?'<span class="new">New today</span>':''}${i.changed&&!i.new?'<span class="new">Changed today</span>':''}${st&&st.note?`<span class="tag">“${st.note}”</span>`:''}${acts}</div></div>${stamp}</div>`;
+}
+
+let trail=[];let page='briefing';
+const PAGE_NAME={briefing:'Daily Briefing',questions:'Questions',meetings:'Meetings'};
+function crumbs(){
+  const root=`<a onclick="closeModal()">${PAGE_NAME[page]||'Daily Briefing'}</a>`;
+  const parts=trail.map((t,n)=>{
+    const last=n===trail.length-1;
+    let label,sec='';
+    if(t.t==='i'){const i=items.find(x=>x.id===t.id);label=i.title;if(n===0)sec=`<span>›</span><span>${PRI[i.pri].label}</span>`}
+    else if(t.t==='d'){label='Scout digest'}
+    else if(t.t==='m'){const m=allMeetings().find(x=>x.id===t.id);label=m.note?m.n:m.past?m.day:(page==='meetings'?'Today':m.n);if(n===0&&!m.note)sec=`<span>›</span><span>${page==='meetings'||m.past?m.n:'Meetings today'}</span>`}
+    else{const q=questions.find(x=>x.id===t.id);label=q.q;if(n===0&&page!=='questions')sec=`<span>›</span><span>Scout is asking</span>`}
+    return sec+`<span>›</span>`+(last?`<span class="here">${label}</span>`:`<a onclick="backTo(${n})" class="here" style="color:var(--cobalt);font-weight:400">${label}</a>`);
+  }).join('');
+  let pn='';
+  if(trail.length===1&&trail[0].t==='i'){
+    const list=items.filter(vis);const k=list.findIndex(x=>x.id===trail[0].id);
+    pn=`<span class="pn">${k+1} of ${list.length}<button ${k<=0?'disabled':''} onclick="openItem('${(list[k-1]||{}).id}')" aria-label="Previous item">‹</button><button ${k>=list.length-1?'disabled':''} onclick="openItem('${(list[k+1]||{}).id}')" aria-label="Next item">›</button></span>`;
+  }
+  return `<div class="crumbs"><button class="back" onclick="back()">‹ Back<span class="kbd">Esc</span></button>${root}${parts}${pn}</div>`;
+}
+function back(){trail.pop();if(!trail.length){closeModal();return}const t=trail[trail.length-1];reopenT(t)}
+function backTo(n){trail=trail.slice(0,n+1);const t=trail[n];reopenT(t)}
+function reopenT(t){t.t==='d'?openDigest():t.t==='i'?openItem(t.id,true):t.t==='m'?openMeeting(t.id,true):openQ(t.id,true)}
+function openItem(id,keep){
+  const i=items.find(x=>x.id===id);
+  if(!keep){if(current&&current.q)trail.push({t:'i',id});else trail=[{t:'i',id}]}
+  current=i;
+  const m=document.getElementById('modal');
+  m.innerHTML=crumbs()+`
+  <div class="mh"><span class="dot pd" style="background:${PRI[i.pri].color}"></span><div style="flex:1"><h2>${i.title}</h2><div class="meta">${spChip(i.space)}<span class="sp" style="background:${i.pri==='urgent'?'var(--urgentwash)':'var(--sunk)'};color:${PRI[i.pri].color}">${PRI[i.pri].label}</span><span class="tag">${i.ws}</span><span class="tag">#${i.id}</span>${i.due?`<span class="due ${i.due_soft?'soft':''}">${i.due}</span>`:''}</div></div></div>
+  <div class="mb"><div class="dgrid">
+    <div class="dcol">
+      <p class="lede">${i.sum}</p>
+      <div class="notebox"><div class="nh"><h3 class="mh5" style="margin:0">Context note</h3><span class="tag">action-items/context/${i.id}.md · updated ${i.updated||'5 Dec 2026'}</span></div>
+        ${i.timeline.length?`<div class="tl">${i.timeline.map(t=>`<div class="te ${t.latest?'latest':''}"><div class="when">${t.when}<span class="kind">${t.kind}</span></div>${t.p.map(p=>`<p>${p}</p>`).join('')}${t.src?`<div class="src">Source: <a href="#" onclick="openNote((notes.find(x=>x.path.endsWith('/'+'${t.src}'+'.md'))||notes.find(x=>x.id===(i.sources||[])[0])).id);return false">${t.src}</a></div>`:''}</div>`).join('')}</div>`:`<p class="lede" style="font-size:15px;color:var(--ink2)">This item has no context note yet.</p>`}
+        ${i.carried.length?`<details class="carried"><summary>Carried detail (${i.carried.length} older entries moved from the daily file)</summary><div class="in">${i.carried.map(c=>`<p>${c}</p>`).join('')}</div></details>`:''}
+      </div>
+      <div class="comments" id="comments"><h3 class="mh5">Comments <span class="c">saved under the item in the daily file; the next run reads them</span></h3>${i.comments.map(c=>`<div class="cm"><span class="who ${c.who==='scout'?'sc':''}">${c.who==='scout'?'> scout':'// you'}</span><span style="flex:1">${c.text}</span><span class="tag">${c.when}</span></div>`).join('')}
+        <div class="cbox"><textarea id="ctext" rows="1" placeholder="Add a comment…" oninput="document.getElementById('addc').disabled=!this.value.trim()"></textarea><button class="btn" id="addc" disabled onclick="addComment()">Comment<span class="kbd">⌘↩</span></button></div>
+      </div>
+    </div>
+    <div class="drail">
+      <div><h3 class="mh5">Details</h3><dl class="facts">
+        ${i.due?`<div><dt>Due</dt><dd>${i.due}</dd></div>`:''}
+        <div><dt>Priority</dt><dd>${PRI[i.pri].label}</dd></div>
+        <div><dt>Workstream</dt><dd>${i.ws}</dd></div>
+        <div><dt>Space</dt><dd>${SPACES[i.space].label}</dd></div>
+        <div><dt>Note created</dt><dd>${i.created||'19 Oct 2026'}</dd></div>
+        <div><dt>Note updated</dt><dd>${i.updated||'5 Dec 2026'}</dd></div>
+      </div>
+      ${refLinks(i)}
+      ${sourceLinks(i)}
+    </div>
+  </div></div>
+  <div class="mf">
+    <div class="bar" id="mainbar">
+      <span class="pastnote">Read only: this is ${DAYS[day].l}. <span class="link" onclick="setDay(0);openItem('${i.id}')">Open on today ›</span></span>
+      ${state[i.id]?`<span class="stamp" style="color:${state[i.id].color};margin:0 6px 0 0">${state[i.id].label}</span><button class="btn pri" onclick="reopen('${i.id}')">${state[i.id].label==='SNOOZED'?'Unsnooze':'Reopen'}<span class="kbd">R</span></button>`:`      <span class="split"><button class="btn pri" onclick="act('done')"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg>Done<span class="kbd">D</span></button><button class="btn pri caret" id="doneCaret" aria-label="More ways to mark done" onclick="doneMenu(this)">▾</button></span>
+      <button class="btn" id="snoozeBtn" onclick="pop('snoozePop',this)"><svg viewBox="0 0 16 16"><path d="M12 9.5A5 5 0 1 1 6.5 4a4 4 0 0 0 5.5 5.5z"/></svg>Snooze ▾<span class="kbd">S</span></button>`}
+      <span class="sp2"></span>
+      <span class="split light"><button class="btn" onclick="copyItem('Full context')"><svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 11V3h7"/></svg>Copy</button><button class="btn caret" aria-label="Choose a copy format" onclick="pop('copyPop',this)">▾</button></span>
+    </div>
+  </div>`;
+  document.getElementById('scrim').classList.add('open');askCtx();
+}
+function openQ(id,keep){
+  const q=questions.find(x=>x.id===id);
+  if(!keep)trail=[{t:'q',id}];
+  current={q};
+  const m=document.getElementById('modal');
+  const linked=q.item?items.find(i=>i.id===q.item):null;
+  m.innerHTML=crumbs()+`
+  <div class="mh"><span class="dot pd" style="background:var(--cobalt)"></span><div style="flex:1"><h2>${q.q}</h2><div class="meta">${spChip(q.space)}<span class="sp" style="background:var(--cobaltwash);color:var(--cobalt)">Question</span><span class="tag">${q.from}</span></div></div></div>
+  <div class="mb"><div class="dcol">
+    ${q.why?`<div class="notebox"><div class="src">${q.file}</div><p class="lede" style="margin-top:8px">${q.why}</p><div class="src" style="margin-top:6px">Scout left this question next to that passage.${q.note?` <a href="#" onclick="openNote('${q.note}');return false">Open the note ›</a>`:''}</div></div>`:''}
+    ${linked?`<div class="list"><div class="row" onclick="openItem('${linked.id}')"><span class="dot pd" style="background:${PRI[linked.pri].color}"></span><div class="tx"><div class="tag" style="margin-bottom:2px">About this action item</div><div class="ti" style="font-size:15.5px">${linked.title}</div></div><span class="chev">›</span></div></div>`:''}
+    <div><h3 class="mh5">Your answer</h3><div class="opts" ${q.opts.length?'':'style="display:none"'}>${q.opts.map(o=>`<button class="btn" onclick="answer('${q.id}',this.textContent)">${o}</button>`).join('')}</div></div>
+    <textarea id="qtext" rows="3" placeholder="Or write your own answer…"></textarea>
+    <div class="src">Scout reads your answer on the next run (consolidation at 13:00). The run writes your answer into the note and removes the question.</div>
+  </div></div>
+  <div class="mf"><div class="bar"><button class="btn blue" onclick="answer('${q.id}',document.getElementById('qtext').value||'(answered)')">Send answer<span class="kbd" style="color:#dfe6fb;border-color:#6c8fdc">⌘↩</span></button><button class="btn" onclick="snoozeQ('${q.id}')">Ask me tomorrow</button><button class="btn" onclick="answer('${q.id}','Not my call: decide yourself')">Let Scout decide</button></div></div>`;
+  document.getElementById('scrim').classList.add('open');askCtx();
+}
+// The meeting page is the meeting's file in the knowledge-base editor: Read / Rich / Source, Reload, Save.
+let mMode='read',mAskReload=false;
+const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const mdInline=t=>esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`(.+?)`/g,'<code>$1</code>');
+function mDoc(m){
+  if(m.md==null){
+    const bl=a=>a.map(x=>'- '+x);
+    // a meeting: the editor holds the Prep block only; Notes and Synthesis are their own sections of the page
+    m.md=['### Since Last Session ('+m.last+')',...bl(m.since),'','### Open Action Items from Last Session',...bl(m.open),'',
+      '### Next Session Notes (from inbox)',...bl(m.inbox),'','### Suggested Talking Points',...bl(m.points)].join('\n');
+    m.base=m.md;
+  }
+  return m.md;
+}
+function lineKind(l){
+  let m;
+  if(l.trim()==='***')return{k:'hr'};
+  if(m=l.match(/^(#{1,3}) (.*)$/))return{k:'h'+m[1].length,pre:m[1]+' ',text:m[2]};
+  if(m=l.match(/^- (.*)$/))return{k:'li',pre:'- ',text:m[1]};
+  if(m=l.match(/^<!-- (.*) -->$/))return{k:'hint',pre:'',text:m[1]};
+  return{k:'p',pre:'',text:l};
+}
+// Always rendered. Double-click anywhere in a section to edit that whole section (its heading stays).
+function docSections(L){
+  const out=[];let cur=null;
+  const close=()=>{if(!cur)return;let a=cur.a,b=cur.b;while(a<b&&!L[a].trim())a++;while(b>a&&!L[b-1].trim())b--;if(a===b)a=b=cur.a;cur.a=a;cur.b=b;out.push(cur);cur=null};
+  L.forEach((l,n)=>{
+    const k=lineKind(l);
+    if(k.k==='hr'){close();out.push({hr:true});return}
+    if(k.k[0]==='h'&&k.k.length===2){close();cur={head:k,a:n+1,b:n+1};return}
+    if(!cur)cur={head:null,a:n,b:n};
+    cur.b=n+1;
+  });
+  close();return out;
+}
+function renderDoc(m){
+  const L=m.md.split('\n');
+  return '<div class="kbdoc read">'+docSections(L).map(sc=>{
+    if(sc.hr)return '<hr>';
+    const body=L.slice(sc.a,sc.b).filter(l=>l.trim()).map(l=>{const k=lineKind(l);return `<div class="kbl ${k.k}">${k.k==='hint'?'<span class="ph">'+esc(k.text)+'</span>':mdInline(k.text)}</div>`}).join('');
+    const top=sc.head&&sc.head.k!=='h3';
+    return (sc.head?`<div class="kbl ${sc.head.k}">${mdInline(sc.head.text)}</div>`:'')+
+      (top&&!body?'':`<div class="kbsec" data-a="${sc.a}" data-b="${sc.b}" ondblclick="editSec(this)" title="Double-click to edit this section">${body||'<div class="kbl"><span class="ph">Nothing here yet. Double-click to write.</span></div>'}</div>`);
+  }).join('')+'</div>';
+}
+function editSec(el){
+  if(el.classList.contains('editing'))return;
+  const m=current.m,L=m.md.split('\n'),a=+el.dataset.a,b=+el.dataset.b;
+  el.classList.add('editing');el.removeAttribute('title');
+  el.innerHTML='<textarea class="secedit" spellcheck="false"></textarea>';
+  const t=el.firstChild;t.value=L.slice(a,b).filter(l=>!l.startsWith('<!--')).join('\n');
+  const grow=()=>{t.style.height='auto';t.style.height=(t.scrollHeight+2)+'px'};
+  t.oninput=()=>{const L2=m.md.split('\n'),nb=+el.dataset.b,nl=t.value.split('\n');L2.splice(a,nb-a,...nl);el.dataset.b=a+nl.length;m.md=L2.join('\n');grow();updDirty()};
+  t.onblur=()=>paintDoc();
+  t.onkeydown=e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();t.blur()}};
+  grow();t.focus();t.setSelectionRange(t.value.length,t.value.length);
+}
+function paintDoc(focusN){
+  const m=current.m,box=document.getElementById('kbdocbox');if(!box)return;
+  box.innerHTML=renderDoc(m);updDirty();
+  if(focusN!=null){const el=box.querySelector(`[data-n="${focusN}"]`);if(el){el.focus()}}
+}
+let pTimer=null;
+function updDirty(){
+  const m=current.m,st=document.getElementById('pstat');
+  if(m.md===m.base)return;
+  if(st)st.textContent='Saving…';clearTimeout(pTimer);
+  pTimer=setTimeout(()=>{m.base=m.md;m.savedOnce=true;const x=document.getElementById('pstat');if(x)x.textContent='Saved just now'},700);
+}
+function reloadMeeting(){const m=current.m;openMeeting(m.id,true);toast('Reloaded from disk')}
+function setMMode(k){const a=document.activeElement;if(a&&a.classList&&a.classList.contains('kbl'))a.blur();mMode=k;openMeeting(current.m.id,true)}
+function openMeeting(id,keep){
+  const m=allMeetings().find(x=>x.id===id);
+  if(!keep){trail=[{t:'m',id}];mAskReload=false}
+  current={m};mDoc(m);
+  const old=document.querySelector('#modal .mb');const st=keep&&old?old.scrollTop:0;
+  const file=mPath(m).split('/').pop();
+  const ctl=`<div class="kbctl">
+      <button class="btn sm icon" onclick="reloadMeeting()" title="Reload from disk" aria-label="Reload from disk">↻</button>
+      <button class="btn sm icon" onclick="toast('Reveal in Finder')" title="Note actions" aria-label="Note actions">⋯</button></div>`;
+  document.getElementById('modal').innerHTML=crumbs()+`
+  <div class="mh"><span class="dot pd" style="background:var(--ink3)"></span><div style="flex:1;min-width:0"><h2>${m.n}</h2><div class="meta">${spChip(m.space)}${m.note?`<span class="tag">${m.kind} note</span><span class="tag">updated ${m.updated}</span>`:`<span class="tag">${m.past?m.day:'Today'} ${m.t}</span><span class="tag">${m.status}</span>`}</div></div>
+    ${m.note?ctl:''}</div>
+  <div class="mb"><div class="dgrid"><div class="dcol">
+    <div class="kbfile"><span class="src">${mPath(m)}</span><span class="src" id="pstat">${m.savedOnce?'Saved':''}</span></div>
+    ${m.note?'':`<div class="prephead"><h3 class="mh5">Prep</h3>${ctl}</div>`}
+    <div id="kbdocbox">${renderDoc(m)}</div>
+    <div class="src">Double-click a section to edit it. Changes save as you type. ${m.note?'':'Editing covers the Prep block only.'}</div>
+    ${m.note?'':`<div class="prepsec"><h3 class="mh5">Notes <span class="c">from the session; kept in the Notes section of this file, which Scout reads when it writes the synthesis</span></h3><textarea id="mtext" class="notesarea" placeholder="Write notes during or after the meeting…" oninput="notesInput(this)">${esc((m.notes||[]).join('\n'))}</textarea><div class="src" id="nstat">${(m.notes||[]).length?'Saved':'Saved as you type. No button needed.'}</div></div>
+    <div class="prepsec"><h3 class="mh5">Synthesis <span class="c">written by Scout after the meeting</span></h3>${(m.synth||[]).length?`<ul>${m.synth.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'<div class="none">Not written yet. Scout fills this in on the next consolidation run after the meeting.</div>'}</div>`}
+  </div>
+  <div class="drail"><div><h3 class="mh5">Details</h3><dl class="facts">
+    ${m.note?`<div><dt>Kind</dt><dd>${m.kind[0].toUpperCase()+m.kind.slice(1)}</dd></div><div><dt>Space</dt><dd>${SPACES[m.space].label}</dd></div><div><dt>Updated</dt><dd>${m.updated}</dd></div>`:`<div><dt>Time</dt><dd>${m.t}</dd></div><div><dt>Attendees</dt><dd>${m.who}</dd></div><div><dt>Space</dt><dd>${SPACES[m.space].label}</dd></div><div><dt>Last session</dt><dd>${m.last}</dd></div><div><dt>Status</dt><dd>${m.status}</dd></div>`}
+  </dl></div>
+  <div class="links"><a class="lnk" href="#" onclick="closeModal();go('knowledge');toast('Knowledge Base opens at ${mPath(m).split('/').slice(1).join('/')}');return false"><span class="ic">${REFICON.note}</span><span>Open in Knowledge Base<span class="lsub">with the file tree, links and graph</span></span><span class="ar">›</span></a></div>
+  </div></div></div>`;
+  document.getElementById('scrim').classList.add('open');document.querySelector('#modal .mb').scrollTop=st;updDirty();askCtx();
+}
+function answer(id,text){ansOpen=null;const q=questions.find(x=>x.id===id);q.answered=text;closeModal();render();toast('Answer saved. The 13:00 run will pick it up.')}
+function snoozeQ(id){state[id]={};closeModal();render();toast('Scout will ask again tomorrow')}
+function closeModal(){document.getElementById('scrim').classList.remove('open');hidePops();current=null;trail=[];askCtx()}
+function addComment(){const t=document.getElementById('ctext').value.trim();if(!t)return;current.comments.push({when:'now',text:t});const id=current.id;openItem(id,true);toast('Comment added')}
+function reopen(id){const was=state[id];delete state[id];const open=document.getElementById('scrim').classList.contains('open');render();if(open&&current&&current.id===id)openItem(id,true);toast(was&&was.label==='SNOOZED'?'Unsnoozed: back in the list':'Reopened: back in the list')}
+let rapId=null;
+function rowAgentGo(){const t=document.getElementById('rapInput').value.trim();const tgt=document.getElementById('rapTarget').value;hidePops();toast((tgt.startsWith('Copy')?'Copied the prompt for #'+rapId:'Opening '+tgt.replace(' in a terminal','')+' in the Scout folder with #'+rapId+' and its context note')+(t?': "'+t+'"':''))}
+function quick(id,kind,btn){
+  const i=items.find(x=>x.id===id);
+  if(kind==='agent'){rapId=id;document.getElementById('rapCtx').textContent='#'+id;const inp=document.getElementById('rapInput');inp.value='';pop('rowAgentPop',btn,true);const p=document.getElementById('rowAgentPop');p.style.left=Math.max(220,parseFloat(p.style.left)-330)+'px';setTimeout(()=>inp.focus(),0);return}
+  current=i;
+  if(kind==='done')act('done');
+  if(kind==='snooze')pop('snoozePop',btn,true);
+  if(kind==='copy')pop('copyPop',btn,true);
+}
+function copyItem(fmt){hidePops();const id=current&&current.id;toast('Copied '+(id?'#'+id:'the item')+' as '+fmt.toLowerCase())}
+document.querySelectorAll('#copyPop button').forEach(b=>b.onclick=()=>copyItem(b.dataset.copy));
+function doneMenu(btn){document.getElementById('doneOpts').style.display='block';document.getElementById('doneForm').style.display='none';pop('donePop',btn)}
+function doneWith(){if(!document.getElementById('donePop').classList.contains('open'))pop('donePop',document.getElementById('doneCaret'));document.getElementById('doneOpts').style.display='none';document.getElementById('doneForm').style.display='block';const t=document.getElementById('dtext');t.value='';setTimeout(()=>t.focus(),0)}
+function act(kind,extra){
+  if(!current||!current.id)return;
+  const id=current.id;let label,color;
+  const c=kind==='done'&&extra?extra:'';
+  if(c)current.comments.push({when:'now',text:c});
+  if(kind==='done'){label='DONE';color='var(--watch)'}
+  if(kind==='snooze'){label='SNOOZED';color='var(--goldink)'}
+  state[id]={label,color,note:kind==='snooze'?extra:c};lastUndo=id;closeModal();render();
+  toast(kind==='done'?(c?'Marked done with your comment':'Marked done'):'Snoozed: '+extra,true);
+}
+function pop(id,btn,below){hidePops();const p=document.getElementById(id);const r=btn.getBoundingClientRect(),w=document.getElementById('win').getBoundingClientRect();const z=w.width/1280;const up=(id==='snoozePop'?190:id==='donePop'?150:id==='copyPop'?128:120);let left=(r.left-w.left)/z;if(below)left=Math.max(220,left-190);else if(id==='copyPop')left-=262;p.style.left=left+'px';p.style.top=(below?(r.bottom-w.top)/z+6:(r.top-w.top)/z-up)+'px';p.classList.add('open')}
+function hidePops(){document.querySelectorAll('.pop').forEach(p=>p.classList.remove('open'))}
+document.querySelectorAll('#snoozePop button[data-snooze]').forEach(b=>b.onclick=()=>act('snooze',b.dataset.snooze));
+document.querySelectorAll('#agentPop button').forEach(b=>b.onclick=()=>{hidePops();if(b.dataset.target==='copy'){toast('Prompt copied')}else{document.getElementById('askTarget').textContent=b.dataset.target+' ▾'}});
+function askCtx(){const el=document.getElementById('askctx'),inp=document.getElementById('ask');
+  if(current&&current.id){el.style.display='inline-flex';el.textContent='#'+current.id;inp.placeholder='Ask or tell Claude what to do with this action item'}
+  else if(current&&current.m){el.style.display='inline-flex';el.textContent=current.m.n;inp.placeholder=current.m.note?'Ask Claude about this note':'Ask Claude about this meeting'}
+  else if(current&&current.q){el.style.display='inline-flex';el.textContent='this question';inp.placeholder='Ask Claude about this question'}
+  else{el.style.display='none';inp.placeholder='Ask Claude about anything in your vault'}}
+function ask(){const inp=document.getElementById('ask');const t=inp.value.trim();const tgt=document.getElementById('askTarget').textContent.replace(' ▾','');
+  const ctx=current&&current.id?' with #'+current.id+' and its context note':current&&current.q?' with this question':'';
+  toast('Opening '+tgt+' in the Scout folder'+ctx+(t?': "'+t+'"':''));inp.value='';inp.blur()}
+document.getElementById('rapInput').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')rowAgentGo();if(e.key==='Escape')hidePops()});
+document.getElementById('ask').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')ask();if(e.key==='Escape')e.target.blur()});
+document.addEventListener('keydown',e=>{if(e.key==='k'&&e.metaKey){e.preventDefault();document.getElementById('ask').focus()}});
+let tt;function toast(t,undo){const el=document.getElementById('toast');document.getElementById('toastText').textContent=t;document.getElementById('undo').style.display=undo?'inline':'none';el.classList.add('open');clearTimeout(tt);tt=setTimeout(()=>el.classList.remove('open'),3500)}
+document.getElementById('undo').onclick=()=>{if(lastUndo){delete state[lastUndo];lastUndo=null;render()}document.getElementById('toast').classList.remove('open')};
+document.getElementById('bscroll').addEventListener('click',e=>{if(!e.target.closest('.qa'))hidePops()});
+document.getElementById('scrim').addEventListener('click',e=>{if(e.target.id==='scrim')closeModal();else if(!e.target.closest('.btn')&&!e.target.closest('.pop'))hidePops()});
+document.addEventListener('keydown',e=>{
+  if(!document.getElementById('scrim').classList.contains('open'))return;
+  if(e.key==='Escape'){if(e.target.id==='msrc'){e.target.blur();return}back();return}
+  if(e.target.tagName==='TEXTAREA'){if(e.key==='Enter'&&e.metaKey){if(current&&current.q)answer(current.q.id,e.target.value||'(answered)');else if(current&&current.id){if(e.target.id==='dtext')act('done',e.target.value.trim());else addComment()}}return}
+  if(!current||!current.id)return;
+  if(state[current.id]){if(e.key==='r')reopen(current.id);return}if(e.key==='D'){e.preventDefault();doneWith();return}if(e.key==='d')act('done');if(e.key==='s')pop('snoozePop',document.getElementById('snoozeBtn'));
+});
+// The header collapses once the list is scrolled: title, day and tools stay on one row, the filter row folds away.
+{const col=document.querySelector('#bscroll>.col'),b=document.getElementById('briefing');
+ col.addEventListener('scroll',()=>{const c=b.classList.contains('compact');if(!c&&col.scrollTop>70)b.classList.add('compact');else if(c&&col.scrollTop<8)b.classList.remove('compact')},{passive:true})}
+document.querySelectorAll('#status button').forEach(b=>b.onclick=()=>{status=b.dataset.status;document.querySelectorAll('#status button').forEach(x=>x.classList.toggle('on',x===b));render()});
+document.querySelectorAll('#views button').forEach(b=>b.onclick=()=>{view=b.dataset.view;document.querySelectorAll('#views button').forEach(x=>x.classList.toggle('on',x===b));render()});
+document.querySelectorAll('#spaces button').forEach(b=>b.onclick=()=>{space=b.dataset.space;document.querySelectorAll('#spaces button').forEach(x=>x.classList.toggle('on',x===b));render()});
+
+let ansOpen=null;
+function ansBox(q,noOpts){return `<div class="ansbox" onclick="event.stopPropagation()">${noOpts||!q.opts.length?'':`<div class="opts">${q.opts.map(o=>`<button class="btn sm" onclick="answer('${q.id}',this.textContent)">${o}</button>`).join('')}</div>`}<div class="ansrow"><input id="ansin" placeholder="Write your answer…" onkeydown="event.stopPropagation();if(event.key==='Enter'&&this.value.trim())answer('${q.id}',this.value.trim());if(event.key==='Escape')toggleAns('${q.id}')" oninput="document.getElementById('anssend').disabled=!this.value.trim()"><button class="btn sm blue" id="anssend" disabled onclick="answer('${q.id}',document.getElementById('ansin').value.trim())">Send<span class="kbd" style="color:#dfe6fb;border-color:#6c8fdc">↩</span></button>${noOpts?`<button class="btn sm" onclick="toggleAns('${q.id}')">Cancel</button>`:''}</div></div>`}
+function toggleAns(id){ansOpen=ansOpen===id?null:id;render();const i=document.getElementById('ansin');if(i)i.focus()}
+function renderQ(){
+  const open=questions.filter(q=>!q.answered&&!state[q.id]);const done=questions.filter(q=>q.answered);
+  document.getElementById('qlist').innerHTML=`<div class="sec"><h2 class="sh">Open<span class="c">${open.length}</span></h2><div style="display:flex;flex-direction:column;gap:12px">${open.map(q=>`<div class="qitem"><div class="qh"><span class="dot" style="background:var(--cobalt);margin-top:9px"></span><div class="qt">${q.q}</div>${spChip(q.space)}</div><div class="why">${q.why}</div><div class="meta" style="margin-top:0"><span class="tag">${q.from}</span>${q.item?`<span class="tag">· about #${q.item}</span>`:''}</div><div class="opts">${q.opts.map(o=>`<button class="btn" onclick="answer('${q.id}',this.textContent)">${o}</button>`).join('')}${ansOpen===q.id?'':`<button class="btn blue" onclick="toggleAns('${q.id}')">Write an answer…</button>`}</div>${ansOpen===q.id?ansBox(q,true):''}</div>`).join('')||'<div class="empty">Nothing open. Scout will ask here when it needs you.</div>'}</div></div>
+  <div class="sec" style="margin-top:10px"><h2 class="sh">Answered, waiting for the next run<span class="c">${done.length}</span></h2><div style="display:flex;flex-direction:column;gap:12px">${done.map(q=>`<div class="qitem answered"><div class="qh"><div class="qt" style="font-size:17px">${q.q}</div>${spChip(q.space)}<span class="stamp" style="color:var(--cobalt);margin-top:2px">ANSWERED</span></div><div class="ans">“${q.answered}”</div></div>`).join('')}</div></div>`;
+}
+
+const STUBS={sessions:'Sessions: unchanged in this prototype.',lab:'Lab: Scout\'s research threads. Unchanged in this prototype.',knowledge:'Knowledge Base: unchanged in this prototype.',control:'Control Center: moved down here, under "Scout itself". Unchanged in this prototype.',health:'Health: unchanged in this prototype.',schedules:'Schedules: unchanged in this prototype.',changes:'Changes: what Scout changed about how it works, and whether each change helped (needs your OK, the engagement trend, every change with its verdict and Undo). Unchanged in this prototype.'};
+function go(pg){closeModal();page=pg;document.getElementById('viewLabel').textContent=({briefing:'daily briefing',knowledge:'knowledge base',control:'control center'})[pg]||pg;
+  document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('on',n.dataset.page===pg));
+  document.getElementById('briefing').style.display=page==='briefing'?'flex':'none';
+  document.getElementById('questions').style.display=page==='questions'?'flex':'none';
+  document.getElementById('meetingsPg').style.display=page==='meetings'?'flex':'none';if(page==='meetings')renderM();
+  document.getElementById('other').style.display=STUBS[pg]?'flex':'none';
+  if(STUBS[pg])document.getElementById('stubtext').textContent=STUBS[pg];
+}
+document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>go(n.dataset.page));
+function fit(){const s=Math.min(1,(innerWidth-32)/1280,(innerHeight-32)/820);document.getElementById('win').style.zoom=s}
+addEventListener('resize',fit);fit();
+render();go('briefing');
+</script>
+</body>
+</html>

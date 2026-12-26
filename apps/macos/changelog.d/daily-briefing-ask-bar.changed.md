@@ -1,0 +1,3 @@
+- Starting Claude Code or Cowork in the vault, or resuming a session there with a question, sends the action item's tag, title and paths to the daily action-items file and context note. Copy, a new Chat, cloud sessions and sessions in other folders get the full content.
+- On an action item page, use the Ask bar below the actions to start a session. It already has the action item's tag and replaces the separate prompt and launch menu.
+- A note you type for Claude about an action item is now the request itself: the text under it says what the note is about and no longer adds "Help me make progress on this action item".

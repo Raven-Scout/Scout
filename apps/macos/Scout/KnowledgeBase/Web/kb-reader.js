@@ -8,7 +8,7 @@
 // Page → Swift:  ready, openWiki {target}, openTag {tag}, openURL {url},
 //                edit {kind, start, end, line, col, original, buffer}, editDone, editDiscard,
 //                comment {quote, text, afterLine}, retract {marker, from, to},
-//                toggleTask {line}, jsError
+//                toggleTask {line}, escape (an Esc nothing on the page used), jsError
 (function () {
   'use strict';
 
@@ -662,6 +662,10 @@
   document.addEventListener('keydown', (e) => {
     if (e.key.toLowerCase() === 'm' && e.metaKey && e.shiftKey) {
       if (selectionInDoc()) { e.preventDefault(); openComposer(); }
+    }
+    // An Esc no edit or composer took (they prevent its default): the view around the reader may want it.
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      scout.post('escape');
     }
   });
 

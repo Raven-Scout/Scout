@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the Today page takes from today's action items: the latest run's
+/// What the Control Center page takes from today's action items: the latest run's
 /// headline paragraph, the ranked focus lines, and whether the list is
 /// yesterday's carried forward that no run has rewritten yet. Read from the
 /// document the Action Items page parses (`ActionItemsDocument`): nothing is
@@ -40,7 +40,7 @@ struct TodayBriefing: Equatable {
     static let maxFocus = 5
     static let loadingText = "Reading today's action items…"
     static let missingText = "Today's list hasn't been written yet. The next briefing writes it."
-    static let failedText = "Scout couldn't read today's action items. The Action Items page says why."
+    static let failedText = "Scout couldn't read today's action items. The Daily Briefing page says why."
     static let noFocusText = "Today's list has no focus lines."
 
     static let loading = TodayBriefing(availability: .loading, headline: nil, focus: [], focusTotal: 0, carriedNote: nil)

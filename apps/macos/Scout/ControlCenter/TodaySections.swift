@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-// The Today page's sections under the status line. Each is thin: what it
+// The Control Center page's sections under the status line. Each is thin: what it
 // says comes from a plain type (`TodayNeedsYou`, `TodaySince`,
 // `TodayBriefing`, `TodayNext`) fed with what the app already holds.
 
@@ -250,6 +250,14 @@ struct TodayFocusSection: View {
     @EnvironmentObject var state: AppState
 
     static let accessibilityIdentifier = "today-focus"
+    static let openPageHelp = "Open the Daily Briefing page"
+    static let wholeLineHelp = "The whole line is on the Daily Briefing page"
+
+    /// "3 more focus lines are on the Daily Briefing page", under the five shown.
+    static func moreFocusText(_ more: Int) -> String {
+        more == 1 ? "1 more focus line is on the Daily Briefing page"
+                  : "\(more) more focus lines are on the Daily Briefing page"
+    }
 
     var body: some View {
         Observing(state.actionItemsDocumentService, DayTick.shared) { content }
@@ -263,7 +271,7 @@ struct TodayFocusSection: View {
                 Spacer(minLength: 0)
                 Button("All action items") { state.requestedSidebar = .actionItems }
                     .buttonStyle(.ds(.link, size: .small))
-                    .help("Open the Action Items page")
+                    .help(Self.openPageHelp)
             }
             switch briefing.availability {
             case .loading:
@@ -281,8 +289,7 @@ struct TodayFocusSection: View {
                     }
                     if briefing.focusTotal > briefing.focus.count {
                         let more = briefing.focusTotal - briefing.focus.count
-                        Text(more == 1 ? "1 more focus line is on the Action Items page"
-                                       : "\(more) more focus lines are on the Action Items page")
+                        Text(Self.moreFocusText(more))
                             .font(DS.font(.caption))
                             .foregroundStyle(DS.Ink.p3)
                     }
@@ -313,7 +320,7 @@ struct TodayFocusSection: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help("The whole line is on the Action Items page")
+                .help(Self.wholeLineHelp)
         }
     }
 }

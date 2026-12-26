@@ -1140,3 +1140,48 @@ def test_a_failure_while_undoing_puts_everything_back(vault: Path, monkeypatch: 
     with pytest.raises(OSError, match="disk full"):
         retitle.undo(vault=vault, today=TODAY.isoformat(), commit_sha=result.commit)
     assert _snapshot(vault) == before
+
+
+SPACE_CONFIG = """spaces:
+  - key: svj
+    default: true
+  - key: work
+  - key: personal
+    visibility: private
+"""
+
+
+def _space_retitle(vault: Path, *, config: str | None = None, existing: str | None = None) -> str:
+    _setup(vault)
+    _helper(vault)
+    daily = _file(vault, TODAY, red=_task("XI7391", LONG))
+    if config is not None:
+        (vault / "scout-config.yaml").write_text(config, encoding="utf-8")
+    note = vault / "action-items/context/XI7391.md"
+    if existing is not None:
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(existing, encoding="utf-8")
+    sheet = retitle.plan(vault=vault, today=TODAY.isoformat(), proposer=Stub({"XI7391": SHORT}))
+    result = retitle.apply(vault=vault, today=TODAY.isoformat(), sha=sheet.sha, commit=Committer())
+    assert result.applied == ["XI7391"]
+    assert SHORT in daily.read_text(encoding="utf-8")
+    return note.read_text(encoding="utf-8")
+
+
+def test_new_context_note_writes_known_space(vault: Path) -> None:
+    assert "\nspace: svj\n" in _space_retitle(vault, config=SPACE_CONFIG)
+
+
+def test_new_context_note_omits_unknown_space(vault: Path) -> None:
+    assert "\nspace:" not in _space_retitle(vault)
+
+
+def test_existing_context_note_space_is_preserved(vault: Path) -> None:
+    text = _space_retitle(vault, config=SPACE_CONFIG, existing="---\nspace: personal\ntitle: Original\n---\nContext\n")
+    assert "\nspace: personal\n" in text
+    assert "\nspace: svj\n" not in text
+
+
+def test_existing_context_note_missing_space_is_not_patched(vault: Path) -> None:
+    text = _space_retitle(vault, config=SPACE_CONFIG, existing="---\ntitle: Original\n---\nContext\n")
+    assert "\nspace:" not in text

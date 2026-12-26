@@ -27,6 +27,9 @@ struct KBReaderWebView: View {
     /// ticks. The page hides those controls, and any such message it still
     /// sends is dropped here.
     var editable: Bool = true
+    /// An Esc the page did not use (no edit or comment open): the Daily Briefing's note page goes back with
+    /// it. Nil in the Knowledge Base, which leaves Esc as it was.
+    var onEscape: (() -> Void)? = nil
 
     @Environment(\.kbWikilinkHandler) private var kbWikilinkHandler
     @Environment(\.kbTagHandler) private var kbTagHandler
@@ -99,6 +102,7 @@ struct KBReaderWebView: View {
         let session = session
         let requestSave = onRequestSave
         let editFinished = onEditFinished
+        let escape = onEscape
         let wiki = kbWikilinkHandler, tag = kbTagHandler, openNote = openKBNote
         bridge.onExternalLink = { url in
             if LinkSchemePolicy.allowsExternalOpen(url) { NSWorkspace.shared.open(url) }
@@ -116,6 +120,8 @@ struct KBReaderWebView: View {
             case "openWiki":
                 guard let target = body["target"] as? String else { return }
                 _ = InlineMarkdownText.openWikilink(target: target, kbHandler: wiki, openKBNote: openNote)
+            case "escape":
+                escape?()
             case "openTag":
                 if let t = body["tag"] as? String { tag?(t) }
             case "openURL":
