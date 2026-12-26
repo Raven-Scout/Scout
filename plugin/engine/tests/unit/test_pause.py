@@ -95,7 +95,16 @@ def test_only_the_newest_pauses_are_kept(vault: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["", "{", "[]", '{"schema_version": 2, "pauses": []}', '{"schema_version": 1, "pauses": [{}]}']
+    "text",
+    [
+        "",
+        "{",
+        "[]",
+        '{"schema_version": 2, "pauses": []}',
+        '{"schema_version": 1, "pauses": [{}]}',
+        '{"schema_version": 1, "pauses": [1]}',
+        '{"schema_version": 1, "pauses": [{"since": "2026-05-11T08:00:00"}]}',
+    ],
 )
 def test_a_file_that_cannot_be_read_holds_every_run_until_resumed(vault: Path, text: str) -> None:
     pause.path(vault).write_text(text, encoding="utf-8")
@@ -275,6 +284,14 @@ def test_pause_status_and_resume(vault: Path) -> None:
     assert doc == {"paused": True, "readable": True, "since": "2026-05-11T12:05:00Z", "until": "2026-05-12T04:00:00Z"}
     assert "runs again" in _scoutctl("resume").output
     assert "not paused" in _scoutctl("resume").output
+
+
+def test_pausing_says_a_run_in_progress_will_finish(vault: Path) -> None:
+    from scout import run_state
+
+    with patch.object(run_state, "run_state", return_value=run_state.RunState(holder=1, mode="dreaming")):
+        assert "It will finish" in _scoutctl("pause").output
+    assert _scoutctl("pause", "--status", "--until", "3d").exit_code == 2
 
 
 def test_a_bad_end_changes_nothing(vault: Path) -> None:

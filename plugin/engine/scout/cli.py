@@ -9010,8 +9010,6 @@ def cli_uninstall(
     what Scout stored in your account. Your Scout folder stays, with its history: this command never deletes it. To
     come back, run the installer again and it picks the folder up.
     """
-    import sys
-
     from scout import uninstall as _uninstall
 
     _never_in_a_run("uninstall Scout")
@@ -9038,7 +9036,7 @@ def cli_uninstall(
         typer.echo("Scout isn't installed on this computer: there is nothing to remove.")
         return
     if not yes:
-        if not sys.stdin.isatty():
+        if not _interactive():
             typer.echo("Nothing was changed. Run it in a terminal to be asked, or add --yes.", err=True)
             raise typer.Exit(1)
         if not typer.confirm("Remove these?", default=False):

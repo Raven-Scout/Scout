@@ -41,11 +41,14 @@ class Machine:
         self.app_open = False
         self.wakes = False
         self.plugin = True
+        self.failing: str | None = None  # a word of the command that fails
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
         code, out = 0, ""
+        if self.failing in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "it broke")
         match [Path(argv[0]).name, *argv[1:]]:
             case ["launchctl", "print", target]:
                 code = 0 if target.rpartition("/")[2] in self.loaded else 113
@@ -420,11 +423,57 @@ def test_a_crontab_that_cannot_be_written_keeps_the_engine(
     assert (home / ".local/share/scout/engine").exists()
 
 
-def test_a_crontab_block_without_its_end_is_reported(home: Path, machine: Machine) -> None:
-    broken = f"{_OWN_LINE}{install_cron.BLOCK_OPEN}\n*/5 * * * * scoutctl schedule tick\n"
-    Path(os.environ["FAKE_CRONTAB"]).write_text(broken)
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_crontab_block_without_its_end_never_leaves_a_job_without_its_engine(
+    home: Path, machine: Machine, edited: bool
+) -> None:
+    _cron(home)
+    crontab = _crontab().replace(install_cron.BLOCK_CLOSE + "\n", "")
+    if edited:
+        crontab = crontab.replace("*/5 * * * *", "*/7 * * * *")
+    Path(os.environ["FAKE_CRONTAB"]).write_text(crontab)
     stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
-    assert stopped is not None and "crontab -e" in stopped.why and _crontab() == broken
+    # Whether the installer can take such a block out is its business. Either no job is left, or the engine is there.
+    jobs = [line for line in _crontab().splitlines() if "scoutctl" in line and line.startswith("*/")]
+    assert _OWN_LINE in _crontab()
+    if stopped is None:
+        assert not jobs
+    else:
+        assert "crontab -e" in stopped.why and (home / ".local/share/scout/engine").exists()
+    assert stopped is not None or not edited
+
+
+def test_lines_an_unclosed_block_leaves_behind_stop_it(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cron(home)
+    line = "*/7 * * * * scoutctl schedule tick"
+
+    def takes_the_marker_only(*, home: Path) -> None:
+        Path(os.environ["FAKE_CRONTAB"]).write_text(f"{_OWN_LINE}{line}\n")
+
+    monkeypatch.setattr(install_cron, "uninstall_cron", takes_the_marker_only)
+    stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
+    assert stopped is not None and line in stopped.why and "crontab -e" in stopped.why
+    assert (home / ".local/share/scout/engine").exists()
+    assert any(line in f for f in _plan(home, machine).first)  # and running it again says so first
+
+
+@pytest.mark.parametrize(
+    ("line", "runs_scout"),
+    [
+        ("0 8 * * * {home}/Scout/run-scout.sh", True),
+        ("0 8 * * * {home}/.local/bin/scoutctl health", True),
+        ("0 8 * * * rsync -a {home}/Scout /backup", False),
+        ("# 0 8 * * * scoutctl health", False),
+    ],
+)
+def test_crontab_lines_of_your_own_that_run_scout_come_first(
+    home: Path, machine: Machine, line: str, runs_scout: bool
+) -> None:
+    line = line.format(home=home)
+    Path(os.environ["FAKE_CRONTAB"]).write_text(f"{line}\n")
+    assert any(line in f for f in _plan(home, machine).first) == runs_scout
 
 
 def test_jobs_left_without_a_vault_are_removed(home: Path, machine: Machine) -> None:
@@ -437,6 +486,125 @@ def test_jobs_left_without_a_vault_are_removed(home: Path, machine: Machine) -> 
 def test_a_repeating_wake_is_left_to_the_person(home: Path, machine: Machine) -> None:
     machine.wakes = True
     assert any("sudo pmset repeat cancel" in b for b in _plan(home, machine, "Darwin").by_hand)
+
+
+@pytest.mark.parametrize("word", ["uninstall", "remove"])
+def test_a_plugin_claude_will_not_remove_keeps_the_engine(home: Path, machine: Machine, word: str) -> None:
+    machine.failing = word
+    stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
+    assert stopped is not None and "it broke" in stopped.why and not stopped.paused
+    assert (home / ".local/share/scout/engine").exists() and (home / ".local/bin/scoutctl").exists()
+
+
+def test_a_plugin_with_no_claude_to_remove_it_comes_first(home: Path, machine: Machine) -> None:
+    (home / ".local/bin/claude").unlink()
+    assert any("Claude Code isn't on your PATH" in f for f in _plan(home, machine).first)
+
+
+def test_a_folder_that_cannot_be_deleted_is_reported(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(uninstall.shutil, "rmtree", refuse)
+    stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
+    assert stopped is not None and "couldn't delete" in stopped.why and "Permission denied" in stopped.why
+
+
+def test_an_engine_folder_that_cannot_be_read_comes_first(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def walk(top: Path, onerror):
+        onerror(PermissionError(13, "Permission denied"))
+        return iter(())
+
+    monkeypatch.setattr(uninstall.os, "walk", walk)
+    plan = _plan(home, machine)
+    assert any("can't look inside" in f for f in plan.first)
+    assert not any(s.what.startswith("the engine") for s in plan.steps)
+
+
+def test_a_loaded_job_without_its_file_and_a_damaged_file_are_removed(home: Path, machine: Machine) -> None:
+    machine.loaded.add("com.scout.heartbeat")
+    damaged = _write(home / "Library/LaunchAgents/com.scout.schedule-tick.plist", "not a plist")
+    assert uninstall.carry_out(_plan(home, machine, "Darwin"), say=lambda _s: None) is None
+    assert not machine.loaded and not damaged.exists()
+
+
+def test_a_keychain_that_will_not_answer_is_left_to_the_person(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def locked(_self: object) -> bool:
+        raise OSError("the Keychain may be locked")
+
+    monkeypatch.setattr(claude_auth.FileTokenStore, "exists", locked)
+    assert any("Keychain may be locked" in b and "auth clear" in b for b in _plan(home, machine).by_hand)
+
+
+def test_a_token_that_cannot_be_removed_keeps_the_engine(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def locked(_store: object) -> bool:
+        raise OSError("the Keychain may be locked")
+
+    monkeypatch.setattr(claude_auth, "clear_token", locked)
+    stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
+    assert stopped is not None and "stored Claude token" in stopped.why
+    assert (home / ".local/share/scout/engine").exists()
+
+
+def test_a_pause_that_cannot_be_ended_is_reported(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pause, "resume", full)
+    stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
+    assert stopped is not None and "couldn't end the pause" in stopped.why and stopped.paused
+
+
+def test_a_link_that_appears_after_the_plan_is_only_unlinked(home: Path, machine: Machine) -> None:
+    plan = _plan(home, machine)
+    share, kept = home / ".local/share/scout", home / "kept"
+    shutil.move(share, kept)
+    share.symlink_to(kept)
+    assert uninstall.carry_out(plan, say=lambda _s: None) is None
+    assert not share.is_symlink() and (kept / "engine/plugin.json").exists()
+
+
+def test_what_is_gone_by_the_time_its_step_comes_is_no_failure(home: Path, machine: Machine) -> None:
+    plan = _plan(home, machine)
+    shutil.rmtree(home / ".local/share/scout")
+    assert uninstall.carry_out(plan, say=lambda _s: None) is None
+
+
+def test_a_vault_outside_the_home_folder_is_named_by_its_whole_path(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elsewhere = home.parent / "Elsewhere"
+    shutil.move(home / "Scout", elsewhere)
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(elsewhere))
+    assert _plan(home, machine).kept[0].startswith(f"{elsewhere}: every note")
+
+
+def test_a_lab_experiment_comes_first(home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(uninstall.lab_runs, "live", lambda *_a: [object()])
+    assert any("Lab experiment is running" in f for f in _plan(home, machine).first)
+
+
+def test_the_app_and_the_mcp_servers_files_are_named(home: Path, machine: Machine) -> None:
+    (home / "Applications/Scout.app").mkdir(parents=True)
+    _write(home / ".scout-mcp/token")
+    plan = _plan(home, machine, "Darwin")
+    assert any("Scout.app to the Trash" in b for b in plan.by_hand)
+    assert any(".scout-mcp" in k for k in plan.kept)
+
+
+def test_a_missing_program_is_a_failed_command_not_a_crash(tmp_path: Path) -> None:
+    assert uninstall._run([str(tmp_path / "nothing")]).returncode == 127
+    assert uninstall._run(["/bin/sh", "-c", "echo hi"]).stdout == "hi\n"
 
 
 # ----- the command ---------------------------------------------------------
@@ -463,3 +631,37 @@ def test_the_command_uninstalls_with_yes(home: Path, command) -> None:
     assert out.exit_code == 0, out.output
     assert "Scout is uninstalled." in out.output and f"Your notes are where they were: {home / 'Scout'}" in out.output
     assert not (home / ".local/share/scout").exists() and (home / "Scout/knowledge-base/people/alex.md").exists()
+
+
+def test_the_command_says_what_has_to_happen_first(home: Path, command, monkeypatch: pytest.MonkeyPatch) -> None:
+    todo = uninstall.plan()
+    todo.first.append("Scout.app is open")
+    before = _files(home)
+    out = command("--yes")
+    assert out.exit_code == 1 and "Scout.app is open" in out.output and "Nothing was changed" in out.output
+    assert _files(home) == before
+
+
+def test_the_command_says_where_it_stopped_and_what_is_left(
+    home: Path, command, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CRONTAB_BROKEN", "1")
+    out = command("--yes")
+    assert out.exit_code == 1 and "Stopped: couldn't change your crontab" in out.output
+    assert "Still to remove:" in out.output and "scoutctl resume" in out.output
+
+
+def test_the_command_with_nothing_installed_says_so(command, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(uninstall, "plan", uninstall.Plan)
+    out = command("--yes")
+    assert out.exit_code == 0 and "nothing to remove" in out.output
+
+
+@pytest.mark.parametrize(("answer", "gone"), [("\n", False), ("y\n", True)])
+def test_the_command_asks_and_enter_means_no(
+    home: Path, command, monkeypatch: pytest.MonkeyPatch, answer: str, gone: bool
+) -> None:
+    monkeypatch.setattr("scout.cli._interactive", lambda: True)
+    out = CliRunner().invoke(app, ["uninstall"], input=answer)
+    assert out.exit_code == 0 and "Remove these? [y/N]" in out.output
+    assert (not (home / ".local/share/scout").exists()) == gone

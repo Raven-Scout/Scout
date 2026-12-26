@@ -237,25 +237,43 @@ def _stop_launchd_job(job: Job, run: Run, sleep: Callable[[float], None]) -> Non
         job.plist.unlink(missing_ok=True)
 
 
-def _cron_block() -> tuple[bool, Path | None]:
-    """Whether the crontab has Scout's block, and the vault it names."""
+def _cron_block() -> tuple[bool, Path | None, list[str]]:
+    """Whether the crontab has Scout's block, the vault the block names, and the lines outside it."""
     if shutil.which("crontab") is None:
-        return False, None
+        return False, None, []
     inside, found, vault = False, False, None
+    outside = []
     for line in install_cron._list_crontab().splitlines():
         if line.strip() == install_cron.BLOCK_OPEN:
             inside = found = True
         elif line.strip() == install_cron.BLOCK_CLOSE:
             inside = False
-        elif inside and line.startswith("SCOUT_DATA_DIR="):
+        elif not inside:
+            outside.append(line)
+        elif line.startswith("SCOUT_DATA_DIR="):
             vault = Path(line.partition("=")[2].strip())
-    return found, vault
+    return found, vault, outside
 
 
-def _remove_cron_block(home: Path) -> None:
+def _strays(lines: Iterable[str], home: Path, vaults: Iterable[Path]) -> str | None:
+    """What to say about crontab lines outside Scout's block that run Scout, or None. Without the engine each would
+    fail every time it is due, and they aren't Scout's to delete: someone wrote or edited them."""
+    places = [str(home / ".local" / "share" / "scout"), *(f"{v}/{d}" for v in vaults for d in ("scripts/", "run-"))]
+    found = [
+        line.strip()
+        for line in lines
+        if not re.match(r"\s*(#|\w+\s*=)", line)
+        and (re.search(r"\bscoutctl\b", line) or any(place in line for place in places))
+    ]
+    if not found:
+        return None
+    return f"your crontab has lines of its own that run Scout. Remove them with `crontab -e`: {'; '.join(found)}"
+
+
+def _remove_cron_block(home: Path, vaults: Iterable[Path]) -> None:
     try:
         install_cron.uninstall_cron(home=home)
-        left, _ = _cron_block()
+        left, _, outside = _cron_block()
     except install_cron.CrontabApplyError as exc:
         raise UninstallError(f"couldn't change your crontab: {exc}") from None
     if left:
@@ -263,6 +281,9 @@ def _remove_cron_block(home: Path) -> None:
             f"your crontab still has Scout's block, maybe because its last line ({install_cron.BLOCK_CLOSE}) is "
             "missing. Remove the block with `crontab -e`"
         )
+    # A block without its last line can lose its first and leave lines that someone had edited.
+    if strays := _strays(outside, home, vaults):
+        raise UninstallError(strays)
 
 
 # ----- the vault's commit check -------------------------------------------
@@ -367,12 +388,14 @@ def plan(
     named = _launchd_jobs(home, run, places) if mac else []
     jobs = [job for job in named if job.ours]
     try:
-        cron, cron_vault = (False, None) if mac else _cron_block()
+        cron, cron_vault, outside = (False, None, []) if mac else _cron_block()
     except install_cron.CrontabApplyError as exc:
-        cron, cron_vault = False, None
+        cron, cron_vault, outside = False, None, []
         out.first.append(f"your crontab can't be read, so Scout's jobs can't be found: {exc}")
     vaults = out.vaults = _vaults(home, [*(j.vault for j in jobs), cron_vault])
     out.first += _going(vaults, env, now)
+    if strays := _strays(outside, home, vaults):
+        out.first.append(strays)
     if mac and run(["pgrep", "-x", "Scout"]).returncode == 0:
         out.first.append("Scout.app is open, and would put the engine back. Quit it")
 
@@ -390,7 +413,7 @@ def plan(
     for job in jobs:
         step(f"the scheduled job {job.label}", lambda job=job: _stop_launchd_job(job, run, sleep))  # type: ignore[misc]
     if cron:
-        step("Scout's lines in your crontab", lambda: _remove_cron_block(home))
+        step("Scout's lines in your crontab", lambda: _remove_cron_block(home, vaults))
 
     out.jobs = len(out.steps)
 
