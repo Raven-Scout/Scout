@@ -444,7 +444,8 @@ def _check_engine_pointer(*, home: Path, vault: Path | None = None) -> tuple[lis
             f"the pointer; run `scoutctl bootstrap upgrade` against the vault you use."
         )
     plist_path = home / "Library" / "LaunchAgents" / "com.scout.schedule-tick.plist"
-    if plist_path.exists():
+    # Linux has no launchd: a plist there is left over from an upgrade that took the computer for a Mac.
+    if platform.system() != "Linux" and plist_path.exists():
         try:
             with plist_path.open("rb") as f:
                 data = plistlib.load(f)

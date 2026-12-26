@@ -767,9 +767,10 @@ def test_doctor_silent_when_pointer_and_plist_agree(tmp_path):
     assert _check_engine_pointer(home=home) == ([], [])
 
 
-def test_doctor_warns_when_pointer_and_plist_disagree(tmp_path):
+def test_doctor_warns_when_pointer_and_plist_disagree(tmp_path, monkeypatch):
     from scout.scripts.bootstrap_doctor import _check_engine_pointer
 
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Darwin")
     home = tmp_path / "home"
     scoutctl = home / "venv" / "bin" / "scoutctl"
     scoutctl.parent.mkdir(parents=True)
@@ -779,6 +780,8 @@ def test_doctor_warns_when_pointer_and_plist_disagree(tmp_path):
     errors, warnings = _check_engine_pointer(home=home)
     assert errors == []
     assert len(warnings) == 1 and "different scoutctl" in warnings[0]
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Linux")
+    assert _check_engine_pointer(home=home) == ([], [])  # no launchd there: the plist is a leftover
 
 
 def test_doctor_warns_when_pointer_scoutctl_is_missing(tmp_path):
@@ -796,11 +799,12 @@ def test_doctor_silent_without_pointer(tmp_path):
     assert _check_engine_pointer(home=tmp_path / "home") == ([], [])
 
 
-def test_doctor_pointer_check_ignores_truncated_xml_plist(tmp_path):
+def test_doctor_pointer_check_ignores_truncated_xml_plist(tmp_path, monkeypatch):
     """A truncated XML plist (malformed mid-document) must not crash the pointer
     check — xml.parsers.expat.ExpatError is now caught alongside InvalidFileException."""
     from scout.scripts.bootstrap_doctor import _check_engine_pointer
 
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Darwin")
     home = tmp_path / "home"
     scoutctl = home / "venv" / "bin" / "scoutctl"
     scoutctl.parent.mkdir(parents=True)
@@ -940,12 +944,13 @@ def test_doctor_pointer_vault_compares_resolved_paths(tmp_path):
     assert _check_engine_pointer(home=home, vault=tmp_path / "alias") == ([], [])
 
 
-def test_doctor_warns_when_the_plist_runs_another_vault(tmp_path):
+def test_doctor_warns_when_the_plist_runs_another_vault(tmp_path, monkeypatch):
     """#271: the schedule-tick plist's SCOUT_DATA_DIR and the pointer's vault differ."""
     import plistlib
 
     from scout.scripts.bootstrap_doctor import _check_engine_pointer
 
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Darwin")
     home = tmp_path / "home"
     scoutctl = _real_scoutctl(home)
     _write_pointer(home, scoutctl)

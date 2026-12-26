@@ -291,3 +291,33 @@ def test_migrate_legacy_snapshots_only_the_brain_files_that_exist(tmp_path: Path
     recorded = set(result.snapshots_recorded)
     assert recorded >= {"SKILL.md", "DREAMING.md"}
     assert "RESEARCH.md" not in recorded
+
+
+@pytest.mark.parametrize(
+    ("system", "recorded", "want"),
+    [
+        ("Linux", "platform: macos\n", "linux"),  # a vault copied from a Mac
+        ("Linux", "", "linux"),
+        ("Darwin", "platform: linux\n", "macos"),
+        ("FreeBSD", "platform: linux\n", "linux"),
+        ("FreeBSD", "", "macos"),
+    ],
+)
+def test_an_upgrade_goes_by_the_computer_it_runs_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str, recorded: str, want: str
+) -> None:
+    monkeypatch.setattr("scout.scripts.bootstrap.platform.system", lambda: system)
+    (tmp_path / "scout-config.yaml").write_text(f"{recorded}user:\n  name: Alex\n")
+    assert bootstrap.config_from_vault(tmp_path, plugin_root=PLUGIN_ROOT, plugin_version="0.8.0").platform == want
+
+
+def test_a_mac_vault_upgraded_on_linux_gets_cron_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "Scout"
+    install(_config(vault, PLUGIN_ROOT, platform="macos"))
+    monkeypatch.setattr("scout.scripts.bootstrap.platform.system", lambda: "Linux")
+    called: list[str] = []
+    monkeypatch.setattr("scout.scripts.install_cron.install_cron", lambda **_k: called.append("cron"))
+    monkeypatch.setattr("scout.scripts.install_scoutctl_shim.install_scoutctl_shim", lambda **_k: None)
+    upgrade(bootstrap.config_from_vault(vault, plugin_root=PLUGIN_ROOT, plugin_version="0.8.1"))
+    assert called == ["cron"]
+    assert "platform: linux" in (vault / "scout-config.yaml").read_text()
