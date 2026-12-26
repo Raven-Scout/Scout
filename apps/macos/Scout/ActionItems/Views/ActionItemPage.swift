@@ -614,7 +614,7 @@ struct ActionItemPage: View {
     }
 
     // Typed properties: Xcode 26.3 (CI) can't type-check the `cond ? nil : { … }` ternaries inline.
-    private var editComment: ((Int, String) async -> Bool)? {
+    private var editComment: (@MainActor (Int, String) async -> Bool)? {
         guard dayWritable, CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index, newText in
             guard let selector = task.commentSelector(at: index) else { return false }
@@ -623,7 +623,7 @@ struct ActionItemPage: View {
         }
     }
 
-    private var deleteComment: ((Int) async -> Void)? {
+    private var deleteComment: (@MainActor (Int) async -> Void)? {
         guard dayWritable, CommentRules.canChangeComments(task, writesEnabled: writesEnabled) else { return nil }
         return { index in
             guard let selector = task.commentSelector(at: index) else { return }

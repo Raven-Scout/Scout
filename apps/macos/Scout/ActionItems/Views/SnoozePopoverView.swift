@@ -16,7 +16,7 @@ import SwiftUI
 struct SnoozePopoverView: View {
     /// The day of the file the task is on.
     let sourceDate: Date
-    let onCommit: (Date) async -> Void
+    let onCommit: @MainActor (Date) async -> Void
     let onCancel: () -> Void
     /// Injected for tests; the clock otherwise. Last, so the trailing
     /// closures at the call sites still match `onCommit` and `onCancel`.
