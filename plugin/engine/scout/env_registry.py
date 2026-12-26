@@ -1076,8 +1076,8 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_SKIP_REASON",
         (
-            "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap). "
-            "run-outcome.sh records it in the skip's ledger row."
+            "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap, "
+            "paused). run-outcome.sh records it in the skip's ledger row."
         ),
         default="unset (not recorded)",
         set_by=("runner",),
