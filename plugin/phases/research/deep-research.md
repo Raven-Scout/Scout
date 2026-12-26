@@ -23,7 +23,7 @@ Use available tools to discover new information:
 
 | Source | Tool | Best For |
 |--------|------|----------|
-| Web search | WebSearch | Recent news, announcements, blog posts |
+| Web search | WebSearch (a run on a local model has none) | Recent news, announcements, blog posts |
 | Documentation | WebFetch | Product docs, changelogs, API references |
 | GitHub | `gh` CLI | Open-source activity, release notes, contributor patterns |
 | Linear | MCP | Internal project updates, issue discussions |

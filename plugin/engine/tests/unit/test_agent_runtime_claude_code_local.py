@@ -267,6 +267,8 @@ def test_the_launch_is_claude_codes_without_the_cap_pointed_at_the_server(vault:
         "auto",
         "--settings",
         local_settings.session_settings("inkling-2-mini", launch.env),
+        "--disallowedTools",
+        "WebSearch",
         "--model",
         "inkling-2-mini",
         "--name",
@@ -283,6 +285,18 @@ def test_the_launch_is_claude_codes_without_the_cap_pointed_at_the_server(vault:
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "0" and env["NO_PROXY"] == "*" and env["HTTPS_PROXY"] == ""
     assert env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"  # live_run reads the argv from ps
     assert env["ENABLE_TOOL_SEARCH"] == "false"  # a local server can't render a tool loaded on demand
+
+
+def test_only_a_local_run_goes_without_web_search(vault: Path) -> None:
+    """A local server runs no search, so Claude Code would hand the model its own words back as results."""
+    from scout.agent_runtimes.claude_code import ClaudeCode
+
+    _consent(vault, HERE)
+    argv = ClaudeCodeLocal().headless_argv(_req(vault)).argv
+    at = argv.index("--disallowedTools")
+    # The flag takes every word up to the next flag, so what follows the one name has to be a flag.
+    assert argv[at + 1] == "WebSearch" and argv[at + 2].startswith("--")
+    assert "--disallowedTools" not in ClaudeCode().headless_argv(_req(vault, model="opus")).argv
 
 
 def test_the_probe_and_the_launch_use_the_same_permission_flags() -> None:
@@ -934,6 +948,8 @@ def test_exec_prints_the_local_argv_and_reports_bad_settings(vault: Path, tmp_pa
         str(claude),
         "--permission-mode",
         "auto",
+        "--disallowedTools",
+        "WebSearch",
         "--model",
         "inkling-2-mini",
         "--name",
