@@ -16,6 +16,9 @@
       "deploy_key": true,
       "id": "grok-personal",
       "inbox": {
+        "bulk_ready": 1,
+        "expired": 1,
+        "held": 1,
         "last_pull": "2026-11-19T11:45:00Z",
         "linked_at": "2026-11-10T09:05:00Z",
         "oldest_review": "2026-11-19T09:00:00Z",
@@ -54,6 +57,9 @@
       "deploy_key": false,
       "id": "duet",
       "inbox": {
+        "bulk_ready": 0,
+        "expired": 0,
+        "held": 0,
         "last_pull": "2026-11-18T22:00:00Z",
         "linked_at": "2026-11-12T15:35:00Z",
         "oldest_review": null,

@@ -188,6 +188,7 @@ bash_pattern() {
     alt '[Ss][Cc][Oo][Uu][Tt]-[Ii]'
     alt '[Aa][Gg][Ee][Nn][Tt][Ss]/'
     alt 'inbox([[:space:]]|\\[nt])+(pull|apply|revert|sync|review)'
+    alt 'delegate([[:space:]]|\\[nt])+inbox'
 
     # -- A shell that runs a quoted program or its stdin, by a versioned name too (`bash5`, `zsh-5.9`).
     alt "$word"'((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)([^A-Za-z0-9_.-]|$)'

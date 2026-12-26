@@ -14,6 +14,10 @@ In order:
    and ``.scout-inbox/agents/.gitignore``, which keeps the copies of what
    agents wrote uncommitted, are committed through
    ``scripts/git-safe-commit.sh``. The copies themselves are never committed.
+   Then settle an accept in ``inbox review`` that a crash cut short, before
+   apply looks at the same item or a run commits the text it left
+   (:func:`settle_reviews`), and **expire** what waited past the owner's own limit for that agent
+   (:mod:`scout.kb.delegate_expiry`): rejected, never accepted.
 3. **Apply,** within :data:`APPLY_BUDGET_S` seconds: no new copy is started
    after that, so the session lock is held briefly. A run that fires
    meanwhile waits for it (``run-*.sh`` waits up to ``SCOUT_LOCK_WAIT_SECS``,
@@ -37,6 +41,7 @@ commits, from the signed state (``pre-session data``'s ``delegate_changes``).
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import os
@@ -65,6 +70,7 @@ class SyncResult:
     applied: list[dict[str, Any]] = field(default_factory=list)
     ledger_commit: str | None = None
     settled: list[str] = field(default_factory=list)  # interrupted changes this sync committed for their delegate
+    expired: dict[str, int] = field(default_factory=dict)  # proposals past the owner's limit, rejected, by delegate
     skipped: str | None = (
         None  # why commits/applies waited: busy | lease_held | lease_unavailable | lease_lost | no_inbox
     )
@@ -216,6 +222,8 @@ def sync(
                 result.ledger_commit = commit_ledgers(vault, commit or da._default_commit)
                 result.settled, unsettled = settle_interrupted(vault, commit or da._default_commit)
                 result.notes += unsettled
+                result.expired, unsettled = settle_reviews(vault, now or dt.datetime.now(dt.UTC))
+                result.notes += unsettled
         except RepoSyncError as e:
             if e.code != "busy":
                 raise
@@ -308,6 +316,22 @@ def settle_interrupted(vault: Path, commit: da.Committer) -> tuple[list[str], li
     return settled, notes
 
 
+def settle_reviews(vault: Path, when: dt.datetime) -> tuple[dict[str, int], list[str]]:
+    """Settle an accept a crash cut short, then expire what waited past the owner's limits: (how many expired by
+    delegate, notes). A review record that can't be read or trusted is a note, never a stop: applying doesn't need
+    it. The caller holds the session and inbox locks."""
+    from scout import delegate_records as records_mod
+    from scout.delegate_batches import expire
+
+    try:
+        records_mod.reconcile(vault, di.load_state(vault), records_mod.load(vault), when)
+        return expire(vault, now=when), []
+    except RepoSyncError as e:
+        if not e.code.startswith("inbox_batches_"):
+            raise
+        return {}, [f"the record of bulk reviews can't be used ({e.code}): nothing it holds was settled or expired"]
+
+
 # ----- the tick's side ------------------------------------------------------------------------
 
 
@@ -361,6 +385,11 @@ def summary(vault: Path, *, now: dt.datetime | None = None) -> dict[str, dict[st
 
     state = di.load_state(vault)
     when = now or dt.datetime.now(dt.UTC)
+    counts: dict[str, dict[str, Any]] | None = None
+    with contextlib.suppress(Exception):  # the counts below are extra: everything else comes from the state alone
+        from scout.delegate_holds import tally
+
+        counts = tally(vault, state, when)
     out: dict[str, dict[str, Any]] = {}
     for delegate, link in sorted(state.inboxes.items()):
         taken = state.taken.get(delegate, {})
@@ -379,6 +408,7 @@ def summary(vault: Path, *, now: dt.datetime | None = None) -> dict[str, dict[st
                 and when - dp.ulid_time(u) <= da.STALE_AFTER)
         ]  # fmt: skip
         oldest_review = min((str(taken[u].get("at", "")) for u in review), default=None)
+        batch = counts.get(delegate, {"kinds": {}, "bulk_ready": 0, "held": 0}) if counts is not None else {}
         out[delegate] = {
             "linked_at": link.linked_at,
             "last_pull": link.last_pull,
@@ -389,6 +419,12 @@ def summary(vault: Path, *, now: dt.datetime | None = None) -> dict[str, dict[st
             "oldest_waiting": oldest,
             "review": len(review),
             "oldest_review": oldest_review,
+            # What waits by kind, how much of it one bulk accept could take, and how much needs a look of its own;
+            # None when the copies or the batch records couldn't be read.
+            "kinds": batch.get("kinds"),
+            "bulk_ready": batch.get("bulk_ready"),
+            "held": batch.get("held"),
+            "expired": outcomes.get("expired", 0),
             "untaken": _untaken(vault, delegate, taken),
         }
     return out

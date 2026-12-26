@@ -136,6 +136,8 @@ _TABLE: dict[str, _Rule] = {
     "delegate.sync_stalled": (FIX, SYNC_DELEGATE),
     "delegate.inbox_untaken": (FIX, INVESTIGATE),
     "delegate.inbox_state": (FIX, INVESTIGATE),
+    "delegate.inbox_batches": (FIX, INVESTIGATE),
+    "delegate.inbox_stray": (FIX, INVESTIGATE),
     "delegate.state_unverified": (FIX, INVESTIGATE),
     "delegate.state_unreadable": (FIX, INVESTIGATE),
     # Research from Agnes (scout.repo_research).

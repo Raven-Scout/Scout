@@ -68,6 +68,30 @@ minute. When it can't finish (the inbox is unreachable, or the push ran out of t
 `pushed: false` with a note: the proposal stays committed in the clone and goes out with the agent's
 next proposal, or you can push the clone by hand.
 
+### Reviewing what agents proposed
+
+`scoutctl inbox review` lists everything that waits, grouped by what accepting it does. Take the simple ones
+together and look at the rest one by one:
+
+```bash
+scoutctl inbox review accept --all --preview        # what one batch would take, and what it leaves out
+scoutctl inbox review accept --all                  # shows it again, and asks for its code
+scoutctl inbox review show <ULID>                   # one item's exact change
+scoutctl inbox review undo --batch <id>             # puts a batch back
+```
+
+- `--delegate`, `--kind`, `--landing`, `--older-than 7d` and `--ulids` pick a smaller set. `reject --all`
+  takes the same.
+- A batch takes up to 50 items, at most 10 comments and 5 of one kind of task change, with one commit each.
+  If anything about the set changed since you looked, nothing is accepted.
+- **Some items never go in a batch:** edits to your notes, whole documents, and anything Scout wants you to see on its own, such as
+  look-alike letters, hidden characters, very long text, text that claims to be verified, a duplicate, more
+  than 20 proposals within an hour, or an agent whose first 10 proposals you haven't decided one at a time.
+- A proposal that looks like it holds a password, key or token can't be accepted at all.
+- `undo` skips whatever changed since you accepted it. `scoutctl inbox review batches` lists what you did.
+- Proposals wait until you decide. To reject old ones automatically, set a limit for an agent:
+  `scoutctl delegate inbox <agent> --expire-after 30d` (`--no-expiry` ends it).
+
 ## Who is asking: one token per agent
 
 Every client gets its own token, and the token decides who is asking. A client can't claim another

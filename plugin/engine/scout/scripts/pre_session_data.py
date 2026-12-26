@@ -36,7 +36,7 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +148,8 @@ class SessionContext:
     # What the owner's agents changed in today's file (#550 V4b, spec §7.1b), read from the signed inbox state,
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
+    # And what the owner accepted in `inbox review` today or yesterday, with "review": true:
+    # {"delegate", "landing", "path", "visibility", "subject", "batch", "commit", "ulid", "at"}.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
     # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
     # may not read the notes, nor be told what they are about.
@@ -643,31 +645,42 @@ def get_graph_context_section(
 
 
 def get_delegate_changes(scout_dir: Path, day: date) -> list[dict[str, Any]]:
-    """Each change an agent's proposal made to ``day``'s daily file that still stands (applied, not reverted),
-    from the signed inbox state. Empty with no inbox, or a state that doesn't verify: never a guess."""
+    """Each change an agent's proposal made to ``day``'s daily file that still stands (applied, not reverted), and
+    each proposal the owner accepted that day or the day before (``review: true``), from the signed inbox state.
+    Empty with no inbox, or a state that doesn't verify: never a guess. Ids, paths and times, never agent text."""
     from scout import delegate_inbox
+    from scout.delegate_batches import _landing, _path
 
     try:
         state = delegate_inbox.load_state(scout_dir)
     except Exception:  # noqa: BLE001 - no trusted state, no rows
         return []
+    since = day - timedelta(days=1)
     rows: list[dict[str, Any]] = []
     for delegate, applied in sorted(state.applied.items()):
         for ulid, entry in sorted(applied.items()):
-            if entry.get("outcome") != "applied" or entry.get("date") != day.isoformat():
-                continue
-            rows.append(
-                {
-                    "delegate": delegate,
-                    "op": entry.get("op"),
-                    "tag": entry.get("tag"),
-                    "date": entry.get("date"),
-                    "commit": entry.get("commit"),
-                    "ulid": ulid,
-                    "at": entry.get("at"),
-                }
-            )
+            row = {"delegate": delegate, "commit": entry.get("commit"), "ulid": ulid, "at": entry.get("at")}
+            address = {k: entry.get(k) for k in ("op", "tag", "date")}
+            if entry.get("outcome") == "applied" and entry.get("date") == day.isoformat():
+                rows.append({**row, **address})
+            elif entry.get("outcome") == "accepted" and _decided_on(scout_dir, entry.get("at")) in (since, day):
+                landing = {"landing": _landing(entry), "path": _path(entry), "subject": entry.get("subject")}
+                rows.append({**row, "review": True, **landing, "batch": entry.get("batch")})
+    reviewed = sorted({str(r["path"]) for r in rows if r.get("path")})
+    labels = visibility_map(scout_dir, "autonomous", reviewed, who="pre-session-data") if reviewed else {}
+    for r in rows:
+        if r.get("review"):
+            r["visibility"] = labels.get(str(r["path"]), "private")
     return rows
+
+
+def _decided_on(scout_dir: Path, at: object) -> date | None:
+    """The vault's own day an inbox decision was made on, from its UTC stamp; None when it doesn't read as one."""
+    try:
+        when = datetime.fromisoformat(str(at))
+        return when.astimezone(scout_config.resolve_timezone(scout_dir)).date() if when.tzinfo else None
+    except Exception:  # noqa: BLE001 - a stamp that doesn't read names no day
+        return None
 
 
 def get_telegram_pending(scout_dir: Path, *, now: datetime | None = None) -> list[int]:

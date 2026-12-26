@@ -9890,6 +9890,10 @@ def _register_delegate() -> None:
             False, "--reset", help="After inbox_rewritten: take the inbox's main as it is now. Pushes nothing."
         ),
         unlink: bool = typer.Option(False, "--unlink", help="Forget the inbox and revoke its key. The repo stays."),
+        expire_after: str | None = typer.Option(
+            None, "--expire-after", help="Reject what has waited this long for your review, such as 30d (1 to 365)."
+        ),
+        no_expiry: bool = typer.Option(False, "--no-expiry", help="Let proposals wait until you decide (the default)."),
         confirm: bool = typer.Option(False, "--confirm", help="With --reset: don't ask."),
         as_json: bool = typer.Option(False, "--json", help="Print JSON."),
     ) -> None:
@@ -9897,6 +9901,9 @@ def _register_delegate() -> None:
 
         The repository is bound by GitHub's own ids and checked before every pull:
         private, no collaborators, no deploy key but the agent's, not a fork, GitHub Actions and Pages off.
+
+        --expire-after sets how long this agent's proposals wait for you before Scout rejects them. It never
+        accepts one. The limit is kept where a scheduled run can't write it.
         """
         import sys as _sys
 
@@ -9904,9 +9911,16 @@ def _register_delegate() -> None:
         from scout import paths as _paths
         from scout.repo_sync import RepoSyncError
 
-        if sum(map(bool, (remote or create_repo, reset, unlink))) != 1:
-            typer.echo("scoutctl delegate inbox: pass --remote or --create-repo, or --reset, or --unlink", err=True)
+        if sum(map(bool, (remote or create_repo, reset, unlink, expire_after is not None, no_expiry))) != 1:
+            typer.echo(
+                "scoutctl delegate inbox: pass --remote or --create-repo, or one of --reset, --unlink, --expire-after "
+                "and --no-expiry",
+                err=True,
+            )
             raise typer.Exit(2)
+        if expire_after is not None or no_expiry:
+            _set_expiry(delegate, expire_after, as_json)
+            return
 
         def ask(name: str, main: str) -> bool:
             if confirm:
@@ -9927,6 +9941,35 @@ def _register_delegate() -> None:
         except RepoSyncError as e:
             _fail(e, as_json)
         _say_inbox(result, as_json)
+
+    def _set_expiry(delegate: str, after: str | None, as_json: bool) -> None:
+        import json as _json
+        import os
+
+        from scout import delegate_inbox
+        from scout import paths as _paths
+        from scout.kb import delegate_expiry
+        from scout.repo_sync import RepoSyncError
+
+        vault = _paths.data_dir()
+        days = _days(after) if after is not None else None
+        try:
+            if delegate not in delegate_inbox.load_state(vault).inboxes:
+                raise RepoSyncError("not_linked", f"refused: {delegate} has no inbox on this computer")
+            if after is not None and days is None:
+                raise RepoSyncError("bad_arguments", "refused: --expire-after takes a number of days, such as 30d")
+            try:
+                delegate_expiry.set_limit(vault, delegate, days, os.environ)
+            except (PermissionError, ValueError, OSError) as e:
+                raise RepoSyncError("expiry_not_set", f"refused: {e}") from e
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, "delegate": delegate, "expire_after_days": days}, sort_keys=True))
+        elif days is None:
+            typer.echo(f"{delegate}'s proposals wait until you decide")
+        else:
+            typer.echo(f"{delegate}'s proposals are rejected once they have waited {days} days for your review")
 
     def _trust(delegate: str, repo: Path | None, on: bool) -> None:
         import os
@@ -10000,6 +10043,14 @@ def _register_delegate() -> None:
 
 
 _register_delegate()
+
+
+def _days(text: str) -> int | None:
+    """``30d`` (or ``30``) as a number of days; None when it isn't one."""
+    import re
+
+    m = re.fullmatch(r"([0-9]{1,5})d?", text.strip())
+    return int(m.group(1)) if m else None
 
 
 def _say_inbox(result: object, as_json: bool) -> None:
@@ -10376,6 +10427,53 @@ def _register_inbox() -> None:
         if cut is not None and len(lines) > cut:
             typer.echo(f"  ({count(len(lines) - cut, 'more line')}; accept shows the whole document first)")
 
+    _GROUPS = {
+        "private_note": "Observations, each kept as a private note",
+        "comment": "Comments on today's tasks",
+        "op": "Changes to today's tasks, over the daily limit",
+    }
+    _HOLD_WORDS = {
+        "look_alikes": "a look-alike word",
+        "escaped": "unusual characters",
+        "long": "a long text",
+        "secret_like": "what looks like a password or key",
+        "claim_marks": "a verification mark, a citation or a web address as its source",
+        "angle_bracket": "a < in the comment",
+        "duplicate": "the same text as another",
+        "burst": "one of many sent within an hour",
+        "warm_up": "you have decided fewer than 10 of this agent's proposals one at a time",
+    }
+
+    def _show_row(c: object) -> None:
+        from scout.delegate_holds import Classed
+
+        assert isinstance(c, Classed)
+        item = c.item
+        what = f"{item.op} [#{item.tag}] " if item.op is not None else ""
+        if c.args:
+            what += "(" + ", ".join(f"{k} {v}" for k, v in sorted(c.args.items())) + ") "
+        about = f"{item.about}: " if item.about else ""
+        on = f"  (on: {c.task})" if c.landing == "comment" and c.task else ""
+        more = "  (more text)" if c.more_text else ""
+        typer.echo(f"  {item.ulid}  FROM AGENT delegate-{item.delegate}  {what}{about}{c.first_line}{on}{more}")
+
+    def _show_why(c: object) -> None:
+        from scout.delegate_holds import Classed
+
+        assert isinstance(c, Classed)
+        if c.task:
+            typer.echo(f"  task: {c.task}")
+        if c.args:
+            typer.echo("  sets: " + ", ".join(f"{k} {v}" for k, v in sorted(c.args.items())))
+        if c.landing == "edit":
+            typer.echo("  not in a batch: an edit to a note is accepted one at a time")
+        elif c.landing == "document":
+            typer.echo("  not in a batch: a document is accepted one at a time")
+        elif not c.bulk:
+            typer.echo("  can only be rejected: it is for an earlier day's file")
+        elif c.holds:
+            typer.echo(f"  not in a batch: {'; '.join(_HOLD_WORDS[h] for h in c.holds)}")
+
     def _typed(ulid: str, confirm: str | None, what: str, name: str = "ULID") -> str | None:
         """--confirm, or the ULID (or another ``name``) typed at a terminal; never a bare flag."""
         import sys
@@ -10391,12 +10489,18 @@ def _register_inbox() -> None:
         accepted: bool = typer.Option(
             False, "--accepted", help="List the accepted observations instead (ids and times; promote acts on them)."
         ),
+        digest: bool = typer.Option(
+            False, "--digest", help="With --json: each item with where it would go and what holds it out of a batch."
+        ),
         as_json: bool = json_opt,
     ) -> None:
-        """List what waits for your review, with hidden characters shown as \\u{...}."""
+        """List what waits for your review, with hidden characters shown as \\u{...}.
+
+        What a batch can accept comes first, a line each. What needs a look of its own is shown in full.
+        """
         import json as _json
 
-        from scout import delegate_review, research_review
+        from scout import delegate_batches, delegate_review, research_review
         from scout import paths as _paths
         from scout.repo_sync import RepoSyncError
 
@@ -10418,30 +10522,50 @@ def _register_inbox() -> None:
                 typer.echo("No accepted observations.")
             return
         try:
-            items = delegate_review.review(_paths.data_dir(), delegate=delegate)
-            # The app reads --json: research notes have a list of their own (inbox review research --json).
-            research = [] if as_json or delegate is not None else research_review.waiting(_paths.data_dir())
+            if as_json and not digest:  # the app reads this list: research notes have one of their own
+                listed = delegate_review.review(_paths.data_dir(), delegate=delegate)
+                typer.echo(_json.dumps([i.to_json() for i in listed], indent=2, sort_keys=True))
+                return
+            found = delegate_batches.digest(_paths.data_dir(), delegate=delegate)
+            research = [] if as_json or not found.research else research_review.waiting(_paths.data_dir())
         except RepoSyncError as e:
             _fail(e, as_json)
         if as_json:
-            typer.echo(_json.dumps([i.to_json() for i in items], indent=2, sort_keys=True))
+            typer.echo(_json.dumps({"ok": True, **found.to_json()}, indent=2, sort_keys=True))
             return
+        items = found.items
         if not items and not research:
             typer.echo("Nothing waits for review.")
             return
-        for item in items:
-            _show_item(item, whole=False)
+        ready = [c for c in items if c.ready]
+        for landing, title in _GROUPS.items():
+            group = [c for c in ready if c.landing == landing]
+            if group:
+                typer.echo(f"{title} ({len(group)}):")
+                for c in group:
+                    _show_row(c)
+                typer.echo("")
+        rest = [c for c in items if not c.ready]
+        if rest:
+            typer.echo(f"One at a time ({len(rest)}):")
             typer.echo("")
+        for c in rest:
+            _show_item(c.item, whole=False)
+            _show_why(c)
+            typer.echo("")
+        if len(ready) > 1:
+            typer.echo("Accept what is listed first together: scoutctl inbox review accept --all")
         if items:
-            typer.echo("Accept: scoutctl inbox review accept <ULID>. Reject: scoutctl inbox review reject <ULID>.")
-        if any(i.kind == "observation" for i in items):
+            typer.echo("Read one: scoutctl inbox review show <ULID>. Accept: scoutctl inbox review accept <ULID>. "
+                       "Reject: scoutctl inbox review reject <ULID>.")  # fmt: skip
+        if any(c.landing == "private_note" for c in items):
             typer.echo(delegate_review.EDITED)
         if research:
             if items:
                 typer.echo("")
             typer.echo("Research from agents:")
-            for found in research:
-                typer.echo(f"  {found.note_id}  {found.title}")
+            for note in research:
+                typer.echo(f"  {note.note_id}  {note.title}")
             typer.echo("Read, accept or reject them: scoutctl inbox review research")
 
     @review_app.command("audit")
@@ -10470,30 +10594,276 @@ def _register_inbox() -> None:
         if not found.items:
             typer.echo("None holds markup the rules refuse now.")
 
+    all_opt = typer.Option(False, "--all", help="Everything the filters below match, as one batch.")
+    batch_delegate_opt = typer.Option(None, "--delegate", help="With --all: this agent's items only.")
+    kind_opt = typer.Option(None, "--kind", help="With --all: observation, comment, op, note_edit or document.")
+    landing_opt = typer.Option(None, "--landing", help="With --all: private_note, comment, op, edit or document.")
+    older_opt = typer.Option(None, "--older-than", help="With --all: proposed at least this long ago, such as 7d.")
+    ulids_opt = typer.Option(None, "--ulids", help="With --all: only these ULIDs, comma-separated.")
+    batch_preview_opt = typer.Option(False, "--preview", help="With --all: show the batch and its digest; no change.")
+    confirm_batch_opt = typer.Option(
+        None, "--confirm-batch", help="With --all and --previewed: the preview's code, to confirm without a terminal."
+    )
+
+    def _batch_asked(
+        verb: str,
+        ulid: str | None,
+        all_: bool,
+        single_only: str | None,
+        filters: tuple[str | None, ...],
+        preview_only: bool,
+        code: str | None,
+    ) -> bool:
+        """Whether this is ``--all``; exit 2 for a mix of one item's options and a batch's."""
+        if all_ and ulid is None and (single_only is None or verb == "reject"):
+            return True
+        stray = any(f is not None for f in filters) or preview_only or code is not None
+        if all_ or ulid is None or stray or (verb == "reject" and single_only is not None):
+            typer.echo(
+                f"scoutctl inbox review {verb}: pass one ULID, or --all with its own options (--delegate, --kind, "
+                "--landing, --older-than, --ulids, --preview, --previewed, --confirm-batch)",
+                err=True,
+            )
+            raise typer.Exit(2)
+        return False
+
+    def _by() -> str:
+        """Where the owner confirmed: at a terminal, or in the app, which has none."""
+        import sys
+
+        return "terminal" if sys.stdin.isatty() else "app"
+
+    def _batch(
+        action: str,
+        filters: tuple[str | None, ...],
+        preview_only: bool,
+        previewed: str | None,
+        code: str | None,
+        as_json: bool,
+    ) -> None:
+        import json as _json
+
+        from scout import delegate_batches as db
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError
+
+        delegate, kind, landing, older_than, ulids = filters
+        vault = _paths.data_dir()
+        try:
+            days = _days(older_than) if older_than is not None else None
+            if older_than is not None and days is None:
+                raise RepoSyncError("bad_arguments", "refused: --older-than takes a number of days, such as 7d")
+            only = tuple(u.strip() for u in ulids.split(",") if u.strip()) if ulids is not None else None
+            filt = db.Filter(delegate, kind, landing, days, only)
+            if preview_only or previewed is None:
+                plan = db.preview(vault, action, filt)
+                if as_json and preview_only:
+                    typer.echo(_json.dumps({"ok": True, **plan.to_json()}, indent=2, sort_keys=True))
+                    return
+                if not as_json:
+                    _show_batch(plan)
+                if preview_only:
+                    return
+                if not plan.included:
+                    raise typer.Exit(0)
+                if not as_json:  # with --json nothing was shown, so there is nothing to have confirmed
+                    previewed = plan.digest
+            code = _typed("", code, action, "code") if not as_json else code
+            result = db.run(vault, action, filt, previewed=previewed, code=code, by=_by())
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        _say_batch(result, as_json)
+
+    def _show_batch(plan: object) -> None:
+        from scout.delegate_batches import Preview
+
+        assert isinstance(plan, Preview)
+        if not plan.included:
+            typer.echo(f"Nothing here can be {plan.action}ed together.")
+        else:
+            typer.echo(f"{plan.action.capitalize()} {len(plan.included)}:")
+            for c in plan.included:
+                _show_row(c)
+        if plan.excluded:
+            typer.echo(f"Not included, to look at one at a time ({len(plan.excluded)}):")
+            for c in plan.excluded:
+                _show_row(c)
+                _show_why(c)
+        if plan.more:
+            typer.echo(f"{plan.more} more wait for the next batch.")
+        if plan.included:
+            typer.echo(f"digest: {plan.digest}")
+            typer.echo(f"code: {plan.code}")
+
+    def _say_batch(result: object, as_json: bool) -> None:
+        import json as _json
+
+        from scout.delegate_batches import BatchResult
+
+        assert isinstance(result, BatchResult)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, **result.to_json()}, indent=2, sort_keys=True))
+            return
+        counts = result.to_json()["counts"]
+        typer.echo(f"{result.action} {result.batch}: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+        for ulid, outcome in result.outcomes.items():
+            if outcome not in ("accepted", "applied", "rejected", "reverted"):
+                typer.echo(f"  {ulid}: {outcome}")
+        for note in result.notes:
+            typer.echo(note)
+
+    @review_app.command("show")
+    def cli_inbox_review_show(
+        ulid: str = typer.Argument(..., help="The item's ULID."),
+        as_json: bool = json_opt,
+    ) -> None:
+        """Show one waiting item in full, with exactly what accepting it would write. Changes nothing."""
+        import json as _json
+
+        from scout import delegate_batches
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            found = delegate_batches.show(_paths.data_dir(), ulid)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, **found.to_json()}, indent=2, sort_keys=True))
+            return
+        _show_item(found.classed.item)
+        _show_why(found.classed)
+        if found.refusal is not None:
+            typer.echo(f"  can't be accepted now: {found.refusal['message']}")
+        for mark in found.warnings:
+            typer.echo(f"  ADDS A MARK RUNS TRUST: {mark}")
+        if found.diff is not None:
+            typer.echo("Accepting it would write:")
+            for line in found.diff:
+                typer.echo(f"  {line}")
+        if found.result_sha256 is not None:
+            typer.echo(f"accept exactly this: scoutctl inbox review accept {ulid} --previewed {found.result_sha256}")
+
+    @review_app.command("batches")
+    def cli_inbox_review_batches(as_json: bool = json_opt) -> None:
+        """List your recent batches, and what you accepted one at a time, newest first (ids, paths and times)."""
+        import json as _json
+
+        from scout import delegate_batches
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError
+
+        try:
+            doc = delegate_batches.recent(_paths.data_dir())
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        if as_json:
+            typer.echo(_json.dumps({"ok": True, **doc}, indent=2, sort_keys=True))
+            return
+        for b in doc["batches"]:
+            counts = ", ".join(f"{k} {v}" for k, v in b["counts"].items())
+            state = f", {b['status']}" if b["status"] != "done" else ""
+            undone = f", undone {b['undone_at']}" if b["undone_at"] else ""
+            typer.echo(f"{b['id']}  {b['action']}  {b['at']}  ({counts}{state}{undone})")
+        if doc["single"]:
+            typer.echo("One at a time:")
+        for i in doc["single"]:
+            typer.echo(f"  {i['ulid']}  delegate-{i['delegate']}  {i['landing']}  {i['path']}  {i['at']}")
+        if not doc["batches"] and not doc["single"]:
+            typer.echo("Nothing accepted yet.")
+        else:
+            typer.echo("Undo: scoutctl inbox review undo <ULID>, or undo --batch <id>.")
+
+    @review_app.command("undo")
+    def cli_inbox_review_undo(
+        ulid: str | None = typer.Argument(None, help="An accepted item's ULID. Omit with --batch."),
+        batch: str | None = typer.Option(None, "--batch", help="Undo everything this batch accepted."),
+        preview_only: bool = typer.Option(False, "--preview", help="Show what would be put back; change nothing."),
+        previewed: str | None = typer.Option(
+            None, "--previewed", help="A --preview's digest. Refused when what it showed has changed."
+        ),
+        confirm_batch: str | None = typer.Option(
+            None, "--confirm-batch", help="The preview's code, to confirm without a terminal."
+        ),
+        as_json: bool = json_opt,
+    ) -> None:
+        """Put back what you accepted, newest first, one commit each. What changed since is left alone."""
+        import json as _json
+
+        from scout import delegate_batches as db
+        from scout import paths as _paths
+        from scout.repo_sync import RepoSyncError
+
+        vault = _paths.data_dir()
+        try:
+            if preview_only or previewed is None:
+                plan = db.preview_undo(vault, ulid=ulid, batch=batch)
+                if as_json and preview_only:
+                    typer.echo(_json.dumps({"ok": True, **plan.to_json()}, indent=2, sort_keys=True))
+                    return
+                if not as_json:
+                    for i in plan.items:
+                        what = "put back" if i["code"] is None else f"left alone ({i['code']})"
+                        typer.echo(f"  {i['ulid']}  delegate-{i['delegate']}  {i['path']}: {what}")
+                    typer.echo(f"digest: {plan.digest}")
+                    typer.echo(f"code: {db.code_of(plan.digest)}")
+                    previewed = plan.digest
+                if preview_only:
+                    return
+            code = _typed("", confirm_batch, "undo", "code") if not as_json else confirm_batch
+            result = db.undo(vault, ulid=ulid, batch=batch, previewed=previewed, code=code)
+        except RepoSyncError as e:
+            _fail(e, as_json)
+        _say_batch(result, as_json)
+
     @review_app.command("accept")
     def cli_inbox_review_accept(
-        ulid: str = typer.Argument(..., help="The item's ULID."),
+        ulid: str | None = typer.Argument(None, help="The item's ULID. Omit with --all."),
         confirm: str | None = typer.Option(None, "--confirm", help="The ULID again, to confirm without a terminal."),
+        all_: bool = all_opt,
+        delegate: str | None = batch_delegate_opt,
+        kind: str | None = kind_opt,
+        landing: str | None = landing_opt,
+        older_than: str | None = older_opt,
+        ulids: str | None = ulids_opt,
+        preview_only: bool = batch_preview_opt,
+        previewed: str | None = typer.Option(
+            None,
+            "--previewed",
+            help="With --all, a --preview's digest. With a note edit's ULID, the result_sha256 show gives. Refused "
+            "when what it names has changed.",
+        ),
+        confirm_batch: str | None = confirm_batch_opt,
         as_json: bool = json_opt,
     ) -> None:
         """Write an observation or a document into knowledge-base/from-agents/, a note edit into its note, or a held
-        comment into today's file.
+        comment into today's file. Or apply a task change that was over today's limit.
 
         Runs read it from then on. An observation stays private and hidden from every delegate until you promote it.
         A document does too, and can't be promoted; accepting a later revision replaces its note.
         A note edit keeps the note's own label, so whoever reads that note reads the change.
+
+        With --all, accept together everything the filters match and nothing holds back, at most 50 at a time. It
+        shows what it would take, asks for the batch's code, and makes one commit per item. A note edit or a
+        document is never part of a batch. Undo a whole batch with: scoutctl inbox review undo --batch <id>
         """
         from scout import delegate_review
         from scout import paths as _paths
         from scout.repo_sync import RepoSyncError
 
         vault = _paths.data_dir()
+        filters = (delegate, kind, landing, older_than, ulids)
+        if _batch_asked("accept", ulid, all_, confirm, filters, preview_only, confirm_batch):
+            _batch("accept", filters, preview_only, previewed, confirm_batch, as_json)
+            return
+        assert ulid is not None
         try:
             if not as_json and confirm is None:
                 for item in delegate_review.review(vault):
                     if item.ulid == ulid:
                         _show_item(item)
-            decision = delegate_review.accept(vault, ulid, confirm=_typed(ulid, confirm, "accept"))
+            confirmed = _typed(ulid, confirm, "accept")
+            decision = delegate_review.accept(vault, ulid, confirm=confirmed, previewed=previewed)
         except RepoSyncError as e:
             _fail(e, as_json)
         _decided(decision, as_json)
@@ -10514,14 +10884,34 @@ def _register_inbox() -> None:
 
     @review_app.command("reject")
     def cli_inbox_review_reject(
-        ulid: str = typer.Argument(..., help="The item's ULID."),
+        ulid: str | None = typer.Argument(None, help="The item's ULID. Omit with --all."),
+        all_: bool = all_opt,
+        delegate: str | None = batch_delegate_opt,
+        kind: str | None = kind_opt,
+        landing: str | None = landing_opt,
+        older_than: str | None = older_opt,
+        ulids: str | None = ulids_opt,
+        preview_only: bool = batch_preview_opt,
+        previewed: str | None = typer.Option(
+            None, "--previewed", help="With --all: a --preview's digest. Refused when the set has changed."
+        ),
+        confirm_batch: str | None = confirm_batch_opt,
         as_json: bool = json_opt,
     ) -> None:
-        """Record it as rejected and delete the local copy. Nothing reaches the vault."""
+        """Record it as rejected and delete the local copy. Nothing reaches the vault.
+
+        With --all, reject together everything the filters match, at most 50 at a time, after showing it and asking
+        for the batch's code. A rejection can't be undone.
+        """
         from scout import delegate_review
         from scout import paths as _paths
         from scout.repo_sync import RepoSyncError
 
+        filters = (delegate, kind, landing, older_than, ulids)
+        if _batch_asked("reject", ulid, all_, previewed, filters, preview_only, confirm_batch):
+            _batch("reject", filters, preview_only, previewed, confirm_batch, as_json)
+            return
+        assert ulid is not None
         try:
             decision = delegate_review.reject(_paths.data_dir(), ulid)
         except RepoSyncError as e:

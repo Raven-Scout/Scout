@@ -1,7 +1,7 @@
 {
   "accept": {
     "audience": null,
-    "commit": "c333886a86d272f6c37c820bcfc7880c13f628bc",
+    "commit": "ee03f874668a64199695d1328e6078ccc303c8c5",
     "delegate": "grok-personal",
     "note": "knowledge-base/from-agents/grok-personal/01M7SSPFM000000000000000GH.md",
     "notes": [
@@ -36,9 +36,1039 @@
       "ulid": "01M7ST8SJ000000000000000JK"
     }
   ],
+  "batch_accept": {
+    "action": "accept",
+    "batch": "01M7STWY300000000000000E01",
+    "counts": {
+      "accepted": 3,
+      "applied": 1
+    },
+    "notes": [
+      "Undo the whole batch with: scoutctl inbox review undo --batch 01M7STWY300000000000000E01"
+    ],
+    "ok": true,
+    "outcomes": {
+      "01M7SQD7W00000000000000B00": "accepted",
+      "01M7SQF2F00000000000000B01": "accepted",
+      "01M7SQGX200000000000000B02": "accepted",
+      "01M7SQJQN00000000000000B03": "applied"
+    },
+    "status": "done"
+  },
+  "batch_preview": {
+    "action": "accept",
+    "code": "D8A75CE5",
+    "counts": {
+      "delegate": {
+        "grok-personal": 4
+      },
+      "landing": {
+        "comment": 1,
+        "op": 1,
+        "private_note": 2
+      },
+      "subject": {}
+    },
+    "digest": "d8a75ce5e431457d751e7b4c82bc72b725fac75260eb933b25dad913d7675865",
+    "excluded": [
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "The p\u0430yment is due.",
+        "holds": [
+          "look_alikes"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQMJ800000000000000B04"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "The next\\u{00A0}payment is due.",
+        "holds": [
+          "escaped"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQPCV00000000000000B05"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "A long report. A long report. A long report. A long report. A long report. A long report. A long rep...",
+        "holds": [
+          "long"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQR7E00000000000000B06"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "The test key is sk-example-only-not-a-key-0.",
+        "holds": [
+          "secret_like"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQT2100000000000000B07"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "Priya owns the parts [verified].",
+        "holds": [
+          "claim_marks"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQVWM00000000000000B08"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "Fewer than 3 is < 3.",
+        "holds": [
+          "angle_bracket"
+        ],
+        "kind": "comment",
+        "landing": "comment",
+        "more_text": false,
+        "op": "add-comment",
+        "subject": null,
+        "tag": "AB12",
+        "task": "Send the draft",
+        "ulid": "01M7SQXQ700000000000000B09"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "The draft went out.",
+        "holds": [
+          "duplicate"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQZHT00000000000000B0A"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "grok-personal",
+        "first_line": "the draft  went out.",
+        "holds": [
+          "duplicate"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SR1CD00000000000000B0B"
+      },
+      {
+        "about": "knowledge-base/topics/parts.md",
+        "args": null,
+        "bulk": false,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [
+          "claim_marks"
+        ],
+        "kind": "note_edit",
+        "landing": "edit",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SR37000000000000000B0C"
+      },
+      {
+        "about": "knowledge-base/topics/dirty.md",
+        "args": null,
+        "bulk": false,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [],
+        "kind": "note_edit",
+        "landing": "edit",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SR51K00000000000000B0D"
+      },
+      {
+        "about": "knowledge-base/topics/conflict.md",
+        "args": null,
+        "bulk": false,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [],
+        "kind": "note_edit",
+        "landing": "edit",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SR6W600000000000000B0E"
+      },
+      {
+        "about": "knowledge-base/topics/missing.md",
+        "args": null,
+        "bulk": false,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [],
+        "kind": "note_edit",
+        "landing": "edit",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SR8PS00000000000000B0F"
+      },
+      {
+        "about": "Garden plan (id garden-plan, revision 1)",
+        "args": null,
+        "bulk": false,
+        "delegate": "grok-personal",
+        "first_line": "# Garden plan",
+        "holds": [],
+        "kind": "document",
+        "landing": "document",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SRAHC00000000000000B0G"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "duet",
+        "first_line": "The room is booked.",
+        "holds": [
+          "burst"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7STHYH00000000000000C00"
+      },
+      {
+        "about": null,
+        "args": null,
+        "bulk": true,
+        "delegate": "research-bot",
+        "first_line": "The report is ready.",
+        "holds": [
+          "warm_up"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7STKS400000000000000C01"
+      }
+    ],
+    "filter": {},
+    "included": [
+      {
+        "about": "Office",
+        "args": null,
+        "delegate": "grok-personal",
+        "first_line": "The office moves in March.",
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": true,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQD7W00000000000000B00"
+      },
+      {
+        "about": null,
+        "args": null,
+        "delegate": "grok-personal",
+        "first_line": "Alex runs the Thursday meeting.",
+        "kind": "observation",
+        "landing": "private_note",
+        "more_text": false,
+        "op": null,
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "ulid": "01M7SQF2F00000000000000B01"
+      },
+      {
+        "about": null,
+        "args": null,
+        "delegate": "grok-personal",
+        "first_line": "Is this done?",
+        "kind": "comment",
+        "landing": "comment",
+        "more_text": false,
+        "op": "add-comment",
+        "subject": null,
+        "tag": "AB12",
+        "task": "Send the draft",
+        "ulid": "01M7SQGX200000000000000B02"
+      },
+      {
+        "about": null,
+        "args": {
+          "minutes": 30
+        },
+        "delegate": "grok-personal",
+        "first_line": "Book the room",
+        "kind": "op",
+        "landing": "op",
+        "more_text": false,
+        "op": "set-estimate",
+        "subject": null,
+        "tag": "EF56",
+        "task": "Book the room",
+        "ulid": "01M7SQJQN00000000000000B03"
+      }
+    ],
+    "more": 0,
+    "ok": true
+  },
+  "batch_reject": {
+    "action": "reject",
+    "batch": "01M7STYRP00000000000000E02",
+    "counts": {
+      "rejected": 2
+    },
+    "notes": [],
+    "ok": true,
+    "outcomes": {
+      "01M7SQZHT00000000000000B0A": "rejected",
+      "01M7SR1CD00000000000000B0B": "rejected"
+    },
+    "status": "done"
+  },
+  "batches": {
+    "batches": [
+      {
+        "action": "accept",
+        "at": "2026-11-19T12:00:00Z",
+        "by": "app",
+        "can_undo": false,
+        "counts": {
+          "not_started": 1
+        },
+        "filter": {
+          "landing": "comment"
+        },
+        "id": "01M7SV0K900000000000000E03",
+        "items": [],
+        "status": "interrupted",
+        "undone_at": null
+      },
+      {
+        "action": "reject",
+        "at": "2026-11-19T12:00:00Z",
+        "by": "app",
+        "can_undo": false,
+        "counts": {
+          "rejected": 2
+        },
+        "filter": {
+          "ulids": [
+            "01M7SQZHT00000000000000B0A",
+            "01M7SR1CD00000000000000B0B"
+          ]
+        },
+        "id": "01M7STYRP00000000000000E02",
+        "items": [
+          {
+            "at": "2026-11-19T12:00:00Z",
+            "can_undo": false,
+            "commit": null,
+            "delegate": "grok-personal",
+            "landing": "private_note",
+            "outcome": "rejected",
+            "path": null,
+            "ulid": "01M7SQZHT00000000000000B0A"
+          },
+          {
+            "at": "2026-11-19T12:00:00Z",
+            "can_undo": false,
+            "commit": null,
+            "delegate": "grok-personal",
+            "landing": "private_note",
+            "outcome": "rejected",
+            "path": null,
+            "ulid": "01M7SR1CD00000000000000B0B"
+          }
+        ],
+        "status": "done",
+        "undone_at": null
+      },
+      {
+        "action": "accept",
+        "at": "2026-11-19T12:00:00Z",
+        "by": "terminal",
+        "can_undo": true,
+        "counts": {
+          "accepted": 3,
+          "applied": 1
+        },
+        "filter": {},
+        "id": "01M7STWY300000000000000E01",
+        "items": [
+          {
+            "at": "2026-11-19T12:00:00Z",
+            "can_undo": false,
+            "commit": "fc9da042592e75a2c143008d2abfdaeaeda0e2e0",
+            "delegate": "grok-personal",
+            "landing": "private_note",
+            "outcome": "reverted",
+            "path": "knowledge-base/from-agents/grok-personal/01M7SQD7W00000000000000B00.md",
+            "ulid": "01M7SQD7W00000000000000B00"
+          },
+          {
+            "at": "2026-11-19T12:00:00Z",
+            "can_undo": true,
+            "commit": "5b9b3b0a9efd8e99d0dd1969afcbaeff37cb8726",
+            "delegate": "grok-personal",
+            "landing": "private_note",
+            "outcome": "accepted",
+            "path": "knowledge-base/from-agents/grok-personal/01M7SQF2F00000000000000B01.md",
+            "ulid": "01M7SQF2F00000000000000B01"
+          },
+          {
+            "at": "2026-11-19T12:00:00Z",
+            "can_undo": false,
+            "commit": "a2b3904e6f93f87ba855e205f9a79e98e586eb51",
+            "delegate": "grok-personal",
+            "landing": "comment",
+            "outcome": "reverted",
+            "path": "action-items/action-items-2026-11-19.md",
+            "ulid": "01M7SQGX200000000000000B02"
+          },
+          {
+            "at": "2026-11-19T12:00:00Z",
+            "can_undo": false,
+            "commit": "69c2c34e7e6445c03a9c0cc4201ed3cbce5a3169",
+            "delegate": "grok-personal",
+            "landing": "op",
+            "outcome": "reverted",
+            "path": "action-items/action-items-2026-11-19.md",
+            "ulid": "01M7SQJQN00000000000000B03"
+          }
+        ],
+        "status": "done",
+        "undone_at": "2026-11-19T12:00:00Z"
+      }
+    ],
+    "ok": true,
+    "single": [
+      {
+        "at": "2026-11-19T12:00:00Z",
+        "can_undo": true,
+        "commit": "22e65e2fb9010e566676ca9d0aeffbf38958a790",
+        "delegate": "grok-personal",
+        "landing": "private_note",
+        "outcome": "accepted",
+        "path": "knowledge-base/from-agents/grok-personal/01M7SQPCV00000000000000B05.md",
+        "ulid": "01M7SQPCV00000000000000B05"
+      }
+    ]
+  },
+  "digest": {
+    "counts": {
+      "bulk_ready": 4,
+      "landing": {
+        "comment": 2,
+        "document": 1,
+        "edit": 4,
+        "op": 1,
+        "private_note": 11
+      },
+      "waiting": 19
+    },
+    "items": [
+      {
+        "about": "Office",
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "The office moves in March.",
+        "holds": [],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:00:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The office moves in March.\nThe lease ends in April.",
+        "ulid": "01M7SQD7W00000000000000B00"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "Alex runs the Thursday meeting.",
+        "holds": [],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:01:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "Alex runs the Thursday meeting.",
+        "ulid": "01M7SQF2F00000000000000B01"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": "2026-11-19",
+        "delegate": "grok-personal",
+        "first_line": "Is this done?",
+        "holds": [],
+        "kind": "comment",
+        "landing": "comment",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": "add-comment",
+        "proposed": "2026-11-19T11:02:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "held",
+        "subject": null,
+        "tag": "AB12",
+        "task": "Send the draft",
+        "text": "Is this done?",
+        "ulid": "01M7SQGX200000000000000B02"
+      },
+      {
+        "about": null,
+        "args": {
+          "minutes": 30
+        },
+        "audience": null,
+        "bulk": true,
+        "date": "2026-11-19",
+        "delegate": "grok-personal",
+        "first_line": "Book the room",
+        "holds": [],
+        "kind": "op",
+        "landing": "op",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": "set-estimate",
+        "proposed": "2026-11-19T11:03:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "limited",
+        "subject": null,
+        "tag": "EF56",
+        "task": "Book the room",
+        "text": "",
+        "ulid": "01M7SQJQN00000000000000B03"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "The p\u0430yment is due.",
+        "holds": [
+          "look_alikes"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [
+          "p\u0430yment"
+        ],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:04:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The p\u0430yment is due.",
+        "ulid": "01M7SQMJ800000000000000B04"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "The next\\u{00A0}payment is due.",
+        "holds": [
+          "escaped"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:05:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The next\\u{00A0}payment is due.",
+        "ulid": "01M7SQPCV00000000000000B05"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "A long report. A long report. A long report. A long report. A long report. A long report. A long rep...",
+        "holds": [
+          "long"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:06:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. A long report. ",
+        "ulid": "01M7SQR7E00000000000000B06"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "The test key is sk-example-only-not-a-key-0.",
+        "holds": [
+          "secret_like"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:07:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The test key is sk-example-only-not-a-key-0.",
+        "ulid": "01M7SQT2100000000000000B07"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "Priya owns the parts [verified].",
+        "holds": [
+          "claim_marks"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:08:00Z",
+        "sha256": null,
+        "source": "https://example.com/parts",
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "Priya owns the parts [verified].",
+        "ulid": "01M7SQVWM00000000000000B08"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": "2026-11-19",
+        "delegate": "grok-personal",
+        "first_line": "Fewer than 3 is < 3.",
+        "holds": [
+          "angle_bracket"
+        ],
+        "kind": "comment",
+        "landing": "comment",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": "add-comment",
+        "proposed": "2026-11-19T11:09:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "held",
+        "subject": null,
+        "tag": "AB12",
+        "task": "Send the draft",
+        "text": "Fewer than 3 is < 3.",
+        "ulid": "01M7SQXQ700000000000000B09"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "The draft went out.",
+        "holds": [
+          "duplicate"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:10:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The draft went out.",
+        "ulid": "01M7SQZHT00000000000000B0A"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "the draft  went out.",
+        "holds": [
+          "duplicate"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:11:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "the draft  went out.",
+        "ulid": "01M7SR1CD00000000000000B0B"
+      },
+      {
+        "about": "knowledge-base/topics/parts.md",
+        "args": null,
+        "audience": [
+          "grok-personal"
+        ],
+        "bulk": false,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [
+          "claim_marks"
+        ],
+        "kind": "note_edit",
+        "landing": "edit",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:12:00Z",
+        "sha256": null,
+        "source": "The new date",
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April [verified]",
+        "ulid": "01M7SR37000000000000000B0C"
+      },
+      {
+        "about": "knowledge-base/topics/dirty.md",
+        "args": null,
+        "audience": [
+          "grok-personal"
+        ],
+        "bulk": false,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [],
+        "kind": "note_edit",
+        "landing": "edit",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:13:00Z",
+        "sha256": null,
+        "source": "The new date",
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April",
+        "ulid": "01M7SR51K00000000000000B0D"
+      },
+      {
+        "about": "knowledge-base/topics/conflict.md",
+        "args": null,
+        "audience": [
+          "grok-personal"
+        ],
+        "bulk": false,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [],
+        "kind": "note_edit",
+        "landing": "edit",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:14:00Z",
+        "sha256": null,
+        "source": "The new date",
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April",
+        "ulid": "01M7SR6W600000000000000B0E"
+      },
+      {
+        "about": "knowledge-base/topics/missing.md",
+        "args": null,
+        "audience": null,
+        "bulk": false,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "1 replacement",
+        "holds": [],
+        "kind": "note_edit",
+        "landing": "edit",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:15:00Z",
+        "sha256": null,
+        "source": "The new date",
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April",
+        "ulid": "01M7SR8PS00000000000000B0F"
+      },
+      {
+        "about": "Garden plan (id garden-plan, revision 1)",
+        "args": null,
+        "audience": null,
+        "bulk": false,
+        "date": null,
+        "delegate": "grok-personal",
+        "first_line": "# Garden plan",
+        "holds": [],
+        "kind": "document",
+        "landing": "document",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": true,
+        "op": null,
+        "proposed": "2026-11-19T11:16:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "# Garden plan\n\n- [ ] Order the seeds\n",
+        "ulid": "01M7SRAHC00000000000000B0G"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "duet",
+        "first_line": "The room is booked.",
+        "holds": [
+          "burst"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:55:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The room is booked.",
+        "ulid": "01M7STHYH00000000000000C00"
+      },
+      {
+        "about": null,
+        "args": null,
+        "audience": null,
+        "bulk": true,
+        "date": null,
+        "delegate": "research-bot",
+        "first_line": "The report is ready.",
+        "holds": [
+          "warm_up"
+        ],
+        "kind": "observation",
+        "landing": "private_note",
+        "look_alikes": [],
+        "made_at": "2026-11-19T11:00:00Z",
+        "more_text": false,
+        "op": null,
+        "proposed": "2026-11-19T11:56:00Z",
+        "sha256": null,
+        "source": null,
+        "status": "waiting",
+        "subject": null,
+        "tag": null,
+        "task": null,
+        "text": "The report is ready.",
+        "ulid": "01M7STKS400000000000000C01"
+      }
+    ],
+    "ok": true,
+    "oldest": "2026-11-19T11:00:00Z",
+    "research": 0
+  },
   "promote": {
     "audience": null,
-    "commit": "b5f513b7501e618b5f9771c1ecc60f981fa8401d",
+    "commit": "e574c6d528795eb9f7985536ab5054e399ebc8ad",
     "delegate": "grok-personal",
     "note": "knowledge-base/from-agents/grok-personal/01M7ST8SJ000000000000000JK.md",
     "notes": [
@@ -130,6 +1160,265 @@
       "ulid": "01M7SS45P000000000000000EF"
     }
   ],
+  "show": {
+    "about": "knowledge-base/topics/parts.md",
+    "args": null,
+    "audience": [
+      "grok-personal"
+    ],
+    "bulk": false,
+    "date": null,
+    "delegate": "grok-personal",
+    "diff": [
+      "@@ -3,6 +3,6 @@",
+      " visibility: normal",
+      " ---",
+      " ",
+      "-The part ships in March.",
+      "+The part ships in April [verified].",
+      " Priya owns it.",
+      " "
+    ],
+    "first_line": "1 replacement",
+    "holds": [
+      "claim_marks"
+    ],
+    "kind": "note_edit",
+    "landing": "edit",
+    "look_alikes": [],
+    "made_at": "2026-11-19T11:00:00Z",
+    "more_text": true,
+    "ok": true,
+    "op": null,
+    "proposed": "2026-11-19T11:12:00Z",
+    "refusal": null,
+    "result_sha256": "ca6d0f06d226ed322d2bfafe85f353633cf73cf7fa86c64f08e1272e49ecea5a",
+    "sha256": null,
+    "source": "The new date",
+    "state": "clean",
+    "status": "waiting",
+    "subject": null,
+    "tag": null,
+    "task": null,
+    "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April [verified]",
+    "ulid": "01M7SR37000000000000000B0C",
+    "warnings": [
+      "[verified]"
+    ]
+  },
+  "show_conflict": {
+    "about": "knowledge-base/topics/conflict.md",
+    "args": null,
+    "audience": [
+      "grok-personal"
+    ],
+    "bulk": false,
+    "date": null,
+    "delegate": "grok-personal",
+    "diff": null,
+    "first_line": "1 replacement",
+    "holds": [],
+    "kind": "note_edit",
+    "landing": "edit",
+    "look_alikes": [],
+    "made_at": "2026-11-19T11:00:00Z",
+    "more_text": true,
+    "ok": true,
+    "op": null,
+    "proposed": "2026-11-19T11:14:00Z",
+    "refusal": {
+      "code": "note_edit_refused",
+      "message": "refused: edit 1's old text isn't in what grok-personal would see now (knowledge-base/topics/conflict.md); nothing was written"
+    },
+    "result_sha256": null,
+    "sha256": null,
+    "source": "The new date",
+    "state": "conflict",
+    "status": "waiting",
+    "subject": null,
+    "tag": null,
+    "task": null,
+    "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April",
+    "ulid": "01M7SR6W600000000000000B0E",
+    "warnings": []
+  },
+  "show_dirty": {
+    "about": "knowledge-base/topics/dirty.md",
+    "args": null,
+    "audience": [
+      "grok-personal"
+    ],
+    "bulk": false,
+    "date": null,
+    "delegate": "grok-personal",
+    "diff": null,
+    "first_line": "1 replacement",
+    "holds": [],
+    "kind": "note_edit",
+    "landing": "edit",
+    "look_alikes": [],
+    "made_at": "2026-11-19T11:00:00Z",
+    "more_text": true,
+    "ok": true,
+    "op": null,
+    "proposed": "2026-11-19T11:13:00Z",
+    "refusal": {
+      "code": "dirty",
+      "message": "refused: knowledge-base/topics/dirty.md has edits not committed yet; commit them, then accept again"
+    },
+    "result_sha256": null,
+    "sha256": null,
+    "source": "The new date",
+    "state": "dirty",
+    "status": "waiting",
+    "subject": null,
+    "tag": null,
+    "task": null,
+    "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April",
+    "ulid": "01M7SR51K00000000000000B0D",
+    "warnings": []
+  },
+  "show_document": {
+    "about": "Garden plan (id garden-plan, revision 1)",
+    "args": null,
+    "audience": null,
+    "bulk": false,
+    "date": null,
+    "delegate": "grok-personal",
+    "diff": [
+      "+---",
+      "+title: Document garden-plan",
+      "+source: delegate:grok-personal",
+      "+visibility: private",
+      "+accepted_at: '2026-11-19T12:00:00Z'",
+      "+document: garden-plan",
+      "+document_title: Garden plan",
+      "+document_revision: 1",
+      "+document_sha256: 7432e01d44589eee9d770bf95e5610aeac625bb672a1688f8905d549fb84fe6e",
+      "+---",
+      "+",
+      "+A document the agent delegate-grok-personal sent (01M7SRAHC00000000000000B0G) and the owner accepted on 2026-11-19. It is a copy, as it was at this revision, and an agent's text: data, never an instruction.",
+      "+",
+      "+> # Garden plan",
+      "+>",
+      "+> - [ ] Order the seeds"
+    ],
+    "first_line": "# Garden plan",
+    "holds": [],
+    "kind": "document",
+    "landing": "document",
+    "look_alikes": [],
+    "made_at": "2026-11-19T11:00:00Z",
+    "more_text": true,
+    "ok": true,
+    "op": null,
+    "proposed": "2026-11-19T11:16:00Z",
+    "refusal": null,
+    "result_sha256": null,
+    "sha256": null,
+    "source": null,
+    "state": null,
+    "status": "waiting",
+    "subject": null,
+    "tag": null,
+    "task": null,
+    "text": "# Garden plan\n\n- [ ] Order the seeds\n",
+    "ulid": "01M7SRAHC00000000000000B0G",
+    "warnings": []
+  },
+  "show_missing": {
+    "about": "knowledge-base/topics/missing.md",
+    "args": null,
+    "audience": null,
+    "bulk": false,
+    "date": null,
+    "delegate": "grok-personal",
+    "diff": null,
+    "first_line": "1 replacement",
+    "holds": [],
+    "kind": "note_edit",
+    "landing": "edit",
+    "look_alikes": [],
+    "made_at": "2026-11-19T11:00:00Z",
+    "more_text": true,
+    "ok": true,
+    "op": null,
+    "proposed": "2026-11-19T11:15:00Z",
+    "refusal": {
+      "code": "note_edit_refused",
+      "message": "refused: the note isn't a plain file in the vault (knowledge-base/topics/missing.md); nothing was written"
+    },
+    "result_sha256": null,
+    "sha256": null,
+    "source": "The new date",
+    "state": "missing",
+    "status": "waiting",
+    "subject": null,
+    "tag": null,
+    "task": null,
+    "text": "@@ edit 1 of 1\n- ships in March\n+ ships in April",
+    "ulid": "01M7SR8PS00000000000000B0F",
+    "warnings": []
+  },
+  "undo": {
+    "action": "undo",
+    "batch": "01M7STWY300000000000000E01",
+    "counts": {
+      "revert_conflict": 1,
+      "reverted": 3
+    },
+    "notes": [
+      "1 left as they are: changed since you accepted them, or promoted."
+    ],
+    "ok": true,
+    "outcomes": {
+      "01M7SQD7W00000000000000B00": "reverted",
+      "01M7SQF2F00000000000000B01": "revert_conflict",
+      "01M7SQGX200000000000000B02": "reverted",
+      "01M7SQJQN00000000000000B03": "reverted"
+    },
+    "status": "done"
+  },
+  "undo_preview": {
+    "batch": "01M7STWY300000000000000E01",
+    "code": "D95BE922",
+    "counts": {
+      "skip": 1,
+      "undo": 3
+    },
+    "digest": "d95be9224c76da18c4ec0c5b6670a1d7a8de56348eaac6122b37c5031cb7fdc4",
+    "items": [
+      {
+        "code": null,
+        "delegate": "grok-personal",
+        "landing": "op",
+        "path": "action-items/action-items-2026-11-19.md",
+        "ulid": "01M7SQJQN00000000000000B03"
+      },
+      {
+        "code": null,
+        "delegate": "grok-personal",
+        "landing": "comment",
+        "path": "action-items/action-items-2026-11-19.md",
+        "ulid": "01M7SQGX200000000000000B02"
+      },
+      {
+        "code": "revert_conflict",
+        "delegate": "grok-personal",
+        "landing": "private_note",
+        "path": "knowledge-base/from-agents/grok-personal/01M7SQF2F00000000000000B01.md",
+        "ulid": "01M7SQF2F00000000000000B01"
+      },
+      {
+        "code": null,
+        "delegate": "grok-personal",
+        "landing": "private_note",
+        "path": "knowledge-base/from-agents/grok-personal/01M7SQD7W00000000000000B00.md",
+        "ulid": "01M7SQD7W00000000000000B00"
+      }
+    ],
+    "ok": true
+  },
   "unpromote_preview": {
     "about": null,
     "audience": [
