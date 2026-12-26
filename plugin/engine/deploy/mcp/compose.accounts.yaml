@@ -1,0 +1,36 @@
+# Several people's mirrors on one machine that runs Docker: docs/hosting.md. From this folder:
+#   SCOUT_REF=v0.18.40 docker compose -f compose.accounts.yaml up -d --build
+# Put HTTPS in front of 127.0.0.1:8080. No secret goes in this file: they are in ./secrets, which git ignores.
+name: scout-mcp
+services:
+  scout-mcp:
+    # One tag per release, so the last one is still here to go back to. A branch or `stable` moves; a release doesn't.
+    image: scout-mcp:${SCOUT_REF:?set SCOUT_REF to a release tag such as v0.18.40}
+    build:
+      context: .
+      args:
+        SCOUT_REF: ${SCOUT_REF}
+    command: ["accounts"]
+    init: true
+    restart: unless-stopped
+    ports: ["127.0.0.1:${PORT:-8080}:8080"]
+    volumes:
+      - data:/srv/scout
+      # The folder, not the file: a file mounted alone keeps its old content when it is replaced.
+      - ./secrets:/run/secrets:ro
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5m
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "5"}
+volumes:
+  data:

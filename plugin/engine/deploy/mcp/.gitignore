@@ -1,0 +1,4 @@
+# What an operator fills in here: never committed.
+secrets/
+fly.toml
+.env

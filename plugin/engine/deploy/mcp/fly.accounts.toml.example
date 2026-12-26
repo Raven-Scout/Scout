@@ -1,0 +1,41 @@
+# Several people's mirrors on Fly.io: docs/hosting.md. Copy to fly.toml and set `app` to a name of your own.
+# The one secret (never here) is the mirrors file, base64-encoded:
+#   fly secrets set --stage SCOUT_MIRRORS_B64="$(base64 < mirrors | tr -d '\n')"
+app = "scout-mcp-CHANGEME"
+primary_region = "ewr"
+
+[build]
+  dockerfile = "Dockerfile"
+  [build.args]
+    SCOUT_REF = "v0.18.40" # a release tag: `stable` moves, and going back needs a name that doesn't
+
+[processes]
+  app = "accounts"
+
+[[files]]
+  guest_path = "/run/secrets/scout-mirrors"
+  secret_name = "SCOUT_MIRRORS_B64"
+
+[[mounts]]
+  source = "scout_data"
+  destination = "/srv/scout"
+  initial_size = "3gb"
+  snapshot_retention = 14
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Always on: a stopped machine syncs no mirror, and everyone would wait for every clone to update at the next call.
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "5m"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

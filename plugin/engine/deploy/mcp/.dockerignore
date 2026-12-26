@@ -1,0 +1,4 @@
+# Only what the image copies: never ./secrets.
+*
+!entrypoint.sh
+!accounts.sh

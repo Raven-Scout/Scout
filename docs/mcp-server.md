@@ -149,6 +149,8 @@ few seconds while it clones the mirror again).
 Any host that runs a container works the same way: set the three environment variables and expose
 port 8080 behind HTTPS.
 
+To serve several people's vaults from one machine, see [hosting.md](hosting.md).
+
 ### Many vaults on one server: an accounts file
 
 One server can serve several people's vaults, one per account. Each token belongs to one account and

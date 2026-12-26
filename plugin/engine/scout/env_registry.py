@@ -477,6 +477,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
     _v(
+        "SCOUT_MCP_DATA",
+        "Folder where the hosted MCP server for several accounts keeps its accounts file, clones and state.",
+        default="`/srv/scout`",
+        set_by=("deploy",),
+        where=("engine/deploy/mcp/accounts.sh",),
+    ),
+    _v(
         "SCOUT_MCP_INBOX",
         (
             "owner/name of the agent's inbox repository; the Mac MCP setup script clones it so the agent can propose"
@@ -507,6 +514,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/mcp_server.py",),
     ),
     _v(
+        "SCOUT_MCP_MIRRORS",
+        (
+            "Path of the hosted MCP server's mirrors file: one `<account> <owner>/<mirror> <token>` line per account. "
+            "It is a secret."
+        ),
+        default="`/run/secrets/scout-mirrors`",
+        set_by=("deploy",),
+        where=("engine/deploy/mcp/accounts.sh",),
+    ),
+    _v(
         "SCOUT_MCP_PORT",
         "Local port the Mac MCP setup script has the launchd-run `scoutctl mcp serve` listen on.",
         default="`8765`",
@@ -532,10 +549,10 @@ REGISTRY: tuple[EnvVar, ...] = (
     ),
     _v(
         "SCOUT_MIRROR_REFRESH",
-        "Seconds between pulls of the private vault mirror in the hosted MCP server container.",
+        "Seconds between pulls of each private vault mirror in the hosted MCP server container.",
         default="`600`",
         set_by=("deploy",),
-        where=("engine/deploy/mcp/entrypoint.sh",),
+        where=("engine/deploy/mcp/entrypoint.sh", "engine/deploy/mcp/accounts.sh"),
     ),
     _v(
         "SCOUT_MIRROR_REPO",
