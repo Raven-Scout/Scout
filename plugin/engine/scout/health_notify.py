@@ -22,7 +22,7 @@ from typing import IO, Any
 
 import yaml
 
-from scout import events, health, health_groups, notify_desktop, safe_write
+from scout import events, health, health_groups, notify_desktop, pause, safe_write
 from scout.config_text import read_config_text
 from scout.errors import ConfigError
 from scout.health import RunHealth
@@ -486,6 +486,8 @@ def notify(
             return []
         with lock:
             now = now or datetime.now(UTC)
+            if pause.active(vault, now) is not None:
+                return []  # the owner paused Scout: nothing new can break, and what was red is said again after
             report = report or health.evaluate(vault, now=now)
             prior = load_state(vault)
             pushes, state = plan(report, prior, now=now)

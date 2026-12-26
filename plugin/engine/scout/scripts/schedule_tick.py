@@ -5,6 +5,7 @@ design spec at
 ``~/scout-app/docs/superpowers/specs/2026-05-04-schedule-v2-design.md``
 §4, this module owns the per-tick algorithm:
 
+  0. While the owner has Scout paused (``scout.pause``), do nothing but say the tick ran.
   1. Load the vault ``schedule.yaml`` (or plugin defaults).
   2. Read ``usage-tracker.jsonl`` to build per-slot ``last_fire_ts`` index.
   3. Compute due slots: weekday match + target time passed + last fire older
@@ -65,7 +66,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, jsonl_log, paths, run_queue, run_state, run_steps, safe_write
+from scout import events, jsonl_log, paths, pause, run_queue, run_state, run_steps, safe_write
 from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
@@ -163,6 +164,7 @@ ASLEEP_SKIPS_FILENAME = "schedule-asleep-skips.json"
 ASLEEP_GAP = _dt.timedelta(minutes=15)
 ON_TIME = _dt.timedelta(minutes=15)
 ASLEEP_REASON = "mac-asleep"
+PAUSED_REASON = "scout-paused"  # the owner had paused Scout (scout.pause) at a skip slot's time
 FIRE_MATCH_SLACK = _dt.timedelta(seconds=120)  # health.FIRE_MATCH_SLACK: a fire and its run's row
 
 # Mode-name rename map applied when reading legacy session-tokens.jsonl rows.
@@ -1010,6 +1012,30 @@ def _asleep_skips(
             )
             continue
         kept.append(c)
+    return kept, dropped
+
+
+def _paused_skips(
+    candidates: list[SlotCandidate], *, pauses: list[pause.Pause], now: _dt.datetime
+) -> tuple[list[SlotCandidate], dict[str, Decision]]:
+    """Drop the ``on_miss: skip`` candidates whose time fell in a pause of the owner's (``scout.pause``).
+
+    The same rule as ``_asleep_skips``, judged from the pauses on file, which outlive the pause: so every later
+    tick drops the same target again, and ``_SkipsReported`` keeps it to one event. ``fire`` and ``collapse``
+    slots catch up inside their missed window, as they do when the Mac wakes.
+    """
+    kept: list[SlotCandidate] = []
+    dropped: dict[str, Decision] = {}
+    for c in candidates:
+        if (
+            c.slot.on_miss is OnMissPolicy.SKIP
+            and c.attempt == 1
+            and now.astimezone(_dt.UTC) - c.target > ON_TIME
+            and pause.covering(pauses, c.target) is not None
+        ):
+            dropped[c.slot_key] = Decision(action="skip", reason=PAUSED_REASON)
+        else:
+            kept.append(c)
     return kept, dropped
 
 
@@ -1969,6 +1995,11 @@ def _do_tick(
     started_at: float,
     gap: AsleepGap | None = None,
 ) -> Event:
+    paused = pause.active(vault, _now())
+    if paused is not None:
+        # Nothing at all starts: no run, no trigger, no copy. The tick still says it ran, so health sees a live
+        # scheduler, and a slot's missed run is judged by the first tick after the pause.
+        return _finalize_tick(log_dir, _TickResult(), started_at=started_at, paused=paused)
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
@@ -1995,8 +2026,10 @@ def _do_tick(
     asleep_already = _read_asleep_skips(state_dir)
     candidates, asleep = _asleep_skips(candidates, gap=gap, now=now, already=asleep_already)
     _record_asleep_skips(state_dir, asleep_already, asleep, cand_index)
+    candidates, while_paused = _paused_skips(candidates, pauses=pause.read(vault), now=now)
     decisions = _apply_miss_rules(candidates, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
+    decisions.update(while_paused)
 
     result = _TickResult()
     reported = _SkipsReported.read(state_dir)
@@ -2286,7 +2319,9 @@ def _emit_skip_decisions(
         result.skipped.append({"slot_key": k, "reason": d.reason})
 
 
-def _finalize_tick(log_dir: Path, result: _TickResult, *, started_at: float) -> Event:
+def _finalize_tick(
+    log_dir: Path, result: _TickResult, *, started_at: float, paused: pause.Pause | None = None
+) -> Event:
     duration_ms = int((_time.monotonic() - started_at) * 1000)
     return _emit_event(
         log_dir,
@@ -2297,6 +2332,8 @@ def _finalize_tick(log_dir: Path, result: _TickResult, *, started_at: float) -> 
             "skipped": list(result.skipped),
             "deferred": list(result.deferred),
             "duration_ms": duration_ms,
+            # Only while the owner has Scout paused: the tick looked at nothing.
+            **({"paused": True} if paused is not None else {}),
         },
     )
 
@@ -2324,6 +2361,14 @@ def fire_now(slot_key: str) -> Event:
                     "slot_key": slot_key,
                     "error": "lock_held",
                 },
+            )
+        paused = pause.active(vault, _now())
+        if paused is not None:
+            return _emit_event(
+                log_dir,
+                kind="slot.fire_failed",
+                source="cli:schedule_fire_now",
+                payload={"slot_key": slot_key, "error": pause.describe(paused, now=_now())},
             )
         schedule = _load_or_default(vault)
         if slot_key not in schedule:
@@ -2436,10 +2481,11 @@ def run_once(kind: str) -> Event:
     makes a briefing or a consolidation of it.
 
     It takes the tick lock, as ``fire_now`` does, and is refused, never queued, when the run couldn't start now:
-    the tick lock is held, a live process holds the session lock (a run, or scoutctl work such as an upgrade), a
-    runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet (``_starting_run``), or
-    a Claude usage limit holds the runs. Returns ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
-    ``unknown_kind``, ``lock_held``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
+    the owner has Scout paused, the tick lock is held, a live process holds the session lock (a run, or scoutctl
+    work such as an upgrade), a runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet
+    (``_starting_run``), or a Claude usage limit holds the runs. Returns ``oneoff.started``, or ``oneoff.failed``
+    whose ``reason`` is
+    ``unknown_kind``, ``lock_held``, ``paused``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
     whose ``error`` says it in words. Neither is a ``slot.*`` event: health reads those as the schedule's.
     """
     from scout.schedule import ONE_OFF_RUNS
@@ -2458,6 +2504,9 @@ def run_once(kind: str) -> Event:
             return _run_once_refused(
                 log_dir, kind, "lock_held", "the scheduler is starting a run right now; try again in a minute"
             )
+        paused = pause.active(vault, _now())
+        if paused is not None:
+            return _run_once_refused(log_dir, kind, "paused", pause.describe(paused, now=_now()))
         live = _live_run_mode(vault)
         if live is not None:
             what = f"a {live} run is" if live else "another run is"
@@ -2534,13 +2583,17 @@ def explain() -> str:
     kept, asleep = _asleep_skips(
         candidates, gap=_asleep_gap(_read_tick_seen(state), now), now=now, already=_read_asleep_skips(state)
     )
+    kept, while_paused = _paused_skips(kept, pauses=pause.read(vault), now=now)
     decisions = _apply_miss_rules(kept, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
+    decisions.update(while_paused)
     _hold_reoffers(decisions, cand_index, busy)
     winner = _filter_winner_by_priority(schedule, decisions)
     reported = _SkipsReported.read(state)
 
     lines = [f"Schedule at {now.strftime('%a %Y-%m-%d %H:%M %Z').strip()} (nothing is started or recorded):"]
+    if (paused := pause.active(vault, now)) is not None:
+        lines.append(f"{pause.describe(paused, now=now)}. No slot below starts before then.")
     for key, slot in schedule.items():
         cand = cand_index.get(key)
         decision = decisions.get(key)

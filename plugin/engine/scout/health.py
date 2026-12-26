@@ -22,6 +22,7 @@ from itertools import takewhile
 from pathlib import Path
 
 from scout import health_groups, run_state
+from scout import pause as owner_pause
 from scout import run_id as run_ids
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
@@ -75,6 +76,7 @@ RECURRING_FAILURE_THRESHOLD = 3
 RECURRING_FAILURE_WINDOW = timedelta(hours=48)
 # A Claude usage limit that named its reset: runs wait for it (#424).
 PAUSED_FINDING_ID = "runs.paused"
+OWNER_PAUSED_FINDING_ID = "runs.paused_by_owner"  # scoutctl pause, not a usage limit
 # A run that failed today whose schedule hasn't finished since (UI audit R1). The trailing streak
 # (runs.failing) clears on any later success, so a failed morning briefing followed by a clean
 # consolidation read "healthy" all day; this keeps it yellow until that schedule itself finishes.
@@ -238,7 +240,8 @@ class OutcomeRow:
     claude_ai_tools: int | None = None
     claude_ai_servers: int | None = None
     # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
-    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
+    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap), or the owner's
+    # pause (paused). None for rows from older runners.
     skip_reason: str | None = None
     # When a run the queue started (#936) first asked for the session lock: its `queued` row's start. None for a run
     # that was never queued, and for rows from older runners.
@@ -271,7 +274,7 @@ class Finding:
     detail: str | None = None
     # Absolute path of that run's log, when it is still on disk.
     log: str | None = None
-    # When a usage-limit pause lifts (runs.paused only).
+    # When a usage-limit pause lifts (runs.paused), or the owner's own (runs.paused_by_owner).
     until: datetime | None = None
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
@@ -461,7 +464,7 @@ _SIGN_INS = frozenset({"login", "token", "environment"})
 # The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
 BUDGET_CHECK_FAILED = "check_failed"  # the check crashed or never started: it decided nothing
 BUDGET_SKIP_REASONS = frozenset(
-    {"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", BUDGET_CHECK_FAILED}
+    {"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", "paused", BUDGET_CHECK_FAILED}
 )
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -2725,6 +2728,12 @@ def _schedule_findings(
     judged = 0
     asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
     start_failures = _start_failures(vault, now=now)
+    pauses = owner_pause.read(vault)
+
+    def unpaused(since: datetime) -> timedelta:
+        """How long ago ``since`` was, without the time the owner had Scout paused: nothing was due then."""
+        return now - since - owner_pause.paused_time(pauses, since, now)
+
     stood_in = _stood_in_for(vault, schedule, fires, now=now)
     for slot in schedule.values():
         failed = start_failures.get(slot.key)
@@ -2753,12 +2762,12 @@ def _schedule_findings(
         if skip is not None and now - skip.at <= ASLEEP_SKIP_NOTE_WINDOW:
             slot_findings.append(_asleep_skip_finding(key, skip))
         # Dropped on purpose for a later one of its type that did fire: not missed, however long it goes on.
-        if key in stood_in and now - stood_in[key] <= timedelta(hours=2 * gap + mw):
+        if key in stood_in and unpaused(stood_in[key]) <= timedelta(hours=2 * gap + mw):
             overdue = False
         elif fire is None:
-            overdue = ref is not None and now - ref > timedelta(hours=gap + mw)
+            overdue = ref is not None and unpaused(ref) > timedelta(hours=gap + mw)
         else:
-            overdue = now - fire > timedelta(hours=2 * gap + mw)
+            overdue = unpaused(fire) > timedelta(hours=2 * gap + mw)
         if fire is None:
             if overdue:
                 never_fired += 1
@@ -3150,6 +3159,7 @@ def lane_findings(
                 output[lane] = when
 
     findings: list[Finding] = []
+    pauses = owner_pause.read(vault)
     for lane in sorted(lanes):
         slots = lanes[lane]
         weekdays = tuple(d for key in slots for d in schedule[key].weekdays)
@@ -3157,9 +3167,16 @@ def lane_findings(
         commit_dt = output.get(lane)
         fire_dt = max((fires[k] for k in slots if k in fires), default=None)
         commit_age, fire_age = _days(now, commit_dt), _days(now, fire_dt)
-        observed = _days(now, min((s for s, _ in windows[lane]), default=None))
+        first = min((s for s, _ in windows[lane]), default=None)
+        observed = _days(now, first)
+        # Judged without the time the owner had Scout paused; the summary still says the whole time.
+        if observed is not None and first is not None:
+            observed -= owner_pause.paused_time(pauses, first, now) / timedelta(days=1)
+        quiet = commit_age
+        if quiet is not None and commit_dt is not None:
+            quiet -= owner_pause.paused_time(pauses, commit_dt, now) / timedelta(days=1)
 
-        if commit_age is not None and commit_age < dark:
+        if quiet is not None and quiet < dark:
             continue  # OK, or DEGRADED (inside the dark budget): not worth a finding
         if commit_age is None and (observed is None or observed < dark):
             continue  # NO DATA YET: not observed for the lane's whole dark budget
@@ -3227,6 +3244,37 @@ def _update_words(row: UpdateOutcome) -> str:
         "held": f"on hold: {row.detail}",
         "failed": f"the update to {target} failed at the {row.step} step",
     }[row.result]
+
+
+def owner_pause_findings(vault: Path, *, now: datetime) -> list[Finding]:
+    """A note while the owner has Scout paused, so a quiet week explains itself. A pause file that can't be read
+    also holds every run, and that one is the owner's to put right."""
+    paused = owner_pause.active(vault, now)
+    if paused is None:
+        return []
+    if not paused.readable:
+        return [
+            Finding(
+                id="runs.pause_unreadable",
+                severity="yellow",
+                since=paused.since,
+                summary="Scout is paused: its pause file (.scout-state/pause.json) can't be read, so no run starts.",
+                fix="Run scoutctl resume to start runs again, or scoutctl pause to stay paused.",
+                source="schedule",
+            )
+        ]
+    until = f"until {iso_z(paused.until)}" if paused.until is not None else "until you resume it"
+    return [
+        Finding(
+            id=OWNER_PAUSED_FINDING_ID,
+            severity="note",
+            since=paused.since,
+            summary=f"You paused Scout: no run starts {until}.",
+            fix="Nothing to fix. To start runs again now: scoutctl resume",
+            source="schedule",
+            until=paused.until,
+        )
+    ]
 
 
 def update_findings(vault: Path, rows: list[UpdateOutcome], *, now: datetime) -> list[Finding]:
@@ -3625,7 +3673,17 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits + refused + pushes,
+        found
+        + owner_pause_findings(vault, now=now)
+        + sched
+        + lanes
+        + updates
+        + engine
+        + config
+        + delegates
+        + edits
+        + refused
+        + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

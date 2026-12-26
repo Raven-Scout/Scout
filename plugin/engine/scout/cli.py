@@ -5216,7 +5216,7 @@ def _register_schedule() -> None:
 
     @schedule_app.command("fire-now")
     def cli_schedule_fire_now(slot_key: str) -> None:
-        """Manually fire a slot, bypassing the dispatcher's policy logic."""
+        """Manually fire a slot, bypassing the dispatcher's policy logic. Refused while Scout is paused."""
         from scout.scripts.schedule_tick import fire_now as _fire_now
 
         ev = _fire_now(slot_key)
@@ -5258,7 +5258,7 @@ def _register_schedule() -> None:
 
         With --json, stdout is one object: {"ok": true, "kind", "mode", "runner", "pid"} when it started, or
         {"ok": false, "kind", "reason", "error"} when refused. `reason` is one of unknown_kind, lock_held,
-        run_live, run_starting, usage_limit or spawn_failed, a code to switch on where `error` is words that can
+        paused, run_live, run_starting, usage_limit or spawn_failed, a code to switch on where `error` is words that can
         change. The exit code and the `failed: …` line on stderr are the same with or without it.
         """
         import json as _json
@@ -8918,6 +8918,143 @@ def tui() -> None:
 
         raise ActionItemError('Textual is not installed. Install with: uv pip install -e ".[full]"') from e
     ScoutApp().run()
+
+
+def _never_in_a_run(what: str) -> None:
+    """Exit 2 in a scheduled or engine-launched run: ``what`` is the owner's alone."""
+    import os
+
+    from scout.scripts.privacy_migrate import headless_reason
+
+    if why := headless_reason(os.environ):
+        typer.echo(f"refused: {why}. Only the owner may {what}; nothing was changed.", err=True)
+        raise typer.Exit(2)
+
+
+@app.command("pause")
+def cli_pause(
+    until: str | None = typer.Option(
+        None,
+        "--until",
+        help="When runs start again: 2027-01-05 (the start of that day), '2027-01-05 09:00', or 12h, 3d, 2w from now. "
+        "Default: until you run `scoutctl resume`.",
+    ),
+    status: bool = typer.Option(False, "--status", help="Only say whether Scout is paused."),
+    as_json: bool = typer.Option(False, "--json", help="Print one JSON object: paused, readable, since, until."),
+) -> None:
+    """Pause Scout: no run starts, by schedule or by hand, until a date you choose or until you resume.
+
+    A run that has already started finishes. Event triggers, Telegram replies and copies to your agents wait too,
+    and Scout sends no health alerts. Nothing is uninstalled, and your notes stay as they are. Run it again to
+    change the end.
+    """
+    import json as _json
+
+    from scout import paths as _paths
+    from scout import pause as _pause
+    from scout import run_state as _run_state
+    from scout.health import iso_z as _iso_z
+    from scout.scripts import schedule_tick as _tick
+
+    if status and until is not None:
+        raise typer.BadParameter("--status changes nothing, so it takes no --until")
+    vault = _paths.require_data_dir()
+    now = _tick._now()  # the scheduler's zone: "the start of that day" is the day its slots go by
+    if not status:
+        _never_in_a_run("pause Scout")
+        try:
+            _pause.start(vault, now=now, until=_pause.parse_until(until, now=now) if until is not None else None)
+        except ValueError as e:
+            raise typer.BadParameter(str(e), param_hint="--until") from e
+    paused = _pause.active(vault, now)
+    if as_json:
+        end = paused.until if paused is not None else None
+        doc = {
+            "paused": paused is not None,
+            "readable": paused is None or paused.readable,
+            "since": _iso_z(paused.since) if paused is not None else None,
+            "until": _iso_z(end) if end is not None else None,
+        }
+        typer.echo(_json.dumps(doc))
+        return
+    if paused is None:
+        typer.echo("Scout is not paused.")
+        return
+    typer.echo(f"{_pause.describe(paused, now=now)}.")
+    if not status and _run_state.run_state(vault).mode:
+        typer.echo("A run is going now. It will finish, and no other starts after it.")
+
+
+@app.command("resume")
+def cli_resume() -> None:
+    """End a pause: scheduled runs start again. A run due in the last few hours may start within minutes."""
+    from scout import paths as _paths
+    from scout import pause as _pause
+    from scout.scripts import schedule_tick as _tick
+
+    _never_in_a_run("resume Scout")
+    if _pause.resume(_paths.require_data_dir(), now=_tick._now()) is None:
+        typer.echo("Scout is not paused.")
+        return
+    typer.echo("Scout runs again. A run that was due in the last few hours may start within minutes.")
+
+
+@app.command("uninstall")
+def cli_uninstall(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only show what would be removed and what stays."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Remove it without asking."),
+) -> None:
+    """Take Scout off this computer and keep every note.
+
+    Shows what it will remove and asks first. It stops the scheduled jobs, then removes the plugin, the engine and
+    what Scout stored in your account. Your Scout folder stays, with its history: this command never deletes it. To
+    come back, run the installer again and it picks the folder up.
+    """
+    import sys
+
+    from scout import uninstall as _uninstall
+
+    _never_in_a_run("uninstall Scout")
+    plan = _uninstall.plan()
+
+    def show(title: str, lines: list[str]) -> None:
+        if lines:
+            typer.echo(f"\n{title}")
+            for line in lines:
+                typer.echo(f"  - {line}")
+
+    show("This will be removed:", [s.what for s in plan.steps])
+    show("This stays:", plan.kept)
+    show("Left for you to do:", plan.by_hand)
+    show("Before Scout can be uninstalled:", plan.first)
+    typer.echo("")
+    if dry_run:
+        typer.echo("Nothing was changed.")
+        return
+    if plan.first:
+        typer.echo("Nothing was changed. Do that first, then run this again.", err=True)
+        raise typer.Exit(1)
+    if not plan.steps:
+        typer.echo("Scout isn't installed on this computer: there is nothing to remove.")
+        return
+    if not yes:
+        if not sys.stdin.isatty():
+            typer.echo("Nothing was changed. Run it in a terminal to be asked, or add --yes.", err=True)
+            raise typer.Exit(1)
+        if not typer.confirm("Remove these?", default=False):
+            typer.echo("Nothing was changed.")
+            return
+    stopped = _uninstall.carry_out(plan, say=typer.echo)
+    if stopped is not None:
+        typer.echo(f"Stopped: {stopped.why}.", err=True)
+        show("Still to remove:", stopped.left)
+        typer.echo("\nPut that right and run this again, or delete what is listed by hand.", err=True)
+        if stopped.paused:
+            typer.echo("Scout stays paused meanwhile. To keep it after all: scoutctl resume", err=True)
+        raise typer.Exit(1)
+    typer.echo("Scout is uninstalled.")
+    for vault in plan.vaults:
+        typer.echo(f"Your notes are where they were: {vault}")
 
 
 @app.command("setup")

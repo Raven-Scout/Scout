@@ -1063,7 +1063,8 @@ def protected_specs(
 
 # The vault files that choose what the tick and the trigger engine start (scout.schedule, scout.triggers.config).
 # The run queue (scout.run_queue) too: the tick starts the runs it names, outside any run (#936).
-SCHEDULE_FILES = ("schedule.yaml", "triggers.yaml", "run-queue.json", "run-queue.lock")
+# And the owner's pause (scout.pause): a run that could write it could end the pause, or stop every later run.
+SCHEDULE_FILES = ("schedule.yaml", "triggers.yaml", "run-queue.json", "run-queue.lock", "pause.json")
 _GIT_TIMEOUT_S = 3
 
 

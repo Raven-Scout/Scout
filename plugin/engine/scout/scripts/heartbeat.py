@@ -7,6 +7,8 @@ hours-since-research — paying ~150–300 ms of cold start each, every
 30 minutes, forever. Folded here into one walk of the tracker that emits
 all three derived values plus the pgrep / git-status side checks.
 
+While the owner has Scout paused (``scout.pause``) nothing below is looked at.
+
 Gating order (preserved from bash):
   1. Another ``claude .*scout-`` process already running → skip
   2. Off-peak detection from ``scout-config.yaml`` (used by gate 5)
@@ -39,7 +41,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scout import events, paths, safe_write
+from scout import events, paths, pause, safe_write
 from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides, section_keys
 from scout.typed_config import BY_KEY, bool_default, int_default
@@ -566,6 +568,9 @@ def run(
     for issue in issues:
         _log_line(log_path, f"config: {issue}", tz_name=log_tz)
     n = now or datetime.now(UTC)
+    if pause.active(target, n) is not None:
+        _log_line(log_path, "skipped: paused", tz_name=log_tz)
+        return EXIT_SKIPPED
     stats = read_tracker_stats(tracker_path, now=n)
 
     research_runner = target / "run-research.sh"

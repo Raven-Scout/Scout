@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from scout import paths
+from scout import paths, pause
 from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides
 from scout.typed_config import BY_KEY, float_default, int_default
@@ -57,6 +57,9 @@ USAGE_LIMIT = "usage_limit"  # a usage limit that named its reset: backs off unt
 RATE_LIMIT = "rate_limit"  # a rate limit with no reset named: backs off for twice the failure backoff
 RECENT_FAILURE = "recent_failure"  # the last run failed: backs off for the failure backoff
 COST_CAP = "cost_cap"  # the rolling window's spend is at the skip threshold
+# The owner paused Scout (scout.pause). Not a budget matter, but this is the one check every runner makes after its
+# wait for the lock, so it is where a run that started before the pause stops. The slot is not offered again.
+PAUSED = "paused"
 
 
 @dataclass(frozen=True)
@@ -503,6 +506,10 @@ def run(*, verbose: bool = False, data_dir: Path | None = None, slot: str | None
     config, source = load_config_with_source(config_path)
     runtime = slot_runtime(target, slot) if slot else None
     decision = decide(tracker_path, config, runtime=runtime)
+    now = datetime.now().astimezone()
+    paused = pause.active(target, now)
+    if paused is not None:
+        decision = BudgetDecision(EXIT_BACKOFF, pause.describe(paused, now=now), PAUSED)
     if verbose:
         if runtime is not None:
             print(f"[budget-check] runtime: {runtime} (slot {slot}); back-offs count its rows only")
@@ -543,6 +550,7 @@ __all__ = [
     "EXIT_BACKOFF",
     "EXIT_PROCEED",
     "EXIT_SKIP_OVER_BUDGET",
+    "PAUSED",
     "RATE_LIMIT",
     "RECENT_FAILURE",
     "SOURCE_DEFAULTS",

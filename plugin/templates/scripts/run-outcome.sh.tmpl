@@ -35,7 +35,7 @@
 # "fired and vanished". Anything else is ignored, and the row's outcome is ok or
 # failed from the exit code. An older helper ignores the extra argument.
 # A skipped_budget row also records why (`skip_reason`, from SCOUT_SKIP_REASON: usage_limit,
-# rate_limit, recent_failure, cost_cap or token_cap), so the scheduler can offer the slot again
+# rate_limit, recent_failure, cost_cap, token_cap or paused), so the scheduler can offer the slot again
 # after a limit that lifts by itself and never after a cap the owner set (#919).
 #
 # Each row also says which runner wrote it (`runner`, from SCOUT_RUNNER_KIND, which
@@ -351,7 +351,7 @@ runner = os.environ.get("SCOUT_RUNNER_KIND")
 if runner in ("scout", "dreaming", "research", "respond"):
     row["runner"] = runner
 skip_reason = os.environ.get("SCOUT_SKIP_REASON", "")
-if outcome == "skipped_budget" and skip_reason in ("usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", "check_failed"):
+if outcome == "skipped_budget" and skip_reason in ("usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", "check_failed", "paused"):
     row["skip_reason"] = skip_reason
 if resets_at:
     row["resets_at"] = int(resets_at)
