@@ -5,8 +5,9 @@ import SwiftUI
 struct KBUndoSheet: View {
     @StateObject private var model: KBUndoModel
     let onClose: () -> Void
-    /// Notes whose changed lines are shown.
-    @State private var unfolded: Set<String> = []
+    /// Notes whose lines the owner showed or hid, against how they start
+    /// (`KBUndoRequest.showsLinesAtFirst`).
+    @State private var flipped: Set<String> = []
 
     init(model: @autoclosure @escaping () -> KBUndoModel, onClose: @escaping () -> Void) {
         _model = StateObject(wrappedValue: model())
@@ -14,7 +15,10 @@ struct KBUndoSheet: View {
     }
 
     static let title = "Undo these changes?"
-    static let promise = "Edits made since to other parts of a note stay. You can undo the undo."
+    static let promise = "Edits saved later to other parts of a note stay. You can undo the undo."
+    /// Git can't tell who typed a line, so this is said every time.
+    static let savedAlong = "Anything you typed in these notes while Scout was working on them was saved with its "
+        + "changes and goes back too. Check the lines first."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -65,7 +69,12 @@ struct KBUndoSheet: View {
                     Text("Nothing to undo: these notes already are as they were before.")
                         .font(DS.font(.body)).foregroundStyle(DS.Ink.p2)
                 } else if !report.files.isEmpty {
-                    Text(Self.promise).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Self.savedAlong).font(DS.font(.label)).foregroundStyle(DS.Ink.p1)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(Self.promise).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 ForEach(report.files) { file in fileRow(file).disabled(!enabled) }
                 if !report.refused.isEmpty {
@@ -103,9 +112,9 @@ struct KBUndoSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     // A button, not a DisclosureGroup: on macOS that one's
                     // words don't react to a click, only its small arrow.
-                    let open = unfolded.contains(file.path)
+                    let open = flipped.contains(file.path) != model.request.showsLinesAtFirst
                     Button(open ? "Hide the lines" : "Show the lines") {
-                        unfolded.formSymmetricDifference([file.path])
+                        flipped.formSymmetricDifference([file.path])
                     }
                     .buttonStyle(.ds(.link, size: .small))
                     .accessibilityLabel("\(open ? "Hide" : "Show") the lines that change in \(file.name)")

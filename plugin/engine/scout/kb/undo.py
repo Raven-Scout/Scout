@@ -19,6 +19,12 @@ of it, this module:
   land in the middle of a run. If no commit lands, the files are put back. The undo is itself a save: undo it to get
   the change back.
 
+Git can't tell who typed a line. A save commits a note as it stands, so what the owner typed in it while the run was
+going, and hadn't saved, is in the run's save and goes back with it. The preview says so (:data:`SAVED_ALONG`).
+
+A merge made no change of its own that can be told from what it joined, and the saves it joined are listed themselves,
+so it is never undone: a note that only a merge among the named saves changed is refused (``merged-in``).
+
 It is the owner's: a scheduled run, or any other reader, is refused. The commit subject names no note.
 """
 
@@ -49,11 +55,18 @@ MAX_COMMITS = 200
 MAX_DIFF_LINES = 400  # per note, in the answer
 _SHA = re.compile(r"[0-9a-f]{7,64}")
 
+# What no undo can tell apart, said wherever one is previewed (the app's sheet says it in its own words).
+SAVED_ALONG = (
+    "Anything you typed in these notes while the run was going was saved with it and goes back too: "
+    "check the lines first."
+)
+
 # Why a note can't be undone: the code, and the sentence the CLI prints and the app shows.
 WHY = {
     "edited-since": "The same lines were edited again after this save, or the note was moved or removed.",
     "unsaved-edits": "The note has edits that aren't saved to the vault's history yet.",
     "would-open-up": "Undoing this would let more readers see the note. Change its privacy by hand first.",
+    "merged-in": "A merge of two versions of the vault brought this change in. Undo the save that made it instead.",
     "moved-across": "This save moved the file in or out of the knowledge base.",
     "not-a-plain-file": "It is a link or something else than a plain file.",
     "unreadable": "The vault's history of this note can't be read.",
@@ -126,6 +139,8 @@ class Undo:
             out.append(what[f.action])
         out += [f"{p}: already as it was before" for p in self.already]
         out += [f"{p}: can't be undone. {WHY[why]}" for p, why in self.refused]
+        if self.files:
+            out.append(SAVED_ALONG)
         if self.other_files:
             out.append(f"{count(self.other_files, 'file')} outside {SCOPE} in these saves: left as they are")
         return out
@@ -179,6 +194,22 @@ def _note_arg(vault: Path, name: str) -> str:
     return rel
 
 
+def _merges(vault: Path, commits: Sequence[str]) -> set[str]:
+    """Those of ``commits`` with more than one parent."""
+    raw = actions._git(vault, "rev-list", "--no-walk", "--min-parents=2", *commits, "--")
+    if raw is None:
+        raise RepoSyncError("git_unreadable", "refused: the vault's history can't be read right now")
+    return set(raw.split())
+
+
+def _merge_paths(vault: Path, sha: str) -> list[str]:
+    """What the merge ``sha`` changed against its first parent, as ``kb delta`` lists it (a rename: both paths)."""
+    raw = actions._git_bytes(vault, "diff-tree", "-r", "-z", "--name-only", "--no-renames", f"{sha}^1", sha, "--")
+    if raw is None:
+        raise RepoSyncError("git_unreadable", f"refused: the save {sha[:12]} can't be read")
+    return [p for p in os.fsdecode(raw).split("\0") if p]
+
+
 # ----- one step per note -------------------------------------------------------------------------
 
 
@@ -206,7 +237,9 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
     seen: set[str] = set()
     others: set[str] = set()
     across: list[str] = []
+    merged: set[str] = set()
     collected = _Collected()
+    merges = _merges(vault, undo.commits)
 
     def pick(entries: _Entries) -> list[str]:
         out: list[str] = []
@@ -226,6 +259,10 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
         return sorted(set(out))
 
     for sha in undo.commits:
+        if sha in merges:
+            for path in _merge_paths(vault, sha):
+                (merged if path.startswith(SCOPE) else others).add(path)
+            continue
         picked: list[str] = []
 
         def noted(entries: _Entries, into: list[str] = picked) -> list[str]:
@@ -246,8 +283,10 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
         for step in plan.steps:
             collected.add(step)
     undo.refused += [(p, "moved-across") for p in across]
+    merged -= seen  # the saves it joined are undone themselves
+    undo.refused += [(p, "merged-in") for p in merged if not notes or p in wanted]
     undo.other_files = len(others)
-    missing = [n for n in notes if n not in seen]
+    missing = [n for n in notes if n not in seen | merged]
     if missing:
         raise _bad(f"--note {missing[0]}: not changed by {'this save' if len(undo.commits) == 1 else 'these saves'}")
     return collected.steps

@@ -333,6 +333,42 @@ def test_not_in_the_middle_of_a_merge(vault: Path) -> None:
     assert e.value.code == "git_busy"
 
 
+# ----- merges ------------------------------------------------------------------------------------
+
+
+def merged(vault: Path, side: dict[str, str | bytes | None]) -> tuple[str, str]:
+    """A save on a side branch, and the merge that brought it in after a save on the main one."""
+    main = git(vault, "symbolic-ref", "--short", "HEAD").strip()
+    git(vault, "checkout", "-q", "-b", "side")
+    one = save(vault, "work: on the side", side)
+    git(vault, "checkout", "-q", main)
+    save(vault, "work: on main", {f"{KB}topics/main.md": "main\n"})
+    git(vault, "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "work: merged", "side")
+    return one, git(vault, "rev-parse", "HEAD").strip()
+
+
+def test_a_merge_among_the_saves_is_left_out(vault: Path) -> None:
+    one, merge = merged(vault, {A: TEXT.replace("One", "1"), B: "b\n"})
+    later = save(vault, "work: later", {A: TEXT.replace("One", "1").replace("Five", "5")})
+    out = undo(vault, later, merge, one, notes=(A,))
+    assert (out.undone, out.refused) == (True, [])
+    assert (vault / A).read_text() == TEXT
+    assert (vault / B).read_text() == "b\n"
+
+
+def test_a_note_only_a_merge_changed_is_refused_by_name_and_the_rest_can_go(vault: Path) -> None:
+    _, merge = merged(vault, {B: "b\n", "action-items/x.md": "y\n"})
+    later = save(vault, "work: later", {A: TEXT.replace("One", "1")})
+    before = snapshot(vault)
+    out = undo(vault, later, merge, notes=(A, B))
+    assert why(out) == {B: "merged-in"}
+    assert [f.path for f in out.files] == [A]
+    assert (out.undone, snapshot(vault)) == (False, before)
+    assert why(undo(vault, merge)) == {B: "merged-in"}
+    assert undo(vault, later, merge, notes=(A,)).undone
+    assert ((vault / A).read_text(), (vault / B).read_text()) == (TEXT, "b\n")
+
+
 # ----- when the commit fails ---------------------------------------------------------------------
 
 
@@ -398,6 +434,7 @@ def test_the_command_previews_then_undoes(vault: Path) -> None:
     code, out, _ = cli(vault, sha[:10], "--dry-run")
     assert code == 0
     assert "-1.\n+One.\n" in out
+    assert ku.SAVED_ALONG in out
     code, _, err = cli(vault, sha, "--json")
     assert (code, snapshot(vault)) == (1, before)
     assert "--yes" in err
@@ -422,9 +459,7 @@ def test_the_command_says_why_not(vault: Path) -> None:
     assert (code, json.loads(out)["error"]) == (2, "bad_arguments")
 
 
-def test_through_the_vaults_own_commit_script(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.undo()
-    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+def with_script(vault: Path) -> None:
     script = vault / "scripts/git-safe-commit.sh"
     script.parent.mkdir()
     text = TEMPLATE.read_text().replace("{{SCOUT_DIR}}", str(vault))
@@ -433,6 +468,12 @@ def test_through_the_vaults_own_commit_script(vault: Path, monkeypatch: pytest.M
     git(vault, "config", "user.name", "Alex")
     git(vault, "config", "user.email", "alex@example.com")
     git(vault, "config", "commit.gpgsign", "false")
+
+
+def test_through_the_vaults_own_commit_script(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    with_script(vault)
     moved, new = f"{KB}archive/demo.md", f"{KB}topics/new/new.md"
     one = save(vault, "work: files", {new: "new\n", B: None})
     two = move(vault, A, moved)
@@ -441,3 +482,24 @@ def test_through_the_vaults_own_commit_script(vault: Path, monkeypatch: pytest.M
     assert git(vault, "status", "--porcelain") == ""
     assert (vault / A).read_text() == TEXT
     assert (vault / B).exists() and not (vault / new).exists()
+
+
+def test_the_commit_lands_in_the_vault_it_was_asked_for(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--repo`` names one vault while SCOUT_DATA_DIR names another, with a half-typed copy of the same note."""
+    monkeypatch.undo()
+    with_script(vault)
+    sha = save(vault, "work: edit", {A: TEXT.replace("One", "1")})
+    other = tmp_path / "other"
+    shutil.copytree(vault, other)
+    (other / A).write_text("half-typed\n")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(other))
+    before = snapshot(other)
+
+    code, _, err = cli(vault, sha, "--yes")
+
+    assert (code, err) == (0, "")
+    assert (vault / A).read_text() == TEXT
+    assert git(vault, "status", "--porcelain") == ""
+    assert snapshot(other) == before

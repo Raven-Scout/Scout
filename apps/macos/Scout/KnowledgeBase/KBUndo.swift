@@ -119,6 +119,10 @@ nonisolated struct KBUndoRequest: Identifiable, Equatable, Sendable {
     /// What the entry says it did.
     let sentence: String
 
+    /// With several saves, something the owner typed between them may have
+    /// been saved with the later ones, so the lines show without a click.
+    var showsLinesAtFirst: Bool { saves.count > 1 }
+
     var id: String { (saves + notes).joined(separator: "\n") }
 
     /// Nil when there is nothing to name.

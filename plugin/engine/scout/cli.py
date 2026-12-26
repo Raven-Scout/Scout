@@ -2826,7 +2826,9 @@ def kb_undo(
     """Take back what saves did to the notes, and keep every later edit (owner only).
 
     Undoes the files under knowledge-base/ that these saves changed, in one new commit. Edits made since to other
-    lines stay. Several saves are undone together, newest first. If one note can't be undone (the same lines were
+    lines stay. Anything you typed in these notes while the run was going was saved with it and goes back too, so
+    check the lines first (--dry-run). Several saves are undone together, newest first; a merge is never undone, only
+    the saves it brought in. If one note can't be undone (the same lines were
     edited again, it has unsaved edits, or it would become readable by more people), nothing is written and the
     answer says why; name the others with --note to undo them alone. Undo the new commit to get the changes back.
     Refused while a run is live.

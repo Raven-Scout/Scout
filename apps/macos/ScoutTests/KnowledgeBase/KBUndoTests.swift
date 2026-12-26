@@ -92,6 +92,7 @@ struct KBUndoTests {
     func requestFromAnEntry() throws {
         let request = try Self.request()
         #expect(request.saves == ["s2", "s1"])
+        #expect(request.showsLinesAtFirst)
         #expect(request.notes == ["knowledge-base/a.md", "knowledge-base/b.md"])
         let bare = KBChangeEntry(id: "x", source: .other, newest: Date(), oldest: Date(), sentence: "", saves: 1,
                                  notes: [], records: [])
