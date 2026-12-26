@@ -318,8 +318,9 @@ def test_golden_argv(tmp_path: Path, agy_home: Path) -> None:
     binary = _fake_agy(tmp_path, "exit 0")
     launch_ = Antigravity().headless_argv(_req(binary, home=agy_home))
     settings = (
-        f'{{"permissions":{{"deny":["write_file({agy_home}/.gemini/config)","write_file(/v/vault/.agents)",'
-        '"write_file(/v/vault/.gemini)","write_file(/v/vault/.git)"]}}'
+        f'{{"agentMode":"","permissions":{{"deny":["write_file({agy_home}/.gemini/config)",'
+        '"write_file(/v/vault/.agents)","write_file(/v/vault/.gemini)","write_file(/v/vault/.git)"]},'
+        '"toolPermission":"strict"}'
     )
     assert launch_.argv == (
         str(binary),
@@ -363,10 +364,19 @@ def test_the_run_never_uses_agys_own_sandbox_or_skips_permissions(tmp_path: Path
 
 def test_settings_never_choose_a_provider_or_endpoint(tmp_path: Path) -> None:
     settings = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"))))
-    assert set(settings) == {"permissions"}
+    assert set(settings) == {"agentMode", "permissions", "toolPermission"}
     text = json.dumps(settings).lower()
     for word in ("modelprovider", "gemini_api_key", "base_url", "endpoint", "apikey"):
         assert word not in text
+
+
+def test_settings_leave_auto_mode_and_ask_before_every_call(tmp_path: Path) -> None:
+    """agy goes on when a user hook fails (since 1.5.25), and Auto mode, a ``-p`` run's default, edits without asking.
+    Strict asks over any mode, and no one answers in a run."""
+    settings = json.loads(Antigravity().settings_json(_req(_fake_agy(tmp_path, "exit 0"))))
+    assert settings["toolPermission"] == "strict"
+    assert settings["agentMode"] == ""  # what agy saves for its default mode; a missing key means Auto
+    assert set(settings["permissions"]) == {"deny"}  # never an allow rule
 
 
 def test_settings_deny_writes_to_the_gate_config_and_the_vaults_agent_folders(
@@ -821,6 +831,36 @@ def test_usage_auth_runs_with_a_runs_env_in_an_empty_folder(tmp_path: Path, monk
 # -- 2B.3: registered, and refused until proven -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("version", "code"),
+    [
+        ("1.5.9", "version_unverified"),
+        ("1.5.30", "version_unverified"),
+        ("1.6.1", "version_unverified"),
+        ("1.6.2", "tier_too_low"),
+        ("1.6.10", "tier_too_low"),
+        ("1.10.0", "tier_too_low"),
+        ("2.0.0", "tier_too_low"),
+    ],
+)
+def test_an_agy_older_than_the_floor_is_refused(tmp_path: Path, version: str, code: str) -> None:
+    """The floor comes before the tier, so the owner is told to update; at or above it, unproven hooks still refuse."""
+    vault = tmp_path / "Scout"
+    (vault / ".scout-state").mkdir(parents=True)
+    binary = _fake_agy(tmp_path, f'echo "agy {version}"')
+    refusal = rt_check.check(
+        vault, Antigravity(), reader="autonomous", mode="research", interactive=False, binary=binary
+    )
+    assert refusal is not None and refusal.code == code
+    if code == "version_unverified":
+        assert version in refusal.reason and "1.6.2 or later" in refusal.reason
+
+
+def test_a_version_that_cant_be_compared_is_too_old() -> None:
+    assert rt_check.older_than_min(Antigravity(), "nightly") is not None
+    assert rt_check.older_than_min(registry.get("codex"), "0.0.1") is None  # no floor of its own
+
+
 def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each refusal in turn: unproven hooks, hooks not installed, no consent, no run sandbox, local-only paths it
     can't yet withhold."""
@@ -830,7 +870,7 @@ def test_antigravity_is_refused_until_proven(tmp_path: Path, monkeypatch: pytest
     vault = tmp_path / "Scout"
     (vault / ".scout-state").mkdir(parents=True)
     a = Antigravity()
-    binary = _fake_agy(tmp_path, 'echo "agy 1.5.17"')
+    binary = _fake_agy(tmp_path, 'echo "agy 1.6.4"')
     kw: dict[str, object] = {"reader": "autonomous", "mode": "research", "interactive": False, "binary": binary}
 
     refusal = rt_check.check(vault, a, **kw)  # type: ignore[arg-type]

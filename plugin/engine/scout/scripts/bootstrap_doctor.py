@@ -627,6 +627,13 @@ def _check_runtime_bin(*, runtime: str, slots: list[str]) -> tuple[list[str], li
             f"{name} ({runtime}) at {found}: can't read its version, so the runs of "
             f"{noun(len(slots), 'slot')} {_slot_list(slots)} on it are skipped. Re-check with {fix}."
         ]
+    from scout.agent_runtimes.check import older_than_min
+
+    if (old := older_than_min(adapter, version)) is not None:
+        return [], [
+            f"{old}. Until then the runs of {noun(len(slots), 'slot')} {_slot_list(slots)} on it are skipped. "
+            f"Re-check with {fix}."
+        ]
     return [], []
 
 

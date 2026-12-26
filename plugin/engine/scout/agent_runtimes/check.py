@@ -5,9 +5,10 @@
 - ``mode_needs_connectors``: a scheduled run on a runtime that isn't Anthropic's, of a kind that reads claude.ai
   connectors or of a kind that can't be told (:data:`scout.agent_runtimes.limits.RUN_KINDS`). Only Claude Code has
   those connectors, so such a slot stays on it.
-- ``version_unverified``: the binary is missing, or its version can't be read (rule 4); or, for a runtime whose
-  runs start in a clone of its template, the template's hooks aren't the ones this engine writes (rule 4b); or,
-  for a local runtime, the version is too old to hold its subagents to one model (the adapter's ``preflight``).
+- ``version_unverified``: the binary is missing, its version can't be read, or it is older than the adapter's
+  ``min_version`` (rule 4); or, for a runtime whose runs start in a clone of its template, the template's hooks
+  aren't the ones this engine writes (rule 4b); or, for a local runtime, the version is too old to hold its
+  subagents to one model (the adapter's ``preflight``).
 - ``tier_too_low``: a run on the canonical vault needs Tier F or L (rule 1). Tier S
   isn't built (Q10) and Tier D is delegate-mirror-only (rule 2), so both are refused.
 - ``vault_agent_config``: a runtime whose CLI would load a hook or settings file from the vault beside its run
@@ -48,6 +49,7 @@ just passed and nothing more: no new way for today's runs to be skipped.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -155,6 +157,9 @@ def evaluate(
             return _report(
                 runtime, found, None, None, "version_unverified", f"can't read the {runtime.display_name} version"
             )
+
+        if (old := older_than_min(runtime, version)) is not None:
+            return _report(runtime, found, version, None, "version_unverified", old)
 
         caps = runtime.capabilities(vault, found, version)
         tier = tier_for(caps)
@@ -276,6 +281,22 @@ def evaluate(
         why = f"the check couldn't run: {type(e).__name__}: {e}"
         return _report(runtime, found, version, tier, "check_failed", why)
     return CheckReport(runtime.id, runtime.provider, str(found), version, tier.value, None)
+
+
+def older_than_min(runtime: AgentRuntime, version: str) -> str | None:
+    """Why *version* is too old for a run on *runtime*, when its adapter names a ``min_version``; else None. A
+    version that can't be compared is too old. The refusal's reason, and the doctor's line."""
+    floor: tuple[int, ...] | None = getattr(runtime, "min_version", None)
+    if floor is None:
+        return None
+    m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", version)
+    if m is not None and tuple(int(part) for part in m.groups()) >= floor:
+        return None
+    need = ".".join(str(part) for part in floor)
+    return (
+        f"{runtime.display_name} {version} is too old for Scout's runs: older versions could let through a call "
+        f"Scout's hook refused, or drop its block rules. Update it to {need} or later"
+    )
 
 
 def _gate_drift(runtime_id: str, environ: Mapping[str, str]) -> list[str]:
