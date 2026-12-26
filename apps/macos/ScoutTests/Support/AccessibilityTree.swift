@@ -214,6 +214,33 @@ enum AccessibilityTree {
         }
     }
 
+    /// Presses the first enabled button in `window` whose name starts with
+    /// `prefix`, as VoiceOver does; false when there is none (yet). The window
+    /// is ordered in for it, as for a read.
+    fileprivate static func press(_ prefix: String, in window: NSWindow) -> Bool {
+        let id = window.accessibilityIdentifier()
+        let orderedIn = !window.isVisible
+        if orderedIn { window.orderBack(nil) }
+        defer { if orderedIn { window.orderOut(nil) } }
+        let app = AXUIElementCreateApplication(getpid())
+        guard let windows = copy(app, kAXWindowsAttribute) as? [AXUIElement],
+              let root = windows.first(where: { copy($0, kAXIdentifierAttribute) as? String == id }),
+              let found = button(prefix, under: root, depth: 0) else { return false }
+        return AXUIElementPerformAction(found, kAXPressAction as CFString) == .success
+    }
+
+    private static func button(_ prefix: String, under element: AXUIElement, depth: Int) -> AXUIElement? {
+        guard depth < 40 else { return nil }
+        if copy(element, kAXRoleAttribute) as? String == kAXButtonRole,
+           (copy(element, kAXEnabledAttribute) as? NSNumber)?.boolValue ?? true,
+           [kAXDescriptionAttribute, kAXTitleAttribute]
+               .contains(where: { (copy(element, $0) as? String)?.hasPrefix(prefix) == true }) { return element }
+        for child in (copy(element, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+            if let found = button(prefix, under: child, depth: depth + 1) { return found }
+        }
+        return nil
+    }
+
     private static func copy(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
@@ -283,6 +310,30 @@ final class LiveAccessibilityTree {
             if let out, out.count > 1 && condition(out) { return out }
         } while clock.now < deadline
         return out ?? AccessibilityTree.unreachable()
+    }
+
+    /// Presses the first enabled button whose name starts with `prefix`,
+    /// trying for up to `timeout` while the view catches up; false when it
+    /// never could. Spaced as reads are.
+    func press(_ prefix: String, timeout: Duration = .seconds(15)) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        var last: Duration = .zero
+        repeat {
+            try? await Task.sleep(for: max(Self.readGap, last * Self.idleShare))
+            await KeyWindowGate.acquire()
+            AccessibilityTree.switchOn()
+            try? await Task.sleep(for: Self.settle)
+            let started = clock.now
+            host.layoutSubtreeIfNeeded()
+            host.display()
+            let pressed = AccessibilityTree.press(prefix, in: window)
+            last = clock.now - started
+            AccessibilityTree.switchOff()
+            KeyWindowGate.release()
+            if pressed { return true }
+        } while clock.now < deadline
+        return false
     }
 
     func close() {
