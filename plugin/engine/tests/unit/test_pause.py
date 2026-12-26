@@ -195,6 +195,17 @@ def test_a_missed_run_catches_up_inside_its_window(vault: Path) -> None:
     assert _tick(NOW + timedelta(hours=1))[0]["fired"] == ["morning"]
 
 
+def test_a_run_the_pause_stopped_at_its_budget_check_is_offered_again(vault: Path) -> None:
+    assert _tick(NOW)[0]["fired"] == ["morning"]
+    at = int(NOW.timestamp())
+    row = {"slot": "morning", "mode": "morning", "started_at": at + 60, "finished_at": at + 120, "exit_code": 0}
+    row |= {"outcome": "skipped_budget", "failure_class": "ok", "skip_reason": "paused", "trigger": "schedule"}
+    (vault / ".scout-logs" / "run-outcomes.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    pause.start(vault, now=NOW + timedelta(minutes=1), until=NOW + timedelta(hours=1))
+    assert _tick(NOW + timedelta(minutes=30))[0]["fired"] == []
+    assert _tick(NOW + timedelta(hours=1))[0]["fired"] == ["morning"]
+
+
 def test_a_skip_slot_missed_in_a_pause_is_dropped(vault: Path) -> None:
     _schedule(vault, "skip")
     pause.start(vault, now=NOW - timedelta(hours=1), until=None)
@@ -235,7 +246,7 @@ def test_health_says_it_is_paused_and_calls_nothing_missed(vault: Path) -> None:
 def test_a_damaged_pause_file_is_a_warning_with_its_fix(vault: Path) -> None:
     pause.path(vault).write_text("{", encoding="utf-8")
     finding = _ids(vault, NOW)["runs.pause_unreadable"]
-    assert finding.severity == "yellow" and "scoutctl resume" in finding.fix
+    assert finding.severity == "red" and "scoutctl resume" in finding.fix
 
 
 def test_no_health_alert_is_sent_while_paused(vault: Path) -> None:
@@ -244,6 +255,13 @@ def test_no_health_alert_is_sent_while_paused(vault: Path) -> None:
     pause.start(vault, now=NOW, until=None)
     with patch.object(health_notify, "plan", side_effect=AssertionError("nothing is planned")):
         assert health_notify.notify(vault, now=NOW, report=report) == []
+
+
+def test_a_damaged_pause_file_is_pushed(vault: Path) -> None:
+    pause.path(vault).write_text("{", encoding="utf-8")
+    with patch.object(health_notify, "plan", return_value=([], {})) as plan:
+        health_notify.notify(vault, now=NOW)
+    assert "runs.pause_unreadable" in {f.id for f in plan.call_args.args[0].findings if f.severity == "red"}
 
 
 # ----- the commands --------------------------------------------------------

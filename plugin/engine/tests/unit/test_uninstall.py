@@ -158,7 +158,7 @@ def _crontab() -> str:
 
 @pytest.mark.parametrize("system", ["Linux", "Darwin"])
 def test_scout_goes_and_every_note_stays(home: Path, machine: Machine, system: str) -> None:
-    _mac(home, machine, "com.scout.whatsapp-bridge") if system == "Darwin" else _cron(home)
+    _mac(home, machine, "com.scout.another") if system == "Darwin" else _cron(home)
     other = _write(home / "Library/LaunchAgents/com.example.other.plist")
     cache = _write(home / "Library/Caches/Scout/lab-weights/x")
     before = _files(home / "Scout")
@@ -218,21 +218,30 @@ def _options(command: object) -> list:
 # ----- never a vault -------------------------------------------------------
 
 
-@pytest.mark.parametrize("known", [True, False])
-def test_an_engine_folder_with_a_vault_in_it_is_left_alone(home: Path, machine: Machine, known: bool) -> None:
+def test_a_known_vault_inside_the_engines_folder_stays_and_the_rest_goes(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share = home / ".local/share/scout"
+    shutil.move(home / "Scout", share / "notes")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(share / "notes"))
+    before = _files(share / "notes")
+    assert uninstall.carry_out(_plan(home, machine), say=lambda _s: None) is None
+    after = _files(share / "notes")
+    assert [f.name for f in share.iterdir()] == ["notes"]
+    assert set(before) - set(after) == {".git/hooks/pre-commit"} and all(
+        after[f] == before[f] for f in after if f in before
+    )
+
+
+def test_an_engine_folder_with_an_unknown_vault_in_it_is_left_alone(home: Path, machine: Machine) -> None:
     inside = home / ".local/share/scout/notes"
-    if known:
-        shutil.move(home / "Scout", inside)
-        os.environ["SCOUT_DATA_DIR"] = str(inside)
-    else:
-        _write(inside / "scout-config.yaml")
-        (inside / ".scout-state").mkdir()
-        _write(inside / "note.md")
-    before = _files(inside)
+    _write(inside / "scout-config.yaml")
+    (inside / ".scout-state").mkdir()
+    _write(inside / "note.md")
+    before = _files(home / ".local/share/scout")
     stopped = uninstall.carry_out(_plan(home, machine), say=lambda _s: None)
     assert stopped is not None and str(inside) in stopped.why and "left alone" in stopped.why
-    after = _files(inside)
-    assert {k for k in before if k != ".git/hooks/pre-commit"} <= set(after)
+    assert _files(home / ".local/share/scout") == before
 
 
 def test_a_linked_folder_loses_the_link_not_what_it_points_at(home: Path, machine: Machine) -> None:
@@ -248,9 +257,48 @@ def test_a_checkout_of_your_own_stays(home: Path, machine: Machine) -> None:
     checkout = _write(home / "code/scout/plugin/x").parent
     engine_pointer.pointer_path(home).write_text(_pointer(home, "dev", str(checkout)))
     plan = _plan(home, machine)
-    assert any(str(checkout) in k for k in plan.kept)
+    assert any("~/code/scout/plugin: your own" in k for k in plan.kept)
     assert uninstall.carry_out(plan, say=lambda _s: None) is None
     assert (checkout / "x").exists()
+
+
+@pytest.mark.parametrize("managed_by", ["dev", "install.sh"])
+def test_a_checkout_in_the_engines_folder_stays(home: Path, machine: Machine, managed_by: str) -> None:
+    share = home / ".local/share/scout"
+    work = _write(share / "src/scout/plugin/uncommitted.py")
+    (share / "src/scout/.git").mkdir()
+    if managed_by == "dev":  # else it isn't the pointer's, and its .git alone says what it is
+        engine_pointer.pointer_path(home).write_text(_pointer(home, "dev", str(work.parent)))
+    plan = _plan(home, machine)
+    assert any("src/scout" in k for k in plan.kept)
+    assert uninstall.carry_out(plan, say=lambda _s: None) is None
+    assert work.exists() and not (share / "venv").exists() and not (share / "engine").exists()
+    assert _plan(home, machine).steps == []
+
+
+def test_a_checkout_that_appears_after_the_plan_stays(home: Path, machine: Machine) -> None:
+    plan = _plan(home, machine)
+    work = _write(home / ".local/share/scout/engine/.git/HEAD")
+    stopped = uninstall.carry_out(plan, say=lambda _s: None)
+    assert stopped is not None and "left alone" in stopped.why and work.exists()
+
+
+def test_a_job_that_only_shares_the_prefix_is_left_to_the_person(home: Path, machine: Machine) -> None:
+    _mac(home, machine)
+    agents = home / "Library/LaunchAgents"
+
+    def job(label: str, *argv: str) -> Path:
+        (agents / f"{label}.plist").write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": list(argv)}))
+        machine.loaded.add(label)
+        return agents / f"{label}.plist"
+
+    theirs = [job("com.scout.troop", "/usr/local/bin/troop"), job("com.scout.camp", f"{home}/Scout-camp/run.sh")]
+    ours = job("com.scout.mine", "/bin/sh", "-c", f"cd {home}/Scout && ./x.sh")
+    plan = _plan(home, machine, "Darwin")
+    assert [any(label in b for b in plan.by_hand) for label in ("com.scout.troop", "com.scout.camp")] == [True, True]
+    assert uninstall.carry_out(plan, say=lambda _s: None) is None
+    assert all(p.exists() for p in theirs) and not ours.exists()
+    assert machine.loaded == {"com.scout.troop", "com.scout.camp"}
 
 
 def test_someone_elses_hook_and_scoutctl_stay(home: Path, machine: Machine) -> None:
@@ -313,6 +361,50 @@ def test_a_job_that_will_not_stop_keeps_the_engine(home: Path, machine: Machine)
     assert uninstall.carry_out(_plan(home, machine, "Darwin"), say=lambda _s: None) is None
     assert not (home / ".local/share/scout").exists()
     assert pause.active(home / "Scout", datetime.now(UTC)) is None
+
+
+def test_ctrl_c_says_what_is_left_and_that_scout_stays_paused(home: Path, machine: Machine) -> None:
+    _cron(home)
+    plan = _plan(home, machine)
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    plan.steps[0] = uninstall.Step(plan.steps[0].what, interrupted)
+    stopped = uninstall.carry_out(plan, say=lambda _s: None)
+    assert stopped is not None and stopped.paused and len(stopped.left) == len(plan.steps)
+    assert pause.active(home / "Scout", datetime.now(UTC)) is not None
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), KeyboardInterrupt()])
+def test_a_second_vault_that_cannot_be_paused_frees_the_first(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    second = home / "Second"
+    (second / ".scout-state").mkdir(parents=True)
+    engine_pointer.pointer_path(home).write_text(_pointer(home, "install.sh").replace(f"{home}/Scout", str(second)))
+    plan, real = _plan(home, machine), pause.start
+    assert len(plan.vaults) == 2
+
+    def start(vault: Path, **kwargs):
+        if vault == plan.vaults[1]:
+            raise error
+        return real(vault, **kwargs)
+
+    monkeypatch.setattr(pause, "start", start)
+    stopped = uninstall.carry_out(plan, say=lambda _s: None)
+    assert stopped is not None and not stopped.paused
+    assert pause.active(plan.vaults[0], datetime.now(UTC)) is None
+
+
+def test_a_crontab_that_cannot_be_read_comes_first(
+    home: Path, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable() -> str:
+        raise install_cron.CrontabApplyError("could not read your crontab")
+
+    monkeypatch.setattr(install_cron, "_list_crontab", unreadable)
+    assert any("could not read your crontab" in f for f in _plan(home, machine).first)
 
 
 def test_a_crontab_that_cannot_be_written_keeps_the_engine(

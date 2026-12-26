@@ -86,7 +86,7 @@ _TABLE: dict[str, _Rule] = {
     "runs.failing": ((BROKEN, FIX), INVESTIGATE),
     "runs.paused": (FYI, None),
     "runs.paused_by_owner": (FYI, None),
-    "runs.pause_unreadable": (WAITING, None),
+    "runs.pause_unreadable": (BROKEN, None),
     "runs.failed_today": (FYI, INVESTIGATE),
     "runs.recurring": (FIX, INVESTIGATE),
     "runs.hollow_ok": (FIX, INVESTIGATE),

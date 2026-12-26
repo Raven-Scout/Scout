@@ -3256,7 +3256,7 @@ def owner_pause_findings(vault: Path, *, now: datetime) -> list[Finding]:
         return [
             Finding(
                 id="runs.pause_unreadable",
-                severity="yellow",
+                severity="red",
                 since=paused.since,
                 summary="Scout is paused: its pause file (.scout-state/pause.json) can't be read, so no run starts.",
                 fix="Run scoutctl resume to start runs again, or scoutctl pause to stay paused.",

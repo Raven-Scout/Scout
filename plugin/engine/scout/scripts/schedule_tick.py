@@ -114,17 +114,17 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 # timeout). Nothing was spent on such a run. A run the budget gate skipped (BUDGET_SKIP) is offered
 # again only when the row says a limit that lifts by itself held it (REOFFER_BUDGET_REASONS), once
 # it has: a usage limit at the reset the ledger names, a rate limit or a recent failure after the
-# budget check's backoff (``_budget_backoff``). A cap the owner set (cost_cap, token_cap) is never
-# re-offered, nor is a budget skip from a runner that recorded no reason. A run that did start a
-# session, or that only a person can unblock (an expired login, the gates, the sandbox), is not
-# offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
+# budget check's backoff (``_budget_backoff``), the owner's pause once it is over. A cap the owner
+# set (cost_cap, token_cap) is never re-offered, nor is a budget skip from a runner that recorded no reason. A
+# run that did start a session, or that only a person can unblock (an expired login, the gates, the sandbox),
+# is not offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
 # first attempt had a session, and a new run would start from the top and redo those commits.
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
 # budget_check's codes, and the runners' own for a check that crashed or never started (check_failed),
 # offered again after the same backoff as a recent failure.
-REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed"})
+REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed", "paused"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=int_default("budget.failure_backoff_minutes"))
@@ -493,7 +493,8 @@ def _clears_at(
 
     A budget skip waits out what held it, as the budget check does: a usage limit until the reset
     the ledger names (``health.usage_pause``; twice the backoff when it names none), a rate limit
-    with no reset for twice the backoff, a recent failure for the backoff. A cost cap, a token cap
+    with no reset for twice the backoff, a recent failure for the backoff. One the owner's pause held
+    (``paused``) has nothing more to wait out: no tick offers anything until the pause ends. A cost cap, a token cap
     or no reason (an older runner) is final.
     """
     if row.resumed:
@@ -502,6 +503,8 @@ def _clears_at(
         return row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
         return None
+    if row.skip_reason == "paused":
+        return row.finished_at + REOFFER_GAP
     # A check that crashed (check_failed) waits as a recent failure does.
     clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":

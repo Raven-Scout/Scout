@@ -58,7 +58,7 @@ RATE_LIMIT = "rate_limit"  # a rate limit with no reset named: backs off for twi
 RECENT_FAILURE = "recent_failure"  # the last run failed: backs off for the failure backoff
 COST_CAP = "cost_cap"  # the rolling window's spend is at the skip threshold
 # The owner paused Scout (scout.pause). Not a budget matter, but this is the one check every runner makes after its
-# wait for the lock, so it is where a run that started before the pause stops. The slot is not offered again.
+# wait for the lock, so it is where a run that started before the pause stops. Its slot is offered again after it.
 PAUSED = "paused"
 
 

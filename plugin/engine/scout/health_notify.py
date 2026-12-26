@@ -486,8 +486,11 @@ def notify(
             return []
         with lock:
             now = now or datetime.now(UTC)
-            if pause.active(vault, now) is not None:
-                return []  # the owner paused Scout: nothing new can break, and what was red is said again after
+            paused = pause.active(vault, now)
+            if paused is not None and paused.readable:
+                # The owner paused Scout: nothing new can break, and what was red is said again after. A pause file
+                # that can't be read also stops every run, but nobody asked for that one: it is said.
+                return []
             report = report or health.evaluate(vault, now=now)
             prior = load_state(vault)
             pushes, state = plan(report, prior, now=now)

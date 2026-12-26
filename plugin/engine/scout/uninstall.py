@@ -13,8 +13,9 @@ The order is the point:
 4. The plugin, Scout's settings on this computer, the ``scoutctl`` command and the engine this is running from.
 
 **It never deletes a note, and has no option to.** The vault folder is not on the list, and :func:`_remove_tree`
-refuses any folder that is a vault, is inside one or holds one, wherever the vault is. In the vault only two files
-change: the commit check in ``.git/hooks`` (without the engine it could only warn), and the pause file.
+refuses any folder that is a vault, is inside one or holds one, wherever the vault is. A checkout of Scout's code that
+you work in stays too, and so does any git working copy in the engine's folder (:func:`_around`). In the vault only
+two files change: the commit check in ``.git/hooks`` (without the engine it could only warn), and the pause file.
 """
 
 from __future__ import annotations
@@ -23,10 +24,11 @@ import datetime as _dt
 import os
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,8 +38,8 @@ from scout.lab import runs as lab_runs
 from scout.scripts import engine_pointer, install_cron, install_scoutctl_shim
 from scout.scripts.self_update_run import MARKETPLACE, PLUGIN_ID, resolve_install_path
 
-# launchd's labels Scout installs. Any other com.scout.* agent (a connector's, set up from Scout's own guide) is
-# found by its file.
+# launchd's labels Scout installs. Another com.scout.* agent is Scout's only when it points at Scout (_points_at):
+# the prefix is anyone's to use, so the rest are named for the person to judge.
 JOB_LABELS = ("com.scout.schedule-tick", "com.scout.heartbeat")
 MCP_LABEL = "com.raven-scout.mcp"  # deploy/mcp/mac-setup.sh
 JOB_GLOB = "com.scout.*.plist"
@@ -104,36 +106,69 @@ def _is_vault(path: Path) -> bool:
 # ----- what must never be deleted -----------------------------------------
 
 
-def _holds_vault(folder: Path, vaults: Iterable[Path]) -> Path | None:
-    """The vault that ``folder`` is, is inside or has inside it, or None. Known vaults by path; any other by its two
-    marker files anywhere below."""
-    real = Path(os.path.realpath(folder))
-    for vault in vaults:
-        root = Path(os.path.realpath(vault))
-        if real == root or real.is_relative_to(root) or root.is_relative_to(real):
-            return vault
+def _walk(folder: Path) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk``, but a folder that can't be read is an error: what it holds isn't known."""
 
     def unreadable(exc: OSError) -> None:
         raise UninstallError(f"can't look inside {folder} ({type(exc).__name__}), so it was left alone")
 
-    for here, _, _ in os.walk(real, onerror=unreadable):
-        if _is_vault(Path(here)):
-            return Path(here)
+    return os.walk(folder, onerror=unreadable)
+
+
+def _overlaps(real: Path, keep: Iterable[Path]) -> Path | None:
+    """The first of ``keep`` that ``real`` is, is inside or has inside it, or None."""
+    for path in keep:
+        root = Path(os.path.realpath(path))
+        if real.is_relative_to(root) or root.is_relative_to(real):
+            return path
     return None
 
 
-def _remove_tree(folder: Path, vaults: Iterable[Path]) -> None:
-    """Delete ``folder``, unless a vault would go with it. A link is unlinked, never followed."""
+def _held_by(folder: Path, keep: Iterable[Path]) -> Path | None:
+    """What of the person's would go with ``folder``, or None: one of ``keep`` (the known vaults, their own
+    checkout), or any other vault, known by its two marker files anywhere below."""
+    real = Path(os.path.realpath(folder))
+    if (path := _overlaps(real, keep)) is not None:
+        return path
+    return next((Path(here) for here, _, _ in _walk(real) if _is_vault(Path(here))), None)
+
+
+def _working_copies(folder: Path) -> list[Path]:
+    """The git working copies in ``folder``: it may be one, and one may hold uncommitted work."""
+    if folder.is_symlink() or not folder.is_dir():
+        return []
+    return [Path(here) for here, dirs, files in _walk(folder) if ".git" in dirs or ".git" in files]
+
+
+def _around(folder: Path, keep: list[Path]) -> list[Path]:
+    """What to delete so that ``folder`` goes and everything in ``keep`` stays: the folder itself when it holds none
+    of them, else what lies beside them."""
+    if folder.is_symlink():
+        return [folder]
+    real = Path(os.path.realpath(folder))
+    if _overlaps(real, keep) is None:
+        return [folder]
+    if any(real.is_relative_to(os.path.realpath(path)) for path in keep):
+        return []
+    return [part for child in sorted(folder.iterdir()) for part in _around(child, keep)]
+
+
+def _remove_tree(folder: Path, keep: Iterable[Path], *, copies: bool = False) -> None:
+    """Delete ``folder``, unless a vault or something in ``keep`` would go with it, or (``copies``) a git working
+    copy. A link is unlinked, never followed."""
     if folder.is_symlink():
         folder.unlink()
         return
     if not folder.exists():
         return
-    vault = _holds_vault(folder, vaults)
-    if vault is not None:
-        raise UninstallError(f"{folder} was left alone: your Scout folder {vault} would go with it")
+    held = _held_by(folder, keep) or next(iter(_working_copies(folder) if copies else []), None)
+    if held is not None:
+        raise UninstallError(f"{folder} was left alone: {held}, which is yours, would go with it")
     try:
-        shutil.rmtree(folder)
+        if folder.is_dir():
+            shutil.rmtree(folder)
+        else:
+            folder.unlink()
     except OSError as exc:
         raise UninstallError(f"couldn't delete {folder}: {exc}") from None
 
@@ -146,9 +181,22 @@ class Job:
     label: str
     plist: Path | None
     vault: Path | None = None
+    ours: bool = True  # False: named like Scout's, with nothing in it that points at Scout
 
 
-def _launchd_jobs(home: Path, run: Run) -> list[Job]:
+def _points_at(data: Mapping[str, object], ours: Iterable[Path]) -> bool:
+    """Whether a launchd job's program, arguments or environment name one of Scout's own places."""
+    env = data.get("EnvironmentVariables")
+    env = env if isinstance(env, dict) else {}
+    if env.get("SCOUT_DATA_DIR"):
+        return True
+    args = data.get("ProgramArguments")
+    said = [data.get("Program"), *(args if isinstance(args, list) else []), *env.values()]
+    places = [re.compile(re.escape(str(p)) + r"(?![\w.-])") for p in ours]
+    return any(place.search(text) for text in said if isinstance(text, str) for place in places)
+
+
+def _launchd_jobs(home: Path, run: Run, places: list[Path]) -> list[Job]:
     agents = home / "Library" / "LaunchAgents"
     jobs: dict[str, Job] = {}
     for plist in [*sorted(agents.glob(JOB_GLOB)), agents / f"{MCP_LABEL}.plist"]:
@@ -156,14 +204,15 @@ def _launchd_jobs(home: Path, run: Run) -> list[Job]:
             continue
         try:
             data = plistlib.loads(plist.read_bytes())
-        except Exception:  # noqa: BLE001 - a damaged file is still a job to remove, by its name
+        except Exception:  # noqa: BLE001 - a damaged file is judged by its name alone
             data = {}
         data = data if isinstance(data, dict) else {}
         label = data.get("Label")
         env = data.get("EnvironmentVariables")
         vault = env.get("SCOUT_DATA_DIR") if isinstance(env, dict) else None
         label = label if isinstance(label, str) and label else plist.stem
-        jobs[label] = Job(label, plist, Path(vault) if isinstance(vault, str) and vault else None)
+        ours = plist.stem in (*JOB_LABELS, MCP_LABEL) or _points_at(data, places)
+        jobs[label] = Job(label, plist, Path(vault) if isinstance(vault, str) and vault else None, ours)
     for label in JOB_LABELS:  # loaded, though its file is gone
         if label not in jobs and _loaded(label, run):
             jobs[label] = Job(label, None)
@@ -308,7 +357,14 @@ def plan(
     now = now or _dt.datetime.now(_dt.UTC)
     out = Plan()
 
-    jobs = _launchd_jobs(home, run) if mac else []
+    pointer = engine_pointer.read_pointer(home=home)
+    shim = install_scoutctl_shim.shim_dir(home) / install_scoutctl_shim.SHIM_NAME
+    share = home / ".local" / "share" / "scout"
+    places = [share, shim, *_vaults(home, [])]
+    if pointer is not None and pointer.engine_root:
+        places.append(Path(pointer.engine_root))
+    named = _launchd_jobs(home, run, places) if mac else []
+    jobs = [job for job in named if job.ours]
     try:
         cron, cron_vault = (False, None) if mac else _cron_block()
     except install_cron.CrontabApplyError as exc:
@@ -319,12 +375,15 @@ def plan(
     if mac and run(["pgrep", "-x", "Scout"]).returncode == 0:
         out.first.append("Scout.app is open, and would put the engine back. Quit it")
 
+    # A checkout the person works on: never deleted, wherever it is.
+    own = [Path(pointer.engine_root)] if pointer is not None and pointer.managed_by == "dev" else []
+
     def step(what: str, do: Callable[[], None]) -> None:
         out.steps.append(Step(what, do))
 
     def folder(what: str, where: Path) -> None:
         if where.is_symlink() or where.exists():
-            step(f"{what} ({_tilde(where, home)})", lambda: _remove_tree(where, vaults))
+            step(f"{what} ({_tilde(where, home)})", lambda: _remove_tree(where, [*vaults, *own]))
 
     # 1. The jobs.
     for job in jobs:
@@ -350,7 +409,6 @@ def plan(
         folder("Scout's caches, the Lab's downloaded models too", home / "Library/Caches/Scout")
 
     # 3. The engine, last: the steps above need it.
-    pointer = engine_pointer.read_pointer(home=home)
     claude_folder = _claude_folder(home, env)
     claude = _claude(home)
     if claude is not None and (_marketplace_added(claude_folder) or _plugin_registered(claude, run)):
@@ -375,10 +433,16 @@ def plan(
             )
     else:
         folder("Scout's settings and records on this computer", state)
-    shim = install_scoutctl_shim.shim_dir(home) / install_scoutctl_shim.SHIM_NAME
     if _is_our_shim(shim):
         step(f"the scoutctl command ({_tilde(shim, home)})", lambda: shim.unlink(missing_ok=True))
-    folder("the engine", home / ".local" / "share" / "scout")
+    try:
+        copies = _working_copies(share)
+        parts = _around(share, [*vaults, *own, *copies]) if share.is_symlink() or share.exists() else []
+    except (UninstallError, OSError) as exc:
+        copies, parts = [], []
+        out.first.append(f"the engine's folder can't be read: {exc}")
+    for part in parts:
+        step(f"the engine ({_tilde(part, home)})", lambda part=part: _remove_tree(part, [*vaults, *own], copies=True))  # type: ignore[misc]
 
     if out.steps:
         out.before = lambda: _hold(vaults, env)
@@ -387,8 +451,12 @@ def plan(
     # What stays.
     for vault in vaults:
         out.kept.insert(0, f"{_tilde(vault, home)}: every note, its history and your settings in it")
-    if pointer is not None and pointer.managed_by == "dev":
-        out.kept.append(f"{pointer.engine_root}: your own checkout of Scout")
+    out.kept += [f"{_tilde(path, home)}: your own checkout of Scout" for path in own]
+    out.kept += [
+        f"{_tilde(path, home)}: a git working copy, which may hold work of yours"
+        for path in copies
+        if _overlaps(Path(os.path.realpath(path)), [*vaults, *own]) is None
+    ]
     secrets = home / ".scout-secrets"
     if secrets.exists():
         out.kept.append(f"{_tilde(secrets, home)}: keys you gave Scout or that it made for your agents")
@@ -397,6 +465,12 @@ def plan(
         out.kept.append(f"{_tilde(mcp, home)}: the MCP server's tokens, log and inbox copy")
 
     # What only a person can do.
+    for job in named:
+        if not job.ours and job.plist is not None:
+            out.by_hand.append(
+                f"{job.label} is a scheduled job named like Scout's that nothing ties to it. If you set it up for "
+                f'Scout: launchctl bootout gui/{os.getuid()}/{job.label}; rm "{job.plist}"'
+            )
     if mac:
         for app in (Path("/Applications/Scout.app"), home / "Applications" / "Scout.app"):
             if app.exists():
@@ -425,11 +499,13 @@ def _hold(vaults: Iterable[Path], env: Mapping[str, str]) -> None:
                 pause.start(vault, now=now, until=None)
                 held.append(vault)
         going = _going(vaults, env, _dt.datetime.now(_dt.UTC))
-    except OSError as exc:
-        raise UninstallError(f"couldn't pause Scout first: {exc}") from None
-    if going:
+        if going:
+            raise UninstallError(going[0])
+    except BaseException as exc:  # Ctrl-C too: nothing has been removed, so nothing stays paused
         _end_pauses(held)
-        raise UninstallError(going[0])
+        if isinstance(exc, OSError):
+            raise UninstallError(f"couldn't pause Scout first: {exc}") from None
+        raise
 
 
 def _end_pauses(vaults: Iterable[Path]) -> None:
@@ -463,6 +539,7 @@ def carry_out(todo: Plan, *, say: Callable[[str], None]) -> Stopped | None:
             done += 1
         if paused:
             todo.after_jobs()
-    except (UninstallError, OSError) as exc:
-        return Stopped(why=str(exc), left=[s.what for s in todo.steps[done:]], paused=paused)
+    except (UninstallError, OSError, KeyboardInterrupt) as exc:
+        why = "you stopped it" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        return Stopped(why=why, left=[s.what for s in todo.steps[done:]], paused=paused)
     return None
