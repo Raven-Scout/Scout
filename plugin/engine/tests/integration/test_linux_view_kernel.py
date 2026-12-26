@@ -109,6 +109,10 @@ class World:
         )  # fmt: skip
 
 
+def _py(code: str) -> str:
+    return f'"{sys.executable}" -P -c "{code}"'
+
+
 @pytest.fixture
 def world(tmp_path: Path) -> World:
     return World(tmp_path.resolve())
@@ -328,6 +332,21 @@ def test_a_runs_own_scoutctl_never_takes_its_session_lock(world: World) -> None:
     finally:
         runner.kill()
         runner.wait()
+
+
+def test_a_run_can_add_the_vaults_first_rule_of_its_own(world: World) -> None:
+    """What ``phases apply-local`` writes: the rule, the brain file in the vault's root, and its snapshot."""
+    code = (
+        "from pathlib import Path; from scout import safe_write as s; v = Path('.'); "
+        "s.atomic_write_text(v / 'inbox.md', 'x\\n'); s.atomic_write_text(v / '.scout-state/last-assembled/A.md', 'a')"
+    )
+    ran = world.sh(f"mkdir phases.local/SKILL && echo rule > phases.local/SKILL/20-a.md && {_py(code)}")
+    assert ran.returncode == 0, ran.stderr
+    assert (world.vault / "inbox.md").read_text() == "x\n"
+    assert (world.vault / "phases.local/SKILL/20-a.md").read_text() == "rule\n"
+    for path in ("NEW.md", "scripts/git-safe-commit.sh"):
+        code = f"from pathlib import Path; from scout import safe_write as s; s.atomic_write_text(Path('{path}'), 'x')"
+        assert "Read-only file system" in world.sh(_py(code)).stderr, path
 
 
 def test_a_run_cant_nest_a_namespace_to_undo_the_view(world: World) -> None:
