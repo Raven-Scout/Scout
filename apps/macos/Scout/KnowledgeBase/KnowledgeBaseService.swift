@@ -66,16 +66,18 @@ final class KnowledgeBaseService: ObservableObject {
 
     /// The tree as the page draws it: the knowledge folders first, the rest
     /// in one closed group.
-    var browseTree: [KBNode] { KBTreeGrouping.grouped(tree, spaces: spaces) }
+    var browseTree: [KBNode] { KBTreeGrouping.grouped(tree, spaces: spaces, v2: isV2) }
 
     /// The vault's spaces as found on disk by the last scan (`VaultLayout.spaces(of:)`); empty on layout v1.
     /// Set before `tree`, so whatever redraws for a new tree groups it by the spaces of the same scan.
     private(set) var spaces: Set<String> = []
+    /// Whether the last scan found layout v2 (`VaultLayout.version(of:)`), spaces or not.
+    private(set) var isV2 = false
 
     /// Open a note: select it and open every row that holds it, so a note
     /// reached by a link or a search inside the closed group is on screen.
     func open(_ path: String) {
-        let rows = KBTreeGrouping.rowsToOpen(for: path, in: tree, spaces: spaces)
+        let rows = KBTreeGrouping.rowsToOpen(for: path, in: tree, spaces: spaces, v2: isV2)
         if !expanded.isSuperset(of: rows) { expanded.formUnion(rows) }
         selectedPath = path
     }
@@ -188,7 +190,7 @@ final class KnowledgeBaseService: ObservableObject {
     private nonisolated enum ReparseOutcome {
         case missing
         case failed(String)
-        case loaded([KBNode], KBIndex, KBNetworkStats, spaces: Set<String>)
+        case loaded([KBNode], KBIndex, KBNetworkStats, spaces: Set<String>, v2: Bool)
     }
 
     /// Rebuild tree + index. The directory walk and the per-note reads run off
@@ -236,15 +238,17 @@ final class KnowledgeBaseService: ObservableObject {
         let tree = buildChildren(of: kbDir, scoutDirectory: scoutDir)
         let index = buildIndex(tree: tree, scoutDirectory: scoutDir)
         let stats = computeNetworkStats(tree: tree, index: index, hubCap: defaultHubCap)
-        return .loaded(tree, index, stats, spaces: VaultLayout.spaces(of: scoutDir))
+        return .loaded(tree, index, stats, spaces: VaultLayout.spaces(of: scoutDir),
+                       v2: VaultLayout.version(of: scoutDir) == 2)
     }
 
     private func apply(_ result: ReparseOutcome, kbDirectory kbDir: URL) {
         // A symlink may point somewhere else now.
         labPageCache = [:]
         switch result {
-        case .loaded(let tree, let index, let stats, let spaces):
+        case .loaded(let tree, let index, let stats, let spaces, let v2):
             self.spaces = spaces
+            isV2 = v2
             self.tree = tree
             self.index = index
             // Seed the cache after both bumps, so the overview's first
@@ -253,11 +257,13 @@ final class KnowledgeBaseService: ObservableObject {
             state = .loaded
         case .missing:
             spaces = []
+            isV2 = false
             tree = []
             index = .empty
             state = .missing(kbDir)
         case .failed(let message):
             spaces = []
+            isV2 = false
             tree = []
             index = .empty
             state = .failed(message)

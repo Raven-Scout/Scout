@@ -246,6 +246,14 @@ v1 layout and will conflict when merged.
 A deferral is its own outcome. Self-update must not count it as a failure. Today a refused `bootstrap auto`
 counts as failed and a release is abandoned after three (`E/scripts/self_update_run.py:53-54, 373-377`).
 
+The first self-update into layout v2 runs the old engine's `self_update_run.py`, which has no `deferred`
+branch: it would record a deferral as applied (doctor yellow) or as a failure (doctor red). So `bootstrap auto`
+answers a heartbeat-started caller (`SCOUTCTL_BIN` set) that doesn't set `SCOUT_BOOTSTRAP_DEFERRAL_OK=1` with
+the refusal every engine since 0.18.0 reads as a busy vault lock (`action: refused`, `mutated: false`, the text
+`held by live PID`), which it records as `deferred` and retries. Self-update from layout v2 on sets the
+variable and gets `deferred`. A 0.18.x patch on `main` teaches the old code `deferred` as well (review of
+2026-12-11, finding 3).
+
 ### 4.4 Space assignment
 
 Deterministic, no model call:
@@ -282,8 +290,11 @@ If `scout-config.yaml` has no `spaces:`, the stage writes `work` (default, norma
    working until the jobs are re-pointed: the heartbeat (its plist runs `__SCOUT_DIR__/scripts/heartbeat.sh`,
    `E/defaults/com.scout.heartbeat.plist:23`, and it is the only thing that starts self-update,
    `plugin/templates/scripts/heartbeat.sh.tmpl:63-65`), the tick on an old engine (`vault / runner`,
-   `E/scripts/schedule_tick.py:552`), and a session that started before the move. The first upgrade that finds
-   the jobs, pointer, git hook and installed plugin on v2 paths removes them.
+   `E/scripts/schedule_tick.py:552`), and a session that started before the move. An upgrade removes them once
+   no plist in `~/Library/LaunchAgents` (custom jobs included), crontab line, engine pointer or git hook names an
+   old entry point of the vault, and the installed plugin is on v2. What Scout can't see (the vault's own root
+   `CLAUDE.md`, another folder's `CLAUDE.md`, an alias) is listed in the report and by doctor while the links
+   stand, and stops working when they go.
 6. **Move.** Tracked files with `git mv`, one call per directory where the whole subtree moves; untracked and
    ignored files with `os.rename`. Each pair goes into the journal as it completes. Row 21 is `git rm`.
 7. **Commit 1: renames only.** Subject `scout-update: move the vault to layout v2 (N files)`, trailer
@@ -293,9 +304,13 @@ If `scout-config.yaml` has no `spaces:`, the stage writes `work` (default, norma
 8. **Merge the meetings** (4.7), **split people and organizations** (4.6), **rewrite old paths** (4.10).
    Rewritten files are replaced atomically (write to a temp file, then rename), never edited in place.
 9. **Re-key state** (4.8).
-10. **Label parity.** Recompute the privacy label of every moved file under the new paths, the new defaults
-    and the rewritten overlay. A note that became less private aborts (4.9). One that became more private is
-    reported. With R1's space defaults, the `svj-*` notes stay private.
+10. **Label parity.** Before anything is written, label every knowledge-base note and every moved file at its
+    old path under today's policy and at its new path under the policy the move leaves (new defaults, the
+    rewritten overlay). Visibility, `local_only`, the folder ceiling and the federation scope are compared; any
+    loosening defers the move. The overlay rewrite never copies a widening entry (a federation ceiling, a
+    visibility default that isn't private) into a private space, and a glob over the v1 people or organization
+    folder also covers the role-note folders. A note that became more private is reported. With R1's space
+    defaults, the `svj-*` notes stay private.
 11. **Seeds, README, record.** Create missing v2 folders, `reports/`, the README; write `spaces:` if missing;
     append `layout-v2` to `plugin.applied_migrations` with the comment-keeping writer (`bootstrap.py:1132`).
 12. **The report** (4.11), written before the second commit so it's part of it.
@@ -334,7 +349,8 @@ Registry rows are keyed by the slug of their link target, else by the normalised
 are unioned. On a same-key clash, the row from the side holding the series' newest dated file wins; the
 report names the slug and the blob SHA of the losing registry, never row text (rows can carry attendees).
 Rows are reduced to slug, space and match pattern (3.3); anything else in a row moves to the series' home
-file. The merged registry is a `git mv` of the larger registry plus an edit.
+file. The merged registry is a `git mv` of the larger registry plus an edit, and it is private when either
+source was (the strictest label, as in the role fold).
 
 ### 4.8 Merge bases, render history and brain snapshots
 
@@ -357,11 +373,14 @@ care and its base is pruned, the file is written fresh, and the old one stays be
 ### 4.9 Failure and recovery
 
 - **Before commit 1:** reverse the journal's renames, restore the `pre/` state, delete the journal, defer with
-  the step and the error. Never `git reset --hard`: the session lock doesn't cover the app's own git writes
+  the step and the error. A rename is never reversed over a file a run on the old engine wrote at the v1 path
+  meanwhile: that file stays, the moved copy goes to `.scout-state/migrations/layout-v2-recovered/`, and doctor
+  names it. If the index can't be reset (`index.lock`), the journal stays and the move reads as interrupted. Never `git reset --hard`: the session lock doesn't cover the app's own git writes
   (`apps/macos/Scout/PerFileItems/PerFileItemWriter.swift:133`,
   `KnowledgeBase/KnowledgeBaseFileWriter.swift:218-281`), Obsidian or an interactive session, and a reset
   would destroy their edits.
-- **Between the commits:** finish forward. The renames are committed and the content step is repeatable.
+- **Between the commits:** finish forward. The renames are committed and the content step is repeatable. A
+  crash after commit 2 only finishes the cleanup; it never makes a third commit.
 - **A crash:** the next upgrade or `scoutctl bootstrap doctor` finds the journal. The compatibility links keep
   the heartbeat alive, so self-update can retry. While the journal exists, the tick, the heartbeat and trigger
   runs skip with reason `layout move in progress`.
@@ -378,7 +397,10 @@ Part 2.
 What it rewrites:
 
 1. Literal paths, everywhere a file is rewritten: `<vault abs>/<old>`, `$SCOUT_DIR/<old>`, `${SCOUT_DIR}/<old>`,
-   `$SCOUT_DATA_DIR/<old>`, `{{SCOUT_DIR}}/<old>`, and vault-relative `<old>` at a token boundary.
+   `$SCOUT_DATA_DIR/<old>`, `{{SCOUT_DIR}}/<old>`, and vault-relative `<old>` at a token boundary. In note text
+   a bare vault-relative path is rewritten only when it starts with `knowledge-base/` or names a file or folder
+   this vault moves: a bare `scripts/run-local-dev.sh` or "hooks/scripts" in a note is often another
+   repository's (review of 2026-12-11, finding 2).
 2. In current files only, wikilinks and Markdown links in vault-relative or KB-relative form, with `.md`,
    `|alias` and `#heading` kept: `[[projects/x/x]]` becomes `[[work/projects/x/x]]`.
 3. Bare brain-skill names (`SKILL.md`) only inside the brain skills and the vault's own scripts and runners.
@@ -413,9 +435,11 @@ is wrong after the move. The stage scans moved scripts for `dirname`, `parent.pa
 
 `reports/YYYY-MM-DD-layout-v2.md`, in commit 2. It holds file and folder names, counts and blob SHAs only,
 never note content. Sections: summary and the refs; files per space and the unregistered-prefix hint;
-meetings clashes; identity notes written; references that won't resolve; config globs rewritten or left;
-scripts to check by hand; notes that became more private; other work trees; unknown root entries; kb lint
-leftovers after the move; next step (the space review). A fenced JSON appendix holds the full move list.
+meetings clashes; identity notes written; meetings registry clashes (each slug and the registry its losing row
+was in); config globs left as written; scripts to check by hand; files that may still call old paths; notes
+that became more private; other work trees; unknown root entries; next step (the space review). The full move
+list goes to `.scout-logs/YYYY-MM-DD-layout-v2-moves.json`, not into the commit (820 KB on a 3.8k-file vault).
+An unresolved-link check and a kb lint pass after the move are not part of the report yet.
 
 ### 4.12 What each update path does
 
@@ -727,3 +751,12 @@ their own lint, freshness and search class and a `type`, and the registry keeps 
 Left for Feature 5 (OKF): 631 of 739 KB Markdown files have no `type` today, and the index files are named
 `projects.md`, `topics.md` and `meetings.md`, not `index.md`. If OKF wants `index.md` per folder, that is its
 own rename pass.
+
+### 11.1 Review of the implementation (Jordan, 2026-12-11)
+
+Jordan ran the move on a clone of his vault and reviewed `de-scout-next` on #1002. Each finding was reproduced
+on a synthetic vault (`plugin/engine/tests/unit/test_layout_review_2026_12_11.py`, every test failing before
+its fix) and fixed in the sections above: label parity widened (4.5 step 10, 4.7), note prose scoped (4.10),
+the first self-update (4.3), recovery (4.9), link removal (4.5 step 5) and the report (4.11). Of the smaller
+items, `installed_plugins.json` missing still passes precondition 6 (no plugin is installed); a file that is
+there but unreadable now defers.

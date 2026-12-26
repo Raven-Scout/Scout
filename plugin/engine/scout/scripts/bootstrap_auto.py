@@ -7,6 +7,8 @@ decodes ``result_dict`` and never parses the human text.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -171,6 +173,32 @@ def _migration_json(result: object) -> dict[str, Any] | None:
     return migration.to_json() if migration is not None and hasattr(migration, "to_json") else None
 
 
+# Set by every self-update that knows the ``deferred`` action (this engine on). An unknown environment variable is
+# harmless to any engine, so a caller may always set it.
+DEFERRAL_OK_ENV = "SCOUT_BOOTSTRAP_DEFERRAL_OK"
+# What a self-update from before layout v2 reads as "the vault lock is busy, retry later" (``_LOCK_BUSY_MARK`` in
+# its self_update_run.py, the same text since 0.18.0): its only non-failure outcome of the vault step.
+LOCK_BUSY_COMPAT_MARK = "held by live PID"
+
+
+def older_self_update_caller(env: Mapping[str, str]) -> bool:
+    """The caller is a heartbeat-started self-update from before layout v2 (review of 2026-12-11, finding 3).
+
+    The first self-update into layout v2 runs the old engine's own code, which has no ``deferred`` branch: it
+    records a deferral as applied (doctor yellow) or as a failure (doctor red, a release given up after three).
+    The heartbeat exports ``SCOUTCTL_BIN`` to it; a self-update that knows ``deferred`` sets
+    :data:`DEFERRAL_OK_ENV`. Scout.app, ``/scout-update`` and a shell don't run under the heartbeat.
+    """
+    return bool(env.get("SCOUTCTL_BIN")) and env.get(DEFERRAL_OK_ENV) != "1"
+
+
+def _compat_deferral_error(reason: str) -> str:
+    return (
+        f"layout move deferred: {reason} (reported to an older self-update as a busy vault lock, "
+        f"{LOCK_BUSY_COMPAT_MARK}: none, so it retries instead of counting a failure)"
+    )
+
+
 def run(cfg: BootstrapConfig, *, plan: Plan | None = None, dry_run: bool = False) -> tuple[dict[str, Any], int]:
     """Dispatch ``plan`` (detected here when None) and return ``(result_dict, exit_code)``.
 
@@ -198,8 +226,14 @@ def run(cfg: BootstrapConfig, *, plan: Plan | None = None, dry_run: bool = False
             res = upgrade(cfg)
     except LayoutDeferred as e:
         # Before RuntimeError (its base): nothing was rendered, and a later upgrade retries the move.
-        out = result_dict(action=AutoAction.DEFERRED, result=None, error=e.reason, **common)
-        out["migration"] = e.outcome.to_json() if hasattr(e.outcome, "to_json") else None
+        migration = e.outcome.to_json() if hasattr(e.outcome, "to_json") else None
+        if older_self_update_caller(os.environ):
+            out = result_dict(
+                action=AutoAction.REFUSED, result=None, error=_compat_deferral_error(e.reason), mutated=False, **common
+            )
+        else:
+            out = result_dict(action=AutoAction.DEFERRED, result=None, error=e.reason, **common)
+        out["migration"] = migration
         return out, 0
     except (FileExistsError, FileNotFoundError, LockBusyError) as e:
         # Before RuntimeError/OSError: FileExistsError and FileNotFoundError

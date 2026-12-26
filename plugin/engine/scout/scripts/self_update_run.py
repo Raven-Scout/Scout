@@ -344,6 +344,8 @@ def _venv(att: _Attempt, root: Path) -> Path:
 def _vault_env(vault: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "SCOUT_VENV_DIR"}
     env["SCOUT_DATA_DIR"] = str(vault)
+    # This self-update reads a layout deferral as `deferred` (bootstrap_auto.older_self_update_caller).
+    env["SCOUT_BOOTSTRAP_DEFERRAL_OK"] = "1"
     return env
 
 

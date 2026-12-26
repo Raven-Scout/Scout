@@ -262,6 +262,14 @@ def _check_layout(*, vault: Path, home: Path | None = None) -> tuple[list[str], 
             "it is finished. Fix: `scoutctl bootstrap upgrade` (or /scout-update) recovers it"
         )
         return errors, warnings
+    parked = layout_migrate.recovered_copies(vault)
+    if parked:
+        warnings.append(
+            f"an interrupted layout move was reversed while runs kept writing: {count(len(parked), 'file')} "
+            f"a run wrote at an old path {were(len(parked))} kept, and the moved copies are in "
+            f"{_layout.RECOVERED_DIR}/ (first: {parked[0]}). "
+            "Merge what you need, then delete that folder"
+        )
     version = _layout.layout_version(vault)
     if version < 2:
         deferred = layout_migrate.deferral(vault)
@@ -277,10 +285,13 @@ def _check_layout(*, vault: Path, home: Path | None = None) -> tuple[list[str], 
         shown = ", ".join(unknown[:5]) + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else "")
         warnings.append(f"unknown files in the vault root: {shown}. Scout never moves them; reports go to reports/")
     links = layout_migrate.compat_links_present(vault)
+    users = layout_migrate.jobs_naming_v1(vault) if links else []
     if links:
         warnings.append(
-            f"layout v2 compatibility links still in the vault root ({', '.join(links)}); the next upgrade removes "
-            "them once the jobs, pointer, git hook and installed plugin are on layout v2 paths"
+            f"layout v2 compatibility links still in the vault root ({', '.join(links)}); an upgrade removes them "
+            "once no LaunchAgent, crontab line, engine pointer or git hook names an old path and the installed "
+            "plugin is on layout v2. Anything else that calls an old path (a CLAUDE.md, an alias) stops working then"
+            + (f". Still naming one: {', '.join(users)}" if users else "")
         )
     real = [n for n in layout_migrate.BRAIN_FILES if (vault / n).is_file() and not (vault / n).is_symlink()]
     if real:

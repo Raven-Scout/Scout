@@ -31,10 +31,46 @@ def test_idempotent(kind: str) -> None:
 
 def test_boundaries() -> None:
     text = "repo/scripts/x my-scripts/y scripts-old/z scripts and hooks words; ./scripts/a; `scripts/b`"
-    out = rewrite(text, REFS, kind="note")
+    out = rewrite(text, REFS, kind="note", known_paths=["scripts", "scripts/a", "scripts/b"])
     assert (
         out == "repo/scripts/x my-scripts/y scripts-old/z scripts and hooks words; ./scout/scripts/a; `scout/scripts/b`"
     )
+    # in a script, every bare path is the vault's
+    assert rewrite("./scripts/a `scripts/b`", REFS, kind="script") == "./scout/scripts/a `scout/scripts/b`"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "In the other repo run `scripts/run-local-dev.sh` first.",
+        "the bash hooks/scripts were renamed",
+        "cd ~/code/api && ./scripts/build.sh",
+        "see example-org/api: meetings/2026.md",
+    ],
+)
+def test_note_prose_keeps_paths_this_vault_does_not_move(text: str) -> None:
+    """Review of 2026-12-11, finding 2: a bare system path in a note is rewritten only when the vault moves it."""
+    known = [
+        "scripts",
+        "scripts/scoutctl",
+        "hooks",
+        "hooks/kb-pre-filter.sh",
+        "meetings",
+        "meetings/s",
+        "meetings/s/s.md",
+    ]
+    assert rewrite(text, REFS, kind="note", known_paths=known) == text
+    assert (
+        rewrite("run `scripts/scoutctl kb`", REFS, kind="note", known_paths=known) == "run `scout/scripts/scoutctl kb`"
+    )
+    assert rewrite("$SCOUT_DIR/scripts/x.sh", REFS, kind="note") == "$SCOUT_DIR/scout/scripts/x.sh"
+
+
+def test_a_link_to_the_new_registry_is_not_a_folder_link() -> None:
+    """Review of 2026-12-11 (the empty third commit): a second content pass turned [[meetings]] into
+    [[work/meetings]], because a link to the folder's own name was mapped like a link into it."""
+    refs = [*REFS, Ref("knowledge-base/meetings", "knowledge-base/{space}/meetings", True)]
+    assert rewrite("- [[meetings]]", refs, kind="note", space="work") == "- [[meetings]]"
 
 
 def test_vault_prefixes() -> None:

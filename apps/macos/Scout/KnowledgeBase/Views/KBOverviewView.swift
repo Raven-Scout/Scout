@@ -38,12 +38,13 @@ struct KBOverviewView: View {
         [Pane.map, .health].filter { $0 != pane }
     }
 
-    /// Canonical hub notes, in display order. Each is looked for at the path
-    /// the layout gives it; when it isn't there (layout v1, a moved hub) it
-    /// resolves by its note stem through the wikilink index. The path comes
-    /// first because on layout v2 a stem isn't unique: every space has a
-    /// `projects.md`, and the stem resolves to whichever the tree lists last.
-    /// Hubs that resolve to nothing on disk are hidden.
+    /// Canonical hub notes, in display order. On layout v2 each is looked for
+    /// at the path the layout gives it first, because a stem isn't unique
+    /// there: every space has a `projects.md`, and the stem resolves to
+    /// whichever the tree lists last. On layout v1 the stem comes first, as
+    /// it always did, so a moved hub keeps its link (review of 2026-12-10).
+    /// Either way the other lookup is the fallback. Hubs that resolve to
+    /// nothing on disk are hidden.
     nonisolated static let quickLinks: [(stem: String, path: String, label: String, icon: String)] = [
         ("people",          VaultLayout.peopleIndex,               "People",   "person.2"),
         ("projects",        VaultLayout.defaultProjectsIndex,      "Projects", "folder"),
@@ -54,18 +55,19 @@ struct KBOverviewView: View {
     /// The hubs that exist, each with the path its link opens. `present` is
     /// every file in the tree; `resolve` is the wikilink index.
     nonisolated static func presentQuickLinks(
-        present: Set<String>, resolve: (String) -> String?
+        present: Set<String>, v2: Bool = true, resolve: (String) -> String?
     ) -> [(path: String, label: String, icon: String)] {
         quickLinks.compactMap { ql in
-            if present.contains(ql.path) { return (ql.path, ql.label, ql.icon) }
-            if let resolved = resolve(ql.stem), present.contains(resolved) { return (resolved, ql.label, ql.icon) }
-            return nil
+            let byPath: String? = present.contains(ql.path) ? ql.path : nil
+            let byStem: String? = resolve(ql.stem).flatMap { present.contains($0) ? $0 : nil }
+            guard let found = v2 ? (byPath ?? byStem) : (byStem ?? byPath) else { return nil }
+            return (found, ql.label, ql.icon)
         }
     }
 
     private func presentQuickLinks() -> [(path: String, label: String, icon: String)] {
         Self.presentQuickLinks(present: Set(service.tree.flatMap(\.allFiles).map(\.relativePath)),
-                               resolve: service.resolveWikilink)
+                               v2: service.isV2, resolve: service.resolveWikilink)
     }
 
     var body: some View {

@@ -164,8 +164,10 @@ def test_installed_plugins_are_read_from_the_registry(tmp_path: Path) -> None:
                        "other@m": [{"installPath": str(old)}], "scout@x": {"bad": 1}}}  # fmt: skip
     (cfg / "plugins" / "installed_plugins.json").write_text(json.dumps(reg))
     assert layout_migrate.installed_old_plugins({"CLAUDE_CONFIG_DIR": str(cfg)}) == ("scout@m 0.18.1",)
+    # There but not JSON: an old plugin can't be ruled out, so the move waits (review of 2026-12-11).
     (cfg / "plugins" / "installed_plugins.json").write_text("{not json")
-    assert layout_migrate.installed_old_plugins({"CLAUDE_CONFIG_DIR": str(cfg)}) == ()
+    unreadable = ("an unreadable installed_plugins.json",)
+    assert layout_migrate.installed_old_plugins({"CLAUDE_CONFIG_DIR": str(cfg)}) == unreadable
 
 
 # ---- helpers ----------------------------------------------------------------------------------------------

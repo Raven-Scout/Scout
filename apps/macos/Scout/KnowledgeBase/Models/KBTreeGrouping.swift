@@ -11,8 +11,11 @@ import Foundation
 /// On layout v2 the top of the knowledge base holds one folder per space
 /// (`work/`, `personal/`), and a space holds the knowledge folders. The
 /// spaces come first, the default one leading, then the Scout-wide people
-/// and organizations. `spaces` is what `VaultLayout.spaces(of:)` found on
-/// disk, lowercased; it is empty on layout v1, where nothing here changes.
+/// and organizations. `spaces` is what `VaultLayout.spaces(of:)` found,
+/// lowercased; it is empty on layout v1, where nothing here changes. `v2`
+/// says the vault is on layout v2: a fresh v2 vault can have no space folder
+/// yet and is still v2 (nil: v2 when there are spaces, for callers that only
+/// have those).
 nonisolated enum KBTreeGrouping {
     /// The folders shown first, in this order.
     static let knowledgeOrder: [KBEntityGroup] = [.projects, .people, .topics, .sources, .personal]
@@ -26,8 +29,8 @@ nonisolated enum KBTreeGrouping {
     /// Scout-wide indexes and queues, the ontology and the Lab's pages.
     static let scoutWideTitle = "Indexes and queues"
 
-    static func recordsTitle(spaces: Set<String>) -> String {
-        spaces.isEmpty ? recordsTitle : scoutWideTitle
+    static func recordsTitle(spaces: Set<String>, v2: Bool? = nil) -> String {
+        (v2 ?? !spaces.isEmpty) ? scoutWideTitle : recordsTitle
     }
 
     /// The knowledge group a top-level folder belongs to, or nil when it
@@ -47,10 +50,10 @@ nonisolated enum KBTreeGrouping {
     /// nil when it goes in the closed group. Spaces lead (the default one
     /// first), then the knowledge folders in `knowledgeOrder`; on layout v2
     /// the Scout-wide organizations follow the people.
-    static func order(ofFolder relativePath: String, spaces: Set<String>) -> Int? {
+    static func order(ofFolder relativePath: String, spaces: Set<String>, v2: Bool? = nil) -> Int? {
         let name = (relativePath as NSString).lastPathComponent.lowercased()
         if spaces.contains(name) { return name == VaultLayout.defaultSpace ? 0 : 1 }
-        if !spaces.isEmpty, name == "organizations" { return 12 }
+        if v2 ?? !spaces.isEmpty, name == "organizations" { return 12 }
         guard let group = knowledgeGroup(ofFolder: relativePath), let i = knowledgeOrder.firstIndex(of: group) else {
             return nil
         }
@@ -63,11 +66,11 @@ nonisolated enum KBTreeGrouping {
     /// The tree as the page draws it. A tree with none of the knowledge
     /// folders has nothing to tell apart, so it is drawn as it is, and the
     /// records group is left out when nothing would go in it.
-    static func grouped(_ tree: [KBNode], spaces: Set<String> = []) -> [KBNode] {
+    static func grouped(_ tree: [KBNode], spaces: Set<String> = [], v2: Bool? = nil) -> [KBNode] {
         var knowledge: [(order: Int, node: KBNode)] = []
         var rest: [KBNode] = []
         for node in tree {
-            if node.isDirectory, let order = order(ofFolder: node.relativePath, spaces: spaces) {
+            if node.isDirectory, let order = order(ofFolder: node.relativePath, spaces: spaces, v2: v2) {
                 knowledge.append((order, node))
             } else {
                 rest.append(node)
@@ -93,18 +96,18 @@ nonisolated enum KBTreeGrouping {
             .map(\.node)
         guard let first = records.first else { return ordered }
         return ordered + [KBNode(kind: .directory, url: first.url.deletingLastPathComponent(),
-                                 relativePath: recordsPath, name: recordsTitle(spaces: spaces), ext: "",
+                                 relativePath: recordsPath, name: recordsTitle(spaces: spaces, v2: v2), ext: "",
                                  children: records)]
     }
 
     /// Whether a note at `path` would go in the records group, by its path
     /// alone: the answer for a note the tree hasn't picked up yet.
-    static func isRecord(_ path: String, spaces: Set<String> = []) -> Bool {
+    static func isRecord(_ path: String, spaces: Set<String> = [], v2: Bool? = nil) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
         guard parts.count >= 2 else { return false }
         // A loose note at the top of the knowledge base.
         if parts.count == 2 { return true }
-        return order(ofFolder: "\(parts[0])/\(parts[1])", spaces: spaces) == nil
+        return order(ofFolder: "\(parts[0])/\(parts[1])", spaces: spaces, v2: v2) == nil
     }
 
     /// Whether the row `node` holds `path` in a way its own path doesn't
@@ -118,16 +121,16 @@ nonisolated enum KBTreeGrouping {
     /// The rows to open so the note at `path` is drawn: every folder on its
     /// path, and whatever else holds it in the tree as drawn (the records
     /// group, or the folder an index page is listed in).
-    static func rowsToOpen(for path: String, in tree: [KBNode], spaces: Set<String> = []) -> Set<String> {
+    static func rowsToOpen(for path: String, in tree: [KBNode], spaces: Set<String> = [], v2: Bool? = nil) -> Set<String> {
         let parts = path.components(separatedBy: "/")
         var rows = Set<String>()
         if parts.count > 1 {
             for i in 1..<parts.count { rows.insert(parts[0..<i].joined(separator: "/")) }
         }
-        let holding = KBTreeKeyboard.ancestors(of: path, in: grouped(tree, spaces: spaces))
+        let holding = KBTreeKeyboard.ancestors(of: path, in: grouped(tree, spaces: spaces, v2: v2))
         rows.formUnion(holding)
         // A note the tree doesn't hold yet (just created) is placed by its path.
-        if holding.isEmpty, isRecord(path, spaces: spaces) { rows.insert(recordsPath) }
+        if holding.isEmpty, isRecord(path, spaces: spaces, v2: v2) { rows.insert(recordsPath) }
         return rows
     }
 }

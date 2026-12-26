@@ -1,0 +1,1 @@
+- **Compatibility links after the layout v2 move.** They now stay until no LaunchAgent, crontab line, engine pointer or git hook names an old path, not only Scout's own jobs. Scout can't see a `CLAUDE.md` or an alias that calls `<vault>/scripts/scoutctl`: the move report and `scoutctl bootstrap doctor` list the root files that do, and those stop working when the links go.

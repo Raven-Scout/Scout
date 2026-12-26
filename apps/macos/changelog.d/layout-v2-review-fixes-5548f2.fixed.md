@@ -1,0 +1,3 @@
+- **A layout v2 vault with no space folder yet is grouped as v2** (`Scout/KnowledgeBase/Models/KBTreeGrouping.swift`). The Knowledge Base tree decided the layout from the space folders it found, so a fresh v2 vault showed the v1 "Scout's records" group. It now asks for the layout version.
+- **Only registered spaces count as spaces** (`Scout/Shell/VaultLayout.swift`). A folder such as `knowledge-base/archive/projects/` was taken for a space. The app now reads the `spaces:` list in `scout-config.yaml` and falls back to the folders on disk only when it can't read that list.
+- **On a layout v1 vault the overview's hub links find a moved hub by its name first, as before.**
