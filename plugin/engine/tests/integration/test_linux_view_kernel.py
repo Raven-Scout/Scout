@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -318,9 +319,15 @@ def test_a_runs_own_scoutctl_never_takes_its_session_lock(world: World) -> None:
     marker = lock.with_name(f"{lock.name}.run")
     lock.write_text(f"{runner.pid}\n")
     marker.write_text(f"{runner.pid} consolidation\n")
+    minute_ago = time.time() - 60  # a run takes the lock well before its view starts
+    os.utime(lock, (minute_ago, minute_ago))
+    (world.vault / "scout-config.yaml").write_text("user:\n  name: Alex\n")
     try:
         scoutctl = f'"{world.scoutctl}"'
-        world.sh(f"{scoutctl} phases apply-local; {scoutctl} action-items fit --apply; true")
+        rules = world.sh(f"timeout 30 {scoutctl} phases apply-local")  # the run's own: it never waits for the lock
+        assert rules.returncode in (0, 1) and ".md" in rules.stdout, (rules.returncode, rules.stdout, rules.stderr)
+        fitted = world.sh(f"{scoutctl} action-items fit --apply")
+        assert "no daily file" in fitted.stdout + fitted.stderr, (fitted.stdout, fitted.stderr)
         assert lock.read_text() == f"{runner.pid}\n" and marker.exists()
         code = (
             "from pathlib import Path; from scout.scripts import bootstrap_lock as b; "

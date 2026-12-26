@@ -820,14 +820,11 @@ def _started_by_the_run(vault: Path, lock: Path) -> bool:
 
     from scout.kb.live_run import _ancestry, _marker, lock_holder, process_table, run_without_ps
     from scout.kb.reader import is_scheduled
-    from scout.sandbox.backend import in_linux_view
 
     holder = lock_holder(vault)
     if holder is None or _marker(vault)[0] != holder:
         return False
     try:
-        if in_linux_view():
-            raise OSError("ps shows only this view's processes")
         table = process_table()
     except (OSError, subprocess.SubprocessError, ValueError):
         # The lock-age check needs ps, so it can't run here. A reused PID is a negligible risk on this
