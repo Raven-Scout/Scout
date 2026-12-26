@@ -1,0 +1,530 @@
+"""``scoutctl kb undo``: take back what one or more saves did to the notes, and keep every later edit.
+
+A save is a commit of the vault, as ``scoutctl kb delta`` lists them. The owner names one save, or several (the app
+groups the saves of one run), and may narrow the undo to some notes with ``--note``. Only files under
+``knowledge-base/`` are undone: a run's logs, action items and brain files saved in the same commit stay.
+
+The merge is the one ``scoutctl changes`` undoes a run's own changes with (:mod:`scout.changes.actions`): a positional
+3-way merge per file, so lines edited elsewhere in the note since stay, and an edit to the same lines refuses. On top
+of it, this module:
+
+- **joins the saves of one note.** Saves that follow each other directly on a note are undone as one step, from
+  the newest one's version to the version before the oldest. Saves with someone else's edit between them are undone
+  one after the other, newest first. Nothing is written until every step is worked out;
+- **is all or nothing.** A note that can't be undone (:data:`WHY`) refuses the whole call, and the answer says which
+  notes and why, so the owner can leave them out. A note already back as it was is only reported;
+- **never opens a note up.** Undoing the save that made a note private, or moved it to a private folder, would let
+  more readers see it, so that is refused (:func:`_opens`);
+- **is one commit** through ``scripts/git-safe-commit.sh``, made while holding the vault's session lock, so it can't
+  land in the middle of a run. If no commit lands, the files are put back. The undo is itself a save: undo it to get
+  the change back.
+
+It is the owner's: a scheduled run, or any other reader, is refused. The commit subject names no note.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from scout import delegate_apply as da
+from scout.changes import actions
+from scout.changes.actions import _ABSENT, ActionRefused, _Entries, _Op, _State, _Step
+from scout.plural import count
+from scout.repo_sync import RepoSyncError, headless_gate
+
+if TYPE_CHECKING:
+    from scout.kb.privacy import Label
+
+SCHEMA_VERSION = 1
+SCOPE = "knowledge-base/"
+SUBJECT_PREFIX = "undo: "  # the app reads it as the owner's own undo (KBChangeSource)
+MAX_COMMITS = 200
+MAX_DIFF_LINES = 400  # per note, in the answer
+_SHA = re.compile(r"[0-9a-f]{7,64}")
+
+# Why a note can't be undone: the code, and the sentence the CLI prints and the app shows.
+WHY = {
+    "edited-since": "The same lines were edited again after this save, or the note was moved or removed.",
+    "unsaved-edits": "The note has edits that aren't saved to the vault's history yet.",
+    "would-open-up": "Undoing this would let more readers see the note. Change its privacy by hand first.",
+    "moved-across": "This save moved the file in or out of the knowledge base.",
+    "not-a-plain-file": "It is a link or something else than a plain file.",
+    "unreadable": "The vault's history of this note can't be read.",
+}
+
+
+@dataclass
+class FileUndo:
+    """What the undo does to one file. ``path`` is where the file ends up; ``old_path`` where it is now, when the
+    undo moves it."""
+
+    path: str
+    action: str  # restored (a deleted file is back) | removed (an added file goes) | moved | edited
+    old_path: str | None = None
+    added: int = 0
+    removed: int = 0
+    diff: str | None = None  # None: not text
+    diff_cut: bool = False
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "old_path": self.old_path,
+            "action": self.action,
+            "added": self.added,
+            "removed": self.removed,
+            "diff": self.diff,
+            "diff_cut": self.diff_cut,
+        }
+
+
+@dataclass
+class Undo:
+    """An undo worked out against the working tree. With ``refused`` rows nothing may be written."""
+
+    commits: list[str]
+    files: list[FileUndo] = field(default_factory=list)
+    already: list[str] = field(default_factory=list)
+    refused: list[tuple[str, str]] = field(default_factory=list)  # (path, a key of WHY)
+    other_files: int = 0  # files of these saves outside knowledge-base/, which stay as they are
+    commit: str | None = None  # the undo's own commit, once made
+    ops: list[_Op] = field(default_factory=list)
+
+    @property
+    def undone(self) -> bool:
+        return self.commit is not None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "undone": self.undone,
+            "commit": self.commit,
+            "commits": self.commits,
+            "files": [f.to_json() for f in self.files],
+            "already": self.already,
+            "refused": [{"path": p, "reason": why, "message": WHY[why]} for p, why in self.refused],
+            "other_files": self.other_files,
+        }
+
+    def lines(self) -> list[str]:
+        out = []
+        for f in self.files:
+            size = f" (+{f.added} -{f.removed} lines)" if f.action in ("edited", "moved") else ""
+            what = {
+                "restored": f"{f.path}: put back",
+                "removed": f"{f.path}: removed, this save added it",
+                "moved": f"{f.old_path}: moved back to {f.path}{size}",
+                "edited": f"{f.path}: changes taken back{size}",
+            }
+            out.append(what[f.action])
+        out += [f"{p}: already as it was before" for p in self.already]
+        out += [f"{p}: can't be undone. {WHY[why]}" for p, why in self.refused]
+        if self.other_files:
+            out.append(f"{count(self.other_files, 'file')} outside {SCOPE} in these saves: left as they are")
+        return out
+
+
+def _bad(message: str) -> RepoSyncError:
+    return RepoSyncError("bad_arguments", f"refused: {message}")
+
+
+# ----- which saves and notes ---------------------------------------------------------------------
+
+
+def _in_history_order(vault: Path, names: Sequence[str]) -> list[str]:
+    """The full shas of ``names``, each once, newest first as HEAD's history has them. Refused when one isn't a commit
+    id of HEAD's history: never a branch, a search or a range."""
+    if not names:
+        raise _bad("name at least one save (a commit id from `scoutctl kb delta`)")
+    if len(names) > MAX_COMMITS:
+        raise _bad(f"at most {MAX_COMMITS} saves per call")
+    found: set[str] = set()
+    for name in names:
+        full = None
+        if _SHA.fullmatch(name):
+            full = actions._git(vault, "rev-parse", "-q", "--verify", "--end-of-options", f"{name}^{{commit}}")
+        sha = (full or "").strip()
+        if not sha or not sha.startswith(name):  # a branch may be named like an id: git prefers the name
+            raise _bad(f"{name!r} isn't the id of a save in this vault")
+        if actions._git(vault, "merge-base", "--is-ancestor", sha, "HEAD") is None:
+            raise _bad(f"{name} isn't in the history of the vault's current branch")
+        found.add(sha)
+    if len(found) == 1:
+        return list(found)
+    history = (actions._git(vault, "rev-list", "--topo-order", "HEAD", "--") or "").split()
+    shas = [sha for sha in history if sha in found]
+    if set(shas) != found:
+        raise RepoSyncError("git_unreadable", "refused: the vault's history can't be read right now")
+    return shas
+
+
+def _note_arg(vault: Path, name: str) -> str:
+    """A ``--note`` as a vault-relative path under ``knowledge-base/``. The file may be gone, so it isn't looked up."""
+    path = Path(name)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(vault)
+        except ValueError:
+            raise _bad(f"--note {name}: not in this vault") from None
+    rel = path.as_posix()
+    if not rel.startswith(SCOPE) or ".." in path.parts:
+        raise _bad(f"--note {name}: only files under {SCOPE} can be undone")
+    return rel
+
+
+# ----- one step per note -------------------------------------------------------------------------
+
+
+class _Collected:
+    """The steps of every save, newest first, joined where one save follows another directly on the same file."""
+
+    def __init__(self) -> None:
+        self.steps: list[_Step] = []
+
+    def add(self, older: _Step) -> None:
+        for i in range(len(self.steps) - 1, -1, -1):
+            step = self.steps[i]
+            if step.write == older.read and step.before == older.after:
+                self.steps[i] = _Step(step.read, older.write, older.before, step.after)
+                return
+            if {step.read, step.write} & {older.read, older.write}:
+                break  # another version stood there in between: undone after that step, never joined past it
+        self.steps.append(older)
+
+
+def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
+    """Every step to undo, in the order to undo them. ``notes`` limits it to those files, followed back through the
+    renames these saves made; one that none of them touched is refused."""
+    wanted = set(notes)
+    seen: set[str] = set()
+    others: set[str] = set()
+    across: list[str] = []
+    collected = _Collected()
+
+    def pick(entries: _Entries) -> list[str]:
+        out: list[str] = []
+        for _status, sides in entries:
+            inside = [p for p in sides if p.startswith(SCOPE)]
+            if not inside:
+                others.update(sides)
+                continue
+            if notes and not wanted & set(sides):
+                continue
+            seen.update(sides)
+            wanted.update(sides)
+            if len(inside) != len(sides):
+                across.append(inside[0])
+                continue
+            out += sides
+        return sorted(set(out))
+
+    for sha in undo.commits:
+        picked: list[str] = []
+
+        def noted(entries: _Entries, into: list[str] = picked) -> list[str]:
+            into += pick(entries)
+            return into
+
+        plan = actions._plan(vault, sha, noted)
+        if isinstance(plan, str):
+            if plan == "root-commit":
+                raise RepoSyncError(
+                    "first_save", f"refused: {sha[:12]} is the first save in the vault's history; undo it by hand"
+                )
+            if picked:
+                undo.refused += [(p, "unreadable") for p in picked]
+            elif actions.name_status(vault, sha) is None:
+                raise RepoSyncError("git_unreadable", f"refused: the save {sha[:12]} can't be read")
+            continue
+        for step in plan.steps:
+            collected.add(step)
+    undo.refused += [(p, "moved-across") for p in across]
+    undo.other_files = len(others)
+    missing = [n for n in notes if n not in seen]
+    if missing:
+        raise _bad(f"--note {missing[0]}: not changed by {'this save' if len(undo.commits) == 1 else 'these saves'}")
+    return collected.steps
+
+
+# ----- working it out ----------------------------------------------------------------------------
+
+
+class _Tree:
+    """The working tree with the steps worked out so far applied, and nothing written."""
+
+    def __init__(self, vault: Path) -> None:
+        self.vault = vault
+        self.first: dict[str, _State] = {}
+        self.now: dict[str, _State] = {}
+
+    def read(self, rel: str) -> _State:
+        if rel not in self.now:
+            self.first[rel] = self.now[rel] = actions._current(self.vault / rel)
+        return self.now[rel]
+
+    def apply(self, ops: Sequence[_Op]) -> bool:
+        """Whether every op still fits; none is applied when one doesn't."""
+        if any(self.read(op.path) != op.expect for op in ops):
+            return False
+        for op in ops:
+            self.now[op.path] = _ABSENT if op.data is None else ("file", op.data, op.mode)
+        return True
+
+    def ops(self) -> list[_Op]:
+        """One write per path whose content differs from what is on disk."""
+        out = []
+        for rel in sorted(self.now):
+            kind, data, bits = self.now[rel]
+            if self.now[rel] == self.first[rel]:
+                continue
+            out.append(_Op(rel, data if kind == "file" else None, bits or 0o644, expect=self.first[rel]))
+        return out
+
+
+def _dirty(vault: Path, paths: Sequence[str]) -> set[str] | None:
+    """Those of ``paths`` with uncommitted edits, staged or not; None when git can't say."""
+    raw = actions._git_bytes(
+        vault, "--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--",
+        *paths,
+    )  # fmt: skip
+    return None if raw is None else {rec[3:] for rec in os.fsdecode(raw).split("\0") if len(rec) > 3}
+
+
+def _is_back(vault: Path, step: _Step, tree: _Tree) -> bool:
+    """Whether the file already is as it was before the step's saves, by hand or by an earlier undo."""
+    if step.before is None:
+        return tree.read(step.read)[0] == "absent"
+    if step.read != step.write and tree.read(step.read)[0] != "absent":
+        return False
+    kind, data, _bits = tree.read(step.write)
+    before = actions._blob(vault, step.before)
+    if kind != "file" or before is None:
+        return False
+    if data == before:
+        return True
+    after = actions._blob(vault, step.after)
+    if step.after is None or step.read != step.write or after is None:
+        return False
+    if any(map(actions._binary, (data, before, after))):
+        return False
+    return actions._merge(vault, data, after, before) == data  # edited since, and none of the saves' lines are left
+
+
+def _label_opens(vault: Path, step: _Step, now: _State, then: _State) -> bool:
+    """Whether the undone file would be readable by someone its present version isn't."""
+    from scout.kb.privacy import classify, decode_head, load_policy
+
+    if now[0] != "file" or then[0] != "file":
+        return False
+    policy = load_policy(vault)
+
+    def label(rel: str, data: bytes) -> Label:
+        return classify(rel, decode_head(data) if rel.lower().endswith(".md") else None, policy)
+
+    return _opens(label(step.read, now[1]), label(step.write, then[1]))
+
+
+def _opens(before: Label, after: Label) -> bool:
+    """Whether ``after`` admits a reader ``before`` didn't, by any field :func:`scout.kb.privacy.visible_to` or
+    sharing reads."""
+    from scout.kb.privacy import scope_widens
+
+    if before.visibility == "private" and after.visibility != "private":
+        return True
+    if any(
+        getattr(before, held) and not getattr(after, held)
+        for held in ("local_only", "shared_source", "delegate_source", "unaccepted")
+    ):
+        return True
+    if before.delegate_scope is not None and (
+        after.delegate_scope is None or set(after.delegate_scope) - set(before.delegate_scope)
+    ):
+        return True
+    return scope_widens(before.federation_scope, after.federation_scope) or scope_widens(
+        before.federation_scope_declared, after.federation_scope_declared
+    )
+
+
+def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
+    paths = sorted({p for s in steps for p in (s.read, s.write)})
+    if not paths:
+        return
+    dirty = _dirty(vault, paths)
+    if dirty is None:
+        raise RepoSyncError("git_unreadable", "refused: git can't say which notes have unsaved edits")
+    tree = _Tree(vault)
+    stopped: set[str] = set()  # the files of a refused step: an older step on them isn't tried
+    done: list[_Step] = []
+
+    def refuse(step: _Step, why: str) -> None:
+        if step.read not in stopped:
+            undo.refused.append((step.read, why))
+        stopped.update((step.read, step.write))
+
+    for step in steps:
+        ends = {step.read, step.write}
+        if ends & stopped:
+            stopped |= ends
+        elif step.before is None and step.after is None:  # these saves made it and removed it again
+            continue
+        elif not all(actions._inside(vault, p) for p in ends):
+            refuse(step, "not-a-plain-file")
+        elif ends & dirty:
+            refuse(step, "unsaved-edits")
+        elif step.after is not None and step.after.mode == actions._LINK_MODE:
+            refuse(step, "not-a-plain-file")
+        elif step.before == step.after and step.read == step.write:
+            undo.already.append(step.write)
+        elif _is_back(vault, step, tree):
+            undo.already.append(step.write if step.before is not None else step.read)
+        else:
+            was, saved = tree.read(step.read), dict(tree.now)
+            ops = actions._undo_step(vault, step, tree.read)
+            if isinstance(ops, str):
+                refuse(step, "unreadable" if ops == "git-unreadable" else "edited-since")
+            elif not tree.apply(ops):
+                refuse(step, "edited-since")
+            elif _label_opens(vault, step, was, tree.read(step.write)):
+                tree.now = {rel: saved.get(rel, tree.first[rel]) for rel in tree.now}
+                refuse(step, "would-open-up")
+            else:
+                done.append(step)
+    undo.ops = tree.ops()
+    undo.files = _describe(tree, done)
+    named = {f.path for f in undo.files} | {p for p, _ in undo.refused}
+    undo.already = sorted(set(undo.already) - named)
+    undo.refused.sort()
+
+
+def _describe(tree: _Tree, steps: Sequence[_Step]) -> list[FileUndo]:
+    """What the undo does to each file, for the owner to read before they say yes."""
+    moves: dict[str, str] = {}  # where a file ends up -> where it is now
+    for step in steps:
+        start = moves.pop(step.read, step.read)
+        if step.before is not None and step.after is not None:
+            moves[step.write] = start
+    changed = {rel for rel in tree.now if tree.now[rel] != tree.first[rel]}
+    out = []
+    for new, old in moves.items():
+        if new != old and {new, old} <= changed and tree.now[old][0] == "absent" and tree.first[new][0] == "absent":
+            out.append(_file("moved", new, tree.first[old][1], tree.now[new][1], old))
+            changed -= {new, old}
+    for rel in changed:
+        first, now = tree.first[rel], tree.now[rel]
+        action = "restored" if first[0] == "absent" else "removed" if now[0] == "absent" else "edited"
+        out.append(_file(action, rel, first[1], now[1], None))
+    return sorted(out, key=lambda f: f.path)
+
+
+def _file(action: str, path: str, old: bytes, new: bytes, old_path: str | None) -> FileUndo:
+    row = FileUndo(path, action, old_path)
+    try:
+        if actions._binary(old) or actions._binary(new):
+            return row
+        before, after = old.decode("utf-8"), new.decode("utf-8")
+    except UnicodeDecodeError:
+        return row
+    lines = list(difflib.unified_diff(_rows(before), _rows(after), lineterm=""))[2:]
+    row.added = sum(1 for line in lines if line.startswith("+"))
+    row.removed = sum(1 for line in lines if line.startswith("-"))
+    row.diff_cut = len(lines) > MAX_DIFF_LINES
+    row.diff = "\n".join(lines[:MAX_DIFF_LINES])
+    return row
+
+
+def _rows(text: str) -> list[str]:
+    rows = text.split("\n")
+    if not rows[-1]:
+        return rows[:-1]
+    return [*rows[:-1], f"{rows[-1]}\n\\ No newline at end of file"]
+
+
+def preview(vault: Path, commits: Sequence[str], notes: Sequence[str] = ()) -> Undo:
+    """The undo of ``commits`` (of ``notes`` alone, when given) as the vault is now. Writes nothing."""
+    vault = vault.resolve()
+    if not actions._at_top(vault):
+        raise RepoSyncError("git_unreadable", f"refused: {vault} isn't the top folder of a git repository")
+    undo = Undo(_in_history_order(vault, commits))
+    _work_out(vault, undo, _collect(vault, undo, [_note_arg(vault, n) for n in notes]))
+    return undo
+
+
+# ----- doing it ----------------------------------------------------------------------------------
+
+
+def _message(undo: Undo) -> str:
+    shown = ", ".join(sha[:7] for sha in undo.commits[:3])
+    more = len(undo.commits) - 3
+    saves = f"save{'s' if len(undo.commits) > 1 else ''} {shown}" + (f" and {more} more" if more > 0 else "")
+    return f"{SUBJECT_PREFIX}took back changes to {count(len(undo.files), 'note')} ({saves})"
+
+
+def _commit(vault: Path, undo: Undo, commit: da.Committer) -> str:
+    """Write the undo and commit it. When no commit lands, everything is put back as it was."""
+    head = da._head(vault)
+    paths = [op.path for op in undo.ops]
+    try:
+        actions._write(vault, undo.ops)
+    except ActionRefused as e:
+        raise RepoSyncError(
+            "note_changed", "refused: a note was edited just now; nothing was changed. Look at it, then try again"
+        ) from e
+    except OSError as e:
+        raise RepoSyncError("write_failed", f"refused: the notes can't be written ({e}); nothing was changed") from e
+    try:
+        return commit(vault, _message(undo), paths)
+    except BaseException as e:
+        why = str(e.__cause__ or e) or type(e).__name__  # the commit script's own words
+        if da._head(vault) != head:
+            raise RepoSyncError(
+                "commit_unclear", f"refused: the commit didn't report ({why}); check git log -1 and git status"
+            ) from e
+        da.git(vault, "reset", "-q", "--", *paths, check=False)  # unstage: a run must not commit it as its own
+        try:
+            actions._write(vault, [_reverse(op) for op in undo.ops])
+        except (ActionRefused, OSError) as failed:
+            raise RepoSyncError(
+                "commit_unclear",
+                f"refused: no commit landed ({why}), and the notes couldn't be put back; check git status and git diff",
+            ) from failed
+        raise RepoSyncError("commit_failed", f"refused: no commit landed ({why}); the notes were put back") from e
+
+
+def _reverse(op: _Op) -> _Op:
+    kind, data, bits = op.expect
+    left: _State = _ABSENT if op.data is None else ("file", op.data, op.mode)
+    return _Op(op.path, data if kind == "file" else None, bits or 0o644, expect=left)
+
+
+def undo(
+    vault: Path,
+    commits: Sequence[str],
+    notes: Sequence[str] = (),
+    *,
+    env: Mapping[str, str] | None = None,
+    commit: da.Committer | None = None,
+) -> Undo:
+    """:func:`preview`, then written and committed unless a note was refused or nothing is left to undo."""
+    from scout.repo_research import _git_busy
+
+    headless_gate(os.environ if env is None else env, "Undoing a change to the notes")
+    vault = vault.resolve()
+    with da._session(vault, "kb undo"):
+        if _git_busy(vault):
+            raise RepoSyncError(
+                "git_busy",
+                "refused: the vault is on no branch, or in the middle of a merge, rebase, cherry-pick or revert; "
+                "finish that first. Nothing was changed",
+            )
+        out = preview(vault, commits, notes)
+        if out.ops and not out.refused:
+            actions._sweep(vault, [op.path for op in out.ops], now=dt.datetime.now(dt.UTC))
+            out.commit = _commit(vault, out, commit or da._default_commit)
+    return out
