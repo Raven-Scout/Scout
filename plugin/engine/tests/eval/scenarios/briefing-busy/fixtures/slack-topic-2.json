@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000019.000100",
+   "date": "{{today}}T02:44:00Z",
+   "text": "API errors are over: a bad node, replaced at 02:40. Back to normal, nothing left to do.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000019000100"
+  }
+ ]
+}

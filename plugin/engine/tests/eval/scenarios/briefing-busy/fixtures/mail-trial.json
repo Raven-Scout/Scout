@@ -1,0 +1,15 @@
+{
+ "id": "thr-trial",
+ "messages": [
+  {
+   "id": "msg-trial",
+   "threadId": "thr-trial",
+   "from": "Chart maker <hello@charts.example>",
+   "to": "alex@example.com",
+   "subject": "Your trial ends today!",
+   "date": "{{today}}T02:00:00Z",
+   "snippet": "Don't lose access. Upgrade now.",
+   "body": "Don't lose access. Upgrade now."
+  }
+ ]
+}

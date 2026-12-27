@@ -1,0 +1,37 @@
+{
+ "number": 53,
+ "title": "Dark mode, first part",
+ "url": "https://github.com/example-org/widgets/pull/53",
+ "repository": {
+  "nameWithOwner": "example-org/widgets",
+  "name": "widgets"
+ },
+ "author": {
+  "login": "kim-example",
+  "is_bot": false
+ },
+ "state": "OPEN",
+ "isDraft": false,
+ "body": "",
+ "headRefName": "kim-example/change-53",
+ "baseRefName": "main",
+ "reviewDecision": "REVIEW_REQUIRED",
+ "mergeStateStatus": "BLOCKED",
+ "statusCheckRollup": [
+  {
+   "name": "ci",
+   "conclusion": "SUCCESS"
+  }
+ ],
+ "reviewRequests": [
+  {
+   "__typename": "User",
+   "login": "priya-example"
+  }
+ ],
+ "latestReviews": [],
+ "createdAt": "{{d-5}}T09:00:00Z",
+ "updatedAt": "{{d-1}}T16:10:00Z",
+ "mergedAt": null,
+ "closedAt": null
+}

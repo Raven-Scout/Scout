@@ -1,0 +1,15 @@
+{
+ "id": "thr-invite",
+ "messages": [
+  {
+   "id": "msg-invite",
+   "threadId": "thr-invite",
+   "from": "Priya <priya@example.com>",
+   "to": "alex@example.com",
+   "subject": "Updated invitation: Catalog go/no-go",
+   "date": "{{d-1}}T17:29:00Z",
+   "snippet": "The go/no-go is on {{d+1}} at 14:00 Central European Time (13:00 UTC).",
+   "body": "The go/no-go is on {{d+1}} at 14:00 Central European Time (13:00 UTC)."
+  }
+ ]
+}

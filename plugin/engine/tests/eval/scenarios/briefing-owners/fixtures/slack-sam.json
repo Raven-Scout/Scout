@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456781",
+   "channel_name": "Sam",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000001.000100",
+   "date": "{{today}}T06:50:00Z",
+   "text": "The partner API key leaked into a log file last night. I've removed the log. Can you rotate the key this morning? You're the only admin on that account.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456781/p1700000001000100"
+  }
+ ]
+}

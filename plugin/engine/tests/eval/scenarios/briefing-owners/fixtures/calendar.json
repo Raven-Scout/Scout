@@ -1,0 +1,91 @@
+{
+ "events": [
+  {
+   "id": "evt-planning",
+   "summary": "Platform planning",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{d-1}}T14:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{d-1}}T15:00:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-standup",
+   "summary": "Widgets launch standup",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T09:30:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T09:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-board",
+   "summary": "Review board: queue outage",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{d+1}}T14:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{d+1}}T14:30:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-maint",
+   "summary": "Maintenance window",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{d+2}}T20:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{d+2}}T22:00:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  }
+ ]
+}

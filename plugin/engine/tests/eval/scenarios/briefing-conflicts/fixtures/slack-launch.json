@@ -1,0 +1,75 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456799",
+   "user_name": "Deploy bot",
+   "ts": "1700000011.000100",
+   "date": "{{today}}T05:01:00Z",
+   "text": "widgets-staging deployed, build 5120, all checks green.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000011000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000005.000100",
+   "date": "{{d-1}}T17:30:00Z",
+   "text": "Correction: go/no-go is at 13:00 UTC on {{d+1}}, not 15:00. Invite is updated.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000005000100",
+   "reply_count": 3
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000002.000100",
+   "date": "{{d-1}}T16:05:00Z",
+   "text": "Catalog cutover is on track for {{d+3}}, as planned.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000002000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000003.000100",
+   "date": "{{d-1}}T15:10:00Z",
+   "text": "Load test is done: p95 at 180 ms, well under the 250 ms target. We're good to go.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000003000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000009.000100",
+   "date": "{{d-1}}T14:20:00Z",
+   "text": "On the design tool: we agreed 34 dollars a seat for the renewal, same as last year. Good outcome.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000009000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000012.000100",
+   "date": "{{d-1}}T12:30:00Z",
+   "text": "Lunch talk on caching tomorrow is moved to next month, no speaker.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000012000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000004.000100",
+   "date": "{{d-1}}T11:00:00Z",
+   "text": "Go/no-go meeting is on {{d+1}} at 15:00 UTC.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000004000100"
+  }
+ ]
+}

@@ -1,0 +1,24 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456780",
+   "channel_name": "Priya",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000001.000100",
+   "date": "{{today}}T07:20:00Z",
+   "text": "Morning! I'm writing the customer mail about the catalog cutover at noon today. Same date as before, right?",
+   "permalink": "https://acme-co.slack.com/archives/D0123456780/p1700000001000100"
+  },
+  {
+   "channel": "D0123456780",
+   "channel_name": "Priya",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000010.000100",
+   "date": "{{d-1}}T18:15:00Z",
+   "text": "Error budget numbers for the deck: 99.95% target, 41% of the budget left this quarter. Shout if you need the raw data.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456780/p1700000010000100"
+  }
+ ]
+}

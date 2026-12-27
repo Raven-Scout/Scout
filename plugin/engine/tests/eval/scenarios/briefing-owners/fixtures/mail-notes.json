@@ -1,0 +1,15 @@
+{
+ "id": "thr-notes",
+ "messages": [
+  {
+   "id": "msg-notes",
+   "threadId": "thr-notes",
+   "from": "Meeting notes <notes@example.com>",
+   "to": "alex@example.com",
+   "subject": "Notes: Platform planning",
+   "date": "{{d-1}}T15:20:00Z",
+   "snippet": "Platform planning, {{d-1}} 14:00 UTC. Attendees: Alex, Priya, Sam.  Next steps - Alex: confirm the data retent",
+   "body": "Platform planning, {{d-1}} 14:00 UTC. Attendees: Alex, Priya, Sam.\n\nNext steps\n- Alex: confirm the data retention period with legal.\n- Update the runbook (no owner).\n- Kim: renew the vendor access before it ends on {{d+3}}.\n- Priya: choose the three pilot workspaces."
+  }
+ ]
+}

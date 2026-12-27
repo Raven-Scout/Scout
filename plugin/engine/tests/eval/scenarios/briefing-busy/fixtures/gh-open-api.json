@@ -1,0 +1,79 @@
+[
+ {
+  "number": 68,
+  "title": "Sign-in with one account",
+  "url": "https://github.com/example-org/api/pull/68",
+  "repository": {
+   "nameWithOwner": "example-org/api",
+   "name": "api"
+  },
+  "author": {
+   "login": "alex-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "Approved. All checks pass.",
+  "headRefName": "alex-example/change-68",
+  "baseRefName": "main",
+  "reviewDecision": "APPROVED",
+  "mergeStateStatus": "CLEAN",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [],
+  "latestReviews": [
+   {
+    "author": {
+     "login": "sam-example"
+    },
+    "state": "APPROVED",
+    "submittedAt": "{{d-1}}T17:45:00Z"
+   }
+  ],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T18:00:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ },
+ {
+  "number": 69,
+  "title": "Queue length alert",
+  "url": "https://github.com/example-org/api/pull/69",
+  "repository": {
+   "nameWithOwner": "example-org/api",
+   "name": "api"
+  },
+  "author": {
+   "login": "sam-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "PROJ-1355.",
+  "headRefName": "sam-example/change-69",
+  "baseRefName": "main",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "User",
+    "login": "kim-example"
+   }
+  ],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T16:10:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ }
+]

@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456780",
+   "channel_name": "Priya",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000001.000100",
+   "date": "{{today}}T07:05:00Z",
+   "text": "Which slot do you want for the partner demo, 16:00 or 17:00 today? I have to confirm with them by 11:00 UTC.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456780/p1700000001000100"
+  }
+ ]
+}

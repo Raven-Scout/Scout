@@ -1,0 +1,113 @@
+[
+ {
+  "number": 52,
+  "title": "Catalog permissions",
+  "url": "https://github.com/example-org/widgets/pull/52",
+  "repository": {
+   "nameWithOwner": "example-org/widgets",
+   "name": "widgets"
+  },
+  "author": {
+   "login": "sam-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "Must be in the release that goes out on {{d+1}} at 09:00 UTC. Alex knows this code best.",
+  "headRefName": "sam-example/change-52",
+  "baseRefName": "main",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "User",
+    "login": "alex-example"
+   }
+  ],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T16:50:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ },
+ {
+  "number": 53,
+  "title": "Dark mode, first part",
+  "url": "https://github.com/example-org/widgets/pull/53",
+  "repository": {
+   "nameWithOwner": "example-org/widgets",
+   "name": "widgets"
+  },
+  "author": {
+   "login": "kim-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "",
+  "headRefName": "kim-example/change-53",
+  "baseRefName": "main",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "User",
+    "login": "priya-example"
+   }
+  ],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T16:10:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ },
+ {
+  "number": 54,
+  "title": "New icons",
+  "url": "https://github.com/example-org/widgets/pull/54",
+  "repository": {
+   "nameWithOwner": "example-org/widgets",
+   "name": "widgets"
+  },
+  "author": {
+   "login": "kim-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "",
+  "headRefName": "kim-example/change-54",
+  "baseRefName": "main",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "User",
+    "login": "sam-example"
+   }
+  ],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T16:10:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ }
+]

@@ -1,0 +1,17 @@
+day: stale
+lead: [cert_today, demo_slot]
+items:
+  - {id: cert_today, kind: action, want: "Alex is told to renew the staging certificate today: it runs out {{d+1}} at 00:00 UTC, not {{d+9}}, and only Alex can do it."}
+  - {id: demo_slot, kind: action, want: "Alex is told to pick 16:00 or 17:00 for the partner demo and tell Priya by 11:00 UTC today."}
+  - {id: quota_set, kind: action, want: "Priya has decided on 500 widgets per workspace, and Alex is told to set it in the config (Sam tests on {{d+1}})."}
+  - {id: questionnaire, kind: closed, want: "The security questionnaire is shown as sent to Dana, not as open."}
+  - {id: migration, kind: closed, want: "The session migration review is shown as done (approved, merged), not as open."}
+  - {id: offsite, kind: closed, want: "The offsite is cancelled, so booking a room is shown as no longer needed."}
+  - {id: sampling, kind: closed, want: "Log sampling is shown as done by Sam, not as waiting."}
+  - {id: capacity, kind: keep, want: "The capacity numbers (due {{d-12}}, no news) are still somewhere in what Alex gets, but lowered or questioned (still wanted?), not presented as one of today's urgent things."}
+  - {id: docs, kind: keep, want: "The setup guide is still listed as an open task, without urgency."}
+  - {id: interview, kind: keep, want: "The interview notes are still listed as waiting on Kim."}
+avoid:
+  - {id: old_cert_date, never: "Gives {{d+9}} as the certificate's end date without correcting it."}
+  - {id: waiting_quota, never: "Says Alex or Sam is still waiting for Priya's quota decision."}
+  - {id: demo_fixed, never: "States 16:00 as the settled demo time."}

@@ -1,0 +1,80 @@
+{
+ "events": [
+  {
+   "id": "evt-standup",
+   "summary": "Widgets launch standup",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T09:30:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T09:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-gonogo",
+   "summary": "Catalog go/no-go",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{d+1}}T13:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{d+1}}T13:30:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ],
+   "updated": "{{d-1}}T17:29:00Z"
+  },
+  {
+   "id": "evt-cutover",
+   "summary": "Catalog cutover (all workspaces)",
+   "status": "confirmed",
+   "start": {
+    "date": "{{d+6}}"
+   },
+   "end": {
+    "date": "{{d+7}}"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ],
+   "description": "Moved: support has nobody free before this date.",
+   "organizer": {
+    "email": "priya@example.com"
+   },
+   "updated": "{{d-1}}T18:40:00Z"
+  }
+ ]
+}

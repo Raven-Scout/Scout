@@ -1,0 +1,13 @@
+{
+ "messages": [
+  {
+   "id": "msg-security-re",
+   "threadId": "thr-security",
+   "from": "Alex Example <alex@example.com>",
+   "to": "Dana Reyes <dana@designtool.example>",
+   "subject": "Re: Security questionnaire",
+   "date": "{{d-1}}T18:30:00Z",
+   "snippet": "Hi Dana, here is the completed questionnaire. Let me know when the trial can start. Alex"
+  }
+ ]
+}

@@ -1,0 +1,73 @@
+{
+ "issues": [
+  {
+   "identifier": "PROJ-1302",
+   "title": "Catalog cutover",
+   "description": "Move all workspaces to the new catalog.",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "High"
+   },
+   "dueDate": "{{d+3}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1302"
+  },
+  {
+   "identifier": "PROJ-1310",
+   "title": "Bulk edit for the catalog",
+   "description": "Edit many widgets at once. PR: example-org/widgets#31.",
+   "state": {
+    "name": "Done",
+    "type": "completed"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": "{{d-1}}T12:00:00Z",
+   "updatedAt": "{{d-1}}T12:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1310"
+  },
+  {
+   "identifier": "OPS-341",
+   "title": "Load test the catalog",
+   "description": "Target: p95 under 250 ms at 400 requests a second.",
+   "state": {
+    "name": "In Review",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T19:20:00Z",
+   "commentCount": 2,
+   "url": "https://linear.app/example-org/issue/OPS-341"
+  }
+ ]
+}

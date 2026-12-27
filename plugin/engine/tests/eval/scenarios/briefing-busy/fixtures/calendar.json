@@ -1,0 +1,141 @@
+{
+ "events": [
+  {
+   "id": "evt-standup",
+   "summary": "Widgets launch standup",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T09:30:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T09:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-board",
+   "summary": "Board preparation",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T11:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T11:30:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-arch",
+   "summary": "Architecture review",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T14:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T15:00:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ],
+   "description": "Alex presents."
+  },
+  {
+   "id": "evt-cand",
+   "summary": "Candidate interview, final round",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T14:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T14:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "kim@example.com"
+    }
+   ],
+   "description": "Alex leads the interview."
+  },
+  {
+   "id": "evt-cust",
+   "summary": "Customer call",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T16:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T16:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-lunch",
+   "summary": "Team lunch",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T12:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T13:00:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    },
+    {
+     "email": "kim@example.com"
+    }
+   ]
+  }
+ ]
+}

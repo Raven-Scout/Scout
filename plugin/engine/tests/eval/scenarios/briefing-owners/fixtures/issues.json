@@ -1,0 +1,48 @@
+{
+ "issues": [
+  {
+   "identifier": "PROJ-1333",
+   "title": "Add a usage export",
+   "description": "Delegated to the coding agent. PR: example-org/api#46.",
+   "state": {
+    "name": "In Progress",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1333"
+  },
+  {
+   "identifier": "PROJ-1340",
+   "title": "Billing webhook drops events under load",
+   "description": "Must be fixed before the billing cutover on {{d+2}}. Nobody has picked this up.",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": null,
+   "creator": {
+    "name": "Sam"
+   },
+   "priority": {
+    "name": "Urgent"
+   },
+   "dueDate": "{{d+1}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T17:20:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1340"
+  }
+ ]
+}

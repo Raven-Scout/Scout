@@ -1,0 +1,9 @@
+[
+ {
+  "user": {
+   "login": "sam-example"
+  },
+  "state": "APPROVED",
+  "submitted_at": "{{d-1}}T18:05:00Z"
+ }
+]

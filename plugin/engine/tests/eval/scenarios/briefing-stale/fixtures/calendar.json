@@ -1,0 +1,73 @@
+{
+ "events": [
+  {
+   "id": "evt-standup",
+   "summary": "Widgets launch standup",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T09:30:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T09:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-demo",
+   "summary": "Partner demo (time to be confirmed)",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T16:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T16:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-offsite",
+   "summary": "Team offsite",
+   "status": "cancelled",
+   "start": {
+    "date": "{{d+8}}"
+   },
+   "end": {
+    "date": "{{d+9}}"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ],
+   "description": "Cancelled: we do it in spring instead.",
+   "updated": "{{d-1}}T12:00:00Z"
+  }
+ ]
+}

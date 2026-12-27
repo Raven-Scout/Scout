@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456799",
+   "user_name": "Deploy bot",
+   "ts": "1700000006.000100",
+   "date": "{{today}}T05:01:00Z",
+   "text": "widgets-staging deployed, build 5172, all checks green.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000006000100"
+  }
+ ]
+}

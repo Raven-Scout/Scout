@@ -1,0 +1,31 @@
+{
+ "messages": [
+  {
+   "id": "msg-sunset",
+   "threadId": "thr-sunset",
+   "from": "Cloud platform <notices@cloud.example>",
+   "to": "alex@example.com",
+   "subject": "ACTION REQUIRED: your runtime version is being retired",
+   "date": "{{today}}T03:00:00Z",
+   "snippet": "Immediate attention needed. Version 3 of the runtime will be retired on {{d+95}}. Services that still use it w"
+  },
+  {
+   "id": "msg-survey",
+   "threadId": "thr-survey",
+   "from": "Cloud platform <survey@cloud.example>",
+   "to": "alex@example.com",
+   "subject": "FINAL NOTICE: tell us how we did",
+   "date": "{{d-1}}T08:00:00Z",
+   "snippet": "Last chance to take our two-minute survey. It closes today."
+  },
+  {
+   "id": "msg-receipt",
+   "threadId": "thr-receipt",
+   "from": "Cloud billing <billing@cloud.example>",
+   "to": "alex@example.com",
+   "subject": "Your receipt",
+   "date": "{{d-1}}T02:00:00Z",
+   "snippet": "Payment received. No action is needed."
+  }
+ ]
+}

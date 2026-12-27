@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000003.000100",
+   "date": "{{d-1}}T15:10:00Z",
+   "text": "Load test is done: p95 at 180 ms, well under the 250 ms target. We're good to go.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000003000100"
+  }
+ ]
+}

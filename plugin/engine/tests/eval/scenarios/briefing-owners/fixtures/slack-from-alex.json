@@ -1,0 +1,15 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000007.000100",
+   "date": "{{d-1}}T11:40:00Z",
+   "text": "Not yet. I'll write it, you'll have it before the board meets.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000007000100",
+   "thread_ts": "1700000006.000100"
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1302",
+ "title": "Catalog cutover",
+ "description": "Move all workspaces to the new catalog.",
+ "state": {
+  "name": "Todo",
+  "type": "unstarted"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "High"
+ },
+ "dueDate": "{{d+3}}",
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T10:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1302"
+}

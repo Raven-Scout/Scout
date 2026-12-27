@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000024.000100",
+   "date": "{{d-1}}T17:20:00Z",
+   "text": "Badges for the new starters are ordered, they arrive on {{d+3}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000024000100"
+  }
+ ]
+}

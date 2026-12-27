@@ -1,0 +1,49 @@
+{
+ "events": [
+  {
+   "id": "evt-standup",
+   "summary": "Widgets launch standup",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{today}}T09:30:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{today}}T09:45:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "priya@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  },
+  {
+   "id": "evt-test",
+   "summary": "Gateway timeout test",
+   "status": "confirmed",
+   "start": {
+    "dateTime": "{{d+1}}T10:00:00Z",
+    "timeZone": "UTC"
+   },
+   "end": {
+    "dateTime": "{{d+1}}T11:00:00Z",
+    "timeZone": "UTC"
+   },
+   "attendees": [
+    {
+     "email": "alex@example.com"
+    },
+    {
+     "email": "sam@example.com"
+    }
+   ]
+  }
+ ]
+}

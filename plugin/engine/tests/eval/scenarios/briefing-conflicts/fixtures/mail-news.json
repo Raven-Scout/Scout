@@ -1,0 +1,15 @@
+{
+ "id": "thr-news",
+ "messages": [
+  {
+   "id": "msg-news",
+   "threadId": "thr-news",
+   "from": "Platform Weekly <news@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Five caching patterns worth knowing",
+   "date": "{{today}}T04:00:00Z",
+   "snippet": "This week: five caching patterns and a conference discount. Register by {{d+4}} to save 20%.",
+   "body": "This week: five caching patterns and a conference discount. Register by {{d+4}} to save 20%."
+  }
+ ]
+}

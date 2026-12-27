@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000009.000100",
+   "date": "{{d-1}}T14:20:00Z",
+   "text": "On the design tool: we agreed 34 dollars a seat for the renewal, same as last year. Good outcome.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000009000100"
+  }
+ ]
+}

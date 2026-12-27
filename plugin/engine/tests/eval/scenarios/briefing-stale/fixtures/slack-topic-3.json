@@ -1,0 +1,26 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000006.000100",
+   "date": "{{d-1}}T16:20:00Z",
+   "text": "Decided: 500 widgets per workspace. Alex, please set it in the config so Sam can test on {{d+1}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000006000100",
+   "thread_ts": "1700000005.000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000005.000100",
+   "date": "{{d-5}}T10:00:00Z",
+   "text": "Widget quota per workspace: still thinking, will decide this week.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000005000100",
+   "reply_count": 1
+  }
+ ]
+}

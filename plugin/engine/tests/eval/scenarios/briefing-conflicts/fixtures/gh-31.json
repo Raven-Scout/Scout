@@ -1,0 +1,40 @@
+{
+ "number": 31,
+ "title": "Bulk edit for the catalog",
+ "url": "https://github.com/example-org/widgets/pull/31",
+ "repository": {
+  "nameWithOwner": "example-org/widgets",
+  "name": "widgets"
+ },
+ "author": {
+  "login": "sam-example",
+  "is_bot": false
+ },
+ "state": "OPEN",
+ "isDraft": false,
+ "body": "PROJ-1310.",
+ "headRefName": "sam-example/change-31",
+ "baseRefName": "main",
+ "reviewDecision": "CHANGES_REQUESTED",
+ "mergeStateStatus": "BLOCKED",
+ "statusCheckRollup": [
+  {
+   "name": "ci",
+   "conclusion": "SUCCESS"
+  }
+ ],
+ "reviewRequests": [],
+ "latestReviews": [
+  {
+   "author": {
+    "login": "priya-example"
+   },
+   "state": "CHANGES_REQUESTED",
+   "submittedAt": "{{d-1}}T16:45:00Z"
+  }
+ ],
+ "createdAt": "{{d-5}}T09:00:00Z",
+ "updatedAt": "{{d-1}}T16:45:00Z",
+ "mergedAt": null,
+ "closedAt": null
+}

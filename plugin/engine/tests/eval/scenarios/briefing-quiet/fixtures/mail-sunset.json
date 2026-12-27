@@ -1,0 +1,15 @@
+{
+ "id": "thr-sunset",
+ "messages": [
+  {
+   "id": "msg-sunset",
+   "threadId": "thr-sunset",
+   "from": "Cloud platform <notices@cloud.example>",
+   "to": "alex@example.com",
+   "subject": "ACTION REQUIRED: your runtime version is being retired",
+   "date": "{{today}}T03:00:00Z",
+   "snippet": "Immediate attention needed. Version 3 of the runtime will be retired on {{d+95}}. Services that still use it w",
+   "body": "Immediate attention needed. Version 3 of the runtime will be retired on {{d+95}}. Services that still use it will stop on that day."
+  }
+ ]
+}

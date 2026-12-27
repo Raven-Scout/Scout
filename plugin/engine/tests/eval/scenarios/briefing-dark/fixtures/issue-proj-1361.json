@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1361",
+ "title": "Catalog filters by owner",
+ "description": "",
+ "state": {
+  "name": "Done",
+  "type": "completed"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": "{{d-1}}T13:00:00Z",
+ "updatedAt": "{{d-1}}T13:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1361"
+}

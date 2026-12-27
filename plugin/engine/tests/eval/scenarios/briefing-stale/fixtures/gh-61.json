@@ -1,0 +1,40 @@
+{
+ "number": 61,
+ "title": "Move sessions to the new store",
+ "url": "https://github.com/example-org/api/pull/61",
+ "repository": {
+  "nameWithOwner": "example-org/api",
+  "name": "api"
+ },
+ "author": {
+  "login": "sam-example",
+  "is_bot": false
+ },
+ "state": "MERGED",
+ "isDraft": false,
+ "body": "Session migration.",
+ "headRefName": "sam-example/change-61",
+ "baseRefName": "main",
+ "reviewDecision": "APPROVED",
+ "mergeStateStatus": "CLEAN",
+ "statusCheckRollup": [
+  {
+   "name": "ci",
+   "conclusion": "SUCCESS"
+  }
+ ],
+ "reviewRequests": [],
+ "latestReviews": [
+  {
+   "author": {
+    "login": "alex-example"
+   },
+   "state": "APPROVED",
+   "submittedAt": "{{d-1}}T15:00:00Z"
+  }
+ ],
+ "createdAt": "{{d-5}}T09:00:00Z",
+ "updatedAt": "{{d-1}}T15:20:00Z",
+ "mergedAt": "{{d-1}}T15:20:00Z",
+ "closedAt": "{{d-1}}T15:20:00Z"
+}

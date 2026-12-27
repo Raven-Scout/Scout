@@ -1,0 +1,86 @@
+[
+ {
+  "number": 46,
+  "title": "Add a usage export",
+  "url": "https://github.com/example-org/api/pull/46",
+  "repository": {
+   "nameWithOwner": "example-org/api",
+   "name": "api"
+  },
+  "author": {
+   "login": "coding-agent[bot]",
+   "is_bot": true
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "Implements PROJ-1333.",
+  "headRefName": "agent/proj-1333-usage-export",
+  "baseRefName": "main",
+  "reviewDecision": "APPROVED",
+  "mergeStateStatus": "CLEAN",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "Team",
+    "name": "api-reviewers",
+    "slug": "api-reviewers"
+   }
+  ],
+  "latestReviews": [
+   {
+    "author": {
+     "login": "sam-example"
+    },
+    "state": "APPROVED",
+    "submittedAt": "{{d-1}}T18:05:00Z"
+   }
+  ],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T18:05:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ },
+ {
+  "number": 44,
+  "title": "Tidy the icon set",
+  "url": "https://github.com/example-org/widgets/pull/44",
+  "repository": {
+   "nameWithOwner": "example-org/widgets",
+   "name": "widgets"
+  },
+  "author": {
+   "login": "kim-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "Small clean-up, no hurry.",
+  "headRefName": "kim-example/change-44",
+  "baseRefName": "main",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "Team",
+    "name": "web-reviewers",
+    "slug": "web-reviewers"
+   }
+  ],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T09:30:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ }
+]

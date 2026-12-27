@@ -1,0 +1,26 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000003.000100",
+   "date": "{{d-1}}T16:30:00Z",
+   "text": "Follow-ups from the planning meeting, replies in the thread please.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000003000100",
+   "reply_count": 2
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000006.000100",
+   "date": "{{d-1}}T11:15:00Z",
+   "text": "Do we have a write-up of last week's queue outage? The review board looks at it on {{d+1}} at 14:00 UTC.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000006000100",
+   "reply_count": 2
+  }
+ ]
+}

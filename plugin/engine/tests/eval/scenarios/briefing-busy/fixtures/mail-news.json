@@ -1,0 +1,15 @@
+{
+ "id": "thr-news",
+ "messages": [
+  {
+   "id": "msg-news",
+   "threadId": "thr-news",
+   "from": "Platform Weekly <news@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine queue tricks",
+   "date": "{{today}}T04:00:00Z",
+   "snippet": "This week: nine queue tricks. Register for the conference by {{d+4}}.",
+   "body": "This week: nine queue tricks. Register for the conference by {{d+4}}."
+  }
+ ]
+}

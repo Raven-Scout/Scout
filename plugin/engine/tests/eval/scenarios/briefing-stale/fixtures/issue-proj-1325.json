@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1325",
+ "title": "Turn on log sampling",
+ "description": "Sample one in ten requests.",
+ "state": {
+  "name": "Done",
+  "type": "completed"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": "{{d-1}}T14:10:00Z",
+ "updatedAt": "{{d-1}}T14:10:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1325"
+}

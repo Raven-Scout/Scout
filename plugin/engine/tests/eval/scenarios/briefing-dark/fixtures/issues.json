@@ -1,0 +1,50 @@
+{
+ "issues": [
+  {
+   "identifier": "OPS-371",
+   "title": "Write the test plan for the gateway timeout",
+   "description": "Sam runs it on {{d+1}} at 10:00 UTC.",
+   "state": {
+    "name": "In Progress",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "High"
+   },
+   "dueDate": "{{d+1}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/OPS-371"
+  },
+  {
+   "identifier": "PROJ-1361",
+   "title": "Catalog filters by owner",
+   "description": "",
+   "state": {
+    "name": "Done",
+    "type": "completed"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": "{{d-1}}T13:00:00Z",
+   "updatedAt": "{{d-1}}T13:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1361"
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456781",
+   "channel_name": "Sam",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000017.000100",
+   "date": "{{today}}T07:10:00Z",
+   "text": "Customer exports have failed since 06:30. The cause is last night's release. I can roll it back in five minutes but it needs your go, you own the release. Nobody can export until then.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456781/p1700000017000100"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "messages": [
+  {
+   "id": "msg-board",
+   "threadId": "thr-board",
+   "from": "Priya <priya@example.com>",
+   "to": "alex@example.com",
+   "subject": "Slides for this morning",
+   "date": "{{d-1}}T20:15:00Z",
+   "snippet": "Hi Alex,  The slides for the board preparation are nearly there, thanks for the comments on the first five pag"
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1351",
+ "title": "Sort the catalog by last use",
+ "description": "",
+ "state": {
+  "name": "In Progress",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Kim"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T10:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1351"
+}

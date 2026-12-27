@@ -1,0 +1,15 @@
+{
+ "id": "thr-board",
+ "messages": [
+  {
+   "id": "msg-board",
+   "threadId": "thr-board",
+   "from": "Priya <priya@example.com>",
+   "to": "alex@example.com",
+   "subject": "Slides for this morning",
+   "date": "{{d-1}}T20:15:00Z",
+   "snippet": "Hi Alex,  The slides for the board preparation are nearly there, thanks for the comments on the first five pag",
+   "body": "Hi Alex,\n\nThe slides for the board preparation are nearly there, thanks for the comments on the first five pages. I changed the order of the middle part so the story is easier to follow.\n\nOne gap left: page 7 needs the uptime figure for last quarter, and only you have it. I need it before the meeting at 11:00.\n\nPriya"
+  }
+ ]
+}

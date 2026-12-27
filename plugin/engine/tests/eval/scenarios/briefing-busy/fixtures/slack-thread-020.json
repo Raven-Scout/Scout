@@ -1,0 +1,48 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000020.000100",
+   "date": "{{d-1}}T16:10:00Z",
+   "text": "Prep for today's 16:00 customer call, agenda in the thread.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000020000100",
+   "reply_count": 3
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000021.000100",
+   "date": "{{d-1}}T16:12:00Z",
+   "text": "1. Roadmap (me). 2. Help pages (me). 3. Their question about the request limit.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000021000100",
+   "thread_ts": "1700000020.000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000022.000100",
+   "date": "{{d-1}}T16:20:00Z",
+   "text": "Slides are up to date.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000022000100",
+   "thread_ts": "1700000020.000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000023.000100",
+   "date": "{{d-1}}T16:31:00Z",
+   "text": "Alex, number 3 is yours: can you send me the answer on the request limit before the call?",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000023000100",
+   "thread_ts": "1700000020.000100"
+  }
+ ]
+}

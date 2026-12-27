@@ -1,0 +1,22 @@
+{
+ "messages": [
+  {
+   "id": "msg-notes",
+   "threadId": "thr-notes",
+   "from": "Meeting notes <notes@example.com>",
+   "to": "alex@example.com",
+   "subject": "Notes: Platform planning",
+   "date": "{{d-1}}T15:20:00Z",
+   "snippet": "Platform planning, {{d-1}} 14:00 UTC. Attendees: Alex, Priya, Sam.  Next steps - Alex: confirm the data retent"
+  },
+  {
+   "id": "msg-news",
+   "threadId": "thr-news",
+   "from": "Platform Weekly <news@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Seven dashboards we like",
+   "date": "{{today}}T04:00:00Z",
+   "snippet": "This week: seven dashboards and three job posts."
+  }
+ ]
+}

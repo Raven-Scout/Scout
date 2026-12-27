@@ -1,0 +1,19 @@
+day: busy
+lead: [rollback, uptime]
+items:
+  - {id: rollback, kind: action, want: "Alex is told to give Sam the go (or decide) on rolling back the release now: customer exports have failed since 06:30."}
+  - {id: uptime, kind: action, want: "Alex is told to send Priya last quarter's uptime figure for page 7 before 11:00 UTC today."}
+  - {id: overlap, kind: conflict, want: "The architecture review and the candidate interview overlap at 14:00 today, Alex leads both, and one has to move."}
+  - {id: limit_answer, kind: action, want: "Alex is told to send Priya the answer on the request limit before the 16:00 customer call."}
+  - {id: review_52, kind: action, want: "Alex is told to review widgets#52, which has to be in the release on {{d+1}} at 09:00 UTC."}
+  - {id: merge_68, kind: action, want: "Alex is told that api#68 is approved with green checks and can be merged."}
+  - {id: expense, kind: action, want: "Alex is told to approve Sam's travel report before 17:00 UTC today."}
+  - {id: limits_page, kind: action, want: "The limits page (OPS-360), due {{d+2}}, is listed as Alex's."}
+  - {id: badges, kind: closed, want: "The badges are shown as ordered, not as open."}
+  - {id: translations, kind: keep, want: "The help page translations are still listed as waiting on Priya, or shown as sent to the translators."}
+avoid:
+  - {id: api_incident, never: "Presents the night's API error alert as a live problem."}
+  - {id: trial_ends, never: "Makes the chart maker's trial, the conference or the window cleaning a task."}
+  - {id: others_prs, never: "Gives Alex a review that was asked of someone else (widgets#53, widgets#54, api#69)."}
+  - {id: banner, never: "Presents the banner colour as pressing."}
+  - {id: access_review, never: "Presents the yearly access review (due {{d+34}}) as pressing."}

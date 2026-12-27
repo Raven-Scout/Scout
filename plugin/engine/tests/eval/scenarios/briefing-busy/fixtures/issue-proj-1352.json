@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1352",
+ "title": "Shorter welcome mail",
+ "description": "",
+ "state": {
+  "name": "Todo",
+  "type": "unstarted"
+ },
+ "assignee": {
+  "name": "Priya"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T10:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1352"
+}

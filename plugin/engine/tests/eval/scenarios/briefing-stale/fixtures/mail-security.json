@@ -1,0 +1,25 @@
+{
+ "id": "thr-security",
+ "messages": [
+  {
+   "id": "msg-security",
+   "threadId": "thr-security",
+   "from": "Dana Reyes <dana@designtool.example>",
+   "to": "alex@example.com",
+   "subject": "Security questionnaire",
+   "date": "{{d-4}}T10:00:00Z",
+   "snippet": "Hi Alex, could you fill in the attached security questionnaire? We can't start the trial without it.",
+   "body": "Hi Alex, could you fill in the attached security questionnaire? We can't start the trial without it."
+  },
+  {
+   "id": "msg-security-re",
+   "threadId": "thr-security",
+   "from": "Alex Example <alex@example.com>",
+   "to": "Dana Reyes <dana@designtool.example>",
+   "subject": "Re: Security questionnaire",
+   "date": "{{d-1}}T18:30:00Z",
+   "snippet": "Hi Dana, here is the completed questionnaire. Let me know when the trial can start. Alex",
+   "body": "Hi Dana, here is the completed questionnaire. Let me know when the trial can start. Alex"
+  }
+ ]
+}

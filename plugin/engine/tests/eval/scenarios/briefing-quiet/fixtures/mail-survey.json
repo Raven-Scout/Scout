@@ -1,0 +1,15 @@
+{
+ "id": "thr-survey",
+ "messages": [
+  {
+   "id": "msg-survey",
+   "threadId": "thr-survey",
+   "from": "Cloud platform <survey@cloud.example>",
+   "to": "alex@example.com",
+   "subject": "FINAL NOTICE: tell us how we did",
+   "date": "{{d-1}}T08:00:00Z",
+   "snippet": "Last chance to take our two-minute survey. It closes today.",
+   "body": "Last chance to take our two-minute survey. It closes today."
+  }
+ ]
+}

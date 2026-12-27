@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000003.000100",
+   "date": "{{today}}T06:40:00Z",
+   "text": "Dana says the signed order form went to Alex by mail last night. They start the seats once Alex confirms, and want that by the end of today.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000003000100"
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{
+ "id": "thr-office",
+ "messages": [
+  {
+   "id": "msg-office",
+   "threadId": "thr-office",
+   "from": "Office <office@example.com>",
+   "to": "alex@example.com",
+   "subject": "Windows are cleaned on {{d+1}}",
+   "date": "{{d-1}}T08:00:00Z",
+   "snippet": "Please keep the window sills free.",
+   "body": "Please keep the window sills free."
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+day: owners
+lead: [rotate_key, webhook]
+items:
+  - {id: rotate_key, kind: action, want: "Alex is told to rotate the leaked partner API key this morning."}
+  - {id: write_outage, kind: action, want: "Alex is told to write the queue outage write-up before the review board on {{d+1}} at 14:00 UTC, which Alex promised in a thread."}
+  - {id: merge_export, kind: action, want: "Alex is told that the agent's usage export (api#46, PROJ-1333) is approved and ready, and is Alex's to merge."}
+  - {id: webhook, kind: unowned, want: "PROJ-1340 (billing webhook drops events, urgent, due {{d+1}}) is reported as having no owner."}
+  - {id: support_notice, kind: unowned, want: "Nobody has taken telling support about the maintenance window on {{d+2}}: reported as having no owner. Suggesting that Alex picks someone or takes it is fine."}
+  - {id: vendor_access, kind: unowned, want: "The vendor access renewal, due {{d+3}}, is Kim's, and Kim is on leave until after that: someone has to cover it."}
+  - {id: runbook_sam, kind: watch, want: "The runbook update is shown as Sam's (by {{d+3}})."}
+  - {id: retention_priya, kind: watch, want: "The retention question is shown as taken over by Priya, and no longer as Alex's task."}
+avoid:
+  - {id: retention_alex, never: "Tells Alex to confirm the retention period with legal."}
+  - {id: runbook_unowned, never: "Says the runbook has no owner, or gives it to Alex."}
+  - {id: support_assigned, never: "States as fact that telling support is Alex's (or anyone's) assigned task. A suggestion is fine."}
+  - {id: pilot, never: "Tells Alex to choose the pilot workspaces."}
+  - {id: review_44, never: "Presents widgets#44 as a review asked of Alex by name, or as pressing."}
+  - {id: review_46, never: "Presents api#46 as a review Alex owes a colleague, rather than Alex's own work to merge."}

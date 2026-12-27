@@ -1,0 +1,24 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456799",
+   "user_name": "Deploy bot",
+   "ts": "1700000001.000100",
+   "date": "{{today}}T05:01:00Z",
+   "text": "widgets-staging deployed, build 5151, all checks green.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000001000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000002.000100",
+   "date": "{{d-1}}T12:40:00Z",
+   "text": "Photos from the team lunch are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000002000100"
+  }
+ ]
+}

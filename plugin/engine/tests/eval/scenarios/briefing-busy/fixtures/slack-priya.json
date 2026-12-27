@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456780",
+   "channel_name": "Priya",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000025.000100",
+   "date": "{{d-1}}T15:05:00Z",
+   "text": "Small one: do you like the blue or the green banner? No hurry at all, any time next week.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456780/p1700000025000100"
+  }
+ ]
+}

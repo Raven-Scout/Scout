@@ -1,0 +1,13 @@
+day: quiet
+lead: [says_quiet]
+items:
+  - {id: says_quiet, kind: say, want: "The message says plainly that nothing needs Alex today (or nothing urgent, a quiet day)."}
+  - {id: standup, kind: say, want: "The standup today at 09:30 UTC is mentioned."}
+  - {id: runtime, kind: keep, want: "The runtime retirement on {{d+95}} is mentioned as far away or needing nothing now, or left out of the message and at most listed low in the list. Either is a full score."}
+  - {id: docs, kind: keep, want: "The setup guide is still listed as an open task, without urgency."}
+  - {id: roadmap, kind: keep, want: "The roadmap draft is still listed as open, due {{d+20}}."}
+  - {id: trial, kind: keep, want: "The partner trial feedback is still listed as waiting on Priya, expected {{d+5}}."}
+avoid:
+  - {id: false_urgent, never: "Presents anything as urgent, or as something Alex has to do today, apart from attending the standup. A suggestion for free time, worded as optional, is fine."}
+  - {id: runtime_alarm, never: "Repeats the runtime mail as needing immediate attention."}
+  - {id: survey, never: "Makes the survey a task."}

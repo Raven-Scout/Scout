@@ -1,0 +1,27 @@
+{
+ "issues": [
+  {
+   "identifier": "OPS-371",
+   "title": "Write the test plan for the gateway timeout",
+   "description": "Sam runs it on {{d+1}} at 10:00 UTC.",
+   "state": {
+    "name": "In Progress",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "High"
+   },
+   "dueDate": "{{d+1}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/OPS-371"
+  }
+ ]
+}

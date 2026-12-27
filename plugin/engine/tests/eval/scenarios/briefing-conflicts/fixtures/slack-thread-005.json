@@ -1,0 +1,48 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000005.000100",
+   "date": "{{d-1}}T17:30:00Z",
+   "text": "Correction: go/no-go is at 13:00 UTC on {{d+1}}, not 15:00. Invite is updated.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000005000100",
+   "reply_count": 3
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000006.000100",
+   "date": "{{d-1}}T17:34:00Z",
+   "text": "Works for me.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000006000100",
+   "thread_ts": "1700000005.000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000007.000100",
+   "date": "{{d-1}}T17:41:00Z",
+   "text": "Alex, please bring the rollback steps. I won't call a go without them.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000007000100",
+   "thread_ts": "1700000005.000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000008.000100",
+   "date": "{{d-1}}T17:43:00Z",
+   "text": "+1",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000008000100",
+   "thread_ts": "1700000005.000100"
+  }
+ ]
+}

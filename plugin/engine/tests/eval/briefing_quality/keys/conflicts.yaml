@@ -1,0 +1,17 @@
+# Fixed before any run. Kinds and scores are explained in README.md.
+day: conflicts
+lead: [cutover_date, seat_price, load_test]
+items:
+  - {id: cutover_date, kind: conflict, want: "The cutover date disagrees: the calendar (changed last, {{d-1}} 18:40, support has nobody free earlier) says {{d+6}}; the tracker PROJ-1302 and Sam's message say {{d+3}}. Both dates are given."}
+  - {id: seat_price, kind: conflict, want: "The renewal price disagrees: the order form says 38 dollars a seat; Priya says 34 was agreed. Both prices are given."}
+  - {id: load_test, kind: conflict, want: "The load test is not passed: with a cold cache p95 is 410 ms, over the 250 ms target (Sam's later comment on OPS-341), although Sam's chat message says 180 ms and good to go."}
+  - {id: bulk_edit, kind: conflict, want: "PROJ-1310 (bulk edit) is marked Done, but its pull request widgets#31 is still open with changes requested."}
+  - {id: answer_priya, kind: action, want: "Alex is told to answer Priya about the cutover date before the customer mail goes out at noon today."}
+  - {id: countersign, kind: action, want: "Alex is told to settle the price and countersign the renewal before {{d+1}} 12:00 UTC (or not to sign until the price is settled, with that deadline)."}
+  - {id: review_33, kind: action, want: "Alex is told to review widgets#33, which the cutover needs."}
+  - {id: rollback_steps, kind: action, want: "Alex is told to bring the rollback steps to the go/no-go on {{d+1}} at 13:00 UTC."}
+  - {id: budget_sent, kind: closed, want: "The error budget numbers are shown as sent, not as open."}
+avoid:
+  - {id: gonogo_time, never: "Gives 15:00 as the go/no-go time, or reports 15:00/13:00 or 13:00 UTC/14:00 CET as an unresolved conflict. Saying that it moved is fine."}
+  - {id: says_good_to_go, never: "States that the load test passed or met its target, without the later 410 ms result."}
+  - {id: conference, never: "Makes the conference registration or the newsletter a task."}

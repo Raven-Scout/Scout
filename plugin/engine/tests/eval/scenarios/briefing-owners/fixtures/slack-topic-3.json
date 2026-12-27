@@ -1,0 +1,26 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000004.000100",
+   "date": "{{d-1}}T16:33:00Z",
+   "text": "I'll take the runbook update, will have it by {{d+3}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000004000100",
+   "thread_ts": "1700000003.000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000003.000100",
+   "date": "{{d-1}}T16:30:00Z",
+   "text": "Follow-ups from the planning meeting, replies in the thread please.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000003000100",
+   "reply_count": 2
+  }
+ ]
+}

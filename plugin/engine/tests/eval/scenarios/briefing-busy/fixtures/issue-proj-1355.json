@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1355",
+ "title": "Alert when the queue is long",
+ "description": "",
+ "state": {
+  "name": "In Review",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T10:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1355"
+}

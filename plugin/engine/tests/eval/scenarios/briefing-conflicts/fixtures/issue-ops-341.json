@@ -1,0 +1,23 @@
+{
+ "identifier": "OPS-341",
+ "title": "Load test the catalog",
+ "description": "Target: p95 under 250 ms at 400 requests a second.",
+ "state": {
+  "name": "In Review",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T19:20:00Z",
+ "commentCount": 2,
+ "url": "https://linear.app/example-org/issue/OPS-341"
+}

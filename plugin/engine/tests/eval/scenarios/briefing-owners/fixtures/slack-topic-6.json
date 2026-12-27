@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000009.000100",
+   "date": "{{d-1}}T10:20:00Z",
+   "text": "I'm choosing the three pilot workspaces this week, will share the names on {{d+2}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000009000100"
+  }
+ ]
+}

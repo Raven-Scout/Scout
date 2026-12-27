@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1353",
+ "title": "Remove the old export page",
+ "description": "",
+ "state": {
+  "name": "Todo",
+  "type": "unstarted"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": "{{d+25}}",
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T10:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1353"
+}

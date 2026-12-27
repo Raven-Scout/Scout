@@ -1,0 +1,24 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456781",
+   "channel_name": "Sam",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000005.000100",
+   "date": "{{d-1}}T17:06:00Z",
+   "text": "Perfect, thanks.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456781/p1700000005000100"
+  },
+  {
+   "channel": "D0123456781",
+   "channel_name": "Sam",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000004.000100",
+   "date": "{{d-1}}T17:05:00Z",
+   "text": "Queue size: keep it at 2,000 for now, we look again after your test.",
+   "permalink": "https://acme-co.slack.com/archives/D0123456781/p1700000004000100"
+  }
+ ]
+}

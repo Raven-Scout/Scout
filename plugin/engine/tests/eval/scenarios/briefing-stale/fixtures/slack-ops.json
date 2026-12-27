@@ -1,0 +1,25 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000002.000100",
+   "date": "{{d-1}}T17:50:00Z",
+   "text": "Certificate housekeeping, details in the thread.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000002000100",
+   "reply_count": 2
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000009.000100",
+   "date": "{{d-1}}T13:00:00Z",
+   "text": "The coffee machine on the second floor is back.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000009000100"
+  }
+ ]
+}

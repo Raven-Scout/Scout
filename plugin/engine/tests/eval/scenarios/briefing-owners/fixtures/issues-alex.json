@@ -1,0 +1,27 @@
+{
+ "issues": [
+  {
+   "identifier": "PROJ-1333",
+   "title": "Add a usage export",
+   "description": "Delegated to the coding agent. PR: example-org/api#46.",
+   "state": {
+    "name": "In Progress",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1333"
+  }
+ ]
+}

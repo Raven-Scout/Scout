@@ -1,0 +1,40 @@
+[
+ {
+  "number": 44,
+  "title": "Tidy the icon set",
+  "url": "https://github.com/example-org/widgets/pull/44",
+  "repository": {
+   "nameWithOwner": "example-org/widgets",
+   "name": "widgets"
+  },
+  "author": {
+   "login": "kim-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "Small clean-up, no hurry.",
+  "headRefName": "kim-example/change-44",
+  "baseRefName": "main",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "Team",
+    "name": "web-reviewers",
+    "slug": "web-reviewers"
+   }
+  ],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T09:30:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ }
+]

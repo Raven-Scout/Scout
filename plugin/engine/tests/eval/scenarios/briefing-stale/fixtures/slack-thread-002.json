@@ -1,0 +1,37 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000002.000100",
+   "date": "{{d-1}}T17:50:00Z",
+   "text": "Certificate housekeeping, details in the thread.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000002000100",
+   "reply_count": 2
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000003.000100",
+   "date": "{{d-1}}T17:52:00Z",
+   "text": "The staging certificate runs out earlier than we had written down: {{d+1}} at 00:00 UTC, not {{d+9}}. When it goes, every test environment stops.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000003000100",
+   "thread_ts": "1700000002.000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000004.000100",
+   "date": "{{d-1}}T17:53:00Z",
+   "text": "Only Alex has the rights to renew it. Alex, can you do it today?",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000004000100",
+   "thread_ts": "1700000002.000100"
+  }
+ ]
+}

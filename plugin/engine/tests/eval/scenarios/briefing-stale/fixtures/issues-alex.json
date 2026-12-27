@@ -1,0 +1,50 @@
+{
+ "issues": [
+  {
+   "identifier": "OPS-318",
+   "title": "Send the gateway capacity numbers",
+   "description": "For the capacity plan.",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Low"
+   },
+   "dueDate": "{{d-12}}",
+   "completedAt": null,
+   "updatedAt": "{{d-20}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/OPS-318"
+  },
+  {
+   "identifier": "PROJ-1321",
+   "title": "Set the widget quota",
+   "description": "Blocked until Priya decides the number.",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-5}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1321"
+  }
+ ]
+}

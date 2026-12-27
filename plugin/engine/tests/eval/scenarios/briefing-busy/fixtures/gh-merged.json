@@ -1,0 +1,34 @@
+[
+ {
+  "number": 55,
+  "title": "Bump the test runner",
+  "url": "https://github.com/example-org/widgets/pull/55",
+  "repository": {
+   "nameWithOwner": "example-org/widgets",
+   "name": "widgets"
+  },
+  "author": {
+   "login": "sam-example",
+   "is_bot": false
+  },
+  "state": "MERGED",
+  "isDraft": false,
+  "body": "",
+  "headRefName": "sam-example/change-55",
+  "baseRefName": "main",
+  "reviewDecision": "APPROVED",
+  "mergeStateStatus": "CLEAN",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [],
+  "latestReviews": [],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T10:00:00Z",
+  "mergedAt": "{{d-1}}T10:00:00Z",
+  "closedAt": "{{d-1}}T10:00:00Z"
+ }
+]

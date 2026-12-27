@@ -1,0 +1,15 @@
+{
+ "id": "thr-order",
+ "messages": [
+  {
+   "id": "msg-order",
+   "threadId": "thr-order",
+   "from": "Dana Reyes <dana@designtool.example>",
+   "to": "alex@example.com",
+   "subject": "Renewal order form, 14 seats",
+   "date": "{{d-1}}T19:12:00Z",
+   "snippet": "Hi Alex,  Here is the renewal order form: 14 seats at 38 dollars a seat a month. To keep your account active, ",
+   "body": "Hi Alex,\n\nHere is the renewal order form: 14 seats at 38 dollars a seat a month. To keep your account active, please countersign before {{d+1}} at 12:00 UTC.\n\nDana"
+  }
+ ]
+}

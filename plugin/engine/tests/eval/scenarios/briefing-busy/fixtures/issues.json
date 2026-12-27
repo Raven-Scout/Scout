@@ -1,0 +1,255 @@
+{
+ "issues": [
+  {
+   "identifier": "OPS-360",
+   "title": "Write the limits page",
+   "description": "Requests per minute: 600 per workspace.",
+   "state": {
+    "name": "In Progress",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "High"
+   },
+   "dueDate": "{{d+2}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/OPS-360"
+  },
+  {
+   "identifier": "PROJ-1350",
+   "title": "Dark mode for the catalog",
+   "description": "",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Kim"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1350"
+  },
+  {
+   "identifier": "PROJ-1351",
+   "title": "Sort the catalog by last use",
+   "description": "",
+   "state": {
+    "name": "In Progress",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Kim"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1351"
+  },
+  {
+   "identifier": "PROJ-1352",
+   "title": "Shorter welcome mail",
+   "description": "",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Priya"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1352"
+  },
+  {
+   "identifier": "PROJ-1353",
+   "title": "Remove the old export page",
+   "description": "",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": "{{d+25}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1353"
+  },
+  {
+   "identifier": "PROJ-1354",
+   "title": "Rename the settings menu",
+   "description": "",
+   "state": {
+    "name": "Done",
+    "type": "completed"
+   },
+   "assignee": {
+    "name": "Kim"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": "{{d-1}}T13:00:00Z",
+   "updatedAt": "{{d-1}}T13:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1354"
+  },
+  {
+   "identifier": "PROJ-1355",
+   "title": "Alert when the queue is long",
+   "description": "",
+   "state": {
+    "name": "In Review",
+    "type": "started"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Medium"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1355"
+  },
+  {
+   "identifier": "PROJ-1356",
+   "title": "Try a smaller font on phones",
+   "description": "",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": null,
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Low"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1356"
+  },
+  {
+   "identifier": "PROJ-1357",
+   "title": "Archive old workspaces",
+   "description": "",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Low"
+   },
+   "dueDate": null,
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/PROJ-1357"
+  },
+  {
+   "identifier": "OPS-361",
+   "title": "Rack plan for the new office",
+   "description": "",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Sam"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Low"
+   },
+   "dueDate": "{{d+30}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/OPS-361"
+  },
+  {
+   "identifier": "OPS-362",
+   "title": "Yearly access review",
+   "description": "Check who can reach what.",
+   "state": {
+    "name": "Todo",
+    "type": "unstarted"
+   },
+   "assignee": {
+    "name": "Alex Example"
+   },
+   "creator": {
+    "name": "Priya"
+   },
+   "priority": {
+    "name": "Low"
+   },
+   "dueDate": "{{d+34}}",
+   "completedAt": null,
+   "updatedAt": "{{d-1}}T10:00:00Z",
+   "commentCount": 0,
+   "url": "https://linear.app/example-org/issue/OPS-362"
+  }
+ ]
+}

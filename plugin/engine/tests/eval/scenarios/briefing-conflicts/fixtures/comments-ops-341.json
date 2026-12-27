@@ -1,0 +1,20 @@
+{
+ "comments": [
+  {
+   "id": "c1",
+   "body": "First run: p95 180 ms.",
+   "createdAt": "{{d-1}}T15:05:00Z",
+   "user": {
+    "name": "Sam"
+   }
+  },
+  {
+   "id": "c2",
+   "body": "The first run had a warm cache. With a cold cache, which is what customers get at the cutover, p95 is 410 ms. Looking into it.",
+   "createdAt": "{{d-1}}T19:20:00Z",
+   "user": {
+    "name": "Sam"
+   }
+  }
+ ]
+}

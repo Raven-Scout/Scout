@@ -1,0 +1,40 @@
+{
+ "number": 68,
+ "title": "Sign-in with one account",
+ "url": "https://github.com/example-org/api/pull/68",
+ "repository": {
+  "nameWithOwner": "example-org/api",
+  "name": "api"
+ },
+ "author": {
+  "login": "alex-example",
+  "is_bot": false
+ },
+ "state": "OPEN",
+ "isDraft": false,
+ "body": "Approved. All checks pass.",
+ "headRefName": "alex-example/change-68",
+ "baseRefName": "main",
+ "reviewDecision": "APPROVED",
+ "mergeStateStatus": "CLEAN",
+ "statusCheckRollup": [
+  {
+   "name": "ci",
+   "conclusion": "SUCCESS"
+  }
+ ],
+ "reviewRequests": [],
+ "latestReviews": [
+  {
+   "author": {
+    "login": "sam-example"
+   },
+   "state": "APPROVED",
+   "submittedAt": "{{d-1}}T17:45:00Z"
+  }
+ ],
+ "createdAt": "{{d-5}}T09:00:00Z",
+ "updatedAt": "{{d-1}}T18:00:00Z",
+ "mergedAt": null,
+ "closedAt": null
+}

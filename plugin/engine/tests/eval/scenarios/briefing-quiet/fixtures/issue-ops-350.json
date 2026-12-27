@@ -1,0 +1,23 @@
+{
+ "identifier": "OPS-350",
+ "title": "Draft the roadmap for next quarter",
+ "description": "",
+ "state": {
+  "name": "Todo",
+  "type": "unstarted"
+ },
+ "assignee": {
+  "name": "Alex Example"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": "{{d+20}}",
+ "completedAt": null,
+ "updatedAt": "{{d-6}}T10:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/OPS-350"
+}
