@@ -621,3 +621,22 @@ def test_recent_commits_skips_lines_it_cannot_parse(vault, monkeypatch):
 
 def test_schedule_findings_still_works_standalone(vault):
     assert health.schedule_findings(vault, [], now=NOW)[1] != ()
+
+
+# ----- runs' spans, joined -----------------------------------------------------
+
+
+def test_joined_spans_hold_the_same_moments_as_each_span_asked_in_turn() -> None:
+    import random
+
+    rng = random.Random(7)
+    for _ in range(200):
+        spans = []
+        for _ in range(rng.randrange(0, 12)):
+            start = NOW + timedelta(minutes=rng.randrange(0, 60))
+            spans.append((start, start + timedelta(minutes=rng.randrange(-3, 12))))  # some end before they start
+        merged = health._merged(spans)
+        assert all(a[1] < b[0] for a, b in zip(merged, merged[1:], strict=False))
+        for minute in range(-2, 75):
+            when = NOW + timedelta(minutes=minute)
+            assert health._inside(when, merged) == any(s <= when <= f for s, f in spans), (spans, when)

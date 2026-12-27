@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import subprocess
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
@@ -3075,6 +3076,25 @@ def _days_text(days: float) -> str:
     return f"{n} day{'' if n == 1 else 's'}"
 
 
+def _merged(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """``spans`` (both ends included) sorted, with those that overlap or touch joined; one that ends before it
+    starts holds no moment and is left out. What :func:`_inside` searches: the ledger keeps every run ever made,
+    so asking each span about each commit took seconds after a few years."""
+    out: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(span for span in spans if span[0] <= span[1]):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+
+def _inside(when: datetime, merged: list[tuple[datetime, datetime]]) -> bool:
+    """Whether ``when`` is in one of the spans :func:`_merged` gave."""
+    i = bisect_right(merged, when, key=lambda span: span[0])
+    return i > 0 and when <= merged[i - 1][1]
+
+
 def lane_findings(
     vault: Path,
     schedule: Schedule | None,
@@ -3135,6 +3155,7 @@ def lane_findings(
             if row.log:
                 ledger_logs[lane].append(row.log)
 
+    covered = {lane: _merged(spans) for lane, spans in windows.items()}
     output: dict[str, datetime] = {}
     for when, subject in commits:
         words = subject.split()
@@ -3144,7 +3165,7 @@ def lane_findings(
         if named in lanes:
             owners = {named}
         else:
-            owners = {lane for lane, spans in windows.items() if any(s <= when <= f for s, f in spans)}
+            owners = {lane for lane, spans in covered.items() if _inside(when, spans)}
         for lane in owners:
             if lane not in output or when > output[lane]:
                 output[lane] = when
