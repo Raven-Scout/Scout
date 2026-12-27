@@ -166,19 +166,36 @@ enum AccessibilityTree {
         try? await Task.sleep(for: .milliseconds(300))
         host.layoutSubtreeIfNeeded()
         host.display()
-        guard let window = identified(host.window) else { return false }
+        lastPressFailure = ""
+        guard let window = identified(host.window) else { lastPressFailure = "no window"; return false }
         // A client lists only windows that are ordered in, as `read` says: a host that is not shown is,
         // for the press alone.
         let orderedIn = !window.isVisible
         if orderedIn { window.orderBack(nil) }
         defer { if orderedIn { window.orderOut(nil) } }
-        guard let root = remoteWindow(window.accessibilityIdentifier()),
-              // From the window's children at depth 0, as `read` walks: from the window itself a press reached one
-              // level less than a read, and missed a button a read had listed (the Questions rows).
-              let element = ((copy(root, kAXChildrenAttribute) as? [AXUIElement]) ?? [])
-                  .lazy.compactMap({ find(identifier, under: $0, depth: 0) }).first else { return false }
-        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+        guard let root = remoteWindow(window.accessibilityIdentifier()) else {
+            lastPressFailure = "the client lists no window \(window.accessibilityIdentifier()) (ordered in: \(orderedIn))"
+            return false
+        }
+        // From the window's children at depth 0, as `read` walks: from the window itself a press reached one
+        // level less than a read.
+        guard let element = ((copy(root, kAXChildrenAttribute) as? [AXUIElement]) ?? [])
+            .lazy.compactMap({ find(identifier, under: $0, depth: 0) }).first else {
+            lastPressFailure = "no element \(identifier) under the window (ordered in: \(orderedIn))"
+            return false
+        }
+        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        if result != .success {
+            var names: CFArray?
+            AXUIElementCopyActionNames(element, &names)
+            lastPressFailure = "AXPress on \(identifier) returned \(result.rawValue); role "
+                + "\(copy(element, kAXRoleAttribute) as? String ?? "?"), actions \((names as? [String]) ?? [])"
+        }
+        return result == .success
     }
+
+    /// Why the last `press` returned false, for a test's message ("" after one that worked).
+    static var lastPressFailure = ""
 
     /// `window`, findable by an assistive client: one a test made has no identifier yet.
     private static func identified(_ window: NSWindow?) -> NSWindow? {

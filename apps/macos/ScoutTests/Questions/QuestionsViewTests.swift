@@ -438,7 +438,7 @@ struct QuestionsViewTests {
         #expect(body?.role == "AXButton")
         #expect(body?.isEnabled == true)
         #expect(body?.label == "Who owns the renewal thread now: Priya or Sam?")
-        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host))
+        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host), "\(AccessibilityTree.lastPressFailure)")
         let read = await nodes(host) { $0.element(QuestionPage.snoozeID) != nil }
         let dump = read.map(\.description).joined(separator: "\n")
         for id in [QuestionPage.snoozeID, QuestionPage.decideID, QuestionPage.dismissID] {
@@ -518,7 +518,7 @@ struct QuestionsViewTests {
         let (window, host) = host(try await fixtureService(), writes)
         defer { window.contentView = nil }
         _ = await nodes(host) { $0.element(QuestionsListModel.openID(Self.open)) != nil }
-        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host))
+        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host), "\(AccessibilityTree.lastPressFailure)")
         let read = await nodes(host) { $0.element(QuestionPage.sendID) != nil }
         let dump = read.map(\.description).joined(separator: "\n")
         #expect(read.element(QuestionPage.sendID) != nil, "\(dump)")
