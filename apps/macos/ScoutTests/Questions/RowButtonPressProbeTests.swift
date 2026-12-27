@@ -3,51 +3,68 @@ import SwiftUI
 import Testing
 @testable import Scout
 
-/// TEMPORARY probe (remove with the fix): which of the Questions row button's traits makes an assistive
-/// press fail on CI with kAXErrorFailure. Each variant records its outcome; the test fails only to print them.
+/// TEMPORARY probe (remove with the fix): which of the Questions row button's surroundings makes an
+/// assistive press fail on CI with kAXErrorFailure. Round 2: style, value and a hovering parent are not it.
 @MainActor
 @Suite("Row button press probe", .serialized)
 struct RowButtonPressProbeTests {
     private struct Variant: View {
         let id: String
-        let plain: Bool
-        let value: Bool
-        let hover: Bool
+        let removes: Bool
+        let scrolls: Bool
+        let tapParent: Bool
         let pressed: () -> Void
-        @State private var hovered = false
+        @State private var gone = false
 
-        var body: some View {
-            let button = Button(action: pressed) {
+        private var button: some View {
+            Button {
+                pressed()
+                if removes { gone = true }
+            } label: {
                 VStack(alignment: .leading) { Text("Who owns it?"); Text("A passage") }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
-            return Group {
-                if plain {
-                    button.buttonStyle(.plainHit)
+            .buttonStyle(.plainHit)
+            .accessibilityLabel("Who owns it?")
+            .accessibilityValue("A passage")
+            .accessibilityIdentifier(id)
+        }
+
+        private var row: some View {
+            Group {
+                if tapParent {
+                    HStack { button; Text("›") }.contentShape(Rectangle()).onTapGesture { pressed() }
                 } else {
-                    button.buttonStyle(.dsCard(cornerRadius: 12))
+                    HStack { button; Text("›") }
                 }
             }
-            .accessibilityLabel("Who owns it?")
-            .accessibilityValue(value ? "A passage" : "")
-            .accessibilityIdentifier(id)
-            .help("Open")
-            .padding(4)
-            .background(hover && hovered ? Color.gray : Color.clear)
-            .onHover { if hover { hovered = $0 } }
+            .accessibilityElement(children: .contain)
+        }
+
+        var body: some View {
+            Group {
+                if gone {
+                    Text("Opened")
+                } else if scrolls {
+                    ScrollView { LazyVStack { row } }
+                } else {
+                    row
+                }
+            }
         }
     }
 
-    @Test func whichVariantTakesAPress() async {
+    @Test func whichSurroundingTakesAPress() async {
         var results: [String] = []
-        for plain in [true, false] {
-            for value in [true, false] {
-                for hover in [true, false] {
-                    var fired = false
-                    let id = "probe-\(plain ? "plain" : "card")-\(value ? "value" : "novalue")-\(hover ? "hover" : "nohover")"
-                    let host = NSHostingView(rootView: Variant(id: id, plain: plain, value: value, hover: hover) { fired = true })
-                    host.frame = CGRect(x: 0, y: 0, width: 400, height: 120)
+        for removes in [true, false] {
+            for scrolls in [true, false] {
+                for tapParent in [true, false] {
+                    var fired = 0
+                    let id = "probe-\(removes ? "removes" : "stays")-\(scrolls ? "scroll" : "flat")-\(tapParent ? "tap" : "notap")"
+                    let host = NSHostingView(rootView: Variant(id: id, removes: removes, scrolls: scrolls,
+                                                               tapParent: tapParent) { fired += 1 })
+                    host.frame = CGRect(x: 0, y: 0, width: 400, height: 200)
                     let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
                     window.contentView = host
