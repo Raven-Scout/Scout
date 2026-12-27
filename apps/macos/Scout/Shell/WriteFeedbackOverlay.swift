@@ -13,6 +13,10 @@ struct WriteFeedbackOverlay: View {
     /// How long the Undo toast stays. Edit ▸ Undo keeps working after.
     static let toastSeconds = 8
 
+    /// The bottom padding a scrolling page gives its last row when that row has a control at its trailing
+    /// edge, so the toast (about 36 pt tall, 16 pt off the bottom) never covers it once scrolled to the end.
+    static let clearance: CGFloat = 72
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
             if let problem = controller.problem {
@@ -102,6 +106,12 @@ struct WriteFeedbackOverlay: View {
         case "Veto Experiment": return "Experiment vetoed"
         // A stop can still be pending when the write returns.
         case "Stop Experiment": return "Stop requested"
+        // The questions' owner verbs (`QuestionOp.actionName`).
+        case "Answer Question":  return "Answer saved"
+        case "Let Scout Decide": return "Left to Scout"
+        case "Dismiss Question": return "Question dismissed"
+        case "Snooze Question":  return "Question snoozed"
+        case "Reopen Question":  return "Question reopened"
         default:                return actionName
         }
     }

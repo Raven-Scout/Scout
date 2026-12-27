@@ -250,6 +250,7 @@ OWNER_SNAPSHOT = "the owner's note graph snapshot"
 RELATE_DIR = (".scout-cache", "relate")
 _OWNER_SNAPSHOT_FILE = re.compile(r"(?:\.tmp-)?full-(?!current\.json$).*", re.IGNORECASE)
 TITLE_REWRITES = "Scout's title-rewrite records"
+QUESTION_STATE = "the owner's question state (snoozes and the stoplist)"
 TOO_MANY = "too many paths to check"
 # A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
 TOO_BIG = "a folder too big to look through"
@@ -909,6 +910,9 @@ def protected_specs(
         add(vault.joinpath(*AGENT_NOTES_DIR), AGENT_NOTES, tree=True)
         # Which rewrites keep an item's stale clock (#708): only the owner's `action-items retitle` writes them.
         add(vault / ".scout-state" / "title-rewrites.jsonl", TITLE_REWRITES, tree=False)
+        # Which questions are snoozed or never asked again: only the owner's `scoutctl questions` writes it. A run
+        # that could would hide questions from the owner; its own `questions done` never touches it.
+        add(vault / ".scout-state" / "questions.json", QUESTION_STATE, tree=False)
         # What bootstrap last rendered of each managed file: what a vault copy of Scout's scripts is trusted by.
         add(vault / ".scout-state" / "last-rendered", INSTALLED_SCRIPTS, tree=True)
         engine = _precommit_engine(vault, hooks)

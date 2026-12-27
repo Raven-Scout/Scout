@@ -1,6 +1,6 @@
 import Foundation
 
-/// The last line of the Today page: the next scheduled run and when, in
+/// The last line of the Control Center page: the next scheduled run and when, in
 /// local time, and the schedules "Run now" offers. While a usage limit holds
 /// the runs it says when they resume instead of promising a run that won't
 /// start. Pure: the schedule, the pause and the clock are arguments.

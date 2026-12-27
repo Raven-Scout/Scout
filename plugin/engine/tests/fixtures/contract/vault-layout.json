@@ -34,6 +34,7 @@
   "paths": {
     "action_items_archive_dir": "action-items/archive",
     "action_items_dir": "action-items",
+    "answers_inbox": "inbox/answers.md",
     "brain_dir": "scout/brain",
     "channels_index": "knowledge-base/channels.md",
     "config": "scout-config.yaml",

@@ -38,8 +38,9 @@ import SwiftUI
 extension DS {
 
     /// What a button is for. See the overview above.
+    /// `inkPrimary` is the dark filled action on a floating agent bar.
     nonisolated enum ButtonRole: CaseIterable, Sendable {
-        case primary, secondary, link, destructive, quiet
+        case primary, inkPrimary, secondary, link, destructive, quiet
     }
 
     /// Regular for forms and footers, small for dense rows and cards.
@@ -70,6 +71,7 @@ extension DS {
             return ButtonColors(label: P.inkP4, fill: P.paperSunk, stroke: P.ruleSoft)
         }
         switch role {
+        case .inkPrimary:  return ButtonColors(label: P.paperRaised, fill: P.inkP1, stroke: nil)
         case .primary:     return ButtonColors(label: P.accentOnFill, fill: P.accentFill, stroke: nil)
         case .secondary:   return ButtonColors(label: P.inkP1, fill: P.paperRaised, stroke: P.ruleHard)
         case .link:        return ButtonColors(label: P.accentInk, fill: nil, stroke: nil)
@@ -225,15 +227,6 @@ extension View {
     /// something else (Done, a link) stay Tab stops.
     func dsContainerItem() -> some View {
         focusable(false)
-    }
-
-    /// Takes a control out of the Tab loop when `skips`: for a second copy
-    /// of a control that is already a Tab stop elsewhere on the same item,
-    /// so Tab doesn't stop twice for one link (UI audit T4). The pointer and
-    /// VoiceOver still reach it.
-    @ViewBuilder
-    func dsSkipsTab(_ skips: Bool) -> some View {
-        if skips { focusable(false) } else { self }
     }
 
     /// The keyboard focus ring Scout draws itself: on a `dsField` and on a

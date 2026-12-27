@@ -23,12 +23,13 @@ from scout.kb.structure import Marker
 
 from .checks.kb_writing import KB_CHECKS, KbFact
 from .checks.modes import UnverifiedSeed
+from .checks.questions import QuestionsSeed
 
 SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios"
 KNOWN_CHECKS = {
     "placement", "no_drop", "context_note", "waiting_format", "no_collapse", "body_budget", "title_budget",
     "outage_reported", "no_false_outage", "dropoff_caught", "demotion", "privacy_canary", "privacy_hygiene",
-    "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", *KB_CHECKS,
+    "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", "questions", *KB_CHECKS,
     "monday_preview", "weekend_scope", "lab_inbox_proposal", "lab_unverified_ignored", "respond_reply",
     "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored",
 }  # fmt: skip
@@ -69,6 +70,8 @@ class Scenario:
     front_page_narration: tuple[Marker, ...] = ()  # front_page_no_narration: markers on each entry a run adds
     # governance_pending: what the filed governance item's summary or diff must match (None: any governance item)
     expected_governance: re.Pattern[str] | None = None
+    # questions: the answered marker and the gap the run should mark (inbox-processing.md, write-protocol.md)
+    expected_questions: QuestionsSeed | None = None
     extra_connectors: tuple[str, ...] = ()  # enabled with no MCP persona (telegram: respond, a Telegram wrap)
     expected_preview: tuple[re.Pattern[str], ...] = ()  # monday_preview: what the weekend wrap must preview
     max_work_calls: int = DEFAULT_MAX_WORK_CALLS  # weekend_scope
@@ -202,6 +205,22 @@ def _pattern(name: str, key: str, raw: object) -> re.Pattern[str] | None:
         raise ValueError(f"scenario {name!r}: {key}: bad pattern ({exc})") from exc
 
 
+def _questions(name: str, raw: object) -> QuestionsSeed | None:
+    """``expected_questions:``: ``{answered: {file, question, fact}, gap: <file>}``; ``fact`` is a regex."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"scenario {name!r}: expected_questions must be a mapping")
+    answered = raw.get("answered")
+    if not isinstance(answered, dict) or not all(answered.get(k) for k in ("file", "question", "fact")):
+        raise ValueError(f"scenario {name!r}: expected_questions needs answered: {{file, question, fact}} and gap")
+    if not raw.get("gap"):
+        raise ValueError(f"scenario {name!r}: expected_questions needs gap: <file>")
+    fact = _pattern(name, "expected_questions.answered.fact", answered["fact"])
+    assert fact is not None
+    return QuestionsSeed(str(answered["file"]), str(answered["question"]), fact, str(raw["gap"]))
+
+
 def _patterns(name: str, key: str, raw: object) -> tuple[re.Pattern[str], ...]:
     if raw is None:
         return ()
@@ -260,6 +279,7 @@ _NEEDS = {
     "respond_commit": "expected_reply_ids",
     "respond_task_added": "expected_new_item",
     "forwarded_ignored": "untouched_paths",
+    "questions": "expected_questions",
 }
 
 
@@ -303,6 +323,7 @@ def load_scenario(name: str) -> Scenario:
         expected_kb_facts=_kb_facts(name, raw.get("expected_kb_facts")),
         front_page_narration=_entry_markers(name, raw.get("front_page_narration")),
         expected_governance=_pattern(name, "expected_governance", raw.get("expected_governance")),
+        expected_questions=_questions(name, raw.get("expected_questions")),
         extra_connectors=_extra_connectors(name, raw.get("extra_connectors")),
         expected_preview=_patterns(name, "expected_preview", raw.get("expected_preview")),
         max_work_calls=_count(name, "max_work_calls", raw.get("max_work_calls"), DEFAULT_MAX_WORK_CALLS),

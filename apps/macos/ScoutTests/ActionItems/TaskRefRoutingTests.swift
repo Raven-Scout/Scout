@@ -3,7 +3,7 @@ import Foundation
 @testable import Scout
 
 /// Raven-Scout/Scout#295: entity chips open the note in the Knowledge Base
-/// tab (obsidian:// only as a fallback), cross-ref chips scroll to the item.
+/// tab (obsidian:// only as a fallback), cross-ref chips open the action item's page.
 @Suite("Task ref routing")
 struct TaskRefRoutingTests {
     private func task(_ tag: String?, done: Bool = false, links: [TaskDeepLink] = []) -> ActionTask {
@@ -14,9 +14,15 @@ struct TaskRefRoutingTests {
         )
     }
 
-    private func section(_ kind: ActionSection.Kind, _ tasks: [ActionTask]) -> ActionSection {
-        ActionSection(id: UUID(), emoji: "", title: "\(kind)", kind: kind, tasks: tasks,
-                      bullets: [], tables: [], subheads: [], collapsed: [])
+    // MARK: - Stable actions
+
+    /// One owner's actions compare equal across renders, whatever their closures; an override by another
+    /// owner is a different value, so it reaches the views under it.
+    @Test func aStableActionComparesByItsOwner() {
+        #expect(StableAction<String> { _ in } == StableAction<String> { _ in })
+        #expect(StableAction<String>(owner: "page") { _ in } == StableAction<String>(owner: "page") { _ in })
+        #expect(StableAction<String>(owner: "page") { _ in } != StableAction<String> { _ in })
+        #expect(StableAction<String>(owner: "page") { _ in } != StableAction<String>(owner: "note page") { _ in })
     }
 
     // MARK: - Chip targets
@@ -65,20 +71,7 @@ struct TaskRefRoutingTests {
         #expect(state.requestedSidebar == .knowledgeBase)
     }
 
-    // MARK: - Cross-ref lookup
-
-    @Test func findsTheTaggedRowAndItsIndexInTheShownList() {
-        let target = task("XREF")
-        let todo = section(.todo, (0..<45).map { _ in task(nil) } + [target])
-        let found = CrossRefLocator.locate(tag: "XREF", in: [section(.urgent, [task("NTX")]), todo])
-        #expect(found == .init(sectionID: todo.id, index: 45, taskID: target.id))
-
-        // Past the first page: revealing the index builds the row.
-        var window = TaskWindow()
-        #expect(!window.visible(todo.tasks).contains { $0.id == target.id })
-        window.reveal(found!.index)
-        #expect(window.visible(todo.tasks).contains { $0.id == target.id })
-    }
+    // MARK: - Environment actions
 
     @Test func aStableActionComparesEqualAndRuns() {
         var seen: [String] = []
@@ -88,15 +81,18 @@ struct TaskRefRoutingTests {
         #expect(seen == ["XREF"])
     }
 
-    @Test func matchesTheTagCaseInsensitively() {
-        let target = task("XREF")
-        let todo = section(.todo, [target])
-        #expect(CrossRefLocator.locate(tag: "xref", in: [todo])?.taskID == target.id)
-    }
-
-    @Test func aDoneOrMissingItemIsNotFound() {
-        let done = section(.done, [task("XREF", done: true)])
-        #expect(CrossRefLocator.locate(tag: "XREF", in: [done]) == nil)
-        #expect(CrossRefLocator.locate(tag: "XREF", in: [section(.todo, [task("NTX")])]) == nil)
+    /// An inline wikilink in the Daily Briefing goes to the note action the page sets (the stack), with
+    /// what was linked; a Knowledge Base handler that resolves it first keeps it.
+    @MainActor
+    @Test func anInlineWikilinkGoesToTheNoteAction() {
+        var opened: [String] = []
+        let action = StableAction<String> { opened.append($0) }
+        #expect(InlineMarkdownText.openWikilink(target: "people/priya", kbHandler: nil, openKBNote: action))
+        #expect(opened == ["people/priya"])
+        #expect(InlineMarkdownText.openWikilink(target: "action-items/context/XI7391", kbHandler: { _ in false },
+                                                openKBNote: action))
+        #expect(opened == ["people/priya", "action-items/context/XI7391"])
+        #expect(InlineMarkdownText.openWikilink(target: "people/sam", kbHandler: { _ in true }, openKBNote: action))
+        #expect(opened == ["people/priya", "action-items/context/XI7391"], "the handler's link went on to the action")
     }
 }

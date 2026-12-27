@@ -46,6 +46,7 @@ struct ParserContractTests {
             let subject: String
             let plain_subject: String
             let body: String
+            let due: String?
             let fields: Fields?
             let plan: Plan?
             let comment_authors: [String]?
@@ -86,6 +87,27 @@ struct ParserContractTests {
             throw CocoaError(.fileReadNoSuchFile)
         }
         return url
+    }
+
+    @Test func dueMatchesContract() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let near = calendar.date(from: DateComponents(year: 2026, month: 6, day: 4))!
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let entries = try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: Self.corpusURL())).entries
+        #expect(!entries.isEmpty)
+        for entry in entries {
+            let text = "# T\n\n## 🔴 Urgent\n\n" + ([entry.line] + (entry.sub_lines ?? [])).joined(separator: "\n") + "\n"
+            let doc = try ActionItemsParser.parse(text: text,
+                sourceURL: URL(fileURLWithPath: "/tmp/action-items-2026-06-04.md"), sourceBytes: text.utf8.count)
+            let task = try #require(doc.sections.flatMap { $0.tasks }.first)
+            let due = DueDate.parse(task.body, near: near, calendar: calendar)
+            #expect(due.map { formatter.string(from: $0) } == entry.expected.due, "\(entry.name): due")
+        }
     }
 
     @Test func parserMatchesContract() throws {

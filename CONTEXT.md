@@ -199,6 +199,10 @@ _Avoid_: a bare "proposal", suggestion, using "proposal" for a review item, a me
 The vault file, one per day, that lists the day's action items in sections and that the app shows.
 _Avoid_: daily note, briefing file
 
+**Daily Briefing**:
+The app page that shows a daily action-items file, its action items and meetings.
+_Avoid_: using "Daily Briefing" for a run type or the daily action-items file
+
 **Action item**:
 One tagged thing the user should do or keep an eye on, listed in the daily action-items file.
 _Avoid_: task, todo, a bare "item", board item, using "step" for an action item
@@ -209,7 +213,32 @@ _Avoid_: tier, category
 
 **Context note**:
 The file holding the full context behind one action item, named by its tag.
+Its optional frontmatter `space:` records an explicit space; an absent space stays unclassified.
 _Avoid_: full context, details file
+
+**Summary lede**:
+The action item's summary shown at the start of its page, in plain sentences without trailing links.
+
+**Key facts**:
+The context note's labeled current facts, shown between the summary lede and timeline on the action item page.
+
+**Timeline**:
+The context note's dated history, newest first, with optional times and run names. All entries remain visible
+on the action item page.
+
+**Carried detail**:
+Separate older passages moved from the daily action-items file into the context note, initially collapsed
+on the action item page. Timeline entries do not become carried detail merely because of their age.
+
+**Due label**:
+The action item's `due <date>` shown relative to the displayed day, on its row and page.
+
+**Change badge**:
+"New today" or "Changed today" on today's action item rows, compared with the newest earlier daily
+action-items file.
+
+**Meeting**:
+A calendar event in the daily action-items file's Meetings section, with a time, optional Prep link and status.
 
 **Side entry**:
 An untagged bullet in one of the daily action-items file's side sections, such as unsorted mentions or loose
@@ -235,6 +264,38 @@ _Avoid_: wrap, run summary
 **Run notes**:
 The footer of the daily action-items file where each run logs its counts and connector availability.
 _Avoid_: run log, digest
+
+### Questions
+
+**Question**:
+Something a run could not settle without the user: a fact only the user knows, or a choice that is theirs. The
+app's Questions page lists them, and the user answers there.
+_Avoid_: input needed, using "question" for a lab thread's open question (that is a "lab question")
+
+**Question marker**:
+The `[needs:<reason>: <question>]` text a run writes next to the fact it is about, in a knowledge-base note, a
+context note or Scout's records. The marker is the question; the edit that writes the answer deletes it.
+_Avoid_: gap marker, tag
+
+**Kind**:
+One of the two groups of questions: a knowledge gap or a decision. It follows from the reason and is never
+written.
+_Avoid_: category, type
+
+**Reason**:
+Why a question exists, from one closed list (such as `in-person` or `pick-one`); each reason belongs to one
+kind.
+_Avoid_: priority, label (the label is the reason's wording in the app)
+
+**Answers inbox**:
+The vault file where `scoutctl questions` records the user's answer, "Let Scout decide" or dismissal of a
+question, for the next run to act on and remove (with `scoutctl questions done`, never by hand). It is private and
+never synced: it can quote a question from a private note, so it stays on this computer.
+_Avoid_: a bare "inbox" (that is the **Inbox**), answers file
+
+**Stoplist**:
+The questions the user dismissed, kept with their wording so no run asks them again in any wording.
+_Avoid_: blocklist, ignore list
 
 ### Install
 

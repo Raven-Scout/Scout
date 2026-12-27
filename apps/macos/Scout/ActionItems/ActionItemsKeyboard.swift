@@ -1,38 +1,39 @@
 import AppKit
 import SwiftUI
 
-/// The Action Items page's keyboard model. One card, or one folded section's
-/// header line, is keyboard-current at a time: ↑ ↓ Home End move it, Return or
-/// Space opens and closes it, ⌘↵ marks a card done, Esc lets go of it, and a
-/// click on a card makes it current. Every card also has a context menu with
-/// the same actions.
+/// The Action Items List's keyboard model (UI audit #50). One row at a time
+/// is keyboard-current: ↑ ↓ Home End move it, Return or Space opens its
+/// action item's page, ⌘↵ marks it done, Esc lets go of it, and a click on a
+/// row makes it current. Every row also has a context menu with the same actions.
 ///
-/// It is separate from Select mode's copy selection, which can hold many cards.
+/// It is separate from Select mode's copy selection, which can hold many rows.
 struct ActionItemsKeyboardContext: Equatable {
-    /// The keyboard-current card.
+    /// The keyboard-current row.
     var cursorID: UUID?
-    /// The card the focus ring marks while the list has the keys: the current
-    /// one, else the first, where ↓ starts (`KeyboardListNavigation.ringed`).
+    /// The row the focus ring marks while the list has the keys: the current one, else the first, where ↓
+    /// starts (`KeyboardListNavigation.ringed`). Nil after a mouse click put the cursor there, until a key
+    /// moves it or the list loses the keys: a click is not keyboard navigation and draws no ring.
     var ringID: UUID?
     /// False while a comment editor has focus (⌘↵ is then its Send or Save,
-    /// so Done doesn't bind it too) or the search field does.
+    /// so Done doesn't bind it too), the search field does, or a page is over
+    /// the list (its comment box owns ⌘↵).
     var commitKeyFree = true
-    /// The last Return or Space; the card it names opens or closes.
-    var toggleRequest: ToggleRequest?
-    /// Makes a card current and gives the list keyboard focus, so the arrows
-    /// work next: a click anywhere on the card, unless the click left the keys
-    /// with text (`CardClickFocus`, `clickTakesListFocus`). A click that only made the card
+    /// The last Return or Space; the page of the row it names opens.
+    var openRequest: OpenRequest?
+    /// Makes a row current and gives the list keyboard focus, so the arrows
+    /// work next: a click on the row, unless the click left the keys
+    /// with text (`CardClickFocus`, `clickTakesListFocus`). A click that only made the row
     /// current left the list without focus when it came from elsewhere, the
     /// sidebar say: gold, no ring, and ↓ did nothing (UI audit T4).
     var focusCard: StableAction<UUID>?
 
-    struct ToggleRequest: Equatable {
+    struct OpenRequest: Equatable {
         let id: UUID
-        /// Tells two presses on the same card apart.
+        /// Tells two presses on the same row apart.
         let serial: Int
     }
 
-    /// The key Done binds on `id`'s card: ⌘↵ on the current card while no
+    /// The key Done binds on `id`'s row: ⌘↵ on the current row while no
     /// comment editor wants it, else none (and no keycap).
     func doneShortcut(for id: UUID) -> KeyboardShortcut? {
         cursorID == id && commitKeyFree ? AppShortcut.commit : nil
@@ -41,7 +42,7 @@ struct ActionItemsKeyboardContext: Equatable {
     /// Whether the list's own key handlers (↑ ↓ Home End, Return, Space, Esc)
     /// may act. Only while the list itself has focus: the handlers sit on an
     /// ancestor of every comment editor and button, and Return or Space typed
-    /// into a comment would otherwise collapse its card and lose the draft.
+    /// into a comment or a prompt would otherwise act on the list and lose the draft.
     static func listOwnsKeys(listFocused: Bool, commentEditorFocused: Bool) -> Bool {
         listFocused && !commentEditorFocused
     }
@@ -82,12 +83,12 @@ struct ActionItemsKeyboardContext: Equatable {
         }
     }
 
-    /// Whether a click on a card may take the list's keyboard focus, from what
+    /// Whether a click on a row may take the list's keyboard focus, from what
     /// held the keys when it began (`atMouseDown`) and once it ended (`now`).
     /// Not when a control the click hit opens an editor (`claimed`), and not
     /// from text this click left the keys with: one it clicked into, inside,
     /// or selected. Text that already had the keys before the click, in
-    /// another card's comment editor say, gives way: the click was on the
+    /// another action item's comment editor say, gives way: the click was on the
     /// list (review of #767). So does a field elsewhere, the search.
     static func clickTakesListFocus(atMouseDown: KeyHolder?, now: KeyHolder, claimed: Bool) -> Bool {
         if claimed { return false }
@@ -98,13 +99,13 @@ struct ActionItemsKeyboardContext: Equatable {
         return before.responder == now.responder && before.selection == now.selection
     }
 
-    /// A card the arrow keys walk, with what identifies its task across a
+    /// A row the arrow keys walk, with what identifies its task across a
     /// reparse.
     struct Row: Equatable {
         let id: UUID
         let shortPrefix: String?
         let subject: String
-        /// A snoozed card is one the user just put away, not one to follow.
+        /// A snoozed row is one the user just put away, not one to follow.
         let snoozed: Bool
 
         init(id: UUID, shortPrefix: String?, subject: String, snoozed: Bool = false) {
@@ -120,7 +121,7 @@ struct ActionItemsKeyboardContext: Equatable {
         }
     }
 
-    /// The cards the arrow keys walk: the built rows of the task sections, in
+    /// The rows the arrow keys walk: the built rows of the task sections, in
     /// the order drawn. Sub-tasks are left out; they have no actions of their
     /// own.
     static func navigableRows(in sections: [ActionSection], windows: [UUID: TaskWindow]) -> [Row] {
@@ -129,28 +130,13 @@ struct ActionItemsKeyboardContext: Equatable {
             .map(Row.init)
     }
 
-    /// Everything the arrow keys stop on, in the order drawn: the header line
-    /// of each section that folds, then that section's cards while it is
-    /// open. A folded section is one stop, its header, where Return or Space
-    /// opens it: without that stop the keyboard could not reach a row in a
-    /// folded section at all.
-    static func stops(
-        in drawn: [ActionSection], folding: ListFolding, ask: ListFolding.Ask = .init(), windows: [UUID: TaskWindow]
-    ) -> [UUID] {
-        drawn.flatMap { section -> [UUID] in
-            let header = folding.neverFolds(section) ? [] : [section.id]
-            guard folding.isOpen(section, ask: ask) else { return header }
-            return header + navigableRows(in: [section], windows: windows).map(\.id)
-        }
-    }
-
-    /// Where the current card goes after the list changes under it. A card
+    /// Where the current row goes after the list changes under it. A row
     /// still drawn keeps the cursor. Task ids encode a row's position, so a
     /// write anywhere above (a scheduled run adding an item, say) renumbers
-    /// the card: then follow its task by `[#TAG]`, then by subject. When
-    /// untagged cards share a subject, take the one in the same place among
+    /// the row: then follow its action item by `[#TAG]`, then by subject. When
+    /// untagged rows share a subject, take the one in the same place among
     /// them (the second "Follow up" stays the second), so ⌘↵ never lands on a
-    /// neighbour. Only a card that's really gone (done, snoozed, filtered out)
+    /// neighbour. Only a row that's really gone (done, snoozed, filtered out)
     /// hands over to whatever now sits at its old position.
     static func reconcile(cursor: UUID?, previous: [Row], rows: [Row]) -> UUID? {
         guard let cursor, !rows.isEmpty else { return nil }
@@ -170,12 +156,12 @@ struct ActionItemsKeyboardContext: Equatable {
     }
 }
 
-/// Gives a click on a card the list's keys (`ActionItemsKeyboardContext.focusCard`).
-/// It notes what held the keys at mouse-down and decides in the card's tap,
+/// Gives a click on a row the list's keys (`ActionItemsKeyboardContext.focusCard`).
+/// It notes what held the keys at mouse-down and decides in the row's tap,
 /// while the click is still being handled: a focus set a turn later is
 /// dropped when the keys are in the sidebar, so the list never got them
 /// (review of #767). A control that opens an editor (Add comment, Edit
-/// comment) claims the keys; if its action runs before the card's tap, the
+/// comment, the agent prompt) claims the keys; if its action runs before the row's tap, the
 /// list leaves them alone, and if after, the editor takes them from the list
 /// a turn later. Either way the editor ends up with them.
 @MainActor
@@ -239,7 +225,7 @@ extension EnvironmentValues {
     }
 
     /// The Action Items list's click-to-focus helper, for a control inside a
-    /// card that opens an editor to claim the keys (`claimKeys`).
+    /// row or page that opens an editor to claim the keys (`claimKeys`).
     var cardClickFocus: CardClickFocus? {
         get { self[CardClickFocusKey.self] }
         set { self[CardClickFocusKey.self] = newValue }

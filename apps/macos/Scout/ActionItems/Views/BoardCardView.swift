@@ -1,60 +1,52 @@
 import SwiftUI
 
-/// A card on the Action Items board (issue #15): the title, one date (snoozed
-/// until, planned for, or carried since) and the same reference chips a List
-/// row has. It writes nothing itself: a click on the card, or its title for
-/// the keyboard and VoiceOver, opens the item's details (`onOpen`), where it is
-/// marked done, snoozed or commented on. A sub-task is a light row under its
-/// parent's card, as in the List.
+/// A compact, read-only card on the Action Items board (issue #15). Shows the
+/// task's short prefix, subject, and a footer of status/source affordances.
+/// It writes nothing itself: with `onOpen` a click on the card (or its title, a
+/// button for the keyboard and VoiceOver) opens the action item page, where it
+/// can be acted on. Its own action is Launch Claude (#52), which only reads the task.
 struct BoardCardView: View {
     let task: ActionTask
     let kind: ActionSection.Kind
+    let scoutDirectory: URL
     /// Display options from the profile (#52). Defaults draw today's card.
     var density: ActionItemsDisplay.Density = .comfortable
     var fields = ActionItemsDisplay.Fields()
-    /// Opens the item's details. `nil`: the card does not open.
+    /// Opens the action item's page. `nil`: the card does not open.
     var onOpen: (() -> Void)?
 
-    @State private var hovering = false
+    @Environment(\.actionItemDayFile) private var dayFile
+    @State private var launchError: String?
+    @Environment(\.openKBNote) private var openKBNote
+
+    /// Same rule as the list card's action row: Launch Claude on open tasks only.
+    static func showsLaunchMenu(for task: ActionTask) -> Bool { !task.done }
 
     private var effectiveKind: ActionSection.Kind { task.snoozedFromKind ?? kind }
 
     var body: some View {
-        if task.indentLevel > 0 {
-            subtaskRow
-        } else if let onOpen {
-            // A click anywhere on the card opens it; the references keep
-            // their own clicks.
-            card
-                .dsCardHovered(hovering)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onOpen)
-                .onKeyWindowHover { hovering = $0 }
-        } else {
-            card
-        }
-    }
-
-    private var card: some View {
-        VStack(alignment: .leading, spacing: density == .compact ? 4 : 6) {
+        let card = VStack(alignment: .leading, spacing: 8) {
+            header
             title
             footer
+                .textSelection(.enabled)
+            if let launchError {
+                Text(launchError)
+                    .font(DS.font(.caption))
+                    .foregroundStyle(DS.Status.err)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
         }
         .editorialCard(padding: density == .compact ? 8 : 12,
                        accentBar: DS.priorityColor(effectiveKind).opacity(task.done ? 0.5 : 1))
-    }
-
-    /// With `onOpen`, the title is the card's button, so the keyboard and
-    /// VoiceOver can open it too.
-    @ViewBuilder
-    private var title: some View {
         if let onOpen {
-            Button(action: onOpen) { subject.contentShape(Rectangle()) }
-                .buttonStyle(.plainHit)
-                .help(task.plainSubject)
-                .accessibilityLabel("Open action item: \(task.plainSubject)")
+            // A click anywhere on the card opens it; the launch menu and the references keep their own clicks.
+            card
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpen)
         } else {
-            subject
+            card
         }
     }
 
@@ -63,90 +55,108 @@ struct BoardCardView: View {
             .dsFont(.body, .serif, weight: .medium)
             .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p1)
             .strikethrough(task.done, color: DS.Ink.decorative)
-            .multilineTextAlignment(.leading)
             .lineLimit(density == .compact ? 2 : 3)
-            .truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var subtaskRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Circle()
-                .fill(DS.priorityColor(effectiveKind))
-                .frame(width: 5, height: 5)
-                .opacity(task.done ? 0.5 : 0.8)
-                .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 4 }
-            InlineMarkdownText(task.subject)
-                .dsFont(.label, .serif)
-                .foregroundStyle(task.done ? DS.Ink.p3 : DS.Ink.p2)
-                .strikethrough(task.done, color: DS.Ink.decorative)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(task.plainSubject)
-        }
-        .padding(.leading, 12)
-    }
-
-    // MARK: - Date and references
-
-    /// The one date a card shows.
-    enum DateLine: Equatable {
-        case snoozed(String)
-        case planned(String)
-        case carried(String)
-    }
-
-    /// Where the List's closed row puts it at the end of the title: the snooze
-    /// date, else the planned time, else since when the item is carried. What
-    /// the profile hides there is hidden here.
-    static func dateLine(_ task: ActionTask, fields: ActionItemsDisplay.Fields, today: Date = Date()) -> DateLine? {
-        switch TaskCardView.trailingStatus(task, fields: fields, today: today) {
-        case .snoozed(let until): return .snoozed("until \(TaskCardView.dateShort(until))")
-        case .plan(let label):    return .planned(label)
-        case .done, .none:        return task.carriedInFrom.map { .carried("carried \(TaskCardView.dateShort($0))") }
+    /// With `onOpen`, the title is the card's button, so the keyboard and VoiceOver can open it; without, it
+    /// is selectable text.
+    @ViewBuilder
+    private var title: some View {
+        if let onOpen {
+            Button(action: onOpen) { subject.contentShape(Rectangle()) }
+                .buttonStyle(.plainHit)
+                .help("Open the action item page")
+                .accessibilityLabel("Open action item: \(task.plainSubject)")
+        } else {
+            subject.textSelection(.enabled)
         }
     }
 
-    /// The List's chips without the carried one, which is the card's date.
-    static func chips(for task: ActionTask, fields: ActionItemsDisplay.Fields) -> [TaskChip] {
-        var chips = fields.refs ? TaskChip.chips(for: task) : []
-        if fields.comments, !task.comments.isEmpty {
-            chips.append(TaskChip(glyph: .comments, label: "\(task.comments.count)"))
+    private var header: some View {
+        HStack(spacing: 6) {
+            if let prefix = task.shortPrefix {
+                Text("#\(prefix)")
+                    .font(DS.font(.caption2, .mono, weight: .medium))
+                    .foregroundStyle(DS.Ink.p4)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            if Self.showsLaunchMenu(for: task) {
+                LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, dayFile: dayFile,
+                                 style: .icon, launchError: $launchError)
+            }
+            if task.done {
+                Image(systemName: "checkmark.circle.fill")
+                    .imageScale(.small)
+                    .foregroundStyle(DS.Status.ok)
+            } else if fields.snooze, task.snoozedUntil != nil {
+                Image(systemName: "moon.zzz.fill")
+                    .imageScale(.small)
+                    .foregroundStyle(DS.Ink.p4)
+            }
         }
-        return chips
     }
 
     @ViewBuilder
     private var footer: some View {
-        let date = Self.dateLine(task, fields: fields)
-        let chips = Self.chips(for: task, fields: fields)
-        if date != nil || !chips.isEmpty {
-            FlowLayout(spacing: 6, lineSpacing: 5) {
-                if let date { dateView(date) }
-                ForEach(chips) { TaskChipView(chip: $0) }
+        let links = fields.refs ? task.deepLinks : []
+        let commentCount = fields.comments ? task.comments.count : 0
+        if !links.isEmpty || commentCount > 0 {
+            HStack(spacing: 8) {
+                ForEach(links) { link in
+                    linkView(link)
+                }
+                if commentCount > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                            .imageScale(.small)
+                        Text("\(commentCount)")
+                    }
+                    .accessibilityLabel("\(commentCount) comments")
+                }
             }
-            // A long note name is cut inside its column, not wrapped in its chip.
-            .lineLimit(1)
+            .font(DS.font(.caption2, .mono))
+            .foregroundStyle(DS.Ink.p3)
         }
     }
 
-    private func dateView(_ date: DateLine) -> some View {
-        HStack(spacing: 3) {
-            switch date {
-            case .snoozed(let text):
-                Image(systemName: "moon.zzz.fill").imageScale(.small).accessibilityLabel("Snoozed")
-                Text(text)
-            case .planned(let text):
-                Image(systemName: "clock").imageScale(.small).accessibilityLabel("Planned")
-                Text(text).help(TaskCardView.planChipHelp(task.plan))
-            case .carried(let text):
-                Text(text)
-            }
+    /// A reference that opens: a note on the Daily Briefing's page stack, an
+    /// external link in its app (audit #49: they were plain text). A ref with
+    /// nowhere to go stays text.
+    @ViewBuilder
+    private func linkView(_ link: TaskDeepLink) -> some View {
+        let label = HStack(spacing: 3) {
+            Image(systemName: linkGlyph(link))
+                .imageScale(.small)
+                .accessibilityHidden(true)
+            Text(link.displayLabel)
+                .lineLimit(1)
         }
-        .font(DS.font(.caption))
-        .foregroundStyle(DS.Ink.p3)
-        .padding(.vertical, 2)
+        if case .entity(let target, _) = link, let openKBNote {
+            Button { openKBNote(target) } label: { label.underline(pattern: .dot) }
+                .buttonStyle(.plainHit)
+                .help("Open \(link.displayLabel)")
+                .accessibilityLabel("Open \(link.displayLabel)")
+        } else if let url = link.openURL {
+            Button { NSWorkspace.shared.open(url) } label: { label.underline(pattern: .dot) }
+                .buttonStyle(.plainHit)
+                .help(url.absoluteString)
+                .accessibilityLabel("Open \(link.displayLabel)")
+        } else {
+            label
+        }
+    }
+
+    private func linkGlyph(_ link: TaskDeepLink) -> String {
+        switch link {
+        case .linear:      return "circle.grid.2x2"
+        case .githubPR:    return "arrow.triangle.pull"
+        case .slackThread: return "bubble.left.and.bubble.right"
+        case .entity:      return "doc.text"
+        case .crossRef:    return "number.square"
+        case .plainRef:    return "tag"
+        }
     }
 }

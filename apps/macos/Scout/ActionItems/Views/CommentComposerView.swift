@@ -1,66 +1,94 @@
 import SwiftUI
 
-/// Collapsed-by-default composer. Most task cards don't need an editor
-/// allocated — LazyVGrid ends up instantiating a ``TextEditor`` (NSTextView
-/// under the hood) per open task, which stalls scroll on a full day. The
-/// button is cheap; only once the user clicks does the editor materialize.
+/// Who may comment on an action item, and change its comments: the same rules on a row and on its page.
+nonisolated enum CommentRules {
+    /// Whether the comment composer shows. Open action items always; a done one only with a `[#TAG]`,
+    /// because scoutctl reaches a done action item by `--by-id` alone (its `--subject` lookup matches open
+    /// ones).
+    static func canComment(_ task: ActionTask) -> Bool {
+        !task.done || task.shortPrefix != nil
+    }
+
+    /// Whether a comment's Edit and Delete show: only where a comment could be added, and only while
+    /// writes are on. With the engine check failing they'd fail every time, so they're left out like any
+    /// write.
+    static func canChangeComments(_ task: ActionTask, writesEnabled: Bool) -> Bool {
+        writesEnabled && canComment(task)
+    }
+}
+
+/// The action item page's comment box (the prototype's `.cbox`): always open, its button "Comment". Esc lets
+/// go of the keys, back to the page around it, and keeps the draft.
 struct CommentComposerView: View {
     let task: ActionTask
     let displayedDate: Date
     /// Writes the comment; returns whether it landed. On false the composer
-    /// keeps the text so a failed write never eats what the user typed.
-    let onSubmit: (String) async -> Bool
+    /// keeps the text so a failed write never eats what the user typed. `@MainActor`, never a plain async
+    /// closure: while it was a plain one, CI's Xcode 26.3 build crashed (EXC_BAD_ACCESS in swift_retain) when
+    /// ⌘↵ posted a comment on an action item page. The other comment and snooze closures follow it.
+    let onSubmit: @MainActor (String) async -> Bool
+    /// Where the draft lives while the page is away (`PageDrafts`): the box starts from it and writes each
+    /// change back, so a page drawn again on Back has what was typed. Nil: the box keeps its own.
+    let draft: Binding<String>?
 
-    @State private var state = CommentDraftState()
+    @State private var state: CommentDraftState
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.cardClickFocus) private var clickFocus
-    /// Only Send is off: typing goes on.
-    @Environment(\.actionItemsSaving) private var saving
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
-    private var expanded: Bool { state.expanded }
-
-    var body: some View {
-        if expanded {
-            expandedEditor
-        } else {
-            EditorialActionButton("Add comment", systemImage: "text.bubble") {
-                // The editor takes the keys, not the list the click is on.
-                clickFocus?.claimKeys()
-                state.expanded = true
-                DispatchQueue.main.async { editorFocused = true }
-            }
-        }
+    init(task: ActionTask, displayedDate: Date, draft: Binding<String>? = nil,
+         onSubmit: @escaping @MainActor (String) async -> Bool) {
+        self.task = task
+        self.displayedDate = displayedDate
+        self.draft = draft
+        self.onSubmit = onSubmit
+        _state = State(initialValue: CommentDraftState(text: draft?.wrappedValue ?? ""))
     }
 
-    private var expandedEditor: some View {
+    /// The prototype's `.cbox`: the box and, beside it at its top, Comment with its ⌘↵. Under them, only when
+    /// there is something to say: who the comment is signed as, and Cancel for a draft.
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
-            HStack(spacing: 4) {
-                if !CommentAuthor.isNameSet(authorName: authorName) {
-                    // UI audit #85: say who the comment will be signed as, and
-                    // where to change it, while Scout doesn't know the name.
-                    Button("Signed \u{201C}\(CommentAuthor.fallback)\u{201D} · Set your name…") {
-                        HelpActions.showSettings(openSettings, at: SettingsAnchor.authorship)
+            HStack(alignment: .top, spacing: 8) {
+                CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
+                    .preference(key: CommentDraftPendingKey.self,
+                                value: !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    // Sent or cancelled, the text is cleared here and there.
+                    .onChange(of: state.text) { _, text in draft?.wrappedValue = text }
+                    // Esc is not a key for the page around it: it only lets go of the keys.
+                    .onKeyPress(.escape) {
+                        editorFocused = false
+                        return .handled
                     }
-                    .buttonStyle(.ds(.link, size: .small))
-                    .accessibilityHint("Opens Settings at Your name")
-                }
-                Spacer()
-                EditorialActionButton("Cancel") { cancel() }
-                // ⌘↵ sends only while this editor has focus: another card's
-                // composer, or Done on the keyboard-current card, owns it
-                // otherwise (`commentEditorFocused`).
+                // ⌘↵ sends only while this editor has focus: Done on the cursor row owns it otherwise
+                // (`commentEditorFocused`).
                 EditorialActionButton(
-                    "Send", style: .primary,
+                    "Comment", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
-                    .disabled(!state.canSubmit || saving)
+                    .disabled(!state.canSubmit)
+                    .padding(.top, 4)
+            }
+            let unsigned = !CommentAuthor.isNameSet(authorName: authorName)
+            if unsigned || !state.text.isEmpty {
+                HStack(spacing: 4) {
+                    if unsigned {
+                        // UI audit #85: say who the comment will be signed as, and
+                        // where to change it, while Scout doesn't know the name.
+                        Button("Signed \u{201C}\(CommentAuthor.fallback)\u{201D} · Set your name…") {
+                            HelpActions.showSettings(openSettings, at: SettingsAnchor.authorship)
+                        }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityHint("Opens Settings at Your name")
+                    }
+                    Spacer()
+                    if !state.text.isEmpty {
+                        EditorialActionButton("Cancel") { cancel() }
+                    }
+                }
             }
         }
-        .preference(key: CommentDraftKey.self, value: state.holdsText)
     }
 
     private func cancel() {
@@ -90,11 +118,6 @@ struct CommentDraftState: Equatable {
 
     var canSubmit: Bool {
         !submitting && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    /// Something typed that isn't saved yet, also while it is being sent.
-    var holdsText: Bool {
-        expanded && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Marks the draft as sending and returns the text to write, or nil when
@@ -149,10 +172,9 @@ struct CommentEditorFocusedKey: PreferenceKey {
     }
 }
 
-/// True while a comment editor on the page holds text that isn't saved,
-/// focused or not. The Board's details panel reads it so Esc doesn't drop the
-/// text once the focus has moved elsewhere in the panel.
-struct CommentDraftKey: PreferenceKey {
+/// True while a comment box on the page holds text: the action item page keeps that box when its day turns
+/// read only.
+struct CommentDraftPendingKey: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()

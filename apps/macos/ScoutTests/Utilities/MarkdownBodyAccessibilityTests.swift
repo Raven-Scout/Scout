@@ -53,4 +53,15 @@ struct MarkdownBodyAccessibilityTests {
         #expect(MarkdownBodyView.accessibilityLabel(kind: nil, title: nil, text: "Ship it.") == "Quote: Ship it.")
         #expect(MarkdownBodyView.accessibilityLabel(kind: "note", title: "Only a title", text: "") == "Note: Only a title")
     }
+
+    @Test("a list item reads its text, a wikilink's name in it, and no raw marker")
+    func aListItemReadsItsText() async {
+        let all = await nodes([.list([
+            MarkdownListItem(marker: nil, text: "Ask [[people/priya|Priya]] for the numbers"),
+            MarkdownListItem(marker: "2.", text: "Ship it", depth: 1),
+        ])]).map(\.label)
+        #expect(all.contains { $0.contains("Ask") && $0.contains("Priya") && $0.contains("for the numbers") }, "\(all)")
+        #expect(!all.contains { $0.contains("- Ask") || $0.contains("[[") }, "\(all)")
+        #expect(all.contains { $0.contains("2.") && $0.contains("Ship it") }, "\(all)")
+    }
 }

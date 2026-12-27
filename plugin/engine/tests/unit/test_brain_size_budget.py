@@ -126,7 +126,22 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # 2026-12-21, merging main into de-scout-next again: every kind re-pinned to the merged measure. Main's #931 trims
 # (above) meet layout v2's longer paths and its space, identity-note and records rules, and main's own growth since
 # its last pin is inside these too: SKILL 48,225, DREAMING 25,753, RESEARCH 12,027, RESPOND 6,780.
-PINS = {"SKILL": 48_225, "DREAMING": 25_753, "RESEARCH": 12_027, "RESPOND": 6_780}
+# 2026-12-14, Questions: every pin raised by this change's added text only (measured before and after on the same
+# tree). write-protocol.md's question markers, the only place a run learns to ask (the syntax, the nine reasons
+# with when to use each, where markers go, checking `scoutctl questions list` first), reach every mode (+545).
+# inbox-processing.md's Process Answers (+~330), kb-management.md's `[assumed]` level and "Your Input Needed" taking
+# one row per open question add the rest: SKILL +912, DREAMING +911, RESEARCH +545, RESPOND +545.
+# 2026-12-15, Questions review: +58 in every mode for write-protocol.md's review-queue ruling on `ambiguous-record`
+# and the note that `questions list` names every question not to ask again; SKILL and DREAMING +79 more for the
+# 10-row cap on "Your Input Needed", the `Decided for you:` line and Process Answers replacing an `[assumed]` fact.
+# 2026-12-15, Questions final review: +25 in every mode for write-protocol.md's `malformed:` line (a marker that
+# does not parse is rewritten in this run, or its question reaches nobody); SKILL and DREAMING +29 more for Process
+# Answers removing an entry with `scoutctl questions done <id>` in place of a hand edit (an answer sent meanwhile
+# was lost) and for `+N more in Questions` being a line under the table, never a row (it was collected as a question).
+# 2026-12-26, merging de-scout-next into the Questions branch: every kind re-pinned to the merged measure (the
+# 2026-12-21 pins above plus the Questions text and #1072's context-note rules): SKILL 50,016, DREAMING 27,012,
+# RESEARCH 12,744, RESPOND 7,497.
+PINS = {"SKILL": 50_016, "DREAMING": 27_012, "RESEARCH": 12_744, "RESPOND": 7_497}
 GROWTH = 0.05
 SHRINK = 0.10
 

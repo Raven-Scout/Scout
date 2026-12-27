@@ -382,15 +382,34 @@ struct PlainLanguageSurfaceTests {
         #expect(SessionsView.problem(availability: .ok, lastError: nil, unreadable: 0) == nil)
     }
 
-    @Test("the Action Items engine banner says what still works")
+    @Test("the Daily Briefing engine banner says what still works")
     func actionItemsBanner() {
         let stale = ActionItemsView.environmentProblem(ActionItemsEnvironmentResult(
             ok: false, message: "Engine can't save action items.", engineTooOld: true))
-        #expect(stale.title == "Action Items needs a newer Scout engine")
+        #expect(stale.title == "The Daily Briefing needs a newer Scout engine")
         #expect(stale.impact?.contains("read") == true)
         let missing = ActionItemsView.environmentProblem(ActionItemsEnvironmentResult(ok: false, message: nil))
         #expect(missing.severity == .error)
         #expect(missing.details == "scoutctl unavailable")
+        #expect(missing.title == "The Daily Briefing couldn't reach the Scout engine")
+    }
+
+    /// Words that name the page call it the Daily Briefing; "action items" in lower case are the items.
+    @Test("messages name the page the Daily Briefing")
+    func dailyBriefingNamedInMessages() {
+        #expect(TodayBriefing.failedText
+                == "Scout couldn't read today's action items. The Daily Briefing page says why.")
+        #expect(TodayFocusSection.moreFocusText(1) == "1 more focus line is on the Daily Briefing page")
+        #expect(TodayFocusSection.moreFocusText(3) == "3 more focus lines are on the Daily Briefing page")
+        #expect(TodayFocusSection.openPageHelp == "Open the Daily Briefing page")
+        #expect(TodayFocusSection.wholeLineHelp == "The whole line is on the Daily Briefing page")
+        #expect(ActionItemsWritesOffError().errorDescription
+                == "The Daily Briefing can't save changes because the engine check failed.")
+        #expect(WriteProblem.from(ActionItemsWritesOffError(), action: "mark done").message
+                == "The Daily Briefing can't save changes until Scout's engine check passes. "
+                + "Choose Try again on its banner, or open Settings ▸ Engine.")
+        #expect(ActionItemsEnvironmentCheck.tooOldMessage
+                == "scoutctl is too old. Update scout-plugin so the Daily Briefing can save changes.")
     }
 
     /// R2: the banner says writes "are turned off"; that has to be true.
@@ -398,8 +417,9 @@ struct PlainLanguageSurfaceTests {
     func actionItemsWritesFollowTheBanner() {
         let failed = ActionItemsEnvironmentResult(ok: false, message: "scoutctl not found")
         #expect(ActionItemsView.environmentProblem(failed).impact?.contains("turned off") == true)
-        #expect(!ActionItemsView.writesEnabled(failed))
-        #expect(ActionItemsView.writesEnabled(.okResult))
+        let today = ActionItemsDay.today()
+        #expect(!ActionItemsView.writesEnabled(failed, displayed: today, today: today))
+        #expect(ActionItemsView.writesEnabled(.okResult, displayed: today, today: today))
     }
 
     @Test("run search matches the words on screen, not only the engine key")

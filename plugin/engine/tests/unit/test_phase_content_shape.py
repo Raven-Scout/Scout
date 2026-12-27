@@ -20,6 +20,7 @@ from scout.scripts.phase_assembly import parse_phase_file
 
 PLUGIN = Path(__file__).resolve().parents[3]
 ACTION_ITEMS = PLUGIN / "phases" / "core" / "action-items.md"
+MEETING_PREP = PLUGIN / "phases" / "core" / "meeting-prep.md"
 WISHLIST = PLUGIN / "phases" / "modes" / "wishlist.md"
 STATUS = PLUGIN / "commands" / "scout-status.md"
 RUN_MODES = PLUGIN / "phases" / "core" / "00-run-modes.md"
@@ -123,3 +124,42 @@ def test_scout_status_sets_archives_and_paperwork_aside() -> None:
         assert f"`{word}`" in text
     assert "`report`" not in text
     assert "Not counted:    A archived, P paperwork" in text
+
+
+def test_meetings_table_has_one_shape() -> None:
+    text = _text(MEETING_PREP)
+    assert "## 📅 Meetings" in text and "Today's Meetings" not in text
+    assert "| Time | Meeting | Prep | Status |" in text
+    assert "`upcoming`, `done`, `declined` or `cancelled`" in text
+    assert "_Calendar not read this run._" in text
+    assert "\\|prep]]" in text
+
+
+def test_run_notes_name_the_slot_key() -> None:
+    assert "(<slot key>)" in _text(ACTION_ITEMS) and "([mode])" not in _text(ACTION_ITEMS)
+
+
+def test_context_note_sections_and_summary() -> None:
+    text = _text(ACTION_ITEMS)
+    for shape in (
+        "## Key facts\n- **Label:** value",
+        "## Timeline\n- YYYY-MM-DD[ HH:MM] (<run>): text",
+        "2 to 6",
+        "one per line",
+        "briefing",
+        "consolidation",
+        "dreaming",
+        "research",
+        "## Carried detail",
+        "no account numbers or identifiers",
+        "no trailing arrow link",
+        "- YYYY-MM-DD (consolidation): stepped down, past due with no news",
+    ):
+        assert shape in text
+    assert "· → [[<" not in text
+    assert "The `→ [[…]]` slot" not in text
+
+
+def test_context_note_frontmatter_names_the_space() -> None:
+    text = (Path(__file__).resolve().parents[3] / "phases/core/action-items.md").read_text(encoding="utf-8")
+    assert "`tag`, `title` (plain text), `space`, `created`, `updated`" in text

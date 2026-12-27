@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from scout.action_items.cli import app
 from scout.action_items.context_notes import (
     backfill_context,
     context_note_rel,
+    creation_spaces,
     render_note,
     snapshot_blocks,
 )
@@ -271,3 +273,94 @@ def test_cli_prints_long_line_and_ambiguous_hints(tmp_path: Path) -> None:
     assert "a line over the kb-lint limit" in result.stdout
     assert "SCOUT_LINT_OVERRIDE" in result.stdout
     assert "ambiguous (several snapshot rows, none with this title): SAM1" in result.stdout
+
+
+SPACE_CONFIG = """spaces:
+  - key: svj
+    default: true
+  - key: work
+  - key: personal
+    visibility: private
+"""
+
+
+def _space_backfill(
+    tmp_path: Path, *, config: str | None = None, existing: str | None = None, heading: str = "## 🟡 To Do"
+) -> str:
+    vault, snap, daily = _vault(tmp_path, config=config, backlog=None)
+    daily.write_text(heading + "\n- [ ] [#XI7391] **Reply to Priya**\n", encoding="utf-8")
+    snap.write_text("- [ ] [#XI7391] **Reply to Priya**\n  - context\n", encoding="utf-8")
+    note = vault / context_note_rel("XI7391")
+    if existing is not None:
+        note.parent.mkdir(parents=True)
+        note.write_text(existing, encoding="utf-8")
+    backfill_context(data_dir=vault, snapshot=snap, daily=daily, write=True)
+    return note.read_text(encoding="utf-8")
+
+
+def test_new_context_note_writes_known_space(tmp_path: Path) -> None:
+    assert "\nspace: svj\n" in _space_backfill(tmp_path, config=SPACE_CONFIG)
+
+
+@pytest.mark.parametrize(("prefix", "newline"), [("\ufeff", "\n"), ("", "\r\n"), ("\ufeff", "\r\n")])
+def test_source_space_survives_bom_and_line_endings(tmp_path: Path, prefix: str, newline: str) -> None:
+    vault, _, _ = _vault(tmp_path, config=SPACE_CONFIG)
+    source = prefix + newline.join(["---", "space: work", "---", "## 🐾 Personal", "- [ ] [#IOTA] Reply"])
+    assert creation_spaces(vault, [source]) == {"IOTA": "work"}
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [
+        ("To Do", "svj"),
+        ("Watching", "svj"),
+        ("🟢 Watching", "svj"),
+        ("Review work", "svj"),
+        ("📁 Work", "work"),
+        ("* work", "work"),
+        ("Work", "work"),
+    ],
+)
+def test_only_space_headings_name_a_space(tmp_path: Path, heading: str, expected: str) -> None:
+    config = SPACE_CONFIG + "  - key: do\n  - key: watching\n"
+    assert f"\nspace: {expected}\n" in _space_backfill(tmp_path, config=config, heading=f"## {heading}")
+
+
+def test_new_context_note_omits_unknown_space(tmp_path: Path) -> None:
+    assert "\nspace:" not in _space_backfill(tmp_path)
+
+
+def test_existing_context_note_space_is_preserved(tmp_path: Path) -> None:
+    original = "---\nspace: personal\n---\nOriginal\n"
+    assert _space_backfill(tmp_path, config=SPACE_CONFIG, existing=original) == original
+
+
+def test_existing_context_note_missing_space_is_not_patched(tmp_path: Path) -> None:
+    original = "---\ntag: XI7391\n---\nOriginal\n"
+    assert _space_backfill(tmp_path, config=SPACE_CONFIG, existing=original) == original
+
+
+def test_personal_uses_the_source_section_not_lane(tmp_path: Path) -> None:
+    assert "\nspace: personal\n" in _space_backfill(tmp_path, config=SPACE_CONFIG, heading="## 🐾 Personal")
+
+
+def test_explicit_registered_source_space_wins(tmp_path: Path) -> None:
+    assert "\nspace: work\n" in _space_backfill(
+        tmp_path, config=SPACE_CONFIG, heading="---\nspace: work\n---\n## 🐾 Personal"
+    )
+
+
+def test_invalid_registry_does_not_guess_a_space(tmp_path: Path) -> None:
+    assert "\nspace:" not in _space_backfill(tmp_path, config="spaces: invalid\n")
+
+
+def test_lane_prose_does_not_establish_personal_space(tmp_path: Path) -> None:
+    vault, snap, daily = _vault(tmp_path, config=SPACE_CONFIG, backlog=None)
+    daily.write_text("## 🟡 To Do\n- [ ] [#XI7391] **Reply to Priya**\n  - Lane: Personal\n", encoding="utf-8")
+    snap.write_text("- [ ] [#XI7391] **Reply to Priya**\n  - context\n", encoding="utf-8")
+    backfill_context(data_dir=vault, snapshot=snap, daily=daily, write=True)
+    assert "\nspace: svj\n" in (vault / context_note_rel("XI7391")).read_text(encoding="utf-8")
+
+
+def test_invalid_source_frontmatter_does_not_break_creation(tmp_path: Path) -> None:
+    assert "\nspace: svj\n" in _space_backfill(tmp_path, config=SPACE_CONFIG, heading="---\nspace: [\n---\n## 🟡 To Do")

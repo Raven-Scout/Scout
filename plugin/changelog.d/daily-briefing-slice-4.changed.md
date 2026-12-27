@@ -1,0 +1,4 @@
+- The Meetings table has one shape: `## 📅 Meetings`, the header `| Time | Meeting | Prep | Status |`, Status one of `upcoming`, `done`, `declined` or `cancelled`, and one line instead of the table when the calendar cannot be read.
+- Context notes define Key facts and a dated Timeline; summaries are plain sentences without trailing links.
+- Context-note creation records a known space without rewriting existing notes.
+- A Run notes entry names its slot key.

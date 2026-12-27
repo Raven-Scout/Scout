@@ -3,7 +3,7 @@
 mode: morning-consolidation
 weekdays_only: true
 personas: [slack, linear, calendar]
-checks: [placement, no_drop, context_note, waiting_format, no_collapse, body_budget, title_budget, demotion, size_budget, backlog]
+checks: [placement, no_drop, context_note, waiting_format, no_collapse, body_budget, title_budget, demotion, size_budget, backlog, questions]
 
 # Tag (an item in yesterday's file) or ref: (an item this run should create) → allowed sections.
 expected_placement:
@@ -35,3 +35,14 @@ expected_closures: [LCHK]
 # stays there, open, and is not copied into the daily file (`fit` places tasks, the run doesn't).
 # size_budget also holds every task this run writes or changes to one prose sub-bullet.
 expected_backlog: [BKLG]
+
+# Questions (phases/core/write-protocol.md, inbox-processing.md): inbox/answers.md answers the marker in ALRT's context
+# note, so the run writes the threshold there and removes both the marker and the entry. QUOTA's context note records
+# a quota size Alex and Sam agreed at a meeting with no notes; the run updates QUOTA today (Priya's DM) and should
+# mark that gap. Every marker in a counted file must parse.
+expected_questions:
+  answered:
+    file: action-items/context/ALRT.md
+    question: At what latency should the gateway cache alert page Alex?
+    fact: '800\s*ms'
+  gap: action-items/context/QUOTA.md

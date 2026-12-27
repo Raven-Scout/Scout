@@ -608,6 +608,7 @@ REVIEWED: dict[str, str] = {
     "scout/kb/read.py::read_no_follow::os.open": "_NO_FOLLOW: O_RDONLY | O_NOFOLLOW, a read, never a write",
     "scout/kb/note_index.py::_connect::os.open": "the index, O_NOFOLLOW under a no-follow 0700 folder fd, then fstat",
     "scout/lab/vouch.py::load::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
+    "scout/questions/files.py::read_regular::os.open": "O_RDONLY | O_NOFOLLOW | O_NONBLOCK: a read, never a write",
     # The capped append-only logs (run-events.jsonl, engine-errors.jsonl, #941): O_APPEND | O_NOFOLLOW |
     # O_NONBLOCK, and a fd that isn't a regular file with one link is closed, the name unlinked and made O_EXCL.
     "scout/jsonl_log.py::_open::os.open": "O_NOFOLLOW | O_NONBLOCK, link or non-file replaced, O_EXCL recreate",

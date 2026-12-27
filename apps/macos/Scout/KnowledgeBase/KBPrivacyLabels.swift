@@ -206,6 +206,22 @@ final class KBPrivacyLabelService: ObservableObject {
         exitCode == 2 || stderr.contains("No such command")
     }
 
+    /// Whether a vault-relative path is local-only (privacy spec §4.3: it never leaves this Mac), asked of the
+    /// engine at the moment of use, never from the cache. Fails closed: when `scoutctl` fails, refuses or
+    /// prints anything but one label for the path, the answer is true, so a caller never pastes the file
+    /// somewhere it would be stored off this Mac.
+    func isLocalOnly(_ relativePath: String) async -> Bool {
+        let arguments = argumentsPrefix + Self.classifyArguments(vault: vault, paths: [relativePath])
+        guard let result = try? await runner.run(
+            executable: scoutctl, arguments: arguments, environment: [:], workingDirectory: vault),
+            result.exitCode == 0,
+            let labels = try? KBPrivacyLabel.decodeList(result.stdout),
+            labels.count == 1, let label = labels.first, label.denied != true,
+            let localOnly = label.localOnly
+        else { return true }
+        return localOnly
+    }
+
     private func publish() {
         let locked = Set(cache.compactMap { $0.value.badge == .locked ? $0.key : nil })
         if locked != privatePaths { privatePaths = locked }

@@ -176,13 +176,13 @@ struct ShellViewSmokeTests {
                 .environmentObject(vault.updates))
     }
 
-    @Test("the sidebar draws every page once, in two groups, Today first")
+    @Test("the sidebar draws every page once, in two groups, the Daily Briefing first")
     func sidebarGroupsCoverEveryPage() {
         let drawn = SidebarItem.groups.flatMap(\.items)
-        // Eight pages: Settings is the ⌘, window, not a page (UI audit #10).
-        #expect(drawn.count == 8)
+        // Ten pages: Settings is the ⌘, window, not a page (UI audit #10).
+        #expect(drawn.count == 10)
         #expect(Set(drawn) == Set(SidebarItem.allCases))
-        #expect(drawn.first == .controlCenter)
+        #expect(drawn.first == .actionItems)
         #expect(SidebarItem.groups.map(\.title) == [nil, "Scout itself"])
     }
 

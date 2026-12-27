@@ -72,7 +72,7 @@ struct ShortcutLabelGuardTests {
         #expect(ShortcutLabel.help("Mark done", nil) == "Mark done")
     }
 
-    @Test("Done binds ⌘↵ only on the current card, and never over a comment editor")
+    @Test("Done binds ⌘↵ only on the current row, and never over a comment editor")
     func doneShortcut() {
         let current = UUID(), other = UUID()
         var context = ActionItemsKeyboardContext(cursorID: current)

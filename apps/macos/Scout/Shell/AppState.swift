@@ -66,6 +66,9 @@ final class AppState: ObservableObject {
     /// the owner hasn't seen (`LabListModel.badge`). Recomputed when the list
     /// changes and when a thread is marked seen, never forwarded wholesale.
     @Published private(set) var labBadge: Int = 0
+    /// The Questions sidebar badge: open questions, none on an engine without
+    /// `scoutctl questions` (`updateQuestionsBadge`).
+    @Published private(set) var questionsBadge: Int = 0
     /// The agents' inbox as the frame shows it (Today's "Needs you", the Settings row), from
     /// `delegateStatus`: read at launch and when the inbox folders change, not only while Settings
     /// shows Agent copies. Keeps the last known count when a read fails (`AgentInbox`).
@@ -172,7 +175,7 @@ final class AppState: ObservableObject {
     let actionItemsDocumentService: ActionItemsDocumentService
     let actionItemsWriterBox: ActionItemsWriterBox
     /// Undo for vault writes, shared by every page in the main window (C10).
-    let vaultUndo = VaultUndoController()
+    let vaultUndo: VaultUndoController
     let actionItemsEnvState: ActionItemsEnvironmentState
     let scoutDirectory: URL
     let actionItemsDirectory: URL
@@ -180,7 +183,7 @@ final class AppState: ObservableObject {
     /// inline-comment byline `refreshUrgentActionCount` hands the parser) use
     /// the same store the rest of the app does, and tests can substitute one.
     /// Readable by views that keep a small value of their own in it (the
-    /// Today page's last-looked time).
+    /// Control Center page's last-looked time).
     let defaults: UserDefaults
 
     // The Lab: Scout's research threads, read and written through `scoutctl lab`.
@@ -192,6 +195,9 @@ final class AppState: ObservableObject {
     /// The `scoutctl` the engine-gated services run (the Lab, the Changes tab, Agent copies ▸ Review):
     /// nil while setup gates the tabs or the engine is broken.
     private let gatedEngine: @MainActor @Sendable () -> URL?
+    // Scout's questions, read and written through `scoutctl questions`.
+    let questionsService: QuestionsService
+    let questionsWriter: QuestionsWriter
     /// Whether the last engine state seen could run the Lab.
     private var lastLabEngineReady: Bool
 
@@ -416,6 +422,25 @@ final class AppState: ObservableObject {
             git: appEditGit,
             authorName: { CommentAuthor.configuredName(defaults) }
         )
+        // Scout's questions: the same engine gate and runner as the Lab, and the same `appEditGit`, so an
+        // answer counts as an app edit too. The writer registers Undo with the window's controller.
+        let vaultUndo = VaultUndoController()
+        let questionsService = QuestionsService(
+            scoutctl: gatedEngine,
+            argumentsPrefix: scoutctlArgsPrefix,
+            runner: gatedRunner,
+            vault: scoutDir,
+            fileEvents: events
+        )
+        let questionsWriter = QuestionsWriter(
+            scoutctl: gatedEngine,
+            argumentsPrefix: scoutctlArgsPrefix,
+            vault: scoutDir,
+            runner: gatedRunner,
+            git: appEditGit,
+            service: questionsService,
+            undo: vaultUndo
+        )
 
         self.fileEvents = events
         self.gitService = git
@@ -438,6 +463,9 @@ final class AppState: ObservableObject {
         self.actionItemsEnvState = envState
         self.labService = labService
         self.labWriter = labWriter
+        self.vaultUndo = vaultUndo
+        self.questionsService = questionsService
+        self.questionsWriter = questionsWriter
         self.labSeen = LabSeenStore(defaults: defaults)
         self.gatedEngine = gatedEngine
         self.lastLabEngineReady = gatedEngine() != nil
@@ -576,6 +604,12 @@ final class AppState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] list in self?.updateLabBadge(list) }
             .store(in: &cancellables)
+        // The Questions badge, from the values just published (as the Lab's).
+        questionsService.$document
+            .combineLatest(questionsService.$availability)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] document, availability in self?.updateQuestionsBadge(document, availability) }
+
         // The agents' inbox, from the values the service just published (each publisher carries the new value).
         agentInboxRemembered = AgentInbox.loadRemembered(defaults, vault: scoutDir)
         delegateStatus.$status
@@ -626,6 +660,8 @@ final class AppState: ObservableObject {
         // The Lab badge needs the list before the Lab page is ever opened, and
         // a research run's writes land while it is closed.
         labService.start()
+        // The Questions badge too, and a run asks while the page is closed.
+        questionsService.start()
         // Today and the Settings row need the agents' inbox before Settings is ever opened.
         startAgentInboxWatch(vault: scoutDir, events: events)
         displayProfile.startWatching()
@@ -876,6 +912,9 @@ final class AppState: ObservableObject {
         if cameBack && labService.availability != .loading {
             Task { [weak self] in await self?.labService.refresh() }
         }
+        if cameBack && questionsService.availability != .loading {
+            Task { [weak self] in await self?.questionsService.refresh() }
+        }
     }
 
     /// Records that the owner has seen `slug`'s Scout replies up to `newest`,
@@ -883,6 +922,20 @@ final class AppState: ObservableObject {
     func markLabSeen(_ slug: String, newest: String?) {
         labSeen.markSeen(slug, newest: newest)
         updateLabBadge(labService.list)
+    }
+
+    /// The open count, from a good read only: none on an engine without `scoutctl questions`, a gated
+    /// engine or a failed read (the row stays), since a stale count is worse than none.
+    nonisolated static func questionsBadge(_ document: QuestionsDocument?, _ availability: QuestionsAvailability) -> Int {
+        switch availability {
+        case .ready, .loading: return QuestionsService.openCount(document)
+        case .engineTooOld, .engineUnavailable, .failed: return 0
+        }
+    }
+
+    private func updateQuestionsBadge(_ document: QuestionsDocument?, _ availability: QuestionsAvailability) {
+        let count = Self.questionsBadge(document, availability)
+        if count != questionsBadge { questionsBadge = count }
     }
 
     private func updateLabBadge(_ list: LabListDocument?) {
