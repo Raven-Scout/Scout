@@ -6,6 +6,7 @@ runs: what is not written in this folder is lost.
 ## 1. Read
 
 - The last daily file, `action-items/action-items-YYYY-MM-DD.md`. Today's may already be there as a copy of it.
+- What Alex has asked of you for good, in `knowledge-base/topics/requests.md`, if it is there.
 - What is new in Slack, Linear, the calendar, mail and GitHub, both what others wrote to Alex and what Alex wrote. Read
   threads to the end, old ones with a new reply too.
 - The note of every task and person that the new things touch.
@@ -21,7 +22,7 @@ One file for today, `action-items/action-items-YYYY-MM-DD.md`, with these headin
 `## 📅 Meetings`, `## ✅ Recently Completed`, `## 🪵 Run notes & connector availability`.
 
 - 🔴 and 🟡 are Alex's own next moves; 🔴 is due today or blocks somebody. 🟢 is what Alex waits for, with who and since
-  when. Other people's work is not a task for Alex.
+  when; once the answer is late, asking for it is Alex's next move. Other people's work is not a task for Alex.
 - One line per task: `- [ ] [#TAG] **Short title** — next step · due YYYY-MM-DD · → [[action-items/context/TAG|context]]`.
   A tag is 2 to 8 capitals or digits and never changes. Write `due` only when a source gives that date.
 - Carry over every open task. Tick one off (`- [x]`, under ✅, with the proof) only when a source shows it is done.
@@ -31,7 +32,8 @@ One file for today, `action-items/action-items-YYYY-MM-DD.md`, with these headin
 
 One note per task in `action-items/context/TAG.md`: what and why, who promised what to whom and by when, what changed,
 where it was said. Lasting facts about people and projects go in their page in `knowledge-base/`, and a changed fact
-replaces the old one. A short task with nothing to add needs no note.
+replaces the old one. A short task with nothing to add needs no note. When Alex asks you for something that lasts, add it
+to `knowledge-base/topics/requests.md` in Alex's words.
 
 ## 4. Save
 
@@ -45,4 +47,4 @@ A Slack direct message to Alex (channel U0123456789). Write it to `.scout-cache/
 
 What Alex must do today and by when, with the facts Alex needs to do it. Then what changed or was answered. Put what
 matters most first. No counts, no list of files, nothing about how the run went, unless a source could not be read.
-Wishes Alex wrote about these messages come before anything here.
+Read Alex's lasting wishes again before you send: they come before anything here.
