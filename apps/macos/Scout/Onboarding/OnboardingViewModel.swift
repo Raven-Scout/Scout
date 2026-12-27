@@ -107,6 +107,7 @@ final class OnboardingViewModel: ObservableObject {
     /// Where the "About you" name is kept as the comment byline (Settings ▸
     /// General ▸ Your name, UI audit #85). Nil writes nothing (tests).
     private let authorDefaults: UserDefaults?
+    private let signInLauncher: any LineProcessLaunching
 
     /// Why Continue is off on "About you", or nil when nothing is missing.
     var identityHint: String? {
@@ -123,10 +124,12 @@ final class OnboardingViewModel: ObservableObject {
          openURL: @escaping @MainActor (URL) -> Void = { _ = NSWorkspace.shared.open($0) },
          appVault: URL? = nil,
          authorDefaults: UserDefaults? = nil,
+         signInLauncher: any LineProcessLaunching = SystemLineProcessLauncher(),
          onFinished: @escaping () -> Void) {
         self.engineState = engineState; self.layout = layout; self.release = release; self.runner = runner
         self.checker = prerequisites; self.makeInstaller = makeInstaller; self.handoff = handoff; self.openURL = openURL
         self.appVault = appVault; self.authorDefaults = authorDefaults; self.onFinished = onFinished
+        self.signInLauncher = signInLauncher
         let vault = engineState.install?.vault ?? layout.home.appending(path: "Scout")
         self.vaultPath = vault.path
         self.identity = Self.prefilledIdentity(gitName: nil, gitEmail: nil, vault: vault)
@@ -146,9 +149,10 @@ final class OnboardingViewModel: ObservableObject {
 
     var claudePath: URL? { if case .installed(let p, _)? = prerequisites?.claude { return p }; return nil }
 
-    /// The fallback sign-in for scheduled runs on the Ready step (#894), through the engine this flow set up.
+    /// Signing in to Claude in the browser once the engine is installed, and the fallback sign-in for scheduled
+    /// runs on the Ready step (#894), both through the engine this flow set up.
     private(set) lazy var claudeSignIn = ClaudeSignInService(
-        runner: runner, environment: [:],
+        runner: runner, launcher: signInLauncher, environment: [:],
         scoutctl: { [weak self] in self?.engineScoutctl },
         claudePath: { [weak self] in self?.claudePath?.path })
 
@@ -523,9 +527,19 @@ final class OnboardingViewModel: ObservableObject {
 
     func installClaudeCode() { runHandoff(ClaudeCodeCLI.installCommand) }
 
+    /// In Terminal: the only way before the engine is installed, and the way out when the browser sign-in fails.
     func signIn() {
         guard let claudePath else { return }
         runHandoff(ClaudeCodeCLI.loginCommand(claude: claudePath))
+    }
+
+    /// Signs in with only a browser window, as Settings does. The engine does it, so without one this is `signIn`.
+    /// Afterwards Claude Code itself is asked, whatever the sign-in reported.
+    func signInWithBrowser() async {
+        guard claudePath != nil else { return }
+        guard engineScoutctl != nil else { return signIn() }
+        await claudeSignIn.signIn(.login)
+        await recheckPrerequisites()
     }
 
     /// Apple's own installer dialog; the user re-checks once it finishes.

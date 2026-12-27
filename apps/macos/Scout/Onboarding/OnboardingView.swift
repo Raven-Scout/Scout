@@ -262,7 +262,7 @@ struct OnboardingView: View {
     private var connectors: some View {
         VStack(alignment: .leading, spacing: 10) {
             if model.isSignedOut {
-                signInFirst("Sign in to Claude first. Until you do, Scout can't see the tools you've connected.")
+                SetupSignInRow(model: model, text: "Sign in to Claude first. Until you do, Scout can't see the tools you've connected.")
             }
             ForEach(model.connectorKeys, id: \.self) { key in
                 Toggle(isOn: connectorBinding(key)) {
@@ -312,15 +312,6 @@ struct OnboardingView: View {
         }
     }
 
-    /// What waits on the Claude sign-in, with the button that starts it. The
-    /// steps that show it notice by themselves when it's done (`pollSignIn`).
-    private func signInFirst(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(text).font(DS.font(.label)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
-            Button("Sign in…", action: signIn).buttonStyle(.ds(.secondary, size: .small))
-        }
-    }
-
     private func connectorBinding(_ key: String) -> Binding<Bool> {
         Binding(get: { model.enabledConnectors.contains(key) },
                 set: { on in if on { model.enabledConnectors.insert(key) } else { model.enabledConnectors.remove(key) } })
@@ -354,7 +345,7 @@ struct OnboardingView: View {
 
     @ViewBuilder private var firstBriefing: some View {
         if model.briefingNeedsSignIn {
-            signInFirst("Sign in to Claude first. Scout can't run a briefing until you do.")
+            SetupSignInRow(model: model, text: "Sign in to Claude first. Scout can't run a briefing until you do.")
         }
         Button("Run your first briefing now") { Task { await model.runFirstBriefing() } }
             .buttonStyle(.dsSecondary).disabled(model.busy || model.briefingNeedsSignIn)
