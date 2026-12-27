@@ -186,6 +186,7 @@ struct FirstLookTests {
         #expect(m.firstLook?.briefing?.focus.count == 1)
         #expect(m.firstLook?.snippets == shown.snippets)
         #expect(!m.canAskClaudeForBriefing, "it has been asked")
+        #expect(m.askedClaudeForBriefing)
     }
 
     @Test func claudeIsNotAskedWhileSignedOutOrWithNothingToSend() async throws {
@@ -219,9 +220,43 @@ struct FirstLookTests {
         #expect(m.firstLook == shown)
         #expect(m.firstLookProblem?.contains("Claude took longer than 120 s") == true)
         #expect(m.canAskClaudeForBriefing)
+        #expect(m.askedClaudeForBriefing && !m.keepsFirstLook)
+        m.allowFirstLook(false)
+        #expect(m.askedClaudeForBriefing, "what went to Claude can't be called back")
+    }
+
+    @Test func nothingHasBeenSentIsSaidOnlyBeforeTheFirstTry() {
+        let before = FirstLook.sendingWords(count: 5, asking: false, askedBefore: false)
+        #expect(before.contains("Nothing has been sent yet.") && before.contains("5 short snippets"))
+        let during = FirstLook.sendingWords(count: 1, asking: true, askedBefore: true)
+        #expect(during == "Sending 1 short snippet to Claude through your own Claude account.")
+        let after = FirstLook.sendingWords(count: 5, asking: false, askedBefore: true)
+        #expect(!after.contains("Nothing has been sent") && after.contains("An earlier try may already have sent some of this."))
     }
 
     // MARK: keeping it
+
+    /// Scout's runs send the folder to Claude, so a list that never went there is kept only when the user says so.
+    @Test func keepingStartsTickedOnlyOnceClaudeWroteFromTheList() async throws {
+        let runner = RuleBasedRunner()
+        _ = try script(runner)
+        let m = model(runner)
+        #expect(!m.keepsFirstLook)
+        m.allowFirstLook(true)
+        await m.runFirstLook()
+        #expect(!m.keepsFirstLook)
+        await m.askClaudeForBriefing()
+        #expect(m.keepsFirstLook)
+        m.keepsFirstLook = false
+        #expect(!m.keepsFirstLook, "the user's own choice wins")
+        m.allowFirstLook(false)
+        m.allowFirstLook(true)
+        await m.runFirstLook()
+        #expect(!m.keepsFirstLook)
+        m.keepsFirstLook = true
+        #expect(m.keepsFirstLook)
+        #expect(FirstLook.keepWords.contains("Claude gets the list at the first run"))
+    }
 
     private func vaultModel(_ f: OnboardingViewModelTests.VaultFixture) -> OnboardingViewModel {
         let layout = f.layout, runner = f.runner, release = self.release
@@ -247,6 +282,7 @@ struct FirstLookTests {
         m.allowFirstLook(true)
         await m.runFirstLook()
         let shown = try #require(m.firstLook)
+        m.keepsFirstLook = true
         await m.createVault()
         #expect(m.lastError == nil)
         let kept = try #require(asked.all.last)
@@ -267,7 +303,6 @@ struct FirstLookTests {
         if looked {
             m.allowFirstLook(true)
             await m.runFirstLook()
-            m.keepsFirstLook = false
         }
         await m.createVault()
         #expect(!asked.all.contains { $0.arguments.contains("--local-only") })
@@ -282,9 +317,21 @@ struct FirstLookTests {
         m.step = .vault
         m.allowFirstLook(true)
         await m.runFirstLook()
+        m.keepsFirstLook = true
         await m.createVault()
         #expect(m.lastError?.contains("Your first look wasn't added") == true)
         #expect(m.canContinue && !m.canRetry)
+    }
+
+    @Test(arguments: [true, false]) func aFolderThatCouldNotBeFinishedSaysTheListIsStillInIt(kept: Bool) async throws {
+        let f = try support.vaultFixture(bootstrapOK: false)
+        defer { try? FileManager.default.removeItem(at: f.home) }
+        _ = try script(f.runner)
+        if kept { try Data("{}".utf8).write(to: f.vault.appending(path: ".scout-try.json")) }
+        let m = vaultModel(f)
+        await m.createVault()
+        #expect(m.lastError?.contains(OnboardingViewModel.changeVaultHint) == true)
+        #expect(m.lastError?.contains("Your first look is already saved in \(f.vault.path).") == kept)
     }
 
     // MARK: who gets the step

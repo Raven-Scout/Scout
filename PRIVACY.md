@@ -153,8 +153,10 @@ with no installer options, shows you what it found on this machine, and asks bef
 Claude. If you run
 `scoutctl try` yourself, it tells you it is about to send and does not ask.
 The setup in Scout.app offers the same look as an optional step. It reads nothing until you tick a box, then shows
-the list and every snippet, and sends them to Claude only if you press the button that says so. The list goes into
-the Scout folder that setup makes, unless you untick that.
+the list and every snippet, and sends them to Claude at that step only if you press the button that says so. A second
+box puts the list in the Scout folder that setup makes. Scout's runs read that folder, so Claude gets the list at the
+first run, even if you didn't send it in setup. That box starts ticked only if Claude has already written a briefing
+from the list.
 
 - **What it reads.** Your Claude Code sessions from the last 14 days (or `--days`): the start of what you
   typed, and the end of each session, to see whether it stopped on a question. Git repositories with a commit

@@ -96,6 +96,18 @@ nonisolated struct FirstLook: Equatable, Sendable {
 
     // MARK: words
 
+    /// What the ask for a briefing says has gone to Claude. "Nothing" is true only before the
+    /// first try: one that timed out had already sent the snippets.
+    static func sendingWords(count: Int, asking: Bool, askedBefore: Bool) -> String {
+        let snippets = count == 1 ? "1 short snippet" : "\(count) short snippets"
+        if asking { return "Sending \(snippets) to Claude through your own Claude account." }
+        let sent = askedBefore ? "An earlier try may already have sent some of this." : "Nothing has been sent yet."
+        return "Claude can turn this into a short briefing. \(sent) If you say yes, \(snippets) go to Claude through your own Claude account. Scout has taken out what it recognises as passwords, keys and email addresses, but it can miss some, and names stay in."
+    }
+
+    /// Under "Start my Scout folder with this list".
+    static let keepWords = "Setup then puts it in today's action items, with a page for each project. Scout's runs read that folder, so Claude gets the list at the first run, even if you didn't send it here."
+
     /// "3 Claude Code sessions · 1 git project · 2 notes", with nothing for a source that had none.
     var foundLine: String? {
         let names = [("sessions", "sessions", "Claude Code session"), ("git", "repos", "git project"), ("notes", "files", "note")]

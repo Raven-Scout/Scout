@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Setup's optional "A first look" step: what Scout can already find on this
 /// Mac, ranked, before any tool is connected. Two separate yeses: a tick
-/// before anything is read, and a button before anything goes to Claude.
+/// before anything is read, and a button before anything goes to Claude. A third
+/// tick puts the list in the Scout folder, which Scout's runs send to Claude.
 /// Every decision lives in `OnboardingViewModel`.
 struct FirstLookStep: View {
     @ObservedObject var model: OnboardingViewModel
@@ -97,10 +98,8 @@ struct FirstLookStep: View {
     // MARK: Claude
 
     @ViewBuilder private func askClaude(_ look: FirstLook) -> some View {
-        let n = look.snippets.count
-        let snippets = n == 1 ? "1 short snippet" : "\(n) short snippets"
         VStack(alignment: .leading, spacing: 8) {
-            help("Claude can turn this into a short briefing. Nothing has been sent yet. If you say yes, \(snippets) go to Claude through your own Claude account. Scout has taken out what it recognises as passwords, keys and email addresses, but it can miss some, and names stay in.")
+            help(FirstLook.sendingWords(count: look.snippets.count, asking: model.firstLookActivity == .asking, askedBefore: model.askedClaudeForBriefing))
             DisclosureGroup("See everything that would be sent") {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(look.snippets, id: \.id) { s in
@@ -130,11 +129,11 @@ struct FirstLookStep: View {
 
     private var keep: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: $model.keepsFirstLook) {
+            Toggle(isOn: Binding(get: { model.keepsFirstLook }, set: { model.keepsFirstLook = $0 })) {
                 Text("Start my Scout folder with this list").font(DS.font(.body)).foregroundStyle(DS.Ink.p1)
             }
             .toggleStyle(.checkbox)
-            help("Setup then puts it in today's action items, with a page for each project. It stays on this Mac until a run reads it.")
+            help(FirstLook.keepWords)
         }
         .padding(.top, 4)
     }

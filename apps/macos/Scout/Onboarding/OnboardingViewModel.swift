@@ -72,8 +72,16 @@ final class OnboardingViewModel: ObservableObject {
     @Published private(set) var firstLook: FirstLook?
     @Published private(set) var firstLookActivity = FirstLookActivity.idle
     @Published private(set) var firstLookProblem: String?
-    /// "Start my Scout folder with this list": the vault step puts it there first.
-    @Published var keepsFirstLook = true
+    /// Whether "Send these to Claude" was ever pressed. A try that failed may still have sent
+    /// them, so nothing takes this back.
+    @Published private(set) var askedClaudeForBriefing = false
+    @Published private var keepsFirstLookChoice: Bool?
+    /// "Start my Scout folder with this list": the vault step puts it there first. Scout's runs
+    /// send that folder to Claude, so it starts ticked only for a list Claude already wrote from.
+    var keepsFirstLook: Bool {
+        get { keepsFirstLookChoice ?? (firstLook?.briefing != nil) }
+        set { keepsFirstLookChoice = newValue }
+    }
     /// Whether this flow has the step. Settled when Welcome is left, not read
     /// from the disk later: creating the Scout folder must not change the count.
     @Published private(set) var offersFirstLook = false
@@ -578,6 +586,10 @@ final class OnboardingViewModel: ObservableObject {
         // here, where the error shows (final review minor).
         if case .failed? = progress[.bootstrapVault]?.status {
             appendError(Self.changeVaultHint)
+            // `try` marks the folder before it writes anything else, so this also covers a half-written list.
+            if FileManager.default.fileExists(atPath: vaultURL.appending(path: ".scout-try.json").path) {
+                appendError("Your first look is already saved in \(vaultURL.path). It stays there if you pick another folder, so delete it yourself if you don't want it.")
+            }
         }
         // Ruling 44: the daily budget lives in the vault's config, so it is
         // only written once bootstrap created the vault. Its failure is
@@ -660,6 +672,7 @@ final class OnboardingViewModel: ObservableObject {
         firstLook = nil
         firstLookProblem = nil
         firstLookActivity = .idle
+        keepsFirstLookChoice = nil
     }
 
     var canRunFirstLook: Bool { firstLookAllowed && firstLookActivity == .idle }
@@ -684,6 +697,7 @@ final class OnboardingViewModel: ObservableObject {
     /// engine sends those from the saved look and doesn't read the Mac again.
     func askClaudeForBriefing() async {
         guard canAskClaudeForBriefing, let shown = firstLook, let claudePath else { return }
+        askedClaudeForBriefing = true
         let answer = await firstLookAnswer(.asking, arguments: ["--no-write", "--claude-bin", claudePath.path], from: shown)
         guard let answer else { return }
         switch answer {
