@@ -115,7 +115,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             bullet("Scout reads your work tools on a schedule and writes a short list of what needs your attention each day.")
             bullet("It keeps everything, your action items and notes, in the Scout folder below, on this Mac.")
-            bullet("In your tools it only reads, with two exceptions: it can send you a short summary in Slack, and it changes a Linear ticket when you ask it to.")
+            bullet("On its own, it only reads your tools and can send you a short summary in Slack. It changes something in them, such as a ticket or your calendar, only when you ask it to.")
             bullet("What Scout reads is sent to Claude, through your own Claude account, so Claude can work on it.")
             bullet("You need a paid Claude plan. The free plan doesn't include Claude Code, which Scout runs on.")
             DisclosureGroup("What gets installed?") {
