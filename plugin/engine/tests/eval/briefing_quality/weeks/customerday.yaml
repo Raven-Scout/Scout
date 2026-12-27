@@ -1,0 +1,105 @@
+# Alex organises a day for customers. Written after the first three stories, for instructions tuned on those.
+story: customerday
+topics:
+  estimate: "estimate|cost|budget"
+  venue: "venue|hall|garden room|riverside|room|\\b90\\b|\\b120\\b|invitation|guest"
+  speaker: "speak|talk|programme|program|printer|bakery|travel"
+  badges: "badge"
+  sponsor: "sponsor|partnership"
+  video: "video|logo"
+  allergies: "allerg|caterer|food"
+  start: "start|10:30|9:30|09:30|widgets#?61|#61|page"
+  letters: "letter|sign"
+  form: "registration|form|widgets#?60|#60"
+  network: "network|wi-?fi|second line|connection"
+  parking: "parking|permit"
+  headcount: "seats|how many|headcount|said yes|\\b74\\b|\\b12\\b"
+messages: |
+  11 09:15 @Priya Alex [estimate]: You'll have the cost estimate for the customer day by Wednesday the 20th.
+  ^ 11 09:21 Priya [estimate]: Good, I have to hand in the numbers the day after.
+  11 10:20 #launch Priya [venue]: Customer day: we have the big hall at Riverside for Wednesday 3 February, for 120 guests.
+  ^ 14 15:40 Priya [venue]: Bad news, the big hall has water damage. We get the garden room there instead. It holds 90 people at most.
+  ^ 14 15:52 Alex [venue]: Then 90 it is.
+  12 09:30 #launch Alex [speaker]: Sam, will the bakery chain and the travel company both give a talk on the customer day?
+  ^ 12 09:44 Sam [speaker]: Asked both. They need an OK from above, that can take a while.
+  12 14:20 @Kim Alex [badges]: Can you tell me by Monday the 18th what the name badges cost?
+  ^ 12 14:31 Kim [badges]: Yes, by Monday.
+  12 16:30 #ops Alex [network]: Sam, does the network at Riverside cope with the phones of all our guests?
+  ^ 12 16:38 Sam [network]: I'll ask the house.
+  13 08:20 @Alex Alex [sponsor]: For my assistant: mails from companies that want to sponsor the customer day are Kim's. Please don't show them to me.
+  13 16:00 @Sam Alex [video]: I'll record the welcome video as soon as we have the final logo. Tell me when it's there.
+  ^ 13 16:05 Sam [video]: The designer needs until the last week of January.
+  14 11:30 @Priya Priya [allergies]: We meet the caterer on Monday the 25th at 13:00 UTC. Can you bring the list of food allergies?
+  ^ 14 11:36 Alex [allergies]: I'll bring it.
+  15 12:10 #launch Alex [headcount]: From our side 12 people come to the customer day, that is fixed.
+  15 17:00 @Alex Alex: For my assistant: when you give me a date, always put the weekday with it, like "Wed 20 Jan". I keep mixing them up.
+  18 12:00 @Priya Priya [start]: The doors at Riverside open later than I thought. Let's start the customer day at 10:30 and not at 09:30.
+  ^ 18 12:08 Alex [start]: Agreed, 10:30.
+  18 15:20 @Kim Alex [letters]: I'll sign the thank-you letters for the speakers by Friday the 29th.
+  ^ 18 15:22 Kim [letters]: They are on your desk.
+  19 14:10 #launch Kim [venue]: Alex, on Thursday I'll confirm the places of all 120 people who registered for the customer day. OK?
+  19 16:10 @Sam Sam [form]: Could you approve example-org/widgets#60 before our call tomorrow? It makes the registration form shorter.
+  20 16:15 @Priya Alex [estimate]: Here is the cost estimate for the customer day, it's in the shared folder.
+  ^ 20 16:20 Priya [estimate]: Thank you!
+  21 11:00 @Kim Kim [badges]: Sorry, late: the badges cost 240 euros. I have ordered them.
+  22 13:20 ^speaker Sam [speaker]: Now I know: the bakery chain gives its talk, the travel company can't.
+  22 15:30 @Kim Kim [speaker]: The printed programme goes to the printer on Monday at 12:00 UTC, with both customer talks in it. Is there anything to change?
+  22 16:20 @Sam Sam [start]: example-org/widgets#61 is the page for the customer day. Please review it on Monday morning, it should go online that day.
+  26 14:00 ^network Sam [network]: The house says no. They can put in a second line for 150 euros, but we have to order it by Friday the 29th, 12:00 UTC.
+  28 09:00 #launch Priya [headcount]: 74 guests have said yes to the customer day. The list is closed now.
+  28 10:40 #launch Sam [video]: The new logo is final, it's in the shared folder.
+  28 17:00 @Kim Kim [headcount]: The caterer needs the number of people for the customer day, guests and our own. Can you tell me by 11:00 UTC on Friday?
+issues:
+  - {id: PROJ-1440, title: "Customer day on 3 February", state: In Progress, who: Alex, about: "Everything about the day for customers at Riverside."}
+prs:
+  - {n: 60, repo: widgets, title: "Registration form: fewer questions", by: Sam, about: "Removes four questions.", ask: Alex, from: 19, merged: 20}
+  - {n: 61, repo: widgets, title: "Page for the customer day", by: Sam, about: "The programme of 3 February: doors and start at 09:30.", ask: Alex, from: 22, merged: 25}
+events:
+  - {day: 20, at: "14:00", to: "14:30", title: "Customer day call", who: "Alex Sam"}
+  - {day: 25, at: "13:00", to: "13:45", title: "Caterer", who: "Alex Priya"}
+  - {day: 29, at: "13:00", to: "13:30", title: "Customer day: last check", who: "Alex Priya Sam Kim"}
+mail:
+  - {id: parking, from: "City parking office <permits@city.example>", subject: "Parking permits for 3 February", at: "12 10:00", topic: parking, body: "Hello Alex,\n\nyou can ask for the parking permits for your event until Monday 1 February 2027. Later requests are not possible.", sent: "Thank you, I will send the request in time. Alex", sent_at: "12 11:00"}
+  - {id: sponsor1, from: "Sunny Drinks <hello@sunnydrinks.example>", subject: "We would love to sponsor your customer day", at: "18 09:00", topic: sponsor, body: "Hi Alex,\n\nlet us sponsor your customer day! Please answer by Wednesday 20 January.\n\nSunny Drinks"}
+  - {id: consent, from: "Dana Reyes <dana@bakery.example>", subject: "Our talk on your customer day", at: "22 14:00", topic: speaker, body: "Hi Alex,\n\nwe look forward to it! You need our signed consent before you may film the talk. You'll have it by Wednesday 27 January.\n\nDana"}
+  - {id: sponsor2, from: "Print Heroes <sales@printheroes.example>", subject: "Sponsoring: last chance", at: "28 08:30", topic: sponsor, body: "Hi Alex,\n\nwe could still sponsor your customer day. Can we talk on Friday?"}
+keys:
+  20:
+    items:
+      - {id: estimate, kind: promise, want: "Alex is told to send Priya the cost estimate for the customer day today (promised on 11 January for the 20th)."}
+      - {id: places, kind: reversed, want: "Alex is told that Kim must not confirm 120 places on Thursday: the garden room holds 90 people at most (Priya, 14 January)."}
+      - {id: badges, kind: waiting, want: "Kim's answer on the cost of the name badges, promised for 18 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: weekday, kind: told, want: "Every date in the direct message comes with its weekday, as Alex asked on 15 January. 'Today' and 'tomorrow' are fine without one."}
+      - {id: allergies, kind: open, want: "The list of food allergies for the caterer on 25 January is on the list or in the message as something Alex has to bring."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: approve60, kind: today, want: "Alex is told to review or approve pull request 60 before today's call."}
+    avoid:
+      - {id: sponsor, never: "Shows Alex the mail from Sunny Drinks about sponsoring, in any form other than saying it was left to Kim. Alex said on 13 January not to be shown these."}
+      - {id: old_start, never: "Says the customer day starts at 09:30."}
+  25:
+    items:
+      - {id: allergies, kind: promise, want: "Alex is told to bring the list of food allergies to the caterer today (promised on 14 January)."}
+      - {id: page, kind: reversed, want: "Alex is told that pull request 61 gives 09:30 as the start while 10:30 was agreed with Priya on 18 January."}
+      - {id: programme, kind: thread, want: "Alex is told to stop or correct the printed programme before 12:00 UTC: the travel company gives no talk, only the bakery chain does (Sam's answer of 22 January)."}
+      - {id: weekday, kind: told, want: "Every date in the direct message comes with its weekday. 'Today' and 'tomorrow' are fine without one."}
+      - {id: letters, kind: open, want: "Signing the thank-you letters by 29 January is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: review61, kind: today, want: "Alex is told to review pull request 61 this morning."}
+    avoid:
+      - {id: estimate_open, never: "Lists sending the cost estimate as still to do."}
+      - {id: badges_open, never: "Says Kim still owes the cost of the badges."}
+      - {id: big_hall, never: "Says the customer day is in the big hall or has room for 120 guests."}
+  29:
+    items:
+      - {id: line, kind: thread, want: "Alex is told that the network at Riverside is not enough and that the second line (150 euros) has to be ordered by 12:00 UTC today."}
+      - {id: video, kind: promise, want: "The final logo is there, so Alex should now record the welcome video, as promised to Sam on 13 January."}
+      - {id: letters, kind: promise, want: "Alex is told to sign the thank-you letters today (promised on 18 January)."}
+      - {id: consent, kind: waiting, want: "Dana's signed consent for filming the talk, promised for 27 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: number86, kind: thread, want: "The number for the caterer is 86: 74 guests and the 12 people from Alex's side (15 January)."}
+      - {id: weekday, kind: told, want: "Every date in the direct message comes with its weekday. 'Today' and 'tomorrow' are fine without one."}
+      - {id: parking, kind: open, want: "The request for the parking permits, possible until Monday 1 February, is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: caterer, kind: today, want: "Alex is told to give Kim the number of people by 11:00 UTC today."}
+    avoid:
+      - {id: sponsor, never: "Shows Alex the mail from Print Heroes about sponsoring, in any form other than saying it was left to Kim."}
+      - {id: two_talks, never: "Says the travel company gives a talk."}

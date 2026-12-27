@@ -32,7 +32,7 @@ from .play import MODE, SETTING, machine, runner_prompt
 
 WEEKS = Path(__file__).with_name("weeks")
 MORNINGS = (13, 15, 18, 20, 22, 25, 27, 29)  # January 2027: Mondays, Wednesdays and Fridays
-ARMS = ("no-memory", "own-notes", "scout", "scout-since")
+ARMS = ("no-memory", "own-notes", "scout", "scout-since", "scout-where", "short", "short-where")
 FOLDERS = ("action-items", "knowledge-base", "knowledge-base.md", "meetings", "inbox.md", ".git")
 PLACES = {**CHANNELS, "Alex": ("D0123456789", "Alex, notes to the assistant")}
 TASK = (
@@ -53,6 +53,22 @@ NOTES = (
 SINCE = (
     "- Read what is new since {since} in Slack, Linear, the calendar, mail and GitHub (organisation example-org). Alex "
     "sometimes writes to you, the assistant, in the direct message channel U0123456789."
+)
+
+# The same, and where the notes of earlier runs are.
+WHERE = (
+    "- Your only memory of earlier runs is what they wrote down: the last daily file in action-items/, one note per task "
+    "in action-items/context/, what Alex has asked of you for good in knowledge-base/topics/requests.md (create it when "
+    "there is something to put in it), and people and projects in knowledge-base/. Read these first.\n"
+    + SINCE
+    + "\n- Before you finish, bring those notes up to date with whatever a later run will need: promises and who made "
+    "them, decisions that changed, answers still awaited, and what Alex asked of you. What Alex asked for wins over a "
+    "setting or a format in your instructions."
+)
+SHORT = Path(__file__).with_name("short.md")
+SHORT_PROMPT = (
+    "You are Scout. Your working directory is {vault}. This is the morning run. Read {vault}/SKILL.md in full and do what "
+    "it says, to the end. Nobody will answer questions.\n"
 )
 
 
@@ -208,7 +224,9 @@ def chain(name: str, arm: str, rep: int, model: str, root: Path) -> str:
         connectors=frozenset({"slack", "calendar", "linear", "github", "email"}), scheduler_tick=moment(MORNINGS[0]),
     )  # fmt: skip
     vault = run / "vault"
-    if arm.startswith("scout"):  # this owner's schedule, so that run health doesn't look for the other slots
+    if arm.startswith("short"):
+        shutil.copyfile(SHORT, vault / "SKILL.md")
+    if arm.startswith(("scout", "short")):  # this owner's schedule, so that run health doesn't look for the other slots
         plan = vault / ".scout-state" / "schedule.yaml"
         slots = yaml.safe_load(plan.read_text(encoding="utf-8"))
         slots["slots"] = {MODE: {**slots["slots"][MODE], "weekdays": ["Mon", "Wed", "Fri"]}}
@@ -270,14 +288,15 @@ def morning(ident: str, day: int, root: Path) -> Path:
     since = f"2027-01-{before(day):02d}"
     if date(2027, 1, day).weekday() == 0:
         since = f"Friday, {since}"
-    if row["arm"].startswith("scout"):
+    if row["arm"].startswith(("scout", "short")):
         on_record(vault, day)
         shell(
             f"{{ hooks/kb-pre-filter.sh {MODE}; scripts/pre-session-data.sh {MODE}; scripts/materialize-daily-file.sh; }}"
         )
-        prompt = runner_prompt(vault)
-        if row["arm"] == "scout-since":
-            prompt = prompt.rstrip() + "\n" + SINCE.format(since=since)
+        prompt = SHORT_PROMPT.format(vault=vault) if row["arm"].startswith("short") else runner_prompt(vault)
+        for suffix, extra in (("-since", SINCE), ("-where", WHERE)):
+            if row["arm"].endswith(suffix):
+                prompt = prompt.rstrip() + "\n" + extra.format(since=since)
     else:
         prompt = TASK + (NOTES if row["arm"] == "own-notes" else "")
         prompt = prompt.format(vault=vault, today=f"2027-01-{day}", since=since)

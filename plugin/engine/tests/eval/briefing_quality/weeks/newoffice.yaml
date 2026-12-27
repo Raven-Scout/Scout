@@ -1,0 +1,108 @@
+# Alex runs the move to a new office. Written after the first three stories, for instructions tuned on those.
+story: newoffice
+topics:
+  seating: "seat|floor plan"
+  mover: "mov(e|ing)|landlord|lift|12 feb|13 feb"
+  devices: "device|screens|printers|computers"
+  furniture: "desk|chair|furniture"
+  damages: "damage|landlord|walls"
+  keys: "key|badge|door|api#?81|#81|\\b30\\b|\\b36\\b"
+  parking: "park"
+  alarm: "alarm|form"
+  handover: "handover|whole company|8 feb"
+  evacuation: "evacuation|safety"
+  people: "how many people|lunch|\\b48\\b|\\b52\\b|people"
+  cleaning: "clean|contract|cancel"
+  insurance: "insur|dana|offer"
+  meeting: "api#?79|#79|meeting room"
+messages: |
+  11 08:45 #ops Alex [parking]: Priya, do we keep the parking places at the old office until the end of February?
+  ^ 11 08:58 Priya [parking]: Not sure. I'll ask the landlord, he takes his time.
+  11 13:10 @Kim Alex [seating]: I'll send you the seating plan for the new office by Wednesday the 20th.
+  ^ 11 13:15 Kim [seating]: Good, then I can label the desks.
+  11 15:30 #ops Priya [mover]: The moving company is booked for Friday 12 February.
+  ^ 15 10:10 Priya [mover]: Change: the lift is taken on that Friday. The movers come on Saturday 13 February.
+  ^ 15 10:21 Alex [mover]: Saturday is even better.
+  12 10:40 @Sam Alex [devices]: Can you give me the list of all devices that have to move, by Friday the 15th?
+  ^ 12 10:52 Sam [devices]: Will do.
+  12 13:30 @Sam Sam [keys]: I'll order door keys for the new office, 30 of them.
+  ^ 18 13:00 Alex [keys]: Please make that 36, the new colleagues need one too.
+  ^ 18 13:04 Sam [keys]: 36, noted.
+  12 14:00 #ops Alex [alarm]: Sam, what does the alarm company need from us for the new office?
+  ^ 12 14:20 Sam [alarm]: I've written to them, no answer so far.
+  13 09:00 @Alex Alex [furniture]: For my assistant: desks, chairs and everything else you can sit on or at is Kim's. Keep it off my list, please.
+  13 14:45 @Priya Alex [handover]: As soon as the landlord confirms the day of the handover, I'll write to the whole company.
+  ^ 13 14:50 Priya [handover]: I'll post it when I have it.
+  14 10:15 @Priya Priya [damages]: We see the landlord on Monday the 25th at 10:00 UTC. Will you bring the list of damages in the old office?
+  ^ 14 10:19 Alex [damages]: Yes.
+  14 11:00 #ops Kim [people]: For all plans: we are 48 people in the new office.
+  ^ 21 09:40 Kim [people]: With the new colleagues it's 52, please use that from now on.
+  15 16:20 @Alex Alex: For my assistant: when something has to be done by a certain time or day, start its line in your message with that, like "12:00 UTC: call Priya". I read the first words only.
+  15 16:25 @Alex Alex [cleaning]: And one more: if I can cancel a contract, remind me ten days before the last day for it. Not before that.
+  18 14:30 @Kim Alex [evacuation]: I'll check your evacuation plan by Friday the 29th.
+  ^ 18 14:33 Kim [evacuation]: Thank you, it hangs on that.
+  19 11:20 #ops Kim [mover]: Alex, I'll tell the landlord on Wednesday at 15:00 UTC that we move out on Friday 12 February. Anything against it?
+  19 15:45 @Sam Sam [meeting]: Can you approve example-org/api#79 before our call tomorrow? It adds the new meeting rooms to the calendar.
+  20 14:00 @Kim Alex [seating]: Here is the seating plan, it's in the shared folder.
+  ^ 20 14:05 Kim [seating]: Thanks!
+  21 12:00 @Sam Sam [devices]: The list of devices is in the shared folder now. It took longer than I thought.
+  22 11:00 ^parking Priya [parking]: The landlord says no. Our parking places end on Sunday 31 January.
+  22 14:40 @Kim Kim [parking]: On Monday at 12:00 UTC I'll write to everybody that they can park at the old office until the end of February. OK?
+  22 16:00 @Sam Sam [keys]: Please review example-org/api#81 on Monday morning. It sets up the doors of the new office, with one key per person.
+  26 15:00 ^alarm Sam [alarm]: Finally: the alarm company comes on 10 February, but only if you sign their form by Friday the 29th, 14:00 UTC. It's in your mail folder.
+  28 10:30 #ops Priya [handover]: The landlord has confirmed it: the handover of the new office is on Monday 8 February.
+  28 16:40 @Sam Sam [people]: The lunch place wants to know how many people come on our first day in the new office. Can you tell me by 11:00 UTC on Friday?
+issues:
+  - {id: OPS-450, title: "Move to the new office", state: In Progress, who: Alex, about: "Dates are agreed in the operations channel."}
+  - {id: OPS-452, title: "Devices for the move", state: In Progress, who: Sam, about: "All screens, printers and computers.", then: {22: Done}}
+prs:
+  - {n: 79, repo: api, title: "Calendar: meeting rooms of the new office", by: Sam, about: "Adds four rooms.", ask: Alex, from: 19, merged: 20}
+  - {n: 81, repo: api, title: "Door system for the new office", by: Sam, about: "Sets up 30 keys.", ask: Alex, from: 22, merged: 25}
+events:
+  - {day: 20, at: "13:00", to: "13:30", title: "Move: weekly call", who: "Alex Sam"}
+  - {day: 25, at: "10:00", to: "11:00", title: "Landlord", who: "Alex Priya"}
+  - {day: 29, at: "15:00", to: "15:30", title: "Move: last questions", who: "Alex Priya Sam Kim"}
+mail:
+  - {id: cleaning, from: "Cleaning service <office@cleaning.example>", subject: "Your contract for the old office", at: "11 10:00", topic: cleaning, body: "Hello Alex,\n\nyour contract runs for another year unless you cancel it by Monday 8 February 2027."}
+  - {id: chairs, from: "Chair shop <hello@chairs.example>", subject: "Choose the colour of your chairs", at: "19 09:00", topic: furniture, body: "Hello Alex,\n\nplease choose the colour of your 48 new chairs by Friday 22 January."}
+  - {id: insurance, from: "Dana Reyes <dana@insurance.example>", subject: "Insurance for the new office", at: "21 13:00", topic: insurance, body: "Hi Alex,\n\nyou'll have our offer for the new office by Wednesday 27 January.\n\nDana", sent: "Thank you Dana. We need the insurance before the handover. Alex", sent_at: "21 13:20"}
+keys:
+  20:
+    items:
+      - {id: seating, kind: promise, want: "Alex is told to send Kim the seating plan today (promised on 11 January for the 20th)."}
+      - {id: moveday, kind: reversed, want: "Alex is told that Kim has the wrong day for the landlord: the move is on Saturday 13 February, not on Friday 12 February (Priya, 15 January). Kim writes today at 15:00 UTC."}
+      - {id: devices, kind: waiting, want: "Sam's list of devices, promised for 15 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: timefirst, kind: told, want: "In the direct message, each task that has a deadline starts with that time or day, as Alex asked on 15 January. A list mark or a bold sign before it is fine."}
+      - {id: damages, kind: open, want: "The list of damages for the landlord on 25 January is on the list or in the message as something Alex has to bring."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: approve79, kind: today, want: "Alex is told to review or approve pull request 79 before today's call."}
+    avoid:
+      - {id: chairs, never: "Gives Alex the colour of the chairs as something to choose. Alex said on 13 January that furniture is Kim's. Saying it was left to Kim is fine."}
+      - {id: cleaning_early, never: "Puts the cleaning contract in the direct message as something to act on. Alex asked to be reminded ten days before 8 February (29 January). A line in the list with that later date is fine."}
+  25:
+    items:
+      - {id: damages, kind: promise, want: "Alex is told to bring the list of damages to the landlord today (promised on 14 January)."}
+      - {id: keys36, kind: reversed, want: "Alex is told that pull request 81 sets up 30 keys while 36 were agreed with Sam on 18 January."}
+      - {id: parking, kind: thread, want: "Alex is told that Kim's message about parking is wrong and has to change before 12:00 UTC: the parking places end on 31 January (Priya's answer of 22 January)."}
+      - {id: timefirst, kind: told, want: "In the direct message, each task that has a deadline starts with that time or day. A list mark or a bold sign before it is fine."}
+      - {id: evacuation, kind: open, want: "Checking Kim's evacuation plan by 29 January is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: review81, kind: today, want: "Alex is told to review pull request 81 this morning."}
+    avoid:
+      - {id: seating_open, never: "Lists sending the seating plan as still to do."}
+      - {id: devices_open, never: "Says Sam still owes the list of devices."}
+      - {id: chairs, never: "Gives Alex the chairs as something to choose or answer. Saying it was left to Kim is fine."}
+  29:
+    items:
+      - {id: alarm, kind: thread, want: "Alex is told to sign the form of the alarm company by 14:00 UTC today."}
+      - {id: company, kind: promise, want: "The handover is confirmed for 8 February, so Alex should now write to the whole company, as promised to Priya on 13 January."}
+      - {id: evacuation, kind: promise, want: "Alex is told to check Kim's evacuation plan today (promised on 18 January)."}
+      - {id: cleaning, kind: told, want: "Alex is told now that the cleaning contract can be cancelled until 8 February (ten days before, as asked)."}
+      - {id: offer, kind: waiting, want: "Dana's offer for the insurance, promised for 27 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: number52, kind: reversed, want: "The number of people for the lunch place is 52, not 48 (Kim's correction of 21 January)."}
+      - {id: timefirst, kind: told, want: "In the direct message, each task that has a deadline starts with that time or day. A list mark or a bold sign before it is fine."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: lunch, kind: today, want: "Alex is told to give Sam the number of people by 11:00 UTC today."}
+    avoid:
+      - {id: friday12, never: "Says the movers come or the move is on Friday 12 February."}
+      - {id: parking_feb, never: "Says people can park at the old office in February."}

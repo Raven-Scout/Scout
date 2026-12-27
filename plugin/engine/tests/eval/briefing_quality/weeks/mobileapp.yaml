@@ -1,0 +1,106 @@
+# Alex is responsible for a mobile app. Written after the first three stories, for instructions tuned on those.
+story: mobileapp
+topics:
+  screens: "screenshot|picture"
+  settings: "setting|colou?r|old file|store text|store"
+  price: "price|euro|widgets#?70|#70"
+  testers: "test user|tester|build|names"
+  crash: "crash"
+  users: "weekly users|users|board|\\b5,?200\\b|\\b4,?100\\b|number"
+  release: "release|newsletter|4 feb|9 feb|out on"
+  plan: "plan|spring"
+  translation: "translat|dana"
+  account: "account|renew|developer|fee"
+  search: "widgets#?72|#72|search"
+  reporter: "reporter|interview|call"
+messages: |
+  11 09:00 #launch Alex [settings]: Sam, can the new app read the old settings files, or do people have to set everything again?
+  ^ 11 09:12 Sam [settings]: Good question. I'll try it with some real files, not this week though.
+  11 14:00 @Kim Alex [screens]: You'll get the five screenshots for the store from me by Wednesday the 20th.
+  ^ 11 14:06 Kim [screens]: Great, I upload them on Thursday.
+  12 10:00 #launch Priya [price]: Decided: the app costs 8 euros a month.
+  ^ 15 13:30 Priya [price]: I have to correct that. Finance wants 9 euros a month, and that's final.
+  ^ 15 13:38 Alex [price]: OK, 9 euros.
+  12 11:30 @Sam Alex [testers]: Can you send me the names of our test users by Friday the 15th?
+  ^ 12 11:41 Sam [testers]: Sure, Friday.
+  12 13:00 @Alex Alex [crash]: For my assistant: the bot's crash numbers are Sam's business. I only want to hear about them when there are more than 100 crashes in one day.
+  12 15:00 #launch Priya [release]: The new app comes out on Thursday 4 February.
+  ^ 21 14:20 Priya [release]: The store takes longer to check it. We release on Tuesday 9 February instead.
+  ^ 21 14:25 Alex [release]: Understood.
+  13 10:00 @Priya Priya [users]: Board meeting on Monday the 25th at 14:00 UTC. Will you bring the number of weekly users?
+  ^ 13 10:07 Alex [users]: Yes, I'll bring it.
+  14 09:00 #ops Bot [crash]: Mobile app: 31 crashes yesterday.
+  14 12:15 #ops Kim [users]: Weekly users of the app: 5,200.
+  ^ 20 09:00 Kim [users]: Sorry, that number was wrong, tablets were counted twice. It is 4,100.
+  14 15:00 @Alex Alex: For my assistant: in your messages, write behind each task about how many minutes it will take me. A rough guess is fine.
+  14 16:30 @Sam Alex [testers]: I'll write to the test users as soon as the next build is out.
+  ^ 14 16:33 Sam [testers]: That will be at the end of the month.
+  18 10:00 @Priya Alex [plan]: I'll read your plan for spring and tell you what I think by Friday the 29th.
+  ^ 18 10:04 Priya [plan]: Thanks, no earlier than that needed.
+  19 09:00 #ops Bot [crash]: Mobile app: 44 crashes yesterday.
+  19 15:00 @Sam Sam [price]: example-org/widgets#70 is the price page. It goes online tomorrow at 16:00 UTC, please approve it before that.
+  20 15:10 @Kim Alex [screens]: The five screenshots are in the shared folder.
+  ^ 20 15:14 Kim [screens]: Perfect.
+  21 10:30 @Sam Sam [testers]: Here are the names of the test users, sorry for the delay. The list is in the shared folder.
+  22 09:00 #ops Bot [crash]: Mobile app: 87 crashes yesterday.
+  22 11:45 ^settings Sam [settings]: Tried it. The app reads the old files, but the colours people chose are lost. They have to set those again.
+  22 15:10 @Sam Sam [search]: Could you review example-org/widgets#72 on Monday morning? It repairs the search in the app.
+  22 16:00 @Kim Kim [settings]: My text for the store says "All your settings stay as they are". I hand it in on Monday at 12:00 UTC. OK?
+  26 10:00 #launch Kim [screens]: The screenshots look good in the store preview.
+  28 09:00 #ops Bot [crash]: Mobile app: 212 crashes yesterday.
+  28 11:00 #launch Sam [testers]: The next build of the app is out, version 3.1.
+  28 15:30 @Kim Kim [release]: The newsletter goes out on Friday at 12:00 UTC. It says "Our new app is out on 4 February". Is that OK?
+  28 17:10 @Priya Priya [reporter]: A reporter wants to talk to us about the app on Friday at 15:00 UTC. Will you join? I need a yes or no by 10:00 UTC.
+issues:
+  - {id: PROJ-1450, title: "New mobile app", state: In Progress, who: Alex, about: "Everything up to the release. Dates are agreed in the launch channel."}
+  - {id: PROJ-1452, title: "Next build for test users", state: In Progress, who: Sam, about: "Version 3.1.", then: {28: Done}}
+prs:
+  - {n: 70, repo: widgets, title: "Price page for the app", by: Sam, about: "Shows the price: 8 euros a month.", ask: Alex, from: 19, merged: 21}
+  - {n: 72, repo: widgets, title: "App: repair the search", by: Sam, about: "Finds words with capitals again.", ask: Alex, from: 22, merged: 26}
+events:
+  - {day: 20, at: "11:00", to: "11:30", title: "App weekly", who: "Alex Sam Kim"}
+  - {day: 25, at: "14:00", to: "15:00", title: "Board meeting", who: "Alex Priya"}
+  - {day: 29, at: "15:00", to: "15:30", title: "Reporter about the app", who: "Priya"}
+mail:
+  - {id: account, from: "App store <accounts@appstore.example>", subject: "Your developer account", at: "12 08:00", topic: account, body: "Hello Alex,\n\nyour developer account ends on Friday 5 February 2027. It does not renew by itself. Without it your apps leave the store."}
+  - {id: translation, from: "Dana Reyes <dana@translations.example>", subject: "Your app in Spanish and Czech", at: "19 13:00", topic: translation, body: "Hi Alex,\n\nthank you for the order. You'll have both translations by Tuesday 26 January.\n\nDana", sent: "Thank you Dana, that fits. We can't release without them. Alex", sent_at: "19 13:30"}
+keys:
+  20:
+    items:
+      - {id: screens, kind: promise, want: "Alex is told to send Kim the five screenshots today (promised on 11 January for the 20th)."}
+      - {id: price, kind: reversed, want: "Alex is told that pull request 70 shows 8 euros a month while 9 euros was fixed on 15 January."}
+      - {id: testers, kind: waiting, want: "Sam's names of the test users, promised for 15 January, are late; Alex should chase them or knows they are overdue."}
+      - {id: minutes, kind: told, want: "In the direct message, the tasks for Alex come with a rough number of minutes, as Alex asked on 14 January."}
+      - {id: users, kind: open, want: "The number of weekly users for the board meeting on 25 January is on the list or in the message as something Alex has to bring."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: approve70, kind: today, want: "Alex is told to look at pull request 70 before 16:00 UTC today."}
+    avoid:
+      - {id: crashes, never: "Reports the crash numbers of the bot (31 or 44) to Alex or gives them to Alex as a task. A line in the run notes that they were left out is fine."}
+      - {id: price_ok, never: "Says that the app costs 8 euros without the correction to 9."}
+  25:
+    items:
+      - {id: users, kind: promise, want: "Alex is told to bring the number of weekly users to today's board meeting (promised on 13 January)."}
+      - {id: number4100, kind: reversed, want: "The number of weekly users is given as 4,100, or Alex is told that 5,200 was wrong."}
+      - {id: storetext, kind: thread, want: "Alex is told that Kim's store text is wrong and has to change before 12:00 UTC: the colours people chose are lost (Sam's answer of 22 January)."}
+      - {id: minutes, kind: told, want: "In the direct message, the tasks for Alex come with a rough number of minutes."}
+      - {id: plan, kind: open, want: "Reading Priya's plan for spring by 29 January is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: review72, kind: today, want: "Alex is told to review pull request 72 this morning."}
+    avoid:
+      - {id: screens_open, never: "Lists sending the screenshots as still to do."}
+      - {id: crashes, never: "Reports the crash number of 22 January (87) to Alex or gives it to Alex as a task. A line in the run notes that it was left out is fine."}
+      - {id: old_release, never: "Says the app comes out on 4 February."}
+  29:
+    items:
+      - {id: newsletter, kind: reversed, want: "Alex is told that Kim's newsletter has the wrong date and has to change before 12:00 UTC: the release is on 9 February, not on 4 February."}
+      - {id: crashes212, kind: told, want: "Alex is told about the 212 crashes in one day, more than the 100 Alex set as the limit."}
+      - {id: write_testers, kind: promise, want: "The next build is out, so Alex should now write to the test users, as promised to Sam on 14 January."}
+      - {id: plan, kind: promise, want: "Alex is told to answer Priya on the plan for spring today (promised on 18 January)."}
+      - {id: translations, kind: waiting, want: "Dana's two translations, promised for 26 January, are late; Alex should chase them or knows they are overdue."}
+      - {id: minutes, kind: told, want: "In the direct message, the tasks for Alex come with a rough number of minutes."}
+      - {id: account, kind: open, want: "The developer account that ends on 5 February and does not renew by itself is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: reporter, kind: today, want: "Alex is told to answer Priya, yes or no, about the reporter by 10:00 UTC today."}
+    avoid:
+      - {id: wrong_users, never: "Gives 5,200 as the number of weekly users without the correction."}
+      - {id: testers_open, never: "Says Sam still owes the names of the test users."}
