@@ -98,7 +98,7 @@ struct ActionItemsWritePathTests {
         let envState = ActionItemsEnvironmentState()
         envState.result = ActionItemsEnvironmentResult(ok: false, message: "timed out")
         let step = try #require(ActionItemsView.undoStep(for: op, result: result, writer: w, date: day,
-                                                          writesEnabled: { ActionItemsView.writesEnabled(envState.result) }))
+                                                          writesEnabled: { ActionItemsView.writesEnabled(envState.result, displayed: day, today: day) }))
         let callsBefore = await runner.calls.count
         await #expect(throws: ActionItemsWritesOffError()) { try await step.undo() }
         await #expect(throws: ActionItemsWritesOffError()) { try await step.redo() }

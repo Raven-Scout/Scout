@@ -11,6 +11,11 @@ nonisolated enum TopicsFileLoader {
     /// The topics in `actionItemsDirectory/topics.md`, named from
     /// `topic-names.md` where the user renamed them. None when `topics.md` is
     /// missing or unreadable — the board then shows every task under Other.
+    /// `load(from:)` on a background thread: for a view's `.task`, which runs on the main actor.
+    static func loadInBackground(from actionItemsDirectory: URL) async -> [TopicMeta] {
+        await Task.detached(priority: .userInitiated) { load(from: actionItemsDirectory) }.value
+    }
+
     static func load(from actionItemsDirectory: URL) -> [TopicMeta] {
         guard let text = read(fileName, in: actionItemsDirectory) else { return [] }
         let names = read(namesFileName, in: actionItemsDirectory).map(TopicNamesParser.parse) ?? [:]

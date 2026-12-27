@@ -1,0 +1,3 @@
+- Action items in the Daily Briefing list no longer expand in place as cards. The action item page holds what the expanded card showed, including the comment box that replaced the "Add comment" button.
+- The digest card's "Show all" is gone. "Full digest" opens the digest page instead.
+- A row's title is one line. The whole title is on the action item's page.

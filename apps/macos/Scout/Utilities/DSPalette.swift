@@ -120,6 +120,9 @@ extension DS {
         static let paperBase   = Swatch(name: "Paper",       light: RGB(0.985, 0.984, 0.975), dark: RGB(0.145, 0.147, 0.160))
         static let paperSunk   = Swatch(name: "PaperSunk",   light: RGB(0.960, 0.958, 0.948), dark: RGB(0.118, 0.120, 0.132))
         static let paperRaised = Swatch(name: "PaperRaised", light: RGB(1.000, 0.999, 0.995), dark: RGB(0.180, 0.182, 0.197))
+        /// A row under the pointer inside a raised card: the prototype's `.row:hover` (#FDFCF8). A shade of
+        /// its own, so the row never takes the page's colour and the card's edge stays visible around it.
+        static let paperHover  = Swatch(name: "PaperHover",  light: RGB(0.992, 0.988, 0.973), dark: RGB(0.165, 0.167, 0.181))
 
         /// The two radial tints `PaperBackdrop` lays over `paperBase`. At
         /// their centres they darken the page, so text on the backdrop is
@@ -247,6 +250,7 @@ extension DS {
             Surface(name: "Paper.base", swatch: Palette.paperBase),
             Surface(name: "Paper.sunk", swatch: Palette.paperSunk),
             Surface(name: "Paper.raised", swatch: Palette.paperRaised),
+            Surface(name: "Paper.hover", swatch: Palette.paperHover),
             Surface(name: "backdrop (leading tint)", swatch: Palette.backdropTintLeading, under: Palette.paperBase),
             Surface(name: "backdrop (trailing tint)", swatch: Palette.backdropTintTrailing, under: Palette.paperBase),
             Surface(name: "Accent.wash", swatch: Palette.accentWash),

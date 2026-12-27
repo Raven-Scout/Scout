@@ -1,67 +1,56 @@
 import SwiftUI
 
-/// Editorial action row — flat buttons, thin hairline border on the primary
-/// action, a muted chevron shortcut hint. Mirrors the handoff bundle's
-/// `.act / .act.primary` language.
+/// The action item page's bar shows Done and Snooze or Reopen with keycaps, and Copy at the far end.
 struct TaskActionsView: View {
     let task: ActionTask
     let kind: ActionSection.Kind
     let displayedDate: Date
     let scoutDirectory: URL
-    /// The key Done binds, and shows as its keycap: ⌘↵ on the keyboard-current
-    /// card while no comment editor has focus, else nil (UI audit #42).
-    var doneShortcut: KeyboardShortcut? = nil
     let onOp: @MainActor (WriteOp) async -> Void
+    /// A write the page sent is in flight: Done, Reopen and Snooze are off until it lands.
+    var busy = false
+    /// Whether Snooze's popover is open, so the page's S key opens the same popover.
+    let snoozeShown: Binding<Bool>
+    /// An earlier day keeps only Copy after the page's read-only line.
+    var writeControls = true
 
-    @State private var showingSnooze = false
-    @State private var launchError: String?
     @State private var didCopy = false
     @State private var copyResetTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Off while the engine check fails; Launch and Copy still work.
+    /// Copy remains available when the engine check fails.
     @Environment(\.actionItemsWritesEnabled) private var writesEnabled
-    @Environment(\.actionItemsSaving) private var saving
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+        HStack(spacing: 8) {
+            if writeControls {
                 if task.done {
-                    EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward") {
-                        Task { await onOp(.reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
+                    EditorialActionButton("Reopen", systemImage: "arrow.uturn.backward", style: .primary,
+                                          keycap: AppShortcut.reopen) {
+                        Task { await onOp(Self.reopen(task)) }
                     }
-                    .disabled(!writesEnabled || saving)
+                    .disabled(!writesEnabled || busy)
                 } else {
                     EditorialActionButton("Done", systemImage: "checkmark", style: .primary,
-                                          keyboardShortcut: doneShortcut) {
-                        Task { await onOp(.markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)) }
+                                          keycap: AppShortcut.markDone, help: "Mark done") {
+                        Task { await onOp(Self.markDone(task)) }
                     }
-                    .disabled(!writesEnabled || saving)
-                    EditorialActionButton("Snooze", systemImage: "moon.zzz") {
-                        showingSnooze = true
+                    .disabled(!writesEnabled || busy)
+                    EditorialActionButton("Snooze", systemImage: "moon.zzz", keycap: AppShortcut.snooze) {
+                        snoozeShown.wrappedValue = true
                     }
-                    .disabled(!writesEnabled || saving)
-                    .popover(isPresented: $showingSnooze) {
+                    .disabled(!writesEnabled || busy)
+                    .popover(isPresented: snoozeShown) {
                         SnoozePopoverView(sourceDate: displayedDate) { target in
-                            await onOp(.snooze(
-                                subject: task.matchableSubject,
-                                shortPrefix: task.shortPrefix,
-                                until: target,
-                                fromKind: kind.rawValue
-                            ))
-                            showingSnooze = false
+                            await onOp(Self.snooze(task, until: target, kind: kind))
+                            snoozeShown.wrappedValue = false
                         } onCancel: {
-                            showingSnooze = false
+                            snoozeShown.wrappedValue = false
                         }
                     }
-                    LaunchClaudeMenu(task: task, scoutDirectory: scoutDirectory, launchError: $launchError)
                 }
-                copyMenu
             }
-            if let launchError {
-                Text(launchError)
-                    .font(DS.font(.caption))
-                    .foregroundStyle(DS.Status.err)
-            }
+            Spacer(minLength: 12)
+            copyMenu
         }
     }
 
@@ -118,8 +107,33 @@ struct TaskActionsView: View {
         .keyWindowPointingHand()
     }
 
-    /// Puts one action item on the clipboard in `format`. Also the card's
-    /// context menu Copy.
+    // MARK: - What each action does, shared by the page's bar and a List row
+
+    static func markDone(_ task: ActionTask) -> WriteOp {
+        .markDone(subject: task.matchableSubject, shortPrefix: task.shortPrefix)
+    }
+
+    static func reopen(_ task: ActionTask) -> WriteOp {
+        .reopen(subject: task.matchableSubject, shortPrefix: task.shortPrefix)
+    }
+
+    /// `kind` is where the action item sits, so the engine's marker keeps its priority (`--from-kind`).
+    static func snooze(_ task: ActionTask, until: Date, kind: ActionSection.Kind) -> WriteOp {
+        .snooze(subject: task.matchableSubject, shortPrefix: task.shortPrefix, until: until, fromKind: kind.rawValue)
+    }
+
+    /// What "Start an agent session" tells Claude about the action item: its row, where it stands, and its
+    /// context note. Read when the note is sent, not when the row is drawn.
+    static func agentContext(_ task: ActionTask, kind: ActionSection.Kind, scoutDirectory: URL,
+                             dayFile: String? = nil, usesReferences: Bool = true) async -> String {
+        let note = await TaskContextNote.launchContext(tag: task.shortPrefix, scoutDirectory: scoutDirectory,
+                                                       usesReferences: usesReferences)
+        return BoardPrompt.step(task, state: ActionItemRow.plainState(task, kind: kind),
+                                contextNote: note.body, dayFile: dayFile,
+                                usesReferences: usesReferences, hasContextNote: note.exists)
+    }
+
+    /// Puts one action item on the clipboard in `format`. Also a row's Copy and its context menu's.
     static func copy(_ task: ActionTask, format: ClaudeLauncher.CopyFormat, scoutDirectory: URL) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(

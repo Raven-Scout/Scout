@@ -180,7 +180,7 @@ final class AppState: ObservableObject {
     /// inline-comment byline `refreshUrgentActionCount` hands the parser) use
     /// the same store the rest of the app does, and tests can substitute one.
     /// Readable by views that keep a small value of their own in it (the
-    /// Today page's last-looked time).
+    /// Control Center page's last-looked time).
     let defaults: UserDefaults
 
     // The Lab: Scout's research threads, read and written through `scoutctl lab`.

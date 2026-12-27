@@ -41,6 +41,7 @@ from typing import Any
 
 from scout import paths
 from scout.action_items._common import _COMMENT_SUB_BULLET_RE, _NON_COMMENT_AUTHORS
+from scout.action_items.render import _split_subject
 from scout.action_items.stale import _snoozed_past, daily_files, task_blocks
 
 STEP_DOWN_AFTER = 7
@@ -133,8 +134,8 @@ def _date_of(m: re.Match[str], near: _dt.date, *, not_after: _dt.date | None = N
 
 
 def body_of(line: str) -> str:
-    """A task line's body: the text after its first ` — `."""
-    return line.split(" — ", 1)[1].strip() if " — " in line else ""
+    """Use the same token-aware separators as the rendered action item."""
+    return _split_subject(line)[1].strip()
 
 
 def asks_still_want(body: str) -> bool:

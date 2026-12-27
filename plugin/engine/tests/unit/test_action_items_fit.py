@@ -733,3 +733,47 @@ def test_doctor_skips_an_unreadable_daily_file(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     (vault / "action-items" / f"action-items-{TODAY.isoformat()}.md").mkdir()
     assert _check_action_items_size(vault=vault) == []
+
+
+SPACE_CONFIG = """spaces:
+  - key: svj
+    default: true
+  - key: work
+  - key: personal
+    visibility: private
+"""
+
+
+def _space_creation(vault: Path, *, config: str | None = None, existing: str | None = None) -> str:
+    _vault(vault)
+    if config is not None:
+        (vault / "scout-config.yaml").write_text(config, encoding="utf-8")
+    note = vault / "action-items/context/XI7391.md"
+    if existing is not None:
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(existing, encoding="utf-8")
+    _write_daily(
+        vault,
+        ["# Day", "## 🔴 Urgent", "- [ ] [#XI7391] **Reply to Priya**", "  - first context", "  - second context"],
+    )
+    fit(data_dir=vault, date=TODAY, apply=True)
+    return note.read_text(encoding="utf-8")
+
+
+def test_new_context_note_writes_known_space(tmp_path: Path) -> None:
+    assert "\nspace: svj\n" in _space_creation(tmp_path, config=SPACE_CONFIG)
+
+
+def test_new_context_note_omits_unknown_space(tmp_path: Path) -> None:
+    assert "\nspace:" not in _space_creation(tmp_path)
+
+
+def test_existing_context_note_space_is_preserved(tmp_path: Path) -> None:
+    text = _space_creation(tmp_path, config=SPACE_CONFIG, existing="---\nspace: personal\n---\nOriginal context\n")
+    assert "\nspace: personal\n" in text
+    assert "\nspace: svj\n" not in text
+
+
+def test_existing_context_note_missing_space_is_not_patched(tmp_path: Path) -> None:
+    text = _space_creation(tmp_path, config=SPACE_CONFIG, existing="---\ntag: XI7391\n---\nOriginal\n")
+    assert "\nspace:" not in text

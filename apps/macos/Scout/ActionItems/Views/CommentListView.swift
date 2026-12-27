@@ -176,8 +176,6 @@ struct CommentRow: View {
     @State private var confirmingDelete = false
     @FocusState private var editorFocused: Bool
     @Environment(\.cardClickFocus) private var clickFocus
-    /// Save and Delete are off; opening the editor and typing are not.
-    @Environment(\.actionItemsSaving) private var saving
 
     /// `hovering` and `draft` start the row under the pointer or being edited,
     /// for tests: both states otherwise need the pointer in a key window.
@@ -266,7 +264,6 @@ struct CommentRow: View {
                 }
                 .buttonStyle(.plainHit)
                 .foregroundStyle(DS.Ink.p3)
-                .disabled(saving)
                 .help("Delete comment")
                 .accessibilityLabel("Delete comment")
             }
@@ -294,7 +291,7 @@ struct CommentRow: View {
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { performSave() }
                     .disabled(
-                        submitting || saving || index == nil ||
+                        submitting || index == nil ||
                         draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         draft == comment.text
                     )
@@ -303,7 +300,6 @@ struct CommentRow: View {
                     .id([index, comment.engineIndex])
             }
         }
-        .preference(key: CommentDraftKey.self, value: draft != comment.text)
     }
 
     private func performSave() {

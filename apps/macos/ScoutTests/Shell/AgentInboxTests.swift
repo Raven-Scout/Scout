@@ -249,12 +249,13 @@ struct AgentInboxTests {
 
     // MARK: - Sidebar and Go menu order
 
-    @Test("the sidebar puts Today first, then what Scout does for you, then Scout itself; the Go menu follows")
+    @Test("the sidebar puts what Scout does for you first, the Daily Briefing at the top, then Scout itself; the Go menu follows")
     func sidebarOrder() {
         #expect(SidebarItem.groups.flatMap(\.items)
-                == [.controlCenter, .actionItems, .sessions, .knowledgeBase, .lab, .health, .schedules, .changes])
+                == [.actionItems, .meetings, .sessions, .lab, .knowledgeBase,
+                    .controlCenter, .health, .schedules, .changes])
         #expect(SidebarItem.groups.map(\.title) == [nil, "Scout itself"])
-        #expect(SidebarItem.allCases.map(\.goShortcutKey) == ["1", "2", "3", "4", "5", "6", "7", "8"])
-        #expect(SidebarItem.controlCenter.title == "Today")
+        #expect(SidebarItem.groups.flatMap(\.items).map(\.goShortcutKey)
+                == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
     }
 }

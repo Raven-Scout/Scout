@@ -15,6 +15,58 @@ from scout.action_items.render import render
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "action-items-sample.md"
 
+TABLE_ROWS = [
+    (
+        "| 09:30 | Platform standup | [[platform-standup/2026-12-08\\|prep]] | upcoming |",
+        ["09:30", "Platform standup", "[[platform-standup/2026-12-08|prep]]", "upcoming"],
+    ),
+    ("| [[a|b]] | [[c/d|e]] | upcoming |", ["[[a|b]]", "[[c/d|e]]", "upcoming"]),
+    ("| a \\| b | c |", ["a | b", "c"]),
+    ("| 09:30 | Standup [[plat | upcoming |", ["09:30", "Standup [[plat", "upcoming"]),
+    (
+        "| [[work/meetings/board-call/board-call\\|Board call]] | svj | board call |",
+        ["[[work/meetings/board-call/board-call|Board call]]", "svj", "board call"],
+    ),
+    ("| 09:30 |  | done |", ["09:30", "", "done"]),
+]
+
+
+@pytest.mark.parametrize(("row", "cells"), TABLE_ROWS)
+def test_table_cells(row: str, cells: list[str]) -> None:
+    from scout.action_items.render import table_cells
+
+    assert table_cells(row) == cells
+
+
+def test_table_cells_keeps_an_escaped_trailing_pipe() -> None:
+    from scout.action_items.render import table_cells
+
+    assert table_cells("| a | b \\|") == ["a", "b |"]
+    assert table_cells("| a ||") == ["a", ""]
+
+
+def test_render_escaped_prep_link(tmp_path: Path) -> None:
+    import re
+
+    from scout.action_items.render import parse
+
+    md = tmp_path / "action-items-2026-12-09.md"
+    md.write_text(
+        "# Action Items\n\n## 📅 Meetings\n\n"
+        "| Time | Meeting | Prep | Status |\n"
+        "|------|---------|------|--------|\n" + TABLE_ROWS[0][0] + "\n",
+        encoding="utf-8",
+    )
+    _, _, sections = parse(md)
+    assert sections[0].tables[0].rows == [TABLE_ROWS[0][1]]
+    body = re.search(r"<tbody>(.*?)</tbody>", render(md))
+    assert body is not None
+    rows = re.findall(r"<tr>(.*?)</tr>", body.group(1))
+    assert len(rows) == 1
+    cells = re.findall(r"<td>(.*?)</td>", rows[0])
+    assert len(cells) == 4
+    assert cells[2] == '<span class="wiki">prep</span>'
+
 
 def test_render_runs_on_fixture_without_error() -> None:
     out = render(FIXTURE)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The "Needs you" queue on the Today page: one row per place in the app
+/// The "Needs you" queue on the Control Center page: one row per place in the app
 /// where a decision is waiting that only the owner can make, with the page
 /// that takes it. Fed by the counts the sidebar badges already hold, so it
 /// asks the engine nothing. A zero count draws no row, and with no rows the

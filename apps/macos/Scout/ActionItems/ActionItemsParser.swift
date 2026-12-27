@@ -283,6 +283,8 @@ nonisolated extension ActionItemsParser {
         var currentTables: [ActionSection.Table] = []
         var currentSubheads: [String] = []
         var currentSubheadLines: [Int] = []
+        var currentBulletGroups: [ActionSection.BulletGroup] = []
+        var currentLeadLines: [String] = []
         var currentEmoji = ""
         var currentTitle = ""
         var currentKind: ActionSection.Kind = .neutral
@@ -380,7 +382,9 @@ nonisolated extension ActionItemsParser {
                     tables: currentTables,
                     subheads: currentSubheads,
                     collapsed: currentCollapsed,
-                    subheadLines: currentSubheadLines
+                    subheadLines: currentSubheadLines,
+                    bulletGroups: currentBulletGroups,
+                    lead: currentLeadLines.isEmpty ? nil : currentLeadLines.joined(separator: "\n")
                 ))
             }
             currentTasks = []
@@ -388,6 +392,8 @@ nonisolated extension ActionItemsParser {
             currentTables = []
             currentSubheads = []
             currentSubheadLines = []
+            currentBulletGroups = []
+            currentLeadLines = []
             currentCollapsed = []
             currentEmoji = ""
             currentTitle = ""
@@ -582,14 +588,17 @@ nonisolated extension ActionItemsParser {
                 } else {
                     currentSubheads.append(String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces))
                     currentSubheadLines.append(i + 1)
+                    currentBulletGroups.append(.init(
+                        subhead: currentSubheads[currentSubheads.count - 1], bullets: []
+                    ))
                 }
                 i += 1; continue
             }
 
             // Pipe-table row
             if stripped.hasPrefix("|") && stripped.hasSuffix("|") {
-                let inner = String(stripped.dropFirst().dropLast())
-                let cells = inner.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                let inner = String(stripped.dropFirst().dropLast(stripped.hasSuffix("\\|") ? 0 : 1))
+                let cells = splitTableCells(inner).map { $0.trimmingCharacters(in: .whitespaces) }
                 // separator row?
                 let sepRe = try! NSRegularExpression(pattern: #"^:?-+:?$"#)
                 let allSep = cells.allSatisfy { c in
@@ -917,12 +926,30 @@ nonisolated extension ActionItemsParser {
                let bm = bulletRe.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) {
                 let rest = (line as NSString).substring(with: bm.range(at: 1))
                 currentBullets.append(rest)
+                if !inCollapsed {
+                    // Grouped under the `### ` above it; none above, no subhead.
+                    if let last = currentBulletGroups.last {
+                        currentBulletGroups[currentBulletGroups.count - 1] =
+                            .init(subhead: last.subhead, bullets: last.bullets + [rest])
+                    } else {
+                        currentBulletGroups.append(.init(subhead: nil, bullets: [rest]))
+                    }
+                }
                 i += 1; continue
             }
 
             // Paragraph in a section
             if inSection && !stripped.isEmpty {
                 currentBullets.append(stripped)
+                if !inCollapsed {
+                    if currentSubheads.isEmpty {
+                        currentLeadLines.append(stripped)
+                    } else if let last = currentBulletGroups.last {
+                        // Prose under a heading is kept with that heading's lines.
+                        currentBulletGroups[currentBulletGroups.count - 1] =
+                            .init(subhead: last.subhead, bullets: last.bullets + [stripped])
+                    }
+                }
             }
             i += 1
         }
@@ -1016,8 +1043,10 @@ nonisolated extension ActionItemsParser {
         case "🔴": return .urgent
         case "🟡": return .todo
         case "🟢": return .watching
-        // Today's Focus: the phases write 💡; older files and runs used 🎯.
-        case "💡", "🎯": return .focus
+        // Today's Focus: the phases write 💡; older files and runs used 🎯. A run also reuses 🎯 for
+        // headings of its own, so the title has to say focus too.
+        case "💡", "🎯":
+            if title.lowercased().contains("focus") { return .focus }
         case "📅": return .meetings
         case "✅": return .done
         case "📋": return .digest
@@ -1116,4 +1145,42 @@ nonisolated extension ActionItemsParser {
         }
         return nil
     }
+}
+
+/// Splits a table row's inner text (outer pipes already dropped) on `|`, except a pipe inside a closed
+/// `[[...]]` and an escaped `\|`, which reads as `|` in the cell (GFM and Obsidian). Cells are not trimmed.
+/// Mirrors `table_cells` in `plugin/engine/scout/action_items/render.py`.
+nonisolated func splitTableCells(_ inner: String) -> [String] {
+    let chars = Array(inner)
+    func closes(after index: Int) -> Bool {
+        var j = index + 1
+        while j + 1 < chars.count {
+            if chars[j] == "]" && chars[j + 1] == "]" { return true }
+            j += 1
+        }
+        return false
+    }
+    var cells: [String] = []
+    var current = ""
+    var inLink = false
+    var i = 0
+    while i < chars.count {
+        let ch = chars[i]
+        if ch == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+            current.append("|")
+            i += 2
+            continue
+        }
+        if !inLink, ch == "[", i > 0, chars[i - 1] == "[", closes(after: i) { inLink = true }
+        if inLink, ch == "]", i > 0, chars[i - 1] == "]" { inLink = false }
+        if ch == "|", !inLink {
+            cells.append(current)
+            current = ""
+        } else {
+            current.append(ch)
+        }
+        i += 1
+    }
+    cells.append(current)
+    return cells
 }

@@ -18,6 +18,8 @@ nonisolated enum VaultLayout {
     // What Scout knows
     static let knowledgeBase = "knowledge-base"
     static let peopleIndex = "knowledge-base/people.md"
+    /// The meetings registry: every series Scout tracks. Pinned to `meetings_registry` in the layout fixture.
+    static let meetingsRegistry = "knowledge-base/meetings.md"
     static let reviewQueue = "knowledge-base/review-queue.md"
     /// The Lab's folder. Scout-wide: it is in no space (`reservedSpaceKeys` has its name).
     static let labDir = "knowledge-base/lab"
@@ -25,6 +27,8 @@ nonisolated enum VaultLayout {
     /// hub link points at this space's index and the tree lists this space first.
     static let defaultSpace = "work"
     static let defaultProjectsIndex = "knowledge-base/work/projects/projects.md"
+    /// A space's meetings folder; "{space}" is the space key. Pinned to `space_paths.meetings` in the layout fixture.
+    static let spaceMeetingsDir = "knowledge-base/{space}/meetings"
     /// The folders a space keeps its notes in, `knowledge-base/<space>/<kind>/`.
     static let spaceKinds: Set<String> = ["projects", "topics", "sources", "meetings", "people", "organizations"]
     /// Knowledge-base folder names that are never a space: the Scout-wide folders and the v1 folder names.
@@ -36,6 +40,7 @@ nonisolated enum VaultLayout {
 
     // Generated and user input
     static let actionItemsDir = "action-items"
+    static let actionItemsArchiveDir = "action-items/archive"
     static let contextNotesDir = "action-items/context"
     static let inbox = "inbox/inbox.md"
     /// The user-input folder, derived from the inbox path: InboxReviewTests allows the bare folder word as a string

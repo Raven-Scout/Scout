@@ -3,8 +3,7 @@ import Foundation
 @testable import Scout
 
 /// Pins the C1 fixes outside Schedules and the KB: comment drafts survive a
-/// failed write, collapsed cards show quick-action errors, the run Feedback
-/// tab never saves over a note it couldn't read, and an unreadable
+/// failed write, the run Feedback tab never saves over a note it couldn't read, and an unreadable
 /// connector-ack file is set aside, not overwritten.
 @Suite("Write safety (C1)")
 @MainActor
@@ -33,19 +32,18 @@ struct WriteSafetyTests {
         #expect(!state.expanded)
     }
 
+    @Test("Cancel clears the draft and closes the composer")
+    func cancelClearsTheDraft() {
+        var state = CommentDraftState(text: "Ping Priya", expanded: true)
+        state.cancel()
+        #expect(state.text.isEmpty)
+        #expect(!state.expanded)
+    }
+
     @Test("blank text can't be sent")
     func blankNotSent() {
         var state = CommentDraftState(text: " \n ", expanded: true)
         #expect(state.beginSubmit() == nil)
-    }
-
-    // MARK: - Collapsed cards
-
-    @Test("a collapsed card shows the quick-action error; an expanded one shows it in the detail")
-    func collapsedCardShowsError() {
-        #expect(TaskCardView.collapsedError(expanded: false, inlineError: "Write failed.") == "Write failed.")
-        #expect(TaskCardView.collapsedError(expanded: true, inlineError: "Write failed.") == nil)
-        #expect(TaskCardView.collapsedError(expanded: false, inlineError: nil) == nil)
     }
 
     // MARK: - Run feedback note

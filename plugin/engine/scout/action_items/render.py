@@ -135,6 +135,40 @@ COMMENT_METADATA_KEYS = frozenset(
 )
 
 
+def table_cells(row: str) -> list[str]:
+    """A Markdown table row's cells, trimmed. The outer pipes are dropped (a trailing ``\\|`` is not one); the
+    row splits on ``|`` except an escaped ``\\|`` and a pipe inside a closed ``[[...]]``; ``\\|`` reads as ``|``.
+    A ``[[`` with no ``]]`` after it in the row is plain text. Mirrors the app's ``splitTableCells``.
+    """
+    inner = row.strip()
+    if inner.startswith("|"):
+        inner = inner[1:]
+    if inner.endswith("|") and not inner.endswith("\\|"):
+        inner = inner[:-1]
+    cells: list[str] = []
+    current: list[str] = []
+    in_link = False
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and i + 1 < len(inner) and inner[i + 1] == "|":
+            current.append("|")
+            i += 2
+            continue
+        if not in_link and ch == "[" and i > 0 and inner[i - 1] == "[" and "]]" in inner[i + 1 :]:
+            in_link = True
+        if in_link and ch == "]" and i > 0 and inner[i - 1] == "]":
+            in_link = False
+        if ch == "|" and not in_link:
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
 def parse(md_path: Path) -> tuple[str, list[str], list[Section]]:
     """Return (title, preamble_paragraphs, sections)."""
 
@@ -206,7 +240,7 @@ def parse(md_path: Path) -> tuple[str, list[str], list[Section]]:
 
         # Table detection
         if TABLE_ROW_RE.match(line):
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            cells = table_cells(line)
             # Separator row: ignore
             if all(re.match(r"^:?-+:?$", c) for c in cells):
                 i += 1

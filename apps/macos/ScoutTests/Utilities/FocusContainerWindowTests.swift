@@ -109,7 +109,10 @@ private struct AnyButtonStyle: ButtonStyle {
 /// no test time limit can stop. Run these suites locally under an outer
 /// timeout (`timeout 900 xcodebuild test …`): two such runs once hung for
 /// hours.
-@Suite("Focusable containers in a window", .serialized, .timeLimit(.minutes(1)))
+///
+/// Three minutes, not one: a test waits its turn at `KeyWindowGate` inside its limit, and on CI's runner the
+/// queue ahead of it (every window suite and live tree read) took more than a minute to clear.
+@Suite("Focusable containers in a window", .serialized, .timeLimit(.minutes(3)))
 @MainActor
 struct FocusContainerWindowTests {
     private func press(_ characters: String, keyCode: UInt16, in window: NSWindow) {
