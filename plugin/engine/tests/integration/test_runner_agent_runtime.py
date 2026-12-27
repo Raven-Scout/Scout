@@ -267,7 +267,8 @@ def _run_unresolved(tmp_path: Path, script: Path, slot_key: str, **extra: str) -
     """A run whose runtime the engine can't resolve, with a HOME of its own for the consent record."""
     (tmp_path / "home").mkdir(exist_ok=True)
     env = _env(slot_key, HOME=str(tmp_path / "home"), **extra)
-    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    # Some callers start the real engine several times: 4 s alone, 45 s on a loaded macOS runner.
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
 
 
