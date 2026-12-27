@@ -15,6 +15,9 @@ of it, this module:
   notes and why, so the owner can leave them out. A note already back as it was is only reported;
 - **never opens a note up.** Undoing the save that made a note private, or moved it to a private folder, would let
   more readers see it, so that is refused (:func:`_opens`);
+- **takes a rename or a merge of notes back whole.** The save :mod:`scout.kb.rename` made
+  (:data:`JOINT_TRAILER`) changed links outside ``knowledge-base/`` too, so all its files are undone. A note a merge
+  made private goes back to what it was if nobody edited it since: that text is what its readers saw before the merge;
 - **is one commit** through ``scripts/git-safe-commit.sh``, made while holding the vault's session lock, so it can't
   land in the middle of a run. If no commit lands, the files are put back. The undo is itself a save: undo it to get
   the change back.
@@ -51,6 +54,7 @@ if TYPE_CHECKING:
 SCHEMA_VERSION = 1
 SCOPE = "knowledge-base/"
 SUBJECT_PREFIX = "undo: "  # the app reads it as the owner's own undo (KBChangeSource)
+JOINT_TRAILER = "Scout-Notes"  # on the save of `scoutctl kb rename` and `kb merge`: undone whole, links included
 MAX_COMMITS = 200
 MAX_DIFF_LINES = 400  # per note, in the answer
 _SHA = re.compile(r"[0-9a-f]{7,64}")
@@ -210,6 +214,12 @@ def _merge_paths(vault: Path, sha: str) -> list[str]:
     return [p for p in os.fsdecode(raw).split("\0") if p]
 
 
+def _joint(vault: Path, sha: str) -> bool:
+    """Whether ``sha`` is a rename or a merge of notes (:mod:`scout.kb.rename`), or the undo of one."""
+    raw = actions._git(vault, "log", "-1", f"--format=%(trailers:key={JOINT_TRAILER},valueonly)", sha, "--")
+    return (raw or "").strip() in ("rename", "merge", "undo")
+
+
 # ----- one step per note -------------------------------------------------------------------------
 
 
@@ -241,10 +251,10 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
     collected = _Collected()
     merges = _merges(vault, undo.commits)
 
-    def pick(entries: _Entries) -> list[str]:
+    def pick(entries: _Entries, joint: bool) -> list[str]:
         out: list[str] = []
         for _status, sides in entries:
-            inside = [p for p in sides if p.startswith(SCOPE)]
+            inside = [p for p in sides if joint or p.startswith(SCOPE)]
             if not inside:
                 others.update(sides)
                 continue
@@ -264,9 +274,10 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
                 (merged if path.startswith(SCOPE) else others).add(path)
             continue
         picked: list[str] = []
+        joint = _joint(vault, sha)
 
-        def noted(entries: _Entries, into: list[str] = picked) -> list[str]:
-            into += pick(entries)
+        def noted(entries: _Entries, into: list[str] = picked, joint: bool = joint) -> list[str]:
+            into += pick(entries, joint)
             return into
 
         plan = actions._plan(vault, sha, noted)
@@ -401,6 +412,7 @@ def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
     tree = _Tree(vault)
     stopped: set[str] = set()  # the files of a refused step: an older step on them isn't tried
     done: list[_Step] = []
+    joint = len(undo.commits) == 1 and _joint(vault, undo.commits[0])
 
     def refuse(step: _Step, why: str) -> None:
         if step.read not in stopped:
@@ -430,7 +442,9 @@ def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
                 refuse(step, "unreadable" if ops == "git-unreadable" else "edited-since")
             elif not tree.apply(ops):
                 refuse(step, "edited-since")
-            elif _label_opens(vault, step, was, tree.read(step.write)):
+            elif not (joint and was[1] == actions._blob(vault, step.after)) and _label_opens(
+                vault, step, was, tree.read(step.write)
+            ):
                 tree.now = {rel: saved.get(rel, tree.first[rel]) for rel in tree.now}
                 refuse(step, "would-open-up")
             else:
@@ -505,12 +519,12 @@ def _message(undo: Undo) -> str:
     return f"{SUBJECT_PREFIX}took back changes to {count(len(undo.files), 'note')} ({saves})"
 
 
-def _commit(vault: Path, undo: Undo, commit: da.Committer) -> str:
-    """Write the undo and commit it. When no commit lands, everything is put back as it was."""
+def commit_ops(vault: Path, ops: Sequence[_Op], message: str, commit: da.Committer) -> str:
+    """Write ``ops`` and commit them as one save. When no commit lands, everything is put back as it was."""
     head = da._head(vault)
-    paths = [op.path for op in undo.ops]
+    paths = [op.path for op in ops]
     try:
-        actions._write(vault, undo.ops)
+        actions._write(vault, ops)
     except ActionRefused as e:
         raise RepoSyncError(
             "note_changed", "refused: a note was edited just now; nothing was changed. Look at it, then try again"
@@ -518,7 +532,7 @@ def _commit(vault: Path, undo: Undo, commit: da.Committer) -> str:
     except OSError as e:
         raise RepoSyncError("write_failed", f"refused: the notes can't be written ({e}); nothing was changed") from e
     try:
-        return commit(vault, _message(undo), paths)
+        return commit(vault, message, paths)
     except BaseException as e:
         why = str(e.__cause__ or e) or type(e).__name__  # the commit script's own words
         if da._head(vault) != head:
@@ -527,7 +541,7 @@ def _commit(vault: Path, undo: Undo, commit: da.Committer) -> str:
             ) from e
         da.git(vault, "reset", "-q", "--", *paths, check=False)  # unstage: a run must not commit it as its own
         try:
-            actions._write(vault, [_reverse(op) for op in undo.ops])
+            actions._write(vault, [_reverse(op) for op in ops])
         except (ActionRefused, OSError) as failed:
             raise RepoSyncError(
                 "commit_unclear",
@@ -565,5 +579,8 @@ def undo(
         out = preview(vault, commits, notes)
         if out.ops and not out.refused:
             actions._sweep(vault, [op.path for op in out.ops], now=dt.datetime.now(dt.UTC))
-            out.commit = _commit(vault, out, commit or da._default_commit)
+            message = _message(out)
+            if any(_joint(vault, sha) for sha in out.commits):  # so undoing this puts every link back too
+                message += f"\n\n{JOINT_TRAILER}: undo"
+            out.commit = commit_ops(vault, out.ops, message, commit or da._default_commit)
     return out

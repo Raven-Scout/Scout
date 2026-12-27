@@ -647,7 +647,7 @@ def _head(vault: Path) -> str | None:
     return out.stdout.strip() or None if out.returncode == 0 else None
 
 
-def git_safe_commit(vault: Path, message: str, rel_paths: list[str]) -> str:
+def git_safe_commit(vault: Path, message: str, rel_paths: list[str], *, lint_override: str = "") -> str:
     """Commit ``rel_paths`` with the vault's own helper; the new HEAD, or ``RetitleError`` when none landed.
 
     Success is HEAD moving, not the helper's words: it reports ``committed
@@ -656,13 +656,17 @@ def git_safe_commit(vault: Path, message: str, rel_paths: list[str]) -> str:
     timeout stops it and its ``git`` children together (raising
     :class:`CommitTimedOut`); the caller then reads HEAD. The helper commits in
     ``SCOUT_DATA_DIR`` before its own vault, so it is given ``vault`` there: the
-    caller's may name another one (``--repo``).
+    caller's may name another one (``--repo``). ``lint_override`` lets a size or
+    diary finding through with that reason logged; never a privacy one.
     """
     before = _head(vault)
+    env = {**os.environ, "SCOUT_DATA_DIR": str(vault)}
+    if lint_override:
+        env["SCOUT_LINT_OVERRIDE"] = lint_override
     proc = subprocess.Popen(
         [str(vault / COMMIT_HELPER), message, *rel_paths],
         cwd=vault,
-        env={**os.environ, "SCOUT_DATA_DIR": str(vault)},
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
