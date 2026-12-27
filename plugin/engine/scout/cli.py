@@ -8938,7 +8938,7 @@ def backup_create(
     typer.echo("\nScout's keys and sign-ins are not in it. You sign in again on the new computer.")
     typer.echo(_BACKUP_IS_PRIVATE)
     if made.looks_like_keys:
-        typer.echo("\nThese files are in the backup, and something in them looks like a key or password:")
+        typer.echo("\nThese files are in the backup, and their name or something in them looks like a key or password:")
         for rel in made.looks_like_keys[:10]:
             typer.echo(f"  - {_backup._plain(rel)}")
         if len(made.looks_like_keys) > 10:

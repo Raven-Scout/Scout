@@ -24,12 +24,14 @@ copies you no longer need. `scoutctl backup check FILE` says whether a file you 
 | Your settings, schedule and event triggers | Links to Agnes and to your own agents' copies: they belong to one computer |
 | Scout's logs, so run history and spending carry on | Caches, and an experiment's checkpoints: they can be made again |
 
-The command lists what it left out of your folder. Three things to know:
+The command lists what it left out of your folder. Four things to know:
 
-- **A key you wrote in a note is in the file**, because the note is. The command names notes that look like they hold
-  one.
+- **A key you wrote in a note is in the file**, because the note is. The command names files that look like they hold
+  one, in their name or in their text.
 - **An old commit can hold a key** even when the file is gone. The command then stops and lets you choose: leave the
   history out (`--without-history`), or keep it as it is (`--keys-in-history`).
+- **Files you keep out of git yourself** (`.git/info/exclude`) stay out of it after a restore. With
+  `--without-history` that list isn't in the file, and the command says so.
 - **A git repository inside your Scout folder** comes without its own history. Its files are there.
 
 ## Move to a new computer

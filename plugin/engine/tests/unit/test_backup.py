@@ -22,6 +22,12 @@ from scout.scripts import bootstrap, engine_pointer
 
 runner = CliRunner()
 KEY_TEXT = "not-a-real-key-0123456789"
+KEY_FILES = [
+    ".mcp.json.bak", ".mcp.json~", ".mcp.json.tmp", ".mcp.json.swp", ".mcp copy.json", ".mcp (1).json", "#.mcp.json#",
+    "..mcp.json.a1b2.tmp", "..env.a1b2.tmp", ".#.env", "x/id_ed25519", "id_ecdsa_work", "id_ed25519.bak", ".netrc",
+    ".netrc~", ".git-credentials", ".claude/.credentials.json", ".CREDENTIALS.JSON.bak", "key.p12", "a.pem.old",
+    ".pgpass", ".ssh/config",
+]  # fmt: skip
 PLUGIN_ROOT = Path(backup.__file__).parent.parent.parent
 
 
@@ -99,6 +105,33 @@ def test_a_restored_vault_has_every_file_edit_and_commit(vault: Path, tmp_path: 
     assert [p.name for p in new.parent.iterdir()] == ["Scout"]  # nothing left beside it
 
 
+def test_git_ignores_the_same_files_after_a_restore(vault: Path, tmp_path: Path) -> None:
+    (vault / ".git/info/exclude").write_text("# mine\ndiary.md\n")
+    (vault / "diary.md").write_text("private\n")
+    new = tmp_path / "Scout"
+    backup.restore(_make(vault), new)
+    assert (new / "diary.md").exists()
+    assert "diary.md" not in _git(new, "status", "--short")
+    made = backup.create(vault, vault.parent / "c.tar.gz", history=False)
+    assert {"path": ".git/info/exclude", "why": backup.EXCLUDE} in made.manifest["left_out"]
+
+
+def test_the_newest_stash_is_in_the_list_after_a_restore(vault: Path, tmp_path: Path) -> None:
+    _git(vault, "stash", "-q")
+    made = backup.create(vault, vault.parent / "b.tar.gz")
+    assert not any(row["why"] == backup.STASH for row in made.manifest["left_out"])
+    new = tmp_path / "Scout"
+    backup.restore(made.file, new)
+    assert _git(new, "stash", "list") == _git(vault, "stash", "list")
+    _git(new, "stash", "pop")
+    assert "not committed yet" in (new / "inbox.md").read_text()
+
+    (vault / "inbox.md").write_text("# Another\n")
+    _git(vault, "stash", "-q")
+    made = backup.create(vault, vault.parent / "c.tar.gz")
+    assert any(row["why"] == backup.STASH for row in made.manifest["left_out"])
+
+
 def test_other_branches_and_a_detached_head_come_back(vault: Path, tmp_path: Path) -> None:
     _git(vault, "branch", "idea")
     _git(vault, "checkout", "-q", "--detach")
@@ -146,6 +179,14 @@ def test_the_git_folder_itself_is_never_copied(vault: Path, tmp_path: Path) -> N
         ("tools/.env.local", backup.KEY),
         ("deploy/server.pem", backup.KEY),
         (".scout-secrets", backup.KEY),
+        (".scout-secrets-old/x", backup.KEY),
+        *((name, backup.KEY) for name in KEY_FILES),
+        ("notes on id_ed25519.md", None),
+        ("id_ed25519.pub", None),
+        ("server.pem.md", None),
+        (".mcp.json.example", None),
+        ("credentials.json", None),
+        ("talk.key", None),
         (".claude/settings.local.json", backup.LOCAL_SETTINGS),
         (".obsidian/plugins/sync/data.json", backup.LOCAL_SETTINGS),
         ("projects/app/.git", backup.NESTED_GIT),
@@ -220,6 +261,46 @@ def test_a_note_that_looks_like_it_holds_a_key_is_reported_not_dropped(vault: Pa
     made = backup.create(vault, vault.parent / "b.tar.gz")
     assert made.looks_like_keys == ["how-to.md"]
     assert "vault/how-to.md" in _names(made.file)
+
+
+def test_a_key_across_two_reads_of_a_big_file_is_found(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backup, "_IN_MEMORY", 1024)
+    (vault / "big.md").write_text("x " * (backup._CHUNK // 2 - 5) + "ghp_" + "a1B2" * 9 + "\n")
+    assert backup.create(vault, vault.parent / "b.tar.gz").looks_like_keys == ["big.md"]
+
+
+def test_a_file_whose_name_may_mean_a_key_goes_in_and_is_named(vault: Path) -> None:
+    names = ["credentials.json", "my-token.json", "talk.key", "mcp.json"]
+    for name in names:
+        (vault / name).write_text("{}")
+    (vault / "tokenizer.json").write_text("{}")
+    made = backup.create(vault, vault.parent / "b.tar.gz")
+    assert made.looks_like_keys == sorted(names)
+    assert {f"vault/{name}" for name in names} <= _names(made.file)
+
+
+def test_a_secrets_folder_inside_the_vault_stays_out(vault: Path) -> None:
+    (vault / "Private/keys").mkdir(parents=True)
+    (vault / "Private/keys/linear-api-key").write_text(KEY_TEXT)
+    env = {"SCOUT_SECRETS_DIR": str(vault / "Private/keys")}
+    made = backup.create(vault, vault.parent / "b.tar.gz", env=env)
+    assert {"path": "Private/keys", "why": backup.KEY} in made.manifest["left_out"]
+    assert not any("linear-api-key" in name for name in _names(made.file))
+    _git(vault, "add", "Private")
+    _git(vault, "commit", "-q", "-m", "oops")
+    with pytest.raises(BackupError, match="linear-api-key"):
+        backup.create(vault, vault.parent / "c.tar.gz", env=env)
+    with pytest.raises(BackupError, match="SCOUT_SECRETS_DIR"):
+        backup.create(vault, vault.parent / "c.tar.gz", env={"SCOUT_SECRETS_DIR": str(vault)})
+
+
+@pytest.mark.parametrize("name", [".mcp.json.bak", "id_ed25519"])
+def test_a_copy_of_a_key_file_in_an_old_commit_stops_the_backup(vault: Path, name: str) -> None:
+    (vault / name).write_text(KEY_TEXT)
+    _git(vault, "add", "-f", name)
+    _git(vault, "commit", "-q", "-m", "oops")
+    with pytest.raises(BackupError, match="can hold keys"):
+        _make(vault)
 
 
 def test_keys_in_old_commits_stop_the_backup_until_the_owner_chooses(vault: Path) -> None:

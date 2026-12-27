@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any
 
-from scout import paths, vault_maintenance
+from scout import paths, safe_write, vault_maintenance
 from scout.errors import ScoutError
 from scout.plural import count
 
@@ -78,6 +78,7 @@ NESTED_GIT = "nested-git"
 OUTSIDE_LINK = "outside-link"
 SPECIAL = "special"
 STASH = "stash"
+EXCLUDE = "exclude"
 
 WHY: Mapping[str, str] = {
     KEY: "holds keys or passwords",
@@ -87,6 +88,7 @@ WHY: Mapping[str, str] = {
     OUTSIDE_LINK: "a link to something that isn't in the backup",
     SPECIAL: "not a file or a folder",
     STASH: "all but the newest of your git stashes",
+    EXCLUDE: "your own list of files git ignores: without the history there is no repository to hold it",
 }
 
 _REBUILT = frozenset({".scout-cache", ".venv", "__pycache__", ".pytest_cache", ".DS_Store", ".localized"})
@@ -100,13 +102,55 @@ _HOST_STATE = re.compile(
 )
 
 
-def _is_key(rel: str) -> bool:
+# Files that hold keys whatever is in them, and the copies editors, sync tools and people make of them: `.bak`, `~`,
+# `.swp`, `(1)`, a temp name with a dot in front. Wider than repo_sync.is_secret_file, which has to say what the
+# host's rule says. Matched on the case-folded name.
+_KEY_NAME = re.compile(
+    r"[.#~]*\.mcp\b.*\.json.*"
+    r"|[.#~]*[._](?:netrc|git-credentials|pgpass)\b.*"
+    r"|[.#~]*\.credentials\b.*\.json.*"
+    r"|.*\.(?:pem|p12|pfx|ppk|jks|keystore)(?![a-z0-9]).*"
+    r"|[.#~]*id_(?:dsa|ecdsa|ed25519)(?![a-z0-9]).*"
+)
+_NOT_A_KEY = (".md", ".pub", ".example", ".sample", ".template", ".tmpl", ".dist")
+_KEY_FOLDERS = frozenset({".ssh", ".gnupg", ".aws"})
+# These often hold a key and often don't (`talk.key` is a Keynote deck), so they go in, and the backup names them.
+_MAYBE_KEY_NAME = re.compile(
+    r"(?:.*[._-])?(?:credentials?|tokens?|secrets?|passwords?|client_secret.*|service[-_]account.*)(?:[._ -].*)?"
+    r"\.(?:json|ya?ml|toml|ini|txt|csv)(?![a-z0-9]).*"
+    r"|.*\.key(?![a-z0-9]).*|mcp\b.*\.json.*|\.(?:npmrc|pypirc)\b.*"
+)
+
+
+def _is_key(rel: str, secrets: str | None = None) -> bool:
+    """Whether ``rel`` is a file or folder for keys. ``secrets``: the folder $SCOUT_SECRETS_DIR names in the vault."""
     from scout.repo_sync import is_secret_file
 
-    return is_secret_file(rel) or ".scout-secrets" in PurePosixPath(rel.casefold()).parts
+    folded = rel.casefold()
+    parts = PurePosixPath(folded).parts
+    if any(p.startswith(".scout-secrets") or p in _KEY_FOLDERS for p in parts):
+        return True
+    if secrets is not None and (folded == secrets.casefold() or folded.startswith(secrets.casefold() + "/")):
+        return True
+    name = parts[-1]
+    # A temp file or editor's copy puts something in front: `..env.x1.tmp`, `.#.env`.
+    if is_secret_file(rel) or is_secret_file("." + name.lstrip(".#~")) and name[0] in ".#~":
+        return True
+    return _KEY_NAME.fullmatch(name) is not None and not name.endswith(_NOT_A_KEY)
 
 
-def left_out(rel: str) -> str | None:
+def _secrets_inside(vault: Path, env: Mapping[str, str]) -> str | None:
+    """The vault path of the folder for keys, when $SCOUT_SECRETS_DIR puts it in the vault."""
+    named = env.get("SCOUT_SECRETS_DIR")
+    if not named:
+        return None
+    inside = os.path.relpath(os.path.realpath(named), os.path.realpath(vault))
+    if inside == ".":
+        raise BackupError("SCOUT_SECRETS_DIR is your Scout folder itself, so your keys can't be told from your notes")
+    return None if inside == ".." or inside.startswith("../") else inside
+
+
+def left_out(rel: str, secrets: str | None = None) -> str | None:
     """Why the vault path ``rel`` stays out of a backup, or None when it goes in."""
     parts = PurePosixPath(rel).parts
     name = parts[-1]
@@ -114,7 +158,7 @@ def left_out(rel: str) -> str | None:
         return SKIP
     if name.casefold() == ".git":
         return NESTED_GIT
-    if _is_key(rel):
+    if _is_key(rel, secrets):
         return KEY
     if parts[-2:] == (".claude", "settings.local.json"):
         return LOCAL_SETTINGS
@@ -267,7 +311,7 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     return proc
 
 
-def _keys_in_history(vault: Path) -> list[str]:
+def _keys_in_history(vault: Path, secrets: str | None) -> list[str]:
     """The names of key files that any commit of the vault holds."""
     argv, env = _git_command(vault, ("rev-list", "--objects", "--all"))
     found: dict[str, None] = {}
@@ -277,11 +321,26 @@ def _keys_in_history(vault: Path) -> list[str]:
         assert proc.stdout is not None
         for line in proc.stdout:
             _, _, name = os.fsdecode(line.rstrip(b"\n")).partition(" ")
-            if name and _is_key(name):
+            if name and _is_key(name, secrets):
                 found[name] = None
     if proc.returncode != 0:
         raise BackupError("git couldn't list the history of your Scout folder")
     return list(found)
+
+
+def _exclude(vault: Path) -> str:
+    """The owner's own ignore rules, which git keeps in its folder and no commit holds. Without them, the first run
+    after a restore would commit what the owner kept out. "" when there are none."""
+    if not (vault / ".git").exists():
+        return ""
+    path = vault / _git(vault, "rev-parse", "--git-path", "info/exclude").stdout.rstrip("\n")
+    try:
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+    except FileNotFoundError:
+        return ""
+    except OSError as e:
+        raise BackupError(f"can't read .git/info/exclude: {e.strerror}") from None
+    return text if any(x.strip() and not x.startswith("#") for x in text.splitlines()) else ""
 
 
 def _bundle(vault: Path, target: Path) -> dict[str, Any] | None:
@@ -298,7 +357,7 @@ def _bundle(vault: Path, target: Path) -> dict[str, Any] | None:
         for key in ("user.name", "user.email")
     }
     remotes = _git(vault, "remote").stdout.split()
-    return {"branch": branch, "commit": commit, "identity": identity, "remotes": remotes}
+    return {"branch": branch, "commit": commit, "identity": identity, "remotes": remotes, "exclude": _exclude(vault)}
 
 
 def _unbundle(bundle: Path, repo: Path, history: Mapping[str, Any], *, bare: bool = False) -> None:
@@ -321,6 +380,20 @@ def _unbundle(bundle: Path, repo: Path, history: Mapping[str, Any], *, bare: boo
         raise BackupError("the backup's git history isn't the one it was made from")
 
 
+def _put_back_beside_commits(repo: Path, history: Mapping[str, Any]) -> None:
+    """The ignore rules, and the newest stash in the list `git stash` reads: a fetch brings only its commit."""
+    if exclude := history.get("exclude"):
+        info = repo / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        safe_write.atomic_write_bytes(info / "exclude", str(exclude).encode("utf-8", "surrogateescape"))
+    stash = _git(repo, "rev-parse", "-q", "--verify", "refs/stash", check=False).stdout.strip()
+    if stash:
+        about = _git(repo, "log", "-1", "--format=%s", stash).stdout.strip()
+        _git(repo, "update-ref", "-d", "refs/stash")
+        who = ("-c", "user.name=Scout", "-c", "user.email=scout@localhost")  # the list's log wants a name
+        _git(repo, *who, "stash", "store", "-m", about, stash)
+
+
 # ----- making one ---------------------------------------------------------
 
 
@@ -332,7 +405,7 @@ class Found:
     out: list[tuple[str, str]] = field(default_factory=list)  # (path, id of WHY)
 
 
-def _link_target(vault: Path, rel: str) -> str | None:
+def _link_target(vault: Path, rel: str, secrets: str | None) -> str | None:
     """The link's target relative to its own folder, or None when it leads out of the vault, or to what stays out."""
     raw = os.readlink(vault / rel)
     here = os.path.dirname(rel)
@@ -340,12 +413,12 @@ def _link_target(vault: Path, rel: str) -> str | None:
     if inside == ".." or inside.startswith("../"):
         return None
     parts = PurePosixPath(inside).parts
-    if any(left_out("/".join(parts[: n + 1])) is not None for n in range(len(parts))):
+    if any(left_out("/".join(parts[: n + 1]), secrets) is not None for n in range(len(parts))):
         return None
     return os.path.relpath(inside, here or ".")
 
 
-def _walk(vault: Path) -> Found:
+def _walk(vault: Path, secrets: str | None) -> Found:
     found = Found()
 
     def visit(folder: str) -> bool:
@@ -360,13 +433,13 @@ def _walk(vault: Path) -> Found:
             raise BackupError(f"can't read the folder {_plain(folder) or vault}: {e.strerror}") from None
         for entry in entries:
             rel = f"{folder}/{entry.name}" if folder else entry.name
-            why = left_out(rel)
+            why = left_out(rel, secrets)
             if why is not None:
                 if why != SKIP:
                     found.out.append((rel, why))
             elif entry.is_symlink():
                 try:
-                    target = _link_target(vault, rel)
+                    target = _link_target(vault, rel, secrets)
                 except OSError:
                     continue  # gone since
                 if target is None:
@@ -397,9 +470,14 @@ _KEY_SHAPE = re.compile(
 )
 
 
-def _copy(source: IO[bytes], sink: IO[bytes]) -> tuple[int, str]:
-    size, digest = 0, hashlib.sha256()
+_OVERLAP = 256  # longer than the least each of those needs to match, so none hides across two chunks
+
+
+def _copy(source: IO[bytes], sink: IO[bytes], look: Callable[[bytes], None] = lambda _: None) -> tuple[int, str]:
+    size, digest, tail = 0, hashlib.sha256(), b""
     while chunk := source.read(_CHUNK):
+        look(tail + chunk)
+        tail = chunk[-_OVERLAP:]
         sink.write(chunk)
         digest.update(chunk)
         size += len(chunk)
@@ -409,13 +487,17 @@ def _copy(source: IO[bytes], sink: IO[bytes]) -> tuple[int, str]:
 def _add(tar: tarfile.TarFile, name: str, source: IO[bytes], st: os.stat_result) -> tuple[dict[str, Any], bool]:
     """Put ``source`` in the archive as it is read now, whatever else writes to it meanwhile. Returns its manifest
     entry, and whether something in it looks like a key."""
+    keyish = False
+
+    def look(piece: bytes) -> None:
+        nonlocal keyish
+        keyish = keyish or _KEY_SHAPE.search(piece) is not None
+
     with tempfile.SpooledTemporaryFile(max_size=_IN_MEMORY) as held:
-        size, digest = _copy(source, held)
+        size, digest = _copy(source, held, look)
         info = tarfile.TarInfo(name)
         info.size, info.mtime = size, int(st.st_mtime)
         info.mode = 0o700 if st.st_mode & stat.S_IXUSR else 0o600
-        held.seek(0)
-        keyish = size <= _IN_MEMORY and _KEY_SHAPE.search(held.read()) is not None
         held.seek(0)
         tar.addfile(info, held)
     return {"size": size, "sha256": digest}, keyish
@@ -502,11 +584,12 @@ def _write(
 
     git: dict[str, Any] | None = None
     bundle = tmp / HISTORY
+    secrets = _secrets_inside(vault, env)
     if history:
         say("Reading the history of your notes…")
         try:
             git = _bundle(vault, bundle)
-            old = _keys_in_history(vault) if git is not None and not keys_in_history else []
+            old = _keys_in_history(vault, secrets) if git is not None and not keys_in_history else []
         except BackupError as e:
             raise BackupError(f"{e}. To back up your files without their history, add --without-history") from None
         if old:
@@ -516,9 +599,11 @@ def _write(
                 "Leave the history out with --without-history, or keep it, keys and all, with --keys-in-history"
             )
     say("Reading your notes…")
-    found = _walk(vault)
-    if git is not None and _git(vault, "rev-parse", "-q", "--verify", "refs/stash", check=False).returncode == 0:
+    found = _walk(vault, secrets)
+    if git is not None and len(_git(vault, "stash", "list", "--format=%H", check=False).stdout.split()) > 1:
         found.out.append(("git stash", STASH))
+    if git is None and _exclude(vault):
+        found.out.append((".git/info/exclude", EXCLUDE))
     files: dict[str, dict[str, Any]] = {}
     keyish: list[str] = []
     archive = tmp / "backup.tar.gz"
@@ -539,7 +624,7 @@ def _write(
                 st = os.fstat(fd)
                 if stat.S_ISREG(st.st_mode):
                     files[rel], looks = _add(tar, f"{VAULT}/{rel}", source, st)
-                    if looks:
+                    if looks or _MAYBE_KEY_NAME.fullmatch(PurePosixPath(rel).name.casefold()):
                         keyish.append(rel)
         manifest: dict[str, Any] = {
             "format": FORMAT,
@@ -634,6 +719,7 @@ def _check_shape(manifest: dict[str, Any]) -> None:
         or not (history is None or isinstance(history, dict))
         or not isinstance(folders, list)
         or not isinstance(links, dict)
+        or not isinstance((history or {}).get("exclude", ""), str)
         or paths.VAULT_MARKER not in files
     ):
         raise BackupError("the backup's list of files makes no sense")
@@ -742,6 +828,7 @@ def restore(file: Path, target: Path, *, say: Callable[[str], None] = lambda _: 
                 for key in ("user.name", "user.email"):
                     if isinstance(identity, dict) and identity.get(key):
                         _git(new, "config", key, str(identity[key]))
+                _put_back_beside_commits(new, manifest["history"])
                 if manifest["history"].get("commit"):
                     _git(new, "reset", "-q", "--mixed", check=False)  # the index only: the files are in place
             for rel, link in manifest["links"].items():  # last, so nothing above can be written through one
