@@ -606,7 +606,9 @@ struct AskingBlockBriefingTests {
         defer { window.contentView = nil }
         let id = "q-8a9c4992a411"
         _ = await askingNodes(host, tries: 40) { $0.element(AskingBlockModel.openID(id)) != nil }
-        try #require(await AccessibilityTree.press(AskingBlockModel.openID(id), in: host), "\(AccessibilityTree.lastPressFailure)")
+        // The press opens the question, which takes this row off screen before the app answers the press: the
+        // client is told it failed (kAXErrorFailure, seen on CI) though the action ran. What counts is the page.
+        _ = await AccessibilityTree.press(AskingBlockModel.openID(id), in: host)
         let read = await askingNodes(host, tries: 40) { $0.element(QuestionPage.sendID) != nil }
         let dump = read.map(\.description).joined(separator: "\n")
         #expect(read.element(QuestionPage.sendID) != nil, "\(dump)")
