@@ -27,6 +27,9 @@ struct StatusBarView: View {
             }
         }
         .onReceive(tick) { now = $0 }
+        // So a window test can tell where the strip starts.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("status-bar")
     }
 
     /// The strip around the bar's row: 26 pt at Standard text, taller when

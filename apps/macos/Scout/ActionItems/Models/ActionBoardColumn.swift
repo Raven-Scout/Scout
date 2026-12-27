@@ -25,44 +25,23 @@ nonisolated struct ActionBoardColumn: Identifiable, Equatable, Sendable {
         (.done,     "Done"),
     ]
 
-    /// The board for one day's file: its own sections, not the List's page,
-    /// which moves Focus's picks and the snoozed items out of them. Items set
-    /// aside stay in the List. A search leaves only its matches, each with the
-    /// rest of its family: a sub-task is nothing without the item it is under.
-    static func board(
-        from source: [ActionSection],
-        search: String = "",
-        sort: ActionItemsDisplay.Sort = .fileOrder
-    ) -> [ActionBoardColumn] {
-        let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
-        var sections = source.filter { !BoardState.isParked($0) }
-        if !needle.isEmpty {
-            sections = sections.map { section in
-                section.with(tasks: ActionItemsPage.families(section.tasks)
-                    .filter { $0.contains { $0.matchesSearch(needle) } }
-                    .flatMap { $0 })
-            }
-        }
-        return columns(from: sections, sort: sort)
-    }
-
-    /// Build columns from the sections. Tasks are bucketed by `effectiveKind`
-    /// so a task snoozed forward from an urgent section still lands in Urgent,
-    /// and a finished one always lands in Done. Sub-tasks go where their
-    /// parent goes, ticked or not: a column draws a sub-task under the card
-    /// above it, so on its own it would look like another item's.
-    /// Urgent/To Do/Watching/Done
-    /// always appear (even when empty) to keep the board's structure stable;
-    /// Personal appears only when it has tasks. `sort` orders each column,
-    /// keeping sub-tasks with their parent (see `ActionItemsArrangement.sorted`).
+    /// Build columns from the (already consolidated + filtered) sections. Tasks
+    /// are bucketed by `effectiveKind` so a task snoozed forward from an urgent
+    /// section still lands in Urgent, and a finished one always lands in Done.
+    /// Sub-tasks go where their parent goes, ticked or not: a column draws a
+    /// sub-task under the card above it, so on its own it would look like
+    /// another item's (#1083). Urgent/To Do/Watching/Done always appear
+    /// (even when empty) to keep the board's structure stable; Personal appears
+    /// only when it has tasks. `sort` orders each column, keeping sub-tasks
+    /// with their parent (see `ActionItemsArrangement.sorted`).
     static func columns(
         from sections: [ActionSection],
-        sort: ActionItemsDisplay.Sort = .fileOrder
+        sort: ActionItemsDisplay.Sort = .fileOrder,
+        parents: [UUID: UUID] = [:]
     ) -> [ActionBoardColumn] {
-        let parents = sort == .fileOrder ? [:] : ActionItemsArrangement.parents(in: sections)
         var byKind: [ActionSection.Kind: [ActionTask]] = [:]
         for section in sections {
-            for family in ActionItemsPage.families(section.tasks) {
+            for family in ActionItemsArrangement.families(section.tasks) {
                 let kind = family[0].snoozedFromKind ?? section.kind
                 guard order.contains(where: { $0.kind == kind }) else { continue }
                 let finished = family[0].done || section.kind == .done
@@ -78,114 +57,5 @@ nonisolated struct ActionBoardColumn: Identifiable, Equatable, Sendable {
                 tasks: ActionItemsArrangement.sorted(tasks, by: sort, parents: parents)
             )
         }
-    }
-
-    /// Where a reopened task lands on the board: its column and row, so the
-    /// caller can grow that column's window to the row.
-    static func reopened(
-        in columns: [ActionBoardColumn], subject: String, shortPrefix: String?
-    ) -> (kind: ActionSection.Kind, index: Int)? {
-        for column in columns where column.kind != .done {
-            if let index = ActionItemsLayout.reopenedRow(in: column.tasks, subject: subject, shortPrefix: shortPrefix) {
-                return (column.kind, index)
-            }
-        }
-        return nil
-    }
-}
-
-/// The item whose details are open over the board.
-///
-/// `id` is the panel's, not the task's: a task's id encodes its row's position,
-/// so any write to the file can change it, and the panel (with a half-typed
-/// comment in it) must stay up and keep following the same item.
-nonisolated struct OpenBoardItem: Identifiable, Equatable, Sendable {
-    let id = UUID()
-    private(set) var task: ActionTask
-    private(set) var column: ActionBoardColumn
-
-    init(task: ActionTask, column: ActionBoardColumn) {
-        self.task = task
-        self.column = column
-    }
-
-    /// The item a card shows, in `columns`: pass the board without its search,
-    /// so the panel follows the item whatever the search is.
-    init?(taskID: UUID, in columns: [ActionBoardColumn]) {
-        for column in columns {
-            if let task = column.tasks.first(where: { $0.id == taskID }) {
-                self.init(task: task, column: column)
-                return
-            }
-        }
-        return nil
-    }
-
-    /// The item tagged `[#tag]`, for a reference to it.
-    init?(tag: String, in columns: [ActionBoardColumn]) {
-        let wanted = tag.lowercased()
-        for column in columns {
-            if let task = column.tasks.first(where: { $0.indentLevel == 0 && $0.shortPrefix?.lowercased() == wanted }) {
-                self.init(task: task, column: column)
-                return
-            }
-        }
-        return nil
-    }
-
-    /// The same item after the file changed, or nil when it is gone: by its
-    /// `[#TAG]` when it has one, else by its row while that still holds the
-    /// same title, else by its title when only one item has it.
-    func followed(in columns: [ActionBoardColumn]) -> OpenBoardItem? {
-        let rows = columns.flatMap { column in column.tasks.map { (task: $0, column: column) } }
-        let found: (task: ActionTask, column: ActionBoardColumn)?
-        if let tag = task.shortPrefix {
-            found = rows.first { $0.task.id == task.id && $0.task.shortPrefix == tag }
-                ?? rows.first { $0.task.shortPrefix == tag }
-        } else {
-            let namesakes = rows.filter { $0.task.shortPrefix == nil && $0.task.matchableSubject == task.matchableSubject }
-            found = namesakes.first { $0.task.id == task.id } ?? (namesakes.count == 1 ? namesakes[0] : nil)
-        }
-        guard let found else { return nil }
-        var next = self
-        next.task = found.task
-        next.column = found.column
-        return next
-    }
-
-    /// The rows nested under the item, drawn under it in the panel.
-    var subtasks: [ActionTask] {
-        guard let start = column.tasks.firstIndex(where: { $0.id == task.id }) else { return [] }
-        return Array(column.tasks[(start + 1)...].prefix { $0.indentLevel > task.indentLevel })
-    }
-
-    /// Whether the item or one of its sub-tasks is the row `op` is for, in a
-    /// state the engine would look for. A tag finds exactly its own row. A
-    /// title is matched by part of it among the open rows (the finished ones
-    /// to reopen), so a row in the other state would leave only others to hit.
-    func holdsTarget(of op: WriteOp) -> Bool {
-        ([task] + subtasks).contains { row in
-            guard row.isTarget(of: op) else { return false }
-            if row.shortPrefix != nil { return true }
-            if case .reopen = op { return row.done }
-            return !row.done
-        }
-    }
-
-    /// Done and Snooze finish with the item, so the panel closes; after a
-    /// comment or a reopen there is more to do here.
-    static func closes(after op: WriteOp) -> Bool {
-        switch op {
-        case .markDone, .snooze: true
-        case .addComment, .deleteComment, .editComment, .reopen: false
-        }
-    }
-}
-
-nonisolated extension ActionTask {
-    /// Whether `op`, built from a card, is for this row.
-    func isTarget(of op: WriteOp) -> Bool {
-        if let tag = op.shortPrefix { return shortPrefix == tag }
-        return shortPrefix == nil && matchableSubject == op.subject
     }
 }

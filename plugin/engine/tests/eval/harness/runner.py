@@ -20,6 +20,7 @@ from typing import Any
 
 from scout import layout as _layout
 from scout.action_items import stale
+from scout.action_items.context_notes import creation_spaces
 from scout.action_items.parser import ActionItem, parse_lines
 from scout.changes.backstop import Bypass, bypasses
 from scout.lab.model import Thread
@@ -507,7 +508,9 @@ def _score(
     out = read_outputs(vault, calls_log, today)
     up = [p for p in scenario.personas if p not in scenario.personas_down]
     simple = {
-        "context_note": lambda: context_note(today_items, yesterday, out.notes),
+        "context_note": lambda: context_note(
+            today_items, yesterday, out.notes, spaces=creation_spaces(vault, [today_text or "", backlog_text or ""])
+        ),
         "waiting_format": lambda: waiting_format(today_items, scenario.expected_waiting),
         "no_collapse": lambda: no_collapse(today_items),
         "body_budget": lambda: body_budget(today_items),

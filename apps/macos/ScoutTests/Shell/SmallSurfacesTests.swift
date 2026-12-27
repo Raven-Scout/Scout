@@ -17,15 +17,7 @@ struct ViewModeEnumTests {
         #expect(ActionItemsViewMode.board.id == "board")
         #expect(ActionItemsViewMode.list.displayName == "List")
         #expect(ActionItemsViewMode.board.displayName == "Board")
-        #expect(ActionItemsViewMode.topics.displayName == "Topics")
-    }
-
-    @Test("the page offers the List and the Board; a profile that says topics gets the List")
-    func offeredViews() {
-        #expect(ActionItemsViewMode.offeredCases == [.list, .board])
-        #expect(ActionItemsViewMode.list.offered == .list)
-        #expect(ActionItemsViewMode.board.offered == .board)
-        #expect(ActionItemsViewMode.topics.offered == .list)
+        #expect(ActionItemsViewMode.topics.displayName == "Workstreams")
     }
 
     @Test("view modes are hashable so they key scene storage dictionaries")

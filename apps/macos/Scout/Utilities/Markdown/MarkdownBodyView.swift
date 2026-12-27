@@ -1,10 +1,32 @@
 import SwiftUI
 
-/// Renders a markdown body (a task's context note) as a vertical stack of headings, task lists,
-/// quotes and callouts, prose paragraphs (inline markdown) and verbatim code
+/// Renders a markdown body (an action item's context note) as a vertical stack of headings, task lists,
+/// plain lists, quotes and callouts, prose paragraphs (inline markdown) and verbatim code
 /// panels.
 struct MarkdownBodyView: View {
+    /// The size and ink of the running text, and the headings over it.
+    struct Reading: Equatable {
+        let text: DS.TextStyle
+        /// Lines this many ems tall (`DS.serifLeading`); nil for `dsFont`'s leading.
+        let lineHeight: CGFloat?
+        /// The text in `DS.Ink.p1`, not the quieter `p2`.
+        let fullInk: Bool
+        /// Headings of level 1 and 2; deeper ones take `text`.
+        let heading: DS.TextStyle
+        /// The space between two items of a list.
+        let itemSpacing: CGFloat
+
+        /// A body in a smaller place: a workstream step's context note.
+        static let standard = Reading(text: .body, lineHeight: nil, fullInk: false, heading: .headline, itemSpacing: 4)
+        /// The action item page's context note, the prototype's `.te p`: 15px/1.55 serif in full ink, its
+        /// paragraphs and list items 6 apart (`.te p+p`).
+        static let page = Reading(text: .headline, lineHeight: 1.55, fullInk: true, heading: .title, itemSpacing: 6)
+
+        var ink: Color { fullInk ? DS.Ink.p1 : DS.Ink.p2 }
+    }
+
     let blocks: [MarkdownBodyBlock]
+    var reading: Reading = .standard
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -13,8 +35,8 @@ struct MarkdownBodyView: View {
                 switch block {
                 case .prose(let text):
                     InlineMarkdownText(text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(DS.Ink.p2)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(reading.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 case .code(_, let code):
@@ -23,8 +45,12 @@ struct MarkdownBodyView: View {
                     heading(level: level, text: text)
                 case .tasks(let tasks):
                     taskList(tasks)
+                case .list(let items):
+                    list(items)
                 case .quote(let kind, let title, let text):
                     quote(kind: kind, title: title, text: text)
+                case .table(let headers, let rows):
+                    MarkdownTableView(headers: headers, rows: rows, reading: reading)
                 }
             }
         }
@@ -32,7 +58,7 @@ struct MarkdownBodyView: View {
 
     private func heading(level: Int, text: String) -> some View {
         InlineMarkdownText(text)
-            .dsFont(level <= 2 ? .headline : .body, .serif, weight: .semibold)
+            .dsReading(level <= 2 ? reading.heading : reading.text, weight: .semibold, lineHeight: reading.lineHeight)
             .foregroundStyle(DS.Ink.p1)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -43,7 +69,7 @@ struct MarkdownBodyView: View {
     /// Read-only checkboxes: the file is the source of truth, and the engine
     /// or the owner ticks a sub-task by editing it.
     private func taskList(_ tasks: [MarkdownTask]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: reading.itemSpacing) {
             ForEach(Array(tasks.enumerated()), id: \.offset) { _, task in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: task.checked ? "checkmark.square.fill" : "square")
@@ -51,8 +77,8 @@ struct MarkdownBodyView: View {
                         .foregroundStyle(task.checked ? DS.Status.ok : DS.Ink.p3)
                         .accessibilityHidden(true)
                     InlineMarkdownText(task.text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(task.checked ? DS.Ink.p3 : DS.Ink.p2)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(task.checked ? DS.Ink.p3 : reading.ink)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -64,6 +90,59 @@ struct MarkdownBodyView: View {
                 .accessibilityLabel(Self.plainText(task.text))
                 .accessibilityValue(task.checked ? "Done" : "Not done")
             }
+        }
+    }
+
+    /// A plain list: each item a row with its marker (a bullet by depth, or the number as written) and its
+    /// text beside it, so a wrapped line hangs under the text, not the marker. Nested by depth.
+    private func list(_ items: [MarkdownListItem]) -> some View {
+        let widest = Self.widestMarker(in: items)
+        return VStack(alignment: .leading, spacing: reading.itemSpacing) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    marker(item, widest: widest)
+                        // A bullet says nothing; a number says where the item is.
+                        .accessibilityHidden(item.marker == nil)
+                    InlineMarkdownText(item.text)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(reading.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, CGFloat(item.depth) * 18)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    /// The longest numbered marker of a list ("10." over "9."): the width its number column takes, so items
+    /// 10 and on line up with 1 to 9. Nil for a list of bullets.
+    nonisolated static func widestMarker(in items: [MarkdownListItem]) -> String? {
+        items.compactMap(\.marker).max { $0.count < $1.count }
+    }
+
+    /// An item's marker, right-aligned in its column: a number in a column as wide as the list's widest
+    /// number (drawn hidden under it), a bullet in a narrow one.
+    private func marker(_ item: MarkdownListItem, widest: String?) -> some View {
+        ZStack(alignment: .trailing) {
+            if item.marker != nil, let widest {
+                Text(widest).hidden()
+            }
+            Text(item.marker ?? Self.bullet(depth: item.depth))
+        }
+        .dsReading(reading.text, lineHeight: reading.lineHeight)
+        .monospacedDigit()
+        .foregroundStyle(DS.Ink.p3)
+        .frame(minWidth: item.marker == nil ? 10 : 18, alignment: .trailing)
+    }
+
+    /// "•" at the top, "◦" one level in, "▪" deeper.
+    nonisolated static func bullet(depth: Int) -> String {
+        switch depth {
+        case 0: return "•"
+        case 1: return "◦"
+        default: return "▪"
         }
     }
 
@@ -84,8 +163,8 @@ struct MarkdownBodyView: View {
                 }
                 if !text.isEmpty {
                     InlineMarkdownText(text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(DS.Ink.p2)
+                        .dsReading(reading.text, lineHeight: reading.lineHeight)
+                        .foregroundStyle(reading.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

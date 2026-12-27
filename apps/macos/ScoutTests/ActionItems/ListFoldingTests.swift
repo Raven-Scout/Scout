@@ -2,11 +2,10 @@ import Foundation
 import Testing
 @testable import Scout
 
-/// The page opens short: Focus drawn (and Urgent, on a day Focus holds no
-/// picks), every other section one closed header line, nothing for a section
-/// with no content. What the reader asks for (a search, a link to a row)
-/// opens by itself, so a folded line never hides the thing they are looking
-/// for, and the arrow keys stop on every folded line so Return can open it.
+/// The List opens short: Focus, Urgent and To Do drawn, every other section one
+/// closed header line, nothing for a section with no content. What the reader
+/// asks for (a search, a section chip, a link to a row) opens by itself, so a
+/// folded line never hides the thing they are looking for.
 @MainActor
 @Suite("Action Items list folding")
 struct ListFoldingTests {
@@ -62,26 +61,28 @@ struct ListFoldingTests {
     /// The sections the page holds for `text`: each one cut down to its
     /// matches, the way `ActionItemsView` filters them before drawing.
     private static func searched(_ sections: [ActionSection], for text: String) -> [ActionSection] {
-        sections.map { ActionItemsPage.searched($0, for: text.lowercased()) }
+        let filter = ActionItemsFilter(kinds: [], status: .all, searchText: text)
+        return sections.map { filter.applied(to: $0) }
     }
 
-    /// A small day: one urgent item, two to do, one being watched, a meeting.
+    /// A small day: one urgent item, two personal errands, one being watched, a meeting.
     private static let urgent = section(.urgent, tasks: [task("Reply to Priya about the budget", tag: "IOTA")])
-    private static let todo = section(.todo, tasks: [task("Send Alex the draft"), task("Book the room")])
+    private static let personal = section(.personal, title: "Personal errands",
+                                          tasks: [task("Send Alex the draft"), task("Book the room")])
     private static let watching = section(.watching, tasks: [task("Waiting on Sam for the numbers")])
     private static let meetings = section(.meetings, tables: [table])
-    private static let day = [filled(.focus), urgent, todo, watching, meetings]
+    private static let day = [filled(.focus), urgent, personal, watching, meetings]
 
     // MARK: - How the page opens
 
     nonisolated static let openKinds: [ActionSection.Kind] = [.focus, .urgent]
-    nonisolated static let foldedKinds: [ActionSection.Kind] = [.todo, .watching, .personal, .meetings, .done, .digest, .neutral]
+    nonisolated static let foldedKinds: [ActionSection.Kind] = [.watching, .personal, .meetings, .done, .digest, .neutral]
 
     @Test(arguments: openKinds)
     func focusAndUrgentAreDrawnAndNeverFold(_ kind: ActionSection.Kind) {
         let section = Self.filled(kind)
         var folding = ListFolding()
-        #expect(folding.neverFolds(section))
+        #expect(ListFolding.neverFolds(section))
         #expect(folding.isOpen(section))
         folding.toggle(section)
         #expect(folding.isOpen(section))
@@ -90,34 +91,39 @@ struct ListFoldingTests {
     @Test(arguments: foldedKinds)
     func everyOtherSectionStartsAsOneClosedLine(_ kind: ActionSection.Kind) {
         let section = Self.filled(kind)
-        #expect(!ListFolding().neverFolds(section))
+        #expect(!ListFolding.neverFolds(section))
         // Still drawn: the header line is there to click.
         #expect(ListFolding.hasContent(section))
         #expect(!ListFolding().isOpen(section))
     }
 
-    /// Once Focus shows Scout's picks, what is left of Urgent is one more
-    /// folded line.
-    @Test func urgentFoldsOnceFocusHoldsThePicks() {
+    /// To Do is the day's work: it is drawn open and a click does not fold it.
+    @Test func toDoNeverFolds() {
+        let toDo = Self.filled(.todo)
         var folding = ListFolding()
-        folding.alsoUrgent = Self.urgent.id
-        #expect(!folding.neverFolds(Self.urgent))
-        #expect(!folding.isOpen(Self.urgent))
-        folding.toggle(Self.urgent)
-        #expect(folding.isOpen(Self.urgent))
-        // Another day's urgent section is not the one named.
-        let other = Self.section(.urgent, title: "Urgent tomorrow", tasks: [Self.task("Call Sam")])
-        #expect(folding.neverFolds(other))
+        #expect(ListFolding.neverFolds(toDo))
+        #expect(folding.isOpen(toDo))
+        folding.toggle(toDo)
+        #expect(folding.isOpen(toDo))
+    }
+
+    /// "One list" merges the open sections, urgent ones included, into one.
+    @Test func theMergedOneListStaysOpen() {
+        let merged = ActionSection(
+            id: ActionItemsArrangement.mergedSectionID, emoji: "", title: "Open", kind: .neutral,
+            tasks: [Self.task("Follow up with Sam")], bullets: [], tables: [], subheads: [], collapsed: []
+        )
+        #expect(ListFolding().isOpen(merged))
     }
 
     @Test func aClickOpensASectionAndASecondClickFoldsIt() {
         var folding = ListFolding()
-        folding.toggle(Self.todo)
-        #expect(folding.isOpen(Self.todo))
+        folding.toggle(Self.personal)
+        #expect(folding.isOpen(Self.personal))
         // Opening one leaves the others as they were.
         #expect(!folding.isOpen(Self.watching))
-        folding.toggle(Self.todo)
-        #expect(!folding.isOpen(Self.todo))
+        folding.toggle(Self.personal)
+        #expect(!folding.isOpen(Self.personal))
     }
 
     @Test func anArchiveBlockStartsShutAndOpensOnAClick() {
@@ -144,8 +150,8 @@ struct ListFoldingTests {
         for section in empty {
             #expect(!ListFolding.hasContent(section), "\(section.title)")
         }
-        let drawn = ListFolding.drawn([empty[0], Self.urgent, empty[1], Self.todo, empty[2]])
-        #expect(drawn.map(\.id) == [Self.urgent.id, Self.todo.id])
+        let drawn = ListFolding.drawn([empty[0], Self.urgent, empty[1], Self.personal, empty[2]])
+        #expect(drawn.map(\.id) == [Self.urgent.id, Self.personal.id])
     }
 
     @Test func aSectionHoldingOnlyAnArchiveBlockIsStillDrawn() {
@@ -156,7 +162,7 @@ struct ListFoldingTests {
     }
 
     @Test func theHeaderCountsTasksOrMeetings() {
-        #expect(ListFolding.count(in: Self.todo) == 2)
+        #expect(ListFolding.count(in: Self.personal) == 2)
         #expect(ListFolding.count(in: Self.meetings) == 2)
         #expect(ListFolding.count(in: Self.filled(.focus)) == nil)
         #expect(ListFolding.count(in: Self.filled(.digest)) == nil)
@@ -166,7 +172,7 @@ struct ListFoldingTests {
 
     @Test func aSearchHitInAClosedSectionOpensIt() throws {
         let folding = ListFolding()
-        #expect(!folding.isOpen(Self.todo))
+        #expect(!folding.isOpen(Self.personal))
 
         let ask = Self.search("alex")
         let sections = Self.searched(Self.day, for: "alex")
@@ -175,7 +181,7 @@ struct ListFoldingTests {
         #expect(!drawn.contains { $0.id == Self.urgent.id })
         #expect(!drawn.contains { $0.id == Self.watching.id })
 
-        let hit = try #require(drawn.first { $0.id == Self.todo.id })
+        let hit = try #require(drawn.first { $0.id == Self.personal.id })
         #expect(hit.tasks.map(\.subject) == ["Send Alex the draft"])
         #expect(folding.isOpen(hit, ask: ask))
         // The match is a row the arrow keys can reach.
@@ -228,7 +234,7 @@ struct ListFoldingTests {
     @Test func foldingDuringASearchLastsOnlyForThatSearch() {
         var folding = ListFolding()
         let first = Self.search("alex")
-        let hit = Self.searched([Self.todo], for: "alex")[0]
+        let hit = Self.searched([Self.personal], for: "alex")[0]
         folding.toggle(hit, ask: first)
         #expect(!folding.isOpen(hit, ask: first))
         folding.toggle(hit, ask: first)
@@ -236,107 +242,59 @@ struct ListFoldingTests {
 
         folding.toggle(hit, ask: first)
         let next = Self.search("draft")
-        let nextHit = Self.searched([Self.todo], for: "draft")[0]
+        let nextHit = Self.searched([Self.personal], for: "draft")[0]
         #expect(folding.isOpen(nextHit, ask: next))
         // With the search cleared the section is the closed line it was.
-        #expect(!folding.isOpen(Self.todo))
+        #expect(!folding.isOpen(Self.personal))
     }
 
     @Test func aSectionOpenedByHandIsStillOpenAfterASearch() {
         var folding = ListFolding()
-        folding.toggle(Self.todo)
+        folding.toggle(Self.personal)
         let ask = Self.search("alex")
-        let hit = Self.searched([Self.todo], for: "alex")[0]
+        let hit = Self.searched([Self.personal], for: "alex")[0]
         folding.toggle(hit, ask: ask)
         #expect(!folding.isOpen(hit, ask: ask))
-        #expect(folding.isOpen(Self.todo))
+        #expect(folding.isOpen(Self.personal))
     }
 
-    // MARK: - Inbox, Loose ends and Set aside
+    // MARK: - A chip or a link opens what it names
 
-    private static let inbox = section(.neutral, title: "Inbox (2)", bullets: [
-        "Slack · Oct 10 — Priya asked about retention", "Delete the stale branch",
-    ])
-
-    @Test func inboxIsAFoldedLineCountedByItsEntries() {
-        #expect(ListFolding.hasContent(Self.inbox))
-        #expect(ListFolding.count(in: Self.inbox) == 2)
-        #expect(!ListFolding().isOpen(Self.inbox))
-        // With every entry closed there is nothing left to draw.
-        #expect(!ListFolding.hasContent(Self.section(.neutral, title: "Inbox (2)")))
+    @Test func aSectionChipOpensTheSectionsItNames() {
+        let ask = ListFolding.Ask(kinds: [.personal, .meetings])
+        #expect(ListFolding().isOpen(Self.personal, ask: ask))
+        #expect(ListFolding().isOpen(Self.meetings, ask: ask))
+        #expect(!ListFolding().isOpen(Self.watching, ask: ask))
     }
 
-    @Test func aSearchHitInTheInboxOpensIt() {
-        let found = Self.searched([Self.inbox], for: "retention")[0]
-        #expect(found.bullets.count == 1)
-        #expect(ListFolding().isOpen(found, ask: Self.search("retention")))
-        #expect(ListFolding.holdsTasks([found]))
-    }
-
-    /// Set aside counts what the file keeps inside closed blocks too: those
-    /// are the items its review walks.
-    @Test func setAsideCountsTheItemsInsideItsClosedBlocks() {
-        let parked = Self.section(.neutral, title: "Parked", tasks: [Self.task("Renew the domain")], collapsed: [
-            Self.group("Older items", [Self.task("Tidy the shared drive"), Self.task("Archive the old board")]),
-        ])
-        #expect(ListFolding.count(in: parked) == 3)
-        #expect(!ListFolding().isOpen(parked))
-    }
-
-    // MARK: - The keyboard reaches a folded section
-
-    private static func stops(_ folding: ListFolding, ask: ListFolding.Ask = .init()) -> [UUID] {
-        ActionItemsKeyboardContext.stops(in: ListFolding.drawn(day), folding: folding, ask: ask, windows: [:])
-    }
-
-    /// Focus and Urgent never fold, so they have no header stop. Every folded
-    /// section is one stop, its header line, where Return opens it.
-    @Test func theArrowKeysStopOnEveryFoldedHeaderLine() {
-        let urgentRow = Self.urgent.tasks[0].id
-        var folding = ListFolding()
-        #expect(Self.stops(folding) == [urgentRow, Self.todo.id, Self.watching.id, Self.meetings.id])
-
-        // Return on To Do's line: its rows follow the line.
-        folding.toggle(Self.todo)
-        #expect(Self.stops(folding)
-                == [urgentRow, Self.todo.id] + Self.todo.tasks.map(\.id) + [Self.watching.id, Self.meetings.id])
-    }
-
-    @Test func alsoUrgentIsAStopWhileFolded() {
-        var folding = ListFolding()
-        folding.alsoUrgent = Self.urgent.id
-        #expect(Self.stops(folding).first == Self.urgent.id)
-        #expect(!Self.stops(folding).contains(Self.urgent.tasks[0].id))
-    }
-
-    // MARK: - A link opens what it names
-
-    /// A cross-reference to a row in a folded section: the locator finds the
-    /// row, and opening its section puts it on screen.
+    /// Back from the page of an action item in a folded section: its row is
+    /// found, and opening its section puts it on screen for the cursor.
     @Test func aLinkToARowInAFoldedSectionOpensIt() throws {
-        let tagged = Self.section(.personal, tasks: [Self.task("Call Sam back", tag: "NTX")])
-        let sections = [Self.urgent, Self.todo, tagged]
+        let call = Self.task("Call Sam back", tag: "NTX")
+        let tagged = Self.section(.personal, tasks: [call])
+        let sections = [Self.urgent, Self.personal, tagged]
         var folding = ListFolding()
         #expect(!folding.isOpen(tagged))
 
-        let found = try #require(CrossRefLocator.locate(tag: "NTX", in: sections))
-        #expect(found.sectionID == tagged.id)
-        folding.open(found.sectionID)
+        let found = try #require(ActionItemsLayout.revealTarget(in: sections, subject: call.matchableSubject,
+                                                                shortPrefix: "NTX"))
+        #expect(found.section == tagged.id)
+        folding.open(found.section)
         #expect(folding.isOpen(tagged))
         let rows = ActionItemsKeyboardContext.navigableRows(in: folding.openSections(in: sections), windows: [:])
-        #expect(rows.contains { $0.id == found.taskID })
+        #expect(rows.contains { $0.id == call.id })
     }
 
     @Test func aLinkOpensASectionFoldedDuringASearch() {
         var folding = ListFolding()
         let ask = Self.search("alex")
-        let hit = Self.searched([Self.todo], for: "alex")[0]
+        let hit = Self.searched([Self.personal], for: "alex")[0]
         folding.toggle(hit, ask: ask)
         #expect(!folding.isOpen(hit, ask: ask))
         folding.open(hit.id)
         #expect(folding.isOpen(hit, ask: ask))
         // And it stays open once the search is cleared.
-        #expect(folding.isOpen(Self.todo))
+        #expect(folding.isOpen(Self.personal))
     }
 
     // MARK: - Rows on screen
@@ -350,7 +308,7 @@ struct ListFoldingTests {
         #expect(ActionItemsLayout.selectableRows(in: closed, windows: [:]).map(\.subject)
                 == ["Reply to Priya about the budget"])
 
-        folding.toggle(Self.todo)
+        folding.toggle(Self.personal)
         let opened = folding.openSections(in: Self.day)
         #expect(ActionItemsKeyboardContext.navigableRows(in: opened, windows: [:]).count == 3)
         #expect(ActionItemsLayout.shownRows(in: opened, windows: [:]).count == 3)

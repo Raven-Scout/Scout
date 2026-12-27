@@ -45,7 +45,7 @@ nonisolated enum ParseGateFixtures {
 /// The redundant second parse of every write, and the parse nobody is waiting
 /// for.
 ///
-/// One checkbox click parses the same bytes twice: `handleOp` reparses
+/// One checkbox click parses the same bytes twice: `ActionItemWrites.submit` reparses
 /// explicitly so the change shows immediately, and scoutctl's own write trips
 /// FSEvents ~250 ms later. #103 moved both off the main actor and stopped the
 /// second one republishing, but both still ran to completion. These cover the
@@ -81,6 +81,33 @@ struct ParseSkipAndCancellationTests {
         guard case .unchanged = outcome else {
             Issue.record("the redundant parse was not skipped: \(outcome)"); return
         }
+    }
+
+    /// The header's "updated HH:mm" comes from the service, read with the bytes off the main actor; a day
+    /// with no file has no time.
+    @Test("The file's modification time comes with the document, and goes with it")
+    func fileModifiedFollowsTheFile() async throws {
+        let dir = try ParseGateFixtures.tmpDir()
+        let date = ParseGateFixtures.day(2026, 4, 20)
+        let url = dir.appendingPathComponent("action-items-2026-04-20.md")
+        try ParseGateFixtures.markdown(taskCount: 3).write(to: url, atomically: true, encoding: .utf8)
+        let stamp = Date(timeIntervalSince1970: 1_776_700_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: url.path)
+
+        let service = ActionItemsDocumentService(
+            directory: dir, fileEvents: NoopFS(), defaults: ParseGateFixtures.defaults()
+        )
+        await service.load(date: date)
+        #expect(service.fileModified == stamp)
+
+        // Same bytes, a newer time: the parse is skipped, the time still moves.
+        let later = stamp.addingTimeInterval(600)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: url.path)
+        await service.reparseCurrent()
+        #expect(service.fileModified == later)
+
+        await service.load(date: ParseGateFixtures.day(2026, 4, 21))
+        #expect(service.fileModified == nil)
     }
 
     @Test("The gate is content-based: a same-length edit is never missed")

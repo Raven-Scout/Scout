@@ -65,11 +65,6 @@ struct CommentShiftTests {
             return doc.sections.first?.tasks.first
         }
 
-        var board: [ActionBoardColumn] {
-            guard case .loaded(let doc) = docs.state else { return [] }
-            return ActionBoardColumn.board(from: doc.sections)
-        }
-
         /// What `ActionItemsView.handleOp` does with a card's write.
         func write(_ op: WriteOp) async throws {
             let write = writes.count
@@ -100,7 +95,8 @@ struct CommentShiftTests {
         func finish() { gate.continuation.finish() }
     }
 
-    /// The card the List and the Board share, following the file as the page does.
+    /// The action item page's comments, wired as `ActionItemPage` wires them
+    /// (`ActionItemPage.commentWrites`), following the file as the page does.
     private struct CardProbe: View {
         let fixture: Fixture
         @ObservedObject var docs: ActionItemsDocumentService
@@ -108,43 +104,19 @@ struct CommentShiftTests {
         var body: some View {
             VStack(spacing: 0) {
                 if let task = fixture.task {
-                    TaskCardView(task: task, kind: .urgent, displayedDate: CommentShiftTests.day,
-                                 scoutDirectory: fixture.root, startsExpanded: true,
-                                 onOp: { op, _ in try await fixture.write(op) })
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fixture.cardHeight = $0 }
+                    let writes = ActionItemPage.commentWrites(for: task, enabled: true) { op in
+                        do { try await fixture.write(op); return true } catch { return false }
+                    }
+                    VStack(spacing: 0) {
+                        CommentListView(comments: task.comments, onEdit: writes.edit, onDelete: writes.delete)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fixture.cardHeight = $0 }
                 }
                 Spacer(minLength: 0)
             }
             .frame(width: 600, height: 500)
             // The test host is never the active app, so its window never reads
             // as key, and hover controls show only in the key window.
-            .environment(\.controlActiveState, .key)
-        }
-    }
-
-    /// The Board's details panel over the same file, wired as
-    /// `ActionItemsView` wires it.
-    private struct PanelProbe: View {
-        let fixture: Fixture
-        @ObservedObject var panel: BoardPanel
-
-        var body: some View {
-            VStack(spacing: 0) {
-                if let item = panel.item {
-                    BoardItemSheet(
-                        item: item, displayedDate: CommentShiftTests.day, scoutDirectory: fixture.root, fields: .init(),
-                        isSaving: panel.isSaving, isGone: panel.isGone, hasDraft: panel.hasDraft,
-                        onDraft: { panel.hasDraft = $0 }, onClose: {},
-                        onOp: { op, _ in
-                            try await panel.perform(op, from: item, board: { fixture.board }) {
-                                try await fixture.write(op)
-                            } report: { _ in }
-                        })
-                        .id(item.id)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(width: BoardItemSheet.width, height: 600)
             .environment(\.controlActiveState, .key)
         }
     }
@@ -237,9 +209,10 @@ struct CommentShiftTests {
         return view
     }
 
-    /// Where to click the first comment's pencil and trash in a
-    /// `TaskCardView`, from the card's top right corner. They sit at the right
-    /// end of the row right under the one-line title.
+    /// Where to click the first comment's pencil and trash, from `corner`.
+    /// They sit at the right end of the first row. (The offsets were taken on
+    /// the old List card, whose first comment row sat under a one-line title;
+    /// `corner` moves them onto a bare comment list.)
     ///
     /// Each takes clicks on a few points only. The first place is the middle of
     /// those on macOS 26, the second one works on macOS 15 and is at their edge
@@ -249,7 +222,11 @@ struct CommentShiftTests {
 
     /// Opens the first comment's editor and types one character into it.
     /// Returns the text then.
-    private func edit(card corner: CGPoint = CGPoint(x: 600, y: 0), in window: NSWindow) async throws -> String {
+    /// The comment list's corner, in the offsets' terms: only the list's own
+    /// padding is around the first row.
+    private static let corner = CGPoint(x: 614, y: -42)
+
+    private func edit(card corner: CGPoint = CommentShiftTests.corner, in window: NSWindow) async throws -> String {
         let spots = Self.pencil.map { CGRect(x: corner.x - $0.x, y: corner.y + $0.y, width: 0, height: 0) }
         hover(x: spots[0].minX, top: spots[0].minY, in: window)
         try await settle()
@@ -263,7 +240,7 @@ struct CommentShiftTests {
 
     /// Opens the first comment's delete question.
     private func askToDelete(in window: NSWindow) async throws {
-        let spots = Self.trash.map { CGPoint(x: 600 - $0.x, y: $0.y) }
+        let spots = Self.trash.map { CGPoint(x: Self.corner.x - $0.x, y: Self.corner.y + $0.y) }
         hover(x: spots[0].x, top: spots[0].y, in: window)
         try await settle()
         for attempt in 0..<5 where window.attachedSheet == nil {
@@ -314,44 +291,6 @@ struct CommentShiftTests {
             #expect(call.arguments.last == typed)
             #expect(fixture.task?.comments.map(\.text) == ["added by a run", typed])
             #expect(closed, "the saved comment's editor stayed open: \(fixture.writes)")
-        }
-    }
-
-    @Test("in the Board's details panel, Save reaches the comment that was opened", arguments: ["QZX7", nil])
-    func saveInTheBoardsPanel(tag: String?) async throws {
-        try await KeyWindowGate.run {
-            let fixture = try await Fixture(tag: tag, comments: ["alex: first"])
-            let panel = BoardPanel()
-            let task = try #require(fixture.task)
-            panel.item = try #require(OpenBoardItem(taskID: task.id, in: fixture.board), "the Board doesn't hold the task")
-            let window = try await open(PanelProbe(fixture: fixture, panel: panel),
-                                        size: CGSize(width: BoardItemSheet.width, height: 600))
-            defer { window.close() }
-            // The card starts 56 points down, under the panel's own title row.
-            // Its title is 7 points less tall than in the List: it doesn't fold.
-            let typed = try await edit(card: CGPoint(x: BoardItemSheet.width - 20, y: 49), in: window)
-            #expect(try await WindowEvents.wait { panel.hasDraft })
-            let place = place(in: window)
-
-            try fixture.rewrite(["scout: added by a run", "alex: first"])
-            await fixture.docs.reparseCurrent()
-            panel.follow(in: fixture.board)
-            #expect(!panel.isGone)
-            #expect(try await WindowEvents.wait { self.place(in: window) != place }, "the new comment never showed")
-            #expect(editor(in: window)?.string == typed, "the reload dropped the typed text")
-            fixture.runner.onCall = { [url = fixture.dayFile] _ in
-                try? Self.dayText(tag: tag, ["scout: added by a run", "alex: \(typed)"])
-                    .write(to: url, atomically: true, encoding: .utf8)
-            }
-            try await save(in: window)
-            #expect(try await editorCloses(in: window), "the saved comment's editor stayed open: \(fixture.writes)")
-
-            #expect(await fixture.runner.calls.count == 1)
-            let call = try #require(await fixture.runner.calls.first, "Save sent nothing: \(fixture.writes)")
-            let index = try #require(call.arguments.firstIndex(of: "--index"))
-            #expect(call.arguments[index + 1] == "2", "Save went to the run's comment")
-            #expect(panel.item?.task.comments.map(\.text) == ["added by a run", typed])
-            #expect(try await WindowEvents.wait { !panel.hasDraft && !panel.isSaving })
         }
     }
 
@@ -450,7 +389,7 @@ struct CommentShiftTests {
             let window = try await open(ListProbe(saves: saves), size: CGSize(width: 600, height: 300))
             defer { window.close() }
             // Only the list's own padding is around the row.
-            _ = try await edit(card: CGPoint(x: 614, y: -42), in: window)
+            _ = try await edit(in: window)
             try await save(in: window)
             try #require(try await WindowEvents.wait { saves.started == 1 }, "Save did nothing")
 
@@ -592,7 +531,7 @@ struct CommentShiftTests {
         guard case .loaded(let day) = fixture.docs.state else { return #expect(Bool(false), "not loaded") }
 
         var sent = 0
-        for task in day.sections.flatMap(ActionItemsPage.allTasks) {
+        for task in day.sections.flatMap(ActionItemsArrangement.allTasks) {
             for index in task.comments.indices {
                 guard let selector = task.commentSelector(at: index + 1) else { continue }
                 try await fixture.writer.submit(

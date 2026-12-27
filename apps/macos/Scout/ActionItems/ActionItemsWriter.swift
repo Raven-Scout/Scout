@@ -414,7 +414,7 @@ actor ActionItemsWriter {
         guard let text = String(data: data, encoding: .utf8),
               let day = try? ActionItemsParser.parse(text: text, sourceURL: file, sourceBytes: data.count)
         else { return true }
-        return !day.sections.flatMap(ActionItemsPage.allTasks).contains {
+        return !day.sections.flatMap(ActionItemsArrangement.allTasks).contains {
             (tag == nil ? $0.matchableSubject == subject : $0.shortPrefix == tag) && $0.comments.contains(shown)
         }
     }

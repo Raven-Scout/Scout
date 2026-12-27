@@ -60,6 +60,19 @@ nonisolated struct ActionSection: Identifiable, Equatable, Hashable, Sendable {
     /// 1-based line number of each of `subheads`, in the same order, so a
     /// task can tell which subhead it sits under (`subhead(above:)`).
     var subheadLines: [Int] = []
+    /// `bullets` in file order, grouped under the `### ` heading above them
+    /// (`subhead` is nil for bullets before the first heading). Prose lines
+    /// under a heading are kept here too, in file order; prose before the first
+    /// heading is in `lead`.
+    var bulletGroups: [BulletGroup] = []
+    /// Paragraph text before the first `### ` (lines joined by a newline), or
+    /// nil. The Scout Digest keeps its summary sentence here.
+    var lead: String? = nil
+
+    struct BulletGroup: Equatable, Hashable, Sendable {
+        let subhead: String?
+        let bullets: [String]
+    }
 
     /// The last `### subhead` above `lineNumber` in this section, if any.
     func subhead(above lineNumber: Int) -> String? {

@@ -61,15 +61,19 @@ For each matched meeting, create the dated occurrence file (prep, notes and synt
 
 ### Step 4: Update action items format
 
-Include a meetings table in the action items file:
+Include the `## 📅 Meetings` section in the daily action-items file with exactly this table header:
 
 ```
-## 📅 Today's Meetings
+## 📅 Meetings
 
 | Time | Meeting | Prep | Status |
 |------|---------|------|--------|
-| HH:MM | Meeting Name | [[meeting-slug/YYYY-MM-DD|prep]] | upcoming |
+| HH:MM | Meeting Name | [[<slug>/YYYY-MM-DD\|prep]] | upcoming |
 ```
+
+In a table cell, write a wikilink's alias pipe as `\|`, as Obsidian does.
+
+Time is `HH:MM` or `HH:MM-HH:MM`. Prep is `[[<slug>/YYYY-MM-DD\|prep]]` or an empty cell. Status is one of `upcoming`, `done`, `declined` or `cancelled`, nothing else. When the calendar cannot be read, the section holds one line, `_Calendar not read this run._`, and no table.
 
 Any preparation-specific action items must include `Context: [[meeting-slug/YYYY-MM-DD]]`.
 
@@ -124,7 +128,7 @@ a. **Decisions** → meeting home file Key Decisions + each project's decisions 
 b. **Action items** → daily action-items file with `Source: [[meeting-slug/YYYY-MM-DD]]`. Apply standard cross-check.
 c. **Running Themes** → update home file.
 d. **Session log** → add one row (≤ 500 chars) to this month's shard `scout/records/session-log/YYYY-MM.md`, linking the meeting home file.
-e. **Today's Meetings table** → update status from `upcoming` to `done`.
+e. Meetings table: set Status to `done` (or `declined` / `cancelled` as the calendar says).
 
 ### Step 4: Handle missing notes
 

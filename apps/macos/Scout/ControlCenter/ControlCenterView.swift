@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// The Today page: in one screen, whether Scout is all right, what it needs
+/// The Control Center page: in one screen, whether Scout is all right, what it needs
 /// from the owner, what it did since they last looked, and what happens next.
 /// Top to bottom: the date, the status line (`ControlCenterStatus`), "Needs
 /// you" (`TodayNeedsYou`), the Runs card (`TodayRuns`: the next run with a
@@ -103,7 +103,7 @@ struct ControlCenterView: View {
         // `DayTick`: the date moves at midnight.
         Observing(DayTick.shared) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Today")
+                Text("Control Center")
                     .dsFont(.display, .serif, weight: .medium)
                     .foregroundStyle(DS.Ink.p1)
                 Text(Self.dateLine(Date()))

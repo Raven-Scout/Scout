@@ -12,10 +12,16 @@ struct IconMenuAccessibilityTests {
 
     @Test("an action item's launch and copy-format menus are named, not read by their chevrons")
     func taskActionMenusAreNamed() async {
-        let view = TaskActionsView(
-            task: SmokeFixtures.task(), kind: .urgent, displayedDate: SmokeFixtures.day,
-            scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), onOp: { _ in })
-        let nodes = await AccessibilityTree.nodes(of: view, size: CGSize(width: 700, height: 120))
+        // The action item page's actions hold the copy-format menu; the launch menu is the split control
+        // a Board card and a Health card show.
+        let view = VStack {
+            TaskActionsView(
+                task: SmokeFixtures.task(), kind: .urgent, displayedDate: SmokeFixtures.day,
+                scoutDirectory: URL(fileURLWithPath: "/tmp/scout"), onOp: { _ in }, snoozeShown: .constant(false))
+            LaunchClaudeMenu(task: SmokeFixtures.task(), scoutDirectory: URL(fileURLWithPath: "/tmp/scout"),
+                             launchError: .constant(nil))
+        }
+        let nodes = await AccessibilityTree.nodes(of: view, size: CGSize(width: 700, height: 200))
         // A menu button on macOS 26 and 27, a pop-up button on macOS 15.
         let menus = nodes.filter { ["AXMenuButton", "AXPopUpButton"].contains($0.role) }.map(\.label)
         #expect(menus.contains("More ways to launch in Claude"), "\(nodes)")

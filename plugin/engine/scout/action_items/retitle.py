@@ -51,7 +51,7 @@ from pathlib import Path
 
 from scout import layout, paths, safe_write
 from scout.action_items import stale
-from scout.action_items.context_notes import context_note_rel
+from scout.action_items.context_notes import context_note_rel, creation_spaces
 from scout.action_items.prefetched import daily_lines
 from scout.action_items.titles import TITLE_MAX, list_long_titles, title_of
 
@@ -874,10 +874,11 @@ def _created_line(day: str) -> str:
 _CREATED_LINE_RE = re.compile(r"^Title shortened in the one-off title cleanup on \d{4}-\d{2}-\d{2}; .*word for word\.$")
 
 
-def _new_note(tag: str, title: str, former: str, created: _dt.date, day: _dt.date) -> str:
+def _new_note(tag: str, title: str, former: str, created: _dt.date, day: _dt.date, *, space: str | None = None) -> str:
     return (
         f"---\ntag: {tag}\n{_kv('title', title)}\n{_kv('former_title', former)}\n"
-        f"created: {created.isoformat()}\nupdated: {day.isoformat()}\n---\n\n{_created_line(day.isoformat())}\n"
+        + (f"space: {space}\n" if space is not None else "")
+        + f"created: {created.isoformat()}\nupdated: {day.isoformat()}\n---\n\n{_created_line(day.isoformat())}\n"
     )
 
 
@@ -913,6 +914,7 @@ def _apply(vault: Path, day: _dt.date, sha: str, commit: Committer) -> ApplyResu
         )
     daily = _require_today(vault, day)
 
+    source_spaces = creation_spaces(vault, [_decode(daily)])
     prints = stale.fingerprints(ledger_lines(_decode(daily)))
     result = ApplyResult()
     changes: dict[str, tuple[str, str]] = {}
@@ -944,7 +946,7 @@ def _apply(vault: Path, day: _dt.date, sha: str, commit: Committer) -> ApplyResu
                     ),
                 )
             else:
-                tx.write(note, _new_note(tag, new, former, created.get(tag, day), day))
+                tx.write(note, _new_note(tag, new, former, created.get(tag, day), day, space=source_spaces.get(tag)))
         _write_records(tx, vault, records)
         _forget_today_in_cache(vault, day)
     except BaseException:

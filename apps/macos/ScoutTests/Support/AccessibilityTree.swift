@@ -37,10 +37,15 @@ enum AccessibilityTree {
         let value: String
         let identifier: String
         let isSelected: Bool
-        let isEnabled: Bool
+        /// False for a disabled control (`.disabled(true)`); true when the element does not say.
+        var isEnabled: Bool = true
+        /// Where the element is, in AppKit screen coordinates (origin at the bottom left of the main screen);
+        /// `.zero` when it does not say. Compare frames of one read with each other, never with a fixed point.
+        var frame: CGRect = .zero
 
         var description: String {
             "\(role) label=\"\(label)\" value=\"\(value)\" id=\"\(identifier)\" selected=\(isSelected)"
+                + (isEnabled ? "" : " disabled")
         }
     }
 
@@ -137,6 +142,59 @@ enum AccessibilityTree {
         return out ?? unreachable()
     }
 
+    /// Every element in the window that shows `host`, a view a window test already shows: read in place, so
+    /// what the test did to that window (clicks, keys) is what the read sees.
+    static func nodes(in host: NSView) async -> [Node] {
+        await acquireGate()
+        defer { releaseGate() }
+        switchOn()
+        defer { switchOff() }
+        try? await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        guard let window = identified(host.window) else { return unreachable() }
+        return read(window) ?? unreachable()
+    }
+
+    /// Presses the element with `identifier` in the window that shows `host`, as VoiceOver's press does (no
+    /// pointer event). False when no such element offers a press.
+    static func press(_ identifier: String, in host: NSView) async -> Bool {
+        await acquireGate()
+        defer { releaseGate() }
+        switchOn()
+        defer { switchOff() }
+        try? await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        guard let window = identified(host.window) else { return false }
+        // A client lists only windows that are ordered in, as `read` says: a host that is not shown is,
+        // for the press alone.
+        let orderedIn = !window.isVisible
+        if orderedIn { window.orderBack(nil) }
+        defer { if orderedIn { window.orderOut(nil) } }
+        guard let root = remoteWindow(window.accessibilityIdentifier()),
+              let element = find(identifier, under: root, depth: 0) else { return false }
+        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+    }
+
+    /// `window`, findable by an assistive client: one a test made has no identifier yet.
+    private static func identified(_ window: NSWindow?) -> NSWindow? {
+        guard let window else { return nil }
+        if window.accessibilityIdentifier().isEmpty {
+            window.setAccessibilityIdentifier("AccessibilityTree-\(UUID().uuidString)")
+        }
+        return window
+    }
+
+    private static func find(_ identifier: String, under element: AXUIElement, depth: Int) -> AXUIElement? {
+        guard depth < 40 else { return nil }
+        if copy(element, kAXIdentifierAttribute) as? String == identifier { return element }
+        for child in (copy(element, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+            if let found = find(identifier, under: child, depth: depth + 1) { return found }
+        }
+        return nil
+    }
+
     /// A read that can't reach its window is a test issue: never answered
     /// from the in-process methods instead.
     fileprivate static func unreachable() -> [Node] {
@@ -163,10 +221,7 @@ enum AccessibilityTree {
     /// The window's content as `AXUIElement` reads it, depth first, without
     /// the window's own title bar; nil when no window has the identifier.
     private static func remoteNodes(windowIdentifier: String) -> [Node]? {
-        let app = AXUIElementCreateApplication(getpid())
-        guard let windows = copy(app, kAXWindowsAttribute) as? [AXUIElement],
-              let window = windows.first(where: { copy($0, kAXIdentifierAttribute) as? String == windowIdentifier })
-        else { return nil }
+        guard let window = remoteWindow(windowIdentifier) else { return nil }
         let windowTitle = copy(window, kAXTitleAttribute) as? String
         let chrome: Set<String> = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole,
                                    kAXZoomButtonSubrole, kAXFullScreenButtonSubrole]
@@ -179,6 +234,33 @@ enum AccessibilityTree {
             walk(child, into: &out, depth: 0)
         }
         return out
+    }
+
+    /// The window with `identifier`, as an assistive client lists it. A popover's window is not one of the
+    /// app's windows there: it is an `AXPopover` under the window it opened from, so that is looked for next.
+    private static func remoteWindow(_ identifier: String) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(getpid())
+        let windows = (copy(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        if let window = windows.first(where: { copy($0, kAXIdentifierAttribute) as? String == identifier }) {
+            return window
+        }
+        let children = (copy(app, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        for root in windows + children {
+            if let element = find(identifier, under: root, depth: 0) { return element }
+        }
+        return nil
+    }
+
+    /// An element's frame from its `AXPosition` and `AXSize`, which are in screen coordinates with the origin at
+    /// the main screen's top left, turned into AppKit's, whose origin is its bottom left.
+    private static func frame(of element: AXUIElement) -> CGRect {
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let position = copy(element, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              let extent = copy(element, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(),
+              AXValueGetValue(extent as! AXValue, .cgSize, &size) else { return .zero }
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGRect(x: origin.x, y: top - origin.y - size.height, width: size.width, height: size.height)
     }
 
     private static func walk(_ element: AXUIElement, into out: inout [Node], depth: Int) {
@@ -208,7 +290,7 @@ enum AccessibilityTree {
         if label.isEmpty { label = text(at(2)) }
         out.append(Node(role: text(at(0)), label: label, value: text(at(3)), identifier: text(at(4)),
                         isSelected: (at(5) as? NSNumber)?.boolValue ?? false,
-                        isEnabled: (at(7) as? NSNumber)?.boolValue ?? true))
+                        isEnabled: (at(7) as? NSNumber)?.boolValue ?? true, frame: frame(of: element)))
         for child in (at(6) as? [AXUIElement]) ?? [] {
             walk(child, into: &out, depth: depth + 1)
         }

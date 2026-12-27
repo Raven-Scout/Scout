@@ -4,7 +4,13 @@ import SwiftUI
 /// clauses become labeled paragraphs, inline `(1)…(2)…` enumerations become a
 /// real numbered list, and the trailing `[[wikilink]]` cluster becomes a row of
 /// context pills. See `TaskBodyParser`.
+///
+/// On the action item page it is the summary under the header, the prototype's `.lede`: 17px/1.55 serif in
+/// full ink. 17 has no role: `.title` (18) is the nearest.
 struct TaskBodyView: View {
+    static let lede: DS.TextStyle = .title
+    static let ledeLineHeight: CGFloat = 1.55
+
     let rawBody: String
 
     private var blocks: [TaskBodyBlock] { TaskBodyParser.blocks(from: rawBody) }
@@ -27,8 +33,8 @@ struct TaskBodyView: View {
                 if let label { eyebrow(label) }
                 if !text.isEmpty {
                     InlineMarkdownText(text)
-                        .dsFont(.body, .serif)
-                        .foregroundStyle(DS.Ink.p2)
+                        .dsReading(Self.lede, lineHeight: Self.ledeLineHeight)
+                        .foregroundStyle(DS.Ink.p1)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -44,8 +50,8 @@ struct TaskBodyView: View {
                             .foregroundStyle(DS.Accent.ink)
                             .frame(width: 18, alignment: .trailing)
                         InlineMarkdownText(item)
-                            .dsFont(.body, .serif)
-                            .foregroundStyle(DS.Ink.p2)
+                            .dsReading(.headline, lineHeight: Self.ledeLineHeight)
+                            .foregroundStyle(DS.Ink.p1)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

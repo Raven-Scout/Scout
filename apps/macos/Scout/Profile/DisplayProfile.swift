@@ -67,13 +67,13 @@ nonisolated struct ActionItemsDisplay: Equatable, Sendable {
         }
     }
 
-    /// What the collapsed list card and the board card show. The expanded
-    /// card always shows everything.
+    /// What a List row and a Board card show. The action item page always
+    /// shows everything.
     struct Fields: Equatable, Sendable {
         var refs = true
         var snooze = true
         var comments = false
-        /// The `/scout-plan` chip (block, estimate, actual time) on list cards.
+        /// The `/scout-plan` chip (block, estimate, actual time) on List rows.
         var plan = true
     }
 

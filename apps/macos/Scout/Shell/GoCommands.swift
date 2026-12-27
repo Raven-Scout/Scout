@@ -7,10 +7,11 @@ import SwiftUI
 nonisolated extension SidebarItem {
     var title: String {
         switch self {
-        case .controlCenter: return "Today"
+        case .controlCenter: return "Control Center"
         case .health:        return "Health"
         case .sessions:      return "Sessions"
-        case .actionItems:   return "Action Items"
+        case .actionItems:   return "Daily Briefing"
+        case .meetings:      return "Meetings"
         case .schedules:     return "Schedules"
         case .changes:       return "Changes"
         case .lab:           return "Lab"
@@ -24,6 +25,7 @@ nonisolated extension SidebarItem {
         case .health:        return "heart.text.square"
         case .sessions:      return "rectangle.stack.badge.person.crop"
         case .actionItems:   return "checklist"
+        case .meetings:      return "calendar"
         case .schedules:     return "calendar.badge.clock"
         case .changes:       return "chart.xyaxis.line"
         case .lab:           return "flask"
@@ -41,14 +43,15 @@ nonisolated extension SidebarItem {
     /// and in sidebar order.
     var goShortcutKey: Character? {
         switch self {
-        case .controlCenter: return "1"
-        case .actionItems:   return "2"
+        case .controlCenter: return "6"
+        case .health:        return "7"
         case .sessions:      return "3"
-        case .knowledgeBase: return "4"
-        case .lab:           return "5"
-        case .health:        return "6"
-        case .schedules:     return "7"
-        case .changes:       return "8"
+        case .actionItems:   return "1"
+        case .meetings:      return "2"
+        case .schedules:     return "8"
+        case .changes:       return "9"
+        case .lab:           return "4"
+        case .knowledgeBase: return "5"
         }
     }
 
@@ -56,8 +59,8 @@ nonisolated extension SidebarItem {
     /// then the pages about Scout itself under a heading. Together they are
     /// `allCases`, in order.
     static let groups: [(title: String?, items: [SidebarItem])] = [
-        (nil, [.controlCenter, .actionItems, .sessions, .knowledgeBase, .lab]),
-        ("Scout itself", [.health, .schedules, .changes]),
+        (nil, workPages),
+        ("Scout itself", systemPages),
     ]
 
     /// Stable identifier for UI tests: `sidebar-<page>`.
@@ -67,6 +70,7 @@ nonisolated extension SidebarItem {
         case .health:        return "sidebar-health"
         case .sessions:      return "sidebar-sessions"
         case .actionItems:   return "sidebar-action-items"
+        case .meetings:      return "sidebar-meetings"
         case .schedules:     return "sidebar-schedules"
         case .changes:       return "sidebar-changes"
         case .lab:           return "sidebar-lab"
@@ -85,7 +89,7 @@ nonisolated extension SidebarItem {
 
 // MARK: - Go menu
 
-/// The Go menu: one item per page, ⌘1–⌘8 down the sidebar, like Finder's
+/// The Go menu: one item per page, ⌘1–⌘9 down the sidebar, like Finder's
 /// Go menu (Settings isn't a page: it is the app menu's ⌘, window). It
 /// fronts the main window (reopening it if it was closed) and switches the
 /// sidebar through `AppState.requestedSidebar`, the same path the menu-bar

@@ -270,10 +270,10 @@ struct PlanMarksTests {
         f.dateFormat = "yyyy-MM-dd"
         let sameDay = try #require(f.date(from: "2026-09-30"))
         let dayBefore = try #require(f.date(from: "2026-09-29"))
-        #expect(TaskCardView.planChipLabel(plan, today: sameDay) == "10:00-10:45")
+        #expect(TaskStatusLabels.planChipLabel(plan, today: sameDay) == "10:00-10:45")
         plan.estimateMinutes = 45
-        #expect(TaskCardView.planChipLabel(plan, today: sameDay) == "10:00-10:45 · 45m")
-        let other = try #require(TaskCardView.planChipLabel(plan, today: dayBefore))
+        #expect(TaskStatusLabels.planChipLabel(plan, today: sameDay) == "10:00-10:45 · 45m")
+        let other = try #require(TaskStatusLabels.planChipLabel(plan, today: dayBefore))
         #expect(other.hasSuffix(" 10:00-10:45 · 45m"))
         #expect(other.count > "10:00-10:45 · 45m".count)
     }
@@ -284,12 +284,12 @@ struct PlanMarksTests {
         f.dateFormat = "yyyy-MM-dd"
         let day = try #require(f.date(from: "2026-09-30"))
         var plan = TaskPlan()
-        #expect(TaskCardView.planChipLabel(plan, today: day) == nil)
+        #expect(TaskStatusLabels.planChipLabel(plan, today: day) == nil)
         plan.estimateMinutes = 45
-        #expect(TaskCardView.planChipLabel(plan, today: day) == "45m")
+        #expect(TaskStatusLabels.planChipLabel(plan, today: day) == "45m")
         plan.block = PlannedBlock(date: "2026-09-30", start: "10:00", end: "10:45", eventID: nil)
         plan.actualMinutes = 60
-        #expect(TaskCardView.planChipLabel(plan, today: day) == "10:00-10:45 · 45m · took 1h")
+        #expect(TaskStatusLabels.planChipLabel(plan, today: day) == "10:00-10:45 · 45m · took 1h")
     }
 
     @Test func chipHelpSpellsOutThePlan() {
@@ -297,11 +297,11 @@ struct PlanMarksTests {
         plan.estimateMinutes = 45
         plan.rawMinutes = 30
         plan.kind = "deep"
-        #expect(TaskCardView.planChipHelp(plan) == "Estimate 45m (raw 30m), deep")
+        #expect(TaskStatusLabels.planChipHelp(plan) == "Estimate 45m (raw 30m), deep")
         plan.block = PlannedBlock(date: "2026-09-30", start: "10:00", end: "10:45", eventID: "x")
         plan.actualMinutes = 60
         plan.actualDate = "2026-09-30"
-        #expect(TaskCardView.planChipHelp(plan)
+        #expect(TaskStatusLabels.planChipHelp(plan)
                 == "Planned 2026-09-30 10:00-10:45, estimate 45m (raw 30m), deep, took 1h on 2026-09-30")
     }
 
@@ -331,21 +331,21 @@ struct PlanMarksTests {
 
     @Test func anOpenPlannedTaskShowsTheChipUnlessTheProfileHidesIt() throws {
         let task = plannedTask()
-        #expect(TaskCardView.trailingStatus(task, fields: .init(), today: try day) == .plan("10:00-10:45 · 45m · took 1h"))
-        #expect(TaskCardView.trailingStatus(task, fields: .init(plan: false), today: try day) == TaskCardView.TrailingStatus.none)
+        #expect(TaskStatusLabels.trailingStatus(task, fields: .init(), today: try day) == .plan("10:00-10:45 · 45m · took 1h"))
+        #expect(TaskStatusLabels.trailingStatus(task, fields: .init(plan: false), today: try day) == TaskStatusLabels.TrailingStatus.none)
     }
 
     @Test func aDoneTaskShowsTheActualTimeOnlyWithPlannedTimeOn() throws {
         let task = plannedTask(done: true)
-        #expect(TaskCardView.trailingStatus(task, fields: .init(), today: try day) == .done("Done · 1h"))
-        #expect(TaskCardView.trailingStatus(task, fields: .init(plan: false), today: try day) == .done("Done"))
+        #expect(TaskStatusLabels.trailingStatus(task, fields: .init(), today: try day) == .done("Done · 1h"))
+        #expect(TaskStatusLabels.trailingStatus(task, fields: .init(plan: false), today: try day) == .done("Done"))
     }
 
     @Test func aSnoozedTaskNeverShowsThePlanChip() throws {
         let task = plannedTask(snoozed: true)
         let until = try #require(task.snoozedUntil)
-        #expect(TaskCardView.trailingStatus(task, fields: .init(), today: try day) == .snoozed(until))
+        #expect(TaskStatusLabels.trailingStatus(task, fields: .init(), today: try day) == .snoozed(until))
         // The profile hides the snooze date: the slot stays empty, no plan chip.
-        #expect(TaskCardView.trailingStatus(task, fields: .init(snooze: false), today: try day) == TaskCardView.TrailingStatus.none)
+        #expect(TaskStatusLabels.trailingStatus(task, fields: .init(snooze: false), today: try day) == TaskStatusLabels.TrailingStatus.none)
     }
 }

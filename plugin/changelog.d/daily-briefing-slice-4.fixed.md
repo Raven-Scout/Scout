@@ -1,0 +1,3 @@
+- `scoutctl action-items render` reads a table cell's `\|` as a pipe and keeps `[[note|alias]]` in one cell, so a Meetings row's Prep link renders as one link.
+- New context notes keep the explicit space from files with a byte order mark or Windows line endings. Standard section headings such as To Do and Watching no longer select a similarly named space.
+- Past-due checks recognize dates after a hyphen, en dash or colon in older action items and ignore separators inside formatted titles.

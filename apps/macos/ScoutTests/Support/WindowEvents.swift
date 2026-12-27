@@ -77,10 +77,11 @@ enum WindowEvents {
         return window.performKeyEquivalent(with: event)
     }
 
-    static func press(_ key: (String, UInt16), in window: NSWindow) {
+    /// `modifiers`: held for the press, as for ⌘↵.
+    static func press(_ key: (String, UInt16), modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil,
                 characters: key.0, charactersIgnoringModifiers: key.0,
                 isARepeat: false, keyCode: key.1

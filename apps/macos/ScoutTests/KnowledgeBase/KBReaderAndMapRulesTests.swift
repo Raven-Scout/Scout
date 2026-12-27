@@ -240,6 +240,22 @@ struct KBReaderAndMapRulesTests {
                                  baselineContents: "a", diskText: { "b" }) == .conflict)
     }
 
+    /// Another editor of the same file (a meeting page saving as it leaves) wrote exactly the unsaved text: the
+    /// text is saved, not changed on disk. Bytes count: an NFD spelling of the text is a change.
+    @Test("a change on disk to exactly the unsaved text is saved, not a conflict")
+    func externalChangeToTheDraftText() {
+        let t0 = Date(timeIntervalSince1970: 1_000), t1 = Date(timeIntervalSince1970: 2_000)
+        typealias E = KBEditorView
+        #expect(E.externalChange(isDirty: true, baselineDate: t0, currentDate: t1, baselineContents: "a",
+                                 draftText: "b", diskText: { "b" }) == .matchesDraft(t1))
+        #expect(E.externalChange(isDirty: true, baselineDate: t0, currentDate: t1, baselineContents: "a",
+                                 draftText: "c", diskText: { "b" }) == .conflict)
+        #expect(E.externalChange(isDirty: true, baselineDate: t0, currentDate: t1, baselineContents: "a",
+                                 draftText: "caf\u{E9}", diskText: { "cafe\u{301}" }) == .conflict)
+        #expect(E.externalChange(isDirty: false, baselineDate: t0, currentDate: t1, baselineContents: "a",
+                                 draftText: "a", diskText: { "b" }) == .reload)
+    }
+
     // MARK: - Map
 
     @Test("the map's panel choices round-trip, and nil means by width")

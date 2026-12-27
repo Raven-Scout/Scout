@@ -124,6 +124,7 @@ first.** The two have different languages, test runners, and release flows.
     | `resolve-prompt.json` | `scoutctl health resolve-prompt <kind> <key> --json` | `test_resolve_prompt_contract.py` | `ResolvePrompt.parse` (`ResolvePromptContractTests`) |
     | `run-progress.alive` | `.scout-logs/.scout-session.lock.alive` from `scoutctl progress watch` | `test_run_progress.py` | `RunProgress` (`RunProgressTests`) |
     | `vault-layout.json` | `scoutctl vault layout --json` (`scout/layout.py`, layout v2, ADR 0011) | `test_vault_layout_contract.py` | `VaultLayout` constants (`VaultLayoutContractTests`) |
+    | `context-note.json` | a context note's Key facts, Timeline, retained prose and Carried detail, legacy formats included (synthetic cases) | `test_context_note_contract.py` | `ContextNoteContent` (`ContextNoteContractTests`) |
 
     Every JSON document is versioned by `schema_version`. `connector-alerts.log`
     is for people; neither side parses it. The app reads the three changes

@@ -106,6 +106,33 @@ struct VaultUndoControllerTests {
         #expect(first.log.isEmpty)
     }
 
+    @Test func aSilentRegistrationKeepsTheEarlierToastAndItsUndo() async {
+        let c = VaultUndoController(), first = Probe(), typed = Probe(), m = manager()
+        register(c, first, m, name: "Snooze")
+        let toast = c.latest
+        m.beginUndoGrouping()
+        c.register(typed.step("Edit Notes"), with: m, offersToast: false) { typed.refreshes += 1 }
+        m.endUndoGrouping()
+        // The toast still offers the earlier action; Edit ▸ Undo offers the silent one.
+        #expect(c.latest == toast)
+        #expect(m.undoActionName == "Edit Notes")
+        // The toast's Undo reverses just its own action, not the newer one on top of the stack.
+        c.undoLatest(with: m)
+        await c.lastRun?.value
+        #expect(first.log == ["undo"])
+        #expect(typed.log.isEmpty)
+        #expect(m.canUndo, "the silent step was taken off the stack")
+        #expect(m.undoActionName == "Edit Notes")
+    }
+
+    @Test func registeringWithoutSayingOffersTheToast() {
+        let c = VaultUndoController(), p = Probe(), m = manager()
+        m.beginUndoGrouping()
+        c.register(p.step("Approve"), with: m) { p.refreshes += 1 }
+        m.endUndoGrouping()
+        #expect(c.latest?.actionName == "Approve")
+    }
+
     @Test func toastUndoWorksWithoutAnUndoManager() async {
         let c = VaultUndoController(), p = Probe()
         c.register(p.step(), with: nil) { p.refreshes += 1 }
