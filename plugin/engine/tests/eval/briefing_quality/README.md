@@ -95,8 +95,8 @@ the folder is all that a later one has, besides the tools. Three of the mornings
 | `no-memory` | the same plain prompt without either; each scored morning is a chain of its own |
 
 The plain prompts are told the date and the channel, and Scout has to work them out. `scout-since` shows how much of a
-difference comes from that: on Haiku in December 2026 it raised Scout's `earlier` score from 0.82 to 0.90, against 0.93
-for the plain prompt with notes.
+difference comes from that: on Haiku in December 2026 it raised Scout's `earlier` score from 0.82 to 0.90 (95% range
+of the gain 0.00 to 0.16), against 0.93 for the plain prompt with notes.
 
 An item's `kind` says what it needs: `promise` (somebody owes something), `reversed` (a decision changed), `waiting` (a
 slow answer), `thread` (a late reply under an old message), `told` (a wish or correction from Alex), `open` (old work) or
