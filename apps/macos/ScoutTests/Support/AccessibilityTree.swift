@@ -166,7 +166,13 @@ enum AccessibilityTree {
         try? await Task.sleep(for: .milliseconds(300))
         host.layoutSubtreeIfNeeded()
         host.display()
-        guard let window = identified(host.window), let root = remoteWindow(window.accessibilityIdentifier()),
+        guard let window = identified(host.window) else { return false }
+        // A client lists only windows that are ordered in, as `read` says: a host that is not shown is,
+        // for the press alone.
+        let orderedIn = !window.isVisible
+        if orderedIn { window.orderBack(nil) }
+        defer { if orderedIn { window.orderOut(nil) } }
+        guard let root = remoteWindow(window.accessibilityIdentifier()),
               let element = find(identifier, under: root, depth: 0) else { return false }
         return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
     }
@@ -230,11 +236,19 @@ enum AccessibilityTree {
         return out
     }
 
-    /// The window with `identifier`, as an assistive client lists it.
+    /// The window with `identifier`, as an assistive client lists it. A popover's window is not one of the
+    /// app's windows there: it is an `AXPopover` under the window it opened from, so that is looked for next.
     private static func remoteWindow(_ identifier: String) -> AXUIElement? {
         let app = AXUIElementCreateApplication(getpid())
-        let windows = copy(app, kAXWindowsAttribute) as? [AXUIElement]
-        return windows?.first { copy($0, kAXIdentifierAttribute) as? String == identifier }
+        let windows = (copy(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        if let window = windows.first(where: { copy($0, kAXIdentifierAttribute) as? String == identifier }) {
+            return window
+        }
+        let children = (copy(app, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        for root in windows + children {
+            if let element = find(identifier, under: root, depth: 0) { return element }
+        }
+        return nil
     }
 
     /// An element's frame from its `AXPosition` and `AXSize`, which are in screen coordinates with the origin at

@@ -2162,9 +2162,15 @@ extension FocusContainerWindowTests {
         try await settle(500)
         guard let popover = NSApp.windows.first(where: {
             $0 !== window && $0.isVisible && String(describing: type(of: $0)).contains("Popover")
-        }), let host = popover.contentView else { return false }
-        let nodes = await AccessibilityTree.nodes(in: host)
-        guard let node = nodes.first(where: { $0.label.hasPrefix("Tomorrow") || $0.value.hasPrefix("Tomorrow") }),
+        }), let host = popover.contentView, let page = window.contentView else { return false }
+        // An assistive client reads a popover as an `AXPopover` under the window it opened from, so that
+        // window is read first; the popover's own window only if it is not there.
+        let isTomorrow = { (node: AccessibilityTree.Node) in
+            node.label.hasPrefix("Tomorrow") || node.value.hasPrefix("Tomorrow")
+        }
+        var nodes = await AccessibilityTree.nodes(in: page)
+        if !nodes.contains(where: isTomorrow) { nodes = await AccessibilityTree.nodes(in: host) }
+        guard let node = nodes.first(where: isTomorrow),
               node.frame != .zero else {
             Issue.record("no Tomorrow in the popover:\n\(nodes.map(\.description).joined(separator: "\n"))")
             return false
