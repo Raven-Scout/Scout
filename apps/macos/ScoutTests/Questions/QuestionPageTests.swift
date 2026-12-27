@@ -278,9 +278,16 @@ struct QuestionPageTests {
             let log = Log()
             let window = try await keyWindow(log, draft: "Sam, until March.")
             defer { window.close() }
+            // ⌘K is the page's once it holds the keys: wait for that, not a fixed time (a loaded CI runner
+            // outran 500 ms).
+            for _ in 0..<50 where !(window.firstResponder is DSFocusSinkView) {
+                try await Task.sleep(for: .milliseconds(100))
+            }
             // ⌘K puts the keys in the Ask field.
             try pressCommand("k", keyCode: 40, in: window)
-            try await Task.sleep(for: .milliseconds(400))
+            for _ in 0..<50 where (window.firstResponder as? NSTextView)?.isFieldEditor != true {
+                try await Task.sleep(for: .milliseconds(100))
+            }
             let editor = try #require(window.firstResponder as? NSTextView,
                                       "the Ask field never took the keys: \(String(describing: window.firstResponder))")
             #expect(editor.isFieldEditor)
