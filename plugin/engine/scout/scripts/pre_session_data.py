@@ -103,13 +103,13 @@ class SessionContext:
     # Leave states, and role and manager relations for the people today's items name, plus the
     # owner's managers (session_context_kb.people_context): the leave and leadership-ping rules.
     people_context: dict[str, Any] = field(default_factory=dict)
+    # The lab's threads (session_context_kb.lab_block): status, question counts, unanswered owner
+    # comments, planned/due experiments. {"schema_version", "threads": [...], "needs_you": {...}}.
+    lab: dict[str, Any] = field(default_factory=dict)
     # The changes to notes the owner took back (`scoutctl kb undo`) that still stand, newest first, each labelled, with
     # the owner's reason and the change as a diff (session_context_kb.undone_changes): {"changes", "total",
     # "truncated"}. A run doesn't make one again without new evidence. None when git couldn't say.
     undone_changes: dict[str, Any] | None = field(default_factory=dict)
-    # The lab's threads (session_context_kb.lab_block): status, question counts, unanswered owner
-    # comments, planned/due experiments. {"schema_version", "threads": [...], "needs_you": {...}}.
-    lab: dict[str, Any] = field(default_factory=dict)
     # Optional engine-precomputed graph context per active project (Arm C / kb.precompute_graph_context):
     # typed + co-mentioned people, ranked knowledge/ notes, and open link gaps; {} when disabled.
     graph_context: dict[str, Any] = field(default_factory=dict)
