@@ -142,7 +142,7 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 
 **CRITICAL RULE: Never merge, split, or reassign people entries based on a single source.** People disambiguation is the highest-risk KB operation. If you think person A and person B might be the same person (or different people), ALWAYS put it in the review queue. A single source — even a seemingly authoritative one — is not enough to change people entries.
 
-**Renaming a note, or merging two, is for {{USER_NAME}} to do.** When a note has the wrong name, or two notes are about the same person, project or topic, change neither note. Preview it with `scripts/scoutctl kb rename "<note>" "<new name>" --dry-run` or `scripts/scoutctl kb merge "<note>" "<note to keep>" --dry-run`, which write nothing, then add a review queue entry with your evidence and the same command without `--dry-run`. {{USER_NAME}} runs it: it updates every link, keeps the old name as an alias, and can be undone as one change.
+**Never rename or merge notes yourself.** Preview with `scripts/scoutctl kb rename "<note>" "<new name>" --dry-run` or `kb merge "<note>" "<note to keep>" --dry-run`, then queue your evidence and the command without `--dry-run` for {{USER_NAME}} to run.
 
 ---
 phase: core
