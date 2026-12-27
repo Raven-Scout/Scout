@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tests.eval.briefing_quality import arms, days, grade
+from tests.eval.briefing_quality import arms, days, grade, weeks
 from tests.eval.harness.dates import UNRENDERED
 
 KINDS = {"action", "conflict", "closed", "keep", "say", "watch", "unowned"}
@@ -106,3 +106,36 @@ def test_score_averages_the_graders_and_leaves_keep_items_out_of_the_message(tmp
     assert (run["message"], run["both"], run["message_words"], run["list_words"]) == (0.75, 1, 3, 0)
     assert 0 < result["agreement"] < 1
     assert "| m | plain | 1 | 0.75 | 1.00 |" in grade.table(result)
+
+
+def test_more_outputs_than_letters_is_an_error() -> None:
+    assert grade.lettered(["x", "y"]) == {"A": "x", "B": "y"}
+    with pytest.raises(SystemExit, match="27 outputs"):
+        grade.lettered([str(n) for n in range(27)])
+
+
+STORIES = sorted(p.stem for p in weeks.WEEKS.glob("*.yaml"))
+WEEK_KINDS = {"promise", "reversed", "waiting", "thread", "told", "open", "today"}
+
+
+@pytest.mark.parametrize("name", STORIES)
+def test_story_keys_are_complete(name: str) -> None:
+    keys = weeks.story(name)["keys"]
+    assert keys and set(keys) <= set(weeks.MORNINGS)
+    for key in keys.values():
+        ids = [i["id"] for i in [*key["items"], *key["avoid"]]]
+        assert len(ids) == len(set(ids))
+        assert {i["kind"] for i in key["items"]} <= WEEK_KINDS
+        assert {"today"} < {i["kind"] for i in key["items"]}, "a scored morning needs both old and new items"
+
+
+@pytest.mark.parametrize("name", STORIES)
+def test_a_morning_shows_nothing_from_later(name: str) -> None:
+    for today in weeks.MORNINGS:
+        told = [line for line in weeks.facts(name, today).splitlines() if line.lstrip().startswith("- ")]
+        slack = "\n".join(told)
+        for when, _, m in weeks.messages(weeks.story(name)["messages"]):
+            for x in (m, *m.replies):
+                day, clock = x.when.split()
+                if (int(day), clock) >= (today, "07:30"):
+                    assert f"{x.when}, " not in slack, f"{name} {today}: {x.text} ({when})"

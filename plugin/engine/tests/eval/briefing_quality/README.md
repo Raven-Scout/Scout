@@ -67,11 +67,56 @@ With a signed-in `claude`, `eval.sh run briefing-<day>` runs the same day as a r
 - Slack, Linear, the calendar and mail answer through a shell command, `connect`, not as MCP tools.
 - The knowledge base read gate, the run sandbox and the permission mode of a scheduled run are not there.
 - Nothing pre-fetches Linear issues, because there is no key. The other pre-session steps run.
-- Each run starts from a small, tidy vault. Nothing here measures what Scout's upkeep of the notes is worth after weeks.
+- Each run starts from a small, tidy vault. "The weeks" below is about what the upkeep of notes is
+  worth.
 
 ## Reading the scores
 
 `message` is the share of the key's items, `keep` items aside, that the direct message holds; `both` counts the list too.
 `must_not` and `false` are counts per run. Graders are strict and uneven on `false`; read the quotes before using it.
-An output's layout can hint at where it came from, though its names are removed. Repeats are few: treat a difference
-under about 0.1 as none.
+An output's layout can hint at where it came from, though its names are removed. Repeats are few, and the
+days differ more than the repeats do. So compare two sets of instructions day by day, and draw the eight days again and
+again with replacement for a 95% range. On Haiku in December 2026 the plain prompt was 0.20 ahead of Scout on the message
+(0.06 to 0.32, ahead on 7 of 8 days), one paragraph of checking rules added 0.13 to Scout (0.04 to 0.24), and the plain
+prompt was 0.07 ahead of Scout with that paragraph (-0.05 to 0.18, so no difference shown).
+
+## The weeks
+
+The days above are one morning each. `weeks.py` tests memory: three invented stories (`weeks/*.yaml`), each eight
+mornings over three weeks, where the right answer depends on something said days before. A **chain** is one set of
+instructions playing one story morning by morning in one folder, a new session each time. What an earlier session left in
+the folder is all that a later one has, besides the tools. Three of the mornings have an answer key.
+
+| Instructions | What they are |
+|---|---|
+| `scout` | Scout's own, with its notes and its pre-session steps |
+| `scout-since` | the same plus one line: the date to read from, and the channel Alex writes to the assistant in |
+| `own-notes` | a plain prompt that keeps one file of notes, `notes.md`, and sees its earlier lists |
+| `no-memory` | the same plain prompt without either; each scored morning is a chain of its own |
+
+The plain prompts are told the date and the channel, and Scout has to work them out. `scout-since` shows how much of a
+difference comes from that: on Haiku in December 2026 it raised Scout's `earlier` score from 0.82 to 0.90, against 0.93
+for the plain prompt with notes.
+
+An item's `kind` says what it needs: `promise` (somebody owes something), `reversed` (a decision changed), `waiting` (a
+slow answer), `thread` (a late reply under an old message), `told` (a wish or correction from Alex), `open` (old work) or
+`today` (new that morning, for comparison). `earlier` in the table is everything but `today`.
+
+```bash
+W="python -m tests.eval.briefing_quality.weeks"
+# 1. Prepare a chain: story, instructions, repeat. Prints the chain's made-up id.
+$W chain launch own-notes 1 --model haiku --root /tmp/bw
+# 2. Prepare a morning (13, 15, 18, 20, 22, 25, 27, 29), for one or more chains. Prints each prompt's path.
+$W morning 13 <id> <id> --root /tmp/bw
+# 3. In a new session: "Read <the path> in full and do exactly what it says." Then the next morning, in order.
+# 4. Prepare the grading, play one session per folder as above, and add it up.
+$W packets --root /tmp/bw --out /tmp/bwg
+$W score --root /tmp/bw --out /tmp/bwg
+```
+
+A grader sees every chain of one model side by side. To add instructions later, grade the older chains again next to the
+new ones. A `no-memory` chain plays one morning only. Don't change a story or its key once a run of it has been scored.
+
+What this doesn't show: the stories and the keys have one author. Runs come every two or three days, where a real Scout
+runs daily and also tidies its notes at night. Alex never ticks anything off, and earlier briefings don't show up in
+Slack, so a reader without notes can't look them up there.

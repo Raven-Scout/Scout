@@ -17,7 +17,7 @@ import string
 import subprocess
 import sys
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -137,7 +137,7 @@ def packets(root: Path, out: Path, graders: int, only: set[str] | None) -> None:
             shutil.rmtree(folder, ignore_errors=True)
             (folder / "outputs").mkdir(parents=True)
             random.Random(f"{day}{grader}").shuffle(ids)
-            letters[folder.name] = dict(zip(string.ascii_uppercase, ids, strict=False))
+            letters[folder.name] = lettered(ids)
             (folder / "GRADE.md").write_text(GRADE.format(n=len(ids), today=TODAY.isoformat()), encoding="utf-8")
             (folder / "KEY.md").write_text(key_text(load_key(day)), encoding="utf-8")
             (folder / "FACTS.md").write_text(facts(root, ids[0]), encoding="utf-8")
@@ -146,6 +146,13 @@ def packets(root: Path, out: Path, graders: int, only: set[str] | None) -> None:
                 text = f"# The message\n\n{message or '(none was sent)'}\n\n# The list\n\n{listed or '(none was written)'}\n"
                 (folder / "outputs" / f"{letter}.md").write_text(text, encoding="utf-8")
     (out / "letters.json").write_text(json.dumps(letters, indent=1), encoding="utf-8")
+
+
+def lettered(ids: Sequence[str]) -> dict[str, str]:
+    """A letter for each output. A grader gets at most 26: more would be too many to compare fairly anyway."""
+    if len(ids) > len(string.ascii_uppercase):
+        raise SystemExit(f"{len(ids)} outputs for one grader; the limit is {len(string.ascii_uppercase)}")
+    return dict(zip(string.ascii_uppercase, ids, strict=False))
 
 
 def check(grades: dict[str, Any], key: dict[str, Any], letters: Iterable[str]) -> list[str]:

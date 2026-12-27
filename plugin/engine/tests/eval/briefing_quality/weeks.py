@@ -16,7 +16,6 @@ import re
 import secrets
 import shutil
 import statistics
-import string
 import sys
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -28,12 +27,12 @@ import yaml
 from tests.eval.harness.build import _seed_run_history, _seed_scheduler_tick, build_vault
 
 from .days import CHANNELS, NAMES, SMALL, TIDY, Day, Msg, event, issue, listing, mail, pr, r, write
-from .grade import GRADE, check, readable
+from .grade import GRADE, check, lettered, readable
 from .play import MODE, SETTING, machine, runner_prompt
 
 WEEKS = Path(__file__).with_name("weeks")
 MORNINGS = (13, 15, 18, 20, 22, 25, 27, 29)  # January 2027: Mondays, Wednesdays and Fridays
-ARMS = ("no-memory", "own-notes", "scout")
+ARMS = ("no-memory", "own-notes", "scout", "scout-since")
 FOLDERS = ("action-items", "knowledge-base", "knowledge-base.md", "meetings", "inbox.md", ".git")
 PLACES = {**CHANNELS, "Alex": ("D0123456789", "Alex, notes to the assistant")}
 TASK = (
@@ -48,6 +47,12 @@ NOTES = (
     " You do this every Monday, Wednesday and Friday, and remember nothing between mornings except what you write down. "
     "Your notes are in {vault}/notes.md: read them first, with the last task list. Before you finish, bring them up to "
     "date with whatever a later morning will need."
+)
+
+# What the plain prompts are told and Scout is not: how far back to read, and where the owner writes to it.
+SINCE = (
+    "- Read what is new since {since} in Slack, Linear, the calendar, mail and GitHub (organisation example-org). Alex "
+    "sometimes writes to you, the assistant, in the direct message channel U0123456789."
 )
 
 
@@ -203,7 +208,7 @@ def chain(name: str, arm: str, rep: int, model: str, root: Path) -> str:
         connectors=frozenset({"slack", "calendar", "linear", "github", "email"}), scheduler_tick=moment(MORNINGS[0]),
     )  # fmt: skip
     vault = run / "vault"
-    if arm == "scout":  # this owner's schedule, so that run health doesn't look for the other slots
+    if arm.startswith("scout"):  # this owner's schedule, so that run health doesn't look for the other slots
         plan = vault / ".scout-state" / "schedule.yaml"
         slots = yaml.safe_load(plan.read_text(encoding="utf-8"))
         slots["slots"] = {MODE: {**slots["slots"][MODE], "weekdays": ["Mon", "Wed", "Fri"]}}
@@ -262,17 +267,19 @@ def morning(ident: str, day: int, root: Path) -> Path:
     put_connectors(row["story"], day, served)
     (run / "started").unlink(missing_ok=True)
     shell = machine(run, served, vault, moment(day))
-    if row["arm"] == "scout":
+    since = f"2027-01-{before(day):02d}"
+    if date(2027, 1, day).weekday() == 0:
+        since = f"Friday, {since}"
+    if row["arm"].startswith("scout"):
         on_record(vault, day)
         shell(
             f"{{ hooks/kb-pre-filter.sh {MODE}; scripts/pre-session-data.sh {MODE}; scripts/materialize-daily-file.sh; }}"
         )
         prompt = runner_prompt(vault)
+        if row["arm"] == "scout-since":
+            prompt = prompt.rstrip() + "\n" + SINCE.format(since=since)
     else:
         prompt = TASK + (NOTES if row["arm"] == "own-notes" else "")
-        since = (
-            f"Friday, 2027-01-{before(day):02d}" if date(2027, 1, day).weekday() == 0 else f"2027-01-{before(day):02d}"
-        )
         prompt = prompt.format(vault=vault, today=f"2027-01-{day}", since=since)
     shell(f"git add -A && git commit -qm 'before 2027-01-{day}' --allow-empty --no-verify")
     (run / "started").unlink()
@@ -362,7 +369,7 @@ def packets(root: Path, out: Path, graders: int) -> None:
             folder = out / label
             (folder / "outputs").mkdir(parents=True)
             random.Random(label).shuffle(ids)
-            letters[label] = {"story": name, "day": day, "ids": dict(zip(string.ascii_uppercase, ids, strict=False))}
+            letters[label] = {"story": name, "day": day, "ids": lettered(ids)}
             text = GRADE.format(n=len(ids), today=f"2027-01-{day}").replace(" (a Tuesday; the runs", " (the runs")
             text = text.replace("that day (messages", "by that morning, in three weeks (messages")
             (folder / "GRADE.md").write_text(text, encoding="utf-8")
