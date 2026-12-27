@@ -290,8 +290,8 @@ def test_long_lists_keep_what_matters_most_and_count_the_rest_per_folder():
 def test_the_line_about_left_out_files_never_names_a_private_files_own_folder():
     shown = [_entry(f"knowledge-base/a/{i:04}.md", age=9000) for i in range(kpf.MAX_STALE)]
     hidden = [
-        _entry("knowledge-base/projects/secret-plan/secret-plan.md", age=200, visibility="private"),
-        _entry("meetings/secret-talk/secret-talk.md", age=200, visibility="private"),
+        _entry("knowledge-base/projects/secret-plan/notes.md", age=200, visibility="private"),
+        _entry("meetings/secret-talk/notes.md", age=200, visibility="private"),
     ]
     out = render_output([*shown, *hidden], [], [], session_type="dreaming", now_et="now")
     assert "and 2 more: knowledge-base/projects/ (1), meetings/ (1)." in out
