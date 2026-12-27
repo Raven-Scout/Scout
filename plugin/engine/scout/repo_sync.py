@@ -1632,6 +1632,14 @@ def _merge3(vault: Path, base: TreeEntry, ours: TreeEntry, theirs: TreeEntry) ->
         return proc.stdout, proc.returncode == 0
 
 
+def _shared_message(meta: CommitMeta) -> str:
+    """A vault commit's message for the mirror, without the owner's reason for an undo, which may be about a file the
+    mirror leaves out."""
+    from scout.kb.undo import without_reason  # it imports this module
+
+    return without_reason(meta.message).rstrip("\n") + "\n"
+
+
 def _replay_message(meta: CommitMeta, rev: str) -> str:
     return meta.message.rstrip("\n") + f"\n\n{REPLAY_TRAILER}: {rev}\n"
 
@@ -1890,7 +1898,7 @@ def _sync_under_lease(
             if rules.sync_only:
                 message = GENERIC_MESSAGE  # a laptop subject can name what the allowlist keeps home
             elif not squash:
-                message = meta.message
+                message = _shared_message(meta)
             elif subjects:
                 message = f"Scout sync: {count(len(subjects), 'commit')} from the laptop\n\n" + "".join(
                     f"- {s}\n" for s in subjects
@@ -1959,8 +1967,8 @@ def _holds_replay(vault: Path, rules: LocalOnlyRules, commit: str, parent: str, 
 def _holds_push(vault: Path, rules: LocalOnlyRules, commit: str, parent: str, rev: str) -> bool:
     """Whether mirror commit ``rev`` (on ``parent``) went up from vault ``commit``, as the pending note says.
 
-    A mirror commit has its vault commit's identities and either its message or
-    one a sync writes, and each file it writes that can come home is as in the
+    A mirror commit has its vault commit's identities and either its message (see
+    :func:`_shared_message`) or one a sync writes, and each file it writes that can come home is as in the
     vault commit. So a note can only pass off a commit whose every write the vault
     commit already holds; otherwise it counts for nothing and the mirror commit
     replays as usual. A removal always counts as held. A push removes what a rule
@@ -1978,7 +1986,7 @@ def _holds_push(vault: Path, rules: LocalOnlyRules, commit: str, parent: str, re
     found = commit_meta(vault, commit)
     if dataclasses.replace(found, sha=meta.sha, tree=meta.tree, message=meta.message) != meta:
         return False
-    if meta.message != found.message and not meta.message.startswith(SYNC_MESSAGE_PREFIX):
+    if meta.message != _shared_message(found) and not meta.message.startswith(SYNC_MESSAGE_PREFIX):
         return False
     return all(
         ch.path == POLICY_PATH or rules.refused(ch.path) or ch.new is None or _blob_at(vault, commit, ch.path) == ch.new

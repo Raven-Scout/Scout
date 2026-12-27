@@ -117,6 +117,15 @@ def test_a_change_the_owner_put_back_is_settled(vault, undo) -> None:  # noqa: F
     assert [r["path"] for r in rows(vault)] == [A]
 
 
+def test_a_change_undone_once_more_keeps_its_first_reason(vault, undo) -> None:  # noqa: F811
+    given_back = undo(undo(save(vault, "work: x", {A: WRONG}), reason="Sam owns it."))
+    undo(given_back)
+    assert [r["reason"] for r in rows(vault)] == ["Sam owns it."]
+    given_back = undo(git(vault, "rev-parse", "HEAD").strip())
+    undo(given_back, reason="Asked Sam again.")
+    assert [r["reason"] for r in rows(vault)] == ["Asked Sam again."]
+
+
 def test_a_change_typed_in_again_by_hand_is_settled_and_half_of_it_is_not(vault, undo) -> None:  # noqa: F811
     changed = TEXT.replace("Two.", "2.").replace("Four.", "4.")
     undo(save(vault, "work: x", {A: f"---\nlast_updated: 2031-01-01\n---\n{changed}"}))

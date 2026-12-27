@@ -533,6 +533,12 @@ def read_trailers(message: str) -> Trailers | None:
     return Trailers(kind[1], tuple(_OF_LINE.findall(message)), reason[1].strip() if reason else None)
 
 
+def without_reason(message: str) -> str:
+    """A commit message as it may leave this computer: one reason covers every note of the undo, and may be about one
+    that stays home (Local-Only). Every line that reads as a reason goes, whoever wrote the commit."""
+    return re.sub(rf"^{TRAILER}-Reason:.*\n?", "", message, flags=re.MULTILINE)
+
+
 def clean_reason(text: str | None) -> str | None:
     """The owner's reason as one line, None when it says nothing. Refused past :data:`MAX_REASON` characters."""
     line = " ".join("".join(c if c.isprintable() else " " for c in text or "").split())
@@ -542,17 +548,32 @@ def clean_reason(text: str | None) -> str | None:
 
 
 def _record(vault: Path, undo: Undo, reason: str | None) -> Trailers:
-    """What this undo is to later runs, from what the named saves were."""
+    """What this undo is to later runs, from what the named saves were. Taking back again what earlier undos had given
+    back keeps the reason it was first undone for, unless the owner gives a new one."""
     raw = actions._git(vault, "log", "--no-walk=unsorted", "-z", "--format=%H%x1f%B", *undo.commits, "--")
     if raw is None:
         raise RepoSyncError("git_unreadable", "refused: the vault's history can't be read right now")
-    of = []
+    of: list[str] = []
+    gave_back: list[Trailers] = []
     for row in raw.split("\0"):
         sha, _, message = row.partition("\x1f")
         found = read_trailers(message) if message.startswith(SUBJECT_PREFIX) else None
         if found is not None and found.kind == TAKEN_BACK:
             of.append(sha.strip())
+        elif found is not None:
+            gave_back.append(found)
+    if reason is None and len(gave_back) == len(undo.commits):
+        reason = _first_reason(vault, gave_back)
     return Trailers(PUT_BACK if len(of) == len(undo.commits) else TAKEN_BACK, tuple(of), reason)
+
+
+def _first_reason(vault: Path, gave_back: Sequence[Trailers]) -> str | None:
+    """The one reason of the undos that ``gave_back`` undid; None with several, or when one can't be read."""
+    reasons = set()
+    for sha in {sha for record in gave_back for sha in record.of}:
+        first = read_trailers(actions._git(vault, "log", "-1", "--format=%B", sha, "--") or "")
+        reasons.add(first.reason if first else None)
+    return reasons.pop() if len(reasons) == 1 else None
 
 
 def _message(undo: Undo, record: Trailers) -> str:
