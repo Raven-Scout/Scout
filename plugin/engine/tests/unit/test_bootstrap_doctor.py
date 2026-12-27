@@ -1068,6 +1068,23 @@ def test_doctor_privacy_count_takes_naive_times_as_utc(tmp_path):
     assert privacy_blocked_count(tmp_path / "nowhere", now=now) == 0
 
 
+def test_doctor_privacy_count_reads_the_copy_moved_aside(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from scout.scripts.bootstrap_doctor import privacy_blocked_count
+
+    logs = tmp_path / ".scout-logs"
+    logs.mkdir()
+    now = datetime(2026, 10, 21, 12, 0, tzinfo=UTC)
+    (logs / "kb-reads.1.jsonl").write_text(
+        _kb_read((now - timedelta(days=8)).isoformat(), blocked=True)
+        + _kb_read((now - timedelta(days=3)).isoformat(), blocked=True)
+    )
+    assert privacy_blocked_count(tmp_path, now=now) == 1
+    (logs / "kb-reads.jsonl").write_text(_kb_read((now - timedelta(days=1)).isoformat(), denied=1))
+    assert privacy_blocked_count(tmp_path, now=now) == 2
+
+
 def _kb_lint_warnings(vault: Path, block: str) -> list[str]:
     _populate_minimal_vault(vault)
     config = vault / "scout-config.yaml"

@@ -150,6 +150,26 @@ def _rotate(path: Path, fd: int, max_bytes: int) -> None:
                 fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+def rotate_if_full(path: Path, *, max_bytes: int) -> None:
+    """Move the log at ``path`` to ``<name>.1.jsonl`` once it holds ``max_bytes`` or more, for a writer that
+    appends some other way than :func:`append` (and so keeps its own row format and refusals). Best-effort: a
+    missing file, a link or a non-file is left for that writer's own open to judge, and nothing is raised."""
+    try:
+        if os.lstat(path).st_size < max_bytes:
+            return
+        fd = os.open(path, _FLAGS & ~os.O_CREAT)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            _rotate(path, fd, max_bytes)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _line_start(fd: int, size: int) -> bytes:
     return b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
 
@@ -364,6 +384,7 @@ __all__ = [
     "newest_first",
     "parse_ts",
     "read",
+    "rotate_if_full",
     "rotated",
     "since",
 ]

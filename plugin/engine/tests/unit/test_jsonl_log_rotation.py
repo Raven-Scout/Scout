@@ -410,3 +410,52 @@ def test_the_runners_writer_says_once_a_run_when_the_log_cant_be_written(tmp_pat
     event("end", "fetch", "ok", "1", "0")
     lines = said.read_text().splitlines()
     assert len(lines) == 1 and "run-events.jsonl can't be written" in lines[0]
+
+
+# ----- a writer with its own row format ----------------------------------------
+
+
+def test_rotate_if_full_moves_only_a_full_plain_file(tmp_path: Path) -> None:
+    path = tmp_path / "kb-reads.jsonl"
+    jsonl_log.rotate_if_full(path, max_bytes=10)  # none there: nothing made
+    assert list(tmp_path.iterdir()) == []
+    path.write_text('{"a": 1}\n')
+    jsonl_log.rotate_if_full(path, max_bytes=100)
+    assert path.exists() and not jsonl_log.rotated(path).exists()
+    jsonl_log.rotate_if_full(path, max_bytes=5)
+    assert not path.exists() and jsonl_log.rotated(path).read_text() == '{"a": 1}\n'
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("x" * 100)
+    path.symlink_to(elsewhere)
+    jsonl_log.rotate_if_full(path, max_bytes=5)
+    assert path.is_symlink() and jsonl_log.rotated(path).read_text() == '{"a": 1}\n'
+
+
+def test_the_kb_read_log_is_capped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import read_log
+
+    monkeypatch.setattr(read_log, "MAX_BYTES", CAP)
+    log = tmp_path / ".scout-logs" / read_log.LOG_NAME
+    for i in range(60):
+        read_log.log_event(
+            tmp_path,
+            reader="autonomous",
+            command="kb read",
+            surface=None,
+            args=[str(i)],
+            returned=1,
+            denied=0,
+            private_paths=0,
+            blocked=False,
+        )
+    row = len(log.read_text().splitlines()[0]) + 1
+    assert log.stat().st_size < CAP + row and CAP <= jsonl_log.rotated(log).stat().st_size < CAP + row
+    newest = _rows(log)[-1]
+    assert newest["args_hash"] == read_log.args_hash(["59"])
+
+
+def test_the_kb_logs_move_aside_before_the_doctor_calls_them_uncapped() -> None:
+    from scout.kb import lint, read_log
+    from scout.log_retention import WARN_BYTES
+
+    assert lint.MAX_LOG_BYTES < WARN_BYTES and read_log.MAX_BYTES < WARN_BYTES
