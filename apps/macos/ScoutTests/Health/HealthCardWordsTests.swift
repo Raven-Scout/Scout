@@ -327,6 +327,13 @@ struct HealthCardWordsTests {
         #expect(raced.title == ClaudeSignIn.cannotSignInTitle && raced.action == HealthCardAction.none)
         #expect(W.isPlain(W.shown(raced)))
 
+        // An account Claude refuses: "Fix with Claude" would need the Claude it can't use.
+        let refused = [W.run(outcome: "failed", failureClass: "no_access", finished: "2026-11-16T13:00:00Z")]
+        let noAccess = HealthPlainWords.words(for: failing, context: W.context(runs: refused))
+        #expect(noAccess.title == "Your Claude account can't use Claude Code" && noAccess.action == HealthCardAction.none)
+        #expect(noAccess.line?.contains("paid Claude plan") == true)
+        #expect(W.isPlain(W.shown(noAccess)))
+
         let network = [W.run(outcome: "failed", failureClass: "network", finished: "2026-11-16T13:00:00Z")]
         let other = HealthPlainWords.words(for: failing, context: W.context(runs: network))
         #expect(other.title == "Scheduled runs keep failing")

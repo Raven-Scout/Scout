@@ -372,11 +372,16 @@ nonisolated enum RunOutcomeDisplay {
 
     /// A `runs.failing` streak whose newest failure is `auth_race`, in the run row's words: signing in again
     /// doesn't fix it, and no button (spec §6.2). The engine's own fix, which still names the token sign-in,
-    /// stays under Details. nil for any other finding.
+    /// stays under Details. The same for an account that may not use Claude Code (`no_access`), which
+    /// "Fix with Claude" can't help with: it needs Claude. nil for any other finding.
     static func raceProblem(_ finding: RunHealth.Finding, runs: [RunLedgerEntry]) -> Problem? {
         guard finding.id == "runs.failing",
               let newest = runs.filter({ $0.outcome == "failed" }).max(by: { $0.finishedAt < $1.finishedAt }),
-              DisplayName.normalized(newest.failureClass ?? "") == "authrace" else { return nil }
+              let failureClass = newest.failureClass else { return nil }
+        if DisplayName.normalized(failureClass) == "noaccess" {
+            return Problem(failureClass: failureClass, details: engineDetails(finding))
+        }
+        guard DisplayName.normalized(failureClass) == "authrace" else { return nil }
         var problem = Problem(failureClass: "auth_race")
         problem.title = ClaudeSignIn.cannotSignInTitle
         problem.details = engineDetails(finding)

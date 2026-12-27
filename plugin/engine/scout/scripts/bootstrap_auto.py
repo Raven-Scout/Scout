@@ -99,7 +99,8 @@ def detect(vault: Path) -> Plan:
         return Plan(AutoAction.UPGRADE, "scout-config.yaml present")
     return Plan(
         AutoAction.REFUSED,
-        f"{vault} is non-empty but is not a Scout vault (no scout-config.yaml or .scout-state/) — pick an empty folder",
+        f"{vault} already has files in it, and they aren't Scout's (no scout-config.yaml or .scout-state/). "
+        "Pick an empty folder",
     )
 
 

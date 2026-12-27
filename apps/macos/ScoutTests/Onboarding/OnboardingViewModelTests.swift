@@ -912,7 +912,7 @@ struct OnboardingViewModelTests {
         empty.on(tool: "scoutctl", prefix: ["schedule", "list"], stdout: "[]")
         let m = model(engineState: .managed(install, vaultBootstrapped: true), runner: empty)
         await m.runFirstBriefing()
-        #expect(m.lastError?.contains("No briefing slot") == true)
+        #expect(m.lastError?.contains("no briefing") == true)
         #expect(empty.calls(to: "scoutctl").count == 1)
 
         let failing = RuleBasedRunner()

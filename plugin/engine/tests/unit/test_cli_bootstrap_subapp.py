@@ -251,7 +251,7 @@ def test_auto_dry_run_text_mode_names_a_refusal_it_would_make(tmp_path, monkeypa
     (vault / "notes.txt").write_text("hi")
     result = runner.invoke(app, ["bootstrap", "auto", *TEXT_HEADLESS, "--dry-run"])
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert result.stdout.startswith(f"would refuse: {vault} ({vault} is non-empty but is not a Scout vault")
+    assert result.stdout.startswith(f"would refuse: {vault} ({vault} already has files in it, and they aren't Scout's")
 
 
 def test_auto_refusal_text_mode_names_vault_error_and_reason(tmp_path, monkeypatch):
@@ -274,7 +274,9 @@ def test_refusal_text_mode_omits_a_reason_that_repeats_the_error(tmp_path, monke
     result = runner.invoke(app, ["bootstrap", "auto", *TEXT_HEADLESS, *IDENTITY])
     assert result.exit_code == 2, result.stdout + result.stderr
     lines = result.stderr.splitlines()
-    assert len(lines) == 1 and lines[0].startswith(f"refused: {vault} — {vault} is non-empty but is not a Scout vault")
+    assert len(lines) == 1 and lines[0].startswith(
+        f"refused: {vault} — {vault} already has files in it, and they aren't Scout's"
+    )
 
 
 def test_auto_claude_bin_auto_resolves_via_which(tmp_path, monkeypatch):

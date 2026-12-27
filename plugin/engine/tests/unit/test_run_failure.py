@@ -83,6 +83,28 @@ def _transcript(vault: Path, *rows: dict | str, name: str = NAME, stem: str = "s
         (REJECTED, 1, "oauth_expired", False),
         ("OAuth token has expired", 1, "oauth_expired", False),
         ("Not logged in \u00b7 Please run /login", 1, "oauth_expired", False),
+        # The account itself may not use Claude Code: not a login to renew, and no retry helps.
+        ("Your account does not have access to Claude Code. Please run /login.", 1, "no_access", False),
+        (
+            "Your organization does not have access to Claude. Please login again or contact your administrator.",
+            1,
+            "no_access",
+            False,
+        ),
+        (
+            "Your organization has disabled Claude subscription access for Claude Code \u00b7 Use an Anthropic API key "
+            "instead, or ask your admin to enable access",
+            1,
+            "no_access",
+            False,
+        ),
+        (
+            "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted",
+            1,
+            "no_access",
+            False,
+        ),
+        ("A note says: Your account does not have access to Claude", 1, "unknown", False),
         # Spent or stopped on purpose.
         ("Error: Exceeded USD budget (16.6)", 1, "budget", False),
         ("budget spent, no retry: this run's attempts spent $25.00 of its $25.00 cap", 1, "budget", False),

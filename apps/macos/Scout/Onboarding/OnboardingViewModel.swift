@@ -108,6 +108,12 @@ final class OnboardingViewModel: ObservableObject {
     /// General ▸ Your name, UI audit #85). Nil writes nothing (tests).
     private let authorDefaults: UserDefaults?
 
+    /// Why Continue is off on "About you", or nil when nothing is missing.
+    var identityHint: String? {
+        guard step == .identity, !canContinue, dailyBudgetIsValid else { return nil }
+        return "Enter your name and a full email address to continue."
+    }
+
     static let briefingSlotType = "briefing"   // `SlotType.BRIEFING` in plugin/engine/scout/schedule.py
 
     init(engineState: EngineState, layout: EngineLayout, release: EngineRelease?, runner: any ProcessRunner,
@@ -528,7 +534,17 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     private func runHandoff(_ command: String) {
-        do { try handoff(command) } catch { lastError = "Could not open Terminal: \(error.localizedDescription)" }
+        do { try handoff(command) } catch { lastError = Self.handoffFailure(command, reason: error.localizedDescription) }
+    }
+
+    /// Someone who chose Don't Allow when macOS asked about Terminal can still finish: the button's command, to
+    /// paste by hand (the getting-started guide gives the same way out).
+    static func handoffFailure(_ command: String, reason: String) -> String {
+        """
+        Scout couldn't open Terminal: \(reason)
+        You can also do this step yourself. Open the Terminal app (press ⌘ and Space, type Terminal, press Return), paste this line and press Return:
+        \(command)
+        """
     }
 
     // MARK: engine
@@ -578,7 +594,7 @@ final class OnboardingViewModel: ObservableObject {
         guard let installer else {
             lastError = release == nil
                 ? "This build of Scout carries no engine (Debug build without a bundled tarball)."
-                : "Claude Code wasn't found, so the engine can't be installed. Go Back to Prerequisites to install it (or set its path in Settings ▸ Claude Code), then Retry."
+                : "Claude Code wasn't found, so the engine can't be installed. Choose Back to go to Check this Mac, install it there, then come back and choose Retry."
             return false
         }
         for s in steps { progress[s] = nil }
@@ -612,7 +628,7 @@ final class OnboardingViewModel: ObservableObject {
             failure = error.localizedDescription
         }
         guard let failure else { return }
-        appendError("Could not set the daily budget to $\(value): \(failure). Setup is otherwise complete — set it later in Settings ▸ Budget.")
+        appendError("Could not set the daily budget to $\(value): \(failure). Setup is otherwise complete. You can set it later in Settings ▸ Runs.")
     }
 
     // MARK: connectors
@@ -633,7 +649,7 @@ final class OnboardingViewModel: ObservableObject {
     /// undoes a choice the user made since.
     func detectConnectors() async {
         guard let scoutctl = engineScoutctl, let claudePath else {
-            lastError = "Connectors can't be detected without the engine and Claude Code — you can still pick them by hand."
+            lastError = "Scout can't check your tools until its engine and Claude Code are installed. You can still tick them yourself."
             return
         }
         busy = true
@@ -641,7 +657,7 @@ final class OnboardingViewModel: ObservableObject {
         guard let result = try? await runner.run(executable: scoutctl, arguments: ["connectors", "detect", "--json", "--claude-bin", claudePath.path],
                                                  environment: ["SCOUT_DATA_DIR": vaultURL.path], workingDirectory: nil),
               let parsed = ConnectorDetection.parse(result.stdout) else {
-            lastError = "Could not detect connectors — you can still pick them by hand."
+            lastError = "Scout couldn't check which tools are connected. You can still tick them yourself, or choose Check again."
             return
         }
         lastError = nil
@@ -681,13 +697,15 @@ final class OnboardingViewModel: ObservableObject {
         guard let list = try? await runner.run(executable: scoutctl, arguments: ["schedule", "list", "--json"], environment: environment, workingDirectory: nil),
               let slots = try? JSONDecoder().decode([ScheduleSlotSummary].self, from: list.stdout),
               let slot = slots.first(where: { $0.type == Self.briefingSlotType }) ?? slots.first else {
-            lastError = "No briefing slot found in the schedule."
+            lastError = "Scout's schedule has no briefing in it, so there's nothing to run yet. Open Scout and look under Schedules."
             return
         }
         do {
             let r = try await runner.run(executable: scoutctl, arguments: ["schedule", "fire-now", slot.key], environment: environment, workingDirectory: vaultURL)
             if r.exitCode == 0 {
-                briefingStatus = "Started \u{201C}\(slot.key)\u{201D}. It runs in the background; results land in your Scout folder."
+                briefingStatus = slot.type == Self.briefingSlotType
+                    ? "Your first briefing has started. It works in the background and can take a while. Open Scout: your list appears under Action Items when it's done."
+                    : "Scout's first run has started. It works in the background and can take a while. Open Scout: Today shows when it's done."
             } else {
                 lastError = "Could not start the briefing: \(Self.oneLine(r.stderr.isEmpty ? r.stdout : r.stderr))"
             }
