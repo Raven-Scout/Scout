@@ -67,19 +67,23 @@ def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
     )  # fmt: skip
     prompt, gone = "", []
     if arm.startswith("plain"):
-        prompt = PLAIN.format(vault=vault, today=TODAY.isoformat()) + (RULES if arm == "plain-rules" else "")
+        prompt = PLAIN.format(vault=vault, today=TODAY.isoformat())
     else:
         prompt = runner_prompt(vault)
-        if arm in CUTS:
-            text, gone = cut((vault / "SKILL.md").read_text(encoding="utf-8"), CUTS[arm])
+        if (part := arm.removesuffix("-rules")) in CUTS:
+            text, gone = cut((vault / "SKILL.md").read_text(encoding="utf-8"), CUTS[part])
             (vault / "SKILL.md").write_text(text, encoding="utf-8")
+    prompt += RULES if arm.endswith("-rules") else ""
     size = (vault / "SKILL.md").stat().st_size if not arm.startswith("plain") else len(prompt)
 
     bin_dir = run / "bin"
     bin_dir.mkdir()
     lib = root / "clock.so"
     if not lib.exists():
-        subprocess.run(["cc", "-shared", "-fPIC", "-O1", "-o", str(lib), str(Path(__file__).with_name("clock.c")), "-ldl"], check=True)
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", "-O1", "-o", str(lib), str(Path(__file__).with_name("clock.c")), "-ldl"],
+            check=True,
+        )
     for name, module in (("gh", "tests.eval.harness.stubs.gh"), ("connect", "tests.eval.briefing_quality.connect")):
         (bin_dir / name).write_text(WRAPPER.format(module=module), encoding="utf-8")
         (bin_dir / name).chmod(0o755)
@@ -104,7 +108,9 @@ def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
     (run / "env.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def shell(command: str) -> None:
-        done = subprocess.run(["bash", "-c", f". {run}/env.sh && {command}"], capture_output=True, text=True, env=dict(os.environ))
+        done = subprocess.run(
+            ["bash", "-c", f". {run}/env.sh && {command}"], capture_output=True, text=True, env=dict(os.environ)
+        )
         if done.returncode:
             raise RuntimeError(f"{command}: {done.stderr[-800:]}")
 
@@ -113,7 +119,9 @@ def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
             if path.name not in ("action-items", "knowledge-base", "knowledge-base.md", "meetings", "inbox.md", ".git"):
                 shutil.rmtree(path) if path.is_dir() else path.unlink()
     else:  # what run-scout.sh does before the session: the note filter, the pre-fetched data and today's file
-        shell(f"{{ hooks/kb-pre-filter.sh {MODE}; scripts/pre-session-data.sh {MODE}; scripts/materialize-daily-file.sh; }}")
+        shell(
+            f"{{ hooks/kb-pre-filter.sh {MODE}; scripts/pre-session-data.sh {MODE}; scripts/materialize-daily-file.sh; }}"
+        )
     shell("git add -A && git commit -qm start --amend --no-verify")
     (run / "started").unlink()  # the clock starts again with the session
     for log in ("calls.jsonl", "commands.log"):
@@ -128,10 +136,12 @@ def main() -> int:
     p.add_argument("arm", choices=ARMS)
     p.add_argument("rep", type=int)
     p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--model", default="", help="a label for the results: the model the session will use")
     a = p.parse_args()
     a.root.mkdir(parents=True, exist_ok=True)
     index = a.root / "served" / "runs.json"
     row = prepare(a.day, a.arm, a.rep, a.root.resolve())
+    row["model"] = a.model
     rows = json.loads(index.read_text()) if index.exists() else []
     index.write_text(json.dumps([*rows, row], indent=1, ensure_ascii=False))
     print(row["id"], a.day, a.arm, a.rep, row["instruction_bytes"], len(row["cut"]))

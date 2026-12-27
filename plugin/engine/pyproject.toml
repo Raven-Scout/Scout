@@ -71,6 +71,8 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "scout/wishlist/cli.py" = ["B008"]
 "scout/lab/cli.py" = ["B008"]
 "scout/replay/cli.py" = ["B008"]
+# Invented messages and mails, and the prompts of the briefing quality test: long lines of prose
+"tests/eval/briefing_quality/*.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"

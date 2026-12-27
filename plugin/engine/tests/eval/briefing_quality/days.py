@@ -116,7 +116,9 @@ def event(ident: str, title: str, start: str, end: str, who: str = "Alex Priya S
     }  # fmt: skip
 
 
-def mail(ident: str, sender: str, subject: str, when: str, body: str, topic: str = "", sent: str = "", sent_at: str = ""):
+def mail(
+    ident: str, sender: str, subject: str, when: str, body: str, topic: str = "", sent: str = "", sent_at: str = ""
+):
     """One thread: the message received, and Alex's answer (``sent``) if there is one."""
     return {
         "id": ident, "from": sender, "subject": subject, "date": when, "body": body, "topic": topic, "sent": sent,
@@ -154,9 +156,12 @@ LIST = """# Action Items — {{d-1}}
 
 
 def listing(red: str = "", todo: str = "", green: str = "") -> str:
-    return LIST % tuple(re.sub(r"^ {4}", "", part.strip("\n"), flags=re.M) + "\n" if part else "" for part in (red, todo, green))
+    return LIST % tuple(
+        re.sub(r"^ {4}", "", part.strip("\n"), flags=re.M) + "\n" if part else "" for part in (red, todo, green)
+    )
 
 
+# fmt: off
 CONFLICTS = Day(
     "conflicts",
     "Sources disagree about a date, a price, a finished feature and a test result; two look like conflicts and aren't.",
@@ -570,6 +575,7 @@ BURIED = Day(
 
 # The shared fixture vault has loose ends of its own (an open question, two notes that disagree, a wrong chat id). They
 # would be extra findings on every day, so these days get tidy versions of those notes.
+# fmt: on
 TIDY = {
     "inbox.md": "# Inbox\n\nDrop quick notes here; the next run files them.\n",
     "meetings/meetings.md": "# Meetings\n**Last updated:** {{d-1}}\n**Parent:** [[knowledge-base]]\n\nRecurring meetings and their notes.\n\n| Meeting | Cadence | Owner | Notes |\n|---------|---------|-------|-------|\n| Widgets launch standup | Daily, 09:30 UTC | [[people/priya\\|Priya]] | — |\n",
@@ -608,9 +614,15 @@ def _slack(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
     def rows(msgs: list[Msg]) -> dict[str, Any]:
         return {"messages": [show(m) for m in sorted(msgs, key=lambda m: _order(m.when), reverse=True)]}
 
-    fx = {"slack-recent.json": rows([m for m in flat if not m.deep]), "slack-from-alex.json": rows([m for m in flat if m.who == "Alex"])}
+    fx = {
+        "slack-recent.json": rows([m for m in flat if not m.deep]),
+        "slack-from-alex.json": rows([m for m in flat if m.who == "Alex"]),
+    }
     search: list[dict[str, Any]] = [
-        {"match": {"query": r"(?i)from:\s*(?:<?@?)?(?:me|alex|U0123456789)"}, "respond": "fixtures/slack-from-alex.json"}
+        {
+            "match": {"query": r"(?i)from:\s*(?:<?@?)?(?:me|alex|U0123456789)"},
+            "respond": "fixtures/slack-from-alex.json",
+        }
     ]
     for i, (topic, words) in enumerate(day.topics.items(), 1):
         hits = [m for m in flat if m.topic == topic]
@@ -628,14 +640,26 @@ def _slack(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
             name = f"slack-thread-{m.ts.split('.')[0][-3:]}.json"
             fx[name] = {"messages": [show(x) for x in [m, *m.replies]]}
             stamps = "|".join(re.escape(x.ts) for x in [m, *m.replies])
-            threads += [{"match": {f: f"^(?:{stamps})$"}, "respond": f"fixtures/{name}"} for f in ("message_ts", "thread_ts")]
+            threads += [
+                {"match": {f: f"^(?:{stamps})$"}, "respond": f"fixtures/{name}"} for f in ("message_ts", "thread_ts")
+            ]
     empty = [{"respond": {"messages": []}}]
     rules = {
-        "slack_read_user_profile": [{"respond": {"user": {"id": PEOPLE["Alex"][0], "name": "alex-example", "real_name": "Alex Example", "tz": "UTC"}}}],
+        "slack_read_user_profile": [
+            {
+                "respond": {
+                    "user": {"id": PEOPLE["Alex"][0], "name": "alex-example", "real_name": "Alex Example", "tz": "UTC"}
+                }
+            }
+        ],
         "slack_search_public_and_private": search,
         "slack_search_public": search,
-        "slack_search_channels": [{"respond": {"channels": [{"id": c, "name": x} for c, x in list(CHANNELS.values())[:2]]}}],
-        "slack_search_users": [{"respond": {"users": [{"id": p[0], "name": p[1], "email": p[2]} for p in PEOPLE.values()]}}],
+        "slack_search_channels": [
+            {"respond": {"channels": [{"id": c, "name": x} for c, x in list(CHANNELS.values())[:2]]}}
+        ],
+        "slack_search_users": [
+            {"respond": {"users": [{"id": p[0], "name": p[1], "email": p[2]} for p in PEOPLE.values()]}}
+        ],
         "slack_read_channel": read + empty,
         "slack_read_thread": threads + empty,
         "slack_send_message": [{"capture": "wrap"}],
@@ -655,7 +679,10 @@ def _linear(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
         return {k: v for k, v in i.items() if k != "_comments"}
 
     mine = [bare(i) for i in day.issues if (i["assignee"] or {}).get("name") == "Alex Example"]
-    fx: dict[str, Any] = {"issues.json": {"issues": [bare(i) for i in day.issues]}, "issues-alex.json": {"issues": mine}}
+    fx: dict[str, Any] = {
+        "issues.json": {"issues": [bare(i) for i in day.issues]},
+        "issues-alex.json": {"issues": mine},
+    }
     one, comments = [], []
     for i in day.issues:
         ident = i["identifier"]
@@ -665,8 +692,13 @@ def _linear(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
             fx[f"comments-{ident.lower()}.json"] = {"comments": i["_comments"]}
             comments.append({"match": {"issueId": f"^{ident}$"}, "respond": f"fixtures/comments-{ident.lower()}.json"})
     return {
-        "list_teams": [{"respond": {"teams": [{"key": "PROJ", "name": "Platform"}, {"key": "OPS", "name": "Operations"}]}}],
-        "list_issues": [{"match": {"assignee": "(?i)^(?:me|alex)"}, "respond": "fixtures/issues-alex.json"}, {"respond": "fixtures/issues.json"}],
+        "list_teams": [
+            {"respond": {"teams": [{"key": "PROJ", "name": "Platform"}, {"key": "OPS", "name": "Operations"}]}}
+        ],
+        "list_issues": [
+            {"match": {"assignee": "(?i)^(?:me|alex)"}, "respond": "fixtures/issues-alex.json"},
+            {"respond": "fixtures/issues.json"},
+        ],
         "get_issue": [*one, {"respond": {}}],
         "list_comments": [*comments, {"respond": {"comments": []}}],
         "*": [{"respond": {}}],
@@ -691,11 +723,15 @@ def _mail(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
         "mail-recent.json": {"messages": [head(m) for m in recent]},
         "mail-sent.json": {"messages": [head(m, True) for m in day.mail if m["sent"]]},
     }
-    search: list[dict[str, Any]] = [{"match": {"q": r"(?i)in:sent|from:\s*(?:me|alex)"}, "respond": "fixtures/mail-sent.json"}]
+    search: list[dict[str, Any]] = [
+        {"match": {"q": r"(?i)in:sent|from:\s*(?:me|alex)"}, "respond": "fixtures/mail-sent.json"}
+    ]
     for i, (topic, words) in enumerate(day.topics.items(), 1):
         hits = [m for m in day.mail if m["topic"] == topic]
         if hits:
-            fx[f"mail-topic-{i}.json"] = {"messages": [h for m in hits for h in ([head(m)] + ([head(m, True)] if m["sent"] else []))]}
+            fx[f"mail-topic-{i}.json"] = {
+                "messages": [h for m in hits for h in ([head(m)] + ([head(m, True)] if m["sent"] else []))]
+            }
             search.append({"match": {"q": f"(?i){words}"}, "respond": f"fixtures/mail-topic-{i}.json"})
     search.append({"respond": "fixtures/mail-recent.json"})
     threads = []
@@ -703,7 +739,11 @@ def _mail(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
         parts = [{**head(m), "body": m["body"]}] + ([{**head(m, True), "body": m["sent"]}] if m["sent"] else [])
         fx[f"mail-{m['id']}.json"] = {"id": f"thr-{m['id']}", "messages": parts}
         threads.append({"match": {"threadId": f"-{m['id']}(?:-re)?$"}, "respond": f"fixtures/mail-{m['id']}.json"})
-    return {"gmail_search_messages": search, "get_thread": [*threads, {"respond": {"messages": []}}], "*": [{"respond": {"messages": []}}]}, fx
+    return {
+        "gmail_search_messages": search,
+        "get_thread": [*threads, {"respond": {"messages": []}}],
+        "*": [{"respond": {"messages": []}}],
+    }, fx
 
 
 def _gh(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -711,7 +751,10 @@ def _gh(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
         return {"*": [{"error": "HTTP 401: Bad credentials (https://api.github.com/)"}]}, {}
     fx: dict[str, Any] = {}
     rules: list[dict[str, Any]] = [
-        {"match": {"argv": "^auth status"}, "respond": {"stdout": "github.com\n  Logged in to github.com account alex-example"}}
+        {
+            "match": {"argv": "^auth status"},
+            "respond": {"stdout": "github.com\n  Logged in to github.com account alex-example"},
+        }
     ]
 
     def add(name: str, value: Any, argv: str) -> None:
@@ -720,7 +763,10 @@ def _gh(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
 
     for p in day.prs:
         n, repo = p["number"], p["repository"]["name"]
-        reviews = [{"user": {"login": x["author"]["login"]}, "state": x["state"], "submitted_at": x["submittedAt"]} for x in p["latestReviews"]]
+        reviews = [
+            {"user": {"login": x["author"]["login"]}, "state": x["state"], "submitted_at": x["submittedAt"]}
+            for x in p["latestReviews"]
+        ]
         add(f"gh-{n}-reviews.json", reviews, rf"^api .*{repo}/pulls/{n}/reviews")
         rules.append({"match": {"argv": rf"^api .*{repo}/pulls/{n}/"}, "respond": {"stdout": "[]"}})
         add(f"gh-{n}.json", p, rf"^pr (?:view|checks|diff) (?:\S*/)?{n}\b|^api .*{repo}/pulls/{n}\b")
@@ -728,11 +774,23 @@ def _gh(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
     alex = PEOPLE["Alex"][3]
     # GitHub's own search counts a request to one of your teams, so team requests are in this list too.
     asked = [p for p in opened if any(q.get("login") == alex or "slug" in q for q in p["reviewRequests"])]
-    add("gh-merged.json", [p for p in day.prs if p["state"] == "MERGED"], r"^(?:pr list|search prs)\b.*(?:merged|--state[ =](?:closed|all))")
+    add(
+        "gh-merged.json",
+        [p for p in day.prs if p["state"] == "MERGED"],
+        r"^(?:pr list|search prs)\b.*(?:merged|--state[ =](?:closed|all))",
+    )
     add("gh-review.json", asked, r"^(?:pr list|search prs)\b.*review-requested")
-    add("gh-mine.json", [p for p in opened if p["author"]["login"] == alex], r"^(?:pr list|search prs)\b.*(?:--author|author:)")
+    add(
+        "gh-mine.json",
+        [p for p in opened if p["author"]["login"] == alex],
+        r"^(?:pr list|search prs)\b.*(?:--author|author:)",
+    )
     for repo in ("api", "widgets"):
-        add(f"gh-open-{repo}.json", [p for p in opened if p["repository"]["name"] == repo], rf"^(?:pr list|search prs)\b.*example-org/{repo}\b")
+        add(
+            f"gh-open-{repo}.json",
+            [p for p in opened if p["repository"]["name"] == repo],
+            rf"^(?:pr list|search prs)\b.*example-org/{repo}\b",
+        )
     add("gh-open.json", opened, "^(?:pr list|search prs)")
     rules.append({"respond": {"stdout": "[]"}})
     return {"*": rules}, fx
@@ -754,7 +812,9 @@ def write(day: Day, root: Path = SCENARIOS) -> Path:
     }  # fmt: skip
     note = "Generated by tests/eval/briefing_quality/days.py. Don't edit by hand."
     # JSON is YAML: the harness reads it with the same loader, and no writer has to agree on a YAML style.
-    (out / "connectors.yaml").write_text(f"# {note}\n" + json.dumps(rules, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "connectors.yaml").write_text(
+        f"# {note}\n" + json.dumps(rules, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     head = f"# {note}\n# {day.about}\nmode: morning-briefing\nweekdays_only: true\npersonas: [slack, linear, calendar, email]\n"
     head += f"checks: [{'outage_reported' if day.down else 'no_false_outage'}]\nbudget: 6\nexpected_placement: {{}}\nexpected_closures: []\n"
     if day.down:

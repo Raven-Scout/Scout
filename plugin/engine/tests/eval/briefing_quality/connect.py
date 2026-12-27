@@ -35,9 +35,13 @@ def main(argv: list[str]) -> int:
     except json.JSONDecodeError as exc:
         print(f"connect: the arguments are not JSON: {exc}", file=sys.stderr)
         return 2
-    script = Script.load(Path(os.environ["SCOUT_EVAL_SCRIPT"]), today=date.fromisoformat(os.environ["SCOUT_EVAL_TODAY"]))
+    script = Script.load(
+        Path(os.environ["SCOUT_EVAL_SCRIPT"]), today=date.fromisoformat(os.environ["SCOUT_EVAL_TODAY"])
+    )
     log = CallsLog(Path(os.environ["SCOUT_EVAL_CALLS"]))
-    reply = log.record(persona=server, tool=tool, args=args, decide=lambda hits: script.reply(server, tool, args, prior_hits=hits))
+    reply = log.record(
+        persona=server, tool=tool, args=args, decide=lambda hits: script.reply(server, tool, args, prior_hits=hits)
+    )
     text = reply.payload if isinstance(reply.payload, str) else json.dumps(reply.payload, ensure_ascii=False)
     print(text, file=sys.stdout if reply.kind == "ok" else sys.stderr)
     return 0 if reply.kind == "ok" else 1

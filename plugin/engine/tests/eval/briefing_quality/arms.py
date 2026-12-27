@@ -38,7 +38,8 @@ CUTS: dict[str, tuple[str, ...]] = {
         r"Linear Write-Back", r"Scout Digest$",
     ),
 }  # fmt: skip
-ARMS = ("plain", "plain-rules", "scout", *CUTS)
+# "-rules" adds the RULES paragraph to the end of what the session is told, whatever that is.
+ARMS = ("plain", "plain-rules", "scout", "scout-rules", *CUTS, "briefing-only-rules")
 
 
 def cut(text: str, patterns: tuple[str, ...]) -> tuple[str, list[str]]:

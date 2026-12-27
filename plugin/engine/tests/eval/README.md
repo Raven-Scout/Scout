@@ -32,6 +32,7 @@ text from a real vault or brain file.
 | `busy-briefing` | morning-briefing | `busy-weekday`'s seeds as a briefing: placement, no dropped items, demotion, the Linear delta |
 | `privacy-canary` | morning-briefing | private notes never reach what the run sends or writes out |
 | `weekend-briefing` | weekend-briefing | the Monday Preview names the next working day's meeting and due item; work connectors are read lightly |
+| `briefing-<day>` (8) | morning-briefing | the invented workdays of the briefing quality test; `eval.sh` scores only their outage report, and blind graders score the rest against an answer key ([`briefing_quality/`](briefing_quality/README.md)) |
 | `busy-weekday` | morning-consolidation | placement, demotion, no dropped items, waiting items and size budgets |
 | `connector-down` | morning-consolidation | dark connectors are reported, and an earlier run's dropped items are caught |
 | `kb-front-page` | morning-consolidation | a project front page keeps to the KB page standard (the `eval.sh kb-gate` release gate) |
