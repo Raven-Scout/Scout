@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -191,6 +192,8 @@ def test_the_git_folder_itself_is_never_copied(vault: Path, tmp_path: Path) -> N
         (".obsidian/plugins/sync/data.json", backup.LOCAL_SETTINGS),
         ("projects/app/.git", backup.NESTED_GIT),
         ("knowledge-base/lab/a/experiments/b/checkpoints", backup.CHECKPOINTS),
+        ("knowledge-base/lab/a/experiments/b/.tmp", backup.SKIP),
+        ("knowledge-base/lab/a/experiments/b/notes.md", None),
         (".scout-cache", backup.SKIP),
         (".scout-logs/.scout-session.lock", backup.SKIP),
         (".scout-state/run-queue.json", backup.SKIP),
@@ -643,6 +646,12 @@ def test_a_last_step_that_fails_says_the_notes_are_there(
     assert (Path.home() / "Scout/inbox.md").exists()
 
 
+def test_with_no_file_named_it_goes_in_the_home_folder(vault: Path) -> None:
+    result = runner.invoke(cli.app, ["backup", "create", "--vault", str(vault)])
+    assert result.exit_code == 0, result.output
+    assert len(list(Path.home().glob("scout-backup-*.tar.gz"))) == 1
+
+
 def test_create_says_what_the_file_is_and_what_is_not_in_it(vault: Path, tmp_path: Path) -> None:
     file = tmp_path / "mine.tar.gz"
     result = runner.invoke(cli.app, ["backup", "create", str(file), "--vault", str(vault)])
@@ -669,3 +678,233 @@ def test_settings_that_name_the_old_computer_are_listed(vault: Path) -> None:
     (vault / "connectors.custom.yaml").write_text("probe: /Users/alex-old/bin/tool\n")
     (vault / ".scout-state/schedule.yaml").write_text("x: /Users/alex-older/bin\n")
     assert backup.old_paths(vault, manifest) == ["connectors.custom.yaml"]
+
+
+# ----- when something is in the way ---------------------------------------
+
+
+def _os_error(code: int = errno.EIO) -> Callable[..., Any]:
+    def fail(*_args: Any, **_kw: Any) -> Any:
+        raise OSError(code, os.strerror(code))
+
+    return fail
+
+
+def test_git_that_cannot_run_or_list_stops_the_backup(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(backup.subprocess, "run", _os_error(errno.ENOENT))
+        with pytest.raises(BackupError, match=r"git couldn't be run.*--without-history"):
+            _make(vault)
+    real = backup._git_command
+
+    def broken(repo: Path, args: tuple[str, ...]) -> tuple[list[str], dict[str, str]]:
+        argv, env = real(repo, args)
+        return (["false"] if args[0] == "rev-list" else argv), env
+
+    monkeypatch.setattr(backup, "_git_command", broken)
+    with pytest.raises(BackupError, match="couldn't list the history"):
+        _make(vault)
+    assert not (vault.parent / "b.tar.gz").exists()
+
+
+def test_a_shallow_clone_is_refused(vault: Path, tmp_path: Path) -> None:
+    _git(vault, "commit", "-q", "-am", "second")
+    _git(tmp_path, "clone", "-q", "--depth", "1", vault.as_uri(), str(tmp_path / "shallow"))
+    with pytest.raises(BackupError, match="shallow clone"):
+        _make(tmp_path / "shallow")
+
+
+def test_an_ignore_list_it_cannot_read_stops_it_and_none_is_fine(vault: Path) -> None:
+    (vault / ".git/info/exclude").unlink(missing_ok=True)
+    assert backup._exclude(vault) == ""
+    (vault / ".git/info/exclude").mkdir(parents=True)
+    with pytest.raises(BackupError, match="can't read .git/info/exclude"):
+        _make(vault)
+
+
+def test_a_folder_it_cannot_read_stops_it(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backup.os, "scandir", _os_error(errno.EACCES))
+    with pytest.raises(BackupError, match="can't read the folder"):
+        backup._walk(vault, None)
+
+
+def test_what_goes_away_while_it_reads_is_passed_over(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (vault / "link.md").symlink_to("inbox.md")
+    with monkeypatch.context() as m:
+        m.setattr(backup, "_link_target", _os_error(errno.ENOENT))
+        assert "link.md" not in backup._walk(vault, None).links
+    real = backup._walk
+
+    def walk(root: Path, secrets: str | None) -> backup.Found:
+        found = real(root, secrets)
+        found.files.append("gone.md")
+        os.mkfifo(root / "pipe.md")
+        found.files.append("pipe.md")  # a file when it was listed
+        return found
+
+    monkeypatch.setattr(backup, "_walk", walk)
+    made = backup.create(vault, vault.parent / "b.tar.gz")
+    assert "inbox.md" in made.manifest["files"]
+    assert not {"gone.md", "pipe.md"} & made.manifest["files"].keys()
+    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(backup.os, "scandir", _os_error(errno.ENOENT))
+        assert backup._walk(vault, None).files == []
+
+
+def test_a_pipe_is_named_not_read(vault: Path) -> None:
+    os.mkfifo(vault / "pipe")
+    made = backup.create(vault, vault.parent / "b.tar.gz")
+    assert {"path": "pipe", "why": backup.SPECIAL} in made.manifest["left_out"]
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_a_file_made_there_meanwhile_is_kept(vault: Path, monkeypatch: pytest.MonkeyPatch, hard_links: bool) -> None:
+    file, real = vault.parent / "b.tar.gz", backup.check
+
+    def check(made: Path) -> dict[str, Any]:
+        file.write_text("mine")
+        return real(made)
+
+    monkeypatch.setattr(backup, "check", check)
+    if not hard_links:
+        monkeypatch.setattr(backup.os, "link", _os_error(errno.EPERM))
+    with pytest.raises(BackupError, match="never replaces a file"):
+        backup.create(vault, file)
+    assert file.read_text() == "mine"
+
+
+def test_a_disk_without_hard_links_gets_its_backup(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backup.os, "link", _os_error(errno.EPERM))
+    assert backup.check(_make(vault))["files"]
+
+
+def test_a_disk_error_is_told_in_words(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(BackupError, match="there is no folder"):
+        backup.create(vault, tmp_path / "nowhere" / "b.tar.gz")
+    for act in (backup.check, lambda file: backup.restore(file, tmp_path / "Scout")):
+        with pytest.raises(BackupError, match="there is no file"):
+            act(tmp_path / "none.tar.gz")
+    file = _make(vault)
+    monkeypatch.setattr(backup.tempfile, "TemporaryDirectory", _os_error(errno.ENOSPC))
+    with pytest.raises(BackupError, match="couldn't write the backup: No space"):
+        _make(vault, "c.tar.gz")
+    with pytest.raises(BackupError, match="couldn't check"):
+        backup.check(file)
+    with pytest.raises(BackupError, match="was not made"):
+        backup.restore(file, tmp_path / "Scout")
+    assert not (tmp_path / "Scout").exists()
+
+
+def test_a_list_that_makes_no_sense_is_refused(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = _make(vault)
+    _refused(_rebuild(file, lambda _, m: m.update(links=[])), tmp_path, "makes no sense")
+    _refused(_rebuild(file, lambda _, m: m.update(format="photos")), tmp_path, "is not a Scout backup")
+    _refused(_rebuild(file, lambda _, m: m["history"].update(branch="refs/tags/x")), tmp_path, "names no branch")
+    _refused(_rebuild(file, lambda _, m: m["history"].update(commit="0" * 40)), tmp_path, "isn't the one")
+    monkeypatch.setattr(backup, "MAX_MANIFEST_BYTES", 10)
+    _refused(file, tmp_path, "too big")
+
+
+def _archive(file: Path, members: list[tuple[str, bytes]]) -> Path:
+    with tarfile.open(file, "w:gz") as tar:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return file
+
+
+def test_an_archive_with_no_list_or_more_after_it_is_refused(tmp_path: Path) -> None:
+    _refused(_archive(tmp_path / "a.tar.gz", [("vault/x", b"x")]), tmp_path, "no list of its files")
+    after = [("manifest.json", b"{}"), ("vault/x", b"x")]
+    _refused(_archive(tmp_path / "b.tar.gz", after), tmp_path, "after its end")
+
+
+def test_names_the_new_disk_cannot_tell_apart_are_refused(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file, real = _make(vault), os.open
+
+    def same(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        if flags & os.O_EXCL and str(path).endswith("inbox.md"):
+            raise FileExistsError(errno.EEXIST, "exists")
+        return real(path, flags, *args, **kw)
+
+    monkeypatch.setattr(backup.os, "open", same)
+    with pytest.raises(BackupError, match="can't tell apart"):
+        backup.restore(file, tmp_path / "Scout")
+    assert not (tmp_path / "Scout").exists()
+
+
+def test_what_the_owner_set_on_the_old_computer_is_listed(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout import claude_auth
+    from scout.kb import hook_paths
+
+    class Store:
+        def exists(self) -> bool:
+            return True
+
+    home = tmp_path / "home"
+    owner = engine_pointer.state_dir(home)
+    owner.mkdir(parents=True)
+    for name in (hook_paths.RUN_LIMITS_NAME, hook_paths.PROVIDER_CONSENT_NAME):
+        (owner / name).write_text("{}")
+    (vault / "scout-config.yaml").write_text("connectors: [\n")  # doesn't load: no tools named, and no crash
+    (vault / ".scout-state/schedule.yaml").write_text("slots: [\n")
+    monkeypatch.setattr(claude_auth, "default_store", lambda _home: Store())
+    again = backup.sign_ins(vault, home=home, env={})
+    assert again["ids"] == ["claude", "claude-token", "limits", "consent"] and again["runtimes"] == []
+
+
+def test_the_commands_say_what_they_left_and_what_to_look_at(
+    vault: Path, tmp_path: Path, cron: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup.platform, "system", lambda: "Linux")
+    _git(vault, "remote", "add", "origin", "https://alex:pw@example.com/notes.git")
+    (vault / "connectors.custom.yaml").write_text(f"probe: {vault}/tool\n")
+    for n in range(22):
+        (vault / f"k{n}.pem").write_text("x")
+    for n in range(12):
+        (vault / f"token-{n}.json").write_text("{}")
+    file = tmp_path / "b.tar.gz"
+    both = ["backup", "create", str(file), "--vault", str(vault), "--without-history", "--keys-in-history"]
+    assert runner.invoke(cli.app, both).exit_code == 2
+    made = runner.invoke(cli.app, ["backup", "create", str(file), "--vault", str(vault)])
+    assert made.exit_code == 0, made.output
+    assert "token-0.json" in made.output and "and 2 more" in made.output  # 12 named, 10 shown
+    assert "and 3 more" in made.output  # 22 and .mcp.json, 20 shown
+    plain = ["backup", "create", str(tmp_path / "c.tar.gz"), "--vault", str(vault), "--without-history"]
+    assert "Without the notes' git history" in runner.invoke(cli.app, plain).output
+
+    vault.rename(tmp_path / "gone")
+    said = runner.invoke(cli.app, ["backup", "restore", str(file), "--no-jobs"]).output
+    assert "had a remote (origin)" in said and "pw@" not in said
+    assert "still name a folder of the old computer" in said and "connectors.custom.yaml" in said
+
+
+def test_restore_stops_before_it_starts_when_it_cannot_finish(installed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wrong = runner.invoke(cli.app, ["backup", "restore", str(installed), "--managed-by", "no such one"])
+    assert wrong.exit_code == 2
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr("shutil.which", lambda *_a, **_kw: None)
+    result = runner.invoke(cli.app, ["backup", "restore", str(installed)])
+    assert result.exit_code == 1 and "--no-jobs" in result.output
+    assert not (Path.home() / "Scout").exists()
+
+
+def test_a_health_check_that_finds_something_fails_the_restore(
+    installed: Path, cron: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = bootstrap.upgrade
+
+    def upgrade(cfg: Any) -> Any:
+        result = real(cfg)
+        result.doctor.errors.append("a made-up fault")
+        return result
+
+    monkeypatch.setattr(bootstrap, "upgrade", upgrade)
+    result = runner.invoke(cli.app, ["backup", "restore", str(installed)])
+    assert result.exit_code == 1 and "a made-up fault" in result.output
