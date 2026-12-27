@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from scout import custom_connectors as cc
 from scout.cli import app
+from scout.sandbox import broker
 from scout.scripts import connector_connect, connector_ready_made
 from scout.scripts import connector_draft as cd
 from scout.scripts import connector_uncovered as cu
@@ -43,6 +44,11 @@ DOCUMENTED_READ_TOOLS = {
     "get_granted_scopes",
     "read_resource",
 }
+
+
+@pytest.fixture(autouse=True)
+def _the_owner(monkeypatch):
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: None)
 
 
 @pytest.fixture
@@ -209,8 +215,27 @@ def test_renamed_tools_fall_back_to_a_draft_by_claude(vault):
         ],
         "summary": [],
     }
-    out = _draft(vault, Account(absent=MAIN_TOOLS, draft=drafted))
+    account = Account(absent=MAIN_TOOLS, draft=drafted)
+    out = _draft(vault, account)
     assert (out["status"], out["source"], _keys(out)) == ("drafted", "claude", ["outlook"])
+    # Whoever wrote the definition, sessions still can't send mail through this server.
+    assert out["definitions"][0]["restrict_tools"] is True
+    assert _connect(vault, account)["status"] == "added"
+    assert cc.tool_gate(vault) == {"claude_ai_Microsoft_365": {T + "search_mail"}}
+
+
+def test_a_draft_for_any_other_server_is_not_restricted(vault):
+    out = _draft(vault, Account(draft={"definitions": [CRM], "summary": []}), server=OTHER)
+    assert "restrict_tools" not in out["definitions"][0]
+
+
+def test_an_account_without_the_rest_never_gets_a_second_draft_of_what_it_has(vault):
+    personal = Account(absent=["chat_message_search"])
+    assert _connect(vault, personal)["status"] == "added"
+    before = (vault / cc.CUSTOM_FILE).read_text()
+    out = _connect(vault, personal)  # only Teams is left, and this account has none
+    assert (out["status"], [s["key"] for s in out["skipped"]]) == ("unchanged", ["teams"])
+    assert (vault / cc.CUSTOM_FILE).read_text() == before
 
 
 def _own_outlook(vault, **extra):
@@ -334,9 +359,9 @@ def test_connect_reports_a_running_session_and_a_waiting_review(vault, monkeypat
 
 def test_a_scheduled_run_and_a_missing_vault_are_refused(vault, tmp_path, monkeypatch):
     account = Account()
-    monkeypatch.setattr(connector_connect, "is_scheduled", lambda env: True)
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: "this is a scheduled run")
     assert _connect(vault, account)["status"] == "error"
-    monkeypatch.setattr(connector_connect, "is_scheduled", lambda env: False)
+    monkeypatch.setattr(broker, "scheduled_caller", lambda env, vault: None)
     assert _connect(tmp_path / "nowhere", account)["status"] == "error"
     assert account.argvs == []
 

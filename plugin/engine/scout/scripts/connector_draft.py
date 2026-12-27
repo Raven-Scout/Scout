@@ -559,6 +559,26 @@ def _out(status: str, server_name: str, **fields: Any) -> dict[str, Any]:
     }
 
 
+def _named_by(server_name: str, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """The custom connectors (as written, valid or not) that name this server."""
+    want = _normalize(server_name)
+    return [
+        body
+        for body in raw.values()
+        if isinstance(body, dict) and isinstance(body.get("server"), str) and _normalize(body["server"]) == want
+    ]
+
+
+def _restricts(server_name: str, raw: dict[str, Any]) -> bool:
+    """Whether definitions for this server get ``restrict_tools``: its ready-made file asks for it, and
+    no connector already reads the server without it. The restriction covers the whole server, so it
+    would cut off tools that connector uses."""
+    ready = connector_ready_made.for_server(server_name)
+    if ready is None or not ready.restrict_tools:
+        return False
+    return all(body.get("restrict_tools") is True for body in _named_by(server_name, raw))
+
+
 def _ready_made_draft(
     server_name: str,
     *,
@@ -575,7 +595,9 @@ def _ready_made_draft(
     Each connector gets its own check session, side by side: it looks the tools up
     and calls the main one. A tool that isn't there is left out, a connector whose
     main tool isn't there or doesn't answer goes to ``skipped``. When every main
-    tool is gone the shipped names are out of date, so the answer is None.
+    tool is gone and Scout reads nothing from this server yet, the shipped names
+    are out of date, so the answer is None. When Scout already reads part of it,
+    the account just lacks the rest: a draft would only repeat what is there.
     """
     ready = connector_ready_made.for_server(server_name)
     if ready is None:
@@ -600,15 +622,7 @@ def _ready_made_draft(
         with ThreadPoolExecutor(max_workers=len(left)) as pool:
             results = list(pool.map(check, left))
 
-    # A restriction covers the whole server, so adding one beside a connector that
-    # has none would cut off tools that connector already uses.
-    unrestricted = any(
-        isinstance(body, dict)
-        and isinstance(body.get("server"), str)
-        and _normalize(body["server"]) == _normalize(server_name)
-        and body.get("restrict_tools") is not True
-        for body in raw.values()
-    )
+    restrict = _restricts(server_name, raw)
     keys = taken | cc.reserved_keys(plugin_root)
     definitions: list[dict[str, Any]] = []
     summary: list[dict[str, str]] = []
@@ -626,7 +640,7 @@ def _ready_made_draft(
             continue
         definition = connector_ready_made.without_tools(c.definition, missing)
         definition["key"] = connector_ready_made.free_key(c.key, keys)
-        if unrestricted:
+        if not restrict:
             definition.pop("restrict_tools", None)
         keys.add(definition["key"])
         definitions.append(definition)
@@ -636,6 +650,8 @@ def _ready_made_draft(
             "drafted", server_name, definitions=definitions, summary=summary, source="ready_made", skipped=skipped
         )
     if not errors:
+        if _named_by(server_name, raw):
+            return _out("already_read", server_name, source="ready_made", skipped=skipped)
         return None
     status = "timeout" if all(res is None for res in results) else "needs_auth"
     return _out(status, server_name, message=errors[0], source="ready_made", skipped=skipped)
@@ -707,6 +723,8 @@ def draft(
             if not result or not result.get("ok"):
                 reason = (result or {}).get("error") or (_error_text(res) if res is not None else "the check timed out")
                 return _out("needs_auth", server_name, message=str(reason))
+        if _restricts(server_name, raw):
+            defs = [{**d, "restrict_tools": True} for d in defs]
         keys = {d["key"] for d in defs}
         summary = [
             {"key": s["key"], "scans": str(s.get("scans", "")), "looks_up": str(s.get("looks_up", ""))}

@@ -1,7 +1,8 @@
 """One step from "connected to Claude" to "Scout reads it": `connectors custom connect` (#321).
 
 Drafts (or takes the ready-made definitions) and adds the result, for a caller that
-offers a tool as a single button. The draft's own gate still applies: only tools
+offers a tool as a single button. Claude may have written the definitions, so show
+the owner a ``dry_run`` first. The draft's own gate still applies: only tools
 that read, each checked as in ``connector_draft``.
 """
 
@@ -12,7 +13,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from scout.kb.reader import is_scheduled
+from scout.sandbox import broker
 from scout.scripts import connector_draft, connector_uncovered
 from scout.scripts import custom_connector_ops as ops
 
@@ -100,8 +101,8 @@ def _connect(
     runner: connector_draft.ClaudeRunner | None,
     env: Mapping[str, str],
 ) -> dict[str, Any]:
-    if is_scheduled(env):
-        return _out("error", server_name, message="a scheduled run may not add a tool for Scout to read")
+    if why := broker.scheduled_caller(broker.owner_env(env), vault):
+        return _out("error", server_name, message=f"refused: {why}. Only the owner may add a tool this way.")
     if (missing := ops._no_vault(vault)) is not None:
         return _out("error", server_name, message=missing.message)
     # A server with ready-made definitions can be read in part; the draft sorts that out.
@@ -111,6 +112,8 @@ def _connect(
     draft = connector_draft.draft(
         server_name, plugin_root=plugin_root, vault=vault, claude_bin=claude_bin, timeout=timeout, runner=runner
     )
+    if draft["status"] == "already_read":
+        return _out("unchanged", server_name, draft, message="Scout already reads what this account offers.")
     if draft["status"] != "drafted":
         return _out(draft["status"], server_name, draft)
     if only:

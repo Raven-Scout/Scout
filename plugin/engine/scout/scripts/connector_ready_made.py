@@ -43,6 +43,7 @@ class ReadyConnector:
 class ReadyMade:
     name: str
     connectors: tuple[ReadyConnector, ...]
+    restrict_tools: bool = False  # sessions get only the listed tools, whoever wrote the definition
 
 
 def for_server(server_name: str, *, directory: Path = READY_MADE_DIR) -> ReadyMade | None:
@@ -53,7 +54,8 @@ def for_server(server_name: str, *, directory: Path = READY_MADE_DIR) -> ReadyMa
         if want in {_normalize(s) for s in raw["servers"]}:
             slug = server_slug(server_name)
             restrict = raw.get("restrict_tools") is True
-            return ReadyMade(raw["name"], tuple(_build(c, slug, restrict) for c in raw["connectors"]))
+            built = tuple(_build(c, slug, restrict) for c in raw["connectors"])
+            return ReadyMade(raw["name"], built, restrict)
     return None
 
 
