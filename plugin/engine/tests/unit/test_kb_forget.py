@@ -170,7 +170,7 @@ def test_the_report_lists_every_place_and_writes_nothing(vault: Path) -> None:
     assert lines[DEMO] == [4, 5, 7, 13, 14, 15]
     assert lines[LOG] == [1]
     assert [(f.path, f.possible) for f in out.possible] == [(DEMO, [16])]
-    assert set(out.person.exact) == {"SamRivera", "sam@example.org", "U0SAMSAM12"}
+    assert set(out.person.exact) == {"sam@example.org", "U0SAMSAM12"} and out.person.joined == ("SamRivera",)
     assert (files(vault), (vault / LOG).read_bytes(), git(vault, "rev-parse", "HEAD")) == before
     shown = "\n".join(out.lines())
     assert f"{DEMO}: lines 4, 5, 7, 13, 14, 15" in shown and "Scout can't see backups" in shown
@@ -551,6 +551,138 @@ def test_the_question_is_asked_and_no_means_no(vault: Path, monkeypatch: pytest.
     assert out.exit_code == 0 and not (vault / SAM).exists()
 
 
+# ----- somebody else's name ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Sam Rivera-Lopez", "Sam Rivera Lopez came", "SAM RIVERA LOPEZ", "sam-rivera-lopez.md", "sam_rivera_lopez",
+        "Sam%20Rivera%20Lopez", "sam.rivera.lopez@example.org", "met Anna Sam Rivera", "Anna-Sam Rivera",
+        "anna.sam.rivera@example.org", "Attendees: Alex Rivera, Sam Lee", "Rivera, Sam Lee", "team: [Rivera, Sam]",
+        "- Rivera, Sam, Priya", "Kim, Sam\nRivera, Alex",
+    ],
+)  # fmt: skip
+def test_words_that_may_be_a_longer_name_or_two_people_are_only_possible(said: str) -> None:
+    sure, maybe = finder("Sam Rivera").find(said)
+    assert not sure and maybe and not finder("Sam Rivera").holds(said.encode())
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Ask Sam Rivera about it", "Sam Rivera PM", "2026-10-01-sam-rivera-1-1.md", "call-with-sam-rivera.md",
+        "Alex Rivera, Sam Rivera", "| Rivera, Sam | PM |", "- [ ] Rivera, Sam: call", "Met Sam Rivera Monday",
+        "Sam Rivera, Priya Shah", "Sam Rivera\nLopez",
+    ],
+)  # fmt: skip
+def test_words_beside_a_name_that_arent_part_of_it(said: str) -> None:
+    assert len(finder("Sam Rivera").sure(said)) == 1
+
+
+@pytest.mark.parametrize("called", ["Sam Rivera-Lopez", "Sam Rivera Lopez", "Sam Rivera Will"])
+def test_another_note_with_a_longer_name_is_left_alone(vault: Path, called: str) -> None:
+    stem = called.lower().replace(" ", "-")
+    lopez, fund, note = f"{KB}people/{stem}.md", f"{KB}projects/sam-rivera-fund.md", f"{KB}topics/m.md"
+    theirs = {
+        lopez: f"---\nname: {called}\ntype: person\n---\n\n# {called}\n",
+        fund: "---\nname: Sam Rivera Fund\ntype: project\n---\n\n# Sam Rivera Fund\n",
+        note: f"[[{stem}]], [[{called}|x]], {called.lower()} and [[Sam Rivera Fund]]. Alex Rivera, Sam Lee.\n",
+    }
+    put(vault, theirs)
+    out = remove(vault)
+    assert {rel: text(vault, rel) for rel in theirs} == theirs
+    assert {lopez, fund, note} <= {f.path for f in out.possible} and not out.sure
+    assert f"{lopez}: the file's name, lines 2, 6" in "\n".join(out.lines())
+
+
+def test_the_owner_can_say_that_a_longer_name_is_theirs(vault: Path) -> None:
+    put(vault, {f"{KB}x.md": "Sam Rivera Lopez and Sam Rivera Kahn\n"})
+    remove(vault, "Sam Rivera", "Sam Rivera Lopez")
+    assert text(vault, f"{KB}x.md") == f"{GONE} and Sam Rivera Kahn\n"
+    remove(vault, "Sam Rivera", "Sam Rivera")
+    assert text(vault, f"{KB}x.md") == f"{GONE} and {GONE} Kahn\n"
+
+
+def test_only_an_address_that_is_said_to_be_theirs_goes(vault: Path) -> None:
+    head = (
+        "manager: pat@example.org\nteam: design@example.org\nlocation: WASHINGTON\n"
+        "contact:\n  work email: rivera.s@example.org\nslack_id: UABCDEFGHI\n"
+    )
+    body = "pat@example.org design@example.org boss@example.org Washington u0samsam12 rivera.s@example.org UABCDEFGHI\n"
+    put(
+        vault,
+        {
+            SAM: SEED[SAM].replace("slack: ", f"{head}slack: "),
+            PEOPLE: "| Name | Role | E-mail |\n|---|---|---|\n"
+            "| Sam Rivera | reports to boss@example.org | sr@example.org |\n\n"
+            "- Sam Rivera\n  - Email: sr2@example.org\n  - Boss: boss@example.org\n\n"
+            "## Sam Rivera\n\nEmail: sr3@example.org\n\n### Alex Kim\n\nEmail: alex@example.org\n",
+            f"{KB}x.md": body,
+        },
+    )
+    person = report(vault).person
+    assert set(person.exact) == {
+        "sam@example.org", "U0SAMSAM12", "rivera.s@example.org", "UABCDEFGHI", "sr@example.org", "sr2@example.org",
+        "sr3@example.org",
+    }  # fmt: skip
+    assert {"pat@example.org", "design@example.org", "boss@example.org", "alex@example.org"} <= set(person.possible)
+    remove(vault)
+    kept = "pat@example.org design@example.org boss@example.org Washington u0samsam12"
+    assert text(vault, f"{KB}x.md") == f"{kept} {GONE} {GONE}\n"
+
+
+def test_a_names_words_as_one_count_only_as_a_handle(vault: Path) -> None:
+    said = "Ask Maxwell. maxwell MAXWELL MaxWell @maxwell https://x.example.org/maxwell maxwell@example.org"
+    f = nt.Finder(nt.Person("Max Well", None, ("Max Well",), joined=("MaxWell",)))
+    sure, maybe = f.find(said)
+    assert [said[h.start : h.end] for h in sure] == ["MaxWell", "maxwell", "maxwell", "maxwell@example.org"]
+    assert [said[h.start : h.end] for h in maybe] == ["Maxwell", "maxwell", "MAXWELL"]
+
+
+def test_a_relationship_to_someone_else_stays(vault: Path) -> None:
+    put(vault, {f"{KB}x.md": "---\nrelationships:\n  - {type: met, target: Priya Shah, who: Sam Rivera}\n---\n"})
+    remove(vault)
+    assert _properties(text(vault, f"{KB}x.md"))["relationships"] == [
+        {"type": "met", "target": "Priya Shah", "who": "name removed"}
+    ]
+
+
+def test_a_name_with_another_languages_ending_is_possible(vault: Path) -> None:
+    f = nt.Finder(nt.Person("Petr Novák", None, ("Petr Novák",), possible=("Petr", "Novák")))
+    for said, found in (("s Petrem Novákem", 2), ("Petra Nováka", 2), ("petrem", 0), ("Petrograd Novakov", 0)):
+        sure, maybe = f.find(said)
+        assert (len(sure), len(maybe)) == (0, found), said
+    put(vault, {f"{KB}x.md": "Se Samem Riverou. Same river.\n"})
+    assert f"{KB}x.md" in {t.path for t in report(vault).possible}
+
+
+def test_other_encodings_and_what_isnt_searched_are_said(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (vault / "u16.txt").write_bytes("x\nSam Rivera".encode("utf-16"))
+    (vault / "u16-none.txt").write_bytes("nobody".encode("utf-16"))
+    (vault / "a.bz2").write_bytes(b"BZh\0zz")
+    (vault / "b.dat").write_bytes(b"\xff\xfa\xfb")
+    (vault / "mail.eml").write_text("Subject: =?utf-8?B?U2FtIFJpdmVyYQ==?=\n")
+    (vault / "node_modules").mkdir()
+    (vault / "sub/.git").mkdir(parents=True)
+    git(vault, "branch", "sam-rivera-notes")
+    out = report(vault)
+    assert next(f for f in out.files if f.path == "u16.txt").in_bytes
+    assert out.blind.opaque == ["a.bz2", "b.dat", "mail.eml"] and out.blind.folders == ["node_modules", "sub/.git"]
+    said = "\n".join(remove(vault).lines())
+    assert "refs/heads/sam-rivera-notes" in said and "2 folders not searched" in said
+    assert "~/Library/Caches/Scout" in said and "doesn't recognise nicknames" in said
+    (vault / "u16.txt").unlink()
+    assert "No file that could be read names them now." in report(vault).lines()
+
+    monkeypatch.setattr(nt, "MAX_TEXT_BYTES", 5)
+    (vault / "u16.txt").write_bytes("Sam Rivera".encode("utf-16"))
+    (vault / "big.pdf").write_bytes(b"%PDF nothing")
+    out = report(vault)
+    assert "big.pdf" in out.blind.opaque and any(f.path == "u16.txt" and f.in_bytes for f in out.files)
+    assert finder("René Lee").holds("René Lee".encode("latin-1"))
+
+
 # ----- the paths that seldom run ----------------------------------------------------------------
 
 
@@ -754,8 +886,8 @@ _BITS = (
     "Sam Rivera", "[[sam-rivera]]", "[[Sam Rivera|Sam]]", "[[people/sam-rivera\\|the lead]]", "![[sam-rivera]]",
     "**Sam** Rivera", "[Sam](../people/sam-rivera.md)", "[x](../people/sam-rivera.md#a)", "`sam-rivera`", "[[t0]]",
     "[[2026-sam-rivera-call]]", "sam@example.org", "Sam", "- [ ] ask Sam Rivera", "| Sam Rivera | [[t1]] |", "\n", "\n",
-    "%%privacy:allow sam-rivera%%", "# Sam Rivera", "Rivera, Sam", "```\nSam Rivera\n```", "a long line", "é — ü",
-    "[[Sam]]",
+    "%%privacy:allow sam-rivera%% ok", "# Sam Rivera", "Rivera, Sam", "```\nSam Rivera\n```", "a long line", "é — ü",
+    "[[Sam]]", *(_OTHERS := ("[[sam-rivera-lopez]]", "Sam Rivera-Lopez", "Attendees: Alex Rivera, Sam Lee;")),
 )  # fmt: skip
 _FIELDS = (
     "attendees: [Sam Rivera, Priya]", "owner: Sam Rivera", 'owner: "[[sam-rivera]]"', "about: Sam Rivera's plan  # x",
@@ -765,7 +897,7 @@ _FIELDS = (
 )  # fmt: skip
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("seed", range(16))
 def test_random_vaults(vault: Path, seed: int) -> None:
     rng = random.Random(seed)
     seeded: dict[str, str | None] = {}
@@ -773,11 +905,16 @@ def test_random_vaults(vault: Path, seed: int) -> None:
         name = f"{KB}topics/{'2026-sam-rivera-call' if n == 7 else f't{n}'}.md"
         fields = {f.split(":")[0]: f for f in rng.sample(_FIELDS, 3)}
         head = "---\n" + "\n".join(fields.values()) + "\n---\n" if rng.random() < 0.7 else ""
-        body = " ".join(rng.choice(_BITS) for _ in range(12)) + "\n"
+        body = " ".join(rng.choice(_BITS) for _ in range(16)) + "\n"
         seeded[name] = (head + body).replace("\n", rng.choice(["\n", "\r\n"]))
+    seeded[f"{KB}people/sam-rivera-lopez.md"] = "---\nname: Sam Rivera-Lopez\ntype: person\n---\n"
     put(vault, seeded)
     before = files(vault)
     out = remove(vault)
+    for other in _OTHERS:
+        assert sum(d.count(other.encode()) for d in files(vault).values()) == sum(
+            d.count(other.encode()) for d in before.values()
+        )
     assert out.removal is not None and not out.removal.left and not out.sure
     index = NameIndex.of({rel: data.decode() for rel, data in files(vault).items()})
     for rel, data in files(vault).items():

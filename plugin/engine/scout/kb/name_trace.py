@@ -11,10 +11,19 @@ words, the words apart by spaces, a line break, ``-`` or ``_``. On top of that `
 ``Sam%20Rivera``, bold on one of the words, and a letter written ``\\u00e9``, as JSON logs do. An email address whose
 name part holds the name is found whole.
 
-Words apart by spaces need the capitals the name has: "the mark will hold" may be Mark Will, so it is only possible.
+**When the same words are only possible**, because they may be somebody else's:
 
-**What it can't see**: nicknames nobody told it, initials, a role ("the new hire"), a picture, a PDF, a compressed file.
-Files it can't read as text are counted, never passed over in silence.
+- they lack the capitals the name has, apart by spaces: "the mark will hold" may be Mark Will;
+- they are part of a longer name: one another note answers to (``Person.others``), or a word that may belong to it is
+  right beside them, ``Sam Rivera Lopez`` or ``sam-rivera-lopez``. A word that goes with any name (:data:`_BESIDE`)
+  doesn't count, nor do digits. A name the owner gave with ``--also`` needs no such care;
+- ``Rivera, Sam`` in the middle of a list, which may be Alex Rivera and Sam Lee;
+- the same over two lines of such a list, ``Kim, Sam`` and ``Rivera, Alex``;
+- the words written as one, ``maxwell`` for Max Well, except ``MaxWell``, ``@maxwell`` or in a web address;
+- a word of the name with an ending other languages give it, ``Petrem Novákem`` for Petr Novák.
+
+**What it can't see**: nicknames nobody told it, initials, a role ("the new hire"), one word in small letters, a
+picture, a PDF, a compressed file. A file it can't read as text is listed, never passed over in silence.
 
 **The history** is every object git holds for the vault, not only what a branch reaches: a stash, an old mirror commit
 and an abandoned save count too. A copy (the Agnes repository, an agent's mirror, a git remote) is judged by the last
@@ -34,18 +43,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import yaml
+
 from scout.changes.scan import BRAIN_FILES
+from scout.kb.ordinary_words import ORDINARY_WORDS
 from scout.kb.outbound import _folds, _norm, _unaccent
 
 MAX_TEXT_BYTES = 32 << 20  # a larger file is only searched for the name as bytes
 MAX_OLD_BYTES = 8 << 20  # and an old version of one isn't searched at all, only counted
 # File kinds whose words aren't in their bytes: not finding a name in one says nothing.
-OPAQUE = frozenset(
+OPAQUE = frozenset(  # any other file that isn't text is listed too
     ".pdf .docx .xlsx .pptx .pages .numbers .key .zip .gz .tgz .png .jpg .jpeg .gif .webp .heic .tiff "
     ".mp3 .m4a .wav .mp4 .mov .webm".split()
 )
+_ENCODED = re.compile(rb"=\?[\w-]+\?[bqBQ]\?|(?i:content-transfer-encoding:\s*(?:base64|quoted-printable))")  # mail
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-_SLACK_ID = re.compile(r"\b[UW][A-Z0-9]{8,11}\b")
+# With a digit: WASHINGTON fits the rest of it.
+_SLACK_ID = re.compile(r"\b[UW](?=[A-Z]*[0-9])[A-Z0-9]{8,11}\b")
 _AFTER_AT = re.compile(r"(?:\+[A-Za-z0-9._-]*)?@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 # Between two words of a name: spaces or one line break (never a list's next bullet), bold or italic marks beside
 # them, or one of the joins a file name, a handle or a link uses.
@@ -53,6 +67,20 @@ _SEP = r"(?:[*_]{0,3}(?:[ \t]+|[ \t]*\r?\n[ \t]*(?:>[ \t]*)?)[*_]{0,3}|[_-]+|\.|
 # A word starts after anything but a letter or digit, or after an escape, whose last character is one.
 _START = r"(?:(?<![^\W_])|(?<=\\[nrt])|(?<=\\u[0-9a-f]{4})|(?<=%[0-9a-f]{2}))"
 _END = r"(?![^\W_])"
+# Words that stand beside a name without being part of one, in a file name or with a capital.
+_BESIDE = ORDINARY_WORDS | frozenset(
+    "about after and announcement are ask asked at before bio by call called calls catchup chat checkin "
+    "contact cv dear debrief dm dr email emails feedback follow followup for from has hello hi in intro "
+    "is kickoff md met meet meets mr mrs ms note of offboarding on one or pdf per ping prof profile re "
+    "recap remind reply resume said says see sync syncs talk talks tell thank thanks that the to txt "
+    "update updates via was when will with monday tuesday wednesday thursday friday saturday sunday "
+    "january february march july september october november december".split()
+)
+# Endings Slavic languages give a name's last consonant, without accents, as the folded text has them.
+_ENDINGS = (
+    "ovymi|ovych|ovem|ovou|ovym|ovi|owi|ova|ove|ovo|ovu|ovy|ych|ymi|ami|iem|ego|emu|em|om|ou|um|uv|im|ym|am|ie|"
+    "a|e|i|o|u|y|ого|ому|ыми|ых|ой|ою|ом|ем|ым|ам|ах|а|е|и|у|ы|я|ю"
+)
 _NO_SPACES = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER", "MYANMAR")
 
 
@@ -90,14 +118,17 @@ def _word(word: str) -> str:
     return "".join(out)
 
 
-def _name_form(name: str) -> str:
+def _name_form(name: str, *, comma: bool = False) -> str:
+    """``Sam Rivera``, or with ``comma`` ``Rivera, Sam``."""
     name = unicodedata.normalize("NFC", name)
     words = words_of(name)
     # An initial keeps its full stop before a space ("Sam R. Rivera"); any other full stop there ends a sentence.
     parts = [_word(w) + (r"\.?" if re.search(rf"\b{re.escape(w)}\.\s", name) else "") for w in words]
     form = _SEP.join(parts)
-    if len(parts) > 1:
-        form = rf"(?:{form}|{parts[-1]}[ \t]*,[ \t]*{_SEP.join(parts[:-1])})"
+    if comma:
+        form = rf"{parts[-1]}[ \t]*,[ \t]*{_SEP.join(parts[:-1])}"
+    if comma:
+        words = [words[-1], *words[:-1]]
     start = "" if _unspaced(words[0][0]) else _START
     end = "" if _unspaced(words[-1][-1]) else _END
     return start + form + end
@@ -107,6 +138,56 @@ def _exact_form(text: str) -> str:
     """An address, an id or a path: as written, in any letter case."""
     form = re.escape(_unaccent(_norm(text))).replace("@", "(?:@|%40)")
     return rf"(?<![\w.+-]){form}(?![\w-])"
+
+
+def _stem(word: str) -> str:
+    """``word`` without its last vowel, folded: what stays when another language gives it an ending."""
+    low = _unaccent(_norm(word))
+    return low[:-1] if len(low) > 3 and low[-1] in "aeiouyаеиоуыя" else low
+
+
+def _inflected(word: str) -> str | None:
+    """A form for ``word`` with such an ending. After three letters only an ending of two or more: "Same" isn't Sam."""
+    stem = _stem(word)
+    if len(stem) < 3 or not stem.isalpha() or _unspaced(stem[0]):
+        return None
+    endings = "|".join(e for e in _ENDINGS.split("|") if len(e) > 1) if len(stem) == 3 else _ENDINGS
+    return rf"{_START}{re.escape(stem)}(?:{endings}){_END}"
+
+
+def _longer(text: str, start: int, end: int, *, person: bool = False) -> bool:
+    """Whether ``text[start:end]`` looks like part of a longer name. ``person``: ``text`` is what a person is called, so
+    any other word in it is."""
+    before, after = text[max(0, start - 80) : start], text[end : end + 80]
+    loud = text[start:end].isupper()
+    if person:
+        return bool(re.search(r"[^\W\d_]{2}", before + " " + after))
+    if m := re.match(r"[-_]([^\W\d_]{2,})", after):
+        if m.group(1).casefold() not in _BESIDE:
+            return True
+    elif m := re.match(r"(?:[ \t\xa0]+|%20|\+)([^\W\d_]{2,})", after):
+        if _capitalised(m.group(1), loud) and m.group(1).casefold() not in _BESIDE:
+            return True
+    if re.match(r"[._-][\w.-]*@", after) or (re.search(r"[^\W\d_]{2}\.$", before) and after[:1] == "@"):
+        return True  # sam.rivera.lopez@, anna.sam.rivera@
+    if m := re.search(r"([^\W\d_]{2,})[-_]$", before):
+        return m.group(1).casefold() not in _BESIDE
+    if m := re.search(r"(?<![^\W_])([^\W\d_]{2,})(?:[ \t\xa0]+|%20|\+)$", before):
+        return _capitalised(m.group(1), loud) and m.group(1).casefold() not in _BESIDE
+    return False
+
+
+def _capitalised(word: str, loud: bool) -> bool:
+    """``Lopez``, not ``PM``; beside a name all in capitals, ``LOPEZ`` too."""
+    return word[0].isupper() and (loud or word[1].islower())
+
+
+def _alone(text: str, start: int, end: int) -> bool:
+    """Whether ``Rivera, Sam`` at ``text[start:end]`` is a line, a cell, a value or an item of its own, and not the end
+    of one name in a list and the start of the next."""
+    line = text[text.rfind("\n", 0, start) + 1 : start]
+    opens = re.search(r"(?:^[ \t>]*(?:[-*+][ \t]+(?:\[.\][ \t]+)?|#+[ \t]+)?|[|:;\"'(][ \t]*|\[\[|\\[nrt])[*_]*$", line)
+    return bool(opens) and not re.match(r"[*_]*(?:[ \t]+[^\W\d_a-z]|[ \t]*,[ \t]*[^\W\d_])", text[end : end + 20])
 
 
 def _light(text: str) -> str:
@@ -133,18 +214,22 @@ class Person:
     rel: str | None = None
     names: tuple[str, ...] = ()  # sure: names of two words or more, and any the owner added
     exact: tuple[str, ...] = ()  # sure: addresses, ids and the note's path
-    possible: tuple[str, ...] = ()  # one word, or a name someone else has too
+    possible: tuple[str, ...] = ()  # one word, a name someone else has too, or an address that may be another's
+    joined: tuple[str, ...] = ()  # a name's words as one: sure as a handle, possible elsewhere
+    given: tuple[str, ...] = ()  # of ``names``, those the owner added
+    others: tuple[str, ...] = ()  # longer names that hold theirs and that another note answers to
 
-    @property
-    def sure(self) -> re.Pattern[str]:
-        forms = [_exact_form(e) for e in sorted(self.exact, key=len, reverse=True)]
-        forms += [_name_form(n) for n in sorted(self.names, key=len, reverse=True)]
-        return re.compile("|".join(forms) if forms else r"(?!)")
 
-    @property
-    def maybe(self) -> re.Pattern[str]:
-        forms = [_name_form(n) for n in sorted(self.possible, key=len, reverse=True)]
-        return re.compile("|".join(forms) if forms else r"(?!)")
+def _any(forms: Iterable[str]) -> str:
+    return "|".join(forms) or "(?!)"
+
+
+def _longest(names: Iterable[str]) -> list[str]:
+    return sorted(names, key=len, reverse=True)
+
+
+def _is_exact(text: str) -> bool:
+    return "@" in text or _SLACK_ID.fullmatch(text) is not None
 
 
 class Finder:
@@ -152,50 +237,110 @@ class Finder:
 
     def __init__(self, person: Person) -> None:
         self.person = person
-        self._sure, self._maybe = person.sure, person.maybe
-        words = {w for n in person.names for w in words_of(n)}
+        p = person
+        # Which alternative matched says how to judge the hit.
+        self._sure = re.compile(
+            f"(?P<exact>{_any(map(_exact_form, _longest(p.exact)))})"
+            f"|(?P<joined>{_any(map(_exact_form, _longest(p.joined)))})"
+            f"|(?P<name>{_any(map(_name_form, _longest(p.names)))})"
+        )
+        self._comma = re.compile(_any(_name_form(n, comma=True) for n in _longest(p.names) if len(words_of(n)) > 1))
+        single = {w for n in (*p.names, *p.possible) if not _is_exact(n) for w in (words_of(n)[0], words_of(n)[-1])}
+        inflected = [f for w in sorted(single, key=lambda w: (-len(w), w)) if (f := _inflected(w))]
+        self._maybe = re.compile(
+            _any([*(_exact_form(n) if _is_exact(n) else _name_form(n) for n in _longest(p.possible)), *inflected])
+        )
+        self._others = re.compile(_any(map(_name_form, _longest(p.others))))
+        self._given = {_folded(n) for n in p.given}
+        self._ids = {e.casefold(): e for e in p.exact if re.fullmatch(r"[UW][A-Z0-9]{8,11}", e)}
+        words = {w for n in p.names for w in words_of(n)}
         # Written with a capital in every spelling the owner or the note gives, so "mark will" may be plain words.
-        small = {w for n in person.names if " " in n for w in words_of(n) if w[0].islower()}
+        small = {w for n in p.names if " " in n for w in words_of(n) if w[0].islower()}
         self._capital = {w.casefold() for w in words if w[0].isupper()} - small
-        self._probes = {p for n in (*person.names, *person.possible) for p in _probes(n)}
-        self._probes |= {_light(e) for e in person.exact}
+        self._probes = {q for n in (*p.names, *p.possible) for q in _probes(n)}
+        self._probes |= {_light(e) for e in (*p.exact, *p.joined)} | {q for w in single for q in _probes(_stem(w))}
 
     def _may_hold(self, text: str) -> bool:
         low = _light(text)
         return any(p in low for p in self._probes) or "%40" in low
 
     @staticmethod
-    def _spans(pattern: re.Pattern[str], text: str, folded: tuple[str, list[int] | None]) -> Iterator[Hit]:
+    def _spans(
+        pattern: re.Pattern[str], text: str, folded: tuple[str, list[int] | None]
+    ) -> Iterator[tuple[Hit, str | None]]:
         bare, origin = folded
         for m in pattern.finditer(bare):
             start, end = m.span()
             if origin is not None:
                 start = origin[start]
                 end = origin[end] if end < len(origin) else len(text)
-            yield Hit(start, end, _join(text[start:end]))
+            yield Hit(start, end, _join(text[start:end])), m.lastgroup
+
+    def _full(self, text: str, folded: tuple[str, list[int] | None]) -> Iterator[tuple[Hit, bool]]:
+        """Each place their whole name, address, id or handle stands, in order, and whether it can only be them."""
+        found: list[tuple[Hit, bool]] = []
+        end = -1
+        for hit, kind in self._spans(self._sure, text, folded):
+            if hit.start >= end:
+                found.append((hit, self._theirs(text, hit, kind)))
+                end = hit.end
+        starts = [h.start for h, _sure in found]
+        for hit, _kind in self._spans(self._comma, text, folded):
+            at = bisect.bisect_left(starts, hit.end) - 1
+            if at < 0 or found[at][0].end <= hit.start:
+                sure = _alone(text, hit.start, hit.end) and not self._plain_words(text[hit.start : hit.end], hit.join)
+                bisect.insort(found, (hit, sure), key=lambda f: f[0].start)
+                starts.insert(at + 1, hit.start)
+        if self.person.others and found:
+            longer = [h for h, _kind in self._spans(self._others, text, folded)]
+            begins = [h.start for h in longer]
+            for n, (hit, sure) in enumerate(found):
+                at = bisect.bisect_right(begins, hit.start) - 1
+                if sure and at >= 0 and longer[at].end >= hit.end:
+                    found[n] = (hit, False)
+        yield from found
+
+    def _theirs(self, text: str, hit: Hit, kind: str | None) -> bool:
+        matched = text[hit.start : hit.end]
+        if kind == "exact":
+            return self._ids.get(matched.casefold(), matched) == matched
+        if kind == "joined":
+            around = text[hit.start - 1 : hit.start] + text[hit.end : hit.end + 1]
+            camel = matched in self.person.joined and not (matched[1:].islower() or matched.isupper())
+            return (
+                camel
+                or "@" in around
+                or "://" in re.split(r"[\s\"'`<>]", text[max(0, hit.start - 300) : hit.start])[-1]
+            )
+        if self._plain_words(matched, hit.join):
+            return False
+        if (
+            "\n" in matched
+            and re.search(r",[ \t]*$", text[max(0, hit.start - 9) : hit.start])
+            and text[hit.end : hit.end + 1] == ","
+        ):
+            return False  # "Kim, Sam" and "Rivera, Alex" on two lines of a list
+        return _folded(matched) in self._given or not _longer(text, hit.start, hit.end)
 
     def find(self, text: str) -> tuple[list[Hit], list[Hit]]:
         """``(sure, possible)``: where ``text`` names the person, and where it may, each in order. A sure hit inside an
         email address is the whole address. A possible one has a capital, where the script has them, or an ``@``; or it
-        is the whole name in small letters where the name has capitals ("mark will")."""
+        is the whole name where that may be someone else's or plain words."""
         if not self._may_hold(text):
             return [], []
         folded = _folds(text)[1]
         sure: list[Hit] = []
-        plain: list[Hit] = []
-        for hit in self._spans(self._sure, text, folded):
+        maybe: list[Hit] = []
+        for hit, theirs in self._full(text, folded):
             if sure and hit.start < sure[-1].end:
                 continue
-            if self._plain_words(text[hit.start : hit.end], hit.join):
-                plain.append(hit)
-                continue
-            if m := _AFTER_AT.match(text, hit.end):
+            if theirs and (m := _AFTER_AT.match(text, hit.end)):
                 hit = Hit(hit.start, m.end(), hit.join)
-            sure.append(hit)
+            (sure if theirs else maybe).append(hit)
         starts = [h.start for h in sure]
-        maybe = plain
-        for hit in self._spans(self._maybe, text, folded) if self.person.possible else ():
-            if text[hit.start].islower() and text[max(0, hit.start - 1) : hit.start] != "@":
+        for hit, _kind in self._spans(self._maybe, text, folded):
+            matched = text[hit.start : hit.end]
+            if matched[0].islower() and "@" not in text[max(0, hit.start - 1) : hit.end]:
                 continue
             before = bisect.bisect_right(starts, hit.start) - 1
             if before >= 0 and sure[before].end > hit.start:
@@ -214,11 +359,30 @@ class Finder:
 
     def holds(self, data: bytes) -> bool:
         """Whether ``data``, text or not, names the person."""
-        text = data.decode("utf-8", "replace")
-        if not self._may_hold(text):
-            return False
-        found = self._spans(self._sure, text, _folds(text)[1])
-        return any(not self._plain_words(text[h.start : h.end], h.join) for h in found)
+        return any(
+            theirs
+            for text in _readings(data)
+            if self._may_hold(text)
+            for _hit, theirs in self._full(text, _folds(text)[1])
+        )
+
+
+def _folded(name: str) -> str:
+    return " ".join(words_of(name)).casefold()
+
+
+def _utf16(data: bytes) -> str | None:
+    return "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else None
+
+
+def _readings(data: bytes) -> list[str]:
+    """``data`` as text: UTF-16 when it starts so, UTF-8, and Latin-1 too when it isn't clean UTF-8."""
+    if code := _utf16(data):
+        return [data.decode(code, "replace")]
+    try:
+        return [data.decode("utf-8")]
+    except UnicodeDecodeError:
+        return [data.decode("utf-8", "replace"), data.decode("latin-1")]
 
 
 def _join(matched: str) -> str:
@@ -250,6 +414,7 @@ class FileTrace:
     lines: list[int] = field(default_factory=list)
     in_name: bool = False  # its path names them
     possible: list[int] = field(default_factory=list)
+    maybe_in_name: bool = False
     in_bytes: bool = False  # not text: the name is somewhere in it
 
     @property
@@ -259,10 +424,11 @@ class FileTrace:
 
 @dataclass
 class Unsearched:
-    """Files whose words can't be read here, by why."""
+    """What wasn't looked through, by why."""
 
-    opaque: list[str] = field(default_factory=list)  # pictures, PDFs, archives, sound
+    opaque: list[str] = field(default_factory=list)  # not text, or mail with encoded parts, and no name seen in it
     unreadable: list[str] = field(default_factory=list)
+    folders: list[str] = field(default_factory=list)  # another repository's git folder, installed code
 
 
 AREAS = ("notes", "tasks", "instructions", "state", "logs", "caches")
@@ -283,9 +449,9 @@ def area_of(rel: str) -> str:
     return "notes"
 
 
-def files_of(root: Path) -> Iterator[tuple[str, os.stat_result]]:
-    """Every file and link in the vault, plumbing and ignored files too; git's own folder and a Python environment are
-    left out."""
+def files_of(root: Path, skipped: list[str]) -> Iterator[tuple[str, os.stat_result]]:
+    """Every file and link in the vault, plumbing and ignored files too. Folders left out are added to ``skipped``, but
+    for the vault's own git folder, which :func:`trace_history` reads."""
     stack = [""]
     while stack:
         base = stack.pop()
@@ -299,6 +465,8 @@ def files_of(root: Path) -> Iterator[tuple[str, os.stat_result]]:
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name not in (".git", ".venv", "node_modules"):
                         stack.append(rel + "/")
+                    elif rel != ".git":
+                        skipped.append(rel)
                 else:
                     yield rel, entry.stat(follow_symlinks=False)
             except OSError:
@@ -312,8 +480,10 @@ def trace_files(
     sure, and those that may."""
     out: list[FileTrace] = []
     blind = Unsearched()
-    for rel, st in files_of(root):
-        found = FileTrace(rel, area_of(rel), in_name=bool(finder.sure(rel)) or rel == finder.person.rel)
+    for rel, st in files_of(root, blind.folders):
+        named, may = finder.find(rel)
+        found = FileTrace(rel, area_of(rel), in_name=bool(named) or rel == finder.person.rel)
+        found.maybe_in_name = bool(may) and not found.in_name
         if stat.S_ISREG(st.st_mode):
             text = _look_in(root / rel, rel, st, finder, found, blind)
             sure, maybe = linked.get(rel, (set(), set()))
@@ -321,13 +491,15 @@ def trace_files(
                 hits, others = finder.find(text)
                 sure = sure | _lines(text, hits)
                 maybe = maybe | _lines(text, others)
+                if not hits and _ENCODED.search(text.encode("utf-8", "replace")):
+                    blind.opaque.append(rel)
             found.lines, found.possible = sorted(sure), sorted(maybe - sure)
         elif stat.S_ISLNK(st.st_mode):
             try:
                 found.in_bytes = finder.holds(os.fsencode(os.readlink(root / rel)))
             except OSError:
                 pass
-        if found.sure or found.possible:
+        if found.sure or found.possible or found.maybe_in_name:
             out.append(found)
     return out, blind
 
@@ -339,6 +511,8 @@ def _look_in(
     try:
         if st.st_size > MAX_TEXT_BYTES:
             found.in_bytes = _in_large(path, finder)
+            if not found.in_bytes and os.path.splitext(rel)[1].lower() in OPAQUE:
+                blind.opaque.append(rel)
             return None
         data = path.read_bytes()
     except OSError:
@@ -351,18 +525,20 @@ def _look_in(
         except UnicodeDecodeError:
             pass
     found.in_bytes = finder.holds(data)
-    if opaque and not found.in_bytes:
+    if not found.in_bytes and not _utf16(data):
         blind.opaque.append(rel)
     return None
 
 
 def _in_large(path: Path, finder: Finder) -> bool:
     keep = 512  # a name over the edge of two pieces
-    tail = b""
+    tail = mark = b""
     with open(path, "rb") as f:
         while piece := f.read(4 << 20):
-            if finder.holds(tail + piece):
+            if finder.holds(mark + tail + piece):
                 return True
+            if not tail and _utf16(piece):
+                mark = piece[:2]
             tail = piece[-keep:]
     return False
 
@@ -377,6 +553,7 @@ class History:
     old: dict[str, str] = field(default_factory=dict)  # blob -> a path it was at ('' when none is known)
     now: set[str] = field(default_factory=set)  # blobs of HEAD that name them
     paths: list[str] = field(default_factory=list)  # old file names that name them, not among HEAD's
+    refs: list[str] = field(default_factory=list)  # branches and tags whose name does, or may
     messages: int = 0  # saves whose message, author or committer does
     too_large: int = 0
     readable: bool = True
@@ -387,7 +564,7 @@ class History:
 
     @property
     def any(self) -> bool:
-        return bool(self.old or self.now or self.paths or self.messages)
+        return bool(self.old or self.now or self.paths or self.messages or self.refs)
 
 
 def _git(root: Path, *args: str, stdin: bytes | None = None) -> bytes | None:
@@ -457,6 +634,8 @@ def trace_history(root: Path, finder: Finder) -> History:
             else:
                 out.old[sha] = known.get(sha, "")
     out.messages = sum(finder.holds(data) for _sha, data in _batch(root, commits))
+    refs = _git(root, "for-each-ref", "--format=%(refname)") or b""
+    out.refs = [r for r in refs.decode("utf-8", "surrogateescape").splitlines() if any(finder.find(r))]
     # rev-list names each version once; a file that moved had other names too
     log = _git(root, "log", "--all", "--reflog", "--format=", "--name-only", "--no-renames", "-m", "-z")
     ever = {p.strip("\n") for p in (log or b"").decode("utf-8", "surrogateescape").split("\0")} | set(out.old.values())
@@ -564,6 +743,35 @@ def session_records(root: Path, finder: Finder) -> tuple[Path, int]:
 # ----- who is meant ------------------------------------------------------------------------------
 
 
+_OWN_KEY = re.compile(
+    r"(?:(?:work|personal|private|home|primary|secondary|other|alt|old|new)[ _-]?)?"
+    r"(?:e-?mails?|mail|e-?mail[ _-]address(?:es)?|slack(?:[ _-]?(?:id|user|user[ _-]?id|handle))?)",
+    re.IGNORECASE,
+)
+_HOLDS_KEYS = frozenset({"contact", "contacts", "contact info", "contact_info", "ids", "identities", "accounts"})
+
+
+def own_key(key: object) -> bool:
+    """Whether a property or a column called ``key`` holds the person's own address: ``email``, not ``manager``."""
+    return isinstance(key, str) and _OWN_KEY.fullmatch(key.strip("*_ :")) is not None
+
+
+def own_details(properties: object) -> list[str]:
+    """The addresses and ids under a key that says they are the person's (:func:`own_key`)."""
+    if not isinstance(properties, dict):
+        return []
+    out: list[str] = []
+    for key, value in properties.items():
+        if own_key(key):
+            out += contact_details(yaml.safe_dump(value, allow_unicode=True))
+            if isinstance(value, str) and "slack" in key.casefold() and re.fullmatch(r"[UW][A-Z0-9]{8,11}", value):
+                out.append(value)
+        elif isinstance(key, str) and key.casefold() in _HOLDS_KEYS:
+            for one in value if isinstance(value, list) else [value]:
+                out += own_details(one)
+    return list(dict.fromkeys(out))
+
+
 def contact_details(text: str) -> list[str]:
-    """The email addresses and Slack ids in ``text``."""
+    """Every email address and Slack id in ``text``, whoever's they are."""
     return list(dict.fromkeys([*_EMAIL.findall(text), *_SLACK_ID.findall(text)]))

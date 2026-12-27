@@ -43,7 +43,7 @@ import re
 import shutil
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -66,8 +66,12 @@ SCHEMA_VERSION = 1
 PROSE = "(name removed)"
 SHOWN = 20
 PEOPLE = "people.md"
+CANT_TELL = (
+    'Scout doesn\'t recognise nicknames, initials ("S. R.", "srivera"), a first name in small letters, or every ending '
+    "another language gives a name. Add those you know of with --also."
+)
 _PERSON_TYPES = frozenset({"person", "people", "contact"})
-_THEM_KEYS = ("target", "name", "person", "who", "with")
+_THEM_KEYS = ("target", "name", "person")  # the first one an entry has says who it is about
 # Tracked state that is only a copy of task titles and paths: changed with the tasks, so the two still match.
 _TITLE_STATE = frozenset({".scout-state/id-map.json", ".scout-state/title-rewrites.jsonl"})
 
@@ -108,6 +112,8 @@ def identify(vault: _Vault, asked: str, also: Sequence[str] = ()) -> nt.Person:
     names: list[str] = []
     exact: list[str] = []
     possible: list[str] = []
+    joined: list[str] = []
+    added: list[str] = []
     for name in dict.fromkeys([*given, *([display, own.stem, *own.declared] if own else [])]):
         words = nt.words_of(name)
         if "@" in name:
@@ -119,14 +125,15 @@ def identify(vault: _Vault, asked: str, also: Sequence[str] = ()) -> nt.Person:
     for name in (" ".join(a.split()) for a in also):
         if len(name) < 2 or not nt.words_of(name):
             raise Refused("bad_name", f"{name!r} is too short to look for")
-        (exact if "@" in name or nt._SLACK_ID.fullmatch(name) else names).append(name)
+        (exact if nt._is_exact(name) else added).append(name)
+    names += added
     for name in names:
         words = nt.words_of(name)
         if len(words) > 1:
             possible += [words[0], words[-1]]
-            joined = "".join(words)
-            if len(joined) >= 6 and joined.isalpha():
-                exact.append(joined)
+            one = "".join(words)
+            if len(one) >= 6 and one.isalpha():
+                joined.append(one)
     names, exact = _once(names), _once(exact)
     sure = {" ".join(nt.words_of(n)).casefold() for n in names}
     possible = [
@@ -134,11 +141,15 @@ def identify(vault: _Vault, asked: str, also: Sequence[str] = ()) -> nt.Person:
         for p in _once(possible)
         if p.casefold() not in sure and any(c.isalpha() for c in p) and len(p) >= (3 if p.isascii() else 2)
     ]
-    person = nt.Person(display, rel, tuple(names), tuple(exact), tuple(possible))
-    exact += _contacts(vault, person)
+    person = nt.Person(display, rel, tuple(names), tuple(exact), tuple(possible), tuple(_once(joined)), tuple(added))
+    person = replace(person, others=tuple(_longer_names(vault, person)))
+    theirs, unsure = _contacts(vault, person)
+    exact += theirs
     if own and rel and len(nt.words_of(own.stem)) < 2:
         exact.append(rel.removeprefix(rename.KB)[:-3])
-    person = nt.Person(display, rel, person.names, tuple(_once(exact)), person.possible)
+    exact = _once(exact)
+    unsure = [c for c in unsure if c not in exact]
+    person = replace(person, exact=tuple(exact), possible=(*person.possible, *unsure))
     if rel is None and not (person.names or person.exact or person.possible):
         raise Refused("bad_name", f"{asked!r} is too short to look for")
     return person
@@ -154,27 +165,86 @@ def _once(names: Iterable[str]) -> list[str]:
     return list(out.values())
 
 
-def _contacts(vault: _Vault, person: nt.Person) -> list[str]:
-    """Their addresses and ids, from their note's properties and their entry in ``people.md``; none that the settings
-    or another note's properties hold too."""
-    texts = []
+def _longer_names(vault: _Vault, person: nt.Person) -> list[str]:
+    """Every name of another note that is a longer name than the person's: Sam Rivera-Lopez, the Sam Rivera Fund. Not
+    of a meeting with them, "Sam Rivera 1-1", unless its name can't be told from a longer one."""
+    if not person.names:
+        return []
+    finder = nt.Finder(replace(person, exact=(), joined=(), given=(), others=()))
+    given = {nt._folded(n) for n in person.given}
+    out: list[str] = []
+    for rel, note in vault.index.notes.items():
+        if rel == person.rel:
+            continue
+        called = [n for n in dict.fromkeys([note.stem, *note.declared]) if nt._folded(n) not in given]
+        spans = {
+            n: [h for hits in finder.find(n) for h in hits if len(nt.words_of(n[h.start : h.end])) > 1] for n in called
+        }
+        if not any(spans.values()):
+            continue
+        kind = _properties(vault.texts[rel]).get("type")
+        is_person = isinstance(kind, str) and kind.strip().lower() in _PERSON_TYPES
+        if any(nt._longer(n, h.start, h.end, person=is_person) for n, hits in spans.items() for h in hits):
+            out += [n for n, hits in spans.items() if hits and any(h.start or h.end < len(n) for h in hits)]
+    return _once(out)
+
+
+def _contacts(vault: _Vault, person: nt.Person) -> tuple[list[str], list[str]]:
+    """The addresses and ids in their note's properties and their entry in ``people.md``: ``(theirs, maybe theirs)``.
+    One is theirs where it stands under a key, a column or a label that says so and no other note's properties hold it.
+    ``manager: pat@example.org`` is somebody else's. The settings' own are left out."""
+    sure: list[str] = []
+    seen: list[str] = []
     if person.rel:
-        texts.append("\n".join(classifier_block(vault.texts[person.rel]) or []))
+        sure += nt.own_details(_properties(vault.texts[person.rel]))
+        seen += nt.contact_details("\n".join(classifier_block(vault.texts[person.rel]) or []))
     scrub = _Scrub(vault.index, person, nt.Finder(person), 1)
     for rel, text in vault.texts.items():
         if posixpath.basename(rel) == PEOPLE:
             lines = text.split("\n")
-            texts += [lines[n] for n in sorted(scrub.entries(rel, text))]
-    found = [c for t in texts for c in nt.contact_details(t)]
-    if not found:
-        return []
+            gone = sorted(scrub.entries(rel, text))
+            seen += nt.contact_details("\n".join(lines[n] for n in gone))
+            sure += _labelled(lines, gone)
+    seen = list(dict.fromkeys([*sure, *seen]))
+    if not seen:
+        return [], []
     with contextlib.suppress(OSError):
         settings = (vault.root / "scout-config.yaml").read_text(encoding="utf-8", errors="replace").casefold()
-        found = [c for c in found if c.casefold() not in settings]
+        seen = [c for c in seen if c.casefold() not in settings]
     others = "\n".join(
         "\n".join(classifier_block(t) or []) for r, t in vault.texts.items() if r != person.rel and "@" in t[:4096]
     ).casefold()
-    return [c for c in found if c.casefold() not in others]
+    theirs = [c for c in seen if c in sure and c.casefold() not in others]
+    return theirs, [c for c in seen if c not in theirs]
+
+
+_LABELLED = re.compile(r"[ \t]*(?:[-*+][ \t]+)?[*_]*([^:|*_]{2,30})[*_]*:[*_]*[ \t]+(.*)$")
+
+
+def _labelled(lines: Sequence[str], entry: Sequence[int]) -> list[str]:
+    """In the person's ``entry`` of ``people.md``, the addresses in a table's ``Email`` column or on a line that starts
+    ``Email:``, up to a heading inside it, which may start someone else."""
+    out: list[str] = []
+    in_section = inner = False
+    for at, n in enumerate(entry):
+        line = lines[n].rstrip("\r")
+        if at and entry[at - 1] != n - 1:
+            in_section = inner = False
+        if re.match(r"[ \t]*\|", line):
+            top = n
+            while top and re.match(r"[ \t]*\|", lines[top - 1]):
+                top -= 1
+            cells = zip(_cells(lines[top]), _cells(line), strict=False)
+            out += [c for head, cell in cells if nt.own_key(head) for c in nt.contact_details(cell)]
+        elif line.startswith("#"):
+            inner, in_section = in_section, True
+        elif not inner and (m := _LABELLED.match(line)) and nt.own_key(m.group(1)):
+            out += nt.contact_details(m.group(2))
+    return out
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
 def _properties(text: str) -> dict[str, Any]:
@@ -349,7 +419,9 @@ class _Scrub:
             except yaml.YAMLError:
                 entry = None
             one = entry[0] if isinstance(entry, list) and entry else None
-            them = any(self._is_them(one.get(k)) for k in _THEM_KEYS) if isinstance(one, dict) else self._is_them(one)
+            if isinstance(one, dict):
+                one = next((one[k] for k in _THEM_KEYS if k in one), None)
+            them = self._is_them(one)
             if them:
                 gone.update(block)
                 n = block.stop
@@ -693,7 +765,7 @@ class Report:
 
     @property
     def possible(self) -> list[nt.FileTrace]:
-        return [f for f in self.files if f.possible and f.path != self.person.rel]
+        return [f for f in self.files if (f.possible or f.maybe_in_name) and f.path != self.person.rel]
 
     @property
     def found(self) -> bool:
@@ -707,7 +779,7 @@ class Report:
             "person": {
                 "name": p.name,
                 "note": p.rel,
-                "sure": [*p.names, *p.exact],
+                "sure": [*p.names, *p.joined, *p.exact],
                 "possible": list(p.possible),
             },
             "files": [
@@ -718,15 +790,21 @@ class Report:
                     "in_name": f.in_name,
                     "not_text": f.in_bytes,
                     "possible_lines": f.possible,
+                    "possible_in_name": f.maybe_in_name,
                 }
                 for f in self.files
             ],
-            "not_searched": {"opaque": self.blind.opaque, "unreadable": self.blind.unreadable},
+            "not_searched": {
+                "opaque": self.blind.opaque,
+                "unreadable": self.blind.unreadable,
+                "folders": self.blind.folders,
+            },
             "history": {
                 "readable": h.readable,
                 "old_versions": len(h.old),
                 "files": h.files,
                 "messages": h.messages,
+                "branches_and_tags": h.refs,
                 "old_names": h.paths,
                 "too_large": h.too_large,
             },
@@ -745,12 +823,13 @@ class Report:
         """The report for people: what names them now, what may, the history, the copies, and what nobody looked in."""
         p = self.person
         out = [f"{p.name}: {p.rel or 'no note of their own'}"]
-        out.append(f"Looked for: {', '.join([*p.names, *p.exact]) or '(nothing that can only be them)'}")
+        out.append(f"Looked for: {', '.join([*p.names, *p.joined, *p.exact]) or '(nothing that can only be them)'}")
         if p.possible:
             out.append(f'May be them: {", ".join(p.possible)}. To count one as them: --also "{p.possible[0]}"')
         out += ["", *self._file_lines()]
         out += ["", *self.stays()]
-        if self.blind.opaque or self.blind.unreadable:
+        out += ["", CANT_TELL]
+        if self.blind.opaque or self.blind.unreadable or self.blind.folders:
             out.append("")
             if n := len(self.blind.opaque):
                 out.append(f"Not searched, look yourself: {count(n, 'picture, PDF or other closed file')}")
@@ -758,6 +837,9 @@ class Report:
             if n := len(self.blind.unreadable):
                 out.append(f"{count(n, 'file')} couldn't be read:")
                 out += _some([f"  {rel}" for rel in self.blind.unreadable])
+            if n := len(self.blind.folders):
+                out.append(f"{count(n, 'folder')} not searched (installed code, or another repository's history):")
+                out += _some([f"  {rel}" for rel in self.blind.folders])
         return out
 
     def _file_lines(self) -> list[str]:
@@ -765,7 +847,7 @@ class Report:
         if self.sure:
             out.append(f"{count(len(self.sure), 'file')} {agree(len(self.sure), 'names', 'name')} them now:")
         else:
-            out.append("No file names them now.")
+            out.append("No file that could be read names them now." if self.blind.opaque else "No file names them now.")
         titles = {
             "notes": "Notes",
             "tasks": "Tasks",
@@ -781,7 +863,7 @@ class Report:
                 out += [f"    {f.path}{_where(f, self.person)}" for f in rows]
         if self.possible:
             out += ["", f"{count(len(self.possible), 'file')} may name them. Left as written; check these lines:"]
-            out += _some([f"  {f.path}: {_line_list(f.possible)}" for f in self.possible])
+            out += _some([f"  {f.path}: {_maybe_where(f)}" for f in self.possible])
         return out
 
     def stays(self) -> list[str]:
@@ -797,6 +879,8 @@ class Report:
                 + (f" and {count(h.messages, 'save message')}" if h.messages else "")
                 + ". A removal keeps them all, and today's versions join them."
             )
+        if h.refs:
+            out.append(f"Branches and tags whose name does, or may: {', '.join(h.refs[:SHOWN])}. A removal keeps them.")
         if h.too_large:
             out.append(f"{count(h.too_large, 'very large old file')} in the history {were(h.too_large)} not searched.")
         for c in self.copies:
@@ -813,6 +897,10 @@ class Report:
                 f"Claude Code's records of its sessions: {count(n, 'file')} in {folder}. Scout doesn't change those. "
                 "Claude Code deletes old ones itself; to do it now, delete them by hand."
             )
+        out.append(
+            "Not looked at, outside the vault: the Mac app's caches (~/Library/Caches/Scout) and agents' own folders "
+            "(~/.scout-agent-homes)."
+        )
         out.append(
             "Scout can't see backups, other computers' copies, or messages already sent (Slack, Telegram, mail)."
         )
@@ -853,6 +941,11 @@ def _where(f: nt.FileTrace, person: nt.Person) -> str:
     if f.in_bytes:
         parts.append("not a text file")
     return f": {', '.join(parts)}"
+
+
+def _maybe_where(f: nt.FileTrace) -> str:
+    parts = ["the file's name"] if f.maybe_in_name else []
+    return ", ".join([*parts, _line_list(f.possible)] if f.possible else parts)
 
 
 def _line_list(lines: Sequence[int]) -> str:
@@ -979,7 +1072,7 @@ def apply(
         _untracked(vault, person, removal)
         removal.done = True
         _forget_derived(root, removal)
-    after = _look(_open(root, reader), nt.Person(person.name, None, person.names, person.exact, person.possible))
+    after = _look(_open(root, reader), replace(person, rel=None))
     after.removal = removal
     return after
 
