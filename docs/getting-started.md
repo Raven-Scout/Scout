@@ -33,8 +33,9 @@ two sources disagree, it shows you both and asks.
 5. **Connectors.** Untick anything Scout shouldn't read. If Slack is ticked, Scout asks for your Slack user ID: in
    Slack, open your profile, choose **⋮**, then **Copy member ID**. Leave GitHub unticked if you don't use it. Choose
    **Create Scout folder**, then **Continue**.
-6. **Done.** Choose **Run your first briefing now**, then **Open Scout**. The briefing works in the background
-   and can take a while. When it's done, your list is under **Action Items**.
+6. **Done.** Choose **Run your first briefing now**, then **Open Scout**. The briefing works in the background.
+
+The first briefing can take a while. When it's done, your list is under **Action Items**.
 
 **If macOS says a background item was added,** that's the schedule that starts Scout's runs. Leave it on.
 
