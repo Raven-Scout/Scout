@@ -20,6 +20,11 @@ Discovery exclusions are layered to match the bash:
   - a meeting's dated session files: meetings/<slug>/YYYY-MM-DD[-_. …].md,
     but never its home file meetings/<slug>/<slug>.md
 
+What kb-filter.md lists stays bounded as a vault grows, since a run reads it whole:
+dated source notes (knowledge-base/sources/<month>/…) are counted, not listed, and
+each list past its cap keeps what matters most and says how many it left out, per
+folder. :func:`score` still returns every file.
+
 Privacy labels (#453, spec §6.3): the scan is made as the reader the
 environment names (``resolve_reader(None, os.environ)``): ``owner`` in an
 interactive session, ``autonomous`` in a scheduled run. Both get the same list
@@ -36,6 +41,8 @@ import fnmatch
 import os
 import re
 import sys
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -107,6 +114,19 @@ KB_ROOTS: tuple[str, ...] = ("knowledge-base", "meetings")
 # suffix after `-`, `_`, `.` or a space): a per-meeting record that moves through prep → notes → synthesis,
 # not a document with a freshness budget. Same reasoning as SKIP_KB_SUBDIRS.
 _MEETING_SESSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[-_. ].*)?\.md$")
+
+# The folder of source notes: one file per meeting, doc or thread, written once and
+# never refreshed, so each is past its budget for good a week after it is written.
+_SOURCES = ("knowledge-base", "sources")
+
+# How many files each list of kb-filter.md names. A run reads the file whole, and a
+# Read is cut at about 25k tokens: without a cap, a vault a few years old hid all but
+# the first folders of the alphabet.
+MAX_STALE = 150
+MAX_NO_DATE = 100
+MAX_FRESH = 50
+# How many folders the line about the files left out names.
+_FOLDERS_NAMED = 10
 
 # How many lines to scan from the file head for the prose date line and the
 # priority marker. Bash uses head -25.
@@ -483,6 +503,57 @@ def undated_line(entry: dict[str, Any]) -> str:
     return f"- {_mark(entry)}{entry['rel']}"
 
 
+def fresh_line(entry: dict[str, Any]) -> str:
+    return f"- {_mark(entry)}{entry['rel']} ({entry['age_hours']}h old)"
+
+
+def _is_source_note(rel: str) -> bool:
+    """A note in a subfolder of knowledge-base/sources/; an index page directly in it still ranks."""
+    parts = rel.split("/")
+    return len(parts) > 3 and tuple(parts[:2]) == _SOURCES
+
+
+def _split_sources(entries: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """``entries`` without the dated source notes, and how many of those there were."""
+    kept = [entry for entry in entries if not _is_source_note(entry["rel"])]
+    return kept, len(entries) - len(kept)
+
+
+def _need(entry: dict[str, Any]) -> tuple[bool, int, int, str]:
+    """Sort key for STALE: front pages (a root's own page, or the one named for its folder) before the notes
+    behind them, then the shortest budget (the live and 🔴 pages), then the longest past it."""
+    parts = entry["rel"].split("/")
+    front = len(parts) == 2 or parts[-1] == f"{parts[-2]}.md"
+    budget = entry["budget_hours"]
+    return not front, budget, budget - entry["age_hours"], entry["rel"]
+
+
+def _folder(entry: dict[str, Any]) -> str:
+    """The folder a left-out file is counted under. A private file's stops at the vault's own folders
+    (``knowledge-base/projects/``, ``meetings/``): the one below can carry the private name."""
+    parts = entry["rel"].split("/")[:-1]
+    depth = 3 if not _mark(entry) else 2 if parts[0] == "knowledge-base" else 1
+    return "/".join(parts[:depth]) + "/"
+
+
+def _left_out_line(entries: list[dict[str, Any]]) -> str:
+    """``- … and N more: folder/ (n), …``, the fullest folders first, and the command that lists them."""
+    by_folder = Counter(map(_folder, entries))
+    ranked = sorted(by_folder.items(), key=lambda item: (-item[1], item[0]))
+    named = ", ".join(f"{folder} ({n})" for folder, n in ranked[:_FOLDERS_NAMED])
+    if len(ranked) > _FOLDERS_NAMED:
+        named += f", {len(ranked) - _FOLDERS_NAMED} more folders"
+    return f"- … and {len(entries)} more: {named}. List a folder with `scripts/scoutctl kb files --glob '<folder>/**'`"
+
+
+def _listed(entries: list[dict[str, Any]], cap: int, line: Callable[[dict[str, Any]], str]) -> list[str]:
+    """One line per entry, at most ``cap`` of them, then one line for the rest."""
+    lines = [line(entry) for entry in entries[:cap]]
+    if len(entries) > cap:
+        lines.append(_left_out_line(entries[cap:]))
+    return lines
+
+
 def render_output(
     stale: list[dict[str, Any]],
     no_date: list[dict[str, Any]],
@@ -491,6 +562,7 @@ def render_output(
     session_type: str,
     now_et: str,
     roots: list[str] | None = None,
+    source_notes: int = 0,
 ) -> str:
     """Render the kb-filter.md content. Mirrors bash lines 134-164.
 
@@ -500,6 +572,10 @@ def render_output(
     visible as files move to the ``last_updated:`` property. With ``roots``,
     it also says how many files were scanned across which roots, so a
     narrowed population shows in the report (#217).
+
+    Each list names at most :data:`MAX_STALE`, :data:`MAX_NO_DATE` or :data:`MAX_FRESH`
+    files; the counts at the end are of all of them. ``source_notes`` is how many dated
+    source notes the caller left out of the lists.
     """
     lines: list[str] = [f"# KB Pre-Filter — {now_et} ({session_type})", ""]
     dated = stale + fresh
@@ -513,25 +589,28 @@ def render_output(
 
     if stale:
         lines.append("## STALE — Need reading/audit")
-        lines += map(stale_line, stale)
+        if len(stale) > MAX_STALE:  # a list that fits keeps the order it came in
+            stale = sorted(stale, key=_need)
+        lines += _listed(stale, MAX_STALE, stale_line)
         lines.append("")
 
     if no_date:
         lines.append("## NO DATE — Need checking")
-        lines += map(undated_line, no_date)
+        lines += _listed(no_date, MAX_NO_DATE, undated_line)
         lines.append("")
 
     # FRESH section is always written, even when empty (bash line 156 has no guard).
     lines.append("## FRESH — Skip unless feedback signals")
-    for entry in fresh:
-        lines.append(f"- {_mark(entry)}{entry['rel']} ({entry['age_hours']}h old)")
+    lines += _listed(fresh, MAX_FRESH, fresh_line)
 
     lines.append("")
     lines.append("---")
     lines.append(f"Stale: {len(stale)} | No date: {len(no_date)} | Fresh: {len(fresh)}")
     if roots is not None:
-        total = len(stale) + len(no_date) + len(fresh)
+        total = len(stale) + len(no_date) + len(fresh) + source_notes
         lines.append(f"Scanned: {total} files across {', '.join(f'{r}/' for r in roots)}")
+    if source_notes:
+        lines.append(f"Not ranked: {source_notes} dated source notes under {'/'.join(_SOURCES)}/ (written once)")
     if dated:
         by = _count_sources(dated)
         lines.append(f"Dates read from: {by['property']} last_updated property, {by['prose']} prose line")
@@ -600,8 +679,19 @@ def run(
     if not (scout_dir / "knowledge-base").is_dir():
         return None
     found = score(now=now)
-    stale, no_date, fresh = found.stale, found.no_date, found.fresh
-    content = render_output(stale, no_date, fresh, session_type=session_type, now_et=found.at, roots=found.roots)
+    (stale, n_stale), (no_date, n_undated), (fresh, n_fresh) = map(
+        _split_sources, (found.stale, found.no_date, found.fresh)
+    )
+    source_notes = n_stale + n_undated + n_fresh
+    content = render_output(
+        stale,
+        no_date,
+        fresh,
+        session_type=session_type,
+        now_et=found.at,
+        roots=found.roots,
+        source_notes=source_notes,
+    )
     cache_dir = scout_dir / ".scout-cache"
     out_path = cache_dir / "kb-filter.md"
     try:
@@ -616,7 +706,8 @@ def run(
         "stale": len(stale),
         "no_date": len(no_date),
         "fresh": len(fresh),
-        "scanned": len(stale) + len(no_date) + len(fresh),
+        "source_notes": source_notes,
+        "scanned": len(stale) + len(no_date) + len(fresh) + source_notes,
         "roots": found.roots,
         "dated_by": _count_sources(stale + fresh),
         "session_type": session_type,

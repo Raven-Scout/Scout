@@ -115,7 +115,7 @@ class SessionContext:
     kb_file_dates: dict[str, dict[str, str]] = field(default_factory=dict)
     pr_authored: list[dict] = field(default_factory=list)
     pr_review_requested: list[dict] = field(default_factory=list)
-    # One row per task entity: its frontmatter fields, "path" and "visibility".
+    # One row per task entity that isn't finished: its frontmatter fields, "path" and "visibility".
     personal_tasks: list[dict[str, Any]] = field(default_factory=list)
     # The user's own Linear actions since the last run (scout.linear_activity): one row per issue,
     # {"identifier", "title", "url", "state", "actions", "last_at"}. None unless the status is
@@ -393,14 +393,20 @@ def _query(graph: Any | None, type_: str) -> list[dict[str, Any]]:
 
 
 def get_personal_tasks(scout_dir: Path, reader: str | None = None, *, graph: Any = _LOAD) -> list[dict[str, Any]]:
-    """Every task entity, labelled, from the engine's ``KnowledgeGraph``.
+    """Every task entity that isn't finished, labelled, from the engine's ``KnowledgeGraph``.
 
     Was the vault ``parser.py query --type task`` text, which needed a
     ``python3`` (and now ``scoutctl``) on PATH. Each row is the entity's
     frontmatter plus ``path`` and ``visibility``. Empty on any failure, and
     for a reader that sees nothing. ``graph`` is one already loaded (None: none).
+
+    Finished tasks (a status in ``surface_rules.TERMINAL``) stay in the vault for good, so with them
+    the list grew every week, until it pushed the useful parts out of the file.
     """
-    out = [task_row(entity) for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task")]
+    from scout.action_items.surface_rules import finished
+
+    rows = [task_row(entity) for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task")]
+    out = [row for row in rows if not finished(row)]
     return sorted(out, key=lambda r: r["path"])
 
 

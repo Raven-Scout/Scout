@@ -111,13 +111,17 @@ def test_every_brain_file_carries_the_privacy_rule(kind: str, connectors: set[st
     assert "Never add to a note already shared" not in rule
 
 
-CONTEXT_NOTES_LIST = "scripts/scoutctl kb files --all --glob 'action-items/context/*.md'"
+CONTEXT_NOTES_LIST = "scripts/scoutctl kb files --glob 'action-items/context/<TAG>*.md'"
 
 
 @pytest.mark.parametrize("kind", ["SKILL", "DREAMING"])
 def test_runs_that_edit_context_notes_are_told_how_to_list_them(kind: str) -> None:
-    """The 2026-10-21 eval: runs reached for `ls action-items/context/` with no sanctioned listing named."""
-    assert CONTEXT_NOTES_LIST in _assembled(kind, _all_connectors())
+    """The 2026-10-21 eval: runs reached for `ls action-items/context/` with no sanctioned listing named.
+
+    By tag, never all of them: notes outlive their items, so a full list grows for as long as the vault does."""
+    text = _assembled(kind, _all_connectors())
+    assert CONTEXT_NOTES_LIST in text
+    assert "--all --glob 'action-items/context/" not in text
 
 
 def test_consolidation_keeps_the_personal_tasks_from_session_context() -> None:

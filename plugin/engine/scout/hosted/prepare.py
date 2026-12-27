@@ -415,9 +415,9 @@ def _context(run: _Run) -> str:
 
 
 def _finished(task: dict[str, Any]) -> bool:
-    from scout.action_items.surface_rules import TERMINAL
+    from scout.action_items.surface_rules import finished
 
-    return str(task.get("status") or "").strip().lower() in TERMINAL
+    return finished(task)
 
 
 def _missed(run: _Run, graph: KnowledgeGraph) -> list[str]:
