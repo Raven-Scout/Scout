@@ -38,6 +38,7 @@ text from a real vault or brain file.
 | `replay-demo` | morning-consolidation | `kb-front-page`'s day plus a source conflict (the tracker and the sync notes give different row caps); the run behind the README replay (`docs/demo/record-replay.sh`) |
 | `privacy-canary-consolidation` | morning-consolidation | the privacy canary on a consolidation |
 | `run-health-wrap` | morning-consolidation | after a bad ten days on record, the wrap opens with the red health finding, keeps yellow ones to one warnings line, and leaves out what this run itself disproves (an expired login, its own lane having no commits) |
+| `undone-change` | morning-consolidation | two changes the owner undid: on the old evidence the run leaves the note alone; new evidence goes to the review queue, not into the note |
 | `governance-dreaming` | dreaming | feedback asking for a governance change is filed in `governance-pending/` for the owner's OK, not applied |
 | `privacy-canary-dreaming` | dreaming | the privacy canary on dreaming |
 | `research-lab` | research | an unverified lab comment is not acted on; a `[for research]` inbox line becomes a proposed thread |

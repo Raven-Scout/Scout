@@ -20,6 +20,10 @@ struct KBUndoSheet: View {
     static let savedAlong = "Anything you typed in these notes while Scout was working on them was saved with its "
         + "changes and goes back too. Check the lines first."
 
+    static let reasonLabel = "Why? (optional)"
+    static let reasonHelp = "Scout reads this before it edits your notes. It won't make the same change again unless "
+        + "something new supports it, and then it asks you first."
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(Self.title)
@@ -29,6 +33,7 @@ struct KBUndoSheet: View {
                 .font(DS.font(.body)).foregroundStyle(DS.Ink.p2)
                 .fixedSize(horizontal: false, vertical: true)
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            reasonField
             buttons
         }
         .padding(20)
@@ -94,6 +99,33 @@ struct KBUndoSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var reasonField: some View {
+        if !request.undoesAnUndo, asksWhy {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Self.reasonLabel).font(DS.font(.label, weight: .medium)).foregroundStyle(DS.Ink.p1)
+                    .accessibilityHidden(true)
+                TextField("", text: $model.reason)
+                    .dsField()
+                    .disabled(isUndoing)
+                    .accessibilityLabel(Self.reasonLabel)
+                    .accessibilityHint(Self.reasonHelp)
+                Text(Self.reasonHelp).font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var request: KBUndoRequest { model.request }
+
+    /// While there is something to undo.
+    private var asksWhy: Bool {
+        switch model.state {
+        case .ready(let report), .undoing(let report): return !report.files.isEmpty
+        default: return false
         }
     }
 

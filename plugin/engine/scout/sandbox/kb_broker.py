@@ -137,6 +137,7 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
             "stats",
             "structure",
             "traverse",
+            "undone",
             "validate",
             "via",
         )

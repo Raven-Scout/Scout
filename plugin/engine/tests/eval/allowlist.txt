@@ -532,3 +532,14 @@ UD
 UNKNOWN
 W
 Yes
+
+# --- undone-change ---
+Agreed
+Cache
+Changes
+GWCA
+GWHD
+Nobody
+Tell
+Undid
+Yesterday

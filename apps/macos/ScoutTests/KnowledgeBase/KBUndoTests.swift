@@ -146,6 +146,45 @@ struct KBUndoTests {
         #expect(model.chosen == ["knowledge-base/people/alex.md", "knowledge-base/topics/new-idea.md"])
     }
 
+    @Test("a reason goes along with the undo only, on one line and no longer than the engine takes")
+    func reasonIsSent() async throws {
+        let runner = StubUndoRunner([try Self.fixture("preview"), try Self.fixture("done")])
+        let model = try model(runner)
+        model.reason = "  Priya only covered\nwhile Sam was out. "
+        await model.look()
+        await model.undo()
+        let calls = await runner.calls
+        #expect(calls[0].allSatisfy { !$0.hasPrefix("--reason") })
+        #expect(calls[1].contains("--reason=Priya only covered while Sam was out."))
+
+        func reasons(_ text: String) -> [String] {
+            KBUndoModel.arguments(saves: ["s1"], notes: [], vault: Self.vault, write: true, reason: text)
+                .filter { $0.hasPrefix("--reason") }
+        }
+        #expect(reasons(" \n ").isEmpty)
+        #expect(reasons("--yes") == ["--reason=--yes"])
+
+        // The engine counts Unicode scalars: this flag is two.
+        model.reason = String(repeating: "🇨🇦", count: 200)
+        #expect(model.reason == String(repeating: "🇨🇦", count: 150))
+    }
+
+    @Test("giving an undone change back asks for no reason")
+    func undoingAnUndo() async throws {
+        let note = KBChangeEntry.Note(path: "knowledge-base/a.md", isPrivate: false)
+        let entry = KBChangeEntry(id: "u1", source: .undo, newest: Date(), oldest: Date(), sentence: "Took back",
+                                  saves: 1, notes: [note], records: [], saveIDs: ["u1"])
+        let request = try #require(KBUndoRequest(entry: entry, notes: [note]))
+        #expect(request.undoesAnUndo)
+        #expect(try !Self.request().undoesAnUndo)
+        let runner = StubUndoRunner([try Self.fixture("preview"), try Self.fixture("done")])
+        let model = KBUndoModel(request: request, scoutctl: URL(fileURLWithPath: "/e"), runner: runner, vault: Self.vault)
+        model.reason = "x"
+        await model.look()
+        await model.undo()
+        #expect(await runner.calls.joined().allSatisfy { !$0.hasPrefix("--reason") })
+    }
+
     @Test("with nothing ticked nothing is asked")
     func nothingChosen() async throws {
         let runner = StubUndoRunner([try Self.fixture("preview")])
@@ -177,6 +216,7 @@ struct KBUndoTests {
             (Self.refusal("commit_unclear"), .unclear), (Self.refusal("first_save"), .firstSave),
             (try Self.fixture("refusal", exit: 2), .other),
             (ProcessResult(exitCode: 2, stdout: Data(), stderr: Data("Error: No such command 'undo'.".utf8)), .engineTooOld),
+            (ProcessResult(exitCode: 2, stdout: Data(), stderr: Data("No such option: --reason".utf8)), .engineTooOld),
             (ProcessResult(exitCode: 1, stdout: Data("?".utf8), stderr: Data()), .other),
             (nil, .couldNotStart),
         ]

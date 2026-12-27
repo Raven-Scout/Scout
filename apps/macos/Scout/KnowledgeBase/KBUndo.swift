@@ -123,6 +123,10 @@ nonisolated struct KBUndoRequest: Identifiable, Equatable, Sendable {
     /// been saved with the later ones, so the lines show without a click.
     var showsLinesAtFirst: Bool { saves.count > 1 }
 
+    /// The entry is an undo itself, so this gives the change back: there is
+    /// no reason to ask for, because nothing is to stay undone.
+    let undoesAnUndo: Bool
+
     var id: String { (saves + notes).joined(separator: "\n") }
 
     /// Nil when there is nothing to name.
@@ -131,6 +135,7 @@ nonisolated struct KBUndoRequest: Identifiable, Equatable, Sendable {
         saves = entry.saveIDs
         self.notes = notes.map(\.path)
         sentence = entry.sentence
+        undoesAnUndo = entry.source == .undo
     }
 }
 
@@ -149,6 +154,15 @@ final class KBUndoModel: ObservableObject {
     @Published private(set) var state: State = .looking
     /// Notes the owner unticked, by path.
     @Published private(set) var leftOut: Set<String> = []
+    /// Why, in the owner's words, or empty. Scout's later runs read it.
+    /// Cut where the engine would refuse it, so the field never holds words
+    /// that wouldn't be kept.
+    @Published var reason = "" {
+        didSet {
+            guard reason.unicodeScalars.count > Self.longestReason else { return }
+            reason = String(String.UnicodeScalarView(reason.unicodeScalars.prefix(Self.longestReason)))
+        }
+    }
 
     let request: KBUndoRequest
     private let scoutctl: URL
@@ -167,9 +181,18 @@ final class KBUndoModel: ObservableObject {
         self.afterUndo = afterUndo
     }
 
-    nonisolated static func arguments(saves: [String], notes: [String], vault: URL, write: Bool) -> [String] {
-        ["kb", "undo"] + saves + notes.flatMap { ["--note", $0] }
-            + [write ? "--yes" : "--dry-run", "--json", "--repo", vault.path]
+    /// The longest reason the engine takes, in Unicode scalars (`MAX_REASON`
+    /// in `kb/undo.py`).
+    nonisolated static let longestReason = 300
+
+    /// `reason` goes along only with the undo itself, on one line.
+    nonisolated static func arguments(saves: [String], notes: [String], vault: URL, write: Bool,
+                                      reason: String = "") -> [String] {
+        var arguments = ["kb", "undo"] + saves
+        for note in notes { arguments += ["--note", note] }
+        let words = reason.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if write, !words.isEmpty { arguments.append("--reason=\(words)") }
+        return arguments + [write ? "--yes" : "--dry-run", "--json", "--repo", vault.path]
     }
 
     /// The notes an undo would change now: those the engine can undo and the
@@ -228,7 +251,8 @@ final class KBUndoModel: ObservableObject {
         do {
             result = try await runner.run(
                 executable: scoutctl,
-                arguments: argumentsPrefix + Self.arguments(saves: request.saves, notes: notes, vault: vault, write: write),
+                arguments: argumentsPrefix + Self.arguments(saves: request.saves, notes: notes, vault: vault, write: write,
+                                                            reason: request.undoesAnUndo ? "" : reason),
                 environment: [:], workingDirectory: vault)
         } catch {
             return .failure(.couldNotStart)
@@ -237,7 +261,9 @@ final class KBUndoModel: ObservableObject {
         if let refusal = try? JSONDecoder().decode(Refusal.self, from: result.stdout) {
             return .failure(.from(code: refusal.error))
         }
-        if String(decoding: result.stderr, as: UTF8.self).contains("No such command") { return .failure(.engineTooOld) }
+        // An engine without `--reason` stops before it writes.
+        let said = String(decoding: result.stderr, as: UTF8.self)
+        if said.contains("No such command") || said.contains("No such option") { return .failure(.engineTooOld) }
         // An undo whose answer can't be read may have been made.
         return .failure(write ? .unclear : .other)
     }

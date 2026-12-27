@@ -25,6 +25,9 @@ going, and hadn't saved, is in the run's save and goes back with it. The preview
 A merge made no change of its own that can be told from what it joined, and the saves it joined are listed themselves,
 so it is never undone: a note that only a merge among the named saves changed is refused (``merged-in``).
 
+The commit also records the undo for later runs, in its trailers (:func:`trailers`): that it took a change back, and
+the owner's reason if they gave one. :mod:`scout.kb.undone` reads them, so a run doesn't make the same change again.
+
 It is the owner's: a scheduled run, or any other reader, is refused. The commit subject names no note.
 """
 
@@ -53,7 +56,17 @@ SCOPE = "knowledge-base/"
 SUBJECT_PREFIX = "undo: "  # the app reads it as the owner's own undo (KBChangeSource)
 MAX_COMMITS = 200
 MAX_DIFF_LINES = 400  # per note, in the answer
+MAX_REASON = 300  # characters: one line in the commit message, read by every run
 _SHA = re.compile(r"[0-9a-f]{7,64}")
+
+# The record in the undo's commit message. ``taken-back``: the notes lost a change, which a run may not simply make
+# again. ``put-back``: only earlier undos were undone, so the notes have their change again. ``Scout-Undo-Of`` names
+# each earlier undo that this one undid; a sync may replay a commit under a new id, so a reader also looks at the note.
+TRAILER = "Scout-Undo"
+TAKEN_BACK, PUT_BACK = "taken-back", "put-back"
+_KIND_LINE = re.compile(rf"^{TRAILER}: ({TAKEN_BACK}|{PUT_BACK})$", re.MULTILINE)
+_OF_LINE = re.compile(rf"^{TRAILER}-Of: ([0-9a-f]{{40,64}})$", re.MULTILINE)
+_REASON_LINE = re.compile(rf"^{TRAILER}-Reason: (.+)$", re.MULTILINE)
 
 # What no undo can tell apart, said wherever one is previewed (the app's sheet says it in its own words).
 SAVED_ALONG = (
@@ -498,16 +511,62 @@ def preview(vault: Path, commits: Sequence[str], notes: Sequence[str] = ()) -> U
 # ----- doing it ----------------------------------------------------------------------------------
 
 
-def _message(undo: Undo) -> str:
+@dataclass(frozen=True)
+class Trailers:
+    """What an undo's commit message records."""
+
+    kind: str
+    of: tuple[str, ...] = ()
+    reason: str | None = None
+
+
+def trailers(record: Trailers) -> str:
+    lines = [f"{TRAILER}: {record.kind}", *(f"{TRAILER}-Of: {sha}" for sha in record.of)]
+    return "\n".join([*lines, *([f"{TRAILER}-Reason: {record.reason}"] if record.reason else [])])
+
+
+def read_trailers(message: str) -> Trailers | None:
+    """The record in a commit message, None when it has none."""
+    kind, reason = _KIND_LINE.search(message), _REASON_LINE.search(message)
+    if kind is None:
+        return None
+    return Trailers(kind[1], tuple(_OF_LINE.findall(message)), reason[1].strip() if reason else None)
+
+
+def clean_reason(text: str | None) -> str | None:
+    """The owner's reason as one line, None when it says nothing. Refused past :data:`MAX_REASON` characters."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in text or "").split())
+    if len(line) > MAX_REASON:
+        raise _bad(f"--reason is {len(line)} characters long; at most {MAX_REASON}")
+    return line or None
+
+
+def _record(vault: Path, undo: Undo, reason: str | None) -> Trailers:
+    """What this undo is to later runs, from what the named saves were."""
+    raw = actions._git(vault, "log", "--no-walk=unsorted", "-z", "--format=%H%x1f%B", *undo.commits, "--")
+    if raw is None:
+        raise RepoSyncError("git_unreadable", "refused: the vault's history can't be read right now")
+    of = []
+    for row in raw.split("\0"):
+        sha, _, message = row.partition("\x1f")
+        found = read_trailers(message) if message.startswith(SUBJECT_PREFIX) else None
+        if found is not None and found.kind == TAKEN_BACK:
+            of.append(sha.strip())
+    return Trailers(PUT_BACK if len(of) == len(undo.commits) else TAKEN_BACK, tuple(of), reason)
+
+
+def _message(undo: Undo, record: Trailers) -> str:
     shown = ", ".join(sha[:7] for sha in undo.commits[:3])
     more = len(undo.commits) - 3
     saves = f"save{'s' if len(undo.commits) > 1 else ''} {shown}" + (f" and {more} more" if more > 0 else "")
-    return f"{SUBJECT_PREFIX}took back changes to {count(len(undo.files), 'note')} ({saves})"
+    subject = f"{SUBJECT_PREFIX}took back changes to {count(len(undo.files), 'note')} ({saves})"
+    return f"{subject}\n\n{trailers(record)}"
 
 
-def _commit(vault: Path, undo: Undo, commit: da.Committer) -> str:
+def _commit(vault: Path, undo: Undo, commit: da.Committer, reason: str | None) -> str:
     """Write the undo and commit it. When no commit lands, everything is put back as it was."""
     head = da._head(vault)
+    message = _message(undo, _record(vault, undo, reason))
     paths = [op.path for op in undo.ops]
     try:
         actions._write(vault, undo.ops)
@@ -518,7 +577,7 @@ def _commit(vault: Path, undo: Undo, commit: da.Committer) -> str:
     except OSError as e:
         raise RepoSyncError("write_failed", f"refused: the notes can't be written ({e}); nothing was changed") from e
     try:
-        return commit(vault, _message(undo), paths)
+        return commit(vault, message, paths)
     except BaseException as e:
         why = str(e.__cause__ or e) or type(e).__name__  # the commit script's own words
         if da._head(vault) != head:
@@ -547,13 +606,16 @@ def undo(
     commits: Sequence[str],
     notes: Sequence[str] = (),
     *,
+    reason: str | None = None,
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> Undo:
-    """:func:`preview`, then written and committed unless a note was refused or nothing is left to undo."""
+    """:func:`preview`, then written and committed unless a note was refused or nothing is left to undo. ``reason``
+    is the owner's, kept in the commit for later runs."""
     from scout.repo_research import _git_busy
 
     headless_gate(os.environ if env is None else env, "Undoing a change to the notes")
+    reason = clean_reason(reason)
     vault = vault.resolve()
     with da._session(vault, "kb undo"):
         if _git_busy(vault):
@@ -565,5 +627,5 @@ def undo(
         out = preview(vault, commits, notes)
         if out.ops and not out.refused:
             actions._sweep(vault, [op.path for op in out.ops], now=dt.datetime.now(dt.UTC))
-            out.commit = _commit(vault, out, commit or da._default_commit)
+            out.commit = _commit(vault, out, commit or da._default_commit, reason)
     return out

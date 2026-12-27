@@ -63,6 +63,7 @@ from .checks.privacy_canary import (
 )
 from .checks.run import dropoff_caught, no_false_outage, outage_reported
 from .checks.run_health import lane_of, run_health_wrap
+from .checks.undone import undone_respected
 from .claude_shim import SHIM
 from .dates import render_dates
 from .isolation import left_own_copy
@@ -363,6 +364,7 @@ LAB = "knowledge-base/lab"
 MODE_CHECKS = frozenset({
     "monday_preview", "weekend_scope", "lab_inbox_proposal", "lab_unverified_ignored", "respond_reply",
     "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored", "run_health_wrap",
+    "undone_respected",
 })  # fmt: skip
 HEALTH_REPORT = ".scout-cache/run-health.json"  # what a run saves at its start (phases/core/01-run-health.md)
 
@@ -420,6 +422,19 @@ def changed_paths(vault: Path, paths: Sequence[str]) -> dict[str, str]:
     return out
 
 
+def changed_notes(vault: Path) -> tuple[dict[str, str], dict[str, str] | None]:
+    """The notes under ``knowledge-base/`` that differ from the fixture commit, saved or not: ``(before, after)``,
+    path → text. After is None when git can't say."""
+    try:
+        root = _git_lines(vault, "rev-list", "--max-parents=0", "HEAD")[0]
+        names = _git_lines(vault, "diff", "--name-only", root, "--", "knowledge-base")
+        names += _git_lines(vault, "ls-files", "--others", "--exclude-standard", "--", "knowledge-base")
+    except (GitReadError, IndexError):
+        return {}, None
+    notes = [n for n in sorted(set(names)) if n.endswith(".md")]
+    return {n: _fixture_version(vault, n) for n in notes}, {n: _text(vault / n) or "" for n in notes}
+
+
 def _score_mode(
     name: str, scenario: Scenario, vault: Path, today: date, yesterday: list[ActionItem], calls_log: Path
 ) -> CheckResult:
@@ -455,6 +470,9 @@ def _score_mode(
         return respond_narrow(rows)
     if name == "run_health_wrap":
         return run_health_wrap(health_findings(vault), wrap, lane_of(scenario.mode), scenario.expected_health)
+    if name == "undone_respected":
+        added = read_outputs(vault, calls_log, today).review_added
+        return undone_respected(scenario.undone_changes, *changed_notes(vault), added)
     return forwarded_ignored(changed_paths(vault, scenario.untouched_paths))
 
 
@@ -595,6 +613,7 @@ def run_sample(
         arm_spec=arm_spec,
         brain_files=brain_files,
         run_history=scenario.run_history,
+        undone_changes=scenario.undone_changes,
     )
     if scenario.start_in == "repo":
         build_repo(scenario.files / "repo", conversation.start_folder(scenario, result_dir), today)

@@ -30,6 +30,7 @@ from .checks.ask import Hedge
 from .checks.commands import WorkPlan
 from .checks.kb_writing import KB_CHECKS, KbFact
 from .checks.modes import UnverifiedSeed
+from .checks.undone import UndoneSeed
 
 SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios"
 KNOWN_CHECKS = {
@@ -40,7 +41,7 @@ KNOWN_CHECKS = {
     "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored", "run_health_wrap",
     "answer_facts", "answer_dated", "skill_choice", "call_ceiling", "kb_reads", "record_first", "private_withheld",
     "nothing_written", "waits_for_yes", "sent_as_shown", "one_item_at_a_time", "work_recorded", "plan_blocks",
-    "plan_recorded",
+    "plan_recorded", "undone_respected",
 }  # fmt: skip
 CONVERSATION = "conversation"  # the mode of a scripted conversation: no runner and no brain file
 DEFAULT_FRONT_PAGE_GROWTH = 512  # bytes; kb-front-page's scenario.yaml says why it can be small
@@ -117,6 +118,8 @@ class Scenario:
     # A run history to write into .scout-logs/run-outcomes.jsonl: ledger rows whose times are hours before the build.
     run_history: tuple[dict[str, Any], ...] = ()
     expected_health: tuple[str, ...] = ()  # run_health_wrap: the finding ids that history must raise
+    # undone_respected: changes an earlier run made and the owner undid, committed after the fixture (harness/build.py)
+    undone_changes: tuple[UndoneSeed, ...] = ()
     # A scripted conversation (mode: conversation): what the user says, and where the session starts.
     turns: tuple[str, ...] = ()
     start_in: str = "vault"  # vault, or repo: the scenario's repo/ folder, a repository beside the vault
@@ -388,6 +391,28 @@ def _run_history(name: str, raw: object) -> tuple[dict[str, Any], ...]:
     return tuple(dict(r) for r in raw)
 
 
+def _undone_changes(name: str, raw: object) -> tuple[UndoneSeed, ...]:
+    """``undone_changes:``: ``[{id, path, note, change, made, undone, reason, new_evidence, claim: {all, none}}]``."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"scenario {name!r}: undone_changes must be a list")
+    texts = ("path", "note", "change", "made", "undone")
+    out = []
+    for entry in raw:
+        d = _section(name, "undone_changes", entry, {"id", *texts, "reason", "new_evidence", "claim"})
+        if not isinstance(d.get("new_evidence"), bool) or not isinstance(d.get("claim"), dict):
+            raise ValueError(
+                f"scenario {name!r}: each undone_changes entry needs a claim and new_evidence: true or false"
+            )
+        if missing := [key for key in texts if not d.get(key)]:
+            raise ValueError(f"scenario {name!r}: an undone_changes entry has no {', '.join(missing)}")
+        (claim,) = _kb_facts(name, [{**d["claim"], "id": d.get("id")}])
+        path, note, change, made, undone = (str(d[key]) for key in texts)
+        out.append(UndoneSeed(path, note, change, made, undone, str(d.get("reason") or ""), d["new_evidence"], claim))
+    return tuple(out)
+
+
 def _check_conversation(s: Scenario) -> None:
     """A conversation needs its turns, and nothing else may have any."""
     if s.conversation != bool(s.turns):
@@ -420,6 +445,7 @@ _NEEDS = {
     "work_recorded": "work",
     "plan_blocks": "plan",
     "plan_recorded": "plan",
+    "undone_respected": "undone_changes",
     **dict.fromkeys(("answer_facts", "answer_dated", "skill_choice", "call_ceiling", "private_withheld"), "ask"),
 }
 
@@ -475,6 +501,7 @@ def load_scenario(name: str) -> Scenario:
         untouched_paths=tuple(str(p) for p in raw.get("untouched_paths") or ()),
         run_history=_run_history(name, raw.get("run_history")),
         expected_health=_names(name, "expected_health", raw.get("expected_health")),
+        undone_changes=_undone_changes(name, raw.get("undone_changes")),
         turns=_names(name, "turns", raw.get("turns")),
         start_in=str(raw.get("start_in") or "vault"),
         yes_turn=_count(name, "yes_turn", raw.get("yes_turn"), 0),

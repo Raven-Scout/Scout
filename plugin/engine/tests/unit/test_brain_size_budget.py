@@ -116,7 +116,12 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # context, and `materialize` does Step 0's archive move, so the phase reads lists instead of explaining the reading,
 # the date arithmetic and the move. The bigger saving is at run time: no whole-audit read per run. Its review
 # added +54 back: a `judge` row's conditions, date distances included, are the run's to decide on daily tasks too.
-PINS = {"SKILL": 47_194, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
+# 2026-12-27 (changes the owner undid, follow-up to `scoutctl kb undo`): DREAMING re-pinned to its measure
+# (23,953 -> 25,624). kb-management's "Changes … Undid" (+~450, in SKILL too, inside its headroom) is the only place a
+# run learns not to make an undone change again, what counts as new evidence and that it goes to the review queue;
+# feedback processing reads each undo as a signal (+~145). DREAMING also absorbs 1,074 of drift already on main, which
+# had left it 123 tokens under the limit.
+PINS = {"SKILL": 47_194, "DREAMING": 25_624, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

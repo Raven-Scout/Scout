@@ -2819,6 +2819,9 @@ def kb_undo(
     commits: list[str] = typer.Argument(..., help="The saves to undo: commit ids from `kb delta`."),
     note: list[str] = typer.Option([], "--note", help="Undo only this note's changes. Repeat for more notes."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change; write nothing."),
+    reason: str | None = typer.Option(
+        None, "--reason", help="Why, in a line. Later runs read it before they edit these notes."
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Undo without asking."),
     as_json: bool = typer.Option(False, "--json", help="Print the preview or the result as JSON."),
     repo: Path | None = _REPO,
@@ -2833,6 +2836,9 @@ def kb_undo(
     answer says why; name the others with --note to undo them alone. Undo the new commit to get the changes back.
     Refused while a run is live.
 
+    Scout's runs are told of the undo and of --reason, so that they don't make the same change again unless there is
+    new evidence for it, and then ask you first (see `kb undone`).
+
     Exit 1 = refused or not confirmed, nothing was written (unless it says otherwise); 2 = a bad commit id or --note.
     """
     import json
@@ -2844,6 +2850,7 @@ def kb_undo(
     root = _kb_repo(repo)
     try:
         headless_gate(os.environ, "Undoing a change to the notes")
+        undo.clean_reason(reason)  # one that is too long is refused before anything is shown
         plan = undo.preview(root, commits, note)
         if not as_json:
             for f in plan.files:
@@ -2859,7 +2866,7 @@ def kb_undo(
             if not yes and not typer.confirm("Undo these changes?"):
                 print("Nothing was written.")
                 raise typer.Exit(1)
-            plan = undo.undo(root, commits, note)
+            plan = undo.undo(root, commits, note, reason=reason)
     except RepoSyncError as e:
         if as_json:
             print(json.dumps({"schema_version": undo.SCHEMA_VERSION, "error": e.code, "message": e.message}, indent=2))
@@ -2875,6 +2882,30 @@ def kb_undo(
         print("Nothing to undo.")
     if plan.refused:
         raise typer.Exit(1)
+
+
+@kb_app.command("undone")
+def kb_undone(
+    paths: list[str] | None = typer.Argument(None, help="Notes or folders, vault-relative (default: every note)."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """The changes to notes that you took back with `kb undo` and that nobody has put back since, newest first.
+
+    Each with your reason, and the change as a diff: `+` is what it had added, `-` what it had removed. A run reads
+    this before it edits a note, and doesn't make the same change again without new evidence.
+
+    Any reader but you and your runs gets nothing. Exit 1 = the vault's history can't be read.
+    """
+    args = _kb_args("undone", dict(locals()))
+
+    def body(who: str, vault: Path) -> object:
+        from scout.kb.undone import cmd_undone
+
+        return cmd_undone(vault, who, paths or [])
+
+    _kb_run(args, reader, repo, as_json, body, live=True)
 
 
 @kb_app.command("delta")

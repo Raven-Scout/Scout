@@ -103,6 +103,10 @@ class SessionContext:
     # Leave states, and role and manager relations for the people today's items name, plus the
     # owner's managers (session_context_kb.people_context): the leave and leadership-ping rules.
     people_context: dict[str, Any] = field(default_factory=dict)
+    # The changes to notes the owner took back (`scoutctl kb undo`) that still stand, newest first, each labelled, with
+    # the owner's reason and the change as a diff (session_context_kb.undone_changes): {"changes", "total",
+    # "truncated"}. A run doesn't make one again without new evidence. None when git couldn't say.
+    undone_changes: dict[str, Any] | None = field(default_factory=dict)
     # The lab's threads (session_context_kb.lab_block): status, question counts, unanswered owner
     # comments, planned/due experiments. {"schema_version", "threads": [...], "needs_you": {...}}.
     lab: dict[str, Any] = field(default_factory=dict)
@@ -561,6 +565,7 @@ def gather(
         past_due_source=past_due_source,
         project_knowledge=project_rows,
         people_context=people,
+        undone_changes=get_undone_changes(target, reader) if full else {},
         lab=get_lab_section(target, reader, labels),
         graph_context=get_graph_context_section(target, reader, labels, graph, now_dt.date()),
         fact_check_targets=fact_check,
@@ -601,6 +606,16 @@ def get_kb_sections(
     except Exception:
         people = {}
     return projects, people
+
+
+def get_undone_changes(scout_dir: Path, reader: str) -> dict[str, Any] | None:
+    """The undone changes for the session context; None when they can't be read, so a run asks for itself."""
+    from scout.scripts import session_context_kb as kbs
+
+    try:
+        return kbs.undone_changes(scout_dir, reader)
+    except Exception:
+        return None
 
 
 def get_lab_section(scout_dir: Path, reader: str, labels: dict[str, str]) -> dict[str, Any]:
