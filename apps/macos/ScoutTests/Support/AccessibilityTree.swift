@@ -173,7 +173,10 @@ enum AccessibilityTree {
         if orderedIn { window.orderBack(nil) }
         defer { if orderedIn { window.orderOut(nil) } }
         guard let root = remoteWindow(window.accessibilityIdentifier()),
-              let element = find(identifier, under: root, depth: 0) else { return false }
+              // From the window's children at depth 0, as `read` walks: from the window itself a press reached one
+              // level less than a read, and missed a button a read had listed (the Questions rows).
+              let element = ((copy(root, kAXChildrenAttribute) as? [AXUIElement]) ?? [])
+                  .lazy.compactMap({ find(identifier, under: $0, depth: 0) }).first else { return false }
         return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
     }
 

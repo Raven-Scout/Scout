@@ -213,7 +213,9 @@ struct AskingBlockTests {
             .questionAnswerBar()
         let host = NSHostingView(rootView: block)
         host.frame = CGRect(x: 0, y: 0, width: 720, height: 900)
-        let window = questionsTestWindow(for: host)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
         return (window, host)
     }
 
@@ -511,7 +513,9 @@ struct AskingBlockBriefingTests {
                 .environment(\.questionsWriter, writer)
                 .environment(\.locale, Locale(identifier: "en_US")))
         host.frame = CGRect(x: 0, y: 0, width: 1280, height: 1400)
-        let window = questionsTestWindow(for: host)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
         return (window, host)
     }
 
