@@ -1035,6 +1035,7 @@ REVIEWED = {
     "kb/read.py::read_file": "only words the refusal (missing or denied); the label is checked after it",
     "kb/read.py::cmd_backlinks": "only words the refusal of a path in .git",
     "kb/edit.py::_plan": "who may edit at all; read_file then refuses a note the reader can't see",
+    "kb/rename.py::_open": "who may rename or merge at all; _read_vault then asks visible_to for each file",
     "kb/structure.py::cmd_structure": "who gets the report; its rows are project folders, never an agent's note",
     "kb/outbound.py::_refuse_agents": "who may run the outbound checks; they never name the note they matched",
     "kb/export_jsonl.py::build_property_graph": "a narrowed reader gets no edge with an unknown end",
