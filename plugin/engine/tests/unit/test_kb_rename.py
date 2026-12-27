@@ -543,3 +543,86 @@ def test_an_index_without_a_note_leaves_the_first_one_alone() -> None:
     index = NameIndex.of({SAM: SAM_TEXT})
     index.without(SAMMY).add(Names(SAMMY, "Sam Rivera", ("Sam Rivera",)))
     assert index.owners("Sam Rivera") == {SAM} == index.by_name["Sam Rivera"]
+
+
+# ----- what a review found -----------------------------------------------------------------------
+
+
+def test_a_name_the_vault_ignores_is_refused(vault: Path) -> None:
+    put(vault, {".gitignore": "knowledge-base/people/tmp*\n.scout-logs/\n.scout-cache/\n"})
+    assert "gitignore" in refused(vault, "ignored", "Sam Rivera", "Tmp Person").message
+
+
+def test_links_to_a_heading_both_notes_have_are_listed(vault: Path) -> None:
+    more = f"{KB}people/priya-shah.md"
+    links_ = "[[sammy-r#Role]]\n[[sammy-r#Lead]]\n[[sammy-r]]\n[r](sammy-r.md#role)\n[[sammy-r#^b1|x]]\n"
+    put(
+        vault,
+        {
+            more: text(vault, more) + "\n" + links_,
+            SAMMY: SAMMY_TEXT + "\nSee [[#Role]]. ^b1\n",
+            SAM: SAM_TEXT + "\nAlso. ^b1\n",
+        },
+    )
+    at = text(vault, more).split("\n").index("[[sammy-r#Role]]") + 1
+    change = kr.plan_merge(vault, SAMMY, SAM)
+    assert [row for row in change.headings if row[0] == more] == [(more, at), (more, at + 3), (more, at + 4)]
+    assert [rel for rel, _line in change.headings if rel != more] == [SAMMY]
+    assert any("already has" in line for line in change.lines())
+    assert kr.plan_rename(vault, SAMMY, "Samira").headings == []
+
+
+def test_a_vault_that_changed_after_the_preview_is_refused(vault: Path) -> None:
+    shown = kr.plan_rename(vault, SAM, "Samuel Rivera")
+    put(vault, {f"{KB}people/new.md": "Ask [[Sam Rivera]].\n"})
+    before = files(vault)
+    with pytest.raises(kr.Refused) as e:
+        kr.apply(vault, lambda: kr.plan_rename(vault, SAM, "Samuel Rivera"), env={}, shown=shown)
+    assert e.value.code == "changed_since" and files(vault) == before
+    again = kr.plan_rename(vault, SAM, "Samuel Rivera")
+    assert kr.apply(vault, lambda: kr.plan_rename(vault, SAM, "Samuel Rivera"), env={}, shown=again).commit
+
+
+MARKED = "scout: merged two notes\n\nScout-Notes: merge"
+PRIVATE_SAM = SAM_TEXT.replace("role:", "visibility: private\nrole:")
+PRIVATE_SAMMY = SAMMY_TEXT.replace("role:", "visibility: private\nrole:")
+
+
+@pytest.mark.parametrize(
+    ("first", "then"),
+    [
+        ({}, {SAM: PRIVATE_SAM}),
+        ({}, {SAM: PRIVATE_SAM, SAMMY: None}),
+        ({SAMMY: PRIVATE_SAMMY}, {SAM: PRIVATE_SAM, SAMMY: None}),
+        ({}, {SAM: PRIVATE_SAM + SAMMY_TEXT.split("---\n", 2)[2], SAMMY: None}),
+    ],
+    ids=["nothing removed", "text not taken over", "private note removed", "privacy from neither note"],
+)
+def test_a_save_that_only_says_it_is_a_merge_is_undone_as_any_other(
+    vault: Path, first: dict[str, str | None], then: dict[str, str | None]
+) -> None:
+    put(vault, {SAMMY: SAMMY_TEXT, **first})
+    sha = put(vault, then, MARKED)
+    assert (SAM, "would-open-up") in ku.preview(vault, [sha]).refused
+
+
+def test_files_outside_go_back_only_when_nothing_but_links_changed_there(vault: Path) -> None:
+    kept = SAM_TEXT + SAMMY_TEXT.split("---\n", 2)[2]
+    today = text(vault, TODAY)
+    put(vault, {SAMMY: SAMMY_TEXT})
+    sha = put(vault, {SAM: kept, SAMMY: None, TODAY: today + "- [ ] New task\n"}, MARKED)
+    out = ku.preview(vault, [sha])
+    assert TODAY not in [f.path for f in out.files] and out.other_files == 1
+
+
+def test_a_relationship_both_notes_have_stays_once(vault: Path) -> None:
+    row = "  - type: works_with\n    target: '[[Priya Shah]]'\n"
+    put(
+        vault,
+        {
+            SAM: SAM_TEXT.replace("relationships:\n", "relationships:\n" + row),
+            SAMMY: SAMMY_TEXT.replace("relationships:\n", "relationships:\n" + row),
+        },
+    )
+    merge(vault, SAMMY, SAM)
+    assert text(vault, SAM).count("[[Priya Shah]]") == 1

@@ -31,6 +31,7 @@ from scout.kb.outbound import ALLOW_MARKER
 from scout.kb.privacy import classifier_block
 from scout.kb.wikilinks import (
     FENCE_RE,
+    HEADING_RE,
     INLINE_CODE_RE,
     WIKILINK_RE,
     frontmatter_head_info,
@@ -42,6 +43,7 @@ from scout.kb.wikilinks import (
 KB = "knowledge-base/"
 MIN_MENTION_CHARS = 3
 _MD_LINK = re.compile(r"\]\([ \t]*(<[^<>\n]*>|[^\s()<>]+)|^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(<[^<>\n]*>|\S+)", re.MULTILINE)
+_BLOCK_ID = re.compile(r"(?:^|\s)\^([A-Za-z0-9-]+)\s*$")
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 _TARGET = re.compile(
     r"(?:^|[\s{,-])target[ \t]*:[ \t]+(\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\n]|'')*'|[^\s\"'\[{,}#][^,}\n#]*)", re.MULTILINE
@@ -193,6 +195,58 @@ def file_links(rel: str, text: str) -> Iterator[tuple[int, int, str, str]]:
         path = unquote(raw)
         full = path.lstrip("/") if path.startswith("/") else posixpath.join(folder, path)
         yield start, start + len(raw), raw, posixpath.normpath(full)
+
+
+def without_links(text: str) -> str:
+    """``text`` with the inside of every link, ``target:`` and marker taken out: equal for two versions of a file
+    that differ only in what their links say."""
+    masked = mask_code(text)
+    spans = [(start, end) for start, end, _target in links(text)]
+    spans += [m.span(1 if m.group(1) is not None else 2) for m in _MD_LINK.finditer(masked)]
+    spans += [(start, end) for start, end, _value in _targets(text)]
+    spans += [m.span(1) for m in ALLOW_MARKER.finditer(text)]
+    out, at = [], 0
+    for start, end in sorted(spans):
+        if start >= at:
+            out.append(text[at:start])
+        at = max(at, end)
+    return "\0".join([*out, text[at:]])
+
+
+def headings(text: str) -> set[str]:
+    """What a ``#heading`` in a link may name in this note: its headings and block ids, as :func:`heading_key`."""
+    lines = mask_code(text[frontmatter_end(text) :]).split("\n")
+    found = {heading_key(m.group(2)) for line in lines if (m := HEADING_RE.match(line.rstrip("\r")))}
+    return found | {"^" + m.group(1).casefold() for line in lines if (m := _BLOCK_ID.search(line))}
+
+
+def heading_key(heading: str) -> str:
+    """One form for a heading as written, as Obsidian links it and as a Markdown link's ``#slug``."""
+    heading = unquote(heading).rsplit("#", 1)[-1].strip()
+    if heading.startswith("^"):
+        return heading.casefold()
+    return "".join(c for c in heading.casefold() if c.isalnum())
+
+
+def heading_links(index: NameIndex, rel: str, text: str, note: str) -> Iterator[tuple[int, str]]:
+    """``(line, heading_key)`` of every link to a heading or block of ``note`` in the file at ``rel``; when that is the
+    note itself, those that name only the heading too."""
+    masked = mask_code(text)
+    for m in WIKILINK_RE.finditer(masked):
+        whole = text[m.start(1) : m.end(1)].replace("\\|", "|").split("|", 1)[0]
+        target, _hash, heading = whole.partition("#")
+        if heading and (index.one(target.strip()) == note if target.strip() else rel == note):
+            yield text.count("\n", 0, m.start()) + 1, heading_key(heading)
+    folder = posixpath.dirname(rel)
+    for m in _MD_LINK.finditer(masked):
+        raw = text[m.start(1) : m.end(1)] if m.group(1) is not None else text[m.start(2) : m.end(2)]
+        path, _hash, heading = raw.strip("<>").partition("#")
+        if not heading or _SCHEME.match(path) or path.startswith("//"):
+            continue
+        path = unquote(path)
+        full = path.lstrip("/") if path.startswith("/") else posixpath.join(folder, path)
+        if posixpath.normpath(full) == note if path else rel == note:
+            yield text.count("\n", 0, m.start()) + 1, heading_key(heading)
 
 
 def _targets(text: str) -> Iterator[tuple[int, int, str]]:

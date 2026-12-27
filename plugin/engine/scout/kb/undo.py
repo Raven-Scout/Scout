@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 from scout import delegate_apply as da
 from scout.changes import actions
 from scout.changes.actions import _ABSENT, ActionRefused, _Entries, _Op, _State, _Step
+from scout.kb.name_uses import frontmatter_end, without_links
 from scout.plural import count
 from scout.repo_sync import RepoSyncError, headless_gate
 
@@ -214,10 +215,61 @@ def _merge_paths(vault: Path, sha: str) -> list[str]:
     return [p for p in os.fsdecode(raw).split("\0") if p]
 
 
-def _joint(vault: Path, sha: str) -> bool:
-    """Whether ``sha`` is a rename or a merge of notes (:mod:`scout.kb.rename`), or the undo of one."""
+@dataclass(frozen=True)
+class _Joint:
+    """A rename or a merge of notes (:mod:`scout.kb.rename`), or the undo of one."""
+
+    gone: str | None = None  # the note a merge took in
+    kept: frozenset[str] = frozenset()  # the note it went into
+
+
+def _joint(vault: Path, sha: str) -> _Joint | None:
+    """``sha`` as a joint save, or None. The trailer says it is one and the save has to look like it: at most one note
+    removed and one added, a merged note's text in another note, and in files outside ``knowledge-base/`` only links
+    changed."""
     raw = actions._git(vault, "log", "-1", f"--format=%(trailers:key={JOINT_TRAILER},valueonly)", sha, "--")
-    return (raw or "").strip() in ("rename", "merge", "undo")
+    if (raw or "").strip() not in ("rename", "merge", "undo"):
+        return None
+    listed = actions._git_bytes(vault, "diff-tree", "-r", "-z", "--name-status", "--no-renames", f"{sha}^1", sha, "--")
+    fields = os.fsdecode(listed or b"").split("\0")[:-1]
+    rows = list(zip(fields[1::2], fields[::2], strict=False))
+    by = {status: [path for path, s in rows if s == status] for status in "ADM"}
+    if not rows or sum(map(len, by.values())) != len(rows) or not all(path.endswith(".md") for path, _s in rows):
+        return None
+    moved = by["A"] + by["D"]
+    if len(by["A"]) > 1 or len(by["D"]) > 1 or not all(path.startswith(SCOPE) for path in moved):
+        return None
+    for path in by["M"]:
+        if not path.startswith(SCOPE):
+            old, new = _text_at(vault, f"{sha}^1", path), _text_at(vault, sha, path)
+            if old is None or new is None or without_links(old) != without_links(new):
+                return None
+    if len(moved) != 1:
+        return _Joint()
+    alone, together = (f"{sha}^1", sha) if by["D"] else (sha, f"{sha}^1")
+    text = _text_at(vault, alone, moved[0])
+    said = None if text is None else _said(text[frontmatter_end(text) :])
+    kept = [
+        path
+        for path in by["M"]
+        if path.startswith(SCOPE) and said is not None and said <= _said(_text_at(vault, together, path) or "")
+    ]
+    if not kept:
+        return None
+    return _Joint(moved[0], frozenset(kept)) if by["D"] else _Joint()
+
+
+def _text_at(vault: Path, commit: str, path: str) -> str | None:
+    raw = actions._git_bytes(vault, "cat-file", "blob", f"{commit}:{path}")
+    try:
+        return None if raw is None else raw.decode("utf-8").removeprefix("\ufeff").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        return None
+
+
+def _said(text: str) -> set[str]:
+    """The lines of a note, whatever their heading level and whatever their links say."""
+    return {row for line in without_links(text).split("\n") if (row := line.strip().lstrip("#").strip())}
 
 
 # ----- one step per note -------------------------------------------------------------------------
@@ -274,7 +326,7 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
                 (merged if path.startswith(SCOPE) else others).add(path)
             continue
         picked: list[str] = []
-        joint = _joint(vault, sha)
+        joint = _joint(vault, sha) is not None
 
         def noted(entries: _Entries, into: list[str] = picked, joint: bool = joint) -> list[str]:
             into += pick(entries, joint)
@@ -402,6 +454,39 @@ def _opens(before: Label, after: Label) -> bool:
     )
 
 
+def _was_so(vault: Path, sha: str, joint: _Joint, step: _Step) -> bool:
+    """Whether the kept note's privacy before the merge ``sha`` is what its text had then: all the merge narrowed came
+    from the note it took in, which goes back to its own file."""
+    from scout.kb.privacy import classify, decode_head, load_policy, scope_widens
+    from scout.kb.rename import _shared_by
+
+    before, after = actions._blob(vault, step.before), actions._blob(vault, step.after)
+    taken = actions._git_bytes(vault, "cat-file", "blob", f"{sha}^1:{joint.gone}")
+    if joint.gone is None or step.read != step.write or step.write not in joint.kept:
+        return False
+    if before is None or after is None or taken is None:
+        return False
+    policy = load_policy(vault)
+    was, now = (classify(step.write, decode_head(data), policy) for data in (before, after))
+    other = classify(joint.gone, decode_head(taken), policy)
+    if now.visibility == "private" and "private" not in (was.visibility, other.visibility):
+        return False
+    if any(
+        getattr(now, held) and not getattr(was, held) and not getattr(other, held)
+        for held in ("local_only", "shared_source", "delegate_source", "unaccepted")
+    ):
+        return False
+    if now.delegate_scope is not None:
+        both = [set(label.delegate_scope) for label in (was, other) if label.delegate_scope is not None]
+        if not both or set.intersection(*both) - set(now.delegate_scope):
+            return False
+    return not scope_widens(
+        now.federation_scope, _shared_by(was.federation_scope, other.federation_scope)
+    ) and not scope_widens(
+        now.federation_scope_declared, _shared_by(was.federation_scope_declared, other.federation_scope_declared)
+    )
+
+
 def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
     paths = sorted({p for s in steps for p in (s.read, s.write)})
     if not paths:
@@ -412,7 +497,7 @@ def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
     tree = _Tree(vault)
     stopped: set[str] = set()  # the files of a refused step: an older step on them isn't tried
     done: list[_Step] = []
-    joint = len(undo.commits) == 1 and _joint(vault, undo.commits[0])
+    joint = _joint(vault, undo.commits[0]) if len(undo.commits) == 1 else None
 
     def refuse(step: _Step, why: str) -> None:
         if step.read not in stopped:
@@ -442,8 +527,8 @@ def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
                 refuse(step, "unreadable" if ops == "git-unreadable" else "edited-since")
             elif not tree.apply(ops):
                 refuse(step, "edited-since")
-            elif not (joint and was[1] == actions._blob(vault, step.after)) and _label_opens(
-                vault, step, was, tree.read(step.write)
+            elif _label_opens(vault, step, was, tree.read(step.write)) and not (
+                joint and was[1] == actions._blob(vault, step.after) and _was_so(vault, undo.commits[0], joint, step)
             ):
                 tree.now = {rel: saved.get(rel, tree.first[rel]) for rel in tree.now}
                 refuse(step, "would-open-up")
@@ -512,6 +597,17 @@ def preview(vault: Path, commits: Sequence[str], notes: Sequence[str] = ()) -> U
 # ----- doing it ----------------------------------------------------------------------------------
 
 
+def ignored(vault: Path, ops: Sequence[_Op]) -> list[str]:
+    """The files ``ops`` would add that the vault's ``.gitignore`` covers: written, they would be in no save."""
+    new = [op.path for op in ops if op.data is not None and op.expect[0] == "absent"]
+    if not new:
+        return []
+    out = da.git(vault, "check-ignore", "--no-index", "-z", "--stdin", input="\0".join(new) + "\0", check=False)
+    if out.returncode not in (0, 1):
+        raise RepoSyncError("git_unreadable", "refused: git can't say which files the vault ignores")
+    return sorted(p for p in out.stdout.split("\0") if p)
+
+
 def _message(undo: Undo) -> str:
     shown = ", ".join(sha[:7] for sha in undo.commits[:3])
     more = len(undo.commits) - 3
@@ -521,6 +617,10 @@ def _message(undo: Undo) -> str:
 
 def commit_ops(vault: Path, ops: Sequence[_Op], message: str, commit: da.Committer) -> str:
     """Write ``ops`` and commit them as one save. When no commit lands, everything is put back as it was."""
+    if covered := ignored(vault, ops):
+        raise RepoSyncError(
+            "ignored", f"refused: the vault's .gitignore covers {', '.join(covered)}, so it can't be saved"
+        )
     head = da._head(vault)
     paths = [op.path for op in ops]
     try:

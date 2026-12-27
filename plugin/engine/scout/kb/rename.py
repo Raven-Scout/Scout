@@ -50,6 +50,8 @@ from scout.kb.name_uses import (
     Use,
     file_links,
     frontmatter_end,
+    heading_links,
+    headings,
     in_code,
     links,
     mask_code,
@@ -100,6 +102,8 @@ WHY = {
     "would_open_up": "more readers could see the text than now",
     "shared_mention": "a shared note would name a private one",
     "links_change": "a link would change what it points to",
+    "ignored": "the vault's .gitignore covers the new file, so it couldn't be saved",
+    "changed_since": "the notes changed after the preview",
     "nothing_to_do": "nothing would change",
 }
 
@@ -127,6 +131,7 @@ class Change:
     ops: list[_Op] = field(default_factory=list)
     files: list[undo.FileUndo] = field(default_factory=list)
     unclear: list[tuple[str, int]] = field(default_factory=list)  # links that may mean another note: left alone
+    headings: list[tuple[str, int]] = field(default_factory=list)  # links to a heading both merged notes have
     mentions: list[tuple[str, int]] = field(default_factory=list)  # (file, how often) the old name in running text
     skipped: list[tuple[str, str]] = field(default_factory=list)  # files that use the name and stay: (file, why)
     notices: list[str] = field(default_factory=list)
@@ -144,6 +149,7 @@ class Change:
             "links": self.links,
             "files": [f.to_json() for f in self.files],
             "unclear": [{"path": p, "line": n} for p, n in self.unclear],
+            "headings": [{"path": p, "line": n} for p, n in self.headings],
             "mentions": [{"path": p, "count": n} for p, n in self.mentions],
             "skipped": [{"path": p, "reason": why} for p, why in self.skipped],
             "notices": self.notices,
@@ -163,6 +169,12 @@ class Change:
         if self.unclear:
             out.append(f"{count(len(self.unclear), 'link')} left alone: another note answers to the same name.")
             out += _some([f"  {p}:{n}" for p, n in self.unclear])
+        if self.headings:
+            out.append(
+                f"{count(len(self.headings), 'link')} to a heading or block that {self.new_name} already has: "
+                "after the merge they lead to that one, not to the text merged in. Check them:"
+            )
+            out += _some([f"  {p}:{n}" for p, n in self.headings])
         if self.mentions:
             total = sum(n for _p, n in self.mentions)
             out.append(f"{count(total, 'mention')} of the old name in plain text, left as written:")
@@ -723,11 +735,23 @@ def _work_out(vault: _Vault, change: Change, build: Callable[[str, str | None], 
         change.ops.append(_Op(rel, data, mode, expect=was))
     if not change.ops:
         raise Refused("nothing_to_do", "nothing would change")
+    if ignored := undo.ignored(vault.root, change.ops):
+        raise Refused(
+            "ignored",
+            f"{', '.join(ignored)}: the vault's .gitignore covers this file, so it couldn't be saved; "
+            "pick another name or change .gitignore",
+            ignored,
+        )
     _check_saved(vault, [op.path for op in change.ops])
     _check_links(vault, change, new_texts, left)
     _check_shared(vault, change, new_texts)
     _describe(vault, change)
 
+    if change.verb == "merge":
+        there = headings(vault.texts[change.new])
+        for rel, note in vault.texts.items():
+            at = sorted(n for n, heading in heading_links(vault.index, rel, note, change.old) if heading in there)
+            change.headings += [(rel, n) for n in at]
     names = [change.old_name] if change.old_name != change.new_name else []
     pattern = name_pattern(names)
     for rel in sorted({*vault.texts, change.new}):
@@ -794,8 +818,12 @@ def _check_links(vault: _Vault, change: Change, new_texts: Mapping[str, str | No
             continue  # its text is in the kept note: counted there
         was = moved(reached(vault.index, text))
         if rel == change.new and change.verb == "merge":
-            # A property kept as an example below the text isn't a link any more, but nothing it said is lost.
-            was += moved(reached(vault.index, vault.texts[change.old]))
+            # A property kept as an example below the text isn't a link any more, but nothing it said is lost. One
+            # both notes had is there once.
+            away = vault.texts[change.old]
+            mine, theirs = frontmatter_end(text), frontmatter_end(away)
+            was = moved(reached(vault.index, text[mine:])) + moved(reached(vault.index, away[theirs:]))
+            was += moved(reached(vault.index, text[:mine])) | moved(reached(vault.index, away[:theirs]))
             if _keeps_properties(vault, change, final[rel]):
                 was -= moved(reached(vault.index, final[rel].rpartition(_KEPT_PROPERTIES)[2].replace("`", "")))
         lost = was - reached(after, final[change.new if rel == change.old else rel])
@@ -1002,10 +1030,13 @@ def apply(
     root: Path,
     plan: Callable[[], Change],
     *,
+    shown: Change | None = None,
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> Change:
-    """Work ``plan`` out again under the vault's session lock, write it and commit it as one save. Owner only."""
+    """Work ``plan`` out again under the vault's session lock, write it and commit it as one save. Owner only.
+    ``shown``: the preview the owner said yes to; when the files changed so that something else would be written, it is
+    refused."""
     from scout.repo_research import _git_busy
 
     headless_gate(os.environ if env is None else env, "Renaming or merging notes")
@@ -1018,6 +1049,10 @@ def apply(
                 "finish that first. Nothing was changed",
             )
         change = plan()
+        if shown is not None and change.ops != shown.ops:
+            raise Refused(
+                "changed_since", "the notes changed after the preview. Nothing was written; run it again to see it anew"
+            )
         actions._sweep(root, [op.path for op in change.ops], now=dt.datetime.now(dt.UTC))
         change.commit = undo.commit_ops(root, change.ops, _message(change), commit or _commit)
     return change

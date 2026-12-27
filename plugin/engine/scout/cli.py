@@ -2973,7 +2973,8 @@ def _kb_rename(
                 print("\n".join(show(change)))
                 if not typer.confirm("Make this change?"):
                     return Output(data=None, lines=["Nothing was written."], labels=labels, code=1)
-            change = rename.apply(root, lambda: cast("rename.Change", plan(root, who)))
+            shown = None if yes else change
+            change = rename.apply(root, lambda: cast("rename.Change", plan(root, who)), shown=shown)
         except (rename.Refused, RepoSyncError) as e:
             paths = e.paths if isinstance(e, rename.Refused) else []
             print(e.message, file=sys.stderr)
