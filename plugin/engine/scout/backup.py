@@ -102,9 +102,8 @@ _HOST_STATE = re.compile(
 )
 
 
-# Files that hold keys whatever is in them, and the copies editors, sync tools and people make of them: `.bak`, `~`,
-# `.swp`, `(1)`, a temp name with a dot in front. Wider than repo_sync.is_secret_file, which has to say what the
-# host's rule says. Matched on the case-folded name.
+# Files that hold keys, and the copies editors, sync tools and people make of them (`.bak`, `~`, `.swp`, `(1)`, a temp
+# name with a dot in front), never go in a backup. Matched on the case-folded name.
 _KEY_NAME = re.compile(
     r"[.#~]*\.mcp\b.*\.json.*"
     r"|[.#~]*[._](?:netrc|git-credentials|pgpass)\b.*"
