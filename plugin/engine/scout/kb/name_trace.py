@@ -155,6 +155,14 @@ def _inflected(word: str) -> str | None:
     return rf"{_START}{re.escape(stem)}(?:{endings}){_END}"
 
 
+# After a name: "de la Cruz", "von Berg", "O'Neil".
+_SPACE = r"(?:[ \t\xa0]+|%20|\+)"
+_GOES_ON = re.compile(
+    rf"(?:{_SPACE}(?i:de|da|del|della|di|do|dos|du|el|la|le|van|von|zu|der|den|ter|bin|al|y|e|i)){{1,3}}"
+    rf"{_SPACE}(?:[^\W\d_]['’])?([^\W\d_])|{_SPACE}[^\W\d_]['’]([^\W\d_])"
+)
+
+
 def _longer(text: str, start: int, end: int, *, person: bool = False) -> bool:
     """Whether ``text[start:end]`` looks like part of a longer name. ``person``: ``text`` is what a person is called, so
     any other word in it is."""
@@ -168,6 +176,12 @@ def _longer(text: str, start: int, end: int, *, person: bool = False) -> bool:
     elif m := re.match(r"(?:[ \t\xa0]+|%20|\+)([^\W\d_]{2,})", after):
         if _capitalised(m.group(1), loud) and m.group(1).casefold() not in _BESIDE:
             return True
+    if (m := _GOES_ON.match(after)) and (m.group(1) or m.group(2)).isupper():
+        return True
+    # A sentence that goes on over a line break, "met Sam Rivera / Lopez there"; not a list with a name on each line
+    if m := re.match(r"[ \t]*\r?\n[ \t>]*([^\W\d_]{2,}),?[ \t]+[^\W\d_A-Z]", after):
+        if _capitalised(m.group(1), loud) and m.group(1).casefold() not in _BESIDE:
+            return re.search(r"[^\W_][^\n]*$", before) is not None
     if re.match(r"[._-][\w.-]*@", after) or (re.search(r"[^\W\d_]{2}\.$", before) and after[:1] == "@"):
         return True  # sam.rivera.lopez@, anna.sam.rivera@
     if m := re.search(r"([^\W\d_]{2,})[-_]$", before):
@@ -185,7 +199,10 @@ def _capitalised(word: str, loud: bool) -> bool:
 def _alone(text: str, start: int, end: int) -> bool:
     """Whether ``Rivera, Sam`` at ``text[start:end]`` is a line, a cell, a value or an item of its own, and not the end
     of one name in a list and the start of the next."""
-    line = text[text.rfind("\n", 0, start) + 1 : start]
+    near = max(0, start - 80)  # never the whole line: a file can be one long line
+    line = text[max(near, text.rfind("\n", near, start) + 1) : start]
+    if near and "\n" not in text[near - 1 : start]:
+        line = "\0" + line  # so that ^ is the line's real start
     opens = re.search(r"(?:^[ \t>]*(?:[-*+][ \t]+(?:\[.\][ \t]+)?|#+[ \t]+)?|[|:;\"'(][ \t]*|\[\[|\\[nrt])[*_]*$", line)
     return bool(opens) and not re.match(r"[*_]*(?:[ \t]+[^\W\d_a-z]|[ \t]*,[ \t]*[^\W\d_])", text[end : end + 20])
 

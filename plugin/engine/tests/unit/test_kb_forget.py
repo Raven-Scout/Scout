@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from pathlib import Path
 
 import pytest
@@ -561,6 +562,9 @@ def test_the_question_is_asked_and_no_means_no(vault: Path, monkeypatch: pytest.
         "Sam%20Rivera%20Lopez", "sam.rivera.lopez@example.org", "met Anna Sam Rivera", "Anna-Sam Rivera",
         "anna.sam.rivera@example.org", "Attendees: Alex Rivera, Sam Lee", "Rivera, Sam Lee", "team: [Rivera, Sam]",
         "- Rivera, Sam, Priya", "Kim, Sam\nRivera, Alex",
+        "Sam Rivera de la Cruz", "Sam Rivera von Berg", "Sam Rivera y Lopez", "Sam Rivera O'Neil",
+        "Sam Rivera d’Angelo",
+        "we met Sam Rivera\nLopez there", "x" * 90 + " Rivera, Sam",
     ],
 )  # fmt: skip
 def test_words_that_may_be_a_longer_name_or_two_people_are_only_possible(said: str) -> None:
@@ -574,10 +578,20 @@ def test_words_that_may_be_a_longer_name_or_two_people_are_only_possible(said: s
         "Ask Sam Rivera about it", "Sam Rivera PM", "2026-10-01-sam-rivera-1-1.md", "call-with-sam-rivera.md",
         "Alex Rivera, Sam Rivera", "| Rivera, Sam | PM |", "- [ ] Rivera, Sam: call", "Met Sam Rivera Monday",
         "Sam Rivera, Priya Shah", "Sam Rivera\nLopez",
+        "Sam Rivera de nuevo", "Sam Rivera i think", "x" * 90 + "\n- Rivera, Sam",
+        "we ask Sam Rivera\nabout it",
+        "we met Sam Rivera\nMonday at noon", "- Sam Rivera\n- Priya Shah", "- Sam Rivera\nDesigner at Acme",
     ],
 )  # fmt: skip
 def test_words_beside_a_name_that_arent_part_of_it(said: str) -> None:
     assert len(finder("Sam Rivera").sure(said)) == 1
+
+
+def test_one_very_long_line_doesnt_take_long() -> None:
+    f = finder("Sam Rivera", possible=("Sam", "Rivera"))
+    started = time.process_time()
+    f.find("Sam Rivera Lopez, Rivera, Sam, " * 6_000)  # took over 20 s when each hit looked at the whole line
+    assert time.process_time() - started < 8
 
 
 @pytest.mark.parametrize("called", ["Sam Rivera-Lopez", "Sam Rivera Lopez", "Sam Rivera Will"])
@@ -910,12 +924,15 @@ def test_random_vaults(vault: Path, seed: int) -> None:
     seeded[f"{KB}people/sam-rivera-lopez.md"] = "---\nname: Sam Rivera-Lopez\ntype: person\n---\n"
     put(vault, seeded)
     before = files(vault)
+    unclear = {f.path.replace("sam-rivera-call", "name-removed-call") for f in report(vault).possible}
     out = remove(vault)
     for other in _OTHERS:
         assert sum(d.count(other.encode()) for d in files(vault).values()) == sum(
             d.count(other.encode()) for d in before.values()
         )
-    assert out.removal is not None and not out.removal.left and not out.sure
+    assert out.removal is not None and not out.removal.left
+    # a mention that was unclear beside another one can be clear once that one is gone; it is listed, not lost
+    assert {f.path for f in out.sure} <= unclear
     index = NameIndex.of({rel: data.decode() for rel, data in files(vault).items()})
     for rel, data in files(vault).items():
         if rel.endswith(".md"):
