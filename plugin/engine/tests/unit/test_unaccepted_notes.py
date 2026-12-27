@@ -959,6 +959,7 @@ REVIEWED = {
     "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",
     "hooks/kb_read_gate.py::decide": "whether a reader may open notes with Read at all",
     "hooks/kb_pre_filter.py::run": "who gets a ranking; an agent's folder is never ranked",
+    "questions/report.py::_Gate.__init__": "only a row whose note is gone; a note that exists is asked visible_to",
     "lab/cli.py::_labels": "lab threads and project study notes only, never an agent's folder",
     "scripts/pre_session_data.py::gather": "who gets the daily file, Linear, Telegram; agents' notes are never dated",
     "scripts/pre_session_data.py::get_kb_sections": "passes `full` on: a path in the agents' folder needs a label",
@@ -990,3 +991,24 @@ def full_reader_uses(root: Path) -> Iterator[tuple[Path, str]]:
 def test_every_use_of_the_full_reader_set_is_reviewed() -> None:
     found = {f"{p.relative_to(SCOUT).as_posix()}::{name}" for p, name in full_reader_uses(SCOUT)}
     assert found == set(REVIEWED), "ask visible_to instead, or add the function here with a reason"
+
+
+# ----- the questions list ------------------------------------------------------------
+
+
+def test_the_questions_gate_hides_an_unaccepted_note_from_a_run_until_it_is_accepted(unaccepted_vault: Path) -> None:
+    from scout.questions import report
+
+    assert report._Gate(unaccepted_vault, "owner").allows(NOTE) is True
+    assert report._Gate(unaccepted_vault, "autonomous").allows(NOTE) is False
+    uv.accept(unaccepted_vault)
+    clear_frontmatter_cache()
+    assert report._Gate(unaccepted_vault, "autonomous").allows(NOTE) is True
+
+
+def test_the_questions_gate_keeps_a_row_whose_note_is_gone_for_a_full_reader_only(unaccepted_vault: Path) -> None:
+    from scout.questions import report
+
+    gone = "knowledge-base/topics/misc/archived-since.md"
+    assert report._Gate(unaccepted_vault, "autonomous").allows(gone) is True
+    assert report._Gate(unaccepted_vault, "delegate:nobody").allows(gone) is False

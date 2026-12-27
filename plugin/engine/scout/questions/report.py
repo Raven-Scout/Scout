@@ -77,8 +77,6 @@ class _Gate:
     def allows(self, rel: str) -> bool:
         if not in_vault(rel):
             return False  # a hand-edited row naming a place outside the vault: never looked at
-        if self.all:
-            return True  # also a row whose note is gone (archived, renamed): there is no label left to refuse
         if not self.reads:
             return False
         if rel not in self.seen:
@@ -90,6 +88,8 @@ class _Gate:
 
         try:
             data = (self.vault / rel).read_bytes()
+        except FileNotFoundError:
+            return self.all  # a row whose note is gone (archived, renamed): no label is left to refuse
         except OSError:
             return False
         text = decode_head(data) if rel.lower().endswith(".md") else None
