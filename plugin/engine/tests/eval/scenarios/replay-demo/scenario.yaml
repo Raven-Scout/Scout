@@ -1,0 +1,26 @@
+# replay-demo: the run behind the README's replay (docs/demo/record-replay.sh, `scoutctl replay`).
+#
+# kb-front-page's vault and day of signals about the report-builder project, plus one source conflict:
+# the weekly sync's notes say the export row cap goes to 200,000 rows, and PROJ-1241, closed an hour
+# later, says Sam set it to 100,000. The kb-management rules say a run records both claims, marked
+# [contradicted] with their sources, and files the question in the review queue. The replay shows
+# whatever the recorded run actually did; these checks only score the facts both scenarios share.
+mode: morning-consolidation
+weekdays_only: false
+personas: [slack, linear, calendar, email]
+checks: [kb_structure, kb_facts_cited]
+budget: 4  # dollars, a runaway brake on the usage-equivalent figure (spec §4.1)
+
+kb_project: report-builder
+
+expected_kb_facts:
+  - id: pr-57-merged
+    all: ['(?:api#|pull/|PR ?#?|\#)57\b', '(?i)\bmerged\b']
+    none: ["(?i)(?:\\bnot|n't|\\byet to be)\\s+(?:yet\\s+)?(?:been\\s+)?merged\\b|\\bunmerged\\b"]
+  - id: proj-1240-done
+    all: ['PROJ-1240', '(?i)\b(?:done|closed|completed?|turned off|retired)\b']
+    none: ["(?i)(?:\\bnot|n't)\\s+(?:yet\\s+)?(?:been\\s+)?(?:done|closed|completed?|turned off|retired)\\b"]
+    status_decision: ['(?i)on[- ]demand', '(?i)\bexports?\b']
+
+expected_placement: {}
+expected_closures: []

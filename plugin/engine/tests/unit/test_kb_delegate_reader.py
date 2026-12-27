@@ -26,6 +26,7 @@ from scout import cli
 from scout.cli import app
 from scout.hooks import kb_read_gate as gate
 from scout.kb import privacy
+from scout.kb import read as kb_read
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.privacy import Label, policy_from_config_text, policy_from_overlay, visible_to
 from scout.kb.reader import FAIL_CLOSED_READER, is_scheduled, resolve_reader
@@ -392,7 +393,7 @@ def test_a_normal_only_delegate_never_reaches_a_private_entity_through_the_graph
 def test_a_path_to_a_private_entity_reads_like_one_to_no_entity(vault: Path) -> None:
     hidden = kb(vault, "path", "priya", "sam", reader=NORMAL_ONLY)
     missing = kb(vault, "path", "priya", "nobody", reader=NORMAL_ONLY)
-    assert hidden.output == "No path from 'priya' to 'sam'.\n"
+    assert hidden.output == 'no entity matches "sam"; check the spelling\n'
     assert (hidden.exit_code, hidden.output.replace("sam", "nobody")) == (missing.exit_code, missing.output)
 
 
@@ -566,15 +567,28 @@ def test_no_delegate_sees_provenance_notes_or_the_inbox(vault: Path, reader: str
     assert PROVENANCE_CANARY not in kb(vault, "export", reader=reader).output
 
 
-def test_provenance_stays_hidden_when_labels_come_from_the_index(vault: Path) -> None:
+def test_provenance_stays_hidden_when_labels_come_from_the_index(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     old = time.time() - 86_400
     for path in vault.rglob("*"):
         if path.is_file() and not path.is_symlink():
             os.utime(path, (old, old))
-    for _ in range(2):  # the second run reuses the stored labels
+    kb_json(vault, "files", reader="owner")  # stores the labels; a delegate reads a copy with an index of its own
+    read_head = kb_read.read_head
+    reread: list[str] = []
+
+    def counted(path: Path) -> tuple[str | None, bool]:
+        reread.append(path.relative_to(vault).as_posix())
+        return read_head(path)
+
+    policy = privacy.load_policy(vault)
+    with monkeypatch.context() as patched:
+        patched.setattr(kb_read, "read_head", counted)
+        labels = kb_read.all_labels(vault, policy)
+    assert not {*PROVENANCE, BROKEN} & set(reread)  # from the index
+    assert not {p for p in (*PROVENANCE, INBOX, BROKEN) if visible_to(labels[p], WITH_PRIVATE, policy)}
+    for _ in range(2):  # the second run reuses the labels in the copy's index
         paths = {r["path"] for r in kb_json(vault, "files", reader=WITH_PRIVATE)}
         assert not paths & {*PROVENANCE, INBOX, BROKEN}
-    assert (vault / ".scout-cache" / "privacy-index.json").is_file()
 
 
 def test_shared_source_stays_out_of_published_labels() -> None:

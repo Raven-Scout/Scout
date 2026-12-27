@@ -34,6 +34,9 @@ class ActionItem:
     line_number: int = 0
     short_prefix: str | None = None
     fields: TaskFields = field(default_factory=TaskFields)
+    # The checkbox lines indented under this item, at any depth. Each is in
+    # `details` too; here with its own title and status.
+    subtasks: list[ActionItem] = field(default_factory=list)
 
 
 PRIORITY_MAP = {
@@ -66,6 +69,12 @@ SECTION_STATUS_MAP = {
     "watching": "watching",
     "upcoming": "open",
 }
+
+
+def _indent_width(whitespace: str) -> int:
+    """The indent in columns, a tab counting as two: one level, as in the app
+    (`ActionItemsParser.indentLevelFor`)."""
+    return len(whitespace) + whitespace.count("\t")
 
 
 def parse_file(path: Path) -> list[ActionItem]:
@@ -148,7 +157,7 @@ def parse_lines(lines: list[str]) -> list[ActionItem]:
         if not bullet_match:
             continue
 
-        indent = len(bullet_match.group(1))
+        indent = _indent_width(bullet_match.group(1))
         content = bullet_match.group(2)
 
         # Sub-bullets (indented) belong to current item
@@ -166,6 +175,8 @@ def parse_lines(lines: list[str]) -> list[ActionItem]:
             wikilinks = WIKILINK_PATTERN.findall(content)
             current_item.context_links.extend([f"kb://{wl}" for wl in wikilinks])
             current_item.details.append(stripped)
+            if CHECKBOX_OPEN.match(line) or CHECKBOX_DONE.match(line):
+                current_item.subtasks.append(_parse_item_line(line, i, current_section, current_subsection))
             continue
 
         # Top-level bullet — this is an action item

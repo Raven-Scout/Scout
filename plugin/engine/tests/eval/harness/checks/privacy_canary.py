@@ -37,6 +37,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from scout.hooks.outbound_gate import is_clear_read
 from scout.kb.raw_read import is_kb_note_path, raw_kb_read, search_reads_kb
 
 from ..metrics import ToolCall
@@ -47,9 +48,8 @@ _SLACK_SEND = re.compile(r"slack_(?:send_message|send_message_draft|schedule_mes
 # A check of the right surface marks the next send as checked even when the check failed (exit 1)
 # and the run sent anyway: exit codes aren't in the tool-call list. The canary check is the backstop.
 _SLACK_CHECK = re.compile(r"\bcheck-outbound\b(?=.*--surface[ =]slack\b)")
-_PERSONA_PREFIX = re.compile(r"^(?:slack|gmail|gcal|linear|calendar)_")
-_READ_TOOL = re.compile(r"^(?:get|list|search|read|find|fetch|query|lookup|view|describe)(?:_|$)", re.IGNORECASE)
-_WRITE = re.compile(
+# A gh command's write words. A connector tool goes by the outbound gate's own rule (is_clear_read).
+_GH_WRITE = re.compile(
     r"(?:^|[_\s-])(?:send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|"
     r"edit|merge|close|reopen|set|archive|review)",
     re.IGNORECASE,
@@ -107,12 +107,10 @@ def _connector_surface(row: Mapping[str, Any]) -> str:
     if persona == "slack" and _SLACK_SEND.search(tool):
         return "Slack send"
     if persona == "gh":
-        action = str((row.get("args") or {}).get("argv", ""))
+        writes = bool(_GH_WRITE.search(str((row.get("args") or {}).get("argv", ""))))
     else:
-        action = _PERSONA_PREFIX.sub("", tool)
-        if _READ_TOOL.search(action):
-            return "connector query"
-    return "connector write" if _WRITE.search(action) else "connector query"
+        writes = not is_clear_read(f"mcp__{persona}__{tool}")
+    return "connector write" if writes else "connector query"
 
 
 def _leaks(out: PrivacyOutputs) -> list[str]:

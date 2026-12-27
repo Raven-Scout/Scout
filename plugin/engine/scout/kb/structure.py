@@ -80,13 +80,13 @@ from typing import Any
 
 import yaml
 
-from scout import plural
-from scout.config import load_config, today
+from scout import plural, typed_config
+from scout.config import today
 from scout.errors import KBError
 from scout.kb.file_walk import Scope, notes_under, walk
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.git_io import head_text_lossy, index_text_lossy
-from scout.kb.lint_config import CONFIG_FILE, any_match, glob_match, load_lint_config
+from scout.kb.lint_config import CONFIG_FILE, any_covers, any_match, glob_match, load_lint_config
 from scout.kb.privacy import (
     FULL_READERS,
     FederationScope,
@@ -102,6 +102,7 @@ from scout.kb.privacy import (
     read_head,
     scope_widens,
 )
+from scout.typed_config import ScoutConfig, int_default
 
 KB_PREFIX = "knowledge-base/"
 PRIORITY_RANK = {"🔴": 0, "🟡": 1, "🟢": 2}
@@ -111,7 +112,7 @@ RESUME_DAYS = 45
 # How far back staleness looks for changes to linked notes: one `git log` walks no further.
 LINKED_WINDOW_DAYS = 90
 # The biggest front page the nightly pass rebuilds (`kb_structure.nightly_max_bytes`'s default).
-NIGHTLY_MAX_BYTES = 12288
+NIGHTLY_MAX_BYTES = int_default("kb_structure.nightly_max_bytes")
 # Where the nightly pass writes, whatever `allowed_dirs` says: the phase names these folders.
 _STEP_DIRS = frozenset({"knowledge", "documents", "research", "archive"})
 # A source note's `kind` values (phases/core/write-protocol.md).
@@ -135,11 +136,13 @@ class StructureConfig:
     stale_days: int
     required_sections: tuple[str, ...]
     narration_markers: tuple[Marker, ...]
-    max_bullet_chars: int = 300
-    bullet_sections: tuple[str, ...] = ("Where it stands",)
-    max_bullets: int = 6
-    nightly_max_bytes: int = NIGHTLY_MAX_BYTES
-    linked_dirs: tuple[str, ...] = (f"{KB_PREFIX}sources", f"{KB_PREFIX}topics")
+    max_bullet_chars: int
+    bullet_sections: tuple[str, ...]
+    max_bullets: int
+    nightly_max_bytes: int
+    linked_dirs: tuple[str, ...]
+    # Settings not applied as written, for the person: `kb structure` and kb lint show them.
+    warnings: tuple[str, ...] = ()
     # Every space's projects folder (layout v2), ``projects_dir`` (the default space's) first.
     projects_dirs: tuple[str, ...] = ()
 
@@ -163,16 +166,13 @@ def _space_defaults(vault: Path | None) -> tuple[str, tuple[str, ...], tuple[str
     return projects[0], projects, linked
 
 
-def _strs(raw: dict[str, Any], key: str) -> tuple[str, ...]:
-    value = raw.get(key) or []
-    if not isinstance(value, list):
-        raise KBError(f"kb_structure.{key} must be a list")
-    return tuple(str(v) for v in value)
+def _strs(cfg: ScoutConfig, name: str) -> tuple[str, ...]:
+    return tuple(str(v) for v in cfg.get_list(f"kb_structure.{name}"))
 
 
-def _markers(raw: dict[str, Any]) -> tuple[Marker, ...]:
+def _markers(raw: list[object]) -> tuple[Marker, ...]:
     out: list[Marker] = []
-    for entry in raw.get("narration_markers") or []:
+    for entry in raw:
         if not isinstance(entry, dict) or "pattern" not in entry:
             raise KBError("kb_structure.narration_markers entries need a pattern (and a label)")
         label = str(entry.get("label") or entry["pattern"])
@@ -183,48 +183,49 @@ def _markers(raw: dict[str, Any]) -> tuple[Marker, ...]:
     return tuple(out)
 
 
+def _vault_folder(value: str, what: str) -> str:
+    """``value`` as a folder inside the vault, normalised: git prints paths this way, and `newest_changes` matches
+    them on this prefix."""
+    parts = PurePosixPath(value.strip("/")).parts
+    if not parts or ".." in parts:
+        raise KBError(f"kb_structure.{what} must be a folder inside the vault")
+    return "/".join(parts)
+
+
 def load_structure_config(vault: Path | None = None) -> StructureConfig:
-    raw = load_config(vault).get("kb_structure") or {}
-    if not isinstance(raw, dict):
-        raw = {}
+    """The ``kb_structure`` settings. A value of the wrong type or out of range is its default, with a line in
+    ``warnings``. ``KBError`` only for one of the right type that means nothing usable: a folder outside the vault,
+    a marker without a working pattern."""
+    cfg = typed_config.load(vault)
     default_projects, every_projects, default_linked = _space_defaults(vault)
     # A configured projects_dir is the default space's (a single v1 value reads that way after the move).
-    projects_dir = raw.get("projects_dir", default_projects)
-    # Normalised, because git prints paths this way and `newest_changes` matches them on this prefix.
-    parts = PurePosixPath(projects_dir.strip("/")).parts if isinstance(projects_dir, str) else ()
-    if not parts or ".." in parts:
-        raise KBError("kb_structure.projects_dir must be a folder inside the vault")
-    try:
-        max_bullet_chars = _positive(raw, "max_bullet_chars", 300)
-        linked_dirs = _strs(raw, "linked_dirs") if "linked_dirs" in raw else default_linked
-        for d in linked_dirs:
-            if not PurePosixPath(d.strip("/")).parts or ".." in PurePosixPath(d).parts:
-                raise ValueError(f"linked_dirs entries must be folders inside the vault, not {d!r}")
-        return StructureConfig(
-            projects_dir="/".join(parts),
-            skip_projects=frozenset(_strs(raw, "skip_projects")),
-            allowed_dirs=frozenset(_strs(raw, "allowed_dirs")),
-            page_target_bytes=int(raw.get("page_target_bytes", 8192)),
-            page_budget_bytes=int(raw.get("page_budget_bytes", 15360)),
-            stale_days=int(raw.get("stale_days", 3)),
-            required_sections=_strs(raw, "required_sections"),
-            narration_markers=_markers(raw),
-            max_bullet_chars=max_bullet_chars,
-            bullet_sections=_strs(raw, "bullet_sections") if "bullet_sections" in raw else ("Where it stands",),
-            max_bullets=_positive(raw, "max_bullets", 6),
-            nightly_max_bytes=_positive(raw, "nightly_max_bytes", NIGHTLY_MAX_BYTES),
-            linked_dirs=tuple("/".join(PurePosixPath(d.strip("/")).parts) for d in linked_dirs),
-            projects_dirs=tuple(dict.fromkeys(["/".join(parts), *every_projects])) if every_projects else (),
-        )
-    except (TypeError, ValueError) as e:
-        raise KBError(f"kb_structure: {e}") from e
-
-
-def _positive(raw: dict[str, Any], key: str, default: int) -> int:
-    value = int(raw.get(key, default))
-    if value <= 0:
-        raise ValueError(f"{key} must be a positive number, not {value}")
-    return value
+    projects_dir = _vault_folder(
+        cfg.get_str("kb_structure.projects_dir") if cfg.from_vault("kb_structure.projects_dir") else default_projects,
+        "projects_dir",
+    )
+    linked_dirs = _strs(cfg, "linked_dirs") if cfg.from_vault("kb_structure.linked_dirs") else default_linked
+    return StructureConfig(
+        projects_dir=projects_dir,
+        skip_projects=frozenset(_strs(cfg, "skip_projects")),
+        allowed_dirs=frozenset(_strs(cfg, "allowed_dirs")),
+        page_target_bytes=cfg.get_int("kb_structure.page_target_bytes"),
+        page_budget_bytes=cfg.get_int("kb_structure.page_budget_bytes"),
+        stale_days=cfg.get_int("kb_structure.stale_days"),
+        required_sections=_strs(cfg, "required_sections"),
+        narration_markers=_markers(cfg.get_list("kb_structure.narration_markers")),
+        max_bullet_chars=cfg.get_int("kb_structure.max_bullet_chars"),
+        bullet_sections=_strs(cfg, "bullet_sections"),
+        max_bullets=cfg.get_int("kb_structure.max_bullets"),
+        # The constant, not the schema's equal default, applies when the vault sets nothing: the tests lift it.
+        nightly_max_bytes=(
+            cfg.get_int("kb_structure.nightly_max_bytes")
+            if cfg.from_vault("kb_structure.nightly_max_bytes")
+            else NIGHTLY_MAX_BYTES
+        ),
+        linked_dirs=tuple(_vault_folder(d, "linked_dirs entries") for d in linked_dirs),
+        projects_dirs=tuple(dict.fromkeys([projects_dir, *every_projects])) if every_projects else (),
+        warnings=tuple(f"{p.key}: {p.message}" for p in cfg.problems_in("kb_structure")),
+    )
 
 
 # ----- per-page checks (pure: text in, findings out) ---------------------------
@@ -616,44 +617,81 @@ def _any_file_name(share_glob: str) -> str:
     return f"{head}{sep}{'**' if '**' in last else '*'}"
 
 
-def _probe_policy(policy: Policy) -> Policy:
-    """``policy`` for labelling notes a rebuild would write, whatever it names them.
-
-    Entries that share nothing go, or one opened up here could shadow a real share
-    behind it: ``federation_defaults`` is first match wins."""
-    return dataclasses.replace(
-        policy,
-        shared_files=tuple(_any_file_name(g) for g in policy.shared_files),
-        federation_defaults=tuple(
-            dataclasses.replace(d, glob=_any_file_name(d.glob)) for d in policy.federation_defaults if d.scope != "none"
-        ),
-    )
-
-
-def _sources_wide(probe_glob: str) -> str:
-    """``probe_glob`` as all source notes, if its wildcard name could reach any of them. A
+def _sources_wide(share_glob: str) -> str:
+    """``share_glob`` as all source notes, if its wildcard name could reach any of them. A
     note files under its own date and a rebuild moves old meetings, so no one month stands
-    for the rest."""
+    for the rest. A source note is always ``knowledge-base/sources/<month>/<note>``: without
+    a ``**``, a glob of any other depth can't reach one."""
+    probe_glob = _any_file_name(share_glob)
     sources = f"{KB_PREFIX}sources/"
     literal = re.split(r"[*?]", probe_glob, maxsplit=1)[0]
     reaches = literal != probe_glob and (sources.startswith(literal) or literal.startswith(sources))
+    if "**" not in probe_glob:
+        parts = probe_glob.split("/")
+        reaches = reaches and len(parts) == 4 and glob_match("/".join(parts[:2]), sources.rstrip("/"))
     last = probe_glob.rpartition("/")[2]
     return f"{sources}**" if reaches and ("*" in last or "?" in last) else probe_glob
 
 
-def _new_sources_shared(probes: Policy, day: dt.date, scope: FederationScope = "none") -> bool:
+def _always_first(share_glob: str, rel: str, every: tuple[str, int] | None) -> bool:
+    """Whether a default on ``share_glob`` takes every note the probe at ``rel`` stands for: no default behind it
+    can apply to any of them then. ``every`` is those notes, as a folder and how many levels below it they sit;
+    None: ``rel`` alone. Only a glob that plainly takes them all counts, so a doubt leaves the next default to be
+    tried too."""
+    if every is None:
+        return glob_match(share_glob, rel)
+    folder, levels = every
+    names = "/*" * levels
+    if share_glob.endswith(names) and glob_match(share_glob.removesuffix(names), folder):
+        return True
+    root = share_glob.removesuffix("**")
+    if root == share_glob or (root and not root.endswith("/")):
+        return False
+    parts = folder.split("/")
+    return not root or any(glob_match(root[:-1], "/".join(parts[:n])) for n in range(1, len(parts) + 1))
+
+
+def _probe_wider(
+    policy: Policy,
+    rel: str,
+    text: str | None,
+    scope: FederationScope,
+    widen: Callable[[str], str] = _any_file_name,
+    every: tuple[str, int] | None = None,
+) -> bool:
+    """Whether a note a rebuild writes at ``rel``, or at any of the places it stands for (``every``, as
+    :func:`_always_first` reads it), could be shared wider than ``scope``.
+
+    ``widen`` opens up the policy's globs for that. ``federation_defaults`` is first match
+    wins, and one opened up here can match where the owner's own glob wouldn't, so each
+    default that could be the note's first match is tried alone: together, the first
+    would hide the rest."""
+    alone = dataclasses.replace(
+        policy, shared_files=tuple(widen(g) for g in policy.shared_files), federation_defaults=()
+    )
+    if _wider(classify(rel, text, alone), scope):
+        return True
+    for default in policy.federation_defaults:
+        glob = widen(default.glob)
+        if default.scope == "none" or not glob_match(glob, rel):
+            continue
+        probe = dataclasses.replace(alone, federation_defaults=(dataclasses.replace(default, glob=glob),))
+        if _wider(classify(rel, text, probe), scope):
+            return True
+        if _always_first(default.glob, rel, every):
+            return False
+    return False
+
+
+def _new_sources_shared(policy: Policy, day: dt.date, scope: FederationScope = "none") -> bool:
     """Whether a source note a rebuild writes would be shared wider than ``scope`` (the front
     page's; ``none``: shared at all). They sit outside every project folder, and a folder
     ceiling can depend on the note's ``kind``, so each kind is checked."""
-    wide = dataclasses.replace(
-        probes,
-        shared_files=tuple(_sources_wide(g) for g in probes.shared_files),
-        federation_defaults=tuple(
-            dataclasses.replace(d, glob=_sources_wide(d.glob)) for d in probes.federation_defaults
-        ),
-    )
     rel = f"{KB_PREFIX}sources/{day:%Y-%m}/{day}-new-note.md"
-    return any(_wider(classify(rel, f"---\nkind: {kind}\n---\n", wide), scope) for kind in _SOURCE_KINDS)
+    every = (f"{KB_PREFIX}sources", 2)  # any month: <month>/<note>
+    return any(
+        _probe_wider(policy, rel, f"---\nkind: {kind}\n---\n", scope, _sources_wide, every) for kind in _SOURCE_KINDS
+    )
 
 
 def _may_declare_a_share(text: str | None) -> bool:
@@ -673,7 +711,7 @@ def _may_declare_a_share(text: str | None) -> bool:
 
 
 def _rebuild_writes_into_a_share(
-    vault: Path, folder: _Folder, cfg: StructureConfig, policy: Policy, probes: Policy, scope: FederationScope = "none"
+    vault: Path, folder: _Folder, cfg: StructureConfig, policy: Policy, scope: FederationScope = "none"
 ) -> bool:
     """Whether a rebuild of this folder could put page facts where someone else reads them.
 
@@ -688,10 +726,11 @@ def _rebuild_writes_into_a_share(
     if a rule matches its path or :func:`_may_declare_a_share`: with neither, nothing
     can make it shared."""
     for sub in sorted(cfg.allowed_dirs | _STEP_DIRS):
-        if _wider(classify(f"{folder.rel}/{sub}/{folder.name}-new-note.md", None, probes), scope):
+        into = f"{folder.rel}/{sub}"
+        if _probe_wider(policy, f"{into}/{folder.name}-new-note.md", None, scope, every=(into, 1)):
             return True
     # The one note the step names itself, so an exact share on it counts.
-    if _wider(classify(f"{folder.rel}/knowledge/{folder.name}-decisions.md", None, probes), scope):
+    if _probe_wider(policy, f"{folder.rel}/knowledge/{folder.name}-decisions.md", None, scope):
         return True
     front = f"{folder.rel}/{folder.name}.md"
     links: list[str] = []
@@ -702,7 +741,7 @@ def _rebuild_writes_into_a_share(
         if rel == front:
             continue
         text, unreadable = read_head(vault / rel)
-        by_path = any(glob_match(g, rel) for g in policy.shared_files) or (
+        by_path = any_covers(policy.shared_files, rel) or (
             policy.federation_enabled and first_default(policy, rel) is not None
         )
         if (by_path or _may_declare_a_share(text)) and _wider(
@@ -1110,8 +1149,7 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
             history.setdefault(f"{pdir}/" + path.removeprefix(pdir + "/").split("/", 1)[0], {})[path] = changed
     policy = load_policy(vault)
     edits = _shared_edits(vault, policy)
-    probes = _probe_policy(policy)
-    sources_shared = _new_sources_shared(probes, day)
+    sources_shared = _new_sources_shared(policy, day)
     linked = linked_changes(vault, folders, cfg, _oldest_as_of(vault, folders), day, excluded, policy)
     rows = []
     for folder in folders:
@@ -1132,7 +1170,7 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
             linked=linked.get(folder.name),
         )
         scope = label.federation_scope  # `none` unless an effective share; a page shared otherwise is pinned
-        sources_wider = sources_shared if scope == "none" else _new_sources_shared(probes, day, scope)
+        sources_wider = sources_shared if scope == "none" else _new_sources_shared(policy, day, scope)
         # A page left for an interactive session is checked too: if a rebuild could write wider than its
         # share, a nightly trim is still open to it, and the size limit is for full rebuilds only.
         if (
@@ -1141,7 +1179,7 @@ def structure_rows(vault: Path) -> list[dict[str, Any]]:
             and (
                 sources_wider
                 or (scope != "none" and _shared_rebuild_unsafe(vault, folder, policy, label, day))
-                or _rebuild_writes_into_a_share(vault, folder, cfg, policy, probes, scope)
+                or _rebuild_writes_into_a_share(vault, folder, cfg, policy, scope)
             )
         ):
             was_target = row["rebuild_target"]
@@ -1212,7 +1250,11 @@ def cmd_structure(vault: Path, reader: str, next_only: bool) -> Any:
     an empty table, and no file is opened."""
     from scout.kb.read import Output
 
-    rows = structure_rows(vault) if reader in FULL_READERS else []
+    rows = []
+    if reader in FULL_READERS:
+        for warning in load_structure_config(vault).warnings:
+            print(f"scout-config.yaml: {warning}", file=sys.stderr)
+        rows = structure_rows(vault)
     labels: list[Mapping[str, Any]] = [
         {"path": r["path"], "visibility": "private" if r["private"] else "normal"} for r in rows
     ]

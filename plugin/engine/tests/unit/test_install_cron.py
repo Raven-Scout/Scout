@@ -191,3 +191,13 @@ def test_uninstall_writes_backup(fake, tmp_path):
     backups = list(tmp_path.glob(".crontab.scout-bak.*"))
     assert len(backups) == 1
     assert "scoutctl schedule tick" in backups[0].read_text()
+
+
+@pytest.mark.parametrize("call", [cron_mod.install_cron, cron_mod.uninstall_cron])
+def test_a_machine_without_crontab_gets_the_fix_not_an_errno(monkeypatch, tmp_path, call):
+    def missing(args, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "crontab")
+
+    monkeypatch.setattr(cron_mod.subprocess, "run", missing)
+    with pytest.raises(cron_mod.CrontabApplyError, match="sudo apt install cron"):
+        call(home=tmp_path)

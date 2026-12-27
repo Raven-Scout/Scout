@@ -4,14 +4,25 @@ import SwiftUI
 /// allocated — LazyVGrid ends up instantiating a ``TextEditor`` (NSTextView
 /// under the hood) per open task, which stalls scroll on a full day. The
 /// button is cheap; only once the user clicks does the editor materialize.
+///
+/// The text is kept in `CommentDraftStore`, not here: collapsing the card
+/// tears this view down, and a draft held only in its `@State` went with it
+/// without a word. Built again, the composer opens on the kept draft.
 struct CommentComposerView: View {
     let task: ActionTask
     let displayedDate: Date
-    /// Writes the comment; returns whether it landed. On false the composer
-    /// keeps the text so a failed write never eats what the user typed.
-    let onSubmit: (String) async -> Bool
+    /// The write for a new comment with this text. When it doesn't land, the
+    /// composer keeps the text so a failed write never eats what the user typed.
+    ///
+    /// Not async, on purpose, like `CommentListView.Edit`: built with Xcode
+    /// 26.3, an async handler given the text received an empty one.
+    let onSubmit: Submit
+    private let drafts: CommentDraftStore
+    /// The kept draft's write, from the store: a composer built again while
+    /// one is on its way doesn't offer Send twice.
+    private let sending: CommentSendState
 
-    @State private var state = CommentDraftState()
+    @State private var state: CommentDraftState
     @FocusState private var editorFocused: Bool
     @Environment(\.openSettings) private var openSettings
     @Environment(\.cardClickFocus) private var clickFocus
@@ -20,11 +31,39 @@ struct CommentComposerView: View {
     /// Read so the "Set your name" link goes away as soon as one is set.
     @AppStorage(CommentAuthor.defaultsKey) private var authorName: String = ""
 
+    typealias Submit = @MainActor (String) -> CommentListView.Write
+
+    init(task: ActionTask, displayedDate: Date, drafts: CommentDraftStore = .shared,
+         onSubmit: @escaping Submit) {
+        self.task = task
+        self.displayedDate = displayedDate
+        self.drafts = drafts
+        self.onSubmit = onSubmit
+        let key = Self.draftKey(task, displayedDate)
+        sending = drafts.sendState(for: key)
+        _state = State(initialValue: CommentDraftState.restored(drafts.text(for: key)))
+    }
+
+    static func draftKey(_ task: ActionTask, _ displayedDate: Date) -> CommentDraftID {
+        CommentDraftID(task: CommentDraftTaskKey(task: task, displayedDate: displayedDate), target: .new)
+    }
+
+    private var draftKey: CommentDraftID { Self.draftKey(task, displayedDate) }
+
     private var expanded: Bool { state.expanded }
 
     var body: some View {
         if expanded {
             expandedEditor
+                .keepsDraft(draftKey, in: drafts) { kept in
+                    if state.text != kept ?? "" { state.text = kept ?? "" }
+                }
+                .onChange(of: state.text) { _, text in drafts.update(text, for: draftKey, task: task) }
+                // A Send begun before the card collapsed landed: close as
+                // its own composer would have. Text typed since stays.
+                .onChange(of: sending.landed) { before, landed in
+                    if landed > before, state.text == sending.sent { state.finishSubmit(succeeded: true) }
+                }
         } else {
             EditorialActionButton("Add comment", systemImage: "text.bubble") {
                 // The editor takes the keys, not the list the click is on.
@@ -57,22 +96,43 @@ struct CommentComposerView: View {
                     "Send", style: .primary,
                     keyboardShortcut: editorFocused ? AppShortcut.commit : nil
                 ) { submit() }
-                    .disabled(!state.canSubmit || saving)
+                    .disabled(!state.canSubmit || sending.inFlight || saving)
             }
         }
         .preference(key: CommentDraftKey.self, value: state.holdsText)
     }
 
     private func cancel() {
-        state.cancel()
+        Self.cancel(&state, drafts: drafts, key: draftKey)
     }
 
     private func submit() {
-        guard let text = state.beginSubmit() else { return }
+        guard !sending.inFlight, let text = state.beginSubmit() else { return }
+        // Captured, so a write that lands after the card collapsed still
+        // clears the kept draft: this view's state is gone by then.
+        let send = Self.send(text, drafts: drafts, key: draftKey, onSubmit: onSubmit), sent = state.text
         Task { @MainActor in
-            let landed = await onSubmit(text)
-            state.finishSubmit(succeeded: landed)
+            let landed = await send()
+            // Other text by now was not sent: it stays, in an open box.
+            state.finishSubmit(succeeded: landed && state.text == sent)
         }
+    }
+
+    /// Cancel: the editor closes and the kept draft goes.
+    static func cancel(_ state: inout CommentDraftState, drafts: CommentDraftStore, key: CommentDraftID) {
+        state.cancel()
+        drafts.discard(key)
+    }
+
+    /// Send: a write of `text` that, once it lands, drops the kept draft. A
+    /// failed write keeps it, to retry or copy. While one is on its way a
+    /// second is refused (`CommentDraftStore.send`).
+    ///
+    /// Call it outside the Task that runs the write: `onSubmit` says why.
+    static func send(_ text: String, drafts: CommentDraftStore, key: CommentDraftID,
+                     onSubmit: Submit) -> CommentListView.Write {
+        let write = onSubmit(text)
+        return { await drafts.send(for: key, through: write) }
     }
 }
 
@@ -86,6 +146,13 @@ struct CommentDraftState: Equatable {
     init(text: String = "", expanded: Bool = false) {
         self.text = text
         self.expanded = expanded
+    }
+
+    /// The composer as it opens: on a kept draft, expanded with its text;
+    /// without one, closed.
+    static func restored(_ kept: String?) -> CommentDraftState {
+        guard let kept else { return CommentDraftState() }
+        return CommentDraftState(text: kept, expanded: true)
     }
 
     var canSubmit: Bool {

@@ -15,6 +15,18 @@ MAX_WITHOUT_MANY = 10
 DEFAULT_MODEL = "sonnet"
 
 
+# Mean cost of one saved Sonnet session at API prices, 2026-11-27 (Track R) and 2026-12-10 (Track S).
+TYPICAL_TRACK_R_USD, TYPICAL_TRACK_S_USD = 0.09, 0.16
+
+
+def spend_estimate(sessions: int, *, budget: str, typical_usd: float, model: str) -> str:
+    """What the whole run may use, at API prices: an estimate for the plan, not a limit."""
+    line = f"At API prices: at most about ${sessions * float(budget):.2f} ({sessions} × the ${budget} session budget)"
+    if model == DEFAULT_MODEL:
+        line += f", and about ${sessions * typical_usd:.2f} if they cost what past ones did"
+    return line + ". This is an estimate; nothing stops the run at a total."
+
+
 class PlanRefused(Exception):
     pass
 

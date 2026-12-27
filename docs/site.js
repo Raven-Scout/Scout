@@ -156,7 +156,7 @@
      Under reduced motion it stays on "yours". */
   (function () {
     var rot = $('rot'); if (!rot || reduce) return;
-    var words = ['yours', 'on your Mac', 'plain Markdown', 'readable without us', 'one commit per run'];
+    var words = ['yours', 'on your Mac', 'plain Markdown', 'readable without us', 'saved in git'];
     var i = 0, timer = null;
     function next() {
       rot.classList.add('out');
@@ -403,9 +403,9 @@
       },
       'with': {
         lbl: 'The same morning, with Scout',
-        tally: '→ And what it worked out stays in ~/Scout, one commit per run.',
+        tally: '→ And what it worked out stays in ~/Scout, with its history in git.',
         s: [['1', 'list, with its sources', 'in the app, as Markdown, or by Slack DM or Telegram'],
-            ['6', 'items that need you, each tagged verified, single-source or contradicted'],
+            ['6', 'items that need you, each with a note that says where it came from'],
             ['1', 'contradiction held for you, with both sides shown'],
             ['0×', 'checks by hand: catch-up scans run at 11:00, 13:00, 17:00 and 19:00']]
       }
@@ -566,31 +566,11 @@
       });
       m.appendChild(r);
     }
-    var choices = [['Sam owns it', 'Sam owns'], ['I do', 'you own']];
-    function reply(p, byHand) {
-      chips.innerHTML = '';
-      msg('me', p[0]);
-      var t = typing();
-      at(800, function () { t.remove(); msg('', 'Got it: ' + p[1] + ' the billing fix. Saved to your notes, and I won’t ask again. ✓'); if (byHand) replay.focus(); });
-    }
-    function ask() {
-      chips.innerHTML = '';
-      choices.forEach(function (p) {
-        var b = d.createElement('button'); b.type = 'button'; b.className = 'mini'; b.textContent = p[0];
-        b.addEventListener('click', function () { reply(p, true); });
-        chips.appendChild(b);
-      });
-      /* nobody has to click: if no answer comes, the first one is sent */
-      timers.push(setTimeout(function () { if (chips.firstChild) reply(choices[0], false); }, reduce ? 2500 : 2600));
-    }
     function play() {
       timers.forEach(clearTimeout); timers = []; body.innerHTML = ''; chips.innerHTML = '';
       var t1 = typing();
       at(900, function () { t1.remove(); react(msg('', 'Morning briefing: <b>3 need you</b>, 1 contradiction held for you.')); });
-      at(1500, function () {
-        var t2 = typing();
-        at(1100, function () { t2.remove(); msg('', 'One thing I can’t tell from your tools: who owns the billing fix, you or Sam? <span style="color:var(--ink-3)">(ticket link · 1-line summary)</span>'); ask(); });
-      });
+      at(2200, function () { msg('me', '👎 Sam owns the billing fix, not me'); });
     }
     replay.addEventListener('click', play);
     onceVisible(chat, play, 0.5);

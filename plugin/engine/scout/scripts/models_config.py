@@ -123,7 +123,7 @@ def write_models_default(model: str, *, data_dir: Path | None = None, max_attemp
         try:
             text = config_path.read_text(encoding="utf-8")
         except FileNotFoundError as e:
-            raise ModelsWriteError(f"no vault config at {config_path} — run /scout-setup first") from e
+            raise ModelsWriteError(f"no vault config at {config_path} — {paths.SETUP_HINT} first") from e
         except (OSError, UnicodeDecodeError) as e:
             raise ModelsWriteError(f"cannot read {config_path}: {e}") from e
         mtime_at_read = _mtime_ns(config_path)

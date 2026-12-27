@@ -28,8 +28,10 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
+from typing import Any
 
 import scout
 from scout.repo_research import HISTORY_CACHE_REL
@@ -188,6 +190,7 @@ def build_vault(
     scheduler_tick: datetime | None = None,
     arm_spec: ArmSpec | None = None,
     brain_files: dict[str, Path] | None = None,
+    run_history: Sequence[Mapping[str, Any]] = (),
 ) -> Path:
     """Build the fixture vault. ``checkout`` (a comparison's base arm) installs from that
     checkout's own engine and phases instead of this one's. ``brain_files`` ({``SKILL.md``: path})
@@ -222,6 +225,8 @@ def build_vault(
         _seed_scheduler_tick(dest, scheduler_tick)
     from scout import layout
 
+    if run_history:
+        _seed_run_history(dest, run_history, scheduler_tick or datetime.now(UTC))
     cache = dest / layout.for_vault(dest).script("cc-session-cache.sh")
     cache.write_text(NOOP_SCRIPT, encoding="utf-8")
     cache.chmod(0o755)
@@ -235,6 +240,10 @@ def build_vault(
     # No detached auto-maintenance: its .git/maintenance.lock outlives the commit and races a caller's rmtree.
     _git(dest, env, "config", "maintenance.auto", "false")
     _git(dest, env, "config", "gc.auto", "0")
+    # The session runs with no global git config (runner_env), so the run's own commit needs the
+    # fixture identity in the repo, or git-safe-commit fails with "Author identity unknown".
+    _git(dest, env, "config", "user.name", FIXTURE_USER)
+    _git(dest, env, "config", "user.email", FIXTURE_EMAIL)
     _git(dest, env, "add", "-A")
     _git(dest, env, "commit", "-q", "-m", "fixture")
     if config_add is not None and config_add.is_file():
@@ -320,6 +329,31 @@ def _seed_scheduler_tick(vault: Path, at: datetime) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": stamp, "kind": "schedule.tick.completed"}) + "\n")
+
+
+def _seed_run_history(vault: Path, rows: Sequence[Mapping[str, Any]], at: datetime) -> None:
+    """The run ledger ``scoutctl health`` reads, its rows' times relative to ``at``: health judges the last days, so a
+    fixed date would stop raising the scenario's findings within a week."""
+    log = vault / ".scout-logs" / "run-outcomes.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as f:
+        for row in rows:
+            fields = {k: v for k, v in row.items() if k not in ("hours_ago", "minutes")}
+            finished = int(at.timestamp() - float(row["hours_ago"]) * 3600)
+            seconds = int(float(row.get("minutes", 10)) * 60)
+            times = {"started_at": finished - seconds, "finished_at": finished, "duration_s": seconds}
+            f.write(json.dumps({**times, **fields}) + "\n")
+
+
+def build_repo(src: Path, dest: Path, today: date) -> Path:
+    """A scenario's ``repo/``: a made-up code repository a conversation starts in, as one commit."""
+    dest.mkdir(parents=True)
+    _overlay(src, dest, today)
+    env = _git_env(today)
+    _git(dest, env, "init", "-q", "-b", "main")
+    _git(dest, env, "add", "-A")
+    _git(dest, env, "commit", "-q", "-m", "fixture")
+    return dest
 
 
 def _install_here(dest: Path, connectors: frozenset[str], inputs: dict[str, str], today: date) -> None:

@@ -145,6 +145,56 @@ struct BoardPanelTests {
         #expect(panel.item == nil, "nothing left to keep it open for")
     }
 
+    /// A run's end tags the items that lack one. Before, the panel looked for
+    /// the untagged item only, found nothing, and kept its comment under the
+    /// old key while the store had moved it to the tag: a Send was refused as
+    /// gone, and Cancel left the moved copy behind.
+    @Test("an untagged item that gets its tag keeps its panel, and the comment goes with it to the tag")
+    func untaggedItemGetsItsTag() async throws {
+        let date = SmokeFixtures.day, day = ActionItemsDay.stem(for: date)
+        let plain = F.task("Ping Sam"), tagged = F.task("Ping Sam", tag: "TAG1", id: plain.id)
+        let before = ActionBoardColumn.columns(from: [F.section(.todo, [plain])])
+        let after = ActionBoardColumn.columns(from: [F.section(.todo, [tagged])])
+        let store = CommentDraftStore(), panel = BoardPanel()
+        store.reconcile(day: day, sections: [F.section(.todo, [plain])])
+        panel.item = try #require(OpenBoardItem(taskID: plain.id, in: before))
+        let old = CommentComposerView.draftKey(plain, date)
+        store.editorOpened(old)
+        store.update("typed", for: old, task: plain)
+        panel.hasDraft = true
+
+        // The page reconciles the drafts, then the panel follows its item.
+        store.reconcile(day: day, sections: [F.section(.todo, [tagged])])
+        panel.follow(in: after)
+        let open = try #require(panel.item)
+        #expect(!panel.isGone)
+        #expect(open.task.shortPrefix == "TAG1")
+        // The composer redraws under the item's new key.
+        let new = CommentComposerView.draftKey(open.task, date)
+        store.editorMoved(from: old, to: new)
+        #expect(store.text(for: new) == "typed")
+        #expect(store.text(for: old) == nil)
+
+        var written = false
+        let send = WriteOp.addComment(subject: "Ping Sam", shortPrefix: "TAG1", text: "typed", author: "alex")
+        try await panel.perform(send, from: open, board: { after }, write: { written = true }, report: { _ in })
+        #expect(written)
+    }
+
+    @Test("an untagged item that leaves the file is not followed to a namesake tagged before it")
+    func untaggedItemIsNotSwappedForATaggedNamesake() throws {
+        let plain = F.task("Ping Sam"), earlier = F.task("Ping Sam", tag: "TAG2")
+        let panel = BoardPanel()
+        panel.item = try #require(OpenBoardItem(
+            taskID: plain.id, in: ActionBoardColumn.columns(from: [F.section(.todo, [plain, earlier])])))
+        panel.hasDraft = true
+        // `earlier` takes over the row, and with it the id the card had.
+        let moved = F.task("Ping Sam", tag: "TAG2", id: plain.id)
+        panel.follow(in: ActionBoardColumn.columns(from: [F.section(.todo, [moved])]))
+        #expect(panel.isGone)
+        #expect(panel.item?.task.shortPrefix == nil)
+    }
+
     /// An untagged item with a typed comment, beside one whose title holds
     /// the first one's: the engine would match "Follow up" to it.
     private func followUps() throws -> (panel: BoardPanel, open: OpenBoardItem, other: ActionTask) {
@@ -545,14 +595,19 @@ struct BoardItemSheetKeyTests {
     @Test("while the panel saves, ⌘↵ neither marks done nor sends, and typing in the comment box still works")
     func savingKeepsTheCommentBox() async throws {
         final class Saving: ObservableObject { @Published var on = true }
-        final class Seen { var button: CGRect?, draft = false, sent: [String] = [], done = 0 }
+        @MainActor final class Seen {
+            var button: CGRect?, draft = false, sent: [String] = [], done = 0
+            let drafts = CommentDraftStore()
+        }
         struct Composer: View {
             @ObservedObject var saving: Saving
             let seen: Seen
             var body: some View {
-                CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day) {
-                    seen.sent.append($0)
-                    return false
+                CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day, drafts: seen.drafts) { text in
+                    return {
+                        seen.sent.append(text)
+                        return false
+                    }
                 }
                 .environment(\.actionItemsSaving, saving.on)
                 .onPreferenceChange(CommentDraftKey.self) { seen.draft = $0 }
@@ -657,7 +712,7 @@ struct BoardItemSheetKeyTests {
         final class Seen { var button: CGRect?, focused = false, draft = false }
         try await KeyWindowGate.run {
             let seen = Seen()
-            let composer = CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day) { _ in false }
+            let composer = CommentComposerView(task: F.task("Reply to Priya"), displayedDate: SmokeFixtures.day, drafts: CommentDraftStore()) { _ in { false } }
                 .onPreferenceChange(CommentEditorFocusedKey.self) { seen.focused = $0 }
                 .onPreferenceChange(CommentDraftKey.self) { seen.draft = $0 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composer")) } action: { frame in

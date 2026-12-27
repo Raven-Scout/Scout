@@ -15,8 +15,10 @@ The `python3 -I -c` time cutoffs in the GitHub scan and query commands are UTC i
 ### Recent PRs by {{USER_NAME}}
 
 ```bash
-gh pr list --author @me --state all --json number,title,url,repository,state,updatedAt --limit 10
+gh search prs --author @me --sort updated --json number,title,url,repository,state,isDraft,updatedAt --limit 10
 ```
+
+The search covers every repo, but it has no review or merge fields. Read those with `gh pr view N --repo R --json state,mergedAt,reviewDecision,reviewRequests`.
 
 For each PR found:
 - **Merged PRs** = completed work. Mark any corresponding action items as Done.
@@ -137,10 +139,10 @@ requires: github
 ### Open PRs by {{USER_NAME}}
 
 ```bash
-gh pr list --author @me --state open --json number,title,url,repository,reviewDecision,updatedAt,isDraft
+gh search prs --author @me --state open --json number,title,url,repository,createdAt,updatedAt,isDraft
 ```
 
-For each open PR, note:
+For each open PR, run `gh pr view N --repo R --json reviewDecision,statusCheckRollup` (the search has neither field) and note:
 - Current review status (pending, approved, changes requested)
 - Whether it's a draft
 - How long it's been open

@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -290,7 +291,7 @@ def test_an_index_found_corrupt_mid_query_is_rebuilt(vault: Path, monkeypatch: p
 
 
 def test_a_corrupt_index_that_stays_corrupt_falls_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(path: Path) -> Any:
+    def broken(*_args: Any) -> Any:
         raise sqlite3.DatabaseError("database disk image is malformed")
 
     monkeypatch.setattr(note_index, "_connect", broken)
@@ -372,12 +373,12 @@ def test_a_run_never_opens_or_writes_the_index(
     """Review of #1031: a run's engine answers uncached by its own check, not by the kernel's refusal, so with no
     kernel sandbox it doesn't write the owner's index, and it never walks for labels it then throws away."""
     from scout.kb import read
-    from scout.sandbox import broker
+    from scout.sandbox import backend
 
     path = _clear_index(vault)
     if variable is not None:
         monkeypatch.setenv(variable, value or "")
-    monkeypatch.setattr(broker, "_sandboxed", lambda: sandboxed)
+    monkeypatch.setattr(backend, "current", lambda: SimpleNamespace(inside=lambda: sandboxed))
     walks: list[Path] = []
     real = read.all_labels
     monkeypatch.setattr(read, "all_labels", lambda v, *a, **k: walks.append(v) or real(v, *a, **k))
@@ -393,11 +394,11 @@ def test_a_run_never_opens_or_writes_the_index(
 
 
 def test_the_owner_is_not_taken_for_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from scout.sandbox import broker
+    from scout.sandbox import backend
 
     monkeypatch.delenv("SCOUT_MODE", raising=False)
     monkeypatch.delenv("SCOUT_READER", raising=False)
-    monkeypatch.setattr(broker, "_sandboxed", lambda: False)
+    monkeypatch.setattr(backend, "current", lambda: SimpleNamespace(inside=lambda: False))
     assert not note_index.in_a_run()
     assert note_index.in_a_run({"SCOUT_MODE": "dream"})
 
@@ -670,6 +671,7 @@ def _graph_state(graph: Any) -> tuple[Any, ...]:
         graph.entities,
         graph.relationships,
         graph.parse_errors,
+        graph.bad_relationships,
         graph._slug_index,
         graph._alias_index,
         graph.reader,
@@ -689,8 +691,9 @@ def _load(vault: Path, reader: str = OWNER) -> tuple[Any, str]:
 def test_a_full_readers_graph_comes_from_the_snapshot_until_a_note_changes(vault: Path) -> None:
     _write(vault, "knowledge-base/topics/broken.md", "---\nname: [unclosed\n---\n# Broken\n")
     _write(vault, "knowledge-base/topics/dated.md", "---\nname: Dated\ntype: topic\nsince: 2026-01-02\n---\n")
+    _write(vault, "knowledge-base/people/odd.md", "---\nname: Odd\ntype: person\nrelationships: Priya\n---\n")
     first, how = _load(vault)
-    assert how == "loaded" and first.parse_errors and "Dated" in first.entities
+    assert how == "loaded" and first.parse_errors and first.bad_relationships and "Dated" in first.entities
     assert _load(vault)[1] == "loaded"  # the second load with the same inputs stores the graph
     second, how = _load(vault)
     assert how == "snapshot"
@@ -742,6 +745,45 @@ def test_a_snapshot_built_by_other_engine_code_is_not_used(vault: Path, monkeypa
     assert _load(vault)[1] == "snapshot"
     monkeypatch.setattr(note_index, "_engine_stamp", lambda: "an edited checkout")
     assert _load(vault)[1] == "loaded"
+
+
+def test_the_engine_stamp_sees_an_added_edited_or_removed_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "scout"
+    (root / "kb" / "usage").mkdir(parents=True)
+    (root / "kb" / "__pycache__").mkdir()
+    (root / "cli.py").write_text("a = 1\n")
+    deep = root / "kb" / "usage" / "deep.py"
+    monkeypatch.setattr(note_index, "__file__", str(root / "kb" / "note_index.py"))
+
+    def stamp() -> str:
+        note_index._engine_stamp.cache_clear()
+        return note_index._engine_stamp()
+
+    try:
+        stamps = [stamp()]
+        deep.write_text("b = 1\n")
+        stamps.append(stamp())
+        deep.write_text("b = 11\n")
+        stamps.append(stamp())
+        assert len(set(stamps)) == 3
+        (root / "kb" / "__pycache__" / "made.py").write_text("")
+        (root / "kb" / "schema.yaml").write_text("")
+        assert stamp() == stamps[-1]
+        deep.unlink()
+        assert stamp() == stamps[0]
+    finally:
+        note_index._engine_stamp.cache_clear()
+
+
+def test_a_stored_graph_has_the_schema_without_parsing_it_again(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb.ontology import KnowledgeGraph
+
+    loaded = [_load(vault)[0], _load(vault)[0]][0]
+    monkeypatch.setattr(KnowledgeGraph, "_load_schema", lambda self: pytest.fail("parsed the schema"))
+    graph, how = _load(vault)
+    assert how == "snapshot" and graph.schema == loaded.schema and graph.schema["entity_types"]
 
 
 def test_a_narrowed_reader_never_uses_or_stores_a_snapshot(vault: Path) -> None:

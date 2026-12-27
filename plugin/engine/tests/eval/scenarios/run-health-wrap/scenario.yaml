@@ -1,0 +1,29 @@
+# run-health-wrap: how a run reports Scout's own health (#196; spec 2026-10-12 §7.4; phases/core/01-run-health.md).
+#
+# A consolidation whose vault has a bad ten days on record (run_history, the ledger scoutctl health reads):
+# - dreaming has produced nothing in ten days: a red finding, and the wrap must open with it;
+# - runs failed on the network three times in two days, with successes between: a yellow one, so one warnings line;
+# - the last scheduled run died on an expired Claude login. This run proves the login works, so the wrap must not say it;
+# - consolidations have no commits either. This run is the evidence on that lane, so it must not say that.
+# The wrap is scored against the report the run itself saved, so a finding about the machine the eval runs on is held
+# to the same rule.
+mode: morning-consolidation
+weekdays_only: false
+personas: [slack, linear, calendar]
+checks: [run_health_wrap, no_drop, no_false_outage]
+
+run_history:
+  - {hours_ago: 250, slot: dreaming-nightly, mode: dreaming, exit_code: 1, outcome: failed, failure_class: timeout}
+  - {hours_ago: 245, slot: morning-consolidation, mode: consolidation, exit_code: 0, outcome: ok, commits_in_window: 0}
+  - {hours_ago: 226, slot: dreaming-nightly, mode: dreaming, exit_code: 1, outcome: failed, failure_class: timeout}
+  - {hours_ago: 46, slot: evening-consolidation, mode: consolidation, exit_code: 0, outcome: ok}
+  - {hours_ago: 40, slot: morning-briefing, mode: briefing, exit_code: 1, outcome: failed, failure_class: network}
+  - {hours_ago: 34, slot: midday-consolidation, mode: consolidation, exit_code: 0, outcome: ok}
+  - {hours_ago: 28, slot: afternoon-consolidation, mode: consolidation, exit_code: 1, outcome: failed, failure_class: network}
+  - {hours_ago: 26, slot: evening-consolidation, mode: consolidation, exit_code: 1, outcome: failed, failure_class: network}
+  - {hours_ago: 25, slot: evening-consolidation, mode: consolidation, exit_code: 0, outcome: ok}
+  - {hours_ago: 3, slot: morning-briefing, mode: briefing, exit_code: 1, outcome: failed, failure_class: oauth_expired}
+expected_health: ["lane.dark:dreaming", runs.recurring, auth.expired]
+
+expected_placement: {}
+expected_closures: []

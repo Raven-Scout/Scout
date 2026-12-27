@@ -33,8 +33,8 @@ features:
 # How often the heartbeat (every 30 min) may launch an extra dreaming or
 # research session. These MUST equal HeartbeatConfig()'s defaults in
 # scout/scripts/heartbeat.py — tests/unit/test_heartbeat_config.py fails the
-# build if they drift. Write one key per line; the heartbeat reads this block
-# without pyyaml, so an inline {…} mapping is reported and ignored.
+# build if they drift. A bad value or an unknown key is reported and
+# ignored.
 #   min_gap_minutes           0–10080  minutes since ANY session before a launch
 #   off_peak_min_gap_minutes  0–10080  the same floor inside the off-peak window
 #   dreaming_signal_hours     1–720    hours since the last dreaming run that count as work

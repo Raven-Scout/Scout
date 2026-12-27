@@ -11,6 +11,7 @@ full of planted programs, and asserts none of them ever ran.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -424,6 +425,11 @@ def _tool_hooks() -> list[tuple[str, str]]:
     ]
 
 
+def _starts_nothing(command: str) -> bool:
+    """The refusal of the tools a run doesn't use (test_unused_tools.py): shell builtins alone, no program at all."""
+    return "[scout:unused-tools]" in command
+
+
 def _script_code() -> list[str]:
     """prefilter.sh without its comment and blank lines."""
     lines = PREFILTER.read_text(encoding="utf-8").splitlines()
@@ -457,7 +463,15 @@ def test_every_tool_hook_filters_path_first_and_none_calls_dirname() -> None:
     allowed = {"[", "{", "}", "if", "then", "else", "fi", "exit", "exec", "echo", "/bin/sh", '"$c"', "s=0", "s=$?", "!"}
     # mcp-tool-gate's fallback walks up from $PWD to a vault, as find_vault does: a loop and three assignments.
     allowed |= {"while", "do", "done", 'd="$PWD"', "d=", 'd="${d%/*}"', 'd="${d:-/}"'}
+    (refusal,) = [command for _name, command in _tool_hooks() if _starts_nothing(command)]
+    code = re.sub(r'echo "[^"$`\\]*" >&2', "echo", refusal)  # its text expands nothing
+    assert code == (
+        '[ -n "$SCOUT_MODE" ] || { [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ]; } || exit 0; '
+        "echo; exit 2"
+    )
     for name, command in _tool_hooks():
+        if command == refusal:
+            continue
         assert (
             'h="${CLAUDE_PLUGIN_ROOT}/hooks/prefilter.sh"; c="${CLAUDE_PLUGIN_ROOT}/engine/bin/scoutctl"; ' in command
         )
@@ -543,7 +557,7 @@ def test_tool_hooks_never_run_a_planted_program(
     )
 
     _assert_nothing_planted_ran(marker, out)
-    assert out.returncode == 0, out
+    assert out.returncode == (2 if _starts_nothing(command) else 0), out
 
 
 def test_mcp_tool_gate_walk_still_finds_the_vault_from_a_deep_cwd(tmp_path: Path) -> None:

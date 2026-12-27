@@ -930,7 +930,7 @@ def test_bootstrap_upgrade_reads_existing_config(vault: Path, monkeypatch: pytes
 def test_bootstrap_upgrade_without_a_vault_exits_two(vault: Path) -> None:
     result = runner.invoke(cli.app, ["bootstrap", "upgrade"])
     assert result.exit_code == 2
-    assert "run /scout-setup" in result.output
+    assert "scoutctl setup" in result.output
 
 
 def test_bootstrap_upgrade_empty_config_falls_back_to_defaults(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1124,7 +1124,7 @@ def _write_vault_config(vault: Path) -> None:
 def test_phases_backport_without_a_vault_exits_two(vault: Path) -> None:
     result = runner.invoke(cli.app, ["phases", "backport"])
     assert result.exit_code == 2
-    assert "run /scout-setup" in result.output
+    assert "scoutctl setup" in result.output
 
 
 def test_phases_backport_malformed_config_exits_configerror(vault: Path) -> None:
@@ -1151,7 +1151,7 @@ def test_bootstrap_drift_non_mapping_config_exits_configerror(vault: Path) -> No
 def test_bootstrap_drift_without_a_vault_exits_two(vault: Path) -> None:
     result = runner.invoke(cli.app, ["bootstrap", "drift"])
     assert result.exit_code == 2
-    assert "run /scout-setup" in result.output
+    assert "scoutctl setup" in result.output
 
 
 def test_phases_backport_skips_kinds_with_no_snapshot(vault: Path) -> None:
@@ -1575,4 +1575,30 @@ def test_action_items_commands_all_have_help_text() -> None:
 
     group = typer.main.get_command(cli.app).commands["action-items"]
     blank = [name for name, cmd in group.commands.items() if not cmd.hidden and not (cmd.help or "").strip()]
+    assert blank == []
+
+
+def test_session_planning_action_items_and_schedule_install_options_have_help() -> None:
+    import typer.main
+
+    root = typer.main.get_command(cli.app)
+    # bootstrap and self-update are out of scope for #1097.
+    allowlist = {"bootstrap", "self-update"}
+    blank: list[str] = []
+    for group_name in ("session", "planning", "action-items", "schedule"):
+        group = root.commands[group_name]
+        for cmd_name, cmd in group.commands.items():
+            if cmd.hidden or cmd_name in allowlist:
+                continue
+            if group_name == "schedule" and not cmd_name.startswith("install-"):
+                continue
+            if group_name == "session" and cmd_name != "list":
+                continue
+            if group_name == "action-items" and cmd_name != "list":
+                continue
+            for param in cmd.params:
+                if getattr(param, "hidden", False):
+                    continue
+                if param.opts and not (getattr(param, "help", None) or "").strip():
+                    blank.append(f"{group_name} {cmd_name} {param.opts[0]}")
     assert blank == []

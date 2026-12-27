@@ -66,7 +66,7 @@ def test_detect_maps_mcp_probes_to_server_status():
     assert dets["email"].connector == "email"
     assert dets["slack"].status is DetectStatus.CONNECTED  # primary `plugin:slack:slack` is connected in the fixture
     assert dets["slack"].needs_user_input == ["user_slack_id"]
-    assert dets["fathom"].status is DetectStatus.UNKNOWN  # no such server listed
+    assert dets["fathom"].status is DetectStatus.NOT_CONNECTED  # no such server listed
 
 
 def test_detect_maps_plugin_scoped_probe_to_needs_auth():
@@ -120,6 +120,14 @@ def test_detect_runs_bash_probes_directly():
     assert calls == ["gh auth status"]
     assert dets["github"].status is DetectStatus.CONNECTED
     assert dets["github"].evidence == "`gh auth status` exit 0"
+
+
+def test_no_servers_at_all_is_not_connected_rather_than_unknown():
+    """A new Mac: Claude Code answers, and lists nothing."""
+    reg = {"email": _mcp("email", ["mcp__claude_ai_Gmail__list_labels"])}
+    dets = detect(reg, mcp_list_output="No MCP servers configured.", run_bash=lambda cmd: 1)
+    assert dets["email"].status is DetectStatus.NOT_CONNECTED
+    assert to_json_dict(dets)["email"]["status"] == "not_connected"
 
 
 def test_detect_is_unknown_not_unavailable_when_mcp_list_failed():

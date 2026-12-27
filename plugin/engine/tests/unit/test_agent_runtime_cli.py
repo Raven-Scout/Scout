@@ -391,7 +391,7 @@ def test_list_and_show(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}:/usr/bin:/bin")  # never the real agy
     code, out, _ = _cli("agent-runtime", "list", "--json")
     rows = {r["id"]: r for r in json.loads(out)}
-    assert code == 0 and sorted(rows) == ["antigravity", "claude-code", "codex", "gemini"]
+    assert code == 0 and sorted(rows) == ["antigravity", "claude-code", "claude-code-local", "codex", "gemini"]
     assert rows["claude-code"]["provider"] == "anthropic" and rows["claude-code"]["consented"] is True
     assert rows["antigravity"]["consented"] is False
     code, out, _ = _cli("agent-runtime", "show", "--json")
@@ -627,7 +627,7 @@ def test_list_shows_antigravity_and_its_default(vault: Path, monkeypatch: pytest
     code, out, _ = _cli("agent-runtime", "list", "--json")
     assert code == 0, out
     rows = {r["id"]: r for r in json.loads(out)}
-    assert set(rows) == {"antigravity", "claude-code", "codex", "gemini"}
+    assert set(rows) == {"antigravity", "claude-code", "claude-code-local", "codex", "gemini"}
     assert (rows["codex"]["default_model"], rows["gemini"]["default_model"]) == ("gpt-6.2-sol", "auto")
     agy = rows["antigravity"]
     assert (agy["provider"], agy["binary"], agy["default_model"], agy["models"]) == (

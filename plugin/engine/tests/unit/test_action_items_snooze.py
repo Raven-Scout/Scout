@@ -140,3 +140,67 @@ def test_snooze_rejects_non_date_until(fake_data_dir: Path) -> None:
 
     with pytest.raises(ActionItemError, match="until must be a date"):
         snooze(by_subject="x", until="2026-05-01", data_dir=fake_data_dir)  # type: ignore[arg-type]
+
+
+DAY = dt.date(2026, 4, 26)
+
+
+def _snooze(vault: Path, text: str, until: str, **kw: str) -> str:
+    daily = vault / "action-items" / f"action-items-{DAY}.md"
+    daily.parent.mkdir(parents=True, exist_ok=True)
+    daily.write_text(text)
+    snooze(by_id="A3F7", until=dt.date.fromisoformat(until), date=DAY, data_dir=vault, **kw)
+    return daily.read_text()
+
+
+def test_snoozing_again_replaces_the_date(fake_data_dir: Path) -> None:
+    before = "- [ ] [#A3F7] task\n  - alex: note\n  - snoozed-until: 2026-05-01\n- [ ] [#B2C4] next\n"
+    assert _snooze(fake_data_dir, before, "2026-04-28") == before.replace("2026-05-01", "2026-04-28")
+
+
+def test_old_duplicates_are_cleaned_up_and_other_tasks_keep_theirs(fake_data_dir: Path) -> None:
+    before = (
+        "- [ ] [#A3F7] task\n"
+        "  - snoozed-until: 2026-05-03\n"
+        "  - snoozed-until: 2026-05-02 (from-kind: urgent)\n"
+        "  - [ ] [#C3D5] child\n"
+        "    - snoozed-until: 2026-08-01\n"
+        "  - alex: note\n"
+        "  - Snoozed-until: 2026-05-01\n"
+        "- [ ] [#B2C4] next\n"
+        "  - snoozed-until: 2026-09-01\n"
+    )
+    assert _snooze(fake_data_dir, before, "2026-06-01") == (
+        "- [ ] [#A3F7] task\n"
+        "  - snoozed-until: 2026-06-01 (from-kind: urgent)\n"
+        "  - [ ] [#C3D5] child\n"
+        "    - snoozed-until: 2026-08-01\n"
+        "  - alex: note\n"
+        "- [ ] [#B2C4] next\n"
+        "  - snoozed-until: 2026-09-01\n"
+    )
+
+
+@pytest.mark.parametrize(("given", "kept"), [(None, "urgent"), ("neutral", "urgent"), ("todo", "todo")])
+def test_snoozing_again_keeps_the_kind_unless_given_a_new_one(
+    fake_data_dir: Path, given: str | None, kept: str
+) -> None:
+    """The app sends `neutral` for a task snoozed again from its Snoozed list."""
+    before = "- [ ] [#A3F7] task\n  - snoozed-until: 2026-05-01 (from-kind: urgent)\n"
+    kw = {} if given is None else {"from_kind": given}
+    assert _snooze(fake_data_dir, before, "2026-06-01", **kw).endswith(
+        f"  - snoozed-until: 2026-06-01 (from-kind: {kept})\n"
+    )
+
+
+def test_a_kind_with_a_line_break_is_refused(fake_data_dir: Path) -> None:
+    with pytest.raises(ActionItemError, match="one line"):
+        _snooze(fake_data_dir, "- [ ] [#A3F7] task\n", "2026-06-01", from_kind="x)\n- [ ] y")
+
+
+def test_a_date_found_below_a_child_task_moves_up_to_its_own_task(fake_data_dir: Path) -> None:
+    """The app gives a marker to the last task above it, so left there it would snooze the child."""
+    before = "- [ ] [#A3F7] task\n  - [ ] [#C3D5] child\n  - snoozed-until: 2026-05-01\n  - alex: note\n"
+    assert _snooze(fake_data_dir, before, "2026-06-01") == (
+        "- [ ] [#A3F7] task\n  - snoozed-until: 2026-06-01\n  - [ ] [#C3D5] child\n  - alex: note\n"
+    )

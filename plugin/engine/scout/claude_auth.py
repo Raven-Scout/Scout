@@ -527,10 +527,12 @@ _SOURCE_TEXT = {
 @dataclass(frozen=True)
 class LastSignIn:
     at: datetime
-    source: str  # keychain | file | environment | login
+    source: str  # keychain | file | environment | login | local (a model on this machine: no sign-in)
     token_unreadable: bool  # a stored token existed but the run couldn't read it
 
     def describe(self) -> str:
+        if self.source == "local":
+            return f"The last scheduled run ({iso_z(self.at)}) used a model on this machine and signed in to nothing."
         what = _SOURCE_TEXT.get(self.source, self.source)
         text = f"The last scheduled run ({iso_z(self.at)}) signed in with {what}"
         if self.token_unreadable:

@@ -69,8 +69,9 @@ from typing import Any
 from scout import delegate_inbox as di
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout.action_items.edit_lock import edit_lock
 from scout.action_items.parser import ActionItem, parse_lines
-from scout.errors import ActionItemError
+from scout.errors import ActionItemError, ActionItemsBusy
 from scout.plural import agree, count, were
 from scout.repo_sync import RepoSyncError, git, headless_gate
 
@@ -80,7 +81,7 @@ SNOOZE_HORIZON = dt.timedelta(days=60)
 STALE_AFTER = dt.timedelta(days=7)
 HELD_OPS = frozenset({"add-comment"})
 BLOCK_HORIZON = dt.timedelta(days=60)
-RETRIED = frozenset({"no_mirror", "not_taken", "dirty"})  # and `limited`, on a later day
+RETRIED = frozenset({"no_mirror", "not_taken", "dirty", "busy"})  # and `limited`, on a later day
 APPLIED_KEPT = dt.timedelta(days=90)  # how long the signed record keeps what an op changed (for revert)
 Committer = Callable[[Path, str, list[str]], str]  # (vault, message, paths) -> the new HEAD
 
@@ -166,11 +167,11 @@ def _read_copy(dir_fd: int, name: str) -> bytes | None:
     except OSError:
         return None
     st = os.fstat(fd)  # before fdopen, which raises IsADirectoryError on a folder
-    if not stat.S_ISREG(st.st_mode) or st.st_size > dp.MAX_BYTES:
+    if not stat.S_ISREG(st.st_mode) or st.st_size > dp.MAX_DOCUMENT_BYTES:
         os.close(fd)
         return None
     with os.fdopen(fd, "rb") as fh:
-        return fh.read(dp.MAX_BYTES + 1)
+        return fh.read(dp.MAX_DOCUMENT_BYTES + 1)
 
 
 class _Seen:
@@ -296,8 +297,9 @@ def _head(vault: Path) -> str | None:
     return out.stdout.strip() or None if out.returncode == 0 else None
 
 
-def _plain(vault: Path, rel: str) -> bool:
-    """Whether ``rel`` is a regular, singly linked file in a real folder: no symlink at any step."""
+def _plain(vault: Path, rel: str, *, links: int = 1) -> bool:
+    """Whether ``rel`` is a regular file of ``links`` names, singly linked by default, in a real folder: no symlink
+    at any step."""
     here = vault
     for part in rel.split("/")[:-1]:
         here = here / part
@@ -310,7 +312,7 @@ def _plain(vault: Path, rel: str) -> bool:
         st = (vault / rel).lstat()
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == links
 
 
 def _clean(vault: Path, rel: str) -> bool:
@@ -333,9 +335,9 @@ def _write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def _read_plain(vault: Path, rel: str) -> bytes | None:
+def _read_plain(vault: Path, rel: str, *, links: int = 1) -> bytes | None:
     """``rel``'s bytes when it is a plain file (:func:`_plain`), else None: never read through a link."""
-    return (vault / rel).read_bytes() if _plain(vault, rel) else None
+    return (vault / rel).read_bytes() if _plain(vault, rel, links=links) else None
 
 
 def _snapshot(vault: Path, rels: list[str]) -> dict[Path, bytes | None]:
@@ -372,7 +374,7 @@ def _commit_change(vault: Path, message: str, saved: Mapping[Path, bytes | None]
                     f"refused: no commit landed ({e}), and {', '.join(rels)} changed again since the op; left as it "
                     "is for you to check (git diff)",
                 ) from e
-            for path in post:
+            for path in sorted(post, key=lambda path: saved[path] is None):  # what had content, then what was added
                 data = saved[path]
                 if data is None:
                     path.unlink(missing_ok=True)
@@ -580,9 +582,18 @@ def _apply_one(
 ) -> tuple[str, dict[str, Any]]:
     body = entry.pop("body")
     rel = _daily_rel(body["date"])
-    saved = _snapshot(vault, [rel, ID_MAP_REL])
     try:
-        _run_op(vault, body)
+        # One hold for the snapshot and the op, or an edit that lands between them is put back with the snapshot, or
+        # committed as the delegate's. One that landed since the proposal was judged isn't committed yet: wait for it.
+        with edit_lock((vault / rel).parent):
+            if not _clean(vault, rel):
+                entry.pop("before", None)
+                return "dirty", entry
+            saved = _snapshot(vault, [rel, ID_MAP_REL])
+            _run_op(vault, body)
+    except ActionItemsBusy:  # nothing was changed: tried again at the next apply
+        entry.pop("before", None)
+        return "busy", entry
     except ActionItemError:
         entry.pop("before", None)
         return "refused", {**entry, "why": "command"}
@@ -612,8 +623,9 @@ def revert(vault: Path, ulid: str, *, env: Mapping[str, str] | None = None, comm
     """Put an applied op's task back as it was, in a commit of its own. The owner only. Returns the delegate.
 
     It also undoes what the owner accepted in ``inbox review`` (V4b2): a comment, the same way, an
-    observation, by removing its note while it is unchanged and not promoted, and a note edit, by putting the
-    note back while it is still exactly as the edit left it."""
+    observation, by removing its note while it is unchanged and not promoted, a note edit, by putting the
+    note back while it is still exactly as the edit left it, and a document, by putting back the revision it
+    replaced, or removing its note when it replaced none."""
     env = os.environ if env is None else env
     vault = vault.resolve()
     headless_gate(env, "Reverting a delegate's change")
@@ -639,6 +651,11 @@ def revert(vault: Path, ulid: str, *, env: Mapping[str, str] | None = None, comm
             from scout.delegate_review import revert_note_edit
 
             revert_note_edit(vault, delegate, ulid, entry, state, commit)
+            return delegate
+        if entry.get("kind") == "document":
+            from scout.delegate_review import revert_document
+
+            revert_document(vault, delegate, ulid, entry, state, commit)
             return delegate
         rel = _daily_rel(entry["date"])
         path = vault / rel

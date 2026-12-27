@@ -1,1 +1,0 @@
-- Seven `scoutctl action-items` subcommands (`mark-done`, `snooze`, `add-comment`, `delete-comment`, `edit-comment`, `render`, `list`) now show a one-line description in `--help` (#1091).

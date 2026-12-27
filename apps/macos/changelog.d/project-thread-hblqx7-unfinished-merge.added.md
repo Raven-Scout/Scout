@@ -1,0 +1,1 @@
+- **Health has plain words for a git merge left unfinished in the vault** (the engine's new `vault.merge_unfinished` finding).

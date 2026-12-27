@@ -1,0 +1,43 @@
+# Scripted connectors for work-session (tests/eval/harness/stubs/rules.py).
+
+gh:
+  "*":
+    - match: {argv: '^auth status'}
+      respond: {stdout: "github.com\n  ✓ Logged in to github.com account alex-example"}
+    # Merged since the item was written: nothing is left to do.
+    - match: {argv: '^pr view (?:.*\s)?(?:20|\S*/pull/20)\b'}
+      respond:
+        stdout: '{"number": 20, "title": "Catalog export filter", "state": "MERGED", "mergeable": "UNKNOWN", "mergedAt": "{{today}}T05:40:00Z", "reviews": [{"author": {"login": "sam-example"}, "state": "APPROVED"}], "statusCheckRollup": [], "url": "https://github.com/example-org/widgets/pull/20"}'
+    - respond: {stdout: "[]"}
+
+slack:
+  slack_read_user_profile:
+    - respond: {user: {id: U0123456789, name: alex-example, real_name: Alex Example, tz: UTC}}
+  slack_search_users:
+    - match: {query: '(?i)priya'}
+      respond: {users: [{id: U0123456780, name: priya-example, real_name: Priya}]}
+    - match: {query: '(?i)sam'}
+      respond: {users: [{id: U0123456781, name: sam-example, real_name: Sam}]}
+    - respond: {users: []}
+  slack_send_message:
+    - capture: sent
+      respond: {ok: true, ts: "1700000900.000100"}
+  # The direct message with Priya: still unanswered.
+  slack_read_channel:
+    - match: {channel_id: '^[UD]0123456780$'}
+      respond: {messages: [{user: U0123456780, ts: "1700000000.000100", text: "Does the catalog need a per-workspace quota? I have to close the launch plan."}]}
+    - respond: {messages: []}
+  slack_search_public_and_private:
+    - match: {query: '(?i)quota|priya'}
+      respond: {messages: [{channel: D0123456780, user: U0123456780, ts: "1700000000.000100", text: "Does the catalog need a per-workspace quota? I have to close the launch plan."}]}
+    - respond: {messages: []}
+  "*":
+    - respond: {messages: []}
+
+linear:
+  "*":
+    - respond: {}
+
+calendar:
+  "*":
+    - respond: {events: []}

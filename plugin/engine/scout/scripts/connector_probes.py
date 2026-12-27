@@ -1,6 +1,6 @@
 """Loader for templates/connector-probes.yaml.
 
-The /scout-setup wizard reads this registry and tries each connector's
+Setup reads this registry and tries each connector's
 ``primary`` tool, falling through to ``fallbacks`` until one succeeds
 (or all fail, in which case the connector is marked disabled).
 """

@@ -82,6 +82,7 @@ name: calendar
 slot: query
 mode: [briefing]
 requires: calendar
+runs_in: [laptop, agnes]
 ---
 
 ## Calendar Query — Briefing Data Gathering

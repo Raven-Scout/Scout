@@ -9,8 +9,9 @@ RUN apt-get update \
 
 # The engine release to install. `stable` is the latest release; a branch or tag works too.
 ARG SCOUT_REF=stable
+# Its `sign-in` extra is for an accounts file with `sign_in`; nothing loads it otherwise.
 RUN pip install --no-cache-dir \
-    "scout-engine @ git+https://github.com/Raven-Scout/Scout@${SCOUT_REF}#subdirectory=plugin/engine"
+    "scout-engine[sign-in] @ git+https://github.com/Raven-Scout/Scout@${SCOUT_REF}#subdirectory=plugin/engine"
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/scout-mcp-entrypoint
 USER scout

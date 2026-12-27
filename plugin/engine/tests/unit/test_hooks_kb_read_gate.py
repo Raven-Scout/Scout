@@ -987,7 +987,14 @@ def test_the_prefilter_takes_any_space_before_an_inbox_command(vault: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "command", ["scoutctl inbox review", "scoutctl inbox review accept 01JD5Z0000000000000000ABCD"]
+    "command",
+    [
+        "scoutctl inbox review",
+        "scoutctl inbox review accept 01JD5Z0000000000000000ABCD",
+        "scoutctl inbox review research",
+        f"scoutctl inbox review research-accept {'a' * 32} --confirm {'a' * 32}",
+        f"scoutctl inbox review research-reject {'a' * 32}",
+    ],
 )
 def test_the_prefilter_sends_inbox_review_to_the_gate(vault: Path, command: str) -> None:
     """#550 V4b2: the review prints agents' text, which never reaches a run."""

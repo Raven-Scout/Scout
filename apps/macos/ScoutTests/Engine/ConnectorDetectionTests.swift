@@ -34,10 +34,19 @@ struct ConnectorDetectionTests {
         #expect(ConnectorDetection.parse(Data("[1, 2]".utf8)) == nil)
     }
 
+    /// Only an answer Scout couldn't read says "Couldn't tell": a tool nobody connected says so.
+    @Test func aToolNobodyConnectedSaysSo() {
+        let d = ConnectorDetection.parse(Data(#"{"slack": {"status": "not_connected"}, "email": {"status": "unknown"}}"#.utf8))
+        #expect(d?["slack"]?.status == .notConnected)
+        #expect(d?["slack"]?.status.label == "Not connected yet")
+        #expect(d?["email"]?.status.label == "Couldn't tell")
+        #expect(Set(ConnectorDetection.Status.allCases.map(\.label)).count == ConnectorDetection.Status.allCases.count)
+    }
+
     /// The labels cover every connector the engine's shipped probe registry
     /// (`plugin/templates/connector-probes.yaml`) knows.
     @Test func displayNamesCoverTheShippedRegistry() {
-        for key in ["slack", "calendar", "email", "linear", "github", "granola", "fathom", "drive", "claude_sessions"] {
+        for key in ["slack", "calendar", "email", "linear", "github", "granola", "fathom", "drive", "claude_sessions", "telegram"] {
             #expect(ConnectorDetection.displayNames[key] != nil, "missing label for \(key)")
         }
     }

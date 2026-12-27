@@ -55,10 +55,12 @@ import datetime as _dt
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from scout import paths, safe_write
+from scout.action_items.edit_lock import edit_lock
 from scout.action_items.task_fields import match_field_line
 from scout.action_items.writer import atomic_write_lines
 from scout.ids import leading_prefix_pattern
@@ -642,8 +644,16 @@ def archive_stale(
     target = paths.action_items_daily_path(data_dir, date=date)
     if not target.exists():
         return []
+    # Before the lock: the first replay reads every daily file there is, which can take longer than others wait.
     ledger = ActivityLedger.load(data_dir)
     ledger.catch_up(data_dir, before=date)
+    with nullcontext() if dry_run else edit_lock(target.parent):
+        return _archive_stale(data_dir, target, ledger, date=date, max_age_days=max_age_days, dry_run=dry_run)
+
+
+def _archive_stale(
+    data_dir: Path, target: Path, ledger: ActivityLedger, *, date: _dt.date, max_age_days: int, dry_run: bool
+) -> list[ArchivedItem]:
     raw = target.read_text(encoding="utf-8")
     result = split_stale(raw.splitlines(), ledger, today=date, max_age_days=max_age_days)
     daily_tags = frozenset(b.tag for b in task_blocks(raw.splitlines()))

@@ -33,6 +33,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
@@ -148,6 +149,9 @@ class SessionContext:
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
+    # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
+    # may not read the notes, nor be told what they are about.
+    unaccepted_research: int = 0
 
 
 # ----- KB date extraction with mtime cache --------------------------------
@@ -309,28 +313,37 @@ def get_git_recent(
 
 
 def _gh_json(args: list[str], timeout: int = 10) -> list[dict]:
-    """Invoke ``gh`` and parse the JSON array on stdout; on any failure return []."""
-    raw = _run(["gh", *args], timeout=timeout)
-    if not raw:
-        return []
+    """Invoke ``gh`` and parse the JSON array on stdout; on any failure return [] and say so on stderr.
+
+    The runner sends stderr to the run's log, so a failed fetch no longer looks like an empty list there. The
+    line leaves gh's own words out: the log's tail is read for a usage limit, and gh has rate limits of its own.
+    """
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(_run(["gh", *args], timeout=timeout))
     except json.JSONDecodeError:
-        return []
-    return parsed if isinstance(parsed, list) else []
+        parsed = None
+    if isinstance(parsed, list):
+        return parsed
+    call = " ".join(args[:3])
+    print(f"pre-session-data: `gh {call}` failed; its empty list doesn't mean there are none", file=sys.stderr)
+    return []
 
 
 def get_pr_authored() -> list[dict]:
+    """The owner's open PRs in every repo, newest activity first. ``gh search prs`` and not ``gh pr list``, which
+    looks at one repo and has no ``repository`` field; the search has no ``reviewDecision`` (`gh pr view` does)."""
     return _gh_json(
         [
-            "pr",
-            "list",
+            "search",
+            "prs",
             "--author",
             "@me",
             "--state",
             "open",
             "--json",
-            "number,title,repository,reviewDecision,updatedAt",
+            "number,title,url,repository,isDraft,updatedAt",
+            "--sort",
+            "updated",
             "--limit",
             str(PR_LIST_LIMIT),
         ]
@@ -387,14 +400,17 @@ def get_personal_tasks(scout_dir: Path, reader: str | None = None, *, graph: Any
     frontmatter plus ``path`` and ``visibility``. Empty on any failure, and
     for a reader that sees nothing. ``graph`` is one already loaded (None: none).
     """
-    out: list[dict[str, Any]] = []
-    for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task"):
-        label = entity.get("_label") or {}
-        row = {k: v for k, v in entity.items() if not k.startswith("_")}
-        row["path"] = label.get("path", "")
-        row["visibility"] = "normal" if label.get("visibility") == "normal" else "private"
-        out.append(row)
+    out = [task_row(entity) for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task")]
     return sorted(out, key=lambda r: r["path"])
+
+
+def task_row(entity: dict[str, Any]) -> dict[str, Any]:
+    """One task entity of the graph as a ``personal_tasks`` row."""
+    label = entity.get("_label") or {}
+    row = {k: v for k, v in entity.items() if not str(k).startswith("_")}
+    row["path"] = label.get("path", "")
+    row["visibility"] = "normal" if label.get("visibility") == "normal" else "private"
+    return row
 
 
 _SLACK_CHANNEL_ID = re.compile(r"\b[CG][A-Z0-9]{8,}\b")
@@ -469,11 +485,16 @@ def gather(
     scout_dir: Path | None = None,
     tz_name: str | None = None,
     now: datetime | None = None,
+    notes_only: bool = False,
+    graph: Any = _LOAD,
 ) -> SessionContext:
     """Collect all routine pre-session data into a :class:`SessionContext`.
 
     Side-effect heavy: walks the KB, runs git, runs gh twice, loads the
     labelled knowledge graph. Each upstream call is wrapped to never raise.
+
+    ``notes_only`` asks neither GitHub nor Linear and leaves ``git_recent`` empty, for a run that isn't on the
+    owner's computer (:mod:`scout.hosted.prepare`). ``graph`` is one already loaded (None: none).
     """
     target = scout_dir or paths.data_dir()
     # Explicit tz_name wins (invalid names fall back inside the resolver);
@@ -506,6 +527,8 @@ def gather(
     linear_since, linear_truncated = "", False
     if not full:
         linear_status = "skipped"
+    elif notes_only:
+        linear_status = "skipped: notes only"
     elif any(t in session_type for t in NO_LINEAR_SESSIONS):
         linear_status = f"skipped: {session_type} session"
     else:
@@ -513,7 +536,8 @@ def gather(
         linear_rows, linear_since, linear_truncated = linear.issues, linear.since, linear.truncated
         linear_due = linear.assigned_due
         linear_status = f"{linear.status}: {linear.error}" if linear.error else linear.status
-    graph = _graph(target, reader)
+    if graph is _LOAD:
+        graph = _graph(target, reader)
     run_notes_before, linear_report_before = get_daily_before(target, now_dt.date()) if full else ([], [])
     past_due_source, past_due = get_past_due_tasks(target, now_dt.date()) if full else ("", [])
     project_rows, people = get_kb_sections(target, reader, labels, graph, now_dt.date())
@@ -531,10 +555,10 @@ def gather(
         open_audit_patterns=get_open_audit_patterns(target, today) if full else {},
         surface_triggers=get_surface_triggers(personal_tasks, today),
         day_counts=get_day_counts(target, today) if full else {},
-        git_recent=get_git_recent(target, reader=reader),
+        git_recent=[] if notes_only else get_git_recent(target, reader=reader),
         kb_file_dates=kb_dates,
-        pr_authored=get_pr_authored(),
-        pr_review_requested=get_pr_review_requested(),
+        pr_authored=[] if notes_only else get_pr_authored(),
+        pr_review_requested=[] if notes_only else get_pr_review_requested(),
         personal_tasks=personal_tasks,
         linear_own_activity=linear_rows,
         linear_own_activity_since=linear_since,
@@ -552,6 +576,7 @@ def gather(
         graph_context=get_graph_context_section(target, reader, labels, graph, now_dt.date()),
         fact_check_targets=fact_check,
         delegate_changes=delegate_changes,
+        unaccepted_research=get_unaccepted_research(target) if full else 0,
     )
 
 
@@ -661,6 +686,16 @@ def get_telegram_pending(scout_dir: Path, *, now: datetime | None = None) -> lis
         return []
 
 
+def get_unaccepted_research(scout_dir: Path) -> int:
+    """How many research notes from agents wait for the owner's review; 0 when they can't be counted."""
+    try:
+        from scout.research_review import waiting_paths
+
+        return len(waiting_paths(scout_dir))
+    except Exception:  # noqa: BLE001 - never block a session
+        return 0
+
+
 def get_past_due_tasks(scout_dir: Path, day: date) -> tuple[str, list[dict[str, Any]] | None]:
     """(the daily file's date, each past-due task's branch); see :mod:`scout.action_items.past_due`.
     ("", None) when it fails, so `action-items check-demotion` says it couldn't check."""
@@ -725,13 +760,18 @@ def get_linear_own_activity(scout_dir: Path, now: datetime) -> OwnActivity:
     return fetch_own_activity(scout_dir, now=now)
 
 
-def write_context(ctx: SessionContext, output_path: Path) -> None:
-    """Atomically write the gathered context as JSON, within the size budget (``session_context_kb.fit_budget``)."""
+def to_json(ctx: SessionContext) -> str:
+    """The gathered context as JSON, within the size budget (``session_context_kb.fit_budget``)."""
     from scout.scripts.session_context_kb import fit_budget
 
+    return json.dumps(fit_budget(asdict(ctx)), indent=2, default=str)
+
+
+def write_context(ctx: SessionContext, output_path: Path) -> None:
+    """Atomically write :func:`to_json`."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
-        safe_write.atomic_write_text(output_path, json.dumps(fit_budget(asdict(ctx)), indent=2, default=str))
+        safe_write.atomic_write_text(output_path, to_json(ctx))
 
 
 def run(session_type: str = "unknown", *, data_dir: Path | None = None) -> Path:
@@ -779,8 +819,11 @@ __all__ = [
     "get_red_project_channels",
     "get_surface_triggers",
     "get_telegram_pending",
+    "get_unaccepted_research",
     "main",
     "run",
+    "task_row",
+    "to_json",
     "write_context",
 ]
 

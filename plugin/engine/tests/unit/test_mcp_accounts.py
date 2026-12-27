@@ -121,6 +121,7 @@ def build_vault(root: Path, account: str) -> Path:
         f"---\nname: pricing\ntype: topic\n---\n\n# Pricing\n\nPricing rollout notes for {s.project}: {s.canary}.\n",
     )
     git(vault, "init", "-q", "-b", "main")
+    git(vault, "config", "core.symlinks", "false")
     _commit(vault, f"seed {account}")
     return vault
 
@@ -609,6 +610,7 @@ def plain(tmp_path: Path) -> dict[str, Path]:
     out["nested"] = nested
     for name in ("nested", "one", "two", "other", "whole"):  # a mirror's manifest is the one its HEAD commits
         git(out[name], "init", "-q", "-b", "main")
+        git(out[name], "config", "core.symlinks", "false")
         _commit(out[name], "mirror")
     (tmp_path / "alias").symlink_to(tmp_path / "one", target_is_directory=True)
     out["alias"] = tmp_path / "alias"
@@ -744,6 +746,15 @@ def test_only_the_manifest_head_commits_makes_a_mirror(plain: dict[str, Path]) -
     git(plain["one"], "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "untrack the manifest")
     with pytest.raises(ma.AccountsError, match="HEAD commits no"):
         ma.parse_accounts(text, "f", {})
+
+
+def test_check_accounts_refuses_a_clone_that_checks_out_links(plain: dict[str, Path], tmp_path: Path) -> None:
+    file = tmp_path / "accounts.yaml"
+    write_accounts(file, _doc(plain))
+    assert runner.invoke(app, ["mcp", "check-accounts", str(file)]).exit_code == 0
+    git(plain["two"], "config", "--unset", "core.symlinks")
+    result = runner.invoke(app, ["mcp", "check-accounts", str(file)])
+    assert result.exit_code == 2 and "account two: git may check out links in its vault" in result.stderr
 
 
 def test_a_whole_vault_is_never_served_even_with_no_reader_set(world: World, tmp_path: Path) -> None:
@@ -1063,6 +1074,122 @@ def test_a_broken_file_is_logged_once_not_per_request(small: tuple[Path, dict[st
         assert rpc(srv, "ping", tok=token("alpha", "duet")).status == 503
     assert len([line for line in lines if "no longer loads" in line]) == 1
     assert not [line for line in lines if line.startswith("auth refused")]
+
+
+# Files that don't load: how to write each one (from the doc, or from the text), and what the server and the check say.
+_Edit = Callable[[dict[str, Any]], Any]
+
+
+def _bravo(**changes: Any) -> _Edit:
+    return lambda doc: doc["accounts"][1].update(changes)
+
+
+def _bravos_token(changes: dict[Any, Any]) -> _Edit:
+    return lambda doc: doc["accounts"][1]["tokens"][0].update(changes)
+
+
+DONT_LOAD: dict[str, tuple[_Edit, Callable[[str], str | bytes], str]] = {
+    "a day that doesn't exist": (
+        _bravos_token({"expires": "@day"}),
+        lambda t: t.replace("'@day'", "2026-02-30T00:00:00Z"),
+        "doesn't exist",
+    ),
+    "a name read as a date": (_bravo(id="@id"), lambda t: t.replace("'@id'", "2026-13-45"), "doesn't exist"),
+    "not UTF-8": (_bravo(), lambda t: t.encode() + b"# caf\xe9\n", "isn't UTF-8"),
+    "a number for a key": (_bravo(odd=1, **{"@key": 1}), lambda t: t.replace("'@key'", "5"), "unknown 5, odd"),
+    "a number for a token's key": (_bravos_token({5: 1, "odd": 1}), str, "unknown 5, odd"),
+    "deep nesting": (_bravo(), lambda t: t + "deep: " + "[" * 5000, "nested too deeply"),
+    "a NUL in a vault's path": (_bravo(vault="/srv/a\0b"), str, "vault must be an absolute path"),
+    "a NUL in an inbox's path": (_bravo(inboxes={"duet": "/srv/a\0b"}), str, "inbox must be an absolute path"),
+}
+
+
+def write_one_that_doesnt_load(file: Path, doc: dict[str, Any], how: str) -> str:
+    """Replace ``file`` with ``doc`` made not to load. What the server and the check should say about it."""
+    change, edit, why = DONT_LOAD[how]
+    doc = yaml.safe_load(yaml.safe_dump(doc))
+    before = yaml.safe_dump(doc, sort_keys=False)
+    change(doc)
+    out = edit(yaml.safe_dump(doc, sort_keys=False))
+    assert out != before
+    tmp = file.with_suffix(".tmp")
+    tmp.write_bytes(out if isinstance(out, bytes) else out.encode())
+    os.replace(tmp, file)
+    return why
+
+
+@pytest.mark.parametrize("first", ["a call with a token", "a call without one"])
+@pytest.mark.parametrize("how", DONT_LOAD)
+def test_a_file_that_doesnt_load_answers_503_until_it_loads(
+    small: tuple[Path, dict[str, Any]], how: str, first: str
+) -> None:
+    file, doc = small
+    lines: list[str] = []
+    srv = ms.ScoutMCP(None, None, {}, grants=ma.AccountsFile(file, {}, log=lines.append), log=lines.append)
+    httpd = ms.make_server(srv, "127.0.0.1", 0, log=lines.append)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def status(method: str, path: str, tok: str | None = None) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", int(httpd.server_address[1]), timeout=60)
+        try:
+            ping = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) if method == "POST" else None
+            conn.request(method, path, ping, {"Authorization": f"Bearer {tok}"} if tok else {})
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    good = [token("alpha", "duet"), token("bravo", "duet")]
+    try:
+        assert [status("POST", ms.ENDPOINT, t) for t in good] == [200, 200]
+        why = write_one_that_doesnt_load(file, doc, how)
+        calls = [*good, None, *good] if first == "a call with a token" else [None, *good, None]
+        assert {status("POST", ms.ENDPOINT, t) for t in calls} == {503}
+        assert status("GET", ms.HEALTH) == 200
+        said = [line for line in lines if "no longer loads" in line]
+        assert len(said) == 1 and why in said[0]
+        write_accounts(file, doc)
+        assert [status("POST", ms.ENDPOINT, t) for t in good] == [200, 200]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize("how", DONT_LOAD)
+def test_check_accounts_says_what_is_wrong(small: tuple[Path, dict[str, Any]], how: str) -> None:
+    file, doc = small
+    why = write_one_that_doesnt_load(file, doc, how)
+    result = runner.invoke(app, ["mcp", "check-accounts", str(file)])
+    assert result.exit_code == 2 and why in result.stderr and "internal error" not in result.output
+
+
+@pytest.mark.parametrize("problem", [ma.AccountsError("not now"), MemoryError()])
+def test_a_file_that_doesnt_load_is_tried_again_every_ten_seconds(
+    small: tuple[Path, dict[str, Any]], problem: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file, doc = small
+    now, lines, loads = [50.0], [], []  # type: ignore[var-annotated]
+    real = ma.parse_accounts
+    store = ma.AccountsFile(file, {}, log=lines.append, ticks=lambda: now[0])
+
+    def fails(*_a: Any) -> ma.Accounts:
+        loads.append(now[0])
+        raise problem
+
+    def ask(times: int) -> set[str | None]:
+        return {store.authenticate(token("alpha", "duet")).refused for _ in range(times)}
+
+    monkeypatch.setattr(ma, "parse_accounts", fails)
+    write_accounts(file, doc)
+    assert ask(50) == {"unavailable"} and loads == [50.0]
+    now[0] += ma.RETRY_S - 0.5
+    assert ask(50) == {"unavailable"} and loads == [50.0]
+    now[0] += 0.5
+    assert ask(50) == {"unavailable"} and loads == [50.0, 60.0]
+    assert len(lines) == 1 and "no longer loads" in lines[0]
+    monkeypatch.setattr(ma, "parse_accounts", real)
+    assert ask(1) == {"unavailable"}
+    now[0] += ma.RETRY_S  # the file is the same one, and now it loads
+    assert ask(2) == {None}
 
 
 def test_a_reload_reports_only_what_it_adds(world: World, small: tuple[Path, dict[str, Any]]) -> None:

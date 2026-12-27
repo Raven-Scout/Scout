@@ -35,8 +35,13 @@ def test_probe_registry_linear_accepts_claude_ai_connector():
     result = runner.invoke(app, ["connectors", "probe-registry", "--json"])
     assert result.exit_code == 0, result.stdout + result.stderr
     chain = json.loads(result.stdout)["linear"]["tool_chain"]
-    assert "mcp__claude_ai_Linear__list_teams" in chain
-    assert "mcp__plugin_linear_linear__list_teams" in chain
+    # Both by the current tool name and by the older one, which some installs still show.
+    assert chain == [
+        "mcp__plugin_linear_linear__ListTeams",
+        "mcp__plugin_linear_linear__list_teams",
+        "mcp__claude_ai_Linear__ListTeams",
+        "mcp__claude_ai_Linear__list_teams",
+    ]
 
 
 def test_probe_registry_json_includes_overlay(tmp_path, monkeypatch):

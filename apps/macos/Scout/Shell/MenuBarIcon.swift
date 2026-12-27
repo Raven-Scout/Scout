@@ -35,7 +35,7 @@ struct MenuBarIcon: View {
         // The run list's safety-skip symbol (`RunRow`): a problem, not a pause.
         case .heldForSafety:    "shield.slash"
         // Also the run list's symbol for this skip.
-        case .agentNotAllowed:  "nosign"
+        case .agentCouldNotStart: "nosign"
         }
     }
 

@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def _scoutctl(*args: str, env: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -136,3 +138,20 @@ def test_action_items_list_without_daily_file_still_returns_empty_json(tmp_path:
     result = _scoutctl("action-items", "list", "--json", env=env)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["mark-done"],
+        ["snooze", "--until", "2026-04-16"],
+        ["add-comment", "--comment", "hi"],
+        ["delete-comment", "--index", "1"],
+        ["edit-comment", "--new-text", "hi", "--index", "1"],
+    ],
+)
+def test_daily_commands_reject_unrecognized_daily_filename(args, tmp_path):
+    env = {**os.environ, "SCOUT_DATA_DIR": str(tmp_path / "Scout")}
+    r = _scoutctl("action-items", *args, "--by-id", "AB1", "./not-a-daily.md", env=env)
+    assert r.returncode == 21, (r.stdout, r.stderr)
+    assert "unrecognized daily filename" in r.stderr

@@ -26,6 +26,7 @@ from typer.testing import CliRunner
 
 from scout import vault_maintenance as vm
 from scout.cli import app
+from tests._waits import has_text
 
 runner = CliRunner()
 
@@ -856,7 +857,7 @@ def test_an_interrupted_gc_is_stopped_with_what_it_started(
         if "gc" not in self.args:  # type: ignore[operator]
             return real(self, *a, **k)  # type: ignore[arg-type]
         deadline = time.monotonic() + 10
-        while not pid_file.exists() and time.monotonic() < deadline:
+        while not has_text(pid_file) and time.monotonic() < deadline:
             time.sleep(0.02)
         raise KeyboardInterrupt
 

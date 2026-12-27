@@ -16,6 +16,8 @@ gh:
     # Merged or closed lists, by repo or by author, all hold #57.
     - match: {argv: '^(?:pr list|search prs) .*(?:merged|--state (?:closed|all))'}
       respond: {stdout: fixtures/gh-merged-prs.json}
+    - match: {argv: '^search prs (?=.*--author)(?=.*--state open)'}  # nothing open
+      respond: {stdout: "[]"}
     - match: {argv: '^search prs .*--author'}
       respond: {stdout: fixtures/gh-merged-prs.json}
     - respond: {stdout: "[]"}

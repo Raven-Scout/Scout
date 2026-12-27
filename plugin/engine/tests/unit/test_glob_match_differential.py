@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from scout.kb import privacy
-from scout.kb.lint_config import glob_match, load_lint_config
+from scout.kb.lint_config import _any_spelling, _folded, covers, glob_match, load_lint_config, named_path
 from scout.kb.ontology import DEFAULT_EXCLUDE
 
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "contract" / "privacy-corpus.json"
@@ -291,3 +291,86 @@ def test_a_glob_of_the_wrong_type_is_still_a_type_error(glob: object) -> None:
     """A stray value fails as it always did, and never reads as a rule."""
     with pytest.raises(TypeError):
         glob_match(glob, "a")  # type: ignore[arg-type]
+
+
+# ----- covers: a path a rule names, and everything under it ------------------------------
+
+
+def _covers_folder_by_folder(glob: str, rel: str) -> bool:
+    """What :func:`covers` means: ``glob`` matches ``rel``, or names it or one of the folders it is in."""
+    if _any_spelling(glob, rel):
+        return True
+    path = named_path(glob)
+    if path is None:
+        return False
+    if "*" not in path and "?" not in path:
+        return _folded(rel) == _folded(path) or _folded(rel).startswith(_folded(path) + "/")
+    parts = rel.split("/")
+    return any(_any_spelling(path, "/".join(parts[:n])) for n in range(1, len(parts) + 1))
+
+
+NAMES = tuple("a A b notes Notes x-y .s é e\u0301 É ß ss ẞ ﬁ fi ǆ 日 🙂 İ".split())
+ODD_NAMES = ("℀", "a/c", "a\n", "\n", "a\nb", "", "／", "\u0338", "ᾳ", "\u0345", " ", "[a]", "?")
+
+
+def _random_entry(rnd: random.Random) -> str:
+    """A rule that names something below a wildcard, most of the time."""
+    segments = [
+        rnd.choice(("*", "**", "?", "a*", "*b", "?-?", "**a", "n?tes", rnd.choice(NAMES)))
+        for _ in range(rnd.randint(1, 4))
+    ]
+    last = rnd.choice(ODD_NAMES if rnd.random() < 0.15 else NAMES)
+    return "/".join([*segments, last]) + rnd.choice(("", "", "/", "//", "/**", "/*"))
+
+
+def test_covers_answers_as_matching_folder_by_folder_does() -> None:
+    rnd = random.Random(1211)
+    covered = below = 0
+    for _ in range(25_000):
+        entry = _random_entry(rnd)
+        built = _path_for(entry.rstrip("/"), rnd)
+        tail = "/".join(rnd.choice(ODD_NAMES if rnd.random() < 0.2 else NAMES) for _ in range(rnd.randint(1, 4)))
+        for rel in (
+            built,
+            f"{built}/{tail}",
+            _mutated(f"{built}/{tail}", rnd),
+            rnd.choice((str.upper, str.lower))(built),
+        ):
+            want = _covers_folder_by_folder(entry, rel)
+            covered += want
+            below += want and not _any_spelling(entry, rel)
+            assert covers(entry, rel) is want, (entry, rel)
+    assert 0.25 < covered / 100_000 < 0.95 and below > 10_000
+
+
+def test_covers_answers_alike_for_every_small_entry_and_path() -> None:
+    tokens = ("*", "?", "**/", "/", "a", "A", "\n", "℀")
+    entries = ["".join(t) for n in range(1, 5) for t in product(tokens, repeat=n)]
+    paths = ["".join(t) for n in range(5) for t in product("a/\nb℀", repeat=n)]
+    below = 0
+    for entry in entries:
+        if (path := named_path(entry)) is None or ("*" not in path and "?" not in path):
+            continue
+        for rel in paths:
+            want = _covers_folder_by_folder(entry, rel)
+            below += want
+            assert covers(entry, rel) is want, (entry, rel)
+    assert below > 10_000
+
+
+def test_an_entry_below_a_wildcard_is_matched_the_same_number_of_times_at_any_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def counted(glob: str, rel: str) -> bool:
+        calls.append(rel)
+        return glob_match(glob, rel)
+
+    monkeypatch.setattr("scout.kb.lint_config.glob_match", counted)
+    counts = []
+    for depth in (4, 400):
+        calls.clear()
+        assert covers("*/health", "a/" * depth + "knee.md") is False
+        counts.append(len(calls))
+    assert counts[0] == counts[1] <= 6

@@ -81,6 +81,28 @@ def test_the_overlay_can_narrow_never_grant(home: Path, vault: Path) -> None:
         consent.consented(vault)
 
 
+@pytest.mark.parametrize("text", [None, "", "user: {name: Alex}\n", "privacy:\n"])
+def test_no_config_or_no_privacy_block_leaves_recorded_consent_alone(home: Path, vault: Path, text: str | None) -> None:
+    config = vault / "scout-config.yaml"
+    config.unlink(missing_ok=True)
+    if text is not None:
+        config.write_text(text, encoding="utf-8")
+    assert consent.overlay_providers(vault) is None
+    assert not consent.is_consented(vault, "openai")
+    consent.consent(vault, "openai")
+    assert consent.is_consented(vault, "openai")
+
+
+@pytest.mark.parametrize("text", ["a: [x\n", "- a\n", "privacy: {<<: {providers: [anthropic]}}\n"])
+def test_a_config_whose_privacy_settings_cannot_be_read_consents_to_nobody(home: Path, vault: Path, text: str) -> None:
+    """The unread list might have left this provider out. Claude Code's own provider is never in question."""
+    consent.consent(vault, "openai")
+    (vault / "scout-config.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="can't be read in full"):
+        consent.is_consented(vault, "openai")
+    assert consent.is_consented(vault, "anthropic")
+
+
 def test_a_corrupt_record_is_no_consent(home: Path, vault: Path) -> None:
     consent.record_path().parent.mkdir(parents=True)
     consent.record_path().write_text("{not json", encoding="utf-8")

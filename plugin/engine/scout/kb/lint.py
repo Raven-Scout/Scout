@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, TextIO
 from scout import paths, plural, safe_write
 from scout.action_items.context_notes import context_note_rel
 from scout.ids import leading_prefix_pattern
+from scout.kb.agent_git import FOLDER as RESEARCH_FOLDER
 from scout.kb.git_io import (
     changed_lines,
     head_files,
@@ -794,7 +795,8 @@ def lint_staged(repo: Path, cfg: LintConfig) -> LintResult:
     rules_loaded = False
 
     def page_rules() -> PageRules | None:
-        """A bad `kb_structure` costs the page checks, not the size and line lint: it warns once."""
+        """A `kb_structure` that can't be used costs the page checks, not the size and line lint. Either way each
+        mistake in it warns once."""
         nonlocal rules, rules_loaded
         if not rules_loaded:
             from scout.errors import KBError
@@ -803,6 +805,8 @@ def lint_staged(repo: Path, cfg: LintConfig) -> LintResult:
             rules_loaded = True
             try:
                 rules = load_page_rules(repo, cfg.exclude_globs)
+                for warning in rules.cfg.warnings:
+                    result.findings.append(Finding("scout-config.yaml", "page-config", False, warning))
             except KBError as e:
                 result.findings.append(Finding("scout-config.yaml", "page-config", False, f"{e}; page checks skipped"))
         return rules
@@ -823,6 +827,8 @@ def lint_staged(repo: Path, cfg: LintConfig) -> LintResult:
             continue
         if not cfg.in_scope(sp.rel):
             continue
+        if sp.rel.startswith(RESEARCH_FOLDER):
+            continue  # an agent's text, kept as it was written; the privacy checks are a pass of their own
         size_base = sp.head_rel
         baseline_text: str | None = None
         if sp.head_rel is None:
@@ -997,9 +1003,12 @@ def _privacy_failed(repo: Path, env: Mapping[str, str], err: Exception) -> Findi
 
     Names the error class only: an exception's text can quote file content (a
     YAML error does). Also writes the run-health event ``privacy.check_failed``;
-    failing to write it doesn't lift the refusal.
+    failing to write it doesn't lift the refusal. :class:`~scout.kb.lint_privacy.PolicyUnreadable`
+    words its own cause without the file's text, so that one is given in full.
     """
     name = type(err).__name__
+    if name == "PolicyUnreadable":
+        name = f"{name}: {err}"
     try:
         from scout.events import append_event
 

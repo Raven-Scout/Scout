@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from scout import __version__, cli
@@ -71,6 +72,55 @@ def test_main_version_option_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys:
         cli.main()
     assert exc.value.code in (0, None)
     assert capsys.readouterr().out.strip() == __version__
+
+
+def _call_app(argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    """``app()`` as the command line runs it: ``(exit code, what it printed)``."""
+    monkeypatch.setattr("sys.argv", ["scoutctl", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli.app()
+    out = capsys.readouterr()
+    return int(exc.value.code or 0), out.out + out.err
+
+
+def test_the_command_line_builds_only_the_group_it_names(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    built: list[int] = []
+    real = typer.main.get_command_from_info
+    monkeypatch.setattr(typer.main, "get_command_from_info", lambda *a, **k: built.append(1) or real(*a, **k))
+    groups = list(cli.app.registered_groups)
+
+    assert _call_app(["kb", "--help"], monkeypatch, capsys)[0] == 0
+    one = len(built)
+    built.clear()
+    assert _call_app(["--help"], monkeypatch, capsys)[0] == 0
+    assert 0 < one < len(built) / 3
+    assert cli.app.registered_groups == groups  # the app itself keeps every command
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["kb", "--help"],
+        ["kb", "git", "--help"],
+        ["kb", "neighbors", "--help"],
+        ["kb"],
+        ["kb", "nope"],
+        ["kb", "neighbors", "--nope"],
+        ["manifest", "show"],
+        ["nope"],
+        ["lab", "--help"],
+        [],
+    ],
+    ids=lambda a: " ".join(a) or "no arguments",
+)
+def test_a_narrowed_call_answers_as_the_whole_app_does(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    narrowed = _call_app(argv, monkeypatch, capsys)
+    monkeypatch.setattr(cli._ScoutctlApp, "__call__", typer.Typer.__call__)
+    assert narrowed == _call_app(argv, monkeypatch, capsys)
 
 
 def test_manifest_show_emits_valid_json_with_version(runner: CliRunner) -> None:

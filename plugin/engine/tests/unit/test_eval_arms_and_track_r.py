@@ -591,6 +591,48 @@ def test_track_r_run_cli_end_to_end_and_dolphin_check(tmp_path: Path, capsys: py
     assert saved["dolphin"]["checked"] == 2
     assert saved["dolphin"]["valid"] == 2
     assert (report_copy.stat().st_mode & 0o777) == 0o600
-    # Detached worktrees were cleaned up
-    run_path = Path(saved["run_dir"])
-    assert not list((run_path / "_worktrees").glob("wt-*"))
+    assert saved["stopped"] is None
+    assert "Track R Q&A sessions" in out and "at most about $" in out and "--dolphin-check adds up to 2 more" in out
+    # The vault keeps no trace of the working copies, and the results folder never held one
+    assert not (Path(saved["run_dir"]) / "_worktrees").exists()
+    worktrees = subprocess.run(
+        ["git", "-C", str(vault), "worktree", "list"], capture_output=True, text=True, check=True
+    )
+    assert len(worktrees.stdout.splitlines()) == 1
+
+    argv = ["track-r-run", "--golden", str(golden_file), "--vault", str(vault), "--arms", "a", "--only-audited"]
+    argv += ["--yes", "--cli-version", "9.9.9"]
+
+    # A session that read another sample's folder isn't counted, whatever it answered
+    strayed = tmp_path / "fake-strayed-claude"
+    stray = 'calls.append(("t-stray", "Bash", {"command": "ls $SCOUT_EVAL_RESULT_DIR/.."}, "001-x"))\n'
+    strayed.write_text(
+        FAKE_TRACK_R_CLAUDE.replace(
+            "for tid, name, inp, out_txt in calls:\n", stray + "for tid, name, inp, out_txt in calls:\n"
+        )
+    )
+    strayed.chmod(0o755)
+    assert eval_main([*argv, "--results", str(tmp_path / "private-eval" / "strayed"), "--claude", str(strayed)]) == 0
+    assert "3 sample(s) not counted" in capsys.readouterr().out
+    (report_path,) = (tmp_path / "private-eval" / "strayed").glob("*/track-r-report.json")
+    rows = json.loads(report_path.read_text(encoding="utf-8"))["items_by_arm"]["a"]
+    assert [r["aborted"]["reason"] for r in rows] == ["left_own_copy"] * 3
+
+    # The account's usage limit stops the run instead of failing every session left
+    limited = tmp_path / "fake-limited-claude"
+    sessions = tmp_path / "sessions.log"
+    limited.write_text(
+        "#!/usr/bin/env python3\nimport json, sys\nsys.stdin.read()\n"
+        f"open({str(sessions)!r}, 'a').write('x')\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-sonnet-5',"
+        " 'apiKeySource': 'none', 'mcp_servers': []}), flush=True)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True,"
+        " 'result': \"You've hit your 5-hour limit\"}), flush=True)\nsys.exit(1)\n"
+    )
+    limited.chmod(0o755)
+    assert eval_main([*argv, "--results", str(tmp_path / "private-eval" / "limited"), "--claude", str(limited)]) == 3
+    assert "STOPPED at" in capsys.readouterr().out
+    assert sessions.read_text() == "x"
+    (report_path,) = (tmp_path / "private-eval" / "limited").glob("*/track-r-report.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["stopped"]["reason"] == "usage_limit" and report["items_by_arm"]["a"] == []

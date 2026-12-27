@@ -90,8 +90,17 @@ class EntityResolution:
         if self.changed:
             return [f'resolved "{self.query}" → {self.name}']
         if self.status == NOT_FOUND and self.suggestions:
-            return [f'no entity matches "{self.query}"; closest names: {_shown(self.suggestions)}']
+            return [self.unknown()]
         return []
+
+    def unknown(self) -> str:
+        """The message for a not-found input, for a verb whose empty result would read as "no connections".
+
+        It is made only of what was typed and the reader's own entities, so a hidden entity gets the
+        message a missing one gets.
+        """
+        hint = f"closest names: {_shown(self.suggestions)}" if self.suggestions else "check the spelling"
+        return f'no entity matches "{self.query}"; {hint}'
 
     def error(self) -> str:
         """The message for an ambiguous input."""

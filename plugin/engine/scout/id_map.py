@@ -22,6 +22,7 @@ See v0.4 spec §13.1.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
@@ -74,7 +75,13 @@ class IdMap:
         # Atomic-rename write: tempfile in the same directory, fsync, then
         # os.replace. Concurrent writes are last-writer-wins (see module
         # docstring); v0.5's SQLite migration provides real RMW.
-        fd, tmp = tempfile.mkstemp(prefix=".id-map.", suffix=".json.tmp", dir=str(path.parent))
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".id-map.", suffix=".json.tmp", dir=str(path.parent))
+        except OSError as e:
+            if e.errno != errno.EROFS or not path.is_file():
+                raise
+            self._save_in_place(path, payload)
+            return
         tmp_path = Path(tmp)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -87,6 +94,21 @@ class IdMap:
             if tmp_path.exists():
                 tmp_path.unlink()
             raise
+
+    @staticmethod
+    def _save_in_place(path: Path, payload: dict[str, object]) -> None:
+        """The save inside a scheduled run's Linux view, where the folder is read-only and this file isn't
+        (:mod:`scout.sandbox.linux_view`): one write over the old text, then the length."""
+        data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode()
+        fd = os.open(path, os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            done = os.pwrite(fd, data, 0)
+            while done < len(data):
+                done += os.pwrite(fd, data[done:], done)
+            os.ftruncate(fd, len(data))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def register(self, entry: IdMapEntry) -> None:
         """Insert or update an entry. Caller is responsible for `save()`."""

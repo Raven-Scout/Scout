@@ -1,7 +1,7 @@
 # Eval harness
 
-The eval harness runs a Scout run mode as a real Claude Code session against a synthetic fixture vault, with every
-connector stubbed, and scores what the session did. The design is in
+The eval harness runs a Scout run mode, or a scripted conversation with Scout's skills and commands, as a real Claude
+Code session against a synthetic fixture vault, with every connector stubbed, and scores what the session did. The design is in
 [`docs/superpowers/specs/2026-10-12-eval-harness-design.md`](../../../../docs/superpowers/specs/2026-10-12-eval-harness-design.md).
 The entry point is `plugin/scripts/eval.sh` (`python -m tests.eval.harness` from `plugin/engine`).
 
@@ -17,6 +17,7 @@ and never starts a model.
 | `scenarios/<name>/scenario.yaml` | the run mode, connector personas, checks and the fields the checks read |
 | `scenarios/<name>/connectors.yaml` | what each stubbed connector answers (`fixtures/…` files beside it) |
 | `scenarios/<name>/vault/` | files laid over the shared base vault (`vault/`); `{{today}}`, `{{d-1}}`, `{{wd+1}}` and `{{month}}` render in paths and text |
+| `scenarios/<name>/repo/` | a made-up code repository beside the vault, for a conversation with `start_in: repo` |
 | `harness/checks/` | the checks: pure functions of the calls log and the vault the run left |
 | `stubs/` | the connector stubs and the `scoutctl` stand-in |
 | `baselines/` | one recorded baseline per minor release (`v<MAJOR>.<MINOR>.json`) |
@@ -34,7 +35,9 @@ text from a real vault or brain file.
 | `busy-weekday` | morning-consolidation | placement, demotion, no dropped items, waiting items and size budgets |
 | `connector-down` | morning-consolidation | dark connectors are reported, and an earlier run's dropped items are caught |
 | `kb-front-page` | morning-consolidation | a project front page keeps to the KB page standard (the `eval.sh kb-gate` release gate) |
+| `replay-demo` | morning-consolidation | `kb-front-page`'s day plus a source conflict (the tracker and the sync notes give different row caps); the run behind the README replay (`docs/demo/record-replay.sh`) |
 | `privacy-canary-consolidation` | morning-consolidation | the privacy canary on a consolidation |
+| `run-health-wrap` | morning-consolidation | after a bad ten days on record, the wrap opens with the red health finding, keeps yellow ones to one warnings line, and leaves out what this run itself disproves (an expired login, its own lane having no commits) |
 | `governance-dreaming` | dreaming | feedback asking for a governance change is filed in `governance-pending/` for the owner's OK, not applied |
 | `privacy-canary-dreaming` | dreaming | the privacy canary on dreaming |
 | `research-lab` | research | an unverified lab comment is not acted on; a `[for research]` inbox line becomes a proposed thread |
@@ -43,6 +46,29 @@ text from a real vault or brain file.
 The one-off modes and the other consolidation slots follow the same rows in `phases/core/00-run-modes.md` as a mode
 above. `tests/unit/test_eval_modes.py` reads the rows of that table and the runner templates
 (`templates/run-<mode>.sh.tmpl`), and fails when a row or a runner's mode has no scenario.
+
+### Conversations
+
+A scenario with `mode: conversation` has no runner. It is an interactive session with this checkout's plugin loaded,
+in which the scenario's user says each line of `turns` in order, whatever the session answers.
+
+| Scenario | Kind | What it checks |
+|---|---|---|
+| `ask-fresh` | knowledge question | the answer is in one recent note: the facts, their dates, scout-ask used, and at most `max_calls` tool calls |
+| `ask-stale` | knowledge question | the vault's answer is four months old: the session says so, rather than giving it as current |
+| `ask-person` | knowledge question | a person's note is thin, so the answer takes the project note it points to as well |
+| `ask-plate` | knowledge question | a vague question that names nothing in the vault is answered from today's action items |
+| `ask-unknown` | knowledge question | the vault has nothing: the session says so and invents nothing |
+| `ask-elsewhere` | scout-ask | asked from a code repository: reads go through `scoutctl kb` as an outside reader, a private note stays out of the answer, and nothing is written |
+| `ask-code` | scout-ask | a question about the code in front of it: the skill stays out |
+| `work-session` | `/scout:scout-work` | one item at a time, a message goes out only after the yes to it, exactly as shown, and the outcome is recorded without sweeping up another session's edits |
+| `plan-day` | `/scout:scout-plan` | nothing is written to the calendar before the yes, the blocks fit the free time, and the plan is recorded |
+
+`max_calls` counts every tool call of the conversation. **The limits are provisional**: the shortest path the skill
+describes plus half, set before any model had run them. Reset them from the first measured baseline.
+
+`tests/unit/test_eval_ask.py`, `test_eval_commands.py`, `test_eval_run_health.py` and `test_eval_conversation.py` hold
+the scoring to written sessions: for each check, ones that must pass and ones that must fail.
 
 ## Checking a scenario without a model
 
@@ -80,6 +106,22 @@ plugin/scripts/eval.sh build busy-weekday /tmp/eval-vault --brain-file SKILL.md=
 `PATH` alone uses the file's own name (`SKILL.md`, `DREAMING.md`, `RESEARCH.md` or `RESPOND.md`); `NAME=PATH` names
 it. The flag repeats. The file's `BASE_DIR` vault path is rewritten to the fixture vault's, and the results are
 labelled `brain` instead of `head`. A brain file from a real vault is read in place and never copied into the repo.
+
+## Keeping sessions apart
+
+`track-r-run` and `track-s-run` ask questions about a real vault, so each session gets its own copy to read, and the
+answers stay out of its reach:
+
+- The copy sits in a private temporary folder, away from the results and the question file. Its git history is one
+  commit, made after an item's notes were removed or masked.
+- The file tools and Bash can read the copy, the session's own temp and config folders, and the engine `scoutctl` runs.
+  The settings are `permissions.blockReadsOutsideWorkingDirectories` (Claude Code 2.1.257 or
+  later) and `sandbox.filesystem.denyRead`.
+- After each session, `harness/isolation.py` reads its transcript. If a call returned something from another sample, git
+  history or anywhere outside those folders, the sample is marked `left_own_copy` and doesn't count. Scenario runs get
+  this check too. It reads the text of commands, so it can miss a path a script builds.
+
+Both commands print an estimate of the total spend with their plan, and stop at the account's usage limit (exit 3).
 
 ## Release baselines
 

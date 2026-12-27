@@ -305,3 +305,19 @@ def test_two_meters_racing_past_the_cap_spend_at_most_cap_plus_one_call(d: Path)
     assert sorted(bool(r["ok"]) for r in replies) == [False, True], replies
     assert next(r for r in replies if not r["ok"])["refused"] == "cap"
     assert spent <= 1.0 + 5.0 and len(_ledger(d)) == 1
+
+
+def test_a_local_runs_meter_never_starts_claude(d: Path) -> None:
+    s = meter.MeterServer(
+        d / "m.sock", d / "ledger.jsonl", 1.0, claude_argv=(str(FAKE), str(d / "calls.log")), refuse=True
+    )
+    s.start()
+    try:
+        reply = meter.meter_call("hi", env=_env(d))
+        (d / "p.txt").write_text("hi", encoding="utf-8")
+        shown = runner.invoke(cli.app, ["lab", "experiment", "call", "--prompt-file", str(d / "p.txt")], env=_env(d))
+    finally:
+        s.stop()
+    assert reply["ok"] is False and reply["refused"] == meter.REFUSED_LOCAL_RUN
+    assert shown.exit_code == 3 and "this run's model is on this machine" in shown.output
+    assert not (d / "calls.log").exists() and not (d / "ledger.jsonl").exists()

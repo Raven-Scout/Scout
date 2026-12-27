@@ -2,7 +2,7 @@
 
 Same task/comment resolution as `delete_comment`. Preserves the
 `  - <author>: ` prefix and the original indent — only the body text
-changes.
+changes. The new text is one line: line breaks in it become spaces.
 """
 
 from __future__ import annotations
@@ -14,9 +14,11 @@ from pathlib import Path
 from scout import config, paths
 from scout.action_items._common import (
     list_comment_lines,
+    one_line,
     resolve_target,
     select_comment,
 )
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.parser import parse_file
 from scout.action_items.writer import replace_line
 from scout.errors import ActionItemError
@@ -34,6 +36,7 @@ def _today(data_dir: Path | None = None) -> dt.date:
     return config.today(data_dir)
 
 
+@exclusive_edit
 def edit_comment(
     *,
     new_text: str,
@@ -44,7 +47,8 @@ def edit_comment(
     date: dt.date | None = None,
     data_dir: Path | None = None,
 ) -> Event:
-    if not new_text.strip():
+    new_text = one_line(new_text)
+    if not new_text:
         raise ActionItemError("edit-comment: --new-text must not be empty")
 
     target_path = paths.action_items_daily_path(data=data_dir, date=date or _today(data_dir))
