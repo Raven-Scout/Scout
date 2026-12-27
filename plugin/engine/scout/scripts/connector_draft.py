@@ -4,6 +4,9 @@ A headless `claude -p` reads the server's tool list and drafts; this module neve
 trusts that output. ``check_definitions`` is the gate: every tool belongs to the
 server, none writes, and each definition passes the same validation as
 `connectors custom add`.
+
+A server Scout ships definitions for (``connector_ready_made``) is not drafted: a
+session per connector checks that its tools exist on this account and answer.
 """
 
 from __future__ import annotations
@@ -15,12 +18,14 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Collection, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from scout import custom_connectors as cc
+from scout.scripts import connector_ready_made
 from scout.scripts.connector_detect import _normalize, tool_server_slug
 
 SCHEMA_VERSION = 1
@@ -265,7 +270,26 @@ def check_definitions(
     return ([], issues) if issues else (out, [])
 
 
-EXIT_CODES = {"drafted": 0, "invalid": 2, "needs_auth": 3, "no_read_tools": 3, "timeout": 1, "error": 1}
+CHECK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "missing": {"type": "array", "items": {"type": "string"}},
+        "ok": {"type": "boolean"},
+        "error": {"type": "string"},
+    },
+    "required": ["missing", "ok"],
+}
+
+
+EXIT_CODES = {
+    "drafted": 0,
+    "already_read": 0,
+    "invalid": 2,
+    "needs_auth": 3,
+    "no_read_tools": 3,
+    "timeout": 1,
+    "error": 1,
+}
 _TEMPLATE = Path(__file__).parent.parent / "defaults" / "draft-connector.md"
 _BASE_FLAGS = [
     "--tools",
@@ -442,7 +466,7 @@ def draft_argv(claude_bin: str, model: str, schema: dict[str, Any], isolation: I
     ]
 
 
-def probe_argv(claude_bin: str, probe: str, isolation: Isolation) -> list[str]:
+def probe_argv(claude_bin: str, probe: str, isolation: Isolation, schema: dict[str, Any] = PROBE_SCHEMA) -> list[str]:
     # The gate already enforces this; refuse here too, since `--allowedTools`
     # would read a comma, space or `*` in `probe` as more than one rule.
     if not cc.MCP_TOOL_RE.match(probe):
@@ -455,7 +479,7 @@ def probe_argv(claude_bin: str, probe: str, isolation: Isolation) -> list[str]:
         *_BASE_FLAGS,
         *isolation.flags(),
         "--json-schema",
-        json.dumps(PROBE_SCHEMA),
+        json.dumps(schema),
         "--max-budget-usd",
         "0.20",
         "--allowedTools",
@@ -530,7 +554,91 @@ def _out(status: str, server_name: str, **fields: Any) -> dict[str, Any]:
         "summary": fields.get("summary", []),
         "issues": [{"path": i.path, "message": i.message} for i in fields.get("issues", [])],
         "message": fields.get("message", ""),
+        "source": fields.get("source", "claude"),
+        "skipped": fields.get("skipped", []),
     }
+
+
+def _ready_made_draft(
+    server_name: str,
+    *,
+    plugin_root: Path,
+    vault: Path,
+    claude_bin: str,
+    timeout: float,
+    run: ClaudeRunner,
+    taken: set[str],
+    raw: dict[str, Any],
+) -> dict[str, Any] | None:
+    """The shipped definitions this account can use, or None when Claude should draft instead.
+
+    Each connector gets its own check session, side by side: it looks the tools up
+    and calls the main one. A tool that isn't there is left out, a connector whose
+    main tool isn't there or doesn't answer goes to ``skipped``. When every main
+    tool is gone the shipped names are out of date, so the answer is None.
+    """
+    ready = connector_ready_made.for_server(server_name)
+    if ready is None:
+        return None
+    read_tools = {t for body in raw.values() for t in connector_ready_made.tools_of(body)}
+    left = connector_ready_made.unread(ready, read_tools)
+    if not left:
+        return _out("already_read", server_name, source="ready_made")
+
+    with isolated_session(server_name, vault) as iso:
+
+        def check(c: connector_ready_made.ReadyConnector) -> ClaudeResult | None:
+            tools = sorted(connector_ready_made.tools_of(c.definition) | {c.probe})
+            ask = (
+                f"Load these tools with ToolSearch (query: select:{','.join(tools)}). In `missing`, list every one of "
+                f"them, by its full name, that ToolSearch did not return; leave it empty if all came back. If "
+                f"{c.probe} came back, call it once with the smallest valid arguments, and report ok=true if it "
+                "returned without an error (no results is fine), or ok=false with the error text."
+            )
+            return run(probe_argv(claude_bin, c.probe, iso, CHECK_SCHEMA), ask, timeout)
+
+        with ThreadPoolExecutor(max_workers=len(left)) as pool:
+            results = list(pool.map(check, left))
+
+    # A restriction covers the whole server, so adding one beside a connector that
+    # has none would cut off tools that connector already uses.
+    unrestricted = any(
+        isinstance(body, dict)
+        and isinstance(body.get("server"), str)
+        and _normalize(body["server"]) == _normalize(server_name)
+        and body.get("restrict_tools") is not True
+        for body in raw.values()
+    )
+    keys = taken | cc.reserved_keys(plugin_root)
+    definitions: list[dict[str, Any]] = []
+    summary: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    errors: list[str] = []
+    for c, res in zip(left, results, strict=True):
+        answer = (_structured(res) if res is not None else None) or {}
+        reported = answer.get("missing")
+        missing = {t for t in reported if isinstance(t, str)} if isinstance(reported, list) else set()
+        if c.probe in missing or answer.get("ok") is not True:
+            reason = "not_offered" if c.probe in missing else "no_answer"
+            skipped.append({"key": c.key, "display_name": c.display_name, "reason": reason})
+            if reason == "no_answer":
+                errors.append(str(answer.get("error") or (_error_text(res) if res else "the check timed out")))
+            continue
+        definition = connector_ready_made.without_tools(c.definition, missing)
+        definition["key"] = connector_ready_made.free_key(c.key, keys)
+        if unrestricted:
+            definition.pop("restrict_tools", None)
+        keys.add(definition["key"])
+        definitions.append(definition)
+        summary.append({"key": definition["key"], "scans": c.scans, "looks_up": c.looks_up})
+    if definitions:
+        return _out(
+            "drafted", server_name, definitions=definitions, summary=summary, source="ready_made", skipped=skipped
+        )
+    if not errors:
+        return None
+    status = "timeout" if all(res is None for res in results) else "needs_auth"
+    return _out(status, server_name, message=errors[0], source="ready_made", skipped=skipped)
 
 
 def draft(
@@ -548,8 +656,20 @@ def draft(
     kept earlier in the same setup); the vault's own custom keys are added here."""
     run = runner or run_claude
     taken = set(taken)
-    if (vault / cc.CUSTOM_FILE).exists():
-        taken |= set(cc.load(vault, plugin_root=plugin_root).raw)
+    raw = cc.load(vault, plugin_root=plugin_root).raw
+    taken |= set(raw)
+    shipped = _ready_made_draft(
+        server_name,
+        plugin_root=plugin_root,
+        vault=vault,
+        claude_bin=claude_bin,
+        timeout=timeout,
+        run=run,
+        taken=taken,
+        raw=raw,
+    )
+    if shipped is not None:
+        return shipped
     schema = draft_schema(list(cc.load_presets(plugin_root)))
     prompt = render_prompt(server_name, plugin_root=plugin_root, taken=taken)
     with isolated_session(server_name, vault) as iso:

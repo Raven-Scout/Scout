@@ -253,6 +253,7 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
             connector_detect.run_claude_mcp_list(claude),
             registry=connector_probes.resolve_registry(),
             custom_servers=connector_uncovered.custom_connector_servers(vault()),
+            custom_tools=connector_uncovered.custom_connector_tools(vault()),
         )
 
     def draft(server: str, taken: set[str]) -> dict[str, Any]:
@@ -489,6 +490,11 @@ _DRAFT_FAILED = {
     "invalid": "Scout couldn't find anything to read in {name} yet. " + _RETRY,
     "timeout": "Drafting {name} took too long. " + _RETRY,
 }
+# A ready-made connector left out of a draft, by its `skipped[].reason`.
+_SKIPPED = {
+    "not_offered": "not available on this account, so Scout left it out.",
+    "no_answer": "didn't answer, so Scout left it out for now. " + _RETRY,
+}
 _DRAFT_DIDNT_FINISH = "Drafting {name} didn't finish. " + _RETRY
 # C0 and C1 control characters (ESC, BEL, CR, CSI …): model-written text must not
 # drive the terminal (colours, cursor moves, OSC title or hyperlink sequences).
@@ -517,9 +523,11 @@ def offer_uncovered(p: Prompter, deps: SetupDeps) -> list[KeptDraft]:
         if s["status"] != "connected":
             p.say(f"  {name}: {_SIGN_IN}")
             continue
-        if not p.confirm(f"  Add {name}?", True):
+        ready = s.get("ready_made")
+        parts = f" ({', '.join(c['display_name'] for c in ready['connectors'])})" if ready else ""
+        if not p.confirm(f"  Add {name}{parts}?", True):
             continue
-        p.say("    drafting (about 30 s)…")
+        p.say("    checking your account…" if ready else "    drafting (about 30 s)…")
         result = deps.draft(name, set(kept_keys))
         status = result.get("status")
         if status == "needs_auth":
@@ -528,6 +536,8 @@ def offer_uncovered(p: Prompter, deps: SetupDeps) -> list[KeptDraft]:
         if status != "drafted":
             p.say("    " + _DRAFT_FAILED.get(str(status), _DRAFT_DIDNT_FINISH).format(name=name))
             continue
+        for x in result.get("skipped", []):
+            p.say(f"    {x['display_name']}: {_SKIPPED[x['reason']]}")
         summary = {x["key"]: x for x in result.get("summary", [])}
         for d in result.get("definitions", []):
             label = strip_controls(d["display_name"])

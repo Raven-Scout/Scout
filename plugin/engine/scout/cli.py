@@ -4757,13 +4757,18 @@ def _register_connectors() -> None:
         from scout import paths as _paths
         from scout.scripts import connector_detect, connector_probes
         from scout.scripts.bootstrap import resolve_claude_bin
-        from scout.scripts.connector_uncovered import custom_connector_servers, find_uncovered
+        from scout.scripts.connector_uncovered import (
+            custom_connector_servers,
+            custom_connector_tools,
+            find_uncovered,
+        )
 
         listing = connector_detect.run_claude_mcp_list(resolve_claude_bin(claude_bin), timeout=timeout)
         payload = find_uncovered(
             listing,
             registry=connector_probes.resolve_registry(),
             custom_servers=custom_connector_servers(_paths.data_dir()),
+            custom_tools=custom_connector_tools(_paths.data_dir()),
         )
         if json_out:
             typer.echo(_json.dumps(payload, indent=2))
@@ -5018,6 +5023,38 @@ def _register_connectors() -> None:
             taken=set(taken),
         )
         _emit(payload, connector_draft.EXIT_CODES[payload["status"]])
+
+    @custom_app.command("connect")
+    def cli_custom_connect(
+        server: str = typer.Option(..., "--server", help="The server's name as `claude mcp list` shows it."),
+        only: list[str] = typer.Option(
+            [], "--only", help="Add just this connector, by its key in `connectors uncovered` or a dry run. Repeatable."
+        ),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Show what it would add; write nothing."),
+        no_wait: bool = typer.Option(
+            False, "--no-wait", help="Don't wait for a held session lock; fail fast with status busy."
+        ),
+        claude_bin: str = typer.Option("", "--claude-bin", help="Claude Code binary. Default: auto-detect."),
+        timeout: float = typer.Option(120.0, "--timeout", help="Seconds per headless call."),
+    ) -> None:
+        """Add everything Scout can read from one connected server, in one step (JSON)."""
+        from scout import __version__
+        from scout import paths as _paths
+        from scout.scripts import connector_connect
+        from scout.scripts.bootstrap import resolve_claude_bin
+
+        payload = connector_connect.connect(
+            _paths.data_dir(),
+            server,
+            plugin_root=_plugin_root(),
+            plugin_version=__version__,
+            claude_bin=resolve_claude_bin(claude_bin),
+            only=only,
+            dry_run=dry_run,
+            wait=not no_wait,
+            timeout=timeout,
+        )
+        _emit(payload, connector_connect.EXIT_CODES[payload["status"]])
 
     @connectors_app.command("presets")
     def cli_connectors_presets() -> None:

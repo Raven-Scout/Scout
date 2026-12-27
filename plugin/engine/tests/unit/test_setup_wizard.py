@@ -937,10 +937,16 @@ def test_default_deps_list_uncovered_wires_find_uncovered(monkeypatch, tmp_path)
     monkeypatch.setattr(connector_detect, "run_claude_mcp_list", lambda claude: "fake mcp list output")
     monkeypatch.setattr(connector_probes, "resolve_registry", lambda: {"r": 1})
     monkeypatch.setattr(connector_uncovered, "custom_connector_servers", lambda vault: {"servers of": vault})
+    monkeypatch.setattr(connector_uncovered, "custom_connector_tools", lambda vault: {"tools of": vault})
     captured: dict[str, object] = {}
 
-    def fake_find_uncovered(mcp_list_output, *, registry, custom_servers):
-        captured.update(mcp_list_output=mcp_list_output, registry=registry, custom_servers=custom_servers)
+    def fake_find_uncovered(mcp_list_output, *, registry, custom_servers, custom_tools):
+        captured.update(
+            mcp_list_output=mcp_list_output,
+            registry=registry,
+            custom_servers=custom_servers,
+            custom_tools=custom_tools,
+        )
         return {"schema_version": 1, "servers": [], "error": None}
 
     monkeypatch.setattr(connector_uncovered, "find_uncovered", fake_find_uncovered)
@@ -950,7 +956,28 @@ def test_default_deps_list_uncovered_wires_find_uncovered(monkeypatch, tmp_path)
         "mcp_list_output": "fake mcp list output",
         "registry": {"r": 1},
         "custom_servers": {"servers of": tmp_path / "Scout"},
+        "custom_tools": {"tools of": tmp_path / "Scout"},
     }
+
+
+def test_a_ready_made_server_names_its_parts_and_says_what_was_left_out(tmp_path):
+    deps, _ = _deps(tmp_path)
+    parts = [{"key": "outlook_mail", "display_name": "Outlook mail"}, {"key": "teams", "display_name": "Teams"}]
+    row = {"name": "Suite", "status": "connected", "ready_made": {"name": "Suite", "connectors": parts}}
+    deps.list_uncovered = lambda: {"schema_version": 1, "servers": [row], "error": None}
+    deps.draft = lambda server, taken: {
+        "status": "drafted",
+        "definitions": [parts[0]],
+        "summary": [],
+        "skipped": [{**parts[1], "reason": "not_offered"}],
+    }
+    p = Scripted(["y", "y"])
+    kept = sw.offer_uncovered(p, deps)
+    assert [k.definition["key"] for k in kept] == ["outlook_mail"]
+    said = "\n".join(p.said)
+    assert "Add Suite (Outlook mail, Teams)?" in said
+    assert "Teams: not available on this account" in said
+    assert "drafting" not in said
 
 
 def test_default_deps_draft_wires_connector_draft(monkeypatch, tmp_path):
