@@ -625,7 +625,12 @@ def _rewrite(to: _To, rel: str, text: str, found: Sequence[Use]) -> str:
     """``text`` with each certain use changed. In the frontmatter the result must read back with only the names
     changed, else the file is refused."""
     end = frontmatter_end(text)
-    before = _strings(_properties(text)) if end else []
+    try:
+        before = _strings(_properties(text)) if end else []
+    except (yaml.YAMLError, ValueError, TypeError) as e:
+        raise Refused(
+            "unreadable", f"{rel}: its properties can't be read; fix the block at its top first", [rel]
+        ) from e
     want = Counter(before)
     for use in sorted((u for u in found if u.certain), key=lambda u: -u.start):
         was = text[use.start : use.end]

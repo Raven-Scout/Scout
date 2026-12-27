@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from typer.testing import CliRunner
 from scout.cli import app
 from scout.kb import rename as kr
 from scout.kb import undo as ku
-from scout.kb.name_uses import NameIndex, Names, links, mask_code
+from scout.kb.name_uses import NameIndex, Names, in_code, links, mask_code, name_pattern, uses
 from scout.kb.privacy import classify, decode_head, load_policy
 from scout.kb.wikilinks import body_links
 from scout.repo_sync import RepoSyncError
@@ -626,3 +627,317 @@ def test_a_relationship_both_notes_have_stays_once(vault: Path) -> None:
     )
     merge(vault, SAMMY, SAM)
     assert text(vault, SAM).count("[[Priya Shah]]") == 1
+
+
+# ----- the rarer refusals and spellings ----------------------------------------------------------
+
+
+PRIYA = f"{KB}people/priya-shah.md"
+
+
+def test_one_name_for_two_notes_has_to_be_asked_for_by_path(vault: Path) -> None:
+    put(vault, {f"{KB}people/other-sam.md": "---\nname: Sam Rivera\n---\n"})
+    assert refused(vault, "ambiguous", "Sam Rivera", "Samira").paths == [f"{KB}people/other-sam.md", SAM]
+    assert refused(vault, "not_found", "Nobody", "Samira").paths == []
+
+
+def test_notes_that_are_links_or_unreadable_are_refused(vault: Path) -> None:
+    put(vault, {f"{KB}people/bad.md": "---\nname: [a\n---\n\nText\n"})
+    refused(vault, "unreadable", f"{KB}people/bad.md", "Samira")
+    (vault / f"{KB}people/hard.md").hardlink_to(vault / PRIYA)
+    refused(vault, "not_movable", PRIYA, "Samira")
+
+
+def test_a_link_to_a_note_isnt_the_note(vault: Path) -> None:
+    (vault / f"{KB}people/link.md").symlink_to(vault / PRIYA)
+    refused(vault, "not_found", f"{KB}people/link.md", "Samira")
+
+
+def test_a_note_never_saved_and_the_same_name_are_refused(vault: Path) -> None:
+    (vault / f"{KB}people/new.md").write_text("# New\n")
+    refused(vault, "unsaved_edits", f"{KB}people/new.md", "Samira")
+    refused(vault, "nothing_to_do", SAM, "Sam Rivera")
+
+
+def test_a_file_already_there_is_never_written_over(vault: Path) -> None:
+    (vault / f"{KB}people/samira.md").mkdir()
+    assert refused(vault, "taken", SAM, "Samira").paths == [f"{KB}people/samira.md"]
+
+
+def test_only_the_top_folder_of_a_vault_and_its_owner(vault: Path) -> None:
+    with pytest.raises(RepoSyncError, match="top folder"):
+        kr.plan_rename(vault / "knowledge-base", SAM, "Samira")
+    with pytest.raises(RepoSyncError, match="doesn't rename"):
+        kr.plan_rename(vault, SAM, "Samira", reader="elsewhere")
+
+
+def test_the_preview_words_what_stays_and_why(vault: Path) -> None:
+    put(
+        vault,
+        {
+            f"{KB}people/sams.md": "---\naliases: [Sam]\n---\n\n# Sams\n",
+            f"{KB}topics/t.md": "[[Sam]] and [[Sam Rivera]]\n",
+            f"{KB}topics/map.canvas": '{"file": "knowledge-base/people/sam-rivera.md"}\n',
+            SAM: SAM_TEXT.replace("# Sam Rivera", "# Sam at work"),
+        },
+    )
+    (vault / f"{KB}topics/latin.md").write_bytes(b"\xff [[people/sam-rivera]]\n")
+    git(vault, "add", "-A")
+    shown = "\n".join(kr.plan_rename(vault, SAM, "Samira Rivera").lines())
+    assert "another note answers to the same name" in shown and "topics/t.md:1" in shown
+    assert "topics/map.canvas: it holds the old path" in shown
+    assert "topics/latin.md: it holds the old path" in shown
+    assert "Its heading stays as it is: Sam at work" in shown
+    same = "\n".join(kr.plan_rename(vault, SAM, "SAM RIVERA").lines())
+    assert f"the file stays {SAM}" in same
+
+
+@pytest.mark.parametrize(
+    ("aliases", "want"),
+    [
+        ("aliases: Sam", ["Sam", "Sam Rivera", "sam-rivera"]),
+        ("aliases: Sam  # short", ["Sam", "Sam Rivera", "sam-rivera"]),
+        ("aliases: [Sam, Sam Rivera, sam-rivera]", ["Sam", "Sam Rivera", "sam-rivera"]),
+        ("aliases:", ["Sam Rivera", "sam-rivera"]),
+        ("aliases: [Sam, Rivs]  # both", ["Sam", "Rivs", "Sam Rivera", "sam-rivera"]),
+        ("aliases:\n  - Sam\n  # last", ["Sam", "Sam Rivera", "sam-rivera"]),
+    ],
+)
+def test_old_names_join_however_the_list_is_written(vault: Path, aliases: str, want: list[str]) -> None:
+    put(vault, {SAM: SAM_TEXT.replace("aliases: [Sam]", aliases)})
+    out = rename(vault, SAM, "Samira")
+    assert props(vault, out.new)["aliases"] == want
+    assert text(vault, out.new).count("#") == aliases.count("#") + SAM_TEXT.count("#")
+
+
+def test_each_link_keeps_its_own_style(vault: Path) -> None:
+    lines = {
+        "[[sam-rivera.md]]": "[[samira.md]]",
+        "[[sam-rivera|sam-rivera]]": "[[samira|samira]]",
+        "[[knowledge-base/people/sam-rivera]]": "[[knowledge-base/people/samira]]",
+        "[a](/knowledge-base/people/sam-rivera.md)": "[a](/knowledge-base/people/samira.md)",
+        "[b](./sam-rivera.md)": "[b](./samira.md)",
+        "[c](<sam-rivera.md#role>)": "[c](<samira.md#role>)",
+        "[d]: sam-rivera.md": "[d]: samira.md",
+        "%%privacy:allow sam-rivera%%": "%%privacy:allow samira%%",
+        "[e](https://example.org/sam-rivera.md)": "[e](https://example.org/sam-rivera.md)",
+    }
+    put(vault, {f"{KB}people/links.md": "\n".join(lines) + "\n"})
+    rename(vault, SAM, "Samira")
+    assert text(vault, f"{KB}people/links.md").splitlines() == list(lines.values())
+
+
+def test_a_merge_into_another_folder_rewrites_whole_paths(vault: Path) -> None:
+    away = f"{KB}topics/old/sammy-r.md"
+    links_ = "[[topics/old/sammy-r]] [[knowledge-base/topics/old/sammy-r]] [x](old/sammy-r.md)\n"
+    put(vault, {away: "Text.\n", f"{KB}topics/t.md": links_})
+    merge(vault, away, SAM)
+    want = "[[people/sam-rivera]] [[knowledge-base/people/sam-rivera]] [x](../people/sam-rivera.md)\n"
+    assert text(vault, f"{KB}topics/t.md") == want
+
+
+def test_a_merge_keeps_comments_sources_and_fences(vault: Path) -> None:
+    kept = SAM_TEXT.replace("role:", "source: slack\nrole:")
+    away = (
+        "---\n# lone\nname: Sammy R.  # nick\nsource: email\ntags: [a]\n"
+        "role: |\n  ```\n  code\n  ```\nteam: core  # now\n---\n"
+    )
+    put(vault, {SAM: kept, SAMMY: away})
+    merge(vault, SAMMY, SAM)
+    out = text(vault, SAM)
+    assert "````yaml" in out and "team: core  # now" in out and "# nick" in out and "# lone" in out
+    assert props(vault, SAM)["source"] == ["slack", "email"] and props(vault, SAM)["team"] == "core"
+
+
+def test_an_empty_note_leaves_only_its_names(vault: Path) -> None:
+    put(vault, {SAMMY: "---\nname: Sammy R.\n---\n"})
+    merge(vault, SAMMY, SAM)
+    assert text(vault, SAM).split("---\n", 2)[2] == SAM_TEXT.split("---\n", 2)[2]
+    assert "Sammy R." in props(vault, SAM)["aliases"]
+
+
+def test_agents_named_by_either_note_are_only_those_in_both(vault: Path) -> None:
+    put(
+        vault,
+        {
+            SAM: SAM_TEXT.replace("role:", "delegate_scope: [hermes, duet]\nrole:"),
+            SAMMY: SAMMY_TEXT.replace("role:", "delegate_scope: [duet]\nrole:"),
+        },
+    )
+    before = files(vault)
+    out = merge(vault, SAMMY, SAM)
+    assert props(vault, SAM)["delegate_scope"] == ["duet"]
+    assert undo(vault, out).undone and files(vault) == before
+
+
+def test_a_long_merged_note_is_said(vault: Path) -> None:
+    put(vault, {SAMMY: SAMMY_TEXT + "\nMore words here.\n" * 9000})
+    assert any("over its" in n for n in kr.plan_merge(vault, SAMMY, SAM).notices)
+
+
+def test_nothing_goes_on_when_git_cant_answer(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(kr.undo, "_dirty", lambda *_a: None)
+        with pytest.raises(RepoSyncError, match="unsaved edits"):
+            kr.plan_rename(vault, SAM, "Samira")
+    with monkeypatch.context() as m:
+        m.setattr(kr.actions, "_git_bytes", lambda *_a: None)
+        with pytest.raises(RepoSyncError, match="history"):
+            kr.plan_rename(vault, SAM, "Samira")
+    git(vault, "checkout", "-q", "--detach")
+    with pytest.raises(RepoSyncError, match="on no branch"):
+        rename(vault, SAM, "Samira")
+
+
+def test_a_failing_commit_script_is_said(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.action_items import retitle
+
+    def fails(*_a: object, **_k: object) -> str:
+        raise retitle.RetitleError("commit_failed", "no")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(retitle, "git_safe_commit", fails)
+    before = files(vault)
+    with pytest.raises(RepoSyncError, match="put back"):
+        kr.apply(vault, lambda: kr.plan_rename(vault, SAM, "Samira"), env={})
+    assert files(vault) == before
+
+
+def test_the_command_says_no_in_both_forms(vault: Path) -> None:
+    assert run("rename", SAM, "Samira", "--reader", "elsewhere").exit_code == 1
+    out = run("rename", SAM, "a/b", "--dry-run", "--json")
+    assert out.exit_code == 1 and json.loads(out.stdout)["error"] == "bad_name"
+
+
+def test_a_marked_save_with_other_files_is_an_ordinary_one(vault: Path) -> None:
+    put(vault, {SAMMY: SAMMY_TEXT})
+    kept = {SAM: SAM_TEXT + SAMMY_TEXT.split("---\n", 2)[2], SAMMY: None}
+    assert ku._joint(vault, put(vault, {**kept, "a.txt": "x\n"}, MARKED)) is None
+    assert ku._joint(vault, put(vault, {f"{KB}people/x.md": "x\n", f"{KB}people/y.md": "y\n"}, MARKED)) is None
+    assert ku._joint(vault, put(vault, {SAM: SAM_TEXT})) is None
+
+
+def test_a_file_named_with_spaces_keeps_spaces(vault: Path) -> None:
+    put(vault, {f"{KB}people/Sam from work.md": "---\nname: Sam W.\n---\n"})
+    assert rename(vault, "Sam W.", "Sam White").new == f"{KB}people/Sam White.md"
+    refused(vault, "bad_name", SAM, "()")
+
+
+def test_a_merge_with_an_unshared_note_is_shared_with_no_one(vault: Path) -> None:
+    share = "privacy:\n  federation:\n    enabled: true\n"
+    two_sams(vault, {"scout-config.yaml": share})
+    put(vault, {SAM: SAM_TEXT.replace("role:", "federation_scope: org\nrole:")})
+    before = files(vault)
+    out = merge(vault, SAMMY, SAM)
+    assert props(vault, SAM)["federation_scope"] == "none"
+    assert undo(vault, out).undone and files(vault) == before
+
+
+def test_a_linking_note_whose_properties_dont_read_is_named(vault: Path) -> None:
+    note = f"{KB}topics/t.md"
+    put(vault, {note: '---\nnote: "see [[sam-rivera]], open\n---\n'})
+    assert refused(vault, "unreadable", SAM, "Samira").paths == [note]
+
+
+def test_a_very_large_file_isnt_searched(vault: Path) -> None:
+    (vault / f"{KB}topics").mkdir()
+    (vault / f"{KB}topics/big.bin").write_bytes(b"people/sam-rivera " * 70_000)
+    assert kr.plan_rename(vault, SAM, "Samira").skipped == []
+
+
+@pytest.mark.parametrize(
+    ("kept", "taken", "fine"),
+    [
+        ("", "delegate_scope: [duet]\n", True),
+        ("", "", False),
+        ("delegate_scope: [hermes, duet]\n", "delegate_scope: [hermes, duet]\n", False),
+    ],
+)
+def test_an_undo_opens_a_note_only_to_who_the_merge_shut_out(vault: Path, kept: str, taken: str, fine: bool) -> None:
+    before = {SAM: SAM_TEXT.replace("role:", kept + "role:"), SAMMY: SAMMY_TEXT.replace("role:", taken + "role:")}
+    put(vault, {**before, f"{KB}people/seed.md": "x\n"})
+    after = SAM_TEXT.replace("role:", "delegate_scope: [duet]\nrole:") + SAMMY_TEXT.split("---\n", 2)[2]
+    sha = put(vault, {SAM: after, SAMMY: None}, MARKED)
+    assert ((SAM, "would-open-up") not in ku.preview(vault, [sha]).refused) is fine
+
+
+def test_a_commit_of_an_ignored_file_is_refused_before_it_is_written(vault: Path) -> None:
+    put(vault, {".gitignore": "*.tmp.md\n.scout-logs/\n.scout-cache/\n"})
+    op = kr._Op(f"{KB}x.tmp.md", b"x\n", 0o644, expect=("absent", b"", 0))
+    with pytest.raises(RepoSyncError, match="gitignore"):
+        ku.commit_ops(vault, [op], "scout: x", commit)
+    assert not (vault / op.path).exists()
+
+
+def test_the_command_can_be_answered_no(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout import cli
+
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    put(vault, {SAMMY: SAMMY_TEXT + "\nMore.\n" * 500})
+    before = files(vault)
+    out = CliRunner().invoke(app, ["kb", "merge", SAMMY, SAM, "--repo", str(vault)], input="n\n")
+    assert out.exit_code == 1 and "Nothing was written" in out.output and "isn't shown" in out.output
+    assert files(vault) == before
+
+
+def test_a_project_note_shared_with_all_says_when_it_no_longer_is(vault: Path) -> None:
+    plan, away = f"{KB}projects/demo/plan.md", f"{KB}projects/demo/old-plan.md"
+    put(
+        vault,
+        {
+            "scout-config.yaml": "privacy:\n  federation:\n    enabled: true\n",
+            plan: "---\nfederation_scope: org\n---\n\nPlan.\n",
+            away: "---\nfederation_scope: none\n---\n\nOld.\n",
+        },
+    )
+    assert any("fewer people" in n for n in kr.plan_merge(vault, away, plan).notices)
+
+
+def test_a_save_with_text_that_isnt_utf8_is_an_ordinary_one(vault: Path) -> None:
+    (vault / TODAY).write_bytes(b"\xff [[sam-rivera]]\n")
+    put(vault, {}, "work: bytes")
+    (vault / TODAY).write_bytes(b"\xff [[samira]]\n")
+    assert ku._joint(vault, put(vault, {}, MARKED)) is None
+
+
+def test_an_undo_stops_when_git_cant_say_what_is_ignored(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ku.da, "git", lambda *_a, **_k: subprocess.CompletedProcess([], 128, "", ""))
+    op = kr._Op(f"{KB}x.md", b"x\n", 0o644, expect=("absent", b"", 0))
+    with pytest.raises(RepoSyncError, match="which files the vault ignores"):
+        ku.ignored(vault, [op])
+
+
+def test_who_two_scopes_both_let_in() -> None:
+    assert [kr._shared_by(a, b) for a, b in (("none", "org"), ("org", "none"), (("a",), "org"), (("a",), ("b",)))] == [
+        "none",
+        "none",
+        ("a",),
+        "none",
+    ]
+
+
+def test_short_names_and_odd_targets_are_left_alone() -> None:
+    assert name_pattern(["Al", "-"]) is None
+    index = NameIndex.of({SAM: SAM_TEXT})
+    odd = "---\nrelationships:\n  - target: Sam Rivera: x\n  - target: 7\n---\n~~~\n[[Nobody]] [[sam-rivera]]\n~~~\n"
+    assert uses(index, PLAN, odd, SAM) == []
+    assert in_code(index, odd, SAM) == 1
+
+
+def test_a_size_limit_that_cant_be_read_stops_nothing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.kb import lint_config
+
+    def fails(_vault: Path) -> object:
+        raise ValueError("no")
+
+    monkeypatch.setattr(lint_config, "load_lint_config", fails)
+    assert kr.plan_rename(vault, SAM, "Samira").new == f"{KB}people/samira.md"
+    assert not kr._exists(vault, "no-such-folder/x.md")
+
+
+def test_an_undo_whose_history_cant_be_read_keeps_the_note_closed(vault: Path) -> None:
+    put(vault, {SAMMY: SAMMY_TEXT})
+    side = ku.actions._Side("100644", git(vault, "rev-parse", f"HEAD:{SAM}").strip())
+    step, sha = ku._Step(SAM, SAM, side, side), git(vault, "rev-parse", "HEAD").strip()
+    assert not ku._was_so(vault, sha, ku._Joint(), step)
+    assert not ku._was_so(vault, sha, ku._Joint(f"{KB}people/gone.md", frozenset({SAM})), step)
