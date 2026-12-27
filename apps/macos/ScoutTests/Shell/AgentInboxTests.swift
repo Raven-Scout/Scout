@@ -252,10 +252,11 @@ struct AgentInboxTests {
     @Test("the sidebar puts what Scout does for you first, the Daily Briefing at the top, then Scout itself; the Go menu follows")
     func sidebarOrder() {
         #expect(SidebarItem.groups.flatMap(\.items)
-                == [.actionItems, .meetings, .sessions, .lab, .knowledgeBase,
+                == [.actionItems, .questions, .meetings, .sessions, .lab, .knowledgeBase,
                     .controlCenter, .health, .schedules, .changes])
         #expect(SidebarItem.groups.map(\.title) == [nil, "Scout itself"])
+        // Questions has no key: all nine digits are taken (design D8).
         #expect(SidebarItem.groups.flatMap(\.items).map(\.goShortcutKey)
-                == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+                == ["1", nil, "2", "3", "4", "5", "6", "7", "8", "9"])
     }
 }

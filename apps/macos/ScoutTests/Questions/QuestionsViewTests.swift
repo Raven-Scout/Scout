@@ -57,9 +57,7 @@ struct QuestionsViewTests {
             .environment(\.locale, Locale(identifier: "en_US"))
         let host = NSHostingView(rootView: page)
         host.frame = CGRect(x: 0, y: 0, width: 1100, height: 1600)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let window = questionsTestWindow(for: host)
         return (window, host)
     }
 
