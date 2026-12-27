@@ -76,9 +76,7 @@ With a signed-in `claude`, `eval.sh run briefing-<day>` runs the same day as a r
 `must_not` and `false` are counts per run. Graders are strict and uneven on `false`; read the quotes before using it.
 An output's layout can hint at where it came from, though its names are removed. Repeats are few, and the
 days differ more than the repeats do. So compare two sets of instructions day by day, and draw the eight days again and
-again with replacement for a 95% range. On Haiku in December 2026 the plain prompt was 0.20 ahead of Scout on the message
-(0.06 to 0.32, ahead on 7 of 8 days), one paragraph of checking rules added 0.13 to Scout (0.04 to 0.24), and the plain
-prompt was 0.07 ahead of Scout with that paragraph (-0.05 to 0.18, so no difference shown).
+again with replacement for a 95% range.
 
 ## The weeks
 
@@ -95,8 +93,7 @@ the folder is all that a later one has, besides the tools. Three of the mornings
 | `no-memory` | the same plain prompt without either; each scored morning is a chain of its own |
 
 The plain prompts are told the date and the channel, and Scout has to work them out. `scout-since` shows how much of a
-difference comes from that: on Haiku in December 2026 it raised Scout's `earlier` score from 0.82 to 0.90 (95% range
-of the gain 0.00 to 0.16), against 0.93 for the plain prompt with notes.
+difference comes from that.
 
 An item's `kind` says what it needs: `promise` (somebody owes something), `reversed` (a decision changed), `waiting` (a
 slow answer), `thread` (a late reply under an old message), `told` (a wish or correction from Alex), `open` (old work) or
