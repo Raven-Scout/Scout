@@ -24,32 +24,29 @@ private nonisolated struct ScheduleSlotSummary: Decodable, Sendable {
 }
 
 /// State machine behind OnboardingView (spec §5): prerequisites → engine
-/// (ensureUv, unpack, venv, register with Claude Code) → identity →
-/// connectors → vault (`bootstrap auto` + verify; the engine writes the
+/// (ensureUv, unpack, venv, register with Claude Code) → first look (optional,
+/// new Scout folders only) → identity → connectors → vault (`bootstrap auto` + verify; the engine writes the
 /// pointer with `managed_by: scout-app`) → ready. Process work runs through
 /// the injected runner and the installer actor; every mutation lands here on
 /// the main actor.
 @MainActor
 final class OnboardingViewModel: ObservableObject {
     enum Step: Int, CaseIterable {
-        case welcome, prerequisites, engine, identity, connectors, vault, ready
+        case welcome, prerequisites, engine, firstLook, identity, connectors, vault, ready
 
-        /// The step's name in the step indicator ("Step 3 of 7 · Install the engine").
+        /// The step's name in the step indicator ("Step 3 of 8 · Install the engine").
         var title: String {
             switch self {
             case .welcome: return "Welcome"
             case .prerequisites: return "Check this Mac"
             case .engine: return "Install the engine"
+            case .firstLook: return "A first look"
             case .identity: return "About you"
             case .connectors: return "Connectors"
             case .vault: return "Create your Scout folder"
             case .ready: return "Done"
             }
         }
-
-        /// 1-based position, for "Step N of M".
-        var number: Int { rawValue + 1 }
-        static var count: Int { allCases.count }
     }
 
     @Published var step: Step
@@ -68,6 +65,21 @@ final class OnboardingViewModel: ObservableObject {
     @Published var doctor: DoctorReport?
     /// Confirmation after "Run your first briefing now" started a session.
     @Published var briefingStatus: String?
+
+    enum FirstLookActivity { case idle, looking, asking }
+    /// The tick that lets Scout read this Mac. Nothing is read without it.
+    @Published private(set) var firstLookAllowed = FirstLook.readingTickedByDefault
+    @Published private(set) var firstLook: FirstLook?
+    @Published private(set) var firstLookActivity = FirstLookActivity.idle
+    @Published private(set) var firstLookProblem: String?
+    /// "Start my Scout folder with this list": the vault step puts it there first.
+    @Published var keepsFirstLook = true
+    /// Whether this flow has the step. Settled when Welcome is left, not read
+    /// from the disk later: creating the Scout folder must not change the count.
+    @Published private(set) var offersFirstLook = false
+    private var firstLookGeneration = 0
+    /// The folder the look already went into, so a Retry doesn't call the engine's "already there" a problem.
+    private var firstLookKeptIn: URL?
 
     /// How often the prerequisites screen re-checks while something on it is
     /// missing, and the later steps re-check a sign-in. Settable so tests poll in milliseconds.
@@ -125,6 +137,7 @@ final class OnboardingViewModel: ObservableObject {
         self.vaultPath = vault.path
         self.identity = Self.prefilledIdentity(gitName: nil, gitEmail: nil, vault: vault)
         self.step = .welcome
+        self.offersFirstLook = shouldOfferFirstLook
     }
 
     // MARK: derived
@@ -162,10 +175,21 @@ final class OnboardingViewModel: ObservableObject {
         case .identity:
             return !identity.userName.trimmingCharacters(in: .whitespaces).isEmpty && identity.userEmail.contains("@")
                 && dailyBudgetIsValid
-        case .connectors: return true
+        case .firstLook, .connectors: return true
         case .vault: return isDone(.bootstrapVault)
         case .ready: return true
         }
+    }
+
+    /// The steps of this flow, in order.
+    var steps: [Step] { Step.allCases.filter { $0 != .firstLook || offersFirstLook } }
+
+    /// 1-based position of the current step, for "Step N of M".
+    var stepNumber: Int { (steps.firstIndex(of: step) ?? 0) + 1 }
+
+    private func step(offset: Int) -> Step? {
+        guard let i = steps.firstIndex(of: step), steps.indices.contains(i + offset) else { return nil }
+        return steps[i + offset]
     }
 
     /// Every connector the user can toggle: what detection reported plus the
@@ -435,7 +459,9 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     func continueTapped() async {
-        guard canContinue, !busy, let next = Step(rawValue: step.rawValue + 1) else { return }
+        guard canContinue, !busy else { return }
+        if step == .welcome { offersFirstLook = shouldOfferFirstLook }
+        guard let next = step(offset: 1) else { return }
         lastError = nil
         identity.vault = vaultURL
         step = next
@@ -445,12 +471,12 @@ final class OnboardingViewModel: ObservableObject {
         case .connectors: await detectConnectors()
         case .vault: await createVault()
         case .ready: await refreshDoctor()
-        case .welcome, .identity: break
+        case .welcome, .firstLook, .identity: break
         }
     }
 
     func back() {
-        guard let prev = Step(rawValue: step.rawValue - 1) else { return }
+        guard let prev = step(offset: -1) else { return }
         lastError = nil
         step = prev
     }
@@ -491,14 +517,14 @@ final class OnboardingViewModel: ObservableObject {
         }
     }
 
-    /// On Connectors and Ready, notices when someone who was signed out has
+    /// On the first look, Connectors and Ready, notices when someone who was signed out has
     /// signed in, so nothing there needs a "Re-check". Connectors then looks
     /// again, because a signed-out Claude Code lists no tools. A newer call
     /// supersedes an older one, as in `pollPrerequisites`.
     func pollSignIn() async {
         signInPollGeneration += 1
         let generation = signInPollGeneration, startedOn = step
-        guard startedOn == .connectors || startedOn == .ready, isSignedOut else { return }
+        guard [.firstLook, .connectors, .ready].contains(startedOn), isSignedOut else { return }
         while isSignedOut {
             do { try await Task.sleep(for: prerequisitePollInterval) } catch { return }
             guard generation == signInPollGeneration, step == startedOn else { return }
@@ -545,6 +571,7 @@ final class OnboardingViewModel: ObservableObject {
         identity.vault = vaultURL
         identity.connectors = enabledConnectors
         let budget = Self.parseDailyBudget(dailyBudget)
+        let notKept = await keepFirstLook()
         await runInstaller(steps: [.bootstrapVault, .verify], mode: .install(identity))
         // A refused vault (e.g. "non-empty but not a Scout vault") is fixed
         // by picking another folder, which lives on the first step — say so
@@ -556,6 +583,7 @@ final class OnboardingViewModel: ObservableObject {
         // only written once bootstrap created the vault. Its failure is
         // reported but never fails setup.
         if let budget, isDone(.bootstrapVault) { await setDailyBudget(budget) }
+        if let notKept, isDone(.bootstrapVault) { appendError(notKept) }
         // The name from "About you" signs the owner's comments, so they
         // aren't signed "user" (UI audit #85). Never over a name set in Settings.
         if isDone(.bootstrapVault), let authorDefaults {
@@ -613,6 +641,118 @@ final class OnboardingViewModel: ObservableObject {
         }
         guard let failure else { return }
         appendError("Could not set the daily budget to $\(value): \(failure). Setup is otherwise complete — set it later in Settings ▸ Budget.")
+    }
+
+    // MARK: first look
+
+    /// Only a new Scout folder gets the step: a repair, or a folder that has
+    /// Scout in it, already knows more than a first look would show.
+    private var shouldOfferFirstLook: Bool {
+        guard FirstLook.offeredInSetup, !isRepair else { return false }
+        return !FileManager.default.fileExists(atPath: vaultURL.appending(path: "scout-config.yaml").path)
+    }
+
+    /// Taking the tick away also forgets what was found, and drops an answer still on its way.
+    func allowFirstLook(_ allowed: Bool) {
+        firstLookAllowed = allowed
+        guard !allowed else { return }
+        firstLookGeneration += 1
+        firstLook = nil
+        firstLookProblem = nil
+        firstLookActivity = .idle
+    }
+
+    var canRunFirstLook: Bool { firstLookAllowed && firstLookActivity == .idle }
+
+    /// Reads this Mac and ranks what it finds. The dry run neither calls Claude nor writes anything.
+    func runFirstLook() async {
+        guard canRunFirstLook else { return }
+        let answer = await firstLookAnswer(.looking, arguments: ["--dry-run"], from: nil)
+        guard let answer else { return }
+        switch answer {
+        case .success(let look): firstLook = look
+        case .failure(let problem): firstLookProblem = "Scout couldn't look at this Mac: \(problem.text). You can carry on without it."
+        }
+    }
+
+    var canAskClaudeForBriefing: Bool {
+        firstLookAllowed && firstLookActivity == .idle && !isSignedOut && claudePath != nil
+            && firstLook?.briefing == nil && firstLook?.snippets.isEmpty == false
+    }
+
+    /// The button is the user's yes, and it is for the snippets on screen: the
+    /// engine sends those from the saved look and doesn't read the Mac again.
+    func askClaudeForBriefing() async {
+        guard canAskClaudeForBriefing, let shown = firstLook, let claudePath else { return }
+        let answer = await firstLookAnswer(.asking, arguments: ["--no-write", "--claude-bin", claudePath.path], from: shown)
+        guard let answer else { return }
+        switch answer {
+        case .success(var look) where look.briefing != nil:
+            look.snippets = shown.snippets
+            firstLook = look
+        case .success(let look):
+            firstLookProblem = "Claude couldn't write it: \(look.claudeSkipped ?? "no reason given"). Your list is still here."
+        case .failure(let problem):
+            firstLookProblem = "Claude couldn't write it: \(problem.text). Your list is still here."
+        }
+    }
+
+    /// Puts the look in the folder before setup finishes it; the engine keeps
+    /// those files. Returns what to say when it couldn't, which never stops setup.
+    private func keepFirstLook() async -> String? {
+        let vault = vaultURL
+        guard keepsFirstLook, firstLookAllowed, let look = firstLook, !look.top.isEmpty, firstLookKeptIn != vault else { return nil }
+        // `--local-only`: keeping the list is not a yes to sending it. A briefing Claude wrote is in the look already.
+        switch await runTry(["--local-only"], from: look) {
+        case .success(let kept) where kept.writeError == nil && kept.writeRefused == nil:
+            firstLookKeptIn = vault
+            return nil
+        case .success(let kept) where kept.writeRefused == "installed":
+            return "Your first look wasn't added, because that folder already has Scout in it."
+        case .success(let kept):
+            return "Your first look wasn't added to the Scout folder: \(kept.writeError ?? "the folder isn't empty"). Setup is otherwise complete."
+        case .failure(let problem):
+            return "Your first look wasn't added to the Scout folder: \(problem.text). Setup is otherwise complete."
+        }
+    }
+
+    private struct FirstLookFailure: Error { let text: String }
+
+    /// nil when the tick was taken away while it ran.
+    private func firstLookAnswer(_ activity: FirstLookActivity, arguments: [String], from look: FirstLook?) async -> Result<FirstLook, FirstLookFailure>? {
+        firstLookGeneration += 1
+        let generation = firstLookGeneration
+        firstLookActivity = activity
+        firstLookProblem = nil
+        let answer = await runTry(arguments, from: look)
+        guard generation == firstLookGeneration else { return nil }
+        firstLookActivity = .idle
+        return answer
+    }
+
+    /// `scoutctl try --json`. A saved look goes in a file only this user can read, gone once the call returns.
+    private func runTry(_ arguments: [String], from look: FirstLook?) async -> Result<FirstLook, FirstLookFailure> {
+        guard let scoutctl = engineScoutctl else { return .failure(FirstLookFailure(text: "the engine isn't installed")) }
+        var arguments = ["try", "--json", "--vault", vaultURL.path] + arguments
+        var file: URL?
+        defer { if let file { try? FileManager.default.removeItem(at: file) } }
+        if let look {
+            let url = FileManager.default.temporaryDirectory.appending(path: "scout-first-look-\(UUID().uuidString).json")
+            file = url
+            guard let saved = look.saved,
+                  FileManager.default.createFile(atPath: url.path, contents: saved, attributes: [.posixPermissions: 0o600]) else {
+                return .failure(FirstLookFailure(text: "couldn't save the list for the engine"))
+            }
+            arguments += ["--look", url.path]
+        }
+        do {
+            let r = try await runner.run(executable: scoutctl, arguments: arguments,
+                                         environment: ["SCOUT_DATA_DIR": vaultURL.path], workingDirectory: nil)
+            if let parsed = FirstLook.parse(r.stdout) { return .success(parsed) }
+            return .failure(FirstLookFailure(text: Self.oneLine(r.stderr.isEmpty ? r.stdout : r.stderr)))
+        } catch {
+            return .failure(FirstLookFailure(text: error.localizedDescription))
+        }
     }
 
     // MARK: connectors

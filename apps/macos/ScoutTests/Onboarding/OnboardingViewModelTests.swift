@@ -170,6 +170,8 @@ struct OnboardingViewModelTests {
         let m = model()
         m.step = .identity
         m.back()
+        #expect(m.step == .firstLook)
+        m.back()
         #expect(m.step == .engine)
         m.step = .welcome
         m.back()
@@ -476,6 +478,7 @@ struct OnboardingViewModelTests {
         defer { try? FileManager.default.removeItem(at: f.layout.home) }
         let m = engineModel(support, f, engineState: .managed(install, vaultBootstrapped: false))
         m.step = .identity
+        m.back()   // the first look
         m.back()
         #expect(m.step == .engine)
         #expect(!m.canContinue)

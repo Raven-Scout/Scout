@@ -18,11 +18,15 @@ struct OnboardingPlainWordsTests {
             makeInstaller: { _ in nil }, handoff: { _ in }, onFinished: {})
     }
 
-    @Test("every step has a name, and they count 1 to 7")
+    @Test("every step has a name, and they count 1 to 8, or 1 to 7 without the first look")
     func stepsAreNamedAndCounted() {
         let steps = OnboardingViewModel.Step.allCases
-        #expect(OnboardingViewModel.Step.count == 7)
-        #expect(steps.map(\.number) == Array(1...7))
+        let fresh = model(), repair = model(.broken(nil, reason: "x"))
+        #expect(fresh.steps == steps && steps.count == 8)
+        #expect(repair.steps == steps.filter { $0 != .firstLook })
+        for m in [fresh, repair] {
+            #expect(m.steps.map { m.step = $0; return m.stepNumber } == Array(1...m.steps.count))
+        }
         #expect(Set(steps.map(\.title)).count == steps.count)
         #expect(steps.allSatisfy { !$0.title.isEmpty })
     }

@@ -255,9 +255,18 @@ def _reported(result: dict[str, object]) -> str:
 
 
 def ask(
-    items: list[Item], now: datetime, *, runner: Runner | None = None, env: Mapping[str, str] | None = None
+    items: list[Item],
+    now: datetime,
+    *,
+    runner: Runner | None = None,
+    env: Mapping[str, str] | None = None,
+    claude_bin: str = "",
 ) -> Briefing:
-    """Ask the user's ``claude`` login for a briefing; ``ClaudeUnavailable`` on any failure (the caller falls back)."""
+    """Ask the user's ``claude`` login for a briefing; ``ClaudeUnavailable`` on any failure (the caller falls back).
+
+    ``claude_bin``: the ``claude`` to run, for a caller whose PATH may not have it (Scout.app). Its folder joins the
+    PATH, because an npm install's ``claude`` starts the ``node`` beside it.
+    """
     run = runner or retitle._stream_claude
     sent = payload(items, now)
     if not sent:
@@ -266,12 +275,17 @@ def ask(
     by_id = {i.id: i for i in items}
     started = _clock()
     recent_ids = {i for i in known if by_id[i] in rank.recent([by_id[i]], now, days=RECENT_DAYS)}
+    argv = retitle.model_argv(MODEL, max_budget_usd=MAX_BUDGET_USD)
+    child_env = {**retitle.model_env(os.environ if env is None else env), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    if claude_bin:
+        argv[0] = claude_bin
+        child_env["PATH"] = os.pathsep.join(p for p in (child_env.get("PATH"), str(Path(claude_bin).parent)) if p)
     try:
         with tempfile.TemporaryDirectory(prefix="scout-try-") as cwd:  # no project CLAUDE.md
             code, events, other = run(
-                retitle.model_argv(MODEL, max_budget_usd=MAX_BUDGET_USD),
+                argv,
                 prompt_text(sent),
-                env={**retitle.model_env(os.environ if env is None else env), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"},
+                env=child_env,
                 cwd=cwd,
                 timeout_s=TIMEOUT_S,
             )

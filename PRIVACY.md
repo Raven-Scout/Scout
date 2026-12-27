@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: December 19, 2026**
+**Last updated: December 27, 2026**
 
 This Privacy Policy explains how the **Scout** project ("Scout", "we", "us", or "the
 project" — the maintainers who publish the [Raven Scout](https://github.com/Raven-Scout)
@@ -152,6 +152,9 @@ short snippets to Claude for a first briefing. The installer runs it on a first 
 with no installer options, shows you what it found on this machine, and asks before sending anything to
 Claude. If you run
 `scoutctl try` yourself, it tells you it is about to send and does not ask.
+The setup in Scout.app offers the same look as an optional step. It reads nothing until you tick a box, then shows
+the list and every snippet, and sends them to Claude only if you press the button that says so. The list goes into
+the Scout folder that setup makes, unless you untick that.
 
 - **What it reads.** Your Claude Code sessions from the last 14 days (or `--days`): the start of what you
   typed, and the end of each session, to see whether it stopped on a question. Git repositories with a commit
