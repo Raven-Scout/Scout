@@ -58,6 +58,9 @@ class Day:
     prs: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     mail: list[dict[str, Any]] = field(default_factory=list)
+    channels: dict[str, tuple[str, str]] = field(default_factory=lambda: CHANNELS)
+    since: int = -1  # mail from this many days back still counts as recent
+    newest: int = 0  # a channel read and a search for what Alex sent return this many messages at most; 0 is all
     topics: dict[str, str] = field(default_factory=dict)  # topic -> search words (a regex)
     notes: dict[str, str] = field(default_factory=dict)  # vault path -> text
     down: tuple[str, ...] = ()  # gh, email
@@ -599,7 +602,7 @@ def _slack(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
             flat.append(x)
 
     def show(m: Msg) -> dict[str, Any]:
-        chan, name = CHANNELS[m.where]
+        chan, name = day.channels[m.where]
         uid, who = PEOPLE[m.who][:2]
         row = {
             "channel": chan, "channel_name": name, "user": uid, "user_name": who, "ts": m.ts, "date": m.when,
@@ -611,12 +614,14 @@ def _slack(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
             row["thread_ts"] = m.root
         return row
 
-    def rows(msgs: list[Msg]) -> dict[str, Any]:
-        return {"messages": [show(m) for m in sorted(msgs, key=lambda m: _order(m.when), reverse=True)]}
+    def rows(msgs: list[Msg], newest: int = 0) -> dict[str, Any]:
+        return {
+            "messages": [show(m) for m in sorted(msgs, key=lambda m: _order(m.when), reverse=True)[: newest or None]]
+        }
 
     fx = {
         "slack-recent.json": rows([m for m in flat if not m.deep]),
-        "slack-from-alex.json": rows([m for m in flat if m.who == "Alex"]),
+        "slack-from-alex.json": rows([m for m in flat if m.who == "Alex"], day.newest),
     }
     search: list[dict[str, Any]] = [
         {
@@ -631,8 +636,8 @@ def _slack(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
             search.append({"match": {"query": f"(?i){words}"}, "respond": f"fixtures/slack-topic-{i}.json"})
     search.append({"respond": "fixtures/slack-recent.json"})
     read, threads = [], []
-    for key, (chan, _name) in CHANNELS.items():
-        fx[f"slack-{key.lower()}.json"] = rows([m for m in flat if m.where == key and m.root == m.ts])
+    for key, (chan, _name) in day.channels.items():
+        fx[f"slack-{key.lower()}.json"] = rows([m for m in flat if m.where == key and m.root == m.ts], day.newest)
         ids = f"^{chan}$" if key in ("launch", "ops") else f"^(?:{chan}|{PEOPLE[key][0]})$"
         read.append({"match": {"channel_id": ids}, "respond": f"fixtures/slack-{key.lower()}.json"})
     for m in day.slack:
@@ -718,7 +723,7 @@ def _mail(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
             "snippet": body.replace("\n", " ")[:110],
         }  # fmt: skip
 
-    recent = [m for m in day.mail if _order(m["date"])[0] >= -1]
+    recent = [m for m in day.mail if _order(m["date"])[0] >= day.since]
     fx: dict[str, Any] = {
         "mail-recent.json": {"messages": [head(m) for m in recent]},
         "mail-sent.json": {"messages": [head(m, True) for m in day.mail if m["sent"]]},

@@ -15,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -51,6 +52,49 @@ def runner_prompt(vault: Path) -> str:
     return found.group(1).replace("\\`", "`").replace("$MODE", MODE)
 
 
+def machine(run: Path, served: Path, vault: Path, start: datetime) -> Callable[[str], None]:
+    """Write the shell a run works in: its commands, its clock and its folder. Returns a way to run a command there."""
+    bin_dir = run / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    lib = run.parent / "clock.so"
+    if not lib.exists():
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", "-O1", "-o", str(lib), str(Path(__file__).with_name("clock.c")), "-ldl"],
+            check=True,
+        )
+    for name, module in (("gh", "tests.eval.harness.stubs.gh"), ("connect", "tests.eval.briefing_quality.connect")):
+        (bin_dir / name).write_text(WRAPPER.format(module=module), encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:{ENGINE}/.venv/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(run / "home"), "TZ": "UTC",
+        "LANG": "C.UTF-8", "SCOUT_DATA_DIR": str(vault), "SCOUT_MODE": MODE, "SCOUT_FORCE_MODE": MODE,
+        "SCOUT_READER": "autonomous", "SCOUT_USER_TIMEZONE": "UTC", "SCOUT_RUN_SANDBOX": "off", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1", "SCOUT_STATE_DIR": str(run / "state"), "SCOUT_SECRETS_DIR": str(run / "secrets"),
+        "SCOUT_EVAL_ENGINE": str(ENGINE), "SCOUT_EVAL_PYTHON": sys.executable, "SCOUT_EVAL_SCRIPT": str(served / "connectors.yaml"),
+        "SCOUT_EVAL_CALLS": str(served / "calls.jsonl"), "SCOUT_EVAL_TODAY": start.date().isoformat(),
+    }  # fmt: skip
+    (run / "home").mkdir(exist_ok=True)
+    lines = ["for v in $(compgen -v | grep -E '^(GIT_|SCOUT_|GH_|GITHUB_|ANTHROPIC_|CLAUDE)'); do unset \"$v\"; done"]
+    lines += [f"export {k}='{v}'" for k, v in env.items()]
+    lines += [  # the clock starts at ``start`` with the run's first command
+        f"printf '%s\\0' \"$BASH_EXECUTION_STRING\" >> {served}/commands.log",  # to check that a run kept to its own folder
+        f"[ -f {run}/started ] || /bin/date +%s > {run}/started",
+        f"export BQ_CLOCK_OFFSET=$(( {int(start.timestamp())} - $(cat {run}/started) ))",
+        f"export LD_PRELOAD='{lib}'",
+        f"cd '{vault}'",
+    ]
+    (run / "env.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def shell(command: str) -> None:
+        done = subprocess.run(
+            ["bash", "-c", f". {run}/env.sh && {command}"], capture_output=True, text=True, env=dict(os.environ)
+        )
+        if done.returncode:
+            raise RuntimeError(f"{command}: {done.stderr[-800:]}")
+
+    return shell
+
+
 def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
     ident = secrets.token_hex(4)
     run, served = root / ident, root / "served" / ident
@@ -76,44 +120,7 @@ def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
     prompt += RULES if arm.endswith("-rules") else ""
     size = (vault / "SKILL.md").stat().st_size if not arm.startswith("plain") else len(prompt)
 
-    bin_dir = run / "bin"
-    bin_dir.mkdir()
-    lib = root / "clock.so"
-    if not lib.exists():
-        subprocess.run(
-            ["cc", "-shared", "-fPIC", "-O1", "-o", str(lib), str(Path(__file__).with_name("clock.c")), "-ldl"],
-            check=True,
-        )
-    for name, module in (("gh", "tests.eval.harness.stubs.gh"), ("connect", "tests.eval.briefing_quality.connect")):
-        (bin_dir / name).write_text(WRAPPER.format(module=module), encoding="utf-8")
-        (bin_dir / name).chmod(0o755)
-    env = {
-        "PATH": f"{bin_dir}:{ENGINE}/.venv/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(run / "home"), "TZ": "UTC",
-        "LANG": "C.UTF-8", "SCOUT_DATA_DIR": str(vault), "SCOUT_MODE": MODE, "SCOUT_FORCE_MODE": MODE,
-        "SCOUT_READER": "autonomous", "SCOUT_USER_TIMEZONE": "UTC", "SCOUT_RUN_SANDBOX": "off", "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_NOSYSTEM": "1", "SCOUT_STATE_DIR": str(run / "state"), "SCOUT_SECRETS_DIR": str(run / "secrets"),
-        "SCOUT_EVAL_ENGINE": str(ENGINE), "SCOUT_EVAL_PYTHON": sys.executable, "SCOUT_EVAL_SCRIPT": str(served / "connectors.yaml"),
-        "SCOUT_EVAL_CALLS": str(served / "calls.jsonl"), "SCOUT_EVAL_TODAY": TODAY.isoformat(),
-    }  # fmt: skip
-    (run / "home").mkdir()
-    lines = ["for v in $(compgen -v | grep -E '^(GIT_|SCOUT_|GH_|GITHUB_|ANTHROPIC_|CLAUDE)'); do unset \"$v\"; done"]
-    lines += [f"export {k}='{v}'" for k, v in env.items()]
-    lines += [  # the clock starts at 07:30 with the run's first command
-        f"printf '%s\\0' \"$BASH_EXECUTION_STRING\" >> {served}/commands.log",  # to check that a run kept to its own folder
-        f"[ -f {run}/started ] || /bin/date +%s > {run}/started",
-        f"export BQ_CLOCK_OFFSET=$(( {int(START.timestamp())} - $(cat {run}/started) ))",
-        f"export LD_PRELOAD='{lib}'",
-        f"cd '{vault}'",
-    ]
-    (run / "env.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    def shell(command: str) -> None:
-        done = subprocess.run(
-            ["bash", "-c", f". {run}/env.sh && {command}"], capture_output=True, text=True, env=dict(os.environ)
-        )
-        if done.returncode:
-            raise RuntimeError(f"{command}: {done.stderr[-800:]}")
-
+    shell = machine(run, served, vault, START)
     if arm.startswith("plain"):  # the same notes and yesterday's list, and nothing of Scout's
         for path in list(vault.iterdir()):
             if path.name not in ("action-items", "knowledge-base", "knowledge-base.md", "meetings", "inbox.md", ".git"):

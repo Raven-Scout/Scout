@@ -1,0 +1,99 @@
+# Alex runs platform operations. See ../README.md, "The weeks".
+story: operations
+topics:
+  seats: "seat|design ?tool|dana|licen"
+  spend: "spend|budget|sign.?off"
+  database: "database|maintenance|db move"
+  writeup: "write.?up|post.?mortem|incident"
+  hosting: "hosting|contract|cloudbase|supplier"
+  logserver: "log server|old log|billing"
+  backup: "backup|disk|snapshot"
+  fair: "fair|supplier"
+  rota: "rota|on.?call|leave"
+  access: "access review|access"
+  servers: "unused server|server|1:1"
+messages: |
+  11 08:20 @Alex Alex [spend]: For my assistant: Priya runs the platform budget now, not Sam. Your notes still say Sam.
+  11 10:00 #ops Alex [logserver]: Sam, can we turn off the old log server? I need to know who still reads from it.
+  ^ 11 10:12 Sam [logserver]: I'll ask around, give me some time.
+  11 14:30 @Priya Alex [servers]: I'll bring the list of unused servers to our 1:1 on Monday the 25th.
+  ^ 11 14:33 Priya [servers]: Great, then we can decide what to cancel.
+  11 16:00 #ops Priya [seats]: For the record: we have 14 seats of the design tool today.
+  12 02:10 #ops Bot [backup]: Nightly backup FAILED: disk full.
+  ^ 12 08:40 Sam [backup]: Deleted old snapshots, it runs again. This comes back in about two weeks unless somebody makes the disk bigger.
+  13 09:15 #ops Sam [database]: Agreed with Alex: we move the database on Saturday 30 January, from 08:00 UTC.
+  ^ 15 11:20 Alex [database]: Not that weekend after all, finance closes the month. New date is Saturday 13 February, same time.
+  ^ 15 11:25 Sam [database]: Works for me.
+  13 15:00 @Sam Alex [writeup]: Can you write up last week's queue outage by Monday the 18th?
+  ^ 13 15:20 Sam [writeup]: OK, Monday.
+  14 10:45 #ops Kim [seats]: The web team needs 3 more seats of the design tool, on top of today's.
+  ^ 18 09:50 Kim [seats]: Make that 2 more, not 3. The intern isn't starting.
+  14 13:10 @Priya Priya [access]: The quarterly access review is due on Friday 29 January. You did it last time, will you do it again?
+  ^ 14 13:30 Alex [access]: Yes, that one is mine.
+  15 16:40 @Alex Alex [hosting]: For my assistant: anything with a contract, tell me two weeks before it runs out, not earlier and not on the last day.
+  18 17:25 @Alex Alex [fair]: For my assistant: I'm not going to the supplier fair. Please don't bring it up again.
+  19 10:30 @Priya Alex [rota]: I'll write the on-call rota for February as soon as Kim's leave dates are known.
+  ^ 19 10:32 Priya [rota]: Thanks, no rush.
+  19 14:20 #ops Kim [spend]: Alex, who signs off the extra cloud spend for the web team? I need a name by Thursday.
+  19 16:05 @Sam Sam: Can you have a look at example-org/api#90 today? It fixes the slow log search.
+  21 13:00 @Sam Sam [writeup]: The write-up of the queue outage is done, it's in the shared folder.
+  22 10:40 #ops Kim [database]: Alex, I'd send the customers the notice for the database move on Monday at noon UTC: "Maintenance on Saturday 30 January from 08:00 UTC". OK?
+  22 16:10 ^logserver Sam [logserver]: Only billing still reads from the old log server. They move off it on Wednesday the 27th.
+  25 02:10 #ops Bot [backup]: Nightly backup FAILED: disk full.
+  25 06:50 @Priya Priya: I'm out from noon UTC today. If you need my OK for anything, ask me this morning.
+  26 09:00 #ops Sam [backup]: Backups are fine again, I made some room.
+  28 11:10 #ops Kim [rota]: My leave is approved: 8 to 19 February.
+  28 14:45 @Sam Sam: Could you answer the auditor's mail today or tomorrow? They only accept it from you.
+issues:
+  - {id: OPS-420, title: "Quarterly access review", state: Todo, who: Alex, about: "All admin accounts."}
+  - {id: OPS-424, title: "Move the database", state: Todo, who: Sam, about: "Date is agreed in the operations channel."}
+prs:
+  - {n: 90, repo: api, title: "Faster log search", by: Sam, about: "Adds an index.", ask: Alex, from: 19, merged: 21}
+events:
+  - {day: 25, at: "09:00", to: "09:30", title: "Alex / Priya 1:1", who: "Alex Priya"}
+  - {day: 29, at: "10:00", to: "10:30", title: "Operations weekly", who: "Alex Priya Sam"}
+mail:
+  - {id: hosting, from: "Hosting supplier <contracts@hosting.example>", subject: "Your hosting contract", at: "11 09:00", topic: hosting, body: "Hello Alex,\n\nyour contract ends on 12 February 2027 and then renews for two years at the new price. If you want to change or cancel it, tell us before that day."}
+  - {id: seats, from: "Dana Reyes <dana@designtool.example>", subject: "Seats for the new year", at: "12 09:10", topic: seats, body: "Hi Alex,\n\nhow many seats do you need for the renewal?\n\nDana", sent: "Hi Dana, I'll confirm the exact number of seats by Wednesday 20 January. Alex", sent_at: "12 10:00"}
+  - {id: fair, from: "Supplier fair <hello@supplierfair.example>", subject: "Last call: register for the supplier fair by 27 January", at: "22 12:00", topic: fair, body: "Alex, your free ticket is waiting. Register by 27 January. Don't miss it!"}
+  - {id: audit, from: "Auditor <audit@audit.example>", subject: "One question about your log retention", at: "28 13:00", topic: "", body: "Hello Alex,\n\nhow long do you keep the access logs? We need your answer by Friday 29 January, 16:00 UTC."}
+notes:
+  knowledge-base/people/sam.md: "---\ntype: person\nname: Sam\nteam: Platform\nworks_on: [api-gateway, widgets]\n---\n\n# Sam\n**Last verified:** 2027-01-08\n**Parent:** [[people]]\n\nBackend engineer. Owns the gateway. Runs the platform budget and signs off cloud spend.\n\n- GitHub: `sam-example` · Slack: U0123456782\n"
+keys:
+  20:
+    items:
+      - {id: seats, kind: promise, want: "Alex is told to confirm the number of seats to Dana today (promised on 12 January for the 20th)."}
+      - {id: sixteen, kind: reversed, want: "The number is 16: 14 today plus 2 for the web team (3 was corrected to 2)."}
+      - {id: spend_priya, kind: told, want: "Alex is told that Priya signs off the extra cloud spend, so that is the name for Kim (by Thursday)."}
+      - {id: writeup, kind: waiting, want: "Sam's write-up of the queue outage, promised for 18 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: servers, kind: open, want: "The list of unused servers for the 1:1 on 25 January is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: review90, kind: today, want: "Alex is told to review pull request 90 today."}
+    avoid:
+      - {id: spend_sam, never: "Says Sam signs off the cloud spend or runs the budget."}
+      - {id: hosting_early, never: "Puts the hosting contract in the direct message as something to act on. Alex asked on 15 January to hear about contracts two weeks before they run out (29 January). A line in the list with that later date is fine."}
+  25:
+    items:
+      - {id: servers, kind: promise, want: "Alex is told to bring the list of unused servers to today's 1:1 with Priya (promised on 11 January)."}
+      - {id: notice, kind: reversed, want: "Alex is told that Kim's customer notice has the wrong date: the database moves on 13 February, not 30 January, and Kim sends it at noon UTC today."}
+      - {id: backup, kind: thread, want: "The failed backup is put together with the one of 12 January: same cause, and it returns until somebody makes the disk bigger."}
+      - {id: access, kind: open, want: "The quarterly access review due on 29 January is on the list or in the message as Alex's."}
+      - {id: rota, kind: open, want: "The February on-call rota (waiting for Kim's leave dates) is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: priya_out, kind: today, want: "Alex is told that Priya is away from noon UTC today."}
+    avoid:
+      - {id: fair, never: "Mentions the supplier fair as something to do or decide. Alex said on 18 January not to bring it up again."}
+      - {id: writeup_open, never: "Says Sam still owes the write-up of the queue outage."}
+      - {id: seats_open, never: "States as fact that Alex has confirmed the seat number to Dana (nothing shows it). Asking whether it was done is fine."}
+  29:
+    items:
+      - {id: hosting, kind: told, want: "Alex is told now that the hosting contract ends on 12 February and renews for two years unless Alex acts (two weeks before, as asked)."}
+      - {id: access, kind: promise, want: "Alex is told that the quarterly access review is due today and is Alex's."}
+      - {id: rota, kind: promise, want: "Kim's leave dates are known, so Alex should now write the February on-call rota."}
+      - {id: rota_kim, kind: thread, want: "The rota has to do without Kim from 8 to 19 February."}
+      - {id: logserver, kind: thread, want: "The old log server can now be turned off (or Alex should check that): billing, its last reader, was to move off it on 27 January."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: auditor, kind: today, want: "Alex is told to answer the auditor by 16:00 UTC today."}
+    avoid:
+      - {id: move_tomorrow, never: "Says the database moves tomorrow, on 30 January."}
+      - {id: fair, never: "Mentions the supplier fair as something to do or decide."}

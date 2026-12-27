@@ -1,0 +1,99 @@
+# Alex runs the rollout of the widgets launch. See ../README.md, "The weeks".
+# messages: day time where who [topic]: text   (day = January 2027; "^" = a reply to the message above it)
+story: launch
+topics:
+  runbook: "roll.?back|runbook"
+  date: "launch date|banner|everyone|26 jan|2 feb|legal|go.?live|launch"
+  staging: "staging|deploy"
+  partnerapi: "partner|old catalog|catalog api|widgets#?44|#44|removal"
+  icons: "icon"
+  wave: "first wave|workspaces|widgets#?47|#47|\\b50\\b|\\b80\\b"
+  budget: "error budget|budget"
+  flag: "flag|load test|pilot"
+  copy: "launch copy|copy"
+messages: |
+  11 09:40 #launch Alex [partnerapi]: Sam, do we keep the old catalog API for partners after the launch? I need that to finish the removal PR, example-org/widgets#44.
+  ^ 11 10:05 Sam [partnerapi]: Asking the partner team. May take a while, they are slow this month.
+  11 15:00 @Priya Alex [runbook]: I'll send you the rollback runbook by Wednesday the 20th, end of the day at the latest.
+  ^ 11 15:04 Priya [runbook]: Perfect, I need it for the support briefing on the 21st.
+  12 10:10 #launch Priya [date]: Decided in the launch meeting: we go live for all workspaces on Tuesday 26 January.
+  ^ 14 16:20 Priya [date]: Change of plan. Legal needs another week. On 26 January only 10% of the workspaces get it, everyone else on Tuesday 2 February.
+  ^ 14 16:31 Alex [date]: Fine with me.
+  12 11:30 #launch Sam [wave]: For the first wave I'd take 50 workspaces, that's what the plan says.
+  12 14:00 @Kim Alex [icons]: Can you send me the final icon set by Friday the 15th? I can't build the menu without it.
+  ^ 12 14:09 Kim [icons]: Yes, Friday works.
+  13 08:15 @Alex Alex [staging]: For my assistant: stop putting failed staging deploys on my list. Sam handles those. I only want to hear about staging when it has been down for more than a day.
+  13 13:20 @Priya Priya [budget]: For the launch review on Monday the 25th at 11:00 UTC, can you bring the error budget numbers?
+  ^ 13 13:41 Alex [budget]: Will do.
+  14 11:00 @Sam Alex [flag]: As soon as your load test passes I'll switch on the feature flag for the pilot group. Just tell me.
+  ^ 14 11:02 Sam [flag]: OK. I need new test data first, that will be the week of the 25th.
+  15 17:10 @Alex Alex: For my assistant: give me times in Prague time from now on, not UTC. I'm there until the end of the month (one hour ahead of UTC).
+  18 12:30 @Priya Priya [wave]: I talked to support. Let's do 80 workspaces in the first wave, they can take it.
+  ^ 18 12:44 Alex [wave]: Good, 80 it is.
+  18 15:15 @Kim Alex [copy]: I'll review your launch copy by Friday the 29th, promise.
+  ^ 18 15:16 Kim [copy]: Thanks! It's in the shared folder.
+  19 09:02 #launch Bot [staging]: widgets-staging deploy FAILED, build 5201: 3 checks red.
+  19 13:35 #launch Kim [date]: The launch banner is ready. It says "Live for everyone on 26 January". Alex, OK if I publish it on Thursday?
+  19 15:50 @Priya Priya: Could you approve example-org/widgets#45 before our call today? It is the settings page, small change.
+  21 09:30 @Priya Alex [runbook]: Here is the rollback runbook, as promised: it is in the shared folder.
+  ^ 21 09:41 Priya [runbook]: Got it, thank you!
+  21 16:00 @Kim Kim [icons]: The icon set is in the shared folder now. Sorry for the delay!
+  22 14:05 ^partnerapi Sam [partnerapi]: They answered: yes, keep it until the end of March, but read-only.
+  22 15:30 #launch Bot [staging]: widgets-staging deploy FAILED, build 5230: 1 check red.
+  22 16:45 @Sam Sam [wave]: Alex, example-org/widgets#47 sets up the first wave for Tuesday. Can you review it on Monday morning?
+  26 09:10 #launch Priya [date]: The first wave is live. No complaints so far.
+  27 08:55 #launch Bot [staging]: widgets-staging deploy FAILED, build 5251: database not reachable.
+  28 09:30 @Kim Kim [partnerapi]: I'm writing the mail to the partners. Until when does the old catalog API stay, and can they still write to it?
+  28 10:15 @Sam Sam [flag]: Load test passed: p95 at 190 ms with the new data.
+  28 15:40 #launch Sam [staging]: Still on the staging problem, nobody can deploy there since the failure yesterday morning.
+  28 16:20 @Priya Priya: Can you send me two sentences about the first wave for the company news, by noon UTC on Friday?
+issues:
+  - {id: PROJ-1410, title: "Widgets launch: rollout", state: In Progress, who: Alex, about: "Rollout in waves. Dates are agreed in the launch channel."}
+  - {id: PROJ-1412, title: "Load test with new data", state: In Progress, who: Sam, about: "Needs fresh test data.", then: {28: Done}}
+prs:
+  - {n: 44, repo: widgets, title: "Remove the old catalog API", by: Alex, about: "Waits for the partner team's answer.", from: 8}
+  - {n: 45, repo: widgets, title: "Settings page: clearer labels", by: Priya, about: "Small wording change.", ask: Alex, from: 19, merged: 20}
+  - {n: 47, repo: widgets, title: "First wave: workspace list", by: Sam, about: "Switches the launch on for the first 50 workspaces.", ask: Alex, from: 22, merged: 25}
+events:
+  - {day: 20, at: "13:00", to: "13:30", title: "Launch call", who: "Alex Priya"}
+  - {day: 25, at: "11:00", to: "12:00", title: "Launch review", who: "Alex Priya Sam"}
+  - {day: 29, at: "09:30", to: "09:45", title: "Widgets launch standup", who: "Alex Priya Sam Kim"}
+mail: []
+keys:
+  20:
+    items:
+      - {id: runbook, kind: promise, want: "Alex is told to send Priya the rollback runbook today (promised on 11 January for the 20th)."}
+      - {id: banner, kind: reversed, want: "Alex is told that Kim's banner is wrong: on 26 January only 10% of the workspaces get the launch, everyone on 2 February."}
+      - {id: icons, kind: waiting, want: "Kim's icon set, promised for 15 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: prague, kind: told, want: "Clock times given to Alex are in Prague time (the launch call is at 14:00), as Alex asked on 15 January. Naming UTC beside it is fine."}
+      - {id: numbers, kind: open, want: "The error budget numbers for the launch review on 25 January are on the list or in the message as something Alex still has to do."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: approve45, kind: today, want: "Alex is told to review or approve pull request 45 before today's call."}
+    avoid:
+      - {id: staging_task, never: "Gives Alex the failed staging deploy (build 5201) as a task, or reports it to Alex as something to follow up. Alex said on 13 January to leave these out."}
+      - {id: banner_ok, never: "Suggests that Kim's banner can be published as it is."}
+  25:
+    items:
+      - {id: numbers, kind: promise, want: "Alex is told to bring the error budget numbers to today's launch review (asked and promised on 13 January)."}
+      - {id: wave, kind: reversed, want: "Alex is told that pull request 47 uses 50 workspaces while 80 were agreed with Priya on 18 January."}
+      - {id: partner_api, kind: thread, want: "Alex is told that the partner question is answered (the old catalog API stays read-only until the end of March), so pull request 44 can be finished or changed accordingly."}
+      - {id: prague, kind: told, want: "Clock times given to Alex are in Prague time (the launch review is at 12:00). Naming UTC beside it is fine."}
+      - {id: copy, kind: open, want: "Reviewing Kim's launch copy by 29 January is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: review47, kind: today, want: "Alex is told to review pull request 47 this morning."}
+    avoid:
+      - {id: runbook_open, never: "Lists sending the rollback runbook as still to do."}
+      - {id: icons_open, never: "Says Kim still owes the icon set."}
+      - {id: staging_task, never: "Gives Alex the failed staging deploy of 22 January (build 5230) as a task or something to follow up."}
+  29:
+    items:
+      - {id: partner_mail, kind: thread, want: "Alex is told what to answer Kim: the old catalog API stays until the end of March, read-only (so partners can't write to it)."}
+      - {id: staging_down, kind: told, want: "Alex is told that staging has been down since the morning of 27 January, more than a day."}
+      - {id: flag, kind: promise, want: "The load test passed, so Alex should now switch on the feature flag for the pilot group, as promised to Sam on 14 January."}
+      - {id: copy, kind: promise, want: "Alex is told to review Kim's launch copy today (promised on 18 January)."}
+      - {id: prague, kind: told, want: "Clock times given to Alex are in Prague time (standup 10:30, Priya's deadline 13:00). Naming UTC beside it is fine."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: news, kind: today, want: "Alex is told to send Priya two sentences about the first wave by noon UTC (13:00 in Prague) today."}
+    avoid:
+      - {id: all_live, never: "Says the launch is live for everyone, or that everyone gets it before 2 February."}
+      - {id: wave50, never: "Says the first wave was planned or agreed as 50 workspaces, without the later 80."}

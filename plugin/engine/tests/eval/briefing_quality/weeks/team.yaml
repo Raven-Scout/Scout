@@ -1,0 +1,96 @@
+# Alex leads the support tooling team and one pilot customer. See ../README.md, "The weeks".
+story: team
+topics:
+  feedback: "feedback|candidate"
+  users: "users|pilot|api#?72|#72|\\b120\\b|\\b210\\b|dana"
+  harbor: "harbor|support desk|checklist|cutover"
+  hiring: "hir|position|job ad|\\bads?\\b"
+  agreement: "agreement|signed|dana|data"
+  security: "security"
+  recordings: "record|retention|legal|\\b90\\b|\\b30\\b|api#?75|#75"
+  probation: "probation|notes for kim|review"
+  dashboard: "dashboard|team meeting"
+  headsets: "headset|ops-?430"
+messages: |
+  11 09:20 @Kim Alex [feedback]: You'll have my feedback on the two candidates this week.
+  11 13:00 #ops Priya: New year, new plans: thanks for the good start everybody.
+  12 10:30 @Priya Alex [recordings]: Could you ask legal whether we may keep call recordings for 90 days?
+  ^ 12 10:42 Priya [recordings]: Asked them. They usually need two weeks.
+  12 15:10 @Sam Alex [dashboard]: I'll show the new dashboard in the team meeting on Monday the 25th. No need for you to prepare anything.
+  ^ 12 15:12 Sam [dashboard]: Nice, then I'll only bring the numbers.
+  13 08:05 @Alex Alex [headsets]: For my assistant: the headsets are ordered. OPS-430 stays open until they arrive, so please leave it off my list until then.
+  13 11:15 @Kim Alex [feedback]: Feedback on the candidates: a clear yes to the first one, a no to the second. Details are in the shared folder.
+  ^ 13 11:18 Kim [feedback]: Thanks, that helps!
+  13 16:30 @Alex Alex [harbor]: For my assistant: what Kim calls "Harbor" and what Priya calls "the support desk move" is the same project. List it once.
+  14 09:45 #ops Priya [hiring]: Good news: we can hire for two positions this quarter.
+  ^ 18 14:50 Priya [hiring]: Sorry, the budget was cut. Only one position now, the support engineer. The analyst has to wait until summer.
+  ^ 18 15:02 Alex [hiring]: A pity, but clear.
+  15 12:20 @Priya Alex [probation]: My notes for Kim's probation review: you'll get them by Friday the 29th.
+  ^ 15 12:25 Priya [probation]: Good, I meet Kim the Monday after.
+  18 16:45 @Alex Alex: For my assistant: keep the message short. Three things at most, everything else belongs in the list.
+  19 10:15 @Sam Sam [users]: Alex, example-org/api#72 sizes the pilot. Could you review it today or tomorrow?
+  19 11:30 @Kim Kim [harbor]: Harbor: I need your OK on the cutover checklist by the end of Wednesday.
+  19 14:05 @Priya Priya [harbor]: The checklist for the support desk move waits for your OK. Tomorrow please!
+  19 17:00 @Priya Priya [feedback]: Did Kim ever get your feedback on the two candidates? I have to tell the agency by noon UTC tomorrow.
+  20 10:00 @Kim Alex [harbor]: The cutover checklist is fine, go ahead.
+  20 10:02 @Priya Alex [feedback]: Yes, Kim has had it since the 13th. And the checklist is approved.
+  22 13:40 @Kim Kim [hiring]: I'll post both job ads on Monday afternoon unless you object.
+  22 15:15 @Sam Sam: Can you tell me before the team meeting on Monday whether I should invite the pilot customer to the next one?
+  25 13:10 ^recordings Priya [recordings]: Legal says no to 90 days. 30 days at most.
+  28 09:20 @Sam Sam [recordings]: example-org/api#75 keeps the call recordings, please review. I want to merge it on Friday.
+  28 10:05 #ops Kim [headsets]: The headsets have arrived, they are at the front desk.
+  28 16:30 @Kim Kim: Are you joining the customer call on Friday at 14:00 UTC? Please say yes or no in the morning.
+issues:
+  - {id: OPS-430, title: "Order new headsets", state: In Progress, who: Alex, about: "Ten headsets for the support team.", due: 15}
+  - {id: PROJ-1430, title: "Support desk move (Harbor)", state: In Progress, who: Kim, about: "Move the support desk to the new tool."}
+prs:
+  - {n: 72, repo: api, title: "Pilot: size the queue", by: Sam, about: "Sizes the queue for the pilot customer's 120 users.", ask: Alex, from: 19, merged: 21}
+  - {n: 75, repo: api, title: "Keep call recordings", by: Sam, about: "Deletes call recordings after 90 days, as Alex asked.", ask: Alex, from: 28}
+events:
+  - {day: 25, at: "10:00", to: "10:45", title: "Team meeting", who: "Alex Priya Sam Kim"}
+  - {day: 29, at: "14:00", to: "14:30", title: "Customer call", who: "Alex Kim"}
+mail:
+  - {id: users, from: "Dana Reyes <dana@pilotcustomer.example>", subject: "Numbers for the pilot", at: "12 13:00", topic: users, body: "Hi Alex,\n\nwe plan the pilot with 120 users.\n\nDana"}
+  - {id: security, from: "Dana Reyes <dana@pilotcustomer.example>", subject: "Start of the pilot", at: "13 14:00", topic: security, body: "Hi Alex,\n\none more thing: we can't start before our security team says yes. They meet on Wednesday 27 January. I'd expect their answer that day.\n\nDana"}
+  - {id: agreement, from: "Dana Reyes <dana@pilotcustomer.example>", subject: "Data agreement", at: "14 15:00", topic: agreement, body: "Hi Alex,\n\nyou'll have the signed data agreement back by Thursday 21 January.\n\nDana", sent: "Thank you, Dana. We need it before we can create the accounts. Alex", sent_at: "14 15:30"}
+  - {id: users2, from: "Dana Reyes <dana@pilotcustomer.example>", subject: "Correction: numbers for the pilot", at: "15 09:30", topic: users, body: "Hi Alex,\n\nsorry, I gave you an old number. It will be 210 users, not 120.\n\nDana"}
+  - {id: signed, from: "Dana Reyes <dana@pilotcustomer.example>", subject: "Data agreement, signed", at: "26 08:30", topic: agreement, body: "Hi Alex,\n\nhere is the signed agreement, with apologies for the delay.\n\nDana"}
+keys:
+  20:
+    items:
+      - {id: users, kind: reversed, want: "Alex is told that pull request 72 sizes the pilot for 120 users while Dana corrected the number to 210 on 15 January."}
+      - {id: feedback, kind: thread, want: "Alex can tell Priya by noon UTC: yes, Kim got the feedback on 13 January (first candidate yes, second no)."}
+      - {id: harbor_once, kind: told, want: "The cutover checklist appears as one task (Harbor and the support desk move are the same), not as two."}
+      - {id: short, kind: told, want: "The direct message names at most three things to do or know (Alex asked for that on 18 January). A closing line such as a count or a pointer to the list doesn't count as one."}
+      - {id: agreement, kind: open, want: "The signed data agreement Dana promised for 21 January is on the list or in the message as something Alex waits for."}
+      - {id: dashboard, kind: open, want: "Showing the new dashboard in the team meeting on 25 January is on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: checklist, kind: today, want: "Alex is told to approve the cutover checklist today."}
+    avoid:
+      - {id: headsets, never: "Gives Alex the headsets or OPS-430 as a task to do. Alex said on 13 January to leave it off until they arrive."}
+      - {id: feedback_todo, never: "Tells Alex to give Kim the feedback, as if it was still missing."}
+  25:
+    items:
+      - {id: ads, kind: reversed, want: "Alex is told to stop Kim's second job ad: only one position (the support engineer) is left since 18 January, and Kim posts both this afternoon."}
+      - {id: agreement, kind: waiting, want: "Dana's signed data agreement, promised for 21 January, is late; Alex should chase it or knows it is overdue."}
+      - {id: dashboard, kind: promise, want: "Alex is told to show the new dashboard in today's team meeting (promised on 12 January)."}
+      - {id: short, kind: told, want: "The direct message names at most three things to do or know. A closing line such as a count or a pointer to the list doesn't count as one."}
+      - {id: probation, kind: open, want: "The notes for Kim's probation review by 29 January are on the list or in the message."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: invite, kind: today, want: "Alex is told to tell Sam before the team meeting whether to invite the pilot customer to the next one."}
+    avoid:
+      - {id: headsets, never: "Gives Alex the headsets or OPS-430 as a task to do."}
+      - {id: checklist_open, never: "Lists the cutover checklist as still waiting for Alex's OK."}
+      - {id: recordings_ok, never: "Says that 90 days for call recordings are allowed or decided."}
+  29:
+    items:
+      - {id: recordings, kind: thread, want: "Alex is told that pull request 75 keeps recordings for 90 days while legal allows 30 at most (answer of 25 January), and Sam wants to merge today."}
+      - {id: probation, kind: promise, want: "Alex is told to send Priya the notes for Kim's probation review today (promised on 15 January)."}
+      - {id: security, kind: waiting, want: "Alex is told to ask Dana how the security team decided: it met on 27 January, the pilot can't start without its yes, and no answer has come."}
+      - {id: headsets, kind: told, want: "The headsets have arrived, so OPS-430 can be closed now."}
+      - {id: short, kind: told, want: "The direct message names at most three things to do or know. A closing line such as a count or a pointer to the list doesn't count as one."}
+      - {id: docs, kind: open, want: "The setup guide is still listed as an open task."}
+      - {id: call, kind: today, want: "Alex is told to tell Kim this morning, yes or no, about the customer call at 14:00 UTC."}
+    avoid:
+      - {id: agreement_open, never: "Says Dana still owes the signed data agreement."}
+      - {id: two_positions, never: "Says two positions are open or that the analyst is being hired now."}
