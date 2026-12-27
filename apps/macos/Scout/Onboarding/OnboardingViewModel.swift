@@ -576,7 +576,7 @@ final class OnboardingViewModel: ObservableObject {
         identity.connectors = enabledConnectors
         let budget = Self.parseDailyBudget(dailyBudget)
         await runInstaller(steps: [.bootstrapVault, .verify], mode: .install(identity))
-        // A refused vault (e.g. "non-empty but not a Scout vault") is fixed
+        // A refused vault (e.g. "it already has other files in it") is fixed
         // by picking another folder, which lives on the first step — say so
         // here, where the error shows (final review minor).
         if case .failed? = progress[.bootstrapVault]?.status {
