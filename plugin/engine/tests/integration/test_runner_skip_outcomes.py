@@ -204,7 +204,7 @@ def test_a_skip_reason_that_isnt_a_known_code_is_not_recorded(vault: Path, runne
 def test_a_budget_check_that_crashed_is_not_a_budget_skip_without_a_reason(vault: Path, runner: str, said: str) -> None:
     """A check that crashed, or found no scoutctl, exits 1 like one that says the budget is spent. The run was
     skipped as if a cap was reached: never tried again, and nothing said why."""
-    _script(vault / "scripts" / "budget-check.sh", f"#!/bin/bash\necho '{said}' >&2\nexit 1\n")
+    _script(vault / "scout" / "scripts" / "budget-check.sh", f"#!/bin/bash\necho '{said}' >&2\nexit 1\n")
 
     assert _run(vault, runner, SCOUT_FORCE_MODE=SLOT).returncode == 0
 
@@ -270,7 +270,7 @@ def test_a_config_that_isnt_valid_utf8_does_not_skip_the_run(vault: Path, runner
         f'#!/bin/bash\n[ "${{1:-}}" = budget ] && [ "${{2:-}}" = check ] && exec "{sys.executable}" -m scout.cli "$@"\n'
         "exit 0\n",
     )
-    _render(TEMPLATES / "scripts" / "budget-check.sh.tmpl", vault / "scripts" / "budget-check.sh", vault)
+    _render(TEMPLATES / "scripts" / "budget-check.sh.tmpl", vault / "scout" / "scripts" / "budget-check.sh", vault)
 
     result = _run(vault, runner, SCOUT_FORCE_MODE=SLOT)
 

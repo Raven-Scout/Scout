@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from scout import __version__, run_start, run_steps
+from scout import __version__, layout, run_start, run_steps
 from tests._gate_probe import runner_state_env
 
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/plugin
@@ -209,7 +209,7 @@ def test_the_start_order(tmp_path: Path, name: str, slot: str) -> None:
     and the session."""
     rig = Rig(tmp_path, name)
     brain = f"# {name}: the brain\n".encode()
-    (rig.vault / run_start.BRAIN_FILES[_kind(name)]).write_bytes(brain)
+    (rig.vault / layout.brain_path(run_start.BRAIN_FILES[_kind(name)].removesuffix(".md"))).write_bytes(brain)
 
     result = rig.run(slot, SCOUT_BRAIN_SHA256="0" * 64, SCOUT_BRAIN_BYTES="1")  # inherited from another run: dropped
 

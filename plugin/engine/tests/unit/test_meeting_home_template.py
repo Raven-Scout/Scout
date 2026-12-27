@@ -11,10 +11,12 @@ import yaml
 from scout.scripts.bootstrap import BootstrapConfig, _assemble, install, upgrade
 
 PLUGIN = Path(__file__).resolve().parents[3]
-TEMPLATE = "docs/meeting-home-template.md"
+TEMPLATE = "scout/meeting-home-template.md"
+TEMPLATE_SOURCE = "templates/docs/meeting-home-template.md.tmpl"
 INDEX = "knowledge-base/knowledge-base.md"
-LIST = "meetings/meetings.md"
-LIST_LINK = "[[meetings/meetings]]"
+LIST = "knowledge-base/meetings.md"
+LIST_LINK = "[[meetings]]"
+HOME = "knowledge-base/work/meetings/platform-sync/platform-sync.md"
 
 
 def _cfg(vault: Path) -> BootstrapConfig:
@@ -62,10 +64,10 @@ def test_setup_seeds_a_template_with_every_part_the_phases_use(vault: Path) -> N
 def test_a_briefing_copies_the_template_and_lists_the_meeting(tmp_path: Path) -> None:
     text = _assemble(_cfg(tmp_path / "Scout"), "SKILL")
     step = text[text.index("### Step 3: Handle untracked meetings") : text.index("### Step 4: Update action items")]
-    for named in (TEMPLATE, "`meetings/<slug>/<slug>.md`", "[new - needs review]", LIST):
+    for named in (TEMPLATE, "`knowledge-base/<space>/meetings/<slug>/<slug>.md`", "[new - needs review]", LIST):
         assert named in step
     # What the later steps read and write by name is in the template.
-    block = _block((PLUGIN / "templates" / f"{TEMPLATE}.tmpl").read_text(encoding="utf-8"))
+    block = _block((PLUGIN / TEMPLATE_SOURCE).read_text(encoding="utf-8"))
     for part in ("calendar_match", "## Next Session Notes", "Running Themes", "Key Decisions"):
         assert part in text and part in block
 
@@ -87,8 +89,8 @@ def test_an_upgrade_adds_the_template_and_leaves_the_owners_files_alone(vault: P
     (vault / TEMPLATE).unlink()
     mine = {
         INDEX: "# My index\n\n- [[people]]\n- [[projects]]\n",
-        LIST: "# Meetings\n\n| Meeting |\n|---|\n| [[platform-sync/platform-sync]] |\n",
-        "meetings/platform-sync/platform-sync.md": "# Platform sync\n\nMy own layout.\n",
+        LIST: "# Meetings\n\n| Meeting |\n|---|\n| [[work/meetings/platform-sync/platform-sync]] |\n",
+        HOME: "# Platform sync\n\nMy own layout.\n",
     }
     for rel, text in mine.items():
         (vault / rel).parent.mkdir(parents=True, exist_ok=True)

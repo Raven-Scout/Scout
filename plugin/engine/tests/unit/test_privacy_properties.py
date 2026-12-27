@@ -445,11 +445,16 @@ def _fits(scope: Any, ceiling: str) -> bool:
     return ceiling == "people" and scope != "org" and all(p.startswith("person:") for p in scope)
 
 
+# The engine's ceilings with no overlay: privacy.yaml's entries, and the same ones for each default space's folders
+# (layout v2, spec 2026-11-26 §7.2).
+_ENGINE_CEILINGS = policy_from_overlay(None).federation_ceilings
+
+
 def _engine_ceiling(rel: str, kind: Any) -> str:
     kind = kind.strip().lower() if isinstance(kind, str) else None
-    for rule in _ENGINE["federation_ceilings"]:
-        if glob_match(rule["glob"], rel) and ("kinds" not in rule or kind in rule["kinds"]):
-            return str(rule["ceiling"])
+    for rule in _ENGINE_CEILINGS:
+        if glob_match(rule.glob, rel) and rule.takes(kind):
+            return str(rule.ceiling)
     return "none"
 
 

@@ -106,7 +106,7 @@ NETWORK_RETRY_PATTERN = (
     r"socket connection was closed unexpectedly"
     r"|Unable to connect to API \([A-Za-z]+\)"
     r"|Can.t reach the API server|Stream idle timeout|Connection closed mid-response|went to sleep mid-response"
-    r"|^API Error: 5[0-9][0-9] "
+    r"|^API Error: 5([013-9][0-9]|2[0-8]) "
     r"|^(API )?Error: .{0,200}(\bETIMEDOUT\b|socket hang up)"
 )
 # Named for the ledger only, never retried on: words that say what kind of failure it was, in any own line.

@@ -635,7 +635,7 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
 
 def _refusing_wrapper(scout_dir: Path, *, says: str, exit_code: int = 3) -> None:
     """A wrapper whose session step wrote *says* to the run log and exited *exit_code*."""
-    stub = scout_dir / "scripts" / "claude-with-retry.sh"
+    stub = scout_dir / layout.script_path("claude-with-retry.sh")
     stub.write_text(f"#!/bin/bash\nprintf '%s\\n' {shlex.quote(says)} >> \"$1\"\nexit {exit_code}\n", encoding="utf-8")
     stub.chmod(0o755)
 

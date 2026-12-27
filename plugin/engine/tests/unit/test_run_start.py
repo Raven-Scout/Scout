@@ -21,7 +21,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from scout import __version__, claude_auth, health, run_login_refresh, run_start, run_steps
+from scout import __version__, claude_auth, health, layout, run_login_refresh, run_start, run_steps
 from scout.cli import app
 from tests._waits import has_text, wait_until
 
@@ -774,11 +774,29 @@ def test_prepare_stamps_the_brain_the_session_is_given(tmp_path: Path, runner: s
     ]
 
 
+def test_a_layout_v2_vault_stamps_the_brain_in_scout_brain(tmp_path: Path) -> None:
+    (tmp_path / ".scout-logs").mkdir()
+    brain = tmp_path / layout.brain_path("SKILL")
+    brain.parent.mkdir(parents=True)
+    brain.write_bytes(b"# the brain\n")
+    (tmp_path / "SKILL.md").write_text("an old copy at the root\n", encoding="utf-8")
+    got = run_start.prepare(
+        tmp_path,
+        runner="scout",
+        mode="m",
+        runtime="claude-code",
+        claude_bin="c",
+        sign_in=lambda **_kw: ("ok", "fine"),
+        hooks=lambda _vault, **_kw: [],
+    )
+    assert f"brain_sha256={hashlib.sha256(b'# the brain' + bytes([10])).hexdigest()}" in got.lines()
+
+
 def test_every_runner_has_a_brain_file_its_prompt_names() -> None:
     assert set(run_start.BRAIN_FILES) == set(run_start.RUNNER_HOOKS)
     for runner, name in run_start.BRAIN_FILES.items():
         text = (TEMPLATES / f"run-{runner}.sh.tmpl").read_text(encoding="utf-8")
-        assert f"Read {{{{SCOUT_DIR}}}}/{name} in full" in text
+        assert f"Read {{{{SCOUT_DIR}}}}/{layout.brain_path(name.removesuffix('.md'))} in full" in text
 
 
 @pytest.mark.parametrize("kind", ["missing", "link", "folder", "fifo", "too big"])

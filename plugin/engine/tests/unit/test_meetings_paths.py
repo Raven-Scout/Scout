@@ -1,8 +1,8 @@
 """Every meetings path a prompt names is one setup creates (#169).
 
-Setup seeds the list of tracked meetings, and runs keep each series' folder beside it. meeting-prep.md
-once read the list from ``knowledge-base/meetings/``, which nothing creates, while every other prompt used
-``meetings/``: a briefing found no list, so it could miss the tracked meetings.
+Setup seeds the list of tracked meetings, and runs keep each series' folder in its space (layout v2).
+meeting-prep.md once read the list from ``knowledge-base/meetings/``, which nothing creates, while every
+other prompt used ``meetings/``: a briefing found no list, so it could miss the tracked meetings.
 """
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ PLUGIN = Path(__file__).resolve().parents[3]
 
 # Where meetings live: the list setup seeds first, then each folder a series' files go in. ``<name>``
 # stands for any one path segment. A layout change edits this constant and nothing else here.
-MEETINGS = ("meetings/meetings.md", "meetings/<slug>/")
+# The third is the same folder as a wikilink writes it, from the knowledge base's root.
+MEETINGS = ("knowledge-base/meetings.md", "knowledge-base/<space>/meetings/<slug>/", "<space>/meetings/<slug>/")
 
 REGISTRY_TEMPLATE = "templates/meetings/meetings.md.tmpl"
 PROMPT_DIRS = ("phases", "skills", "templates", "commands")
@@ -37,10 +38,12 @@ def _pattern(known: str) -> str:
 def wrong_paths(text: str) -> list[str]:
     """The meetings paths in ``text`` that are neither the seeded list nor in a series' folder.
 
-    A bare ``meetings.md`` names no folder, so it is not judged.
+    A bare ``meetings.md`` or ``[[meetings]]`` names no folder, so it is not judged. Nor is a glob over every
+    space's sessions (``knowledge-base/*/meetings/...``) or the plugin's own ``templates/meetings/``.
     """
     paths = [m.group().rstrip(".") for m in _PATH.finditer(text)]
     named = [p for p in paths if "/meetings/" in f"/{p}" or p.endswith("/meetings.md")]
+    named = [p for p in named if not p.startswith(("knowledge-base/*/meetings/", "templates/meetings/"))]
     return [p for p in named if not any(re.fullmatch(_pattern(known), p) for known in MEETINGS)]
 
 
@@ -69,7 +72,7 @@ def test_the_scan_tells_a_known_path_from_a_misplaced_one(known: str) -> None:
     assert wrong_paths(f"Run `scripts/scoutctl kb read elsewhere/{path}`.") == [f"elsewhere/{path}"]
 
 
-def test_the_scan_reads_a_link_to_the_list_as_the_list() -> None:
-    link = MEETINGS[0].removesuffix(".md")
-    assert wrong_paths(f"See [[{link}]].") == []
-    assert wrong_paths(f"See [[elsewhere/{link}]].") == [f"elsewhere/{link}"]
+def test_the_scan_reads_a_link_into_a_space_and_refuses_the_old_folder() -> None:
+    assert wrong_paths("See [[meetings]] and [[work/meetings/platform-sync/platform-sync]].") == []
+    assert wrong_paths("See [[meetings/meetings]].") == ["meetings/meetings"]
+    assert wrong_paths("See [[meetings/platform-sync/platform-sync]].") == ["meetings/platform-sync/platform-sync"]

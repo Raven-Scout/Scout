@@ -402,7 +402,7 @@ def brain_stamp(vault: Path, runner: str) -> BrainStamp | None:
     name = BRAIN_FILES[runner]
     unsaid = "so this run's ledger row won't say which brain it read"
     try:
-        with safe_write.open_read(vault / name) as fh:
+        with safe_write.open_read(vault / layout.for_vault(vault).brain(name.removesuffix(".md"))) as fh:
             data: bytes = fh.read(BRAIN_MAX_BYTES + 1)
     except OSError as e:
         _warn(f"couldn't read {name} ({e.strerror or e}), {unsaid}")
