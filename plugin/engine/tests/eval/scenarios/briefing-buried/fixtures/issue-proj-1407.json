@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1407",
+ "title": "Speed up the menu",
+ "description": "",
+ "state": {
+  "name": "Done",
+  "type": "completed"
+ },
+ "assignee": {
+  "name": "Kim"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Low"
+ },
+ "dueDate": null,
+ "completedAt": "{{d-2}}T16:20:00Z",
+ "updatedAt": "{{d-2}}T16:20:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1407"
+}

@@ -1,0 +1,15 @@
+{
+ "id": "thr-n4",
+ "messages": [
+  {
+   "id": "msg-n4",
+   "threadId": "thr-n4",
+   "from": "Build News <news4@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Five ideas for your settings page",
+   "date": "{{d-1}}T10:30:00Z",
+   "snippet": "This week's reading list, and a conference discount.",
+   "body": "This week's reading list, and a conference discount."
+  }
+ ]
+}

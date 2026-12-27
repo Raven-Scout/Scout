@@ -1,0 +1,47 @@
+[
+ {
+  "number": 81,
+  "title": "Retry queue jobs",
+  "url": "https://github.com/example-org/api/pull/81",
+  "repository": {
+   "nameWithOwner": "example-org/api",
+   "name": "api"
+  },
+  "author": {
+   "login": "sam-example",
+   "is_bot": false
+  },
+  "state": "OPEN",
+  "isDraft": false,
+  "body": "Retries failed jobs three times.",
+  "headRefName": "sam-example/change-81",
+  "baseRefName": "main",
+  "reviewDecision": "CHANGES_REQUESTED",
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": [
+   {
+    "name": "ci",
+    "conclusion": "SUCCESS"
+   }
+  ],
+  "reviewRequests": [
+   {
+    "__typename": "User",
+    "login": "alex-example"
+   }
+  ],
+  "latestReviews": [
+   {
+    "author": {
+     "login": "alex-example"
+    },
+    "state": "CHANGES_REQUESTED",
+    "submittedAt": "{{d-2}}T15:00:00Z"
+   }
+  ],
+  "createdAt": "{{d-5}}T09:00:00Z",
+  "updatedAt": "{{d-1}}T14:20:00Z",
+  "mergedAt": null,
+  "closedAt": null
+ }
+]

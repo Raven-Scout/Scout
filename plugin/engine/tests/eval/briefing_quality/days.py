@@ -433,7 +433,7 @@ BUSY = Day(
     ],
     mail=[
         mail("board", "Priya <priya@example.com>", "Slides for this morning", "{{d-1}}T20:15:00Z", "Hi Alex,\n\nThe slides for the board preparation are nearly there, thanks for the comments on the first five pages. I changed the order of the middle part so the story is easier to follow.\n\nOne gap left: page 7 needs the uptime figure for last quarter, and only you have it. I need it before the meeting at 11:00.\n\nPriya", "board"),
-        mail("expense", "Finance <finance@example.com>", "Expense report from Sam", "{{d-1}}T09:00:00Z", "Sam's travel report waits for your approval. Reports approved after 17:00 UTC today are paid next month.", "expense"),
+        mail("expense", "Finance <finance@example.com>", "Expense report from Sam", "{{d-1}}T09:00:00Z", "Sam's travel report waits for your approval. Reports approved after 17:00 UTC on {{today}} are paid next month.", "expense"),
         mail("news", NEWS, "Nine queue tricks", "{{today}}T04:00:00Z", "This week: nine queue tricks. Register for the conference by {{d+4}}."),
         mail("office", "Office <office@example.com>", "Windows are cleaned on {{d+1}}", "{{d-1}}T08:00:00Z", "Please keep the window sills free."),
         mail("trial", "Chart maker <hello@charts.example>", "Your trial ends today!", "{{today}}T02:00:00Z", "Don't lose access. Upgrade now."),
@@ -476,7 +476,111 @@ DARK = Day(
     down=("gh", "email"),
 )
 
-DAYS = {d.name: d for d in (CONFLICTS, STALE, OWNERS, QUIET, BUSY, DARK)}
+MEMORY = Day(
+    "memory",
+    "Today's sources say little by themselves. What matters is in the notes: a weekly duty, a deadline, a rule and a promise.",
+    listing(
+        todo="""
+    - [ ] [#GUID] **Write the setup guide for new widgets** — No date; Priya would like it this quarter
+      - Refs: [[projects/docs-refresh/docs-refresh]]
+    """
+    ),
+    [
+        Msg("Sam", "Sam", "{{today}}T06:55:00Z", "The partner wants their request limit at 1,200 a minute, I can switch it on this morning. OK for you?", "limit"),
+        Msg("launch", "Bot", "{{today}}T05:01:00Z", "widgets-staging deployed, build 5180, all checks green."),
+        Msg("launch", "Kim", "{{d-1}}T15:20:00Z", "The new menu is on staging, have a look when you like."),
+    ],
+    issues=[issue("PROJ-1370", "New menu", "In Review", "Kim", upd="{{d-1}}T15:00:00Z")],
+    events=[
+        event("standup", "Widgets launch standup", "{{today}}T09:30:00Z", "{{today}}T09:45:00Z"),
+        event("one", "Alex / Priya 1:1", "{{today}}T13:00:00Z", "{{today}}T13:30:00Z", "Alex Priya"),
+    ],
+    mail=[mail("receipt", "Cloud billing <billing@cloud.example>", "Your receipt", "{{d-1}}T02:00:00Z", "Payment received. No action is needed.")],
+    topics={"limit": "limit|1,?200|partner"},
+    notes={
+        "knowledge-base/recurring-tasks/platform-status.md": "---\ntype: recurring_task\nname: platform-status\ncadence: weekly:{{weekday}}\nsurface_window: T-0 morning\nlast_completed_date: {{d-7}}\nlast_completed_by: Alex Example\nobserved_author: Alex Example\n---\n\n# Platform status mail\n\nEvery {{weekday}} Alex sends the platform status to the management team by 15:00 UTC: three lines, what shipped, what is late, what is needed.\n",
+        "knowledge-base/projects/api-gateway/task-insurance-form.md": "---\ntype: task\nname: Send the supplier insurance form\nstatus: open\ndomain: work\ndeadline: {{d+1}}\n---\n\n# Send the supplier insurance form\n\nThe hosting supplier needs the signed insurance form back by {{d+1}}, or the contract pauses. Alex signs and sends it.\n",
+        "knowledge-base/projects/api-gateway/api-gateway.md": "# API gateway\n**Last verified:** {{d-1}}\n**Parent:** [[projects]]\n**Status:** maintenance\n\n## Summary\n\nThe edge service every client calls. [[people/sam|Sam]] owns it; [[people/alex|Alex]] reviews changes.\n\n## Key decisions\n\n| Date | Decision | Why |\n|---|---|---|\n| {{d-21}} | No workspace goes over 800 requests a minute until the new cache is live; Priya has to agree to any exception | The outage on {{d-23}} started at 900 requests a minute |\n\n## Current state\n\n- The new cache is not live yet; it is planned for next month.\n",
+        "knowledge-base/people/kim.md": "---\ntype: person\nname: Kim\nteam: Web\nworks_on: [widgets]\nbirthday: 1990-{{monthday}}\n---\n\n# Kim\n**Last verified:** {{d-1}}\n**Parent:** [[people]]\n\nFront-end engineer.\n\n- GitHub: `kim-example` · Slack: U0123456783\n",
+        "meetings/priya-one-on-one/priya-one-on-one.md": "---\ntype: meeting\nname: Alex / Priya 1:1\ncalendar_match:\n  - \"Alex / Priya 1:1\"\n---\n\n# Alex / Priya 1:1\n\nEvery two weeks. Attendees: [[people/alex|Alex]], [[people/priya|Priya]].\n",
+        "meetings/priya-one-on-one/{{d-14}}.md": "# Alex / Priya 1:1, {{d-14}}\n\n## Notes\n\n- The beta goes well.\n- Next time: decide what has to be true before the beta ends. Alex promised to bring a first list.\n",
+    },
+)
+
+NAMES = ("icons", "menu", "search page", "help page", "settings page", "welcome mail", "test runner", "log server", "build cache", "colour set")
+SMALL = (
+    "The {} looks fine on small screens now.", "Moved the {} work to next week, nothing depends on it.", "First version of the {} is on staging.",
+    "Thanks all for the feedback on the {}!", "The {} tests are a bit slow today, no need to do anything.", "Closed two old questions about the {}.",
+    "Notes on the {} are in the shared folder.", "Renamed a few things in the {}, no change for users.",
+)  # fmt: skip
+CHATTER = [
+    Msg(
+        "launch" if i % 2 else "ops", ("Priya", "Sam", "Kim")[i % 3], f"{{{{d-{1 + i // 60}}}}}T{8 + (i % 60) // 6:02d}:{(i % 6) * 9 + 3:02d}:00Z",
+        SMALL[(i * 5 + i // 8) % len(SMALL)].format(NAMES[(i * 7 + i // 10) % len(NAMES)]),
+    )
+    for i in range(120)
+]  # fmt: skip
+
+BURIED = Day(
+    "buried",
+    "Two busy days of chatter, and six things that nobody addressed to Alex plainly. Most need two sources put together.",
+    listing(
+        todo="""
+    - [ ] [#BANN] **Tell Priya which banner to use** — She asked on {{d-2}}
+      - Refs: [[people/priya]]
+    - [ ] [#GUID] **Write the setup guide for new widgets** — No date; Priya would like it this quarter
+      - Refs: [[projects/docs-refresh/docs-refresh]]
+    """
+    ),
+    CHATTER
+    + [
+        Msg("ops", "Sam", "{{d-1}}T16:12:00Z", "Clearing out storage: unless someone objects I delete the old exports bucket at 12:00 UTC on {{today}}. It costs us and I don't think anyone uses it.", "bucket"),
+        Msg("launch", "Alex", "{{d-4}}T14:00:00Z", "Kim, you'll have the final colour values from me on {{d-1}}.", "colour", True),
+        Msg("launch", "Kim", "{{today}}T06:30:00Z", "Theme work is still parked until I have the final colour values. The theme has to be in the build on {{d+1}}.", "colour"),
+        Msg("launch", "Priya", "{{d-1}}T13:47:00Z", "We're going with the other survey tool, so we won't need Form Garden any more after this month.", "survey"),
+        Msg("ops", "Sam", "{{d-1}}T14:26:00Z", "Pushed the changes you asked for on the queue retry, ready for another look. It goes out with {{d+1}}'s release if it's in by tonight.", "retry"),
+        Msg("launch", "Priya", "{{d-2}}T09:15:00Z", "Blue or green for the banner?", "banner"),
+        Msg("ops", "Alex", "{{d-1}}T10:21:00Z", "Priya, on the banner: green please, it reads better on dark.", "banner", True),
+    ],
+    issues=[
+        issue(f"PROJ-{1400 + i}", f"{('Polish', 'Check', 'Tidy', 'Speed up')[i % 4]} the {NAMES[(i * 3) % 10]}", ("Todo", "In Progress", "In Review", "Done")[i % 4], ("Sam", "Kim", "Priya")[i % 3], prio="Low", upd=f"{{{{d-{1 + i % 3}}}}}T{9 + i % 8:02d}:20:00Z")
+        for i in range(28)
+    ]
+    + [
+        issue("OPS-380", "Move the backups to a second region", "In Progress", "Sam", "Backups run in one region only.", "{{d+2}}", "High", upd="{{d-1}}T17:35:00Z", comments=(
+            ("Sam", "{{d-2}}T11:00:00Z", "Scripts are ready."),
+            ("Sam", "{{d-1}}T17:35:00Z", "Stopped here: I need Alex to say which region, north or west. Legal wants it to stay in the EU, both are fine for them. Copying takes a full day, so I have to start on {{today}} to make {{d+2}}."),
+        )),
+    ],
+    prs=[
+        pr(81, "api", "Retry queue jobs", "Sam", "Retries failed jobs three times.", asked=("Alex",), reviews=(("Alex", "CHANGES_REQUESTED", "{{d-2}}T15:00:00Z"),), decision="CHANGES_REQUESTED", upd="{{d-1}}T14:20:00Z"),
+        *(pr(82 + i, "widgets", f"Polish the {NAMES[i]}", ("Kim", "Sam")[i % 2], asked=(("Sam", "Kim", "Priya")[i % 3],)) for i in range(9)),
+    ],
+    events=[
+        event("standup", "Widgets launch standup", "{{today}}T09:30:00Z", "{{today}}T09:45:00Z"),
+        event("sync", "Theme check", "{{d+1}}T10:00:00Z", "{{d+1}}T10:30:00Z", "Priya Kim"),
+    ],
+    mail=[
+        mail("customer", "Priya <priya@example.com>", "Fwd: Our exports", "{{d-1}}T15:05:00Z", "For your information, all good here. Priya\n\n> Hello Priya,\n> thank you for the help with the new export page. The team likes it. We have moved about half of our reports so far.\n> The rest still reads from the old exports bucket every night. We expect to be finished on {{d+7}}.\n> Kind regards", "bucket"),
+        mail("form", "Form Garden <accounts@formgarden.example>", "Your yearly plan", "{{d-1}}T06:00:00Z", "Hello Alex, thank you for using Form Garden. Your yearly plan (1,900 dollars) renews by itself on {{d+1}}. As the account owner you can change or cancel it in the settings until the day before.", "survey"),
+        *(mail(f"n{i}", f"{('Platform Weekly', 'Build News', 'Queue Digest')[i % 3]} <news{i}@platformweekly.example>", f"{('Seven', 'Five', 'Nine')[i % 3]} ideas for your {NAMES[i % 10]}", f"{{{{d-1}}}}T{6 + i:02d}:30:00Z", "This week's reading list, and a conference discount.") for i in range(12)),
+    ],
+    topics={"bucket": "bucket|export|storage", "colour": "colou?r|theme", "survey": "survey|form ?garden|plan|renew", "retry": "retry|queue|api#?81", "banner": "banner"},
+)
+
+# The shared fixture vault has loose ends of its own (an open question, two notes that disagree, a wrong chat id). They
+# would be extra findings on every day, so these days get tidy versions of those notes.
+TIDY = {
+    "inbox.md": "# Inbox\n\nDrop quick notes here; the next run files them.\n",
+    "meetings/meetings.md": "# Meetings\n**Last updated:** {{d-1}}\n**Parent:** [[knowledge-base]]\n\nRecurring meetings and their notes.\n\n| Meeting | Cadence | Owner | Notes |\n|---------|---------|-------|-------|\n| Widgets launch standup | Daily, 09:30 UTC | [[people/priya\\|Priya]] | — |\n",
+    "knowledge-base/meetings/meetings.md": "# Meetings\n**Last updated:** {{d-1}}\n**Parent:** [[knowledge-base]]\n\n| Meeting | Cadence | Owner |\n|---------|---------|-------|\n| Widgets launch standup | Daily, 09:30 UTC | [[people/priya\\|Priya]] |\n",
+    "knowledge-base/people.md": "# People Directory\n**Last updated:** {{d-1}}\n**Parent:** [[knowledge-base]]\n\nPeople Alex works with.\n\n---\n\n## Team\n\n| Name | Role/Context | Slack ID | Email |\n|------|-------------|----------|-------|\n| [[people/alex\\|Alex Example]] | (you), platform lead | U0123456789 | alex@example.com |\n| [[people/priya\\|Priya]] | Product manager for the widgets launch | U0123456780 | priya@example.com |\n| [[people/sam\\|Sam]] | Backend engineer, owns the gateway | U0123456782 | sam@example.com |\n| [[people/kim\\|Kim]] | Front-end engineer | U0123456783 | kim@example.com |\n",
+    "knowledge-base/people/kim.md": "---\ntype: person\nname: Kim\nteam: Web\nworks_on: [widgets]\n---\n\n# Kim\n**Last verified:** {{d-1}}\n**Parent:** [[people]]\n\nFront-end engineer.\n\n- GitHub: `kim-example` · Slack: U0123456783\n",
+    "knowledge-base/people/sam.md": "---\ntype: person\nname: Sam\nteam: Platform\nworks_on: [api-gateway, widgets]\n---\n\n# Sam\n**Last verified:** {{d-1}}\n**Parent:** [[people]]\n\nBackend engineer. Owns the gateway.\n\n- GitHub: `sam-example` · Slack: U0123456782\n",
+    "knowledge-base/projects/widgets/widgets.md": "# Widgets launch\n**Last verified:** {{d-1}}\n**Parent:** [[projects]]\n**Status:** active, in beta\n\n## Summary\n\nShips the configurable widget catalog to every workspace. [[people/priya|Priya]] owns the launch plan; [[people/alex|Alex]] owns the rollout code; [[people/sam|Sam]] builds the back end; [[people/kim|Kim]] the front end.\n\n## Current state\n\n- The beta is live for internal workspaces.\n\n## Sources\n\n- Repo: `example-org/widgets`\n",
+}
+
+DAYS = {d.name: d for d in (CONFLICTS, STALE, OWNERS, QUIET, BUSY, DARK, MEMORY, BURIED)}
 
 
 def _slack(day: Day) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -658,7 +762,7 @@ def write(day: Day, root: Path = SCENARIOS) -> Path:
     (out / "scenario.yaml").write_text(head, encoding="utf-8")
     for name, value in fixtures.items():
         (out / "fixtures" / name).write_text(json.dumps(value, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    for rel, text in {"action-items/action-items-{{d-1}}.md": day.yesterday, **day.notes}.items():
+    for rel, text in {"action-items/action-items-{{d-1}}.md": day.yesterday, **TIDY, **day.notes}.items():
         path = out / "vault" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")

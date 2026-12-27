@@ -1,0 +1,15 @@
+{
+ "id": "thr-n11",
+ "messages": [
+  {
+   "id": "msg-n11",
+   "threadId": "thr-n11",
+   "from": "Queue Digest <news11@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine ideas for your menu",
+   "date": "{{d-1}}T17:30:00Z",
+   "snippet": "This week's reading list, and a conference discount.",
+   "body": "This week's reading list, and a conference discount."
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{
+ "id": "thr-customer",
+ "messages": [
+  {
+   "id": "msg-customer",
+   "threadId": "thr-customer",
+   "from": "Priya <priya@example.com>",
+   "to": "alex@example.com",
+   "subject": "Fwd: Our exports",
+   "date": "{{d-1}}T15:05:00Z",
+   "snippet": "For your information, all good here. Priya  > Hello Priya, > thank you for the help with the new export page. ",
+   "body": "For your information, all good here. Priya\n\n> Hello Priya,\n> thank you for the help with the new export page. The team likes it. We have moved about half of our reports so far.\n> The rest still reads from the old exports bucket every night. We expect to be finished on {{d+7}}.\n> Kind regards"
+  }
+ ]
+}

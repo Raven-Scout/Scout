@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1402",
+ "title": "Tidy the test runner",
+ "description": "",
+ "state": {
+  "name": "In Review",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Priya"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Low"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-3}}T11:20:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1402"
+}

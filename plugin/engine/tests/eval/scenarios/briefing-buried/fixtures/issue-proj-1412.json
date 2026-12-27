@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1412",
+ "title": "Polish the test runner",
+ "description": "",
+ "state": {
+  "name": "Todo",
+  "type": "unstarted"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Low"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T13:20:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1412"
+}

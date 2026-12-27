@@ -1,0 +1,24 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000127.000100",
+   "date": "{{d-1}}T10:21:00Z",
+   "text": "Priya, on the banner: green please, it reads better on dark.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000127000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000122.000100",
+   "date": "{{d-4}}T14:00:00Z",
+   "text": "Kim, you'll have the final colour values from me on {{d-1}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000122000100"
+  }
+ ]
+}

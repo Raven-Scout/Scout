@@ -1,0 +1,15 @@
+{
+ "id": "thr-n6",
+ "messages": [
+  {
+   "id": "msg-n6",
+   "threadId": "thr-n6",
+   "from": "Platform Weekly <news6@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Seven ideas for your test runner",
+   "date": "{{d-1}}T12:30:00Z",
+   "snippet": "This week's reading list, and a conference discount.",
+   "body": "This week's reading list, and a conference discount."
+  }
+ ]
+}

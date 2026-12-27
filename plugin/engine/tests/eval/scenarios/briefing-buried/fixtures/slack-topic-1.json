@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000121.000100",
+   "date": "{{d-1}}T16:12:00Z",
+   "text": "Clearing out storage: unless someone objects I delete the old exports bucket at 12:00 UTC on {{today}}. It costs us and I don't think anyone uses it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000121000100"
+  }
+ ]
+}

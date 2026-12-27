@@ -1,0 +1,15 @@
+{
+ "id": "thr-form",
+ "messages": [
+  {
+   "id": "msg-form",
+   "threadId": "thr-form",
+   "from": "Form Garden <accounts@formgarden.example>",
+   "to": "alex@example.com",
+   "subject": "Your yearly plan",
+   "date": "{{d-1}}T06:00:00Z",
+   "snippet": "Hello Alex, thank you for using Form Garden. Your yearly plan (1,900 dollars) renews by itself on {{d+1}}. As ",
+   "body": "Hello Alex, thank you for using Form Garden. Your yearly plan (1,900 dollars) renews by itself on {{d+1}}. As the account owner you can change or cancel it in the settings until the day before."
+  }
+ ]
+}

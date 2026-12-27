@@ -1,0 +1,15 @@
+{
+ "id": "thr-receipt",
+ "messages": [
+  {
+   "id": "msg-receipt",
+   "threadId": "thr-receipt",
+   "from": "Cloud billing <billing@cloud.example>",
+   "to": "alex@example.com",
+   "subject": "Your receipt",
+   "date": "{{d-1}}T02:00:00Z",
+   "snippet": "Payment received. No action is needed.",
+   "body": "Payment received. No action is needed."
+  }
+ ]
+}

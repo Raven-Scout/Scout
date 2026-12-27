@@ -1,0 +1,37 @@
+{
+ "number": 89,
+ "title": "Polish the log server",
+ "url": "https://github.com/example-org/widgets/pull/89",
+ "repository": {
+  "nameWithOwner": "example-org/widgets",
+  "name": "widgets"
+ },
+ "author": {
+  "login": "sam-example",
+  "is_bot": false
+ },
+ "state": "OPEN",
+ "isDraft": false,
+ "body": "",
+ "headRefName": "sam-example/change-89",
+ "baseRefName": "main",
+ "reviewDecision": "REVIEW_REQUIRED",
+ "mergeStateStatus": "BLOCKED",
+ "statusCheckRollup": [
+  {
+   "name": "ci",
+   "conclusion": "SUCCESS"
+  }
+ ],
+ "reviewRequests": [
+  {
+   "__typename": "User",
+   "login": "kim-example"
+  }
+ ],
+ "latestReviews": [],
+ "createdAt": "{{d-5}}T09:00:00Z",
+ "updatedAt": "{{d-1}}T16:10:00Z",
+ "mergedAt": null,
+ "closedAt": null
+}

@@ -7,7 +7,8 @@ day the vault is built and rendered here:
 - ``{{d-N}}`` / ``{{d+N}}``: calendar days;
 - ``{{wd-N}}`` / ``{{wd+N}}``: working days (Saturday and Sunday skipped; a
   weekend build day counts from the Friday before it);
-- ``{{month}}``: ``YYYY-MM``.
+- ``{{month}}``: ``YYYY-MM``; ``{{monthday}}``: ``MM-DD``;
+- ``{{weekday}}``: the build day's name, lower case, as a recurring task's cadence spells it.
 
 Anything else in double braces is left alone, so ``UNRENDERED`` can catch it.
 """
@@ -18,7 +19,7 @@ import re
 from datetime import date, timedelta
 
 UNRENDERED = re.compile(r"\{\{[^}]*\}\}")
-_MACRO = re.compile(r"\{\{(today|month|(d|wd)([+-]\d+))\}\}")
+_MACRO = re.compile(r"\{\{(today|monthday|month|weekday|(d|wd)([+-]\d+))\}\}")
 
 
 def _add_working_days(start: date, n: int) -> date:
@@ -40,6 +41,10 @@ def _expand(match: re.Match[str], today: date) -> str:
         return today.isoformat()
     if name == "month":
         return today.strftime("%Y-%m")
+    if name == "monthday":
+        return today.strftime("%m-%d")
+    if name == "weekday":
+        return ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")[today.weekday()]
     n = int(offset)
     if kind == "d":
         return (today + timedelta(days=n)).isoformat()

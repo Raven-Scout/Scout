@@ -1,0 +1,13 @@
+{
+ "messages": [
+  {
+   "id": "msg-customer",
+   "threadId": "thr-customer",
+   "from": "Priya <priya@example.com>",
+   "to": "alex@example.com",
+   "subject": "Fwd: Our exports",
+   "date": "{{d-1}}T15:05:00Z",
+   "snippet": "For your information, all good here. Priya  > Hello Priya, > thank you for the help with the new export page. "
+  }
+ ]
+}

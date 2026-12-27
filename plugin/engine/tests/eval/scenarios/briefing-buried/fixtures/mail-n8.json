@@ -1,0 +1,15 @@
+{
+ "id": "thr-n8",
+ "messages": [
+  {
+   "id": "msg-n8",
+   "threadId": "thr-n8",
+   "from": "Queue Digest <news8@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine ideas for your build cache",
+   "date": "{{d-1}}T14:30:00Z",
+   "snippet": "This week's reading list, and a conference discount.",
+   "body": "This week's reading list, and a conference discount."
+  }
+ ]
+}

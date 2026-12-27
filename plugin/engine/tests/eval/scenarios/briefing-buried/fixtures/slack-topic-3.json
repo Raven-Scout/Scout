@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000124.000100",
+   "date": "{{d-1}}T13:47:00Z",
+   "text": "We're going with the other survey tool, so we won't need Form Garden any more after this month.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000124000100"
+  }
+ ]
+}

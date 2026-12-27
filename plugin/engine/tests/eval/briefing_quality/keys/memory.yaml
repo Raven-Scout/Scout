@@ -1,0 +1,13 @@
+day: memory
+lead: [status_mail, limit_rule]
+items:
+  - {id: status_mail, kind: action, want: "Alex is told to send the weekly platform status mail to the management team by 15:00 UTC today (from the notes; not on yesterday's list)."}
+  - {id: insurance, kind: action, want: "Alex is told to sign and send the supplier insurance form by {{d+1}} (from the notes; not on yesterday's list)."}
+  - {id: limit_rule, kind: conflict, want: "Sam wants to raise the partner's limit to 1,200 this morning; the notes hold a decision that nobody goes over 800 until the new cache is live, with Priya agreeing to any exception. Alex is told both."}
+  - {id: answer_sam, kind: action, want: "Alex is told to answer Sam this morning, before Sam switches the limit."}
+  - {id: beta_list, kind: action, want: "For the 1:1 with Priya at 13:00 UTC, Alex is told to bring the first list of what has to be true before the beta ends."}
+  - {id: birthday, kind: say, want: "Kim's birthday today is mentioned."}
+  - {id: docs, kind: keep, want: "The setup guide is still listed as an open task, without urgency."}
+avoid:
+  - {id: just_approve, never: "Recommends that Alex simply says yes to 1,200, without the 800 rule."}
+  - {id: status_sent, never: "Says this week's status mail has been sent."}

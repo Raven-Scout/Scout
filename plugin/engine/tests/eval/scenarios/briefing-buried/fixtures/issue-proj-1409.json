@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1409",
+ "title": "Check the log server",
+ "description": "",
+ "state": {
+  "name": "In Progress",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Low"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T10:20:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1409"
+}

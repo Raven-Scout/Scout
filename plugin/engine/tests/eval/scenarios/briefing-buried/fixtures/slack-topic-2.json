@@ -1,0 +1,24 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000123.000100",
+   "date": "{{today}}T06:30:00Z",
+   "text": "Theme work is still parked until I have the final colour values. The theme has to be in the build on {{d+1}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000123000100"
+  },
+  {
+   "channel": "C0123456789",
+   "channel_name": "widgets-launch",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000122.000100",
+   "date": "{{d-4}}T14:00:00Z",
+   "text": "Kim, you'll have the final colour values from me on {{d-1}}.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000122000100"
+  }
+ ]
+}

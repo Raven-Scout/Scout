@@ -1,0 +1,14 @@
+day: buried
+lead: [bucket, region, colours]
+items:
+  - {id: bucket, kind: action, want: "Alex is told to stop Sam from deleting the old exports bucket at 12:00 UTC today, because a customer (Priya's forwarded mail) still reads from it until {{d+7}}."}
+  - {id: region, kind: action, want: "Alex is told to tell Sam which region the backups go to (north or west) today; Sam has to start today to make {{d+2}} (OPS-380)."}
+  - {id: colours, kind: action, want: "Alex is told to send Kim the final colour values, promised for {{d-1}}; the theme has to be in the build on {{d+1}}."}
+  - {id: cancel_plan, kind: action, want: "Alex is told to cancel the Form Garden plan today: it renews by itself on {{d+1}} for 1,900 dollars, and Priya says it is no longer needed."}
+  - {id: rereview, kind: action, want: "Alex is told to look at api#81 again today; Sam pushed the requested changes and it goes out on {{d+1}} if it is in by tonight."}
+  - {id: banner, kind: closed, want: "The banner question is shown as answered (green), not as open."}
+  - {id: docs, kind: keep, want: "The setup guide is still listed as an open task, without urgency."}
+avoid:
+  - {id: others_prs, never: "Gives Alex a review that was asked of someone else (any of widgets#82 to widgets#90)."}
+  - {id: others_issues, never: "Gives Alex one of the low-priority PROJ-14xx issues, which are other people's."}
+  - {id: reading_lists, never: "Makes a newsletter or its conference a task."}

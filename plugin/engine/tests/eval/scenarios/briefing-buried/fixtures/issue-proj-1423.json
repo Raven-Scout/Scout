@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1423",
+ "title": "Speed up the colour set",
+ "description": "",
+ "state": {
+  "name": "Done",
+  "type": "completed"
+ },
+ "assignee": {
+  "name": "Priya"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Low"
+ },
+ "dueDate": null,
+ "completedAt": "{{d-3}}T16:20:00Z",
+ "updatedAt": "{{d-3}}T16:20:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1423"
+}

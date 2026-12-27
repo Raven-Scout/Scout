@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000125.000100",
+   "date": "{{d-1}}T14:26:00Z",
+   "text": "Pushed the changes you asked for on the queue retry, ready for another look. It goes out with {{d+1}}'s release if it's in by tonight.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000125000100"
+  }
+ ]
+}

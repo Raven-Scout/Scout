@@ -1,0 +1,14 @@
+{
+ "messages": [
+  {
+   "channel": "D0123456781",
+   "channel_name": "Sam",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000001.000100",
+   "date": "{{today}}T06:55:00Z",
+   "text": "The partner wants their request limit at 1,200 a minute, I can switch it on this morning. OK for you?",
+   "permalink": "https://acme-co.slack.com/archives/D0123456781/p1700000001000100"
+  }
+ ]
+}

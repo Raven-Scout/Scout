@@ -1,0 +1,23 @@
+{
+ "identifier": "OPS-380",
+ "title": "Move the backups to a second region",
+ "description": "Backups run in one region only.",
+ "state": {
+  "name": "In Progress",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Sam"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "High"
+ },
+ "dueDate": "{{d+2}}",
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T17:35:00Z",
+ "commentCount": 2,
+ "url": "https://linear.app/example-org/issue/OPS-380"
+}

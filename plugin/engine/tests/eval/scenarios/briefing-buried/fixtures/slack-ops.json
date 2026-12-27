@@ -1,0 +1,634 @@
+{
+ "messages": [
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000059.000100",
+   "date": "{{d-1}}T17:39:00Z",
+   "text": "Moved the menu work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000059000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000057.000100",
+   "date": "{{d-1}}T17:21:00Z",
+   "text": "Renamed a few things in the log server, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000057000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000055.000100",
+   "date": "{{d-1}}T17:03:00Z",
+   "text": "The help page tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000055000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000053.000100",
+   "date": "{{d-1}}T16:39:00Z",
+   "text": "First version of the colour set is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000053000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000051.000100",
+   "date": "{{d-1}}T16:21:00Z",
+   "text": "The welcome mail looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000051000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000121.000100",
+   "date": "{{d-1}}T16:12:00Z",
+   "text": "Clearing out storage: unless someone objects I delete the old exports bucket at 12:00 UTC on {{today}}. It costs us and I don't think anyone uses it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000121000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000049.000100",
+   "date": "{{d-1}}T16:03:00Z",
+   "text": "Notes on the icons are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000049000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000047.000100",
+   "date": "{{d-1}}T15:39:00Z",
+   "text": "Thanks all for the feedback on the test runner!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000047000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000045.000100",
+   "date": "{{d-1}}T15:21:00Z",
+   "text": "Moved the search page work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000045000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000043.000100",
+   "date": "{{d-1}}T15:03:00Z",
+   "text": "Renamed a few things in the build cache, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000043000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000041.000100",
+   "date": "{{d-1}}T14:39:00Z",
+   "text": "Closed two old questions about the settings page.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000041000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000125.000100",
+   "date": "{{d-1}}T14:26:00Z",
+   "text": "Pushed the changes you asked for on the queue retry, ready for another look. It goes out with {{d+1}}'s release if it's in by tonight.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000125000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000039.000100",
+   "date": "{{d-1}}T14:21:00Z",
+   "text": "First version of the colour set is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000039000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000037.000100",
+   "date": "{{d-1}}T14:03:00Z",
+   "text": "The welcome mail looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000037000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000035.000100",
+   "date": "{{d-1}}T13:39:00Z",
+   "text": "Notes on the menu are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000035000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000033.000100",
+   "date": "{{d-1}}T13:21:00Z",
+   "text": "The log server tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000033000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000031.000100",
+   "date": "{{d-1}}T13:03:00Z",
+   "text": "Moved the help page work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000031000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000029.000100",
+   "date": "{{d-1}}T12:39:00Z",
+   "text": "Renamed a few things in the build cache, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000029000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000027.000100",
+   "date": "{{d-1}}T12:21:00Z",
+   "text": "Closed two old questions about the settings page.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000027000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000025.000100",
+   "date": "{{d-1}}T12:03:00Z",
+   "text": "Thanks all for the feedback on the icons!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000025000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000023.000100",
+   "date": "{{d-1}}T11:39:00Z",
+   "text": "The test runner looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000023000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000021.000100",
+   "date": "{{d-1}}T11:21:00Z",
+   "text": "Notes on the search page are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000021000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000019.000100",
+   "date": "{{d-1}}T11:03:00Z",
+   "text": "The log server tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000019000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000017.000100",
+   "date": "{{d-1}}T10:39:00Z",
+   "text": "First version of the help page is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000017000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000015.000100",
+   "date": "{{d-1}}T10:21:00Z",
+   "text": "Renamed a few things in the colour set, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000015000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456789",
+   "user_name": "Alex Example",
+   "ts": "1700000127.000100",
+   "date": "{{d-1}}T10:21:00Z",
+   "text": "Priya, on the banner: green please, it reads better on dark.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000127000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000013.000100",
+   "date": "{{d-1}}T10:03:00Z",
+   "text": "Closed two old questions about the welcome mail.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000013000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000011.000100",
+   "date": "{{d-1}}T09:39:00Z",
+   "text": "Thanks all for the feedback on the menu!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000011000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000009.000100",
+   "date": "{{d-1}}T09:21:00Z",
+   "text": "Moved the test runner work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000009000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000007.000100",
+   "date": "{{d-1}}T09:03:00Z",
+   "text": "Notes on the search page are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000007000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000005.000100",
+   "date": "{{d-1}}T08:39:00Z",
+   "text": "The build cache tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000005000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000003.000100",
+   "date": "{{d-1}}T08:21:00Z",
+   "text": "First version of the settings page is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000003000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000001.000100",
+   "date": "{{d-1}}T08:03:00Z",
+   "text": "The icons looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000001000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000119.000100",
+   "date": "{{d-2}}T17:39:00Z",
+   "text": "The log server tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000119000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000117.000100",
+   "date": "{{d-2}}T17:21:00Z",
+   "text": "First version of the help page is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000117000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000115.000100",
+   "date": "{{d-2}}T17:03:00Z",
+   "text": "The colour set looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000115000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000113.000100",
+   "date": "{{d-2}}T16:39:00Z",
+   "text": "Notes on the welcome mail are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000113000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000111.000100",
+   "date": "{{d-2}}T16:21:00Z",
+   "text": "Thanks all for the feedback on the menu!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000111000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000109.000100",
+   "date": "{{d-2}}T16:03:00Z",
+   "text": "Moved the test runner work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000109000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000107.000100",
+   "date": "{{d-2}}T15:39:00Z",
+   "text": "Renamed a few things in the search page, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000107000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000105.000100",
+   "date": "{{d-2}}T15:21:00Z",
+   "text": "Closed two old questions about the build cache.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000105000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000103.000100",
+   "date": "{{d-2}}T15:03:00Z",
+   "text": "First version of the settings page is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000103000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000101.000100",
+   "date": "{{d-2}}T14:39:00Z",
+   "text": "The icons looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000101000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000099.000100",
+   "date": "{{d-2}}T14:21:00Z",
+   "text": "Notes on the welcome mail are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000099000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000097.000100",
+   "date": "{{d-2}}T14:03:00Z",
+   "text": "The menu tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000097000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000095.000100",
+   "date": "{{d-2}}T13:39:00Z",
+   "text": "Moved the log server work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000095000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000093.000100",
+   "date": "{{d-2}}T13:21:00Z",
+   "text": "Renamed a few things in the help page, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000093000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000091.000100",
+   "date": "{{d-2}}T13:03:00Z",
+   "text": "Closed two old questions about the colour set.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000091000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000089.000100",
+   "date": "{{d-2}}T12:39:00Z",
+   "text": "Thanks all for the feedback on the settings page!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000089000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000087.000100",
+   "date": "{{d-2}}T12:21:00Z",
+   "text": "The icons looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000087000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000085.000100",
+   "date": "{{d-2}}T12:03:00Z",
+   "text": "Notes on the test runner are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000085000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000083.000100",
+   "date": "{{d-2}}T11:39:00Z",
+   "text": "The search page tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000083000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000081.000100",
+   "date": "{{d-2}}T11:21:00Z",
+   "text": "First version of the build cache is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000081000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000079.000100",
+   "date": "{{d-2}}T11:03:00Z",
+   "text": "Renamed a few things in the help page, no change for users.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000079000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000077.000100",
+   "date": "{{d-2}}T10:39:00Z",
+   "text": "Closed two old questions about the colour set.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000077000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000075.000100",
+   "date": "{{d-2}}T10:21:00Z",
+   "text": "Thanks all for the feedback on the welcome mail!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000075000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000073.000100",
+   "date": "{{d-2}}T10:03:00Z",
+   "text": "Moved the menu work to next week, nothing depends on it.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000073000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000071.000100",
+   "date": "{{d-2}}T09:39:00Z",
+   "text": "Notes on the log server are in the shared folder.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000071000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000069.000100",
+   "date": "{{d-2}}T09:21:00Z",
+   "text": "The search page tests are a bit slow today, no need to do anything.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000069000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000067.000100",
+   "date": "{{d-2}}T09:03:00Z",
+   "text": "First version of the build cache is on staging.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000067000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456782",
+   "user_name": "Sam",
+   "ts": "1700000065.000100",
+   "date": "{{d-2}}T08:39:00Z",
+   "text": "The settings page looks fine on small screens now.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000065000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456783",
+   "user_name": "Kim",
+   "ts": "1700000063.000100",
+   "date": "{{d-2}}T08:21:00Z",
+   "text": "Closed two old questions about the icons.",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000063000100"
+  },
+  {
+   "channel": "C0123456788",
+   "channel_name": "platform-ops",
+   "user": "U0123456780",
+   "user_name": "Priya",
+   "ts": "1700000061.000100",
+   "date": "{{d-2}}T08:03:00Z",
+   "text": "Thanks all for the feedback on the test runner!",
+   "permalink": "https://acme-co.slack.com/archives/C0123456788/p1700000061000100"
+  }
+ ]
+}

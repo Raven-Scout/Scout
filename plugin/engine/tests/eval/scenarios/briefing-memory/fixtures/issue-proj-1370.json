@@ -1,0 +1,23 @@
+{
+ "identifier": "PROJ-1370",
+ "title": "New menu",
+ "description": "",
+ "state": {
+  "name": "In Review",
+  "type": "started"
+ },
+ "assignee": {
+  "name": "Kim"
+ },
+ "creator": {
+  "name": "Priya"
+ },
+ "priority": {
+  "name": "Medium"
+ },
+ "dueDate": null,
+ "completedAt": null,
+ "updatedAt": "{{d-1}}T15:00:00Z",
+ "commentCount": 0,
+ "url": "https://linear.app/example-org/issue/PROJ-1370"
+}

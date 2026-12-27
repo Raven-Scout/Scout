@@ -8,8 +8,8 @@
    "to": "alex@example.com",
    "subject": "Expense report from Sam",
    "date": "{{d-1}}T09:00:00Z",
-   "snippet": "Sam's travel report waits for your approval. Reports approved after 17:00 UTC today are paid next month.",
-   "body": "Sam's travel report waits for your approval. Reports approved after 17:00 UTC today are paid next month."
+   "snippet": "Sam's travel report waits for your approval. Reports approved after 17:00 UTC on {{today}} are paid next month",
+   "body": "Sam's travel report waits for your approval. Reports approved after 17:00 UTC on {{today}} are paid next month."
   }
  ]
 }

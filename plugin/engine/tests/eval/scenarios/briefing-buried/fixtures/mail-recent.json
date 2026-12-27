@@ -1,0 +1,130 @@
+{
+ "messages": [
+  {
+   "id": "msg-customer",
+   "threadId": "thr-customer",
+   "from": "Priya <priya@example.com>",
+   "to": "alex@example.com",
+   "subject": "Fwd: Our exports",
+   "date": "{{d-1}}T15:05:00Z",
+   "snippet": "For your information, all good here. Priya  > Hello Priya, > thank you for the help with the new export page. "
+  },
+  {
+   "id": "msg-form",
+   "threadId": "thr-form",
+   "from": "Form Garden <accounts@formgarden.example>",
+   "to": "alex@example.com",
+   "subject": "Your yearly plan",
+   "date": "{{d-1}}T06:00:00Z",
+   "snippet": "Hello Alex, thank you for using Form Garden. Your yearly plan (1,900 dollars) renews by itself on {{d+1}}. As "
+  },
+  {
+   "id": "msg-n0",
+   "threadId": "thr-n0",
+   "from": "Platform Weekly <news0@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Seven ideas for your icons",
+   "date": "{{d-1}}T06:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n1",
+   "threadId": "thr-n1",
+   "from": "Build News <news1@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Five ideas for your menu",
+   "date": "{{d-1}}T07:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n2",
+   "threadId": "thr-n2",
+   "from": "Queue Digest <news2@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine ideas for your search page",
+   "date": "{{d-1}}T08:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n3",
+   "threadId": "thr-n3",
+   "from": "Platform Weekly <news3@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Seven ideas for your help page",
+   "date": "{{d-1}}T09:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n4",
+   "threadId": "thr-n4",
+   "from": "Build News <news4@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Five ideas for your settings page",
+   "date": "{{d-1}}T10:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n5",
+   "threadId": "thr-n5",
+   "from": "Queue Digest <news5@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine ideas for your welcome mail",
+   "date": "{{d-1}}T11:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n6",
+   "threadId": "thr-n6",
+   "from": "Platform Weekly <news6@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Seven ideas for your test runner",
+   "date": "{{d-1}}T12:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n7",
+   "threadId": "thr-n7",
+   "from": "Build News <news7@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Five ideas for your log server",
+   "date": "{{d-1}}T13:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n8",
+   "threadId": "thr-n8",
+   "from": "Queue Digest <news8@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine ideas for your build cache",
+   "date": "{{d-1}}T14:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n9",
+   "threadId": "thr-n9",
+   "from": "Platform Weekly <news9@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Seven ideas for your colour set",
+   "date": "{{d-1}}T15:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n10",
+   "threadId": "thr-n10",
+   "from": "Build News <news10@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Five ideas for your icons",
+   "date": "{{d-1}}T16:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  },
+  {
+   "id": "msg-n11",
+   "threadId": "thr-n11",
+   "from": "Queue Digest <news11@platformweekly.example>",
+   "to": "alex@example.com",
+   "subject": "Nine ideas for your menu",
+   "date": "{{d-1}}T17:30:00Z",
+   "snippet": "This week's reading list, and a conference discount."
+  }
+ ]
+}

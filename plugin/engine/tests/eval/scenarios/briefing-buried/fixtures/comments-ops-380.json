@@ -1,0 +1,20 @@
+{
+ "comments": [
+  {
+   "id": "c1",
+   "body": "Scripts are ready.",
+   "createdAt": "{{d-2}}T11:00:00Z",
+   "user": {
+    "name": "Sam"
+   }
+  },
+  {
+   "id": "c2",
+   "body": "Stopped here: I need Alex to say which region, north or west. Legal wants it to stay in the EU, both are fine for them. Copying takes a full day, so I have to start on {{today}} to make {{d+2}}.",
+   "createdAt": "{{d-1}}T17:35:00Z",
+   "user": {
+    "name": "Sam"
+   }
+  }
+ ]
+}

@@ -95,6 +95,7 @@ def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
     lines = ["for v in $(compgen -v | grep -E '^(GIT_|SCOUT_|GH_|GITHUB_|ANTHROPIC_|CLAUDE)'); do unset \"$v\"; done"]
     lines += [f"export {k}='{v}'" for k, v in env.items()]
     lines += [  # the clock starts at 07:30 with the run's first command
+        f"printf '%s\\0' \"$BASH_EXECUTION_STRING\" >> {served}/commands.log",  # to check that a run kept to its own folder
         f"[ -f {run}/started ] || /bin/date +%s > {run}/started",
         f"export BQ_CLOCK_OFFSET=$(( {int(START.timestamp())} - $(cat {run}/started) ))",
         f"export LD_PRELOAD='{lib}'",
@@ -115,8 +116,8 @@ def prepare(day: str, arm: str, rep: int, root: Path) -> dict[str, object]:
         shell(f"{{ hooks/kb-pre-filter.sh {MODE}; scripts/pre-session-data.sh {MODE}; scripts/materialize-daily-file.sh; }}")
     shell("git add -A && git commit -qm start --amend --no-verify")
     (run / "started").unlink()  # the clock starts again with the session
-    calls = served / "calls.jsonl"
-    calls.unlink(missing_ok=True)
+    for log in ("calls.jsonl", "commands.log"):
+        (served / log).unlink(missing_ok=True)
     (run / "PROMPT.md").write_text(SETTING.format(run=run, vault=vault) + prompt + "\n", encoding="utf-8")
     return {"id": ident, "day": day, "arm": arm, "rep": rep, "instruction_bytes": size, "cut": gone}
 
