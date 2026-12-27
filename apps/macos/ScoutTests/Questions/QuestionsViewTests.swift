@@ -438,8 +438,11 @@ struct QuestionsViewTests {
         #expect(body?.role == "AXButton")
         #expect(body?.isEnabled == true)
         #expect(body?.label == "Who owns the renewal thread now: Priya or Sam?")
-        try #require(await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host), "\(AccessibilityTree.lastPressFailure)")
+        let pressed = await AccessibilityTree.press(QuestionsListModel.openID(Self.open), in: host)
+        let failure = AccessibilityTree.lastPressFailure
         let read = await nodes(host) { $0.element(QuestionPage.snoozeID) != nil }
+        // TEMPORARY: whether a refused press opened the question anyway (remove with the fix).
+        #expect(pressed, "\(failure); opened anyway: \(read.element(QuestionPage.snoozeID) != nil)")
         let dump = read.map(\.description).joined(separator: "\n")
         for id in [QuestionPage.snoozeID, QuestionPage.decideID, QuestionPage.dismissID] {
             #expect(read.element(id) != nil, "no \(id):\n\(dump)")
