@@ -569,7 +569,10 @@ def cron(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     table, folder = tmp_path / "crontab.txt", tmp_path / "cron-bin"
     folder.mkdir()
     script = folder / "crontab"
-    script.write_text(f'#!/bin/sh\nif [ "$1" = -l ]; then cat "{table}"; else cp "$1" "{table}"; fi\n')
+    script.write_text(
+        f'#!/bin/sh\nif [ "$1" != -l ]; then exec cp "$1" "{table}"; fi\n'
+        f'[ -e "{table}" ] || {{ echo "no crontab for me" >&2; exit 1; }}\ncat "{table}"\n'
+    )
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     return table
