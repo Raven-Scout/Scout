@@ -72,6 +72,11 @@ work, it sends what it reads to Claude under your own account. Nothing goes to t
 - **Still stuck?** Ask in [Q&A](https://github.com/Raven-Scout/Scout/discussions/categories/q-a). It's public, so leave
   out names and anything private.
 
+## Backing up, or a new computer
+
+Your notes are only on your Mac. [Back up Scout, or move it](moving-computers.md) shows how to save them to one file,
+and how to set Scout up from it on another computer.
+
 ## Stopping Scout
 
 Quitting the app doesn't stop the scheduled runs. To stop one kind of run, open **Schedules**, select it, open **More**

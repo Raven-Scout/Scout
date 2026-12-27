@@ -8866,6 +8866,192 @@ def vault_maintenance_cmd(
         raise typer.Exit(1)
 
 
+# A vault in one file, and that file back as a vault on another computer (scout.backup).
+backup_app = typer.Typer(help="Back up your Scout folder to one file, and restore it on another computer.")
+app.add_typer(backup_app, name="backup")
+
+_BACKUP_IS_PRIVATE = (
+    "It holds your private notes and isn't encrypted: keep it as safe as the notes themselves, and delete copies "
+    "you don't need."
+)
+
+
+def _backup_size(n: int) -> str:
+    from scout.vault_maintenance import human_size
+
+    return human_size(n)
+
+
+def _show_left_out(manifest: dict) -> None:
+    from scout import backup as _backup
+
+    rows = [row for row in manifest.get("left_out") or [] if isinstance(row, dict)]
+    if rows:
+        typer.echo("\nNot in the backup:")
+    for row in rows[:20]:
+        why = _backup.WHY.get(str(row.get("why")), "left out")
+        typer.echo(f"  - {_backup._plain(row.get('path'))}: {why}")
+    if len(rows) > 20:
+        typer.echo(f"  - and {len(rows) - 20} more")
+
+
+@backup_app.command("create")
+def backup_create(
+    file: Path | None = typer.Argument(
+        None, help="The file to write. Default: scout-backup-<date and time>.tar.gz in your home folder."
+    ),
+    vault: str | None = typer.Option(None, "--vault", help="The vault (default: SCOUT_DATA_DIR / cwd / ~/Scout)."),
+    without_history: bool = typer.Option(
+        False, "--without-history", help="Leave out the git history: only the files as they are now."
+    ),
+    keys_in_history: bool = typer.Option(
+        False, "--keys-in-history", help="Keep the history even when an old commit holds a file for keys."
+    ),
+) -> None:
+    """Write your whole Scout folder to one file, and check the file before it gets its name.
+
+    It holds your notes and their history, your action items, settings, schedule and Scout's logs. Keys and sign-ins
+    never go in: not .mcp.json, ~/.scout-secrets, or the keychain. It refuses while a run is going, and never
+    replaces a file. Exits 1 when no backup was written.
+    """
+    import datetime as _dt
+
+    from scout import backup as _backup
+    from scout import paths as _paths
+
+    if without_history and keys_in_history:
+        raise typer.BadParameter("--without-history and --keys-in-history can't go together")
+    source = _paths.data_dir(vault)
+    _engine_owner_only("back up a Scout folder")
+    made = _backup.create(
+        source,
+        file or _backup.default_file(Path.home(), _dt.datetime.now()),
+        history=not without_history,
+        keys_in_history=keys_in_history,
+        say=typer.echo,
+    )
+    files = len(made.manifest["files"])
+    typer.echo(f"\nBacked up {source}: {files:,} files, {_backup_size(made.size)}, checked.")
+    typer.echo(f"  {made.file}")
+    if made.manifest["history"] is None:
+        typer.echo("  Without the notes' git history.")
+    typer.echo("\nScout's keys and sign-ins are not in it. You sign in again on the new computer.")
+    typer.echo(_BACKUP_IS_PRIVATE)
+    if made.looks_like_keys:
+        typer.echo("\nThese files are in the backup, and something in them looks like a key or password:")
+        for rel in made.looks_like_keys[:10]:
+            typer.echo(f"  - {_backup._plain(rel)}")
+        if len(made.looks_like_keys) > 10:
+            typer.echo(f"  - and {len(made.looks_like_keys) - 10} more")
+    _show_left_out(made.manifest)
+    typer.echo("\nTo restore it: scoutctl backup restore FILE")
+
+
+@backup_app.command("check")
+def backup_check(file: Path = typer.Argument(..., help="A file `scoutctl backup create` wrote.")) -> None:
+    """Read a backup in full and say whether it is whole. Changes nothing. Exits 1 when it isn't."""
+    from scout import backup as _backup
+
+    manifest = _backup.check(file)
+    typer.echo(
+        f"The backup is whole: {len(manifest['files']):,} files, made {_backup._plain(manifest.get('made_at'))} by "
+        f"Scout {_backup._plain(manifest.get('scout_version'))}"
+        f"{'' if manifest['history'] is not None else ', without the git history'}."
+    )
+    typer.echo(_BACKUP_IS_PRIVATE)
+    _show_left_out(manifest)
+
+
+@backup_app.command("restore")
+def backup_restore(
+    file: Path = typer.Argument(..., help="A file `scoutctl backup create` wrote. Restore only one you made."),
+    vault: Path | None = typer.Option(
+        None, "--vault", help="Where to put your Scout folder; missing or empty. Default: $SCOUT_DATA_DIR or ~/Scout."
+    ),
+    no_jobs: bool = typer.Option(False, "--no-jobs", help="Put the folder back, but set up no scheduled runs."),
+    managed_by: str = typer.Option("preserve", "--managed-by", hidden=True),
+    claude_bin: str = typer.Option("", "--claude-bin", help="Path to the claude CLI. Default: auto-detect."),
+) -> None:
+    """Put a backup back as your Scout folder, set up its scheduled runs, and list what to sign in to again.
+
+    The folder must be missing or empty: a restore never writes over anything. The whole file is checked first, so
+    you get all of it or nothing. When Scout already runs here from another folder, the scheduled runs stay with
+    that one. Exits 1 when something is left to put right, and says what.
+    """
+    raise typer.Exit(_restore_backup(file, vault, jobs=not no_jobs, managed_by=managed_by, claude_bin=claude_bin))
+
+
+def _restore_backup(file: Path, vault: Path | None, *, jobs: bool, managed_by: str, claude_bin: str) -> int:
+    """`scoutctl backup restore` and `scoutctl setup --restore`. Returns the exit code."""
+    import os
+    import shutil
+
+    from scout import backup as _backup
+    from scout import paths as _paths
+    from scout.scripts import install_cron
+    from scout.scripts.engine_pointer import resolve_managed_by
+    from scout.scripts.privacy_migrate import headless_reason
+
+    if why := headless_reason(os.environ):
+        typer.echo(f"refused: {why}. Only the owner may restore a backup; nothing was changed.", err=True)
+        return 4
+    try:
+        manager = resolve_managed_by(managed_by, home=Path.home())
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="'--managed-by'") from e
+    # Not the vault around the working directory: that one is taken, and isn't what was meant.
+    target = _paths.resolve_path(_paths.resolve_vault(vault, walk_up=False).value)
+    if jobs and sys.platform.startswith("linux") and shutil.which("crontab") is None:
+        typer.echo(f"Can't restore yet: {install_cron.NO_CRONTAB}. Or add --no-jobs.", err=True)
+        return 1
+    manifest = _backup.restore(file, target, say=typer.echo)
+    typer.echo(f"Your Scout folder is back: {target} ({len(manifest['files']):,} files).")
+    os.environ["SCOUT_DATA_DIR"] = str(target)
+    typer.echo("Fitting it to this computer…")
+    done = _backup.activate(target, home=Path.home(), managed_by=manager, claude_bin=claude_bin, jobs=jobs)
+    code = 0
+    prefix = "" if target == _paths.default_vault() else f'SCOUT_DATA_DIR="{target}" '
+    again = f"{prefix}scoutctl bootstrap upgrade"
+    if done.result is None:
+        code = 1
+        typer.echo(f"\nYour notes are all there, but the last step failed: {done.problem}", err=True)
+        typer.echo(f"Scout doesn't run here yet. Put that right, then run: {again}", err=True)
+    else:
+        doctor = done.result.doctor
+        if doctor.errors:
+            code = 1
+            typer.echo("\nThe health check found something to put right:", err=True)
+            for line in doctor.errors:
+                typer.echo(f"  - {line}", err=True)
+        if done.other is not None:
+            typer.echo(f"\nScout on this computer still runs from {done.other}, so no scheduled runs were set up here.")
+            typer.echo(f"To switch it to the restored folder: {again}")
+        elif not jobs:
+            typer.echo(f"\nNo scheduled runs were set up. To set them up: {again}")
+        else:
+            typer.echo("\nScheduled runs are set up on this computer.")
+    typer.echo("\nSign in or set up again on this computer:")
+    for line in _backup.again_lines(manifest):
+        typer.echo(f"  - {line}")
+    if stale := _backup.old_paths(target, manifest):
+        typer.echo("\nThese settings still name a folder of the old computer. Look them over:")
+        for rel in stale:
+            typer.echo(f"  - {rel}")
+    _show_left_out(manifest)
+    if remotes := (manifest["history"] or {}).get("remotes"):
+        typer.echo(
+            f"\nYour notes' git repository had a remote ({', '.join(_backup._plain(r) for r in remotes)}). Its "
+            "address can hold a password, so it isn't in the backup: add it again with `git remote add`."
+        )
+    if jobs and done.other is None and done.result is not None:
+        typer.echo(
+            "\nMake sure Scout no longer runs on the old computer, or both will do the work and message you. How: "
+            "https://github.com/Raven-Scout/Scout/blob/main/docs/moving-computers.md"
+        )
+    typer.echo(f"When you have signed in, check everything: {prefix}scoutctl bootstrap doctor")
+    return code
+
+
 # In-place edits to the vault's scout-config.yaml. The file has several
 # producers and carries comments (bootstrap state, `budget set`'s note, hand
 # edits), so each command rewrites only its own block — never a pyyaml
@@ -8957,9 +9143,19 @@ def setup_cmd(
         "--no-jobs",
         help="Register no launchd/cron jobs (passed to `bootstrap auto --no-jobs`): for sandboxes and containers.",
     ),
+    restore: Path | None = typer.Option(
+        None,
+        "--restore",
+        help="Set Scout up from a file `scoutctl backup create` wrote, instead of asking. Goes with --vault, "
+        "--claude-bin and --no-jobs; everything else comes from the backup.",
+    ),
 ) -> None:
     """Set up Scout in a terminal: your details, connectors, the vault, the schedule."""
     import os
+
+    if restore is not None:
+        manager = managed_by or "preserve"
+        raise typer.Exit(_restore_backup(restore, vault, jobs=not no_jobs, managed_by=manager, claude_bin=claude_bin))
 
     from scout import paths as _paths
     from scout.setup_wizard import (

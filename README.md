@@ -485,6 +485,14 @@ and Calendar, so most people shouldn't. For anything else, start with `scoutctl 
 </details>
 
 <details>
+<summary><b>How do I back it up, or move to a new computer?</b></summary>
+
+`scoutctl backup create` writes your Scout folder to one checked file, without your keys and sign-ins. On the new
+computer the installer takes that file, sets everything up and lists what to sign in to again. See
+[Back up Scout, or move it](docs/moving-computers.md).
+</details>
+
+<details>
 <summary><b>Do I need Obsidian?</b></summary>
 
 No. The knowledge base is plain Markdown with `[[wikilinks]]`. Obsidian gives you a graph view, but any editor works.

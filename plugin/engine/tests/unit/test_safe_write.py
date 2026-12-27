@@ -584,6 +584,9 @@ REVIEWED: dict[str, str] = {
     "scout/agent_runtimes/hook_probe.py::fixture_vault::write_text": _TMP,  # only probe()'s TemporaryDirectory
     "scout/agent_runtimes/hook_probe.py::write_home::write_text": _TMP,  # only probe()'s TemporaryDirectory
     "scout/agent_runtimes/hook_probe.py::probe::open": _TMP,
+    # A backup is built and checked in a private 0700 folder of its own, then moved to its name.
+    "scout/backup.py::_write::open": _TMP,
+    "scout/backup.py::check.sink::open": _TMP,
     "scout/changes/actions.py::_merge_in::open": _TMP,
     "scout/changes/governance.py::_replayed::open": _TMP,
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
