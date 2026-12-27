@@ -22,8 +22,8 @@ import yaml
 from scout.kb.structure import Marker
 
 from .checks.kb_writing import KB_CHECKS, KbFact
-from .checks.questions import QuestionsSeed
 from .checks.modes import UnverifiedSeed
+from .checks.questions import QuestionsSeed
 
 SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios"
 KNOWN_CHECKS = {

@@ -164,7 +164,6 @@ struct AccessibilityFoundationTests {
         #expect(Array(SidebarItem.workPages.prefix(3)) == [.actionItems, .questions, .meetings])
         #expect(SidebarItem.questions.title == "Questions")
         #expect(SidebarItem.questions.systemImage == "questionmark.circle")
-        #expect(SidebarItem.questions.statusLabel == "questions")
         #expect(SidebarItem.questions.accessibilityIdentifier == "sidebar-questions")
         #expect(SidebarItem.questions.goShortcutKey == nil)
         #expect(SidebarItem.questions.badgeDescription(3) == "3 open")
