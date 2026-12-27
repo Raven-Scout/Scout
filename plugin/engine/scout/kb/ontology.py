@@ -71,6 +71,7 @@ from typing import Any, Protocol
 import yaml
 
 from scout.errors import KBError, KBSchemaError
+from scout.kb import word_forms
 from scout.kb.file_walk import notes_under
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.lint_config import glob_match
@@ -143,6 +144,9 @@ NAME_WORD_STOPLIST = frozenset(
     }
 )  # fmt: skip
 _NAME_WORD_MIN_LEN = 4
+_NAME_WORD_MIN_LEN_DENSE = 2  # Chinese, Japanese, Korean: a whole surname
+# An exact match but for its accents ("Jiri" for "Jiří"), just below one written the same.
+_SAME_BUT_ACCENTS = 0.99
 # name_lookup's ranking of exact matches: the canonical fields over an incidental
 # word inside a longer name, then people and organizations over everything else.
 _FIELD_RANK = {"name": 0, "slug": 1, "alias": 2, "name-word": 3}
@@ -858,7 +862,8 @@ class KnowledgeGraph:
         Match strategy:
             1. Exact (case-insensitive) match against ``name``, the file slug, any
                ``aliases`` value, or any distinctive word of ``name`` (4+ characters,
-               not in the stoplist).
+               not in the stoplist; 2+ in Chinese, Japanese and Korean). One that
+               differs only in accents is exact too, after any that is the same.
             2. Fuzzy match via difflib ``SequenceMatcher.ratio()``, best over the
                same fields. The default 0.7 threshold ≈ Levenshtein-distance-2 on
                short strings.
@@ -875,6 +880,7 @@ class KnowledgeGraph:
             return []
         wanted = {"person"} if types is None else set(types)
         stoplist = self._name_word_stoplist()
+        token_folded = word_forms.fold(token_lower)
 
         candidates: list[dict[str, Any]] = []
 
@@ -892,7 +898,8 @@ class KnowledgeGraph:
                     field_pool.append(("alias", str(alias)))
             for word in re.split(r"[\s/]+", entity_name):
                 key = _name_word_key(word)
-                if len(key) >= _NAME_WORD_MIN_LEN and key not in stoplist:
+                least = _NAME_WORD_MIN_LEN_DENSE if word_forms.is_dense(key) else _NAME_WORD_MIN_LEN
+                if len(key) >= least and key not in stoplist:
                     field_pool.append(("name-word", word.strip(",.()")))
 
             best_score = 0.0
@@ -908,8 +915,13 @@ class KnowledgeGraph:
                     best_field = field_name
                     best_strength = "exact"
                     break
-                ratio = SequenceMatcher(None, value_lower, token_lower).ratio()
-                if ratio > best_score:
+                value_folded = word_forms.fold(value_lower)
+                if value_folded == token_folded:
+                    if best_strength != "exact":
+                        best_score, best_field, best_strength = _SAME_BUT_ACCENTS, field_name, "exact"
+                    continue
+                ratio = min(SequenceMatcher(None, value_folded, token_folded).ratio(), _SAME_BUT_ACCENTS)
+                if best_strength != "exact" and ratio > best_score:
                     best_score = ratio
                     best_field = field_name
                     best_strength = "fuzzy" if ratio >= distance_threshold else ""
@@ -927,7 +939,7 @@ class KnowledgeGraph:
                     }
                 )
 
-        # Every exact score is 1.0, so exact matches fall through to field and type.
+        # Exact scores are 1.0 (0.99 but for accents), so exact matches fall through to field and type.
         candidates.sort(
             key=lambda c: (
                 c["match_strength"] != "exact",

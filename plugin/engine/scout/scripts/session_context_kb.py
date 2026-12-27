@@ -29,6 +29,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from scout.kb import word_forms
 from scout.kb.privacy import under_from_agents
 
 # ----- size budget ---------------------------------------------------------------
@@ -297,6 +298,12 @@ def _names_index(people: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     return {k: v for k, v in index.items() if k not in clashes}
 
 
+def _names_in_full(name: str, text: str) -> bool:
+    if word_forms.is_dense(name):  # no space around the name (田中太郎さん), and often none in it
+        return len(name) > 2 and name in text
+    return " " in name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
+
+
 def mentioned_people(text: str, people: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """The people ``text`` names: a ``[[wikilink]]`` to their note (name, alias or slug) or their full name."""
     index = _names_index(people)
@@ -308,7 +315,7 @@ def mentioned_people(text: str, people: Mapping[str, Mapping[str, Any]]) -> list
                 found.setdefault(index[key])
                 break
     for name in people:
-        if " " in name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+        if _names_in_full(name, text):
             found.setdefault(name)
     return list(found)
 

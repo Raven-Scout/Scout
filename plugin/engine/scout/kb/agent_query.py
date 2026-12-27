@@ -33,6 +33,7 @@ it can't see).
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from scout.kb import word_forms
 from scout.kb.delta import DELEGATE_SUBJECT as DELTA_DELEGATE_SUBJECT
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.privacy import Label, Policy, load_frontmatter_yaml, load_policy
@@ -368,9 +370,7 @@ def info(vault: Path, reader: str, agent: str) -> QueryResult:
 
 
 def _terms(text: str, most: int = MAX_TERMS) -> list[str]:
-    words = [w.lower() for w in re.findall(r"[^\W_]+(?:[-'][^\W_]+)*", text)]
-    long = [w for w in words if len(w) >= 2] or words
-    return list(dict.fromkeys(long))[:most]
+    return list(dict.fromkeys(word_forms.search_words(text, joined=True)))[:most]
 
 
 def _folder_weight(rel: str) -> float:
@@ -396,8 +396,8 @@ def _clip(line: str, terms: Sequence[str]) -> str:
     line = line.strip()
     if len(line) <= SNIPPET_WIDTH:
         return line
-    low = line.lower()
-    at = min((low.find(t) for t in terms if t in low), default=0)
+    found = re.search("|".join(map(word_forms.pattern, terms)), line, re.IGNORECASE) if terms else None
+    at = found.start() if found else 0
     start = max(0, at - SNIPPET_WIDTH // 3)
     return ("…" if start else "") + line[start : start + SNIPPET_WIDTH] + "…"
 
@@ -612,7 +612,7 @@ def _from_scan(
     run = search_within(
         vault,
         reader,
-        "|".join(re.escape(t) for t in terms),
+        "|".join(map(word_forms.pattern, terms)),
         SCOPES[scope],
         ignore_case=True,
         deadline=deadline,
@@ -622,19 +622,22 @@ def _from_scan(
     if run.files and not run.searched:  # the time went on the listing or the first notes: not "nothing found"
         raise _ran_out()
 
+    forms = {t: word_forms.spellings(t) for t in terms}
+
+    def held(text: str) -> set[str]:
+        written = word_forms.spellings(text)
+        return {t for t, ways in forms.items() if any(w in line for w in ways for line in written)}
+
     by_file: dict[str, dict[str, Any]] = {}
     for m in run.matches:
         row = by_file.setdefault(m.path, {"count": 0, "terms": set(), "lines": []})
-        low = m.text.lower()
         row["count"] += 1
-        row["terms"] |= {t for t in terms if t in low}
+        row["terms"] |= held(m.text)
         if len(row["lines"]) < 4 * SNIPPETS_PER_HIT:
             row["lines"].append({"line": m.line, "text": _clip(m.text, terms)})
 
     def score(rel: str, row: Mapping[str, Any]) -> float:
-        path_low = rel.lower()
-        in_path = sum(1 for t in terms if t in path_low)
-        return len(row["terms"]) * 10 + in_path * 4 + _folder_weight(rel) + min(row["count"], 20) / 10
+        return len(row["terms"]) * 10 + len(held(rel)) * 4 + _folder_weight(rel) + min(row["count"], 20) / 10
 
     def show(rel: str, body: str) -> dict[str, Any]:
         row = by_file[rel]
@@ -904,7 +907,12 @@ def list_folder(vault: Path, reader: str, folder: str, limit: int) -> QueryResul
 
 def _link_key(target: str) -> str:
     """A wikilink target as the key it resolves by: its last path part, case-folded, without ``.md``."""
-    return target.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".md").strip().casefold()
+    return _same_name(target.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".md").strip())
+
+
+def _same_name(stem: str) -> str:
+    """A file name as links compare it. A Mac may write an accented letter in two parts, where the link has one."""
+    return unicodedata.normalize("NFC", stem).casefold()
 
 
 def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
@@ -928,7 +936,7 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
 
     by_key: dict[str, list[tuple[str, Label]]] = {}
     for path, lab in visible_files(vault, reader, ("**/*.md",)):
-        by_key.setdefault(Path(path).stem.casefold(), []).append((path, lab))
+        by_key.setdefault(_same_name(Path(path).stem), []).append((path, lab))
 
     def kb_first(rows: list[tuple[str, Label]]) -> tuple[str, Label]:
         return min(rows, key=lambda r: (not r[0].startswith("knowledge-base/"), r[0]))
@@ -953,7 +961,9 @@ def links(vault: Path, reader: str, ref: str, limit: int) -> QueryResult:
         labels.setdefault(path, lab.to_json())
 
     stem = Path(rel).stem
-    pattern = r"\[\[(?:[^\]|#\n]*/)?" + re.escape(stem) + r"(?:\.md)?\s*(?:[|#\]\\])"
+    ways = {stem, *(unicodedata.normalize(form, stem) for form in ("NFC", "NFD"))}
+    written = "|".join(map(re.escape, sorted(ways)))
+    pattern = rf"\[\[(?:[^\]|#\n]*/)?(?:{written})" + r"(?:\.md)?\s*(?:[|#\]\\])"
     incoming: dict[str, dict[str, Any]] = {}
     for m in kb_search(vault, reader, pattern, ("**/*.md",), ignore_case=True):
         if m.path == rel:

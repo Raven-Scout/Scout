@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import math
 import os
-import re
 from collections import Counter, deque
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -23,7 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from scout.errors import ConfigError
-from scout.kb import note_index
+from scout.kb import note_index, word_forms
 from scout.kb.chain import DEFAULT_MAX_DEPTH, Chain, NodeInfo, run_chains, status_text
 from scout.kb.export_jsonl import HEADING_RE, PropertyGraph, build_property_graph, layer_of
 from scout.kb.lint_config import glob_match
@@ -618,14 +617,21 @@ class FilesBackend:
         project: str | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
-        """Deterministic lexical ranked search over visible markdown notes (reference fallback for full-text)."""
+        """Deterministic lexical ranked search over visible markdown notes (reference fallback for full-text).
+
+        Words are taken and compared in any language, accents or not (:mod:`scout.kb.word_forms`)."""
         if limit <= 0 or not query_text.strip() or not reads_any(self._reader):
             return []
-        raw_terms = re.findall(r"[a-z0-9]+", query_text.lower())
-        terms = [t for t in raw_terms if len(t) >= 2] or raw_terms
-        if not terms:
+        # Words that differ only in accents are one, and count once.
+        unique_terms = {word_forms.fold(t): word_forms.spellings(t) for t in word_forms.search_words(query_text)}
+        if not unique_terms:
             return []
-        unique_terms = set(terms)
+
+        # A note's umlauts are only spelled out for a word that may be: it doubles the reading.
+        spelled = any(pair in f for forms in unique_terms.values() for f in forms for pair in ("ae", "oe", "ue"))
+
+        def written(text: str) -> tuple[str, ...]:
+            return word_forms.spellings(text) if spelled else (word_forms.fold(text),)
 
         allowed_paths: set[str] | None = None
         proj_prefix = ""
@@ -657,10 +663,9 @@ class FilesBackend:
                 if hm and len(hm.group(1)) == 1:
                     title = f"{stem} {hm.group(2)}"
                     break
-            title_low = title.lower()
-            body_low = text.lower()
-            title_hits = sum(1 for t in unique_terms if t in title_low)
-            body_hits = sum(body_low.count(t) for t in unique_terms)
+            titles, bodies = written(title), written(text)
+            title_hits = sum(1 for forms in unique_terms.values() if any(f in t for f in forms for t in titles))
+            body_hits = sum(max(b.count(f) for f in forms for b in bodies) for forms in unique_terms.values())
             if title_hits == 0 and body_hits == 0:
                 continue
             score = round(2.5 * title_hits + math.log1p(body_hits), 4)
