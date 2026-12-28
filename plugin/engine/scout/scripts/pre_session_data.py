@@ -136,6 +136,9 @@ class SessionContext:
     # under the digest's `### Your Linear Activity`. The two checks count only what this run adds.
     run_notes_before: list[str] = field(default_factory=list)
     linear_report_before: list[str] = field(default_factory=list)
+    # {TAG: {"estimate" | "block" | "actual": value, "topic" | "parent": TAG}}: the machine lines each task had
+    # before the session, for `action-items precommit`'s carried-lines check. Tasks with none are left out.
+    task_lines_before: dict[str, dict[str, str]] = field(default_factory=dict)
     # Each past-due 🔴/🟡 task (and each one *Past-Due Tasks Step Down* parked) on the newest daily file
     # on or before today, with its quiet days and branch (hold | step_down | park): see
     # scout.action_items.past_due. None when it couldn't be computed; `action-items check-demotion`.
@@ -476,6 +479,23 @@ def get_daily_before(scout_dir: Path, day: date) -> tuple[list[str], list[str]]:
     return [entry[0] for entry in run_note_entries(lines)], report_lines(lines) or []
 
 
+def get_task_lines_before(scout_dir: Path, day: date) -> dict[str, dict[str, str]]:
+    """Each task's plan markers, topic and parent (``scout.action_items.carried.task_lines``) in the newest daily
+    file on or before ``day`` and the backlog. This runs before ``materialize``, so on the day's first run the
+    newest file is an earlier day's, and is what gets carried. Never raises: any error gives ``{}``."""
+    try:
+        from scout.action_items.carried import task_lines
+        from scout.action_items.continuity import live_lines
+        from scout.action_items.past_due import latest_daily
+
+        latest = latest_daily(scout_dir, day)
+        files = [latest[1]] if latest else []
+        files.append(paths.action_items_dir(scout_dir) / "backlog.md")
+        return task_lines(*(live_lines(f.read_text(encoding="utf-8")) for f in files if f.is_file()))
+    except Exception:  # noqa: BLE001 - never block a session
+        return {}
+
+
 # ----- driver -------------------------------------------------------------
 
 
@@ -568,6 +588,7 @@ def gather(
         red_project_channels=get_red_project_channels(target, reader, graph=graph),
         run_notes_before=run_notes_before,
         linear_report_before=linear_report_before,
+        task_lines_before=get_task_lines_before(target, today) if full else {},
         past_due_tasks=past_due,
         past_due_source=past_due_source,
         project_knowledge=project_rows,

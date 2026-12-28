@@ -1,9 +1,8 @@
-"""`scoutctl action-items check-continuity`: the compose-time count-guard as one command (#545).
+"""`scoutctl action-items check-continuity`: no open task may vanish between daily files (#545).
 
 action-items.md carried it as a multi-line shell script (variables, command substitutions, a function and
-process substitution), which a run's permission rules can refuse. Same rule: today's open `[#TAG]` rows
-(daily file + working backlog) must be at least the earlier day's (its file + the committed backlog), less
-the rows closed today and those auto-archived today; it lists the ids the dropoff audit accounts for.
+process substitution), which a run's permission rules can refuse. Every `[#TAG]` open in the earlier day's file or
+the committed backlog must be open today (daily file or working backlog), closed today or auto-archived today.
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def test_every_item_carried_holds(vault: Path) -> None:
     _today(vault, _rows("AAA1", "BBB2", "CCC3", "NEW4"))
     code, out = _check(vault)
     assert code == 0, out
-    assert f"open rows 4 ({PREV}) → 5 today" in out and "the count holds" in out
+    assert f"open rows 4 ({PREV}) → 5 today" in out and "every task accounted for" in out
     assert "Open before" not in out
 
 
@@ -74,8 +73,44 @@ def test_a_collapsed_item_drops_the_count_and_is_named(vault: Path) -> None:
     _today(vault, _rows("AAA1", "BBB2"))
     code, out = _check(vault)
     assert code == 1
-    assert "the count dropped" in out and "expand them back" in out
-    assert out.rstrip().endswith("Open before, not open now (account for each): CCC3")
+    assert "1 task missing" in out and "Put each one back as its own `- [ ]` row" in out
+    assert "  Open before, now gone: [#CCC3]\n" in out
+
+
+def test_a_new_task_does_not_hide_a_lost_one(vault: Path) -> None:
+    """Five open before and five now, but one of them is gone: comparing totals let this pass."""
+    _today(vault, _rows("AAA1", "BBB2", "NEW4"))
+    code, out = _check(vault)
+    assert code == 1 and "[#CCC3]" in out and "NEW4" not in out
+    # Each way out the message names: the row is back with its tag, or it is closed.
+    _today(vault, _rows("AAA1", "BBB2", "NEW4", "CCC3"))
+    assert _check(vault)[0] == 0
+    _today(vault, _rows("AAA1", "BBB2", "NEW4", done=("CCC3",)))
+    assert _check(vault)[0] == 0
+
+
+def test_a_carried_task_with_a_new_tag_is_a_lost_one(vault: Path) -> None:
+    _today(vault, _rows("AAA1", "BBB2", "CCC9"))
+    code, out = _check(vault)
+    assert code == 1 and "[#CCC3]" in out and "the tag it had" in out
+
+
+def test_a_row_in_a_comment_or_a_fence_is_not_open(vault: Path) -> None:
+    """A deleted row kept in a comment doesn't need carrying, and hiding a row in one doesn't carry it."""
+    hidden = "\n<!-- removed by Alex\n- [ ] [#GONE] **task GONE** body\n-->\n```\n- [ ] [#FENC] **example**\n```\n"
+    prev = vault / "action-items" / f"action-items-{PREV}.md"
+    prev.write_text(_rows("AAA1", "BBB2", "CCC3") + hidden, encoding="utf-8")
+    _today(vault, _rows("AAA1", "BBB2", "CCC3"))
+    assert _check(vault)[0] == 0
+    _today(vault, _rows("AAA1", "BBB2") + "\n<!--\n- [ ] [#CCC3] **task CCC3** body\n-->\n")
+    code, out = _check(vault)
+    assert code == 1 and "[#CCC3]" in out
+
+
+def test_a_task_checked_in_the_backlog_is_closed(vault: Path) -> None:
+    _today(vault, _rows("AAA1", "BBB2", "CCC3"))
+    (vault / "action-items" / "backlog.md").write_text("# Backlog\n- [x] [#BKL1] **later** body\n", encoding="utf-8")
+    assert _check(vault)[0] == 0
 
 
 def test_closed_and_auto_archived_rows_account_for_the_drop(vault: Path) -> None:
@@ -90,7 +125,7 @@ def test_closed_and_auto_archived_rows_account_for_the_drop(vault: Path) -> None
     assert code == 0, out
     got = json.loads(out)
     assert got["closed_today"] == 1 and got["archived_today"] == 1
-    assert got["missing"] == ["BBB2", "CCC3"] and got["dropped"] is False
+    assert got["missing"] == [] and got["dropped"] is False
 
 
 RUN_NOTES = "\n## 🪵 Run notes & connector availability\n\n- **2026-04-18 07:40 UTC** (morning-briefing) — ok\n"
@@ -120,7 +155,7 @@ def test_a_drop_is_a_closure_and_nothing_else_excuses_one(vault: Path) -> None:
     _today(vault, _rows("AAA1", "BBB2", done=("CCC3",)) + RUN_NOTES)
     code, out = _check(vault)
     assert code == 0, out
-    assert "1 closed, 0 auto-archived: the count holds" in out
+    assert "1 closed, 0 auto-archived: every task accounted for" in out
 
 
 def test_the_committed_backlog_counts_before_and_the_working_one_now(vault: Path) -> None:
@@ -130,7 +165,7 @@ def test_the_committed_backlog_counts_before_and_the_working_one_now(vault: Path
     assert _check(vault)[0] == 0
     _today(vault, _rows("AAA1", "BBB2", "CCC3"))
     code, out = _check(vault)
-    assert code == 1 and out.rstrip().endswith("BKL1")
+    assert code == 1 and "now gone: [#BKL1]\n" in out
 
 
 def test_no_earlier_file_has_nothing_to_compare(tmp_path: Path) -> None:

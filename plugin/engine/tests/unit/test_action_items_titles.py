@@ -169,6 +169,44 @@ def test_a_long_title_a_run_committed_today_is_still_new() -> None:
     assert sorted((f.tag, f.carried) for f in result.findings) == [("NEW", False), ("QMIG", False)]
 
 
+@pytest.mark.parametrize(
+    ("title", "problem"),
+    [
+        ("Review example-org/api#72, the queue sizing", "title holds the reference example-org/api#72"),
+        ("Request a review on PR #44", "title holds the reference #44"),
+        ("Reply to Alex after [#XREF] lands", "title holds the reference #XREF"),
+        ("Close PROJ-430 now the headsets are in", "title holds the reference PROJ-430"),
+        ("🔥 Reply to Alex", "title holds an emoji"),
+        ("Reply to Alex — still open", "title holds a ` — ` separator"),
+    ],
+)
+def test_a_reference_emoji_or_separator_in_a_new_title_is_named(title: str, problem: str) -> None:
+    red = _task("QMIG", title) + "  - Refs: PROJ-430 · example-org/api#72\n" + _task("XREF")
+    result = judge(_lines(red=red))
+    assert [(f.label, f.problem) for f in result.findings] == [("[#QMIG]", problem)]
+    assert judge(_lines(red=red), earlier=_lines(red=red)).passed  # carried: left for a later touch
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Collect the SOC-2 evidence",
+        "Reach the #1 spot in the survey",
+        "Post the notes in #general",
+        "Ask about the #WIDGETS channel",
+        "Move the launch from May to June → July",
+        "Follow up on the end-to-end test",
+    ],
+)
+def test_a_title_that_only_looks_like_it_holds_one_passes(title: str) -> None:
+    assert judge(_lines(red=_task("QMIG", title, "the SOC-2 audit asks for it."))).passed
+
+
+@pytest.mark.parametrize("ref", ["[[PROJ-430]]", "[it](https://linear.app/example-org/issue/PROJ-430/headsets)"])
+def test_a_linear_teams_ids_are_known_from_any_reference_in_the_file(ref: str) -> None:
+    assert not judge(_lines(red=_task("QMIG", "Close PROJ-12 today") + _task("XREF", body=f"see {ref}"))).passed
+
+
 def test_nested_and_closed_rows_are_not_checked() -> None:
     nested = _task("PRNT") + "  " + _task("CHLD", LONG)
     assert judge(_lines(yellow=nested)).passed
