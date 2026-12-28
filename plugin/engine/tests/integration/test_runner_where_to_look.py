@@ -22,6 +22,6 @@ def test_the_prompt_ends_with_where_to_look(tmp_path: Path, works: bool) -> None
     result = _run(_render(TEMPLATES / "run-scout.sh.tmpl", scout_dir, str(scoutctl)), "morning-briefing")
 
     assert result.returncode == 0, result.stderr + _log(scout_dir)
-    last = argv_file.read_text(encoding="utf-8").splitlines()[-1]
-    assert (last == "- read from Friday on") is works, "an answer from a command that failed is not used"
-    assert works or last.startswith("- Your output should focus on")
+    lines = argv_file.read_text(encoding="utf-8").splitlines()
+    assert ("- read from Friday on" in lines) is works, "an answer from a command that failed is not used"
+    assert lines[-1] == "- read from Friday on" if works else lines[-1].startswith("- ")

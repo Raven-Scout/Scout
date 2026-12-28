@@ -40,7 +40,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scout.health import OutcomeRow
 
 API_URL = "https://api.linear.app/graphql"
 KEY_FILENAME = "linear-api-key"
@@ -152,17 +155,31 @@ def _parse(ts: object) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-def since_last_run(vault: Path, now: datetime) -> datetime:
-    """When the last successful briefing or consolidation started, within MAX_LOOKBACK of ``now``."""
+def last_good_run(vault: Path, now: datetime, mode: str | None = None) -> datetime | None:
+    """When the last successful briefing or consolidation before ``now`` started, or None when none is on record.
+
+    A row says which runner it ran on; older rows don't, so there the mode's name decides. A weekend briefing skips
+    the work connectors, and a manual run may have been one, so neither counts, except a weekend briefing for the
+    next one (``mode``).
+    """
+    from scout.action_items.precommit import WEEKEND_MODE
     from scout.health import read_outcomes
 
-    starts = [
-        r.started_at
-        for r in read_outcomes(vault)
-        if r.outcome == "ok" and any(m in r.mode for m in _RUN_MODES) and r.started_at < now
-    ]
-    since = max(starts) if starts else now - DEFAULT_LOOKBACK
-    return max(since, now - MAX_LOOKBACK)
+    light = {"manual", WEEKEND_MODE} - {mode if mode == WEEKEND_MODE else ""}
+
+    def scans(row: OutcomeRow) -> bool:
+        if row.mode in light:
+            return False
+        return row.runner == "scout" if row.runner else any(m in row.mode for m in _RUN_MODES)
+
+    starts = [r.started_at for r in read_outcomes(vault) if r.outcome == "ok" and r.started_at < now and scans(r)]
+    return max(starts, default=None)
+
+
+def since_last_run(vault: Path, now: datetime, mode: str | None = None) -> datetime:
+    """Since when this run reads: :func:`last_good_run`, never further back than MAX_LOOKBACK."""
+    last = last_good_run(vault, now, mode)
+    return max(last, now - MAX_LOOKBACK) if last else now - DEFAULT_LOOKBACK
 
 
 def _error(errors: object) -> str:
@@ -322,7 +339,7 @@ def fetch_own_activity(vault: Path, *, now: datetime | None = None, post: Post =
     """Fetch the user's own Linear activity since the last run. Never raises."""
     now = now or datetime.now(UTC)
     try:
-        since = since_last_run(vault, now)
+        since = since_last_run(vault, now, os.environ.get("SCOUT_MODE"))
     except Exception:
         since = now - DEFAULT_LOOKBACK
     window = _iso(since)

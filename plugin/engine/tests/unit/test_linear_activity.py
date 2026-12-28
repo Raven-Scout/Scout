@@ -129,6 +129,26 @@ def test_the_window_starts_at_the_last_good_briefing_or_consolidation(tmp_path: 
     assert la.since_last_run(tmp_path, NOW) == good
 
 
+def test_the_runner_decides_when_a_row_names_it(tmp_path: Path) -> None:
+    """Slots can be renamed; a row without a runner (an older one) goes by its name."""
+    renamed = NOW - timedelta(hours=9)
+    _ledger(
+        tmp_path,
+        _row("morning-briefing", NOW - timedelta(hours=20)),
+        _row("daybreak", renamed) | {"runner": "scout"},
+        _row("nightly-consolidation", NOW - timedelta(hours=3)) | {"runner": "dreaming"},
+        _row("manual", NOW - timedelta(hours=2)) | {"runner": "scout"},  # it may have been a light weekend run
+    )
+    assert la.since_last_run(tmp_path, NOW) == renamed
+
+
+def test_a_weekend_briefing_counts_only_for_the_next_one(tmp_path: Path) -> None:
+    friday, sunday = NOW - timedelta(days=3), NOW - timedelta(days=1)
+    _ledger(tmp_path, _row("evening-consolidation", friday), _row("weekend-briefing", sunday))
+    assert la.since_last_run(tmp_path, NOW, "morning-briefing") == friday
+    assert la.since_last_run(tmp_path, NOW, "weekend-briefing") == sunday
+
+
 def test_the_window_is_never_longer_than_a_week(tmp_path: Path) -> None:
     _ledger(tmp_path, _row("morning-briefing", NOW - timedelta(days=30)))
     assert la.since_last_run(tmp_path, NOW) == NOW - la.MAX_LOOKBACK

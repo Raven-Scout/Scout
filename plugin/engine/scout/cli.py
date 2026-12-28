@@ -4619,12 +4619,13 @@ def pre_session_data_cmd(
 @pre_session_app.command("where-to-look")
 def pre_session_where_to_look_cmd() -> None:
     """Print where this run should look: since when, and the channel the owner writes in (end of the run's prompt)."""
+    import os
     from datetime import UTC, datetime
 
     from scout import paths
     from scout.where_to_look import where_to_look
 
-    typer.echo(where_to_look(paths.data_dir(), datetime.now(UTC)))
+    typer.echo(where_to_look(paths.data_dir(), datetime.now(UTC), os.environ.get("SCOUT_MODE")))
 
 
 def _read_text_arg(path: str | Path) -> str:
