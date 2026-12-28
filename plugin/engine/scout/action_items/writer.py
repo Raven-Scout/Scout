@@ -3,15 +3,24 @@
 POSIX `os.replace` is atomic: readers see either the old complete
 file or the new complete file, never a torn state. We write to a
 sibling temp file in the same directory, fsync it, then rename.
+
+Each function that changes a line holds the folder's edit lock
+(:mod:`scout.action_items.edit_lock`) from its read to its write. A caller
+that looked the line up first holds it around both, so the number is still
+right when the write happens.
 """
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import tempfile
+from collections.abc import Callable, Collection
 from pathlib import Path
+from typing import Concatenate, ParamSpec
 
+from scout.action_items.edit_lock import edit_lock
 from scout.errors import ActionItemError
 from scout.ids import short_prefix_pattern
 
@@ -23,6 +32,25 @@ _CHECKBOX_LINE_RE = re.compile(r"^(?P<indent>\s*)(?P<marker>- \[[ xX]\] )")
 
 # Completion marker in either casing; reopen must accept both (#56).
 _DONE_MARK_RE = re.compile(r"\[[xX]\]")
+
+_P = ParamSpec("_P")
+
+
+def _one_edit(func: Callable[Concatenate[Path, _P], None]) -> Callable[Concatenate[Path, _P], None]:
+    """Run ``func(target, …)`` under the edit lock of ``target``'s folder."""
+
+    @functools.wraps(func)
+    def locked(target: Path, *args: _P.args, **kwargs: _P.kwargs) -> None:
+        with edit_lock(target.parent):
+            func(target, *args, **kwargs)
+
+    return locked
+
+
+def _require_one_line(what: str, text: str) -> None:
+    """Refuse text that would read back as more than one line, by the split every reader here uses."""
+    if len(text.splitlines()) > 1 or text.endswith(("\n", "\r")):
+        raise ActionItemError(f"{what}: the text must be one line, got {text!r}")
 
 
 def atomic_write_lines(
@@ -76,6 +104,7 @@ def _read_lines_with_style(target: Path) -> tuple[list[str], str, bool]:
     return text.splitlines(), newline, trailing_newline
 
 
+@_one_edit
 def flip_checkbox(target: Path, *, line_number: int, to_done: bool) -> None:
     """Toggle `[ ]` ⇄ `[x]` on the 1-indexed line. Preserves all other bytes.
 
@@ -99,8 +128,10 @@ def flip_checkbox(target: Path, *, line_number: int, to_done: bool) -> None:
     atomic_write_lines(target, lines, newline=newline, trailing_newline=trailing)
 
 
+@_one_edit
 def insert_below(target: Path, *, line_number: int, text: str) -> None:
     """Insert `text` as a new line directly below the 1-indexed line."""
+    _require_one_line("insert_below", text)
     lines, newline, trailing = _read_lines_with_style(target)
     idx = line_number - 1
     if not 0 <= idx < len(lines):
@@ -109,8 +140,10 @@ def insert_below(target: Path, *, line_number: int, text: str) -> None:
     atomic_write_lines(target, lines, newline=newline, trailing_newline=trailing)
 
 
+@_one_edit
 def replace_line(target: Path, *, line_number: int, text: str) -> None:
     """Replace the 1-indexed line wholesale with `text`."""
+    _require_one_line("replace_line", text)
     lines, newline, trailing = _read_lines_with_style(target)
     idx = line_number - 1
     if not 0 <= idx < len(lines):
@@ -119,6 +152,24 @@ def replace_line(target: Path, *, line_number: int, text: str) -> None:
     atomic_write_lines(target, lines, newline=newline, trailing_newline=trailing)
 
 
+@_one_edit
+def replace_lines_with_one(target: Path, *, line_numbers: Collection[int], text: str, below: int | None = None) -> None:
+    """Remove the 1-indexed `line_numbers` and put `text` where the first of them was, or directly below the
+    line `below` (one above them all) when given."""
+    _require_one_line("replace_lines_with_one", text)
+    lines, newline, trailing = _read_lines_with_style(target)
+    if not line_numbers or not all(1 <= n <= len(lines) for n in line_numbers):
+        raise ActionItemError(f"replace_lines_with_one: lines {sorted(line_numbers)} out of range (1..{len(lines)})")
+    first = min(line_numbers)
+    if below is not None and not 1 <= below < first:
+        raise ActionItemError(f"replace_lines_with_one: line {below} isn't above line {first}")
+    for n in sorted(line_numbers, reverse=True):
+        del lines[n - 1]
+    lines.insert(first - 1 if below is None else below, text)
+    atomic_write_lines(target, lines, newline=newline, trailing_newline=trailing)
+
+
+@_one_edit
 def delete_line(target: Path, *, line_number: int) -> None:
     """Remove the 1-indexed line entirely."""
     lines, newline, trailing = _read_lines_with_style(target)
@@ -129,6 +180,7 @@ def delete_line(target: Path, *, line_number: int) -> None:
     atomic_write_lines(target, lines, newline=newline, trailing_newline=trailing)
 
 
+@_one_edit
 def add_prefix_to_line(target: Path, *, line_number: int, prefix: str) -> None:
     """Insert `[#PREFIX] ` after the checkbox marker on the 1-indexed line.
 

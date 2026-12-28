@@ -48,6 +48,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from scout import jsonl_log, log_retention, paths
 from scout.agent_runtimes.base import AgentRuntime
@@ -242,14 +243,14 @@ def _title_and_cost(path: Path) -> tuple[str | None, float | None]:
     return title, cost
 
 
-def _usage_turns(path: Path) -> list[dict]:
+def _usage_turns(path: Path) -> list[dict[str, Any]]:
     """A transcript's usage rows, each message once.
 
     Claude Code writes one row per content block, each repeating its message's
     usage, so rows are deduped by ``message.id`` (the last row of a message wins).
     Subagent turns live in their own transcripts and aren't read here (``_run_turns`` adds them, for tokens).
     """
-    turns: dict[str, dict] = {}
+    turns: dict[str, dict[str, Any]] = {}
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -279,13 +280,13 @@ def _int(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _run_turns(path: Path, turns: list[dict]) -> list[dict]:
+def _run_turns(path: Path, turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*turns* (the transcript at *path*'s own) plus its subagents' (``<stem>/subagents/*.jsonl``), each message
     once, as ``budget usage`` (#658) reads them. For tokens only: what a run costs in USD is unchanged."""
     sub = path.parent / path.stem / "subagents"
     if not sub.is_dir():
         return turns
-    merged: dict[str, dict] = {}
+    merged: dict[str, dict[str, Any]] = {}
     sources = [(path, turns)] + [(p, _usage_turns(p)) for p in sorted(sub.glob("*.jsonl"))]
     for source, rows in sources:
         for j, row in enumerate(rows):
@@ -294,7 +295,7 @@ def _run_turns(path: Path, turns: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
-def _tokens(turns: list[dict]) -> TokenCount | None:
+def _tokens(turns: list[dict[str, Any]]) -> TokenCount | None:
     if not turns:
         return None
     total = TokenCount()
@@ -348,9 +349,9 @@ def measure(vault: Path, name: str, *, started: datetime, home: Path | None = No
 
 def _runner_row(
     *, run_type: str, spent: float, cap: float, exit_code: int, now: datetime, vault: Path, model: str | None
-) -> dict:
+) -> dict[str, Any]:
     local = now.astimezone(resolve_timezone(vault))
-    row: dict = {
+    row: dict[str, Any] = {
         "ts": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "ts_local": local.strftime("%Y-%m-%d %H:%M %Z"),
         "type": run_type,
@@ -375,7 +376,7 @@ def tracker_row(
     now: datetime,
     vault: Path,
     model: str | None,
-) -> dict:
+) -> dict[str, Any]:
     """The runner's usage-tracker row, in write-session-cost.sh's shape plus what was measured."""
     row = _runner_row(
         run_type=run_type, spent=cost.usd, cap=cap, exit_code=exit_code, now=now, vault=vault, model=model
@@ -419,7 +420,7 @@ def events_row(
     now: datetime,
     vault: Path,
     model: str | None,
-) -> dict:
+) -> dict[str, Any]:
     """The runner's row for a runtime that reports tokens only: ``cost_kind: "unpriced"``, $0 spent, and the
     tokens its events add up to (none when it reported none)."""
     row = _runner_row(run_type=run_type, spent=0.0, cap=cap, exit_code=exit_code, now=now, vault=vault, model=model)
@@ -454,7 +455,7 @@ def _utc(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _append(tracker: Path, rows: list[dict]) -> None:
+def _append(tracker: Path, rows: list[dict[str, Any]]) -> None:
     """Each row on its own line, the file moved aside at the vault's log cap (``scout.log_retention``, #939)."""
     cap = log_retention.max_bytes(tracker.parent.parent)
     for row in rows:
@@ -471,7 +472,7 @@ def record(
     vault: Path | None = None,
     now: datetime | None = None,
     home: Path | None = None,
-) -> tuple[dict, RunCost]:
+) -> tuple[dict[str, Any], RunCost]:
     """Measure the run and append the runner's row to ``usage-tracker.jsonl``.
 
     For a runtime that isn't Claude Code the row comes from the run's events file (:func:`record_events`), and
@@ -508,7 +509,7 @@ def record_events(
     exit_code: int,
     vault: Path,
     now: datetime | None = None,
-) -> tuple[dict, RunSummary | None]:
+) -> tuple[dict[str, Any], RunSummary | None]:
     """Append the runner's row for a runtime that reports tokens only, from the run's events file.
 
     With no events file, or one with no usage in it, the row has no tokens and an ``agent_runtime.unparsed``
@@ -595,7 +596,7 @@ def record_attempt(
     model = os.environ.get("SCOUT_MODEL")
     rows = []
     for attempt in new:
-        row: dict = {
+        row: dict[str, Any] = {
             "ts": _utc(now),
             "ts_local": local.strftime("%Y-%m-%d %H:%M %Z"),
             "type": run_type,

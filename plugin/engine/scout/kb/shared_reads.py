@@ -58,7 +58,8 @@ from typing import Any
 
 import yaml
 
-from scout.kb.privacy import classifier_block, load_frontmatter_yaml, read_head
+from scout.kb import hosted
+from scout.kb.privacy import classifier_block, load_frontmatter_yaml, protective_fields, read_head
 
 LEDGER_DIR = ".scout-cache/shared-reads"
 LEDGER_VERSION = 1
@@ -275,15 +276,17 @@ def parse_shared_source(value: str) -> tuple[str, str] | None:
     return owner, path
 
 
+_SOURCE = ("source",)
+
+
 def source_values(text: str | None) -> list[str]:
-    """The frontmatter ``source:`` values of a note's (leading) text; [] when it has none or they don't parse."""
+    """The frontmatter ``source:`` values of a note's (leading) text; [] when it has none. A header that doesn't
+    load still gives the ones it can be read for: the note says where it came from whatever else is wrong with it."""
     block = classifier_block(text) if text else None
-    if block is None:
-        return []
     try:
-        data = load_frontmatter_yaml("\n".join(block))
+        data = load_frontmatter_yaml("\n".join(block)) if block is not None else protective_fields(text, _SOURCE)
     except (yaml.YAMLError, ValueError, TypeError):
-        return []
+        data = protective_fields(text, _SOURCE)
     value = data.get("source") if isinstance(data, dict) else None
     if isinstance(value, str):
         return [value]
@@ -450,6 +453,9 @@ def _write(vault: Path, record: SharedRecord) -> None:
     )
     directory = vault / LEDGER_DIR
     target = directory / f"{_digest(record.key)}-{_digest(body)}.json"
+    if hosted.is_hosted(vault):
+        hosted.atomic_write_text(vault, LEDGER_DIR.split("/"), target.name, body, fsync=False)
+        return
     if target.exists():
         return
     directory.mkdir(parents=True, exist_ok=True)

@@ -71,29 +71,46 @@ if [ "$BEFORE" = "$AFTER" ]; then
     exit 0
 fi
 
-# Stage only the paths whose status the backfill actually changed. A path that
-# was already dirty before we ran, and is dirty in the same way after, is the
-# session's uncommitted work and is left alone (and reported, because an
-# uncommitted daily file is itself a symptom worth seeing in the run log).
+# Whether a path was dirty in any way before the backfill. By path, not by status
+# line: a file the session left staged reads `M ` before and `MM` after our edit.
+was_dirty() {
+    local line
+    while IFS= read -r line; do
+        if [ "${line:3}" = "$1" ]; then return 0; fi
+    done <<EOF
+$BEFORE
+EOF
+    return 1
+}
+
+# Commit only the paths that were clean before the backfill edited them. A path
+# that was already dirty holds the session's uncommitted work, staged or not, and
+# is left alone (and reported, because an uncommitted daily file is itself a
+# symptom worth seeing in the run log).
 CHANGED=()
+CARRIED=""
 while IFS= read -r line; do
     [ -n "$line" ] || continue
-    case "$BEFORE" in
-        *"$line"*) continue ;;   # unchanged by us
-    esac
+    if was_dirty "${line:3}"; then
+        CARRIED="${CARRIED:+$CARRIED
+}$line"
+        continue
+    fi
     CHANGED+=("${line:3}")
 done <<EOF
 $AFTER
 EOF
 
-warn_carried "$(comm -12 <(printf '%s\n' "$BEFORE" | sort) <(printf '%s\n' "$AFTER" | sort) | sed '/^$/d')"
+warn_carried "$CARRIED"
 
 if [ ${#CHANGED[@]} -eq 0 ]; then
     exit 0
 fi
 
 git add -- "${CHANGED[@]}"
-if git diff --cached --quiet; then
+if git diff --cached --quiet -- "${CHANGED[@]}"; then
     exit 0
 fi
-git commit -m "chore(action-items): backfill stable [#XXXX] prefixes" >/dev/null
+# With the paths, never a bare `git commit`: that writes the whole index, and a
+# dead session can leave a truncated note staged in it.
+git commit -m "chore(action-items): backfill stable [#XXXX] prefixes" -- "${CHANGED[@]}" >/dev/null

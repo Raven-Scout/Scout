@@ -104,6 +104,10 @@ clean_value() {
 # when neither is set.
 configured_tz() {
     local config="$1" tz
+    # In a UTF-8 locale macOS's awk and sed stop at a byte that isn't valid UTF-8, and awk prints the text around it.
+    # Such a file is read as bytes, so the zone still applies. (This runs in a command substitution: the locale of
+    # the rest of the script stays as it was.)
+    iconv -f UTF-8 -t UTF-8 "$config" >/dev/null 2>&1 || export LC_ALL=C
     tz="$(awk '
         /^user:[[:space:]]*(#.*)?$/ { in_user = 1; indent = ""; next }
         in_user && /^[^[:space:]#]/ { in_user = 0 }

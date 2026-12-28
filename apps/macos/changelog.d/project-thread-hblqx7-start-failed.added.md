@@ -1,0 +1,1 @@
+- **Health has plain words for a schedule that can't start** (the engine's new `slot.start_failed` finding).

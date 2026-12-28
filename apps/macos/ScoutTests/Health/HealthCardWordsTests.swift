@@ -68,7 +68,8 @@ struct HealthCardWordsTests {
         "auth.expired", "auth.login_ending", "auth.token_unreadable", "auth.token_expiring",
         "connectors.unavailable", "connectors.off_by_token", "agent_runtime.signed_out",
         "runs.failing", "runs.failed_today", "runs.hollow_ok", "runs.paused", "runs.recurring", "session.no_progress",
-        "lock.skips", "lease.unavailable", "lane.silent:scout", "lane.dark:research", "config.unreadable",
+        "runs.budget_check_failed", "vault.merge_unfinished",
+        "schedule.unreadable", "lock.skips", "lease.unavailable", "lane.silent:scout", "lane.dark:research", "config.unreadable",
         "gates.probe_unsafe", "gates.not_loaded", "sandbox.failed", "runs.unsandboxed", "runs.broker_unavailable",
         "run.integrity_restored", "run.integrity_unchecked",
         "agent_runtime.denied_calls", "agent_runtime.fallback", "agent_runtime.refused",
@@ -79,7 +80,7 @@ struct HealthCardWordsTests {
         "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
         "delegate.sync_failed", "delegate.sync_stalled",
         "slot.stale:morning-briefing", "slot.never_fired:morning-briefing", "slot.fired_silent:morning-briefing",
-        "scheduler.stalled",
+        "slot.start_failed:morning-briefing", "scheduler.stalled",
     ]
 
     static let fallbackTitles: Set<String> = [
@@ -341,6 +342,7 @@ struct HealthCardWordsTests {
         ("warning.69242de3f041", "action items: action-items-2026-11-16.md is past its hard limit — 90.0 KB is over the hard limit of 60 KB", "doctor.action-items-size"),
         ("warning.69242de3f041", "action items: [#PROJ-1234] open twice with different text (daily file and/or backlog.md, fit 2026-11-16)", "doctor.action-items-duplicates"),
         ("warning.69242de3f041", "kb-lint: action-items/backlog.md has a 200 KB size budget (your kb_lint.budgets or kb_budgets)", "doctor.kb-lint"),
+        ("warning.69242de3f041", "the Scout folder keeps no history: it isn't a git repository, most likely because git was missing", "doctor.no-history"),
         ("warning.69242de3f041", "runner backup present: run-scout.sh.bak.1 (hand-edit detected)", "doctor.leftover-backup"),
         ("privacy.script-raw-kb-read:scripts/weekly-digest.py", "anything", "privacy.script-raw-kb-read"),
         ("privacy.script-raw-kb-read.internal", "anything", "privacy.script-raw-kb-read.internal"),

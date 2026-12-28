@@ -11,7 +11,7 @@ import datetime as dt
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -195,10 +195,8 @@ def test_a_run_the_queue_started_keeps_its_first_request_time(vault):
 
 
 def test_a_scheduled_slot_run_never_outlives_its_missed_window(monkeypatch):
-    from types import SimpleNamespace
-
     target = NOW - dt.timedelta(minutes=10)
-    schedule = {"morning-briefing": SimpleNamespace(missed_window_hours=1)}
+    schedule = {"morning-briefing": replace(SCHEDULE["morning-briefing"], missed_window_hours=1)}
     monkeypatch.setattr(schedule_tick, "_due_target", lambda _slot, _now: target)
     requested = NOW
 

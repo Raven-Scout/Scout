@@ -393,7 +393,7 @@ def test_a_normal_only_delegate_never_reaches_a_private_entity_through_the_graph
 def test_a_path_to_a_private_entity_reads_like_one_to_no_entity(vault: Path) -> None:
     hidden = kb(vault, "path", "priya", "sam", reader=NORMAL_ONLY)
     missing = kb(vault, "path", "priya", "nobody", reader=NORMAL_ONLY)
-    assert hidden.output == "No path from 'priya' to 'sam'.\n"
+    assert hidden.output == 'no entity matches "sam"; check the spelling\n'
     assert (hidden.exit_code, hidden.output.replace("sam", "nobody")) == (missing.exit_code, missing.output)
 
 

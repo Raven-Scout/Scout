@@ -175,9 +175,9 @@ def test_migrate_legacy_refuses_when_config_already_exists(tmp_path):
 
 
 def test_migrate_legacy_refuses_when_no_state_dir(tmp_path):
-    """migrate_legacy on empty directory → FileNotFoundError, suggests /scout-setup."""
+    """migrate_legacy on empty directory → FileNotFoundError, says where to set up."""
     plugin = Path(__file__).parent.parent.parent.parent
-    with pytest.raises(FileNotFoundError, match="run /scout-setup"):
+    with pytest.raises(FileNotFoundError, match="scoutctl setup"):
         migrate_legacy(_config(tmp_path, plugin_root=plugin))
 
 

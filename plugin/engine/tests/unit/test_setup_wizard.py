@@ -304,6 +304,7 @@ def test_a_red_bootstrap_stops_before_budget_and_first_run(tmp_path):
 def test_cli_without_a_terminal_and_without_yes_exits_2(monkeypatch, tmp_path):
     monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path / "Scout"))
     monkeypatch.setattr(sw.TtyPrompter, "open", classmethod(lambda cls: None))
+    monkeypatch.setattr(sw, "_cron_missing", lambda: False)  # whether this machine has cron or not
     result = CliRunner().invoke(app, ["setup"])
     assert result.exit_code == 2
     assert "--yes" in result.output and "--name" in result.output and "--email" in result.output
@@ -1150,3 +1151,30 @@ def test_setup_help_descriptions():
     assert "GitHub repositories to watch" in output
     assert "Run the first briefing immediately after setup." in output
     assert "Path to the Claude CLI executable." in output
+
+
+def test_setup_stops_before_the_questions_when_linux_has_no_cron(tmp_path):
+    deps, calls = _deps(tmp_path)
+    deps.cron_missing = lambda: True
+    p = Scripted([])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 2
+    assert calls == []
+    assert len(p.said) == 1 and "sudo apt install cron" in p.said[0] and "--no-jobs" in p.said[0]
+
+
+def test_no_jobs_setup_needs_no_cron(tmp_path):
+    deps, calls = _deps(tmp_path)
+    deps.cron_missing = lambda: True
+    opts = _opts(tmp_path, yes=True, name="Alex", email="alex@example.com", no_jobs=True)
+    assert sw.run_setup(opts, Scripted([]), deps) == 0
+    assert "--no-jobs" in calls[0]
+
+
+@pytest.mark.parametrize(
+    ("platform", "found", "missing"),
+    [("linux", None, True), ("linux", "/usr/bin/crontab", False), ("darwin", None, False)],
+)
+def test_cron_is_missing_only_on_linux_without_crontab(monkeypatch, platform, found, missing):
+    monkeypatch.setattr(sw.sys, "platform", platform)
+    monkeypatch.setattr(sw.shutil, "which", lambda name: found)
+    assert sw._cron_missing() is missing

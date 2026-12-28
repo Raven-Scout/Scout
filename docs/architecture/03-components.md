@@ -50,14 +50,14 @@ flowchart LR
     direction LR
     installer["<b>Installer</b><br/>[install.sh, scripts/install-venv.sh]<br/>curl-pipe bootstrap: marketplace add,<br/>plugin install, uv venv,<br/>editable install of engine/"]:::component
     manifests["<b>Plugin manifests</b><br/>[.claude-plugin/plugin.json, marketplace.json]<br/>Name, version 0.9.0, marketplace catalog.<br/>Versions kept in lockstep by a CI check"]:::component
-    commands["<b>Slash commands</b><br/>[commands/scout-setup, -update, -status,<br/>-work, -meta-review]<br/>Prompts run in the owner's conversation.<br/>setup and update shell out to bootstrap,<br/>status is read-only, work and<br/>meta-review edit the vault and commit"]:::component
+    commands["<b>Slash commands</b><br/>[commands/scout-update, -connect, -status,<br/>-work, -plan, -meta-review]<br/>Prompts run in the owner's conversation.<br/>update shells out to bootstrap,<br/>status is read-only, work and<br/>meta-review edit the vault and commit"]:::component
     skills["<b>Session launcher skills</b><br/>[skills/scout-briefing, -consolidation,<br/>-dream, -research]<br/>Thin launchers: nohup the matching<br/>runner, report PID and log path"]:::component
     hooks["<b>Stop hooks</b><br/>[hooks/hooks.json]<br/>After every Claude Code session:<br/>scoutctl hook session-tokens,<br/>then hook session-tool-log"]:::component
     phases["<b>Phase modules</b><br/>[phases/core, connectors, modes, research]<br/>Multi-section prompt fragments gated by<br/>requires and mode. Assembled into<br/>SKILL.md, DREAMING.md, RESEARCH.md"]:::component
     templates["<b>Vault templates</b><br/>[templates/]<br/>Runner and script templates, pre-session<br/>hook, KB scaffold, ontology parser,<br/>seed files, connector-probes.yaml"]:::component
   end
 
-  owner -->|"/scout-setup, -update, -status,<br/>-work, -meta-review"| commands
+  owner -->|"/scout-update, -connect, -status,<br/>-work, -plan, -meta-review"| commands
   owner -->|"/scout-briefing, -consolidation,<br/>-dream, -research"| skills
   installer -->|"claude plugin marketplace add,<br/>plugin install"| cc
   installer -->|"creates the venv"| engine
@@ -98,7 +98,7 @@ flowchart LR
   classDef component fill:#85BBF0,stroke:#78A8D8,color:#000
   classDef ext fill:#999999,stroke:#8A8A8A,color:#fff
 
-  plugin["<b>Plugin commands</b><br/>[Container: /scout-setup,<br/>/scout-update, /scout-status]"]:::container
+  plugin["<b>Plugin commands</b><br/>[Container: /scout-update,<br/>/scout-connect, /scout-status]"]:::container
   scheduler["<b>launchd or cron</b><br/>[External]"]:::ext
   github["<b>GitHub</b><br/>[External: raw marketplace.json on main]"]:::ext
   vault[("<b>Vault</b><br/>[Container]")]:::container
@@ -277,7 +277,7 @@ Two registries describe connectors and they are easy to confuse:
 
 | Registry | File | Keyed by | Used for |
 |---|---|---|---|
-| Detection | `templates/connector-probes.yaml` plus `<vault>/connector-probes.local.yaml` | connector name (`slack`, `github`, `email`) | `/scout-setup` probing: primary MCP tool or bash command, fallbacks, required user inputs |
+| Detection | `templates/connector-probes.yaml` plus `<vault>/connector-probes.local.yaml` | connector name (`slack`, `github`, `email`) | Setup's probing (`scoutctl setup` or Scout.app): primary MCP tool or bash command, fallbacks, required user inputs |
 | Health | `engine/scout/connectors.yaml` plus `.scout-state/connectors.local.yaml` | telemetry key (`mcp:claude_ai_Slack`, `github`, `notify:telegram`) | Alerting and remediation text; `required_in_types` per slot type; snapshot for the desktop app |
 
 ## Engine: action items

@@ -1,0 +1,1 @@
+- The run broker frees a knowledge base call's place before the caller has its whole answer, so a run or hook that asks again at once is no longer told the broker is busy with the call that just ended. The same goes for engine clones and pushes.

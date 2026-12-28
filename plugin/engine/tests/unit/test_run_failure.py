@@ -463,7 +463,8 @@ def test_every_way_the_wrapper_gives_up_ends_with_a_line_the_engine_knows() -> N
     loop = text[text.index("end_on_rejected_login() {") :]
     endings = re.findall(r'echo "(=== .*(?:no retry|Retry exhausted).*===)"', loop)
 
-    assert len(endings) == 6 and loop.count('exit "$exit_code"') == 6
+    # Six from the verdict, two from the resume decision (scout/run_resume.py).
+    assert len(endings) == 8 and loop.count('exit "$exit_code"') == 8
     for line in endings:
         said = line.replace("$MAX_ATTEMPTS", "3").replace("$exit_code", "1")
         assert run_failure._ending(["=== other ===", said], 1), said

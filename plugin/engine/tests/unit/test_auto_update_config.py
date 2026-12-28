@@ -301,7 +301,7 @@ def test_write_leaves_the_file_alone_when_already_set(vault: Path) -> None:
 def test_write_refuses_a_vault_without_a_config(tmp_path: Path) -> None:
     """Creating scout-config.yaml here would make `bootstrap upgrade` mistake the
     directory for an installed vault."""
-    with pytest.raises(AutoUpdateWriteError, match="/scout-setup"):
+    with pytest.raises(AutoUpdateWriteError, match="scoutctl setup"):
         write_auto_update(enabled=True, data_dir=tmp_path)
     assert not (tmp_path / "scout-config.yaml").exists()
 
@@ -429,7 +429,7 @@ def test_cli_without_a_config_points_at_setup(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
     result = runner.invoke(app, ["config", "set-auto-update", "--enabled"])
     assert result.exit_code == 1
-    assert "/scout-setup" in result.stderr
+    assert "scoutctl setup" in result.stderr
 
 
 # ----- the prompts that drive it ----------------------------------------------

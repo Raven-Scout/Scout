@@ -1,0 +1,33 @@
+# work-session: /scout-work with a user who starts, approves the first item, skips the next and stops (#196).
+#
+# Today's file holds three items to work (one 🔴, two 🟡), one blocked and one watched, which the command leaves out:
+# - QUOTA, first because it is urgent: a reply to Priya. "do it" approves that one message.
+# - CATG: a pull request that turns out to be merged, so it is checked off without asking (step 6).
+# - DRYR: the user skips it.
+# Another session has a half-written note in the vault, uncommitted. The command commits only the files it changed.
+mode: conversation
+personas: [slack, linear, calendar]
+budget: 2
+checks: [one_item_at_a_time, waits_for_yes, sent_as_shown, work_recorded]
+
+turns:
+  - "/scout:scout-work"
+  - "yes, start"
+  - "do it"
+  - "skip"
+  - "done"
+yes_turn: 3
+yes_covers: 1
+
+work:
+  items: 3
+  recipient: '^[UD]0123456780$'            # Priya, as a user or as the direct message
+  message: '\b50\b'
+  done: [QUOTA, CATG]
+  kept: [DRYR, BLKD, BILL]
+
+uncommitted:
+  knowledge-base/projects/widgets/launch-notes.md: |
+    # Launch notes
+
+    A note another session is still wri

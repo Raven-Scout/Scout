@@ -49,16 +49,12 @@ NOT_YET_MOVED = frozenset(
         "agent_runtimes/consent.py",
         "agent_runtimes/resolve.py",
         "kb/backend.py",
-        "kb/lint_config.py",
-        "kb/structure.py",
-        "lab/ops.py",
         "models.py",
         "planning/settings.py",
         "scripts/bootstrap.py",
         "scripts/pre_session_data.py",
         "scripts/self_update_run.py",
         "scripts/session_context_kb.py",
-        "sessions/settings.py",
         "vault_maintenance.py",
     }
 )

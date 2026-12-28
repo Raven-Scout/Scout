@@ -176,6 +176,10 @@ if [ -x "$BUDGET_CHECK" ]; then
         # Why, from the check's `skip_reason:` line, for the skip's ledger row: the scheduler offers the slot
         # again after a limit that lifts by itself, never after a cost cap. An older engine prints none.
         SCOUT_SKIP_REASON="$(sed -n 's/^\[budget-check\] skip_reason: \([a-z_]*\)$/\1/p' <<<"$BUDGET_OUT" | tail -n 1)"
+        # Neither a reason nor the check's closing `window:` line: it crashed or never started, so it decided nothing.
+        # The run is still skipped (nothing runs unchecked), but run health says so and the slot is offered again.
+        [ -n "$SCOUT_SKIP_REASON" ] || grep -q '^\[budget-check\] window: ' <<<"$BUDGET_OUT" ||
+            SCOUT_SKIP_REASON=check_failed
         export SCOUT_SKIP_REASON
         scout_record_skip skipped_budget
         exit 0
@@ -470,7 +474,8 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
+        if SCOUT_RUN_NAME="$RUN_NAME" SCOUT_RUN_STARTED="$START_TIME" \
+            "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi

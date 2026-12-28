@@ -930,7 +930,7 @@ def test_bootstrap_upgrade_reads_existing_config(vault: Path, monkeypatch: pytes
 def test_bootstrap_upgrade_without_a_vault_exits_two(vault: Path) -> None:
     result = runner.invoke(cli.app, ["bootstrap", "upgrade"])
     assert result.exit_code == 2
-    assert "run /scout-setup" in result.output
+    assert "scoutctl setup" in result.output
 
 
 def test_bootstrap_upgrade_empty_config_falls_back_to_defaults(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1124,7 +1124,7 @@ def _write_vault_config(vault: Path) -> None:
 def test_phases_backport_without_a_vault_exits_two(vault: Path) -> None:
     result = runner.invoke(cli.app, ["phases", "backport"])
     assert result.exit_code == 2
-    assert "run /scout-setup" in result.output
+    assert "scoutctl setup" in result.output
 
 
 def test_phases_backport_malformed_config_exits_configerror(vault: Path) -> None:
@@ -1151,7 +1151,7 @@ def test_bootstrap_drift_non_mapping_config_exits_configerror(vault: Path) -> No
 def test_bootstrap_drift_without_a_vault_exits_two(vault: Path) -> None:
     result = runner.invoke(cli.app, ["bootstrap", "drift"])
     assert result.exit_code == 2
-    assert "run /scout-setup" in result.output
+    assert "scoutctl setup" in result.output
 
 
 def test_phases_backport_skips_kinds_with_no_snapshot(vault: Path) -> None:

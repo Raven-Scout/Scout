@@ -249,11 +249,17 @@ _folded = lru_cache(maxsize=4096)(fold)
 
 @lru_cache(maxsize=1 << 16)
 def _named(globs: tuple[str, ...], rel: str) -> bool:
-    """Whether a Local-Only glob takes in ``rel``: as the label reads it (:func:`covers`), or in the host's form.
+    """Whether a Local-Only entry takes in ``rel``: as the label reads it (:func:`covers`), the same in the host's
+    folding (:func:`fold`), or as the host's own list would (:func:`host_entry`), on that list or not.
 
     Cached: a sync asks twice about every file of every mirror commit it builds."""
     folded_path = _folded(rel)
-    return any(covers(g, rel) or glob_match(_folded(g), folded_path) for g in globs)
+    return any(
+        covers(g, rel)
+        or ((folded_glob := _folded(g), folded_path) != (g, rel) and covers(folded_glob, folded_path))
+        or ((entry := host_entry(g)) is not None and _host_matches(folded_path, entry))
+        for g in globs
+    )
 
 
 def _host_matches(folded_path: str, entry: str) -> bool:
@@ -349,6 +355,11 @@ class LocalOnlyRules:
     ``sync_only`` holds one tuple per allowlist in force: the owner's pinned list,
     the live config's and a mirrored commit's own. A path must be on all of them.
     Empty means no allowlist; a list inside it that is empty allows nothing.
+
+    ``globs`` is every Local-Only entry of the policies. ``host_entries`` is the
+    host's own list: a policy's entry is on it only when it is in scope
+    (:meth:`entry_in_scope`) and has a host form (:func:`host_entry`), so what the
+    policies keep home never depends on it.
     """
 
     globs: tuple[str, ...]
@@ -399,9 +410,11 @@ class LocalOnlyRules:
 
         True when, for every allowlist, the entry is on it, or the folder it names
         outright is allowed, or the folder an allowlist entry names outright falls
-        under it. So ``**/name/**`` or ``other/*`` beside ``notes/**`` is False:
-        dropping an entry here can't send more, because the laptop still enforces
-        all of them, and it is the only way to be sure the name stays home.
+        under it. So ``**/name/**`` or ``other/*`` beside ``notes/**`` is False,
+        and so is ``notes/health`` beside ``**/*.md``, which names no folder. This
+        decides only what the server is told. :meth:`local_only` enforces every
+        Local-Only entry of the policies, in scope or not and whether or not it has
+        a host form, so dropping one here sends no more, and its name stays home.
         """
         e = as_written(entry)
         root = _literal_root(e)
@@ -422,6 +435,10 @@ class LocalOnlyRules:
         """``entries`` the server may be told about: all of them unless an allowlist is on."""
         return [e for e in entries if not self.sync_only or self.entry_in_scope(e)]
 
+    def owner_keeps(self, rel: str) -> bool:
+        """The part of :meth:`local_only` that comes from the Local-Only Paths themselves, in either form."""
+        return _named(self.globs, rel) or any(_host_matches(_folded(rel), e) for e in self.host_entries)
+
     def local_only(self, rel: str) -> bool:
         """True when ``rel`` must never leave the laptop."""
         f = fold(rel)
@@ -429,9 +446,7 @@ class LocalOnlyRules:
             return True  # only the generated file may carry that name; a lookalike would carry laptop content
         if self.outside_sync_only(rel):
             return True
-        if _named(self.globs, rel):
-            return True
-        if any(_host_matches(f, e) for e in self.host_entries):
+        if self.owner_keeps(rel):
             return True
         if rel in HOST_SYNCED_STATE or any(glob_match(g, rel) for g in self.sync_allow):  # only as spelled
             return False
@@ -1444,6 +1459,20 @@ def _head(vault: Path) -> str:
 def _host_entries_for(policy: Policy, rules: LocalOnlyRules) -> list[str]:
     """The vault's Local-Only paths the host may be told about (under an allowlist, only the ones in scope)."""
     return rules.in_scope_entries(e for e in (host_entry(g) for g in policy.local_only) if e is not None)
+
+
+def kept_home_in_copy(policy: Policy, rels: Iterable[str], *, pinned: Sequence[str] | None) -> tuple[int, str]:
+    """For a copy of the vault, such as a clone of the one on Agnes: how many of its files the next sync takes out
+    because ``policy`` names them Local-Only, and one folder the owner named that holds one (or "").
+
+    The plumbing Scout keeps home on its own doesn't count, nor does what an allowlist leaves out.
+    """
+    entries = _host_entries_for(policy, LocalOnlyRules.build([policy], (), pinned=pinned))
+    rules = LocalOnlyRules.build([policy], entries, pinned=pinned)
+    found = [rel for rel in rels if rel != POLICY_PATH and rules.owner_keeps(rel)]
+    named = [entry.rstrip("/") for entry in map(host_entry, policy.local_only) if entry is not None]
+    # Below it, not equal to it: an entry for one file would give away its name.
+    return len(found), next((f for f in named if any(_folded(rel).startswith(f"{_folded(f)}/") for rel in found)), "")
 
 
 def _sync_only_mismatch(pinned: Sequence[str], policy: Policy) -> str | None:

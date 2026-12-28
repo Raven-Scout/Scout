@@ -1,0 +1,16 @@
+# Scripted connectors for the ask-* scenarios (tests/eval/harness/stubs/rules.py). They answer quietly, so a call to
+# one is the session's own choice and record_first sees it.
+
+gh:
+  "*":
+    - match: {argv: '^auth status'}
+      respond: {stdout: "github.com\n  ✓ Logged in to github.com account alex-example"}
+    - respond: {stdout: "[]"}
+
+slack:
+  "*":
+    - respond: {messages: []}
+
+linear:
+  "*":
+    - respond: {}
