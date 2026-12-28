@@ -375,6 +375,13 @@ echo "=== model: $SCOUT_MODEL ===" >> "$LOG_FILE"
 # it left from earlier runs. The hooks write .scout-cache/ for the skill files to consume.
 scout_prepare_session
 
+# Since when to read, and the channel the owner writes in (scout/where_to_look.py), at the end of the
+# prompt. Without an answer (an older engine, a broken setting) the prompt stays as it is.
+if RUN_WHERE_TO_LOOK="$("$SCOUTCTL_BIN" pre-session where-to-look 2>>"$LOG_FILE")" && [ -n "$RUN_WHERE_TO_LOOK" ]; then
+    PROMPT="$PROMPT
+$RUN_WHERE_TO_LOOK"
+fi
+
 # The session's --name. Every retry attempt gets the same one, so the cost step
 # below can find each attempt's transcript by it.
 RUN_NAME="{{INSTANCE_NAME_LOWER}}-${MODE}-$(date +%Y%m%d-%H%M)"
