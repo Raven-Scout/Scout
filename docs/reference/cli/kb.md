@@ -690,7 +690,7 @@ scoutctl kb stats [OPTIONS]
 
 ## `scoutctl kb structure`
 
-Check each project folder against the KB page standard. Report-only: exit 0, or 20 on a bad setting.
+Check each project folder against the KB page standard. Report-only: exit 0, or 20 on an unusable setting.
 
 Loose files, odd subfolders, front-page size, required sections, run
 narration, `as_of` and staleness; worst first. A private front page shows
@@ -846,12 +846,12 @@ Examples:
 projects (default: a quarter of them, at least 4), such as the vault's owner, and lists what it left out.
 
 ```
-scoutctl kb via [OPTIONS] [START STEP... [--AND START STEP...] [--EXCLUDE-HUBS[=N]]...]
+scoutctl kb via [OPTIONS] START STEP... [--and START STEP...] [--exclude-hubs[=N]]
 ```
 
 | Argument | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `START STEP... [--AND START STEP...] [--EXCLUDE-HUBS[=N]]` | str |  | A start entity (a name, alias, path, wikilink or partial name), then one or more steps. |
+| `START STEP... [--and START STEP...] [--exclude-hubs[=N]]` | str |  | A start entity (a name, alias, path, wikilink or partial name), then one or more steps. |
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |

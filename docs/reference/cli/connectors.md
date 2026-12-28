@@ -138,7 +138,7 @@ scoutctl connectors probe-registry [OPTIONS]
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `--json` |  |  | Emit the merged registry as JSON (consumed by /scout-setup). |
+| `--json` |  |  | Emit the merged registry as JSON (the connectors setup looks for, and how). |
 
 ## `scoutctl connectors reload`
 

@@ -26,8 +26,10 @@ Every `scoutctl` command, with its arguments and options, one page per command g
 | [`scoutctl health`](health.md) | Run health: are scheduled runs happening and succeeding? |
 | [`scoutctl heartbeat`](heartbeat.md) | Heartbeat — fires every 30 min to maybe launch a session. |
 | [`scoutctl hook`](hook.md) | PostToolUse / lifecycle hook entry points (invoked by Claude Code). |
+| [`scoutctl hosted`](hosted.md) | A briefing run by an agent on Agnes, from a clone of the notes. |
 | [`scoutctl inbox`](inbox.md) | Delegates' inboxes (#550 V4): an agent proposes a change, the laptop pulls it. The agent's side is inbox propose; the owner's is inbox pull. |
 | [`scoutctl kb`](kb.md) | Knowledge-base structure checks (size budgets, run-diary headings). |
+| [`scoutctl lab`](lab.md) | The Lab: research threads, questions and experiments. |
 | [`scoutctl manifest`](manifest.md) | Engine capability manifest operations. |
 | [`scoutctl mcp`](mcp.md) | Serve Scout's query verbs (info, search, get, related, changes, list, links) as a remote MCP server, for clients that reach tools only through a connector (a Claude chat, a phone). Each token is one agent; a delegate's agent with an inbox clone here may also propose changes for the owner to review. |
 | [`scoutctl model`](model.md) | Which Claude model scheduled runs use. |
@@ -39,6 +41,7 @@ Every `scoutctl` command, with its arguments and options, one page per command g
 | [`scoutctl progress`](progress.md) | Is the run holding the vault lock making progress? (scout.run_progress) |
 | [`scoutctl protection`](protection.md) | What protects scheduled runs: sandbox, privacy-check probe, integrity, limits. |
 | [`scoutctl query`](query.md) | Ask Scout from another agent (Codex, Gemini CLI, Antigravity, Claude Code...). JSON out; name the agent with --as or SCOUT_AGENT. It sees what Scout's privacy policy lets that agent see. |
+| [`scoutctl replay`](replay.md) | Play a run back in about 20 seconds: what it read, the claims it wrote, its commit. A replay of your vault shows its text only in the terminal; a saved one (a file, an SVG, a pipe) holds counts, kinds and SHAs only. |
 | [`scoutctl repo`](repo.md) | Sync this vault with your Agnes Personal Knowledge Repository; local-only paths stay on this computer. |
 | [`scoutctl run-failure`](run-failure.md) | Why a scheduled run failed, and whether a retry can help (#937). |
 | [`scoutctl run-queue`](run-queue.md) | Runs that lost their wait for the vault lock, started again once it frees (#936). |

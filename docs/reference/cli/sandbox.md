@@ -5,6 +5,38 @@
 
 The scheduled runs' OS write sandbox (spec 2026-11-15, Phase 1c).
 
+## `scoutctl sandbox exec`
+
+Become COMMAND inside a Linux view (claude-with-retry.sh runs each attempt this way). Exit 3: not started.
+
+```
+scoutctl sandbox exec [OPTIONS] COMMAND...
+```
+
+| Argument | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `COMMAND` | str | required | The command to run in it. |
+
+| Option | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `-p` | str | required | The view plan `sandbox profile` or `broker profile` printed. |
+
+## `scoutctl sandbox linux-view`
+
+Give scheduled runs on Linux a restricted view of the disk with bubblewrap (off by default, and still a trial).
+
+A run then sees the vault read-only but for its note folders, logs and a few files, and an almost empty home
+folder. `scoutctl sandbox status` says whether it works here. No effect on macOS, which has its own sandbox. The
+owner only: a scheduled or engine-launched run is refused (exit 2).
+
+```
+scoutctl sandbox linux-view [VALUE]
+```
+
+| Argument | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `VALUE` | str |  | on \| off. Without it: whether it is on. |
+
 ## `scoutctl sandbox note-reads`
 
 Count scheduled runs' reads of the vault's notes outside `scoutctl kb` (shadow), or stop counting (off).
@@ -84,6 +116,7 @@ scoutctl sandbox replay [OPTIONS]
 | `--limit` | int | `50` | How many of the newest scheduled-run sessions to read. |
 | `--json` |  |  | Print the counts as JSON. |
 | `--brokers` |  |  | Judge against the profile the run brokers tighten (Phase 1d); say what replaces each refused call. |
+| `--platform` | str | `macos` | linux: also count what the Linux view would refuse and macOS wouldn't. |
 
 ## `scoutctl sandbox snapshot`
 
@@ -120,6 +153,8 @@ what the run changed in git.
 
 Exit 0 clean, 10 restored (a new commit on each changed branch, and the index), 11 a tag or the stash still
 holds a change (reported, not rewritten), 12 the check couldn't run. Paths go to stdout, never file content.
+After a run in the Linux view, a `.claude/`, `.mcp.json` or repository it left in a note folder is moved out too
+(exit 10).
 
 ```
 scoutctl sandbox verify [OPTIONS]

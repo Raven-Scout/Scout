@@ -54,6 +54,25 @@ scoutctl inbox propose action [OPTIONS] OP
 | `--push` |  |  | Push it to the inbox now. |
 | `--json` |  |  | Print JSON. |
 
+## `scoutctl inbox propose document`
+
+Propose a copy of a whole document. Accepted, it is one note; a higher revision of it replaces that note.
+
+```
+scoutctl inbox propose document [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `--document` | str | required | Its own id: lower-case letters, digits and hyphens. |
+| `--title` | str | required | Its title (one line). |
+| `--revision` | int | required | Its revision number, higher each time it changes. |
+| `--text-file` | path | required | The document as Markdown, up to 100,000 characters ('-' for stdin). |
+| `--url` | str |  | Its web address. |
+| `--inbox` | path |  | The inbox clone (default: $SCOUT_INBOX_DIR, from delegate init). |
+| `--push` |  |  | Push it to the inbox now. |
+| `--json` |  |  | Print JSON. |
+
 ## `scoutctl inbox propose note-edit`
 
 Propose exact replacements in a note this delegate's mirror shows. The owner reviews each one.
@@ -131,7 +150,7 @@ scoutctl inbox revert [OPTIONS] ULID
 
 ## `scoutctl inbox review`
 
-What agents proposed that waits for you: observations and held comments (the owner only).
+What agents proposed that waits for you: observations, documents, note edits and held comments (the owner only).
 
 ```
 scoutctl inbox review [OPTIONS] [COMMAND]
@@ -145,10 +164,11 @@ scoutctl inbox review [OPTIONS] [COMMAND]
 
 ## `scoutctl inbox review accept`
 
-Write an observation into knowledge-base/from-agents/, a note edit into its note, or a held comment into
-today's file.
+Write an observation or a document into knowledge-base/from-agents/, a note edit into its note, or a held
+comment into today's file.
 
 Runs read it from then on. An observation stays private and hidden from every delegate until you promote it.
+A document does too, and can't be promoted; accepting a later revision replaces its note.
 A note edit keeps the note's own label, so whoever reads that note reads the change.
 
 ```

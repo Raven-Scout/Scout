@@ -22,7 +22,7 @@ scoutctl action-items add-comment [OPTIONS] [PATH]
 | `--comment` | str | required | Comment text to append beneath the task. |
 | `--subject` | str |  | Substring of task title (legacy fallback). |
 | `--by-id` | str |  | Stable [#TAG] id (2-8 [A-Z0-9], >=1 letter). |
-| `--author` | str | `scout` | Comment attribution (default: scout). GUI passes the signed-in user. |
+| `--author` | str | `scout` | Comment attribution (default: scout). Written as one word: 'Priya Example' becomes Priya-Example. |
 
 ## `scoutctl action-items archive-stale`
 
@@ -638,7 +638,7 @@ scoutctl action-items snooze [OPTIONS] [PATH]
 Stream changes to today's action items as they happen.
 
 ```
-scoutctl action-items watch [OPTIONS] [[DATE_OR_PATH]]
+scoutctl action-items watch [OPTIONS] [DATE_OR_PATH]
 ```
 
 | Argument | Type | Default | What it does |

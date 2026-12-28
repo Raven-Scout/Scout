@@ -46,6 +46,18 @@ scoutctl mcp serve [OPTIONS]
 | `--repo` | path |  | Vault (default: the configured vault, never the cwd's repository). |
 | `--accounts` | path |  | Serve many vaults, one per account, from this accounts file (re-read when it changes). Default: $SCOUT_MCP_ACCOUNTS. Takes no --tokens, --inbox or --repo. |
 
+## `scoutctl mcp status`
+
+List the MCP servers running on this machine: port, vault, engine, and whether that is the vault's engine.
+
+```
+scoutctl mcp status [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `--json` |  |  | Print the servers as versioned JSON. |
+
 ## `scoutctl mcp token`
 
 Make a token for one agent. Prints the token (give it to the client) and the hash line the server keeps.

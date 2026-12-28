@@ -60,6 +60,32 @@ def test_a_command_lists_its_arguments_and_options() -> None:
     assert "| `--since` | " in page and "| `7d` | How far back. |" in page
 
 
+def test_lazily_added_groups_get_a_page() -> None:
+    pages = ref.render()
+    assert "lab.md" in pages
+    assert "replay.md" in pages
+
+
+def test_a_custom_metavar_is_written_as_it_is() -> None:
+    app = typer.Typer()
+
+    @app.command()
+    def via(flags: str = typer.Argument("", metavar="[--and X]...", help="Filters.")) -> None:
+        """Walk."""
+
+    @app.command()
+    def other() -> None:
+        """Other."""
+
+    page = ref.render(typer.main.get_command(app))["top-level.md"]
+    assert "scoutctl via [--and X]...\n" in page
+    assert "| `[--and X]...` |" in page
+
+
+def test_an_indented_block_keeps_its_layout() -> None:
+    assert ref._text("Walk.\n\n\b\n    a <x>\n    b\n\nDone.") == "Walk.\n\n```\n    a <x>\n    b\n```\n\nDone."
+
+
 def test_hidden_commands_and_options_are_left_out() -> None:
     page = "".join(_pages().values())
     assert "internal" not in page

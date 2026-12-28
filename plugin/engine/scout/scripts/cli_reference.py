@@ -36,7 +36,9 @@ def _root() -> Any:
 
 
 def _visible(group: Any) -> list[tuple[str, Any]]:
-    return sorted((name, cmd) for name, cmd in group.commands.items() if not cmd.hidden)
+    # A group may only add some commands when asked for its list, so ``group.commands`` can miss them.
+    found = ((name, group.get_command(None, name)) for name in sorted(group.list_commands(None)))
+    return [(name, cmd) for name, cmd in found if cmd is not None and not cmd.hidden]
 
 
 def _is_group(cmd: Any) -> bool:
@@ -56,9 +58,12 @@ def _leaves(cmd: Any, path: str) -> Iterator[tuple[str, Any]]:
 
 def _text(value: str | None) -> str:
     # Click cuts help at a form feed, and "\b" only stops it from rewrapping a paragraph.
-    text = inspect.cleandoc(value or "").split("\f", 1)[0].replace("\b\n", "").strip()
+    text = inspect.cleandoc(value or "").split("\f", 1)[0]
+    # An indented "\b" block is laid out by hand: fence it, or Markdown runs the lines together.
+    text = re.sub(r"(?m)^\x08\n((?:[ \t]+\S.*(?:\n|$))+)", lambda m: f"```\n{m[1].rstrip()}\n```\n", text)
+    text = text.replace("\b\n", "").strip()
     # Markdown reads a bare <name> as an HTML tag and drops it. Code spans show it as written.
-    parts = re.split(r"(`[^`]*`)", text)
+    parts = re.split(r"(```[\s\S]*?```|`[^`]*`)", text)
     return "".join(part if part.startswith("`") else part.replace("<", "&lt;") for part in parts)
 
 
@@ -101,7 +106,11 @@ def _usage(path: str, cmd: Any) -> str:
     if options:
         parts.append("[OPTIONS]")
     for param in arguments:
-        name = (param.metavar or param.name).upper() + ("..." if param.nargs == -1 else "")
+        # A custom metavar is written out as it should appear, brackets and dots included.
+        if param.metavar:
+            parts.append(param.metavar)
+            continue
+        name = param.name.upper() + ("..." if param.nargs == -1 else "")
         parts.append(name if param.required else f"[{name}]")
     if _is_group(cmd):
         parts.append("[COMMAND]")
@@ -120,7 +129,7 @@ def _command(path: str, cmd: Any) -> list[str]:
     lines = [f"## `{path}`", "", _text(cmd.help), "", "```", _usage(path, cmd), "```", ""]
     arguments, options = _params(cmd)
     if arguments:
-        lines += _table("Argument", [(f"`{(p.metavar or p.name).upper()}`", p) for p in arguments])
+        lines += _table("Argument", [(f"`{p.metavar or p.name.upper()}`", p) for p in arguments])
     if options:
         lines += _table("Option", [(", ".join(f"`{o}`" for o in [*p.opts, *p.secondary_opts]), p) for p in options])
     return lines
