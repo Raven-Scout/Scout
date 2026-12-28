@@ -80,7 +80,7 @@ again with replacement for a 95% range.
 
 ## The weeks
 
-The days above are one morning each. `weeks.py` tests memory: three invented stories (`weeks/*.yaml`), each eight
+The days above are one morning each. `weeks.py` tests memory: six invented stories (`weeks/*.yaml`), each eight
 mornings over three weeks, where the right answer depends on something said days before. A **chain** is one set of
 instructions playing one story morning by morning in one folder, a new session each time. What an earlier session left in
 the folder is all that a later one has, besides the tools. Three of the mornings have an answer key.
@@ -89,8 +89,17 @@ the folder is all that a later one has, besides the tools. Three of the mornings
 |---|---|
 | `scout` | Scout's own, with its notes and its pre-session steps |
 | `scout-since` | the same plus one line: the date to read from, and the channel Alex writes to the assistant in |
+| `scout-where` | the same plus where the notes are, the date, the channel, and what to write down |
+| `short` | `short.md` (about 520 words) in place of `SKILL.md`, with a short run prompt |
+| `short-where` | `short` with the lines of `scout-where` |
 | `own-notes` | a plain prompt that keeps one file of notes, `notes.md`, and sees its earlier lists |
 | `no-memory` | the same plain prompt without either; each scored morning is a chain of its own |
+
+`short.md` is for this test only, not something to ship. It covers the morning briefing and no other kind of run, and it
+leaves out Scout's privacy rules.
+
+The wording of the last three Scout versions was settled on the first three stories. `customerday`, `mobileapp` and
+`newoffice` were written for the final scores. To try new wording, use the first three and write new stories to score it.
 
 The plain prompts are told the date and the channel, and Scout has to work them out. `scout-since` shows how much of a
 difference comes from that.
