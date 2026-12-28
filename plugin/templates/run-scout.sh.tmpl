@@ -489,6 +489,12 @@ if [ -x "$POST_BACKFILL" ]; then
     scout_step post_session_backfill "$POST_BACKFILL" >> "$LOG_FILE" 2>&1 || true
 fi
 
+# A message Scout's own checks held and the session never sent again (out of budget, cut off): send it now, and say
+# what still fails. The engine makes this folder when it first checks a message, so one without the check never gets here.
+if [ -x "$SCOUTCTL_BIN" ] && [ -d "$SCOUT_DIR/.scout-cache/briefing-gate" ]; then
+    scout_step briefing_gate "$SCOUTCTL_BIN" briefing-gate finish >> "$LOG_FILE" 2>&1 || true
+fi
+
 # Record what changed in Scout's own brain (the changes map). Reads the vault's git log from
 # where the last scan stopped, so commits made while runs were skipped are still read;
 # idempotent, never fatal, and it writes no session content.

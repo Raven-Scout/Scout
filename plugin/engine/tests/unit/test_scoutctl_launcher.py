@@ -643,7 +643,17 @@ def _stop_hook(tmp_path: Path, name: str, **extra: str) -> subprocess.CompletedP
 
 def test_every_stop_hook_is_covered_here():
     entries = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]["Stop"]
-    assert [h["command"].rsplit(" ", 1)[1] for e in entries for h in e["hooks"]] == STOP_HOOKS
+    commands = [h["command"].removesuffix("; exit 0") for e in entries for h in e["hooks"]]
+    assert [c.rsplit(" ", 1)[1] for c in commands] == [*STOP_HOOKS, "briefing-gate"]
+
+
+def test_the_briefing_check_at_stop_starts_nothing_outside_a_briefing(tmp_path):
+    # Its command goes through the pre-filter, which leaves unless SCOUT_MODE is a briefing or a catch-up.
+    _stage_launcher(tmp_path / "plugin")
+    (tmp_path / "plugin" / "hooks").mkdir()
+    shutil.copy2(HOOKS_JSON.parent / "prefilter.sh", tmp_path / "plugin" / "hooks" / "prefilter.sh")
+    result = _stop_hook(tmp_path, "briefing-gate; exit 0")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
 
 
 @pytest.mark.parametrize("name", STOP_HOOKS)

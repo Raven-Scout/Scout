@@ -1699,6 +1699,14 @@ def hook_outbound_gate() -> None:
     raise typer.Exit(outbound_gate_main())
 
 
+@hook_app.command("briefing-gate")
+def hook_briefing_gate() -> None:
+    """PreToolUse and Stop hook: a briefing's checks run before its Slack message goes out and before the run ends."""
+    from scout.hooks.briefing_gate import main as briefing_gate_main
+
+    raise typer.Exit(briefing_gate_main())
+
+
 @hook_app.command("pre-tool")
 def hook_pre_tool(
     agent_runtime: str = typer.Option(..., "--agent-runtime", help="The CLI calling: codex or gemini."),
@@ -4443,6 +4451,38 @@ def cli_run_start_materialize(
     _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
 
 
+briefing_gate_app = typer.Typer(help="Scout's own checks before a briefing goes out (scout.briefing_gate).")
+app.add_typer(briefing_gate_app, name="briefing-gate")
+
+
+@briefing_gate_app.command("finish")
+def cli_briefing_gate_finish() -> None:
+    """After a briefing or consolidation: send a message the checks held and the run never sent again.
+
+    A runner step, after the session has exited, never by hand. It goes to the owner's Telegram chat, else a desktop
+    notification points to the list. Prints what it did for the run log, and nothing when no check held anything.
+    """
+    import os as _os
+
+    from scout import briefing_gate, notify_desktop
+    from scout import paths as _paths
+    from scout.scripts.notify_telegram import cli_send
+
+    def send(text: str, tier: str, parse_mode: str) -> bool:
+        return 0 == cli_send(
+            tier=tier,
+            text=text,
+            parse_mode=parse_mode,
+            dry_run=False,
+            allow_duplicate=False,
+            echo_out=lambda _line: None,
+            echo_err=typer.echo,
+        )
+
+    for line in briefing_gate.finish(_paths.data_dir(), _os.environ, send_telegram=send, notify=notify_desktop.send):
+        typer.echo(line)
+
+
 brain_reads_app = typer.Typer(help="Which sections of its instructions each run read (#930; scout.brain_reads).")
 app.add_typer(brain_reads_app, name="brain-reads")
 
@@ -6920,6 +6960,15 @@ def _register_notify() -> None:
         else:
             typer.echo("scoutctl notify telegram: pass exactly one of --body or --body-file", err=True)
             raise typer.Exit(code=1)
+
+        from scout import briefing_gate
+
+        if reply_to is None and not dry_run and briefing_gate.applies(_os.environ):
+            gate = briefing_gate.telegram(text, tier=tier, parse_mode=parse_mode, env=_os.environ)
+            if gate.hold is not None:
+                typer.echo(gate.hold, err=True)
+                raise typer.Exit(code=briefing_gate.EXIT_HELD)
+            text = briefing_gate.with_line(text, gate.line)
 
         if _os.environ.get("SCOUT_RUN_BROKER"):
             # A scheduled run with its send-only broker (Phase 1d): the broker sends it to the owner's chat, within

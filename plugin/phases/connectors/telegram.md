@@ -27,7 +27,7 @@ SCOUT_WRAP
 - **Tier:** `action_required` (a loud push) when the run surfaced 🔴 urgent items; `info` (silent) otherwise.
 - **HTML:** use only `<b> <i> <u> <s> <a href="…"> <code> <pre> <blockquote>`. Escape `&` as `&amp;`, `<` as `&lt;` and `>` as `&gt;` in **every** piece of text you did not write yourself (Slack messages, PR titles, mail subjects, file names). If Telegram refuses the HTML, Scout resends the message as plain text, so a mistake costs the formatting, not the message.
 - **Links:** only `http(s)://` and `mailto:` links survive; Scout drops any other scheme and keeps its label. An `obsidian://` link will not be clickable, so name the file instead: `action-items/action-items-YYYY-MM-DD.md` in `<code>`.
-- A non-zero exit means the Telegram wrap was not delivered: say so in your final message. Exit 5: a limit refused it (shorten it, or fold it into the wrap). Exit 0 with `queued`: it goes out after the session. Do not fall back to Slack: never resend this message, or anything only it carried, as a Slack DM. A Slack Notification section in this file is sent on its own terms either way.
+- A non-zero exit means the Telegram wrap was not delivered: say so in your final message. Exit 5: a limit refused it (shorten it, or fold it into the wrap). Exit 8: held, because checks fail on today's list: fix what it prints, commit, send again. Exit 0 with `queued`: it goes out after the session. Do not fall back to Slack: never resend this message, or anything only it carried, as a Slack DM. A Slack Notification section in this file is sent on its own terms either way.
 
 ### Consolidation Notification (3-5 lines)
 

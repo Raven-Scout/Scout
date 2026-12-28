@@ -945,6 +945,14 @@ front-page-reads)
     verdict 0
     ;;
 
+# PreToolUse on a Slack tool, and Stop. Only a scheduled briefing or consolidation, by its mode; Python decides the
+# rest. A quality check, not a security gate: it fails open, so always verdict 0 (scout/briefing_gate.py).
+briefing-gate)
+    case "$SCOUT_MODE" in *briefing | *consolidation) ;; *) verdict 0 ;; esac
+    "$@"
+    verdict 0
+    ;;
+
 # For the tests: the assembled Bash pattern, one line (`print-bash-pattern case`: case_pattern's).
 print-bash-pattern)
     if [ "${1-}" = case ]; then case_pattern; else bash_pattern; fi
