@@ -337,7 +337,7 @@ def test_a_refused_carve_out_fails_the_sandbox_so_the_run_is_skipped(
     world: tuple[Path, Path, dict[str, str]],
 ) -> None:
     home, v, env = world
-    bad = SandboxPaths(protected=(v / ".claude",), writable=(v / ".claude" / "skills",))
+    bad = SandboxPaths(protected=(v / ".claude",), writable=(v / ".claude" / "cache",))
     result = launch.prepare(v, env, available=lambda: True, self_test=lambda _p: None, runtime_paths=bad)
     assert result.status == "failed" and "inside Scout's protected" in result.reason
 

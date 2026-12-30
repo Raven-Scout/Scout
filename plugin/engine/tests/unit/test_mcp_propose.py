@@ -129,7 +129,13 @@ def _main_files(bare: Path) -> set[str]:
 def test_only_an_agent_with_an_inbox_is_offered_the_propose_tools(server: ms.ScoutMCP) -> None:
     duet = [t["name"] for t in rpc(server, "tools/list")["result"]["tools"]]
     gemini = [t["name"] for t in rpc(server, "tools/list", agent="gemini")["result"]["tools"]]
-    assert duet == [*gemini, "propose_note_edit", "propose_observation", "propose_task_update"]
+    assert duet == [
+        *gemini,
+        "propose_note_edit",
+        "propose_observation",
+        "propose_document",
+        "propose_task_update",
+    ]
     assert not any(n.startswith("propose") for n in gemini)
     for t in rpc(server, "tools/list")["result"]["tools"]:
         if t["name"].startswith("propose"):
@@ -149,7 +155,7 @@ def test_an_agent_that_isnt_a_delegate_is_refused_even_with_an_inbox(vault: Path
     assert tool(pinned, "propose_observation", text="x")["isError"] is True
 
 
-# ----- the three kinds -----------------------------------------------------------------------------
+# ----- the four kinds -----------------------------------------------------------------------------
 
 
 def test_an_observation_is_pushed_and_the_owner_takes_it(server: ms.ScoutMCP, vault: Path, inbox: Path) -> None:
@@ -169,6 +175,21 @@ def test_an_observation_is_pushed_and_the_owner_takes_it(server: ms.ScoutMCP, va
         "duet",
         "delegate:duet",
     )
+
+
+def test_a_whole_document_is_pushed_and_the_owner_takes_it(server: ms.ScoutMCP, vault: Path, inbox: Path) -> None:
+    text = "# Garden plan\n\n- [ ] Order [seeds](https://example.com/seeds)\n" + "Beans grow here.\n" * 5000
+    sent = {"document": "garden-plan", "title": "Garden plan", "revision": 3, "text": text}
+    out = tool(server, "propose_document", **sent)
+    assert out["isError"] is False and out["structuredContent"]["results"]["pushed"] is True, out
+    ulid = out["structuredContent"]["results"]["id"]
+    assert _main_files(inbox) == {f"inbox/duet/{ulid}.json"}
+    assert di.pull(vault, "duet").taken == [ulid]
+    copy = di.copy_path(vault, "duet", ulid).read_bytes()
+    assert len(copy) > 4 * dp.MAX_BYTES
+    assert dp.parse(f"inbox/duet/{ulid}.json", copy, "duet").body == sent
+    for bad in ({**sent, "text": "see [[x]]"}, {**sent, "revision": "3"}, {**sent, "about": "x"}, {"text": "x"}):
+        assert tool(server, "propose_document", **bad)["isError"] is True
 
 
 def test_a_note_edit_is_checked_against_the_note_then_pushed(server: ms.ScoutMCP, vault: Path, inbox: Path) -> None:

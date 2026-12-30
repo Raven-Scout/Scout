@@ -24,14 +24,26 @@ from pathlib import Path
 from typing import Any
 
 from scout import paths
+from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides
+from scout.typed_config import BY_KEY, float_default, int_default
 
-# Defaults — mirror budget-check.sh defaults so behavior is preserved when no
-# scout-config.yaml is present.
-DEFAULT_WINDOW_HOURS = 5
-DEFAULT_DAILY_BUDGET_USD = 50.0
-DEFAULT_SKIP_THRESHOLD_PCT = 80.0
-DEFAULT_FAILURE_BACKOFF_MIN = 60
+# Each knob's scout-config.yaml key, default, range and older spellings are scout.typed_config.SCHEMA's (#943);
+# this module keeps its own line scanner so pyyaml stays off the pre-run gate (#74). Field name -> schema key.
+_SETTINGS = {
+    "daily_budget_usd": BY_KEY["budget.daily_usd"],
+    "window_hours": BY_KEY["budget.window_hours"],
+    "skip_threshold_pct": BY_KEY["budget.skip_at_pct"],
+    "failure_backoff_min": BY_KEY["budget.failure_backoff_minutes"],
+}
+
+
+_CASTER: dict[str, Any] = {"int": int, "float": float}
+
+DEFAULT_WINDOW_HOURS = int_default("budget.window_hours")
+DEFAULT_DAILY_BUDGET_USD = float_default("budget.daily_usd")
+DEFAULT_SKIP_THRESHOLD_PCT = float_default("budget.skip_at_pct")
+DEFAULT_FAILURE_BACKOFF_MIN = int_default("budget.failure_backoff_minutes")
 
 EXIT_PROCEED = 0
 EXIT_SKIP_OVER_BUDGET = 1
@@ -70,11 +82,14 @@ class BudgetConfig:
 # $0 window budget and a $0 skip threshold, which silently skips every session
 # from then on, and a negative value yields a negative budget. Out-of-range
 # values fall back to the default with a warning instead.
+# From the schema: daily_usd may be 0 (a real choice: spend nothing); window_hours at least 1 (a 0-hour rolling
+# window is not a window); skip_at_pct 0 to 100; failure_backoff_minutes at least 0.
 CONFIG_BOUNDS: dict[str, tuple[float, float]] = {
-    "daily_budget_usd": (0.0, float("inf")),  # 0 is a real choice: spend nothing
-    "window_hours": (1, float("inf")),  # a 0-hour rolling window is not a window
-    "skip_threshold_pct": (0.0, 100.0),
-    "failure_backoff_min": (0, float("inf")),
+    field_name: (
+        float("-inf") if s.low is None else _CASTER[s.kind](s.low),
+        float("inf") if s.high is None else _CASTER[s.kind](s.high),
+    )
+    for field_name, s in _SETTINGS.items()
 }
 
 
@@ -98,31 +113,25 @@ class BudgetDecision:
 # several producers, so a bare-key scan would let any `daily_budget_estimate_usd`
 # anywhere in the file win — and, being last-wins, let a stale duplicate quietly
 # override the live one.
-_LEGACY_NESTED_KEYS = {
-    ("plan", "daily_budget_estimate_usd"): ("daily_budget_usd", float),
-    ("plan", "rate_limit_window_hours"): ("window_hours", int),
-    ("thresholds", "skip_threshold_pct"): ("skip_threshold_pct", float),
-    ("thresholds", "failure_backoff_minutes"): ("failure_backoff_min", int),
-}
+def _spellings(*, canonical: bool, nested: bool) -> dict[Any, tuple[str, Any]]:
+    """The scanner's key map for one kind of spelling: ``(section, key)`` or ``key`` -> ``(field, caster)``."""
+    out: dict[Any, tuple[str, Any]] = {}
+    for field_name, s in _SETTINGS.items():
+        for spelling in (s.key,) if canonical else s.aliases:
+            parts = tuple(spelling.split("."))
+            if (len(parts) == 2) == nested:
+                out[parts if nested else parts[0]] = (field_name, _CASTER[s.kind])
+    return out
 
+
+_LEGACY_NESTED_KEYS = _spellings(canonical=False, nested=True)  # plan:/thresholds: blocks
 # Flat top-level spellings — back-compat with hand-made override files.
-_LEGACY_FLAT_KEYS = {
-    "daily_budget_estimate_usd": ("daily_budget_usd", float),
-    "rate_limit_window_hours": ("window_hours", int),
-    "skip_threshold_pct": ("skip_threshold_pct", float),
-    "failure_backoff_minutes": ("failure_backoff_min", int),
-}
-
+_LEGACY_FLAT_KEYS = _spellings(canonical=False, nested=False)
 # The canonical shape: one `budget:` block holding all four knobs, written by
-# `scoutctl budget set` and shipped in scout/defaults/scout-config.yaml. Takes
-# precedence over the legacy spellings above — see load_config_with_source for
-# why that precedence needs two scanner passes rather than one merged map.
-_CANONICAL_NESTED_KEYS = {
-    ("budget", "daily_usd"): ("daily_budget_usd", float),
-    ("budget", "window_hours"): ("window_hours", int),
-    ("budget", "skip_at_pct"): ("skip_threshold_pct", float),
-    ("budget", "failure_backoff_minutes"): ("failure_backoff_min", int),
-}
+# `scoutctl budget set`. Takes precedence over the legacy spellings above — see
+# load_config_with_source for why that precedence needs two scanner passes
+# rather than one merged map.
+_CANONICAL_NESTED_KEYS = _spellings(canonical=True, nested=True)
 
 _CASTERS = {field: caster for field, caster in _LEGACY_FLAT_KEYS.values()}
 
@@ -176,10 +185,15 @@ def load_config_with_source(config_path: Path) -> tuple[BudgetConfig, str]:
     if not config_path.exists():
         return BudgetConfig(), SOURCE_DEFAULTS
     try:
-        text = config_path.read_text(encoding="utf-8")
+        text = read_config_text(config_path)
     except OSError:
         return BudgetConfig(), SOURCE_DEFAULTS
 
+    return config_from_text(text)
+
+
+def config_from_text(text: str) -> tuple[BudgetConfig, str]:
+    """:func:`load_config_with_source` for text already read: what the gate makes of it."""
     legacy = _coerce(
         scan_overrides(
             text,
@@ -360,7 +374,8 @@ def decide(
     sum, last exit_code + ts, and whether any rate_limit event landed within
     the failure-backoff window (×2). A rate_limit event that carries
     ``resets_at`` (the reset time Claude Code named) backs off until then
-    instead of for the window.
+    instead of for the window: the runtime's newest such row, not the one
+    naming the latest reset.
 
     With ``runtime`` (the run's agent runtime, plan 2F.2) the back-offs read only that runtime's rows, so one
     provider's quota or failure never pauses another's slots; the window's cost is everyone's. Without it, every
@@ -378,8 +393,11 @@ def decide(
     last_exit: int | None = None
     last_ts: datetime | None = None
     saw_recent_rate_limit = False
-    limit_lifts_at: datetime | None = None
-    limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
+    # Each runtime's newest limit row that named its reset: (row ts, reset). Claude Code names the limit that
+    # holds when a run hits it, so a newer message is newer news, even when it names an earlier reset (the older
+    # limit lifted early). health.usage_pause reads the newest failure's reset too, but finds no pause when that
+    # failure names none; here the one named before it still holds.
+    newest_reset: dict[str, tuple[datetime, datetime]] = {}
     in_window: list[tuple[datetime, dict]] = []
 
     for row in iter_tracker_rows(tracker_path):
@@ -396,9 +414,9 @@ def decide(
             if resets_at is not None:
                 if resets_at.tzinfo is None:
                     resets_at = resets_at.replace(tzinfo=UTC)
-                if resets_at > now and (limit_lifts_at is None or resets_at > limit_lifts_at):
-                    limit_lifts_at = resets_at
-                    limit_runtime = row_runtime(row)
+                held = newest_reset.get(row_runtime(row))
+                if held is None or ts >= held[0]:
+                    newest_reset[row_runtime(row)] = (ts, resets_at)
             # Otherwise the gate uses the wider 2× backoff window from bash:86-103.
             elif ts >= rate_limit_cutoff:
                 saw_recent_rate_limit = True
@@ -416,6 +434,13 @@ def decide(
         last_ts = ts
 
     total_cost = window_cost_of_rows(in_window)
+
+    # The limit still in force that lifts last, across runtimes (one runtime's limit never ends another's).
+    limit_lifts_at: datetime | None = None
+    limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
+    for who, (_, resets_at) in sorted(newest_reset.items()):
+        if resets_at > now and (limit_lifts_at is None or resets_at > limit_lifts_at):
+            limit_lifts_at, limit_runtime = resets_at, who
 
     # The owner's cap comes first: a skip over it is recorded as cost_cap even while a limit or a failure also
     # holds, so the tick never offers the slot again just to skip it on the cap (#919 review).
@@ -526,6 +551,7 @@ __all__ = [
     "USAGE_LIMIT",
     "BudgetConfig",
     "BudgetDecision",
+    "config_from_text",
     "decide",
     "iter_tracker_rows",
     "load_config",

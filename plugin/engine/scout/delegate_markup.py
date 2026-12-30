@@ -83,11 +83,23 @@ _TOKENS: tuple[tuple[str, str], ...] = (
 )
 TOKEN_RE = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in _TOKENS), re.IGNORECASE | re.MULTILINE)
 KINDS = tuple(name for name, _ in _TOKENS)
+# The owner's own words to a run, each searched for on its own (:func:`owner_marker`).
+_OWNER_MARKERS = tuple(
+    (name, re.compile(pattern, re.IGNORECASE))
+    for name, pattern in _TOKENS
+    if name in ("directive_open", "directive_close", "owner_comment")
+)
 _FENCE_RUN = re.compile(r"`{3}|~{3}")
 # Agent text never starts a line with "[": a link (or footnote) definition's label may hold an escaped "\]" or a
 # line break (CommonMark), so no pattern for the label is safe; with ``]:`` and ``][`` tokens, a label can't be
 # finished either (#1043 B1).
 _LINE_BRACKET = re.compile(rf"^[ \t>]*(?:{_LIST}[ \t]+)*\[", re.MULTILINE)
+# Default_Ignorable_Code_Point, from Unicode's DerivedCoreProperties.txt for unicodedata.unidata_version (14.0.0;
+# the same in 15.0 to 16.0): characters that show nothing, so one inside a marker hides it from the eye.
+_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    "\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
 _LONE_CR = re.compile(r"\r(?!\n)")
 _SPACE = re.compile(r"\s")
 # Past this many tokens a note's structure isn't checked: every edit is refused (fail closed, and bounded).
@@ -141,11 +153,29 @@ def tokens(text: str) -> list[str]:
     return [kind for _a, _b, kind, _t in located(text)]
 
 
+def _both_folds(text: str) -> tuple[str, str]:
+    """``text`` folded whole and one character at a time: a token can hide from either way alone."""
+    return _LONE_CR.sub("\n", fold(text)), _Folded(text).text
+
+
+def _without_invisible(text: str) -> str:
+    """``text`` without format characters (a zero-width space) and the other characters Unicode says show nothing."""
+    return "".join(ch for ch in _IGNORABLE.sub("", text) if unicodedata.category(ch) != "Cf")
+
+
+def owner_marker(text: str) -> str | None:
+    """The kind of the first owner's marker ``text`` holds (an owner directive's open or close, ``scout: user:``), or
+    None. :func:`tokens` can miss one: its matches don't overlap, so in ``<//==<<`` the tag's ``</`` takes the
+    marker's first character. ``text`` is searched as it is, and without the characters that show nothing."""
+    folds = (*_both_folds(text), *_both_folds(_without_invisible(text)))
+    return next((kind for kind, pattern in _OWNER_MARKERS if any(pattern.search(f) for f in folds)), None)
+
+
 def banned(text: str, allow: frozenset[str] = frozenset()) -> str | None:
     """The first kind of markup ``text`` holds (a :data:`KINDS` name, or ``fence`` for ``` or ~~~ anywhere), or
     None when it holds none; ``allow`` names kinds a field may hold. Folded whole and one character at a time,
     so neither way hides a token."""
-    for folded in (_LONE_CR.sub("\n", fold(text)), _Folded(text).text):
+    for folded in _both_folds(text):
         found = next((m for m in TOKEN_RE.finditer(folded) if m.lastgroup not in allow), None)
         if found is not None:
             return found.lastgroup
@@ -154,6 +184,50 @@ def banned(text: str, allow: frozenset[str] = frozenset()) -> str | None:
         if _LINE_BRACKET.search(folded):
             return "linkref"
     return None
+
+
+# What a whole document (``kind: document``) may hold that other agent text may not: a web link, a checklist, a rule
+# and a code block. Its text is filed as a block quote in the agent's own note, never beside the owner's words.
+DOCUMENT_MARKUP = frozenset({"link_target", "url", "checkbox", "fence", "fm_line"})
+# Three forms a document's Markdown export writes, and no others of their kind: a link named after an issue
+# ("[#123](https://…)") is no tag, as a task's tag always holds a letter; and "<br>", "<https://…>" and a link's
+# target in angle brackets (:data:`_WEB_ADDRESS` checks that one) are no other HTML tag.
+_DOCUMENT_PATTERNS = {
+    "tag": r"\[#(?!\d+\]\()",
+    "html": r"(?<!\]\()<(?!br *\/?>|https?://[^\s/()<>\\][^\s<>\\]*>)[a-z/!?]",
+}
+# The other tokens on their own, so an allowed one can't take a refused one's first characters.
+_NOT_IN_DOCUMENTS = tuple(
+    (name, re.compile(_DOCUMENT_PATTERNS.get(name, pattern), re.IGNORECASE | re.MULTILINE))
+    for name, pattern in _TOKENS
+    if name not in DOCUMENT_MARKUP
+)
+_LINK_TARGET = re.compile(r"\]\(")
+_WEB_ADDRESS = re.compile(r"https?://[^\s/()<>\\]|<https?://[^\s/()<>\\][^\n<>\\]*>", re.IGNORECASE)
+
+
+def refused_in_document(text: str) -> list[tuple[int, str]]:
+    """``(line, kind)`` of each piece of markup a document's ``text`` may not hold (a :data:`KINDS` name), in order:
+    all of them, so its agent can mend them in one go. As :func:`banned`, less :data:`DOCUMENT_MARKUP`; a link's
+    target must be a web address, so a document links no note and no file. The owner's markers are looked for with
+    the characters that show nothing taken out too (:func:`owner_marker`)."""
+    found: set[tuple[int, str]] = set()
+    for folded in _both_folds(text):  # folding adds and removes no line break
+        breaks = [i for i, ch in enumerate(folded) if ch == "\n"]
+        for name_, pattern in _NOT_IN_DOCUMENTS:
+            found |= {(bisect.bisect_left(breaks, m.start()) + 1, name_) for m in pattern.finditer(folded)}
+        for m in _LINK_TARGET.finditer(folded):
+            if not _WEB_ADDRESS.match(folded, m.end()):
+                found.add((bisect.bisect_left(breaks, m.start()) + 1, "link_target"))
+    if not found and (marker := owner_marker(text)) is not None:
+        found.add((1, marker))
+    return sorted(found)
+
+
+def banned_in_document(text: str) -> str | None:
+    """The first kind of markup a document's ``text`` may not hold (:func:`refused_in_document`), or None."""
+    found = refused_in_document(text)
+    return found[0][1] if found else None
 
 
 def _fence_run(line: str) -> str:

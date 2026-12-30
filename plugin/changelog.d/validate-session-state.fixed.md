@@ -1,1 +1,0 @@
-- `scoutctl session list --state` now rejects unknown states with exit code 2 and lists valid values before reading or building the index. The option help lists the accepted states.

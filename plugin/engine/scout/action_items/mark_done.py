@@ -12,6 +12,7 @@ from pathlib import Path
 
 from scout import config, paths
 from scout.action_items._common import resolve_target
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.parser import parse_file
 from scout.action_items.writer import flip_checkbox
 from scout.events import Event, now_iso
@@ -26,6 +27,7 @@ def _today(data_dir: Path | None = None) -> dt.date:
     return config.today(data_dir)
 
 
+@exclusive_edit
 def mark_done(
     *,
     by_id: str | None = None,

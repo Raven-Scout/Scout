@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 
 def wait_until(predicate: Callable[[], object], *, timeout: float, interval: float = 0.01, message: str) -> None:
@@ -17,3 +18,14 @@ def wait_until(predicate: Callable[[], object], *, timeout: float, interval: flo
         if time.monotonic() >= deadline:
             raise AssertionError(message)
         time.sleep(interval)
+
+
+def has_text(path: Path) -> bool:
+    """Whether ``path`` has been written, not only created.
+
+    A shell's ``echo $$ > file`` creates the file empty and writes it a moment later, so a test that waits for
+    ``path.exists()`` and then reads it finds nothing now and then, on a busy machine."""
+    try:
+        return bool(path.read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        return False

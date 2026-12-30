@@ -313,7 +313,7 @@ struct ComponentSmokeTests {
     @Test("the comment composer renders")
     func commentComposerRenders() {
         ViewHost.render(
-            CommentComposerView(task: SmokeFixtures.task(), displayedDate: SmokeFixtures.day) { _ in true },
+            CommentComposerView(task: SmokeFixtures.task(), displayedDate: SmokeFixtures.day) { _ in { true } },
             size: CGSize(width: 700, height: 80))
     }
 

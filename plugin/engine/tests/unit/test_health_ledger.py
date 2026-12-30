@@ -383,6 +383,27 @@ def test_a_non_string_where_a_code_belongs_reads_as_no_code(tmp_path, field, bad
     health.evaluate(v, now=NOW)
 
 
+@pytest.mark.parametrize(
+    ("newest", "red"),
+    [
+        ([], True),
+        ([{"outcome": "skipped_lock"}], True),  # says nothing about the check
+        ([{"outcome": "skipped_budget", "skip_reason": "cost_cap"}], False),  # the check answered
+        ([{}], False),
+    ],
+)
+def test_a_budget_check_that_crashed_is_red_until_it_works(tmp_path, newest, red):
+    v = _vault(tmp_path)
+    crashed = {"outcome": "skipped_budget", "skip_reason": "check_failed"}
+    rows = [{}, crashed, crashed, *newest]
+    _ledger(v, [_row(NOW - timedelta(hours=len(rows) - i), **extra) for i, extra in enumerate(rows)])
+    found = {f.id: f for f in health.evaluate(v, now=NOW).findings}
+    assert ("runs.budget_check_failed" in found) is red
+    if red:
+        finding = found["runs.budget_check_failed"]
+        assert finding.severity == "red" and "The last 2 scheduled runs were skipped" in finding.summary
+
+
 def test_report_to_dict_shape(tmp_path):
     v = _vault(tmp_path)
     _ledger(v, [_row(NOW - timedelta(hours=1), code=1, klass="network")])

@@ -258,6 +258,9 @@ shared_files:
 alone (§5.3). Globs use the same matcher as `kb_lint`
 (`scout/kb/lint_config.py`). Paths are compared after resolving the vault's
 `knowledge_base/` symlink, so a path can't dodge a rule by its spelling.
+A glob that keeps a file in (local-only, a private default, a share it narrows)
+matches in any letter case and Unicode form; one that lets a file out
+(`sync_allow`, a `normal` default, a ceiling, a scope) matches only as spelled.
 
 ### 5.3 Precedence and inheritance
 

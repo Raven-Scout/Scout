@@ -94,6 +94,7 @@ EX_TEMPFAIL = 75
 LEGACY_NAME = ".build-lock"
 FLOCK_NAME = ".build-lock.flock"
 HOLDER_FILE = "holder.json"
+RECORD_SIZE = 4096  # bytes a holder record is padded to; more than one takes
 REPORT_EVERY = 300.0  # seconds between repeated "still waiting" lines
 FORWARDED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -194,6 +195,16 @@ def describe(rec: dict[str, Any] | None) -> str:
     if rec.get("command"):
         parts.append(f"`{rec['command']}`")
     return " · ".join(parts)
+
+
+def write_record(fd: int, record: dict[str, Any]) -> None:
+    """Put the record in the file in one write, padded so that a rewrite never changes the file's size.
+
+    Waiters, ``--status`` and the command itself read a record while we rewrite it to add the command's pid.
+    Truncating first left the file empty for a moment, and a reader in that moment saw no holder. Spaces after a
+    JSON document are part of it."""
+    data = json.dumps(record).encode("utf-8")
+    os.pwrite(fd, data.ljust(max(RECORD_SIZE, os.fstat(fd).st_size)), 0)
 
 
 def read_record(path: Path) -> dict[str, Any] | None:
@@ -318,7 +329,11 @@ class Legacy:
         if not self.owned:
             return
         try:
-            (self.path / HOLDER_FILE).write_text(json.dumps(record), encoding="utf-8")
+            fd = os.open(self.path / HOLDER_FILE, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                write_record(fd, record)
+            finally:
+                os.close(fd)
         except OSError:
             pass
 
@@ -398,9 +413,7 @@ class BuildLock:
 
     def _write_holder(self, record: dict[str, Any]) -> None:
         assert self.fd is not None
-        data = json.dumps(record).encode("utf-8")
-        os.ftruncate(self.fd, 0)
-        os.pwrite(self.fd, data, 0)
+        write_record(self.fd, record)
 
     def current_holder(self) -> dict[str, Any] | None:
         return read_record(self.flock_path)

@@ -8,7 +8,8 @@ in its log whether they match, and writes what it found to a status file outside
 ``~/.local/state/scout/mcp-server-<port>.json``, beside the engine pointer. The server writes nothing into the
 vault. ``scoutctl bootstrap doctor`` reads every status file whose server is still running and serves the vault
 it checks, compares the server's engine with the vault's stamp as it is now (an upgrade after the server started
-is the usual way they drift apart), and warns on a mismatch with the command that fixes it.
+is the usual way they drift apart), and warns on a mismatch with the command that fixes it. ``scoutctl mcp
+status`` lists the same servers, whichever vault they serve (:func:`running_servers`).
 
 Never raises: a status file that can't be written or read is a log line or a doctor note, never a failure.
 """
@@ -21,12 +22,14 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from scout import paths, safe_write
 
 STATUS_SCHEMA_VERSION = 1
+RUNNING_SCHEMA_VERSION = 1  # of `scoutctl mcp status --json`
 STATUS_PREFIX = "mcp-server-"
 SETUP_SCRIPT_DOC = "docs/mcp-server.md"
 
@@ -96,7 +99,7 @@ def vault_engine_version(vault: Path) -> tuple[str | None, str]:
         data = yaml.safe_load(config.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, f"{config} is missing"
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8, a path holding a NUL, or a date YAML can't make
         return None, f"{config} can't be read ({type(e).__name__})"
     except yaml.YAMLError:
         return None, f"{config} isn't valid YAML"
@@ -192,14 +195,13 @@ def _same(a: Path, b: Path) -> bool:
         return a == b
 
 
-def doctor_check(*, home: Path, vault: Path, alive: Callable[[int], bool] = _pid_alive) -> tuple[list[str], list[str]]:
-    """(warnings, notes) about the MCP servers running on this machine for ``vault``.
+def _running(home: Path, alive: Callable[[int], bool]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(the status files of the servers still running, notes on the files that can't be used), in file-name order.
 
-    Nothing when no server ever ran here, or none that is still running serves ``vault``. A server whose engine
-    isn't the vault's is a warning naming the fix; a status file or vault stamp that can't be read is a note."""
+    A file whose process is gone is a server that stopped without cleaning up: it is left out without a note."""
     from scout.scripts.engine_pointer import state_dir
 
-    warnings: list[str] = []
+    docs: list[dict[str, Any]] = []
     notes: list[str] = []
     try:
         files = sorted(state_dir(home).glob(f"{STATUS_PREFIX}*.json"))
@@ -208,17 +210,33 @@ def doctor_check(*, home: Path, vault: Path, alive: Callable[[int], bool] = _pid
     for f in files:
         try:
             doc = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except FileNotFoundError:  # the server stopped cleanly since the folder was listed
+            continue
+        except (OSError, ValueError):
             notes.append(f"MCP server: can't read its status file {f}; restart the server to rewrite it")
             continue
         if not isinstance(doc, dict) or doc.get("schema_version") != STATUS_SCHEMA_VERSION:
             notes.append(f"MCP server: its status file {f} isn't one this engine reads; restart the server")
             continue
-        pid, served, engine = doc.get("pid"), doc.get("vault"), doc.get("engine_version")
-        if not isinstance(pid, int) or not isinstance(served, str) or not isinstance(engine, str):
+        pid = doc.get("pid")
+        if not isinstance(pid, int) or not all(isinstance(doc.get(k), str) for k in ("vault", "engine_version")):
             notes.append(f"MCP server: its status file {f} is missing fields; restart the server")
             continue
-        if not alive(pid) or not _same(Path(served), vault):
+        if alive(pid):
+            docs.append(doc)
+    return docs, notes
+
+
+def doctor_check(*, home: Path, vault: Path, alive: Callable[[int], bool] = _pid_alive) -> tuple[list[str], list[str]]:
+    """(warnings, notes) about the MCP servers running on this machine for ``vault``.
+
+    Nothing when no server ever ran here, or none that is still running serves ``vault``. A server whose engine
+    isn't the vault's is a warning naming the fix; a status file or vault stamp that can't be read is a note."""
+    warnings: list[str] = []
+    docs, notes = _running(home, alive)
+    for doc in docs:
+        engine = doc["engine_version"]
+        if not _same(Path(doc["vault"]), vault):
             continue
         port = doc.get("port")
         where = f"the MCP server on port {port}" if isinstance(port, int) else "the MCP server"
@@ -228,3 +246,43 @@ def doctor_check(*, home: Path, vault: Path, alive: Callable[[int], bool] = _pid
         elif result.status == "unknown":
             notes.append(f"{where} runs engine {engine}; can't compare it with the vault's ({result.reason})")
     return warnings, notes
+
+
+def running_servers(home: Path, alive: Callable[[int], bool] = _pid_alive) -> dict[str, Any]:
+    """What ``scoutctl mcp status --json`` prints: every running server that wrote a status file, by port.
+
+    Each server's engine is compared with its vault's stamp as it is now, not as it was at startup. Only the fields
+    named here are copied out of a status file, so nothing else that ends up in one is ever shown."""
+    docs, notes = _running(home, alive)
+    servers: list[dict[str, Any]] = []
+    for doc in docs:
+        port, started = doc.get("port"), doc.get("started_at")
+        result = handshake(Path(doc["vault"]), doc["engine_version"])
+        servers.append(
+            {
+                "port": port if isinstance(port, int) else None,
+                "pid": doc["pid"],
+                "vault": doc["vault"],
+                "started_at": started if isinstance(started, str) else None,
+                "engine_version": result.server_version,
+                "vault_engine_version": result.vault_version,
+                "engine_check": result.status,
+                "reason": result.reason,
+                "fix": result.fix(),
+            }
+        )
+    servers.sort(key=lambda s: (s["port"] is None, s["port"] or 0))
+    return {"schema_version": RUNNING_SCHEMA_VERSION, "servers": servers, "notes": notes}
+
+
+def running_text(report: dict[str, Any]) -> str:
+    """:func:`running_servers` for a person."""
+    lines: list[str] = []
+    for s in report["servers"]:
+        where = "unknown port" if s["port"] is None else f"port {s['port']}"
+        since = f", since {s['started_at']}" if s["started_at"] else ""
+        shake = Handshake(s["engine_check"], s["engine_version"], s["vault_engine_version"], s["reason"])
+        lines += [f"{where}: {s['vault']} (pid {s['pid']}{since})", f"  {shake.summary()}"]
+    if not lines:
+        lines.append("No running MCP server found (one started with --accounts isn't listed).")
+    return "\n".join(lines + report["notes"])

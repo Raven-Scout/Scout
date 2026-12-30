@@ -865,3 +865,31 @@ def test_a_sweep_whose_holders_keep_multiplying_stops_freezing_after_50_passes(
     stops = [pid for pid, sig in signalled if sig == signal.SIGSTOP]
     kills = [pid for pid, sig in signalled if sig == signal.SIGKILL]
     assert len(stops) == 50 and sorted(kills) == sorted(stops)
+
+
+@pytest.mark.parametrize("where", ["the run's environment", "the process's"])
+def test_a_local_runs_experiment_makes_no_metered_call(
+    tmp_path: Path, fake: _Kernel, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """The run's model is on this machine; a metered call is `claude -p`, which goes to Anthropic."""
+    vault, env = h.make_vault(tmp_path), h.make_env(tmp_path)
+    if where == "the process's":
+        monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code-local")
+    else:
+        env["SCOUT_AGENT_RUNTIME"] = "claude-code-local"
+    out = runner.run_experiment(
+        vault, h.SLUG, h.EID, ["/bin/sh", "-c", f"printf hi > p.txt; {h.CALL}"],
+        cap_usd=1, timeout_s=60, env=env, claude_argv=(str(h.FAKE), str(tmp_path / "calls.log")),
+    )  # fmt: skip
+    assert out.exit == 3 and "refused: this run's model is on this machine" in out.stderr_tail
+    assert "echo:hi" not in out.stdout_tail and not (tmp_path / "calls.log").exists()
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "", "something-else"])
+def test_any_other_runs_experiment_still_calls_the_model(tmp_path: Path, fake: _Kernel, runtime: str) -> None:
+    vault, env = h.make_vault(tmp_path), h.make_env(tmp_path) | {"SCOUT_AGENT_RUNTIME": runtime}
+    out = runner.run_experiment(
+        vault, h.SLUG, h.EID, ["/bin/sh", "-c", f"printf hi > p.txt; {h.CALL}"],
+        cap_usd=1, timeout_s=60, env=env, claude_argv=(str(h.FAKE), str(tmp_path / "calls.log")),
+    )  # fmt: skip
+    assert out.exit == 0 and "echo:hi" in out.stdout_tail, out.stderr_tail

@@ -141,6 +141,26 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/scout-tz.sh.tmpl",),
     ),
     _v(
+        "SCOUT_BRAIN_BYTES",
+        (
+            "The size in bytes of the brain file the run's session was given, stamped just before it started (#930; "
+            "`scoutctl run-start prepare`); recorded in the ledger row as `brain_bytes`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_BRAIN_SHA256",
+        (
+            "The SHA-256 of that brain file (#930; `scoutctl run-start prepare`); recorded in the ledger row as "
+            "`brain_sha256`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_BROKER_DRAIN_WATCHDOG_S",
         "Seconds the retry wrapper waits for the commit broker to finish draining before it gives up.",
         default="`480`",
@@ -597,6 +617,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
     _v(
+        "SCOUT_PLUGIN_VERSION",
+        (
+            "The plugin version the run ran on (#930; `scoutctl run-start prepare`); recorded in the ledger row as "
+            "`plugin_version`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_PRERUN_REFRESH",
         "`0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run.",
         default="`1` (refresh on)",
@@ -702,6 +732,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("engine/scout/repo_sync.py",),
     ),
     _v(
+        "SCOUT_RESUME_COMMITS",
+        (
+            "How many commits the run had when the retry wrapper resumed it, by the wrapper's own record."
+            " run-outcome.sh passes it to its ledger writer as `resumed` and `resume_commits`."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_RETRY_BACKOFF_S",
         "Base backoff in seconds between Claude attempts in the retry wrapper; scales linearly per attempt.",
         default="`60`",
@@ -723,10 +763,30 @@ REGISTRY: tuple[EnvVar, ...] = (
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
     ),
     _v(
+        "SCOUT_RETRY_RESUME",
+        (
+            "`0` stops the retry wrapper resuming a run that failed after its first commit (#937; scout/run_resume.py):"
+            " the verdict of `scoutctl run-failure judge` then decides alone."
+        ),
+        default="`1`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl",),
+    ),
+    _v(
         "SCOUT_RUNNER_KIND",
         (
             "The runner's kind (scout, respond, dreaming, research), exported by the run script and recorded as "
             "`runner` in the run-outcome ledger."
+        ),
+        default="—",
+        set_by=("runner",),
+        where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_RUNTIME_REFUSAL",
+        (
+            "The code of the last `[scout:agent-runtime]` refusal in the run log. run-outcome.sh passes it to its"
+            " ledger writer as `runtime_refusal` (`skipped_runtime` rows only)."
         ),
         default="—",
         set_by=("runner",),
@@ -760,7 +820,7 @@ REGISTRY: tuple[EnvVar, ...] = (
         ),
         default="unset (no broker: the run commits and reads the Telegram secrets itself)",
         set_by=("runner",),
-        where=("engine/scout/sandbox/broker.py", "templates/scripts/git-safe-commit.sh.tmpl"),
+        where=("engine/scout/sandbox/__init__.py", "templates/scripts/git-safe-commit.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_EVENTS",
@@ -771,6 +831,13 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="—",
         set_by=("runner",),
         where=("templates/scripts/run-outcome.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_RUN_FAILURE_TIMEOUT_S",
+        "Seconds the engine may take to say why a run failed (`scoutctl run-failure`) before the scripts stop it.",
+        default="`60`",
+        set_by=("user",),
+        where=("templates/scripts/claude-with-retry.sh.tmpl", "templates/scripts/run-outcome.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_ID",
@@ -806,11 +873,12 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_RUN_NAME",
         (
             "The run's session name, which the runner passes to run-outcome.sh. For a non-Claude runtime, it looks "
-            "up that run's event file to count denied calls."
+            "up that run's event file to count denied calls. rate-limit-detect.sh gets it too, to tell the session's "
+            "last message from Claude Code's own errors."
         ),
         default="unset (no denied-call count)",
         set_by=("runner",),
-        where=("templates/scripts/run-outcome.sh.tmpl",),
+        where=("templates/scripts/run-outcome.sh.tmpl", "templates/scripts/rate-limit-detect.sh.tmpl"),
     ),
     _v(
         "SCOUT_RUN_SANDBOX",
@@ -836,11 +904,16 @@ REGISTRY: tuple[EnvVar, ...] = (
         "SCOUT_RUN_STARTED",
         (
             "The run's start time (epoch seconds), set by the runner. claude-with-retry.sh records each attempt's "
-            "cost and budgets retries from it. `agent-runtime exec` falls back to it to measure the time used."
+            "cost and budgets retries from it. `agent-runtime exec` falls back to it to measure the time used. "
+            "rate-limit-detect.sh finds the run's transcript by it."
         ),
         default="the wrapper's own start time",
         set_by=("runner",),
-        where=("templates/scripts/claude-with-retry.sh.tmpl", "engine/scout/agent_runtimes/exec.py"),
+        where=(
+            "templates/scripts/claude-with-retry.sh.tmpl",
+            "templates/scripts/rate-limit-detect.sh.tmpl",
+            "engine/scout/agent_runtimes/exec.py",
+        ),
     ),
     _v(
         "SCOUT_RUN_TYPE",
@@ -856,8 +929,9 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_SANDBOX_PROFILE",
         (
-            "The sandbox-exec profile text that the runner passes to claude-with-retry.sh. Every attempt runs inside"
-            " it. It is removed from the environment before the agent starts."
+            "The sandbox-exec profile text (on Linux, with `scoutctl sandbox linux-view on`, the view plan) that the "
+            "runner passes to claude-with-retry.sh. Every attempt runs inside it. It is removed from the environment "
+            "before the agent starts."
         ),
         default="empty (no sandbox)",
         set_by=("runner",),
@@ -957,6 +1031,47 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="`300` (or the config's longer `session_start_seconds`)",
         set_by=("user",),
         where=("engine/scout/agent_runtimes/exec.py",),
+    ),
+    _v(
+        "SCOUT_KNOWN_MARKETPLACES",
+        "The `known_marketplaces.json` file `install.sh` checks for a marketplace pointing at another repo.",
+        default="`known_marketplaces.json` under `$CLAUDE_CONFIG_DIR/plugins` (`~/.claude/plugins`)",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_NO_RELEASE_CHECK",
+        "Any non-empty value skips the installer's check of the latest release (`DO_NOT_TRACK=1` does too).",
+        default="unset (the installer checks)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_RELEASE_MANIFEST_URL",
+        "The URL `install.sh` downloads `scout-release.json` from, so a test never reaches GitHub.",
+        default="the latest GitHub release's `scout-release.json`",
+        set_by=("test",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_SKIP_TRY",
+        (
+            "Any non-empty value stops `install.sh` running `scoutctl try` before `scoutctl setup`. Read by the "
+            "installer, not by the engine."
+        ),
+        default="unset (the installer runs `try` on a first interactive install)",
+        set_by=("user",),
+        where=("install.sh",),
+    ),
+    _v(
+        "SCOUT_TTY_DEVICE",
+        (
+            "The terminal device `install.sh` tries to open before it runs `scoutctl try`, and then gives it as "
+            "stdin to ask on; a test points it at a pseudo-terminal, or at a missing path to see the skip."
+        ),
+        default="`/dev/tty`",
+        set_by=("test",),
+        where=("install.sh",),
     ),
     _v(
         "SCOUT_SKIP_REASON",
@@ -1091,12 +1206,23 @@ REGISTRY: tuple[EnvVar, ...] = (
 
 EXTERNAL: dict[str, str] = {
     "ANTHROPIC_API_KEY": "Passed through to the `claude` call that meters a lab experiment (`lab/meter.py`).",
+    "ANTHROPIC_AUTH_TOKEN": (
+        "A Claude Code bearer token. A `claude-code-local` session must not carry it: the local runtime removes it "
+        "and refuses to start one that has it (`agent_runtimes/local_endpoint.py`)."
+    ),
+    "ANTHROPIC_BASE_URL": (
+        "Where Claude Code sends its model requests. The `claude-code-local` runtime sets it to the vault's "
+        "loopback model server and refuses any other address (`agent_runtimes/local_endpoint.py`)."
+    ),
     "AWS_CONFIG_FILE": "The AWS CLI's config file: the run gates protect the file it names.",
     "AWS_SHARED_CREDENTIALS_FILE": "The AWS CLI's credentials file: the run gates protect the file it names.",
     "CLAUDE_CODE_OAUTH_TOKEN": (
         "Claude Code's sign-in token. `scoutctl auth` notes when it is set in the shell, since a runner that "
         "inherits it uses it instead of the stored login; the lab meter passes it through."
     ),
+    "CLAUDE_CODE_PLUGIN_CACHE_DIR": "Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected.",
+    "CLAUDE_CODE_PLUGIN_DIRS": "Folders Claude Code loads plugins from: a run can't write to them.",
+    "CLAUDE_CODE_PLUGIN_SEED_DIR": "Folders Claude Code takes ready-made plugins from: a run can't write to them.",
     "CLAUDE_CONFIG_DIR": "Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`.",
     "CLAUDE_PLUGIN_ROOT": (
         "The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a "
@@ -1120,6 +1246,8 @@ EXTERNAL: dict[str, str] = {
     "GIT_CONFIG_SYSTEM": (
         "git's system config file: the run gates protect the file it names, and refuse a run's command that sets it."
     ),
+    "GIT_DIR": "A repository named to git. With it set, as in a git hook, `kb lint` runs where it is.",
+    "GIT_INDEX_FILE": "The index of a commit in progress. With it set, as in a git hook, `kb lint` runs where it is.",
     "GNUPGHOME": "GnuPG's folder of keys: the run gates protect it.",
     "HF_HOME": "Hugging Face's folder: the lab reads the owner's login token from it, and the run gates protect it.",
     "HF_TOKEN_PATH": "Hugging Face's token file: the run gates protect the file it names.",
@@ -1130,6 +1258,7 @@ EXTERNAL: dict[str, str] = {
     "KUBECONFIG": "kubectl's config files (a list): the run gates protect each one.",
     "LANG": "Passed through to the git and `claude` calls the lab and the sandbox broker make.",
     "LOGNAME": "Read by the run gate when a command names it.",
+    "NO_COLOR": "The no-color convention: `scoutctl replay` plays without colors when it is set.",
     "PATH": "Where hooks look for programs; passed through to the calls the lab and the sandbox broker make.",
     "PYTHONPATH": "The lab supervisor puts the engine's folder in front of it for the process it starts.",
     "RELATE_TELEMETRY": "Set to `0` (if unset) before the KB's graph backend loads, so it sends no telemetry.",
@@ -1179,6 +1308,10 @@ NOT_ENV: dict[str, str] = {
     "SCOUT_LEASE_SKIP": (
         "A shell variable `scout_lease_acquire` (in the sourced `scout-lock.sh`) sets for the run script that "
         "sourced it; never exported."
+    ),
+    "SCOUT_RUN_OUTCOME": (
+        "A shell variable the sourced `scout-lock.sh` sets for the run script: the outcome of a run it skipped, "
+        "for the run's ledger row; empty at the start and never exported."
     ),
 }
 """``SCOUT_*`` names in the code that are not environment variables: name -> what they are."""

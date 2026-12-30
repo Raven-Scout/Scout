@@ -166,7 +166,7 @@ import yaml
 import scout
 from scout import delegate_containers as containers
 from scout import delegate_media, events, paths, safe_write
-from scout.kb.lint_config import any_match, glob_match
+from scout.kb.lint_config import any_match, covers
 from scout.kb.outbound import (
     _AFTER,
     _BEFORE,
@@ -178,6 +178,7 @@ from scout.kb.outbound import (
     with_shared,
 )
 from scout.kb.privacy import (
+    CLASSIFIER_VERSION,
     HEAD_BYTES,
     DelegateRule,
     Label,
@@ -882,7 +883,7 @@ def delegate_policy(
     """
     reader = f"delegate:{delegate}"
     live = load_policy(vault) if live is None else live
-    overlay_gate(live)
+    overlay_gate(live, vault)
     entry = _blob_at(vault, head, paths.VAULT_MARKER)
     if entry is None:
         raise RepoSyncError("delegate_not_listed", f"refused: HEAD has no {paths.VAULT_MARKER}")
@@ -1238,7 +1239,7 @@ def mirror_config(
         raise RepoSyncError("privacy_overlay_unreadable", f"refused: {paths.VAULT_MARKER} can't be read")
     raw = data.get("privacy")
     source: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    privacy = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    privacy = overlay_for_mirror(source, lambda g: any(covers(g, rel) for rel in mirrored))
     privacy["delegates"] = {delegate: {"include_private": True} if include_private else {}}
     out: dict[str, Any] = {"privacy": privacy}
     if not privacy_only:
@@ -1271,7 +1272,7 @@ def _configless_mirror_policy(
             data = None
         raw = data.get("privacy") if isinstance(data, dict) else None
         source = raw if isinstance(raw, dict) else {}
-    overlay = overlay_for_mirror(source, lambda g: any(glob_match(g, rel) for rel in mirrored))
+    overlay = overlay_for_mirror(source, lambda g: any(covers(g, rel) for rel in mirrored))
     overlay["delegates"] = {delegate: {"include_private": True} if include_private else {}}
     return policy_from_overlay(overlay)
 
@@ -1610,10 +1611,11 @@ def scan_fingerprint(vault: Path, policy: Policy, scan: Scanner) -> str:
 def _matcher_source() -> str:
     """A hash of the code a scan result depends on, once per process: a dev checkout changes it without a version
     bump, and a memo made by other code must not be reused."""
-    from scout.kb import outbound, privacy, shared_reads
+    from scout import yaml_safe
+    from scout.kb import lint_config, outbound, privacy, shared_reads
 
     h = hashlib.sha256()
-    sources = (outbound, privacy, shared_reads, containers, delegate_media)
+    sources = (outbound, privacy, shared_reads, lint_config, yaml_safe, containers, delegate_media)
     for source in (*(m.__file__ for m in sources), __file__):
         with contextlib.suppress(OSError, TypeError):
             h.update(Path(str(source)).read_bytes())
@@ -2051,8 +2053,9 @@ Add `--help` to any of them for their options.
 
 - Don't edit, commit or push in this clone: each sync replaces it.
 - Every `scoutctl` command that writes the vault refuses here (exit 3).
-- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task)
-  or `note-edit` (exact replacements in a note), with `--push`, from your inbox clone
+- To suggest a change, propose it: `scoutctl inbox propose observation`, `action` (a task),
+  `note-edit` (exact replacements in a note) or `document` (a whole document you keep
+  elsewhere), with `--push`, from your inbox clone
   (`scoutctl delegate init --inbox <clone>`). The owner reviews each one. If you have no
   inbox clone, tell the owner in your reply.
 
@@ -2663,13 +2666,14 @@ def _record_failure(vault: Path, delegate: str, current: DelegateLink, code: str
 
 
 def sync_inputs(vault: Path) -> str:
-    """A fingerprint of what shapes a mirror besides HEAD: the live ``scout-config.yaml`` and the shared-reads ledger.
+    """A fingerprint of what shapes a mirror besides HEAD: the live ``scout-config.yaml``, the shared-reads ledger and
+    the classifier's version (an update that hides more must reach a mirror whose vault hasn't changed).
 
     Read cheaply (the config's bytes, the ledger files' sizes and times), so the tick can compare it every time.
     """
     from scout.kb.outbound import LEDGER_DIR
 
-    h = hashlib.sha256()
+    h = hashlib.sha256(f"classifier {CLASSIFIER_VERSION}\0".encode())
     with contextlib.suppress(OSError):
         h.update((vault / paths.VAULT_MARKER).read_bytes())
     with contextlib.suppress(OSError):

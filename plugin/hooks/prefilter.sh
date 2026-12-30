@@ -731,11 +731,60 @@ mcp_gate() {
     verdict 2
 }
 
+# Sets the four extended regexes that say which MCP tools only read. A tool is a clear read when all of this holds:
+#   - its name in lower case matches $plain, the usual form of a read (one service name at most, a read verb, then
+#     `_` or nothing), or doesn't match $hint, a part that starts like a write word (get-issue-..., asana_get_...);
+#   - with its words split too (`ListIssues` is list_issues), it matches $clear_read: its first word, after any known
+#     service names, is a read verb, or the whole name is related, links or info. No `__` may follow, since a
+#     server's own name can hold one and the verb would be a guess;
+#   - and it doesn't match $doubt, a name that also says it writes: a plain write verb (search_and_replace), a verb
+#     joined to a second one (get_or_...), a noun first (list_update), or a write word after retrieve, aggregate or
+#     browse.
+# The same four, character for character, are in scout/hooks/outbound_gate.py (test_hooks_outbound_gate.py compares
+# them): what this script calls a read the gate never sees, so a word added here must be a read whoever names the tool.
+outbound_patterns() {
+    server='^mcp__([a-z0-9-]|_[a-z0-9-])+__'
+    service='slack|gmail|gcal|google|calendar|linear|github|gh|drive|notion|jira|confluence'
+    more_services='asana|hubspot|clickup'
+    verb='get|list|search|read|find|fetch|query|lookup|view|describe|count'
+    more_verbs='retrieve|aggregate|browse'
+    writes='create|add|delete|remove|send|save|edit|write|insert|append|upsert|replace|modify|destroy|publish|mark'
+    after_and='update|set|post|reply|comment|share|upload|schedule|merge|close|reopen|archive|forward|move|apply|run|label|assign|invite|notify|trash|submit|respond|pin'
+    after_noun='update|set|move|rename|reset|clear|execute'
+    hints='send|create|update|save|post|add|delete|remove|schedule|comment|reply|draft|upload|edit|merge|close|reopen|set|archive|review|forward|complete|write|publish|share|invite'
+    clear_read="${server}_?((($service|$more_services)[_-])*($verb|$more_verbs)([_-][a-z0-9]+)*|related|links|info)\$"
+    doubt="($writes)|($verb|$more_verbs)[_-](and|or|then)|(and|or|then)[_-]($after_and)"
+    doubt="$doubt|(list|view|query|search|count)[_-]($after_noun)"
+    doubt="$doubt|($more_verbs)[_-](.*[_-])?($hints|$after_and)"
+    doubt="$server(.*[_-])?($doubt)([_-]|\$)"
+    plain="$server(($service)_)?($verb)(_|\$)"
+    hint="$server.*[_-]($hints)"
+}
+
+# Whether payload $p is a call of a tool whose name says it only reads: the outbound gate has nothing to check.
+# Exactly one "tool_name" in the payload, and it must be a clear read. A second one (in the tool's input, say), one
+# that isn't a plain string, a letter or `_` written as a \u escape anywhere, a missing or
+# failing grep or sed: anything else is not a clear read, and Python decides.
+names_a_clear_read() {
+    outbound_patterns
+    tool grep
+    names=$(printf '%s' "$p" | LC_ALL=C "$t" -oE -e '"tool_name"([[:space:]]*:[[:space:]]*"[^"]*")?|\\u00[4-7][0-9A-Fa-f]') || return 1
+    tool sed
+    lower='y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/'
+    # The name in lower case first (h keeps the name as it is, g brings it back), then with its words split.
+    names=$(printf '%s\n' "$names" | LC_ALL=C "$t" -E \
+        -e 's/^"tool_name"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' \
+        -e h -e "$lower" -e "/$plain/!s/$hint.*/-/" -e '/^-$/!g' \
+        -e 's/([a-z0-9])([A-Z])/\1_\2/g' -e 's/([A-Z])([A-Z][a-z])/\1_\2/g' -e "$lower" \
+        -e "/$doubt/s/.*/-/" -e "/$clear_read/!s/.*/-/" -e 's/^mcp__.*/a clear read/') || return 1
+    [ "$names" = "a clear read" ]
+}
+
 name="${1-}"
 [ "$#" -gt 0 ] && shift
 filter="$name"
 # Every filter but the test helper needs a program to start.
-[ "$#" -gt 0 ] || [ "$name" = print-bash-pattern ] || filter=
+[ "$#" -gt 0 ] || [ "$name" = print-bash-pattern ] || [ "$name" = print-outbound-patterns ] || filter=
 
 case "$filter" in
 
@@ -755,15 +804,16 @@ mcp-tool-gate)
     mcp_gate "$@"
     ;;
 
-# PreToolUse, MCP write tools. Skipped only for a session that is neither a run nor in a vault (by
-# the payload's cwd, as the gate decides). A run is denied when the check cannot run; the owner is warned.
+# PreToolUse, every MCP call. Skipped for a session that is neither a run nor in a vault (by the payload's
+# cwd, as the gate decides), and for a tool whose name says it only reads (names_a_clear_read, the gate's own
+# rule). Every other name goes to Python, known or not. A run is denied when the check cannot run, or the
+# payload can't be read; the owner is warned.
 outbound-gate)
     run=
     is_run && run=1
-    if [ -n "$run" ]; then
-        "$@" && verdict 0
-    elif read_payload; then
-        may_be_in_a_vault || verdict 0
+    if read_payload; then
+        [ -n "$run" ] || may_be_in_a_vault || verdict 0
+        names_a_clear_read && verdict 0
         printf '%s' "$p" | "$@" && verdict 0
     fi
     if [ -n "$run" ]; then
@@ -899,6 +949,12 @@ front-page-reads)
 print-bash-pattern)
     if [ "${1-}" = case ]; then case_pattern; else bash_pattern; fi
     printf '%s\n' "$re"
+    ;;
+
+# For the tests: the four patterns names_a_clear_read goes by, one per line.
+print-outbound-patterns)
+    outbound_patterns
+    printf '%s\n' "$clear_read" "$doubt" "$plain" "$hint"
     ;;
 
 # An unknown filter, or no program to start: hooks.json and this file disagree. Not a verdict, so the

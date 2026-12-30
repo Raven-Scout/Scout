@@ -80,6 +80,7 @@ _SYSTEM_ROWS: tuple[tuple[str, str, bool, int], ...] = (
     ("hooks", "scout/hooks", True, 4),
     ("docs/kb-page-standard.md", "scout/kb-page-standard.md", False, 5),
     ("docs/kb-page-standard.md" + SIDECAR, "scout/kb-page-standard.md" + SIDECAR, False, 5),
+    ("docs/meeting-home-template.md", "scout/meeting-home-template.md", False, 5),
 )
 _INPUT_ROWS: tuple[tuple[str, str, bool, int], ...] = (
     ("inbox.md", "inbox/inbox.md", False, 11),
@@ -351,7 +352,7 @@ def gather(vault: Path) -> Inventory:
         tracked, untracked = set(), set(on_disk)
     tracked &= on_disk | {t for t in tracked if (vault / t).is_symlink()}
     ignored = on_disk - tracked - untracked
-    raw_spaces = scout_config.user_value("spaces", vault)
+    raw_spaces = scout_config.written_spaces(vault)
     problem = scout_config.spaces_problem(vault)
     spaces = scout_config.DEFAULT_SPACES if problem else scout_config.parse_spaces(raw_spaces)
     heads: dict[str, dict[str, Any]] = {}
@@ -1505,7 +1506,7 @@ def parity_problem(vault: Path, plan_: Plan) -> str | None:
         return None  # the policy can't be read now either: the move's own parity check stays the guard
     keys = [s.key for s in plan_.spaces]
     after = rewrite(text, plan_.refs, kind="config", space=plan_.default_space, spaces=keys)
-    if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
+    if plan_.write_spaces and scout_config.written_spaces(vault) is None:
         after = (after if after.endswith("\n") or not after else after + "\n") + scout_config.render_spaces_yaml(
             plan_.spaces
         )
@@ -1711,7 +1712,7 @@ def _content(vault: Path, plan_: Plan, res: ApplyResult, *, plugin_root: Path | 
     def rw(text: str, kind: str) -> str:
         return rewrite(text, plan_.refs, kind=kind, space=space, spaces=keys, vault_abs=vault_abs)
 
-    if plan_.write_spaces and scout_config.user_value("spaces", vault) is None:
+    if plan_.write_spaces and scout_config.written_spaces(vault) is None:
         _write_spaces(vault, plan_.spaces)
     # Meetings merge (§4.7)
     if plan_.registry_dst:

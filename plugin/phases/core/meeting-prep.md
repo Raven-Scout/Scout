@@ -56,8 +56,8 @@ For each matched meeting, create the dated occurrence file (prep, notes and synt
 
 ### Step 3: Handle untracked meetings
 
-- Recurring calendar events with no matching folder → create the folder and home file in the space it belongs to (the default space unless it is personal or plainly another registered space's) with a `[new - needs review]` flag, and add a row to `knowledge-base/meetings.md` with the meeting link, the space and its calendar match patterns (also `calendar_match` in the home file). Attendees and themes go in the home file, never the registry: every space reads the registry.
-- One-off meetings with 2+ attendees + project link → create a meeting folder the same way
+- Recurring calendar events with no matching folder → create the folder and its home file, `knowledge-base/<space>/meetings/<slug>/<slug>.md`, in the space it belongs to (the default space unless it is personal or plainly another registered space's), from the template in `scout/meeting-home-template.md`, keeping its `[new - needs review]` line. Add its row to `knowledge-base/meetings.md` with the meeting link, the space and its calendar match patterns (also `calendar_match` in the home file): Step 1 finds a meeting through that list. Attendees and themes go in the home file, never the registry: every space reads the registry.
+- One-off meetings with 2+ attendees + project link → the same, with the row under One-Off Meetings
 
 ### Step 4: Update action items format
 

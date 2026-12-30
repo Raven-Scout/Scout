@@ -90,15 +90,16 @@ import yaml
 
 from scout.kb.ordinary_words import ORDINARY_WORDS
 from scout.kb.privacy import (
-    FROM_AGENTS,
     FULL_READERS,
     Policy,
     classifier_block,
     facts_from_frontmatter,
     load_frontmatter_yaml,
     load_policy,
+    protective_fields,
     read_head,
     surface_class,
+    under_from_agents,
 )
 from scout.kb.read import Output, UsageError, all_labels, policy_hash
 from scout.kb.shared_reads import (
@@ -313,17 +314,31 @@ def _strings(value: Any) -> list[str]:
 
 
 def _frontmatter(text: str | None) -> dict[Any, Any]:
-    """A note's (leading) text's frontmatter; {} when it has none or it doesn't parse."""
-    if text is None:
-        return {}
-    block = classifier_block(text)
+    """A note's (leading) text's frontmatter; what :func:`_naming_fields` still finds when it doesn't parse."""
+    block = classifier_block(text) if text else None
     if block is None:
-        return {}
+        return _naming_fields(text)
     try:
         data = load_frontmatter_yaml("\n".join(block))
     except yaml.YAMLError:
-        return {}
+        return _naming_fields(text)
     return data if isinstance(data, dict) else {}
+
+
+def _naming_fields(text: str | None) -> dict[Any, Any]:
+    """What makes a private note's terms, from a header that can't be loaded; {} when it has none.
+
+    The note is private either way (:func:`~scout.kb.privacy.classify`), so its names must stay out of other notes.
+    ``type`` and ``promoted_from`` are kept only where they add terms (:func:`note_from_text`).
+    """
+    found = protective_fields(text, ("name", "aliases", "title", "type", "promoted_from"))
+    data: dict[Any, Any] = {key: found[key] for key in ("name", "aliases", "title") if found[key]}
+    for kind in filter(_is_proper_type, found["type"]):
+        data["type"] = kind
+    for ref in found["promoted_from"]:
+        if facts_from_frontmatter({"promoted_from": ref}).promoted:
+            data["promoted_from"] = ref
+    return data
 
 
 def _ordinary(name: str) -> bool:
@@ -331,11 +346,12 @@ def _ordinary(name: str) -> bool:
     return _words(name) == 1 and name.strip().casefold() in ORDINARY_WORDS
 
 
+def _is_proper_type(kind: Any) -> bool:
+    return isinstance(kind, str) and kind.strip().casefold() in PROPER_NOUN_TYPES
+
+
 def _names_a_proper_noun(rel: str, data: dict[Any, Any]) -> bool:
-    kind = data.get("type")
-    return (isinstance(kind, str) and kind.strip().casefold() in PROPER_NOUN_TYPES) or (
-        "people" in rel.casefold().split("/")[:-1]
-    )
+    return _is_proper_type(data.get("type")) or "people" in rel.casefold().split("/")[:-1]
 
 
 def _strip_md(name: str) -> str:
@@ -364,7 +380,7 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     # redact an entity from every delegate's mirror and get the owner's sends naming it refused (delegate inbox
     # Phase 0, H10). Its path terms stay. A ``source:`` claiming ``delegate:`` elsewhere doesn't make a note an
     # agent's, so an owner's note keeps its terms (#1043 N2).
-    agents = rel.startswith(FROM_AGENTS) and not facts_from_frontmatter(data).promoted  # #1043 N2
+    agents = under_from_agents(rel) and not facts_from_frontmatter(data).promoted  # #1043 N2
     for key in () if agents else ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)

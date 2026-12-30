@@ -75,7 +75,6 @@ from scout.kb.file_walk import notes_under
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.lint_config import glob_match
 from scout.kb.privacy import (
-    FROM_AGENTS,
     FULL_READERS,
     Label,
     NoteFacts,
@@ -92,9 +91,11 @@ from scout.kb.privacy import (
     read_head,
     reads_any,
     strictest,
+    under_from_agents,
     visible_to,
 )
 from scout.kb.unaccepted import names_one, unaccepted_keys
+from scout.plural import count
 
 # Per-process frontmatter cache (#77). ``load()`` used to read and YAML-parse
 # every KB file on every call; a 3,000-file KB took ~1 s each time. Now each
@@ -247,35 +248,6 @@ def find_vault(kb_root: str | Path) -> Path:
 _CONTAINERS = (list, dict, set, tuple)
 
 
-def _cyclic(v: Any, path: frozenset[int] = frozenset()) -> bool:
-    """Whether ``v`` reaches itself (``x: &r [*r]``: ``SafeLoader`` builds such a value)."""
-    if not isinstance(v, _CONTAINERS):
-        return False
-    if id(v) in path:
-        return True
-    inner = path | {id(v)}
-    items = (x for kv in v.items() for x in kv) if isinstance(v, dict) else v
-    return any(_cyclic(x, inner) for x in items)
-
-
-def _break_cycles(v: Any, path: frozenset[int] = frozenset()) -> Any:
-    """A copy of ``v`` with each reference back to an enclosing container replaced by None.
-
-    No JSON form (``kb query --json``, ``export``) or stored parse has a cycle;
-    an entity whose frontmatter has one keeps everything else.
-    """
-    if not isinstance(v, _CONTAINERS):
-        return v
-    if id(v) in path:
-        return None
-    inner = path | {id(v)}
-    if isinstance(v, dict):
-        return {k: _break_cycles(x, inner) for k, x in v.items()}  # keys are hashable: no cycle through them
-    if isinstance(v, list):
-        return [_break_cycles(x, inner) for x in v]
-    return type(v)(_break_cycles(x, inner) for x in v)
-
-
 class _Labeller:
     """The KB root's place in the vault, and its policy, for one ``load()``: the policy is loaded once.
 
@@ -335,6 +307,7 @@ class KnowledgeGraph:
         *,
         reader: str = "owner",
         vault: Path | str | None = None,
+        schema: dict[str, Any] | None = None,
         store: FrontmatterStore | None = None,
         listing: Sequence[str] | None = None,
     ) -> None:
@@ -350,13 +323,22 @@ class KnowledgeGraph:
         self.vault = Path(vault) if vault is not None else None
         # A reader that sees nothing gets no schema read either: nothing under
         # the KB is opened for it.
-        self.schema: dict[str, Any] = self._load_schema() if self._reads else {}
+        if not self._reads:
+            schema = {}
+        # ``schema``: schema_path's content, when the caller has it parsed already (a stored graph).
+        self.schema: dict[str, Any] = self._load_schema() if schema is None else schema
         self.entities: dict[str, dict[str, Any]] = {}
         self.relationships: list[dict[str, str]] = []
         # Files whose frontmatter isn't valid YAML: path (vault-relative), error, _source_path, _label.
         self.parse_errors: list[dict[str, Any]] = []
         # Role notes whose role_of names no loaded identity (vault-relative paths); not YAML errors.
         self.orphan_roles: list[str] = []
+        # Entities a later note of the same name replaced in ``entities``. Only load() fills it: a graph restored
+        # from the owner's snapshot (scout.kb.note_index) has none, even when there are some.
+        self.same_name: list[dict[str, Any]] = []
+        # What load() left out of a note's ``relationships`` because it isn't written as one: entity, message.
+        # validate() reports it.
+        self.bad_relationships: list[dict[str, str]] = []
         # Set by validate(): dangling targets the vault's schema accepts as known gaps.
         self.known_gaps: list[dict[str, str]] = []
         self._slug_index: dict[str, str] = {}
@@ -407,6 +389,8 @@ class KnowledgeGraph:
         self.relationships = []
         self.parse_errors = []
         self.orphan_roles = []
+        self.same_name = []
+        self.bad_relationships = []
         self.known_gaps = []
         self._slug_index = {}
         self._alias_index = {}
@@ -457,7 +441,7 @@ class KnowledgeGraph:
                     text, unreadable = read_head(md_file)
                     facts = note_facts(text, unreadable=unreadable)
                 role_label = labeller.label_obj(rel_path, facts)
-                if role_label.delegate_source and (facts.state == "ok" or role_label.path.startswith(FROM_AGENTS)):
+                if role_label.delegate_source and (facts.state == "ok" or under_from_agents(role_label.path)):
                     continue
                 if not visible_to(role_label, self.reader, labeller.policy):
                     continue  # an invisible role is not folded
@@ -472,7 +456,7 @@ class KnowledgeGraph:
                 text, unreadable = read_head(md_file)
                 facts = note_facts(text, unreadable=unreadable)
             label = labeller.label_obj(rel_path, facts)
-            if label.delegate_source and (facts.state == "ok" or label.path.startswith(FROM_AGENTS)):
+            if label.delegate_source and (facts.state == "ok" or under_from_agents(label.path)):
                 # An agent's text the owner hasn't promoted is never an entity, for any reader: its name could
                 # stand in for a real one (#550 V4b2). It stays readable as a note. (Unreadable frontmatter
                 # elsewhere counts as one only for delegates, who never see it: it stays an entity.)
@@ -481,8 +465,20 @@ class KnowledgeGraph:
                 continue
             frontmatter["_source_path"] = str(md_file)
             frontmatter["_label"] = label.to_json()
+            if isinstance(name, _CONTAINERS):  # no dict key, so one such note would fail the whole load
+                self.parse_errors.append(
+                    {
+                        "path": rel_path,
+                        "error": "the name isn't text",
+                        "_source_path": str(md_file),
+                        "_label": frontmatter["_label"],
+                    }
+                )
+                continue
             labels[name] = label
             raw_relationships = frontmatter.pop("relationships", [])
+            if name in self.entities:
+                self.same_name.append(self.entities[name])
             self.entities[name] = frontmatter
             pending.append((name, raw_relationships, None))
 
@@ -490,8 +486,18 @@ class KnowledgeGraph:
         self._fold_roles(roles, labels, labeller, pending)
         hidden = unaccepted_keys(labeller.vault, self.reader, labeller.policy)
         for name, raw_relationships, edge_label in pending:
+            if raw_relationships and not isinstance(raw_relationships, list):
+                message = "relationships isn't a list, so none of it was used"
+                self.bad_relationships.append({"entity": name, "message": message})
+                continue
+            unusable = 0
             for rel in raw_relationships or []:
-                if not isinstance(rel, dict):
+                if (
+                    not isinstance(rel, dict)
+                    or not isinstance(rel.get("target", ""), str)
+                    or isinstance(rel.get("type", ""), _CONTAINERS)
+                ):
+                    unusable += 1
                     continue
                 target = self._resolve_target(rel.get("target", ""))
                 rel_type = rel.get("type", "")
@@ -512,6 +518,12 @@ class KnowledgeGraph:
                         if edge_label is not None:
                             back["_label"] = edge_label
                         self.relationships.append(back)
+            if unusable:
+                message = (
+                    f"{count(unusable, 'entry', 'entries')} in relationships without a type and a target in words, "
+                    "so not used"
+                )
+                self.bad_relationships.append({"entity": name, "message": message})
 
         if self.store is None:
             with _CACHE_LOCK:
@@ -656,8 +668,6 @@ class KnowledgeGraph:
             # fence inside its window): reuse this parse rather than YAML-parse twice.
             same = classifier_block(head) == block
             facts = facts_from_frontmatter(frontmatter) if same else note_facts(head)
-            if _cyclic(frontmatter):  # facts come from the parse as is, like the classifier's
-                frontmatter = _break_cycles(frontmatter)
             frontmatter[_FACTS_KEY] = facts
         return frontmatter
 
@@ -836,7 +846,8 @@ class KnowledgeGraph:
         """Validate all entities against the schema. Returns list of errors.
 
         Beyond the schema checks: each file in ``parse_errors`` (its
-        vault-relative path as ``entity``), and each relationship target that
+        vault-relative path as ``entity``), what isn't written as a relationship
+        (``bad_relationships``), and each relationship target that
         resolves to no entity, unless the schema's ``validation:`` block lists
         it. A dangling target listed under ``known_gaps`` lands in
         ``self.known_gaps`` (``entity``, ``type``, ``target``, ``reason``;
@@ -874,6 +885,8 @@ class KnowledgeGraph:
 
         for pe in self.parse_errors:
             errors.append({"entity": pe["path"], "message": f"YAML parse failure: {pe['error']}"})
+
+        errors += self.bad_relationships
 
         seen: set[tuple[str, str, str]] = set()
         for rel in self.relationships:

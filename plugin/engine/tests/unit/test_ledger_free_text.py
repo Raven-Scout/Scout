@@ -34,6 +34,15 @@ def test_run_ledger_keeps_what_the_runners_write():
     assert pid_log is not None and pid_log.log == "scout-2026-11-13_17-57-30-48213.log" and pid_log.failure_class == ""
 
 
+def test_run_ledger_keeps_a_brain_stamp_only_in_its_shape():
+    good = health._parse_row(_row(brain_sha256="ab" * 32, brain_bytes=189996, plugin_version="0.18.39"))
+    assert good is not None
+    assert (good.brain_sha256, good.brain_bytes, good.plugin_version) == ("ab" * 32, 189996, "0.18.39")
+    forged = health._parse_row(_row(brain_sha256=FORGED, brain_bytes=-1, plugin_version=FORGED))
+    assert forged is not None
+    assert (forged.brain_sha256, forged.brain_bytes, forged.plugin_version) == (None, None, None)
+
+
 def test_run_ledger_drops_a_forged_failure_class():
     r = health._parse_row(_row(failure_class=FORGED))
     assert r is not None and r.failure_class == health.OTHER_FAILURE_CLASS

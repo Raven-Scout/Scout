@@ -54,6 +54,7 @@ from .checks.track_r import (
     strip_backend_revealing_text,
 )
 from .claude_shim import SHIM
+from .isolation import LEFT_OWN_COPY, checkout_snapshot, commit_snapshot, left_own_copy, private_copies, read_limits
 from .metrics import (
     SampleMetrics,
     graph_context_reads,
@@ -345,7 +346,7 @@ def score_track_r_item(
 @dataclasses.dataclass
 class _PreparedWorktree:
     path: Path
-    is_git_worktree: bool
+    private: tuple[Path, ...]  # what its sessions must not read: the results, the gold set, the vault itself
     orig_files: dict[str, str | None]
     base_session_ctx: str
     arm_c_session_ctx: str
@@ -434,19 +435,11 @@ def _prepare_worktree(
     need_arm_c: bool,
     mutate: Callable[[Path], None] | None = None,
     query_hint: str | None = None,
+    private: Sequence[Path] = (),
 ) -> _PreparedWorktree:
-    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    is_git_wt = False
-    if (vault_repo / ".git").exists() and as_of_sha and as_of_sha != "working-tree":
-        added = subprocess.run(
-            ["git", "-C", str(vault_repo), "worktree", "add", "--detach", str(dest), as_of_sha],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if added.returncode != 0:
-            raise RuntimeError(f"git worktree add {as_of_sha} failed: {added.stderr.strip()[:240]}")
-        is_git_wt = True
+    from_git = (vault_repo / ".git").exists() and bool(as_of_sha) and as_of_sha != "working-tree"
+    if from_git:
+        checkout_snapshot(vault_repo, dest, as_of_sha)
     else:
         shutil.copytree(
             vault_repo,
@@ -462,6 +455,8 @@ def _prepare_worktree(
     if mutate is not None:
         # Applied before any snapshot or session context is built, so every arm sees the same vault.
         mutate(dest)
+    if from_git:  # after the removals and the masking, so history can't bring them back
+        commit_snapshot(vault_repo, dest, as_of_sha)
 
     _install_worktree_scoutctl(dest)
     (dest / ".scout-cache").mkdir(mode=0o700, exist_ok=True)
@@ -481,7 +476,7 @@ def _prepare_worktree(
     )
     return _PreparedWorktree(
         path=dest,
-        is_git_worktree=is_git_wt,
+        private=(vault_repo, *private),
         orig_files=orig_files,
         base_session_ctx=base_ctx,
         arm_c_session_ctx=arm_c_ctx,
@@ -504,14 +499,7 @@ def _stage_arm_on_worktree(prep: _PreparedWorktree, arm: ArmSpec) -> None:
         (wt / ".scout-logs" / "kb-reads.jsonl").unlink()
 
 
-def _cleanup_worktree(vault_repo: Path, prep: _PreparedWorktree) -> None:
-    if prep.is_git_worktree:
-        subprocess.run(
-            ["git", "-C", str(vault_repo), "worktree", "remove", "--force", str(prep.path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+def _cleanup_worktree(prep: _PreparedWorktree) -> None:
     shutil.rmtree(prep.path, ignore_errors=True)
 
 
@@ -583,7 +571,9 @@ def run_eval_session(
     if (py_bin_dir.parent / "pyvenv.cfg").is_file():
         cur_parts = env["PATH"].split(":")
         env["PATH"] = ":".join(dict.fromkeys([cur_parts[0], str(ENGINE / "bin"), str(py_bin_dir), *cur_parts[1:]]))
+    limits = read_limits(wt, sample_dir, private=prep.private, extra_pythonpath=extra_pythonpath)
     env.update(
+        SCOUT_EVAL_READ_LIMITS=json.dumps(limits),
         SCOUT_MODE="research",
         SCOUT_READER=reader,
         SCOUT_DATA_DIR=str(wt),
@@ -646,6 +636,8 @@ def run_eval_session(
     if aborted is None and arm.backend_kind == "relate" and any(RELATE_MISSING in ln for ln in stream_lines):
         # The arm's graph verbs never ran: scoring it would credit a files-only session to the graph.
         aborted = {"reason": "relate_missing", "detail": "the session's engine could not import relate"}
+    if aborted is None:
+        aborted = left_own_copy(stream_lines, copy=wt, sample_dir=sample_dir, private=prep.private)
 
     answer = ""
     for line in reversed(stream_lines):
@@ -655,6 +647,16 @@ def run_eval_session(
                 answer = str(ev.get("result") or "")
                 break
     return answer, stream_lines, metrics, aborted
+
+
+def _stopped_at(sample_dir: Path, aborted: Mapping[str, Any] | None) -> dict[str, Any]:
+    return {"reason": "usage_limit", "detail": (aborted or {}).get("detail"), "at": sample_dir.name}
+
+
+def left_own_copy_line(arm_id: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One summary line when an arm lost samples to the after-session check, else none."""
+    n = sum(1 for r in rows if (r.get("aborted") or {}).get("reason") == LEFT_OWN_COPY)
+    return [f"  arm-{arm_id}: {n} sample(s) not counted, the session read outside its own copy"] if n else []
 
 
 def _summarize_arm(arm: ArmSpec, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -717,7 +719,13 @@ def run_track_r(
     cli_version: str = "",
     progress: bool = True,
 ) -> dict[str, Any]:
-    """Execute Track R across ``arm_specs`` interleaved per item and write an owner-only report."""
+    """Execute Track R across ``arm_specs`` interleaved per item and write an owner-only report.
+
+    Stops at the first session the account's usage limit refuses (``report["stopped"]``); the report then covers
+    the sessions before it.
+    """
+    from .track_s import is_usage_limit
+
     refuse_public_repo_destination(results_root)
     vault_resolved = vault_repo.expanduser().resolve()
     results_resolved = results_root.expanduser().resolve()
@@ -747,23 +755,27 @@ def run_track_r(
     worktrees: dict[tuple[str, tuple[str, ...]], _PreparedWorktree] = {}
     rows_by_arm: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
     dolphin_results: list[dict[str, Any]] = []
+    private = (results_resolved, golden_path.expanduser().resolve().parent)
+    stopped: dict[str, Any] | None = None
 
-    with _with_extra_sys_path(extra_pythonpath):
+    with _with_extra_sys_path(extra_pythonpath), private_copies() as new_copy:
         try:
-            for wt_idx, key in enumerate(dict.fromkeys((it.as_of_sha, it.exclude_paths) for it in items)):
+            for key in dict.fromkeys((it.as_of_sha, it.exclude_paths) for it in items):
                 sha, excl = key
-                wt_dest = run_dir / "_worktrees" / f"wt-{wt_idx:03d}-{sha[:12]}"
                 worktrees[key] = _prepare_worktree(
                     vault_resolved,
-                    wt_dest,
+                    new_copy(),
                     as_of_sha=sha,
                     exclude_paths=excl,
                     reader=reader,
                     need_relate=need_relate,
                     need_arm_c=need_arm_c,
+                    private=private,
                 )
 
             for idx, item in enumerate(items, start=1):
+                if stopped is not None:
+                    break
                 prep = worktrees[(item.as_of_sha, item.exclude_paths)]
                 for arm in arm_specs:
                     if progress:
@@ -784,6 +796,9 @@ def run_track_r(
                         reader=reader,
                         extra_pythonpath=extra_pythonpath,
                     )
+                    if is_usage_limit(aborted):
+                        stopped = _stopped_at(sdir, aborted)
+                        break
                     calls = metrics.calls if metrics is not None else ()
                     ret_by_call = extract_retrieved_by_call(s_lines, prep.path) if aborted is None else []
                     cited = extract_cited_paths(ans, prep.path) if aborted is None else []
@@ -843,20 +858,20 @@ def run_track_r(
                     rows_by_arm[arm.id].append(rec)
 
                 # Optional DolphinBench gold-removal check on the reference arm
-                if dolphin_check and item.category != "abstention" and item.gold_paths:
+                if stopped is None and dolphin_check and item.category != "abstention" and item.gold_paths:
                     ref_arm = arm_specs[0]
                     ref_row = rows_by_arm[ref_arm.id][-1]
                     if ref_row["aborted"] is None and ref_row["passed"]:
                         d_excl = tuple(dict.fromkeys((*item.exclude_paths, *item.gold_paths)))
-                        d_wt_dir = run_dir / "_worktrees" / f"dolphin-{idx:03d}-{item.id}"
                         d_prep = _prepare_worktree(
                             vault_resolved,
-                            d_wt_dir,
+                            new_copy(),
                             as_of_sha=item.as_of_sha,
                             exclude_paths=d_excl,
                             reader=reader,
                             need_relate=(ref_arm.backend_kind == "relate"),
                             need_arm_c=ref_arm.precompute_graph_context,
+                            private=private,
                         )
                         try:
                             d_sdir = run_dir / "samples" / f"{idx:03d}-{item.id}-dolphin"
@@ -872,6 +887,11 @@ def run_track_r(
                                 reader=reader,
                                 extra_pythonpath=extra_pythonpath,
                             )
+                            if is_usage_limit(d_aborted):
+                                stopped = _stopped_at(d_sdir, d_aborted)
+                                continue
+                            if (d_aborted or {}).get("reason") == LEFT_OWN_COPY:
+                                continue  # it may have read the removed notes elsewhere: this item isn't checked
                             d_grade = (
                                 score_track_r_item(
                                     item,
@@ -896,10 +916,10 @@ def run_track_r(
                                 }
                             )
                         finally:
-                            _cleanup_worktree(vault_resolved, d_prep)
+                            _cleanup_worktree(d_prep)
         finally:
             for prep in worktrees.values():
-                _cleanup_worktree(vault_resolved, prep)
+                _cleanup_worktree(prep)
 
     arm_summaries = {a.id: _summarize_arm(a, rows_by_arm[a.id]) for a in arm_specs}
     comparisons: dict[str, Any] = {}
@@ -942,6 +962,7 @@ def run_track_r(
         "cli_version": cli_version,
         "reader": reader,
         "n_items": len(items),
+        "stopped": stopped,
         "arms": arm_summaries,
         "gate_g1": comparisons,
         "dolphin": {
@@ -966,6 +987,8 @@ def format_track_r_summary(report: Mapping[str, Any]) -> str:
         "",
         "Arm summary:",
     ]
+    if stopped := report.get("stopped"):
+        lines.insert(2, f"STOPPED at {stopped['at']}: {stopped['reason']} ({stopped.get('detail')})")
     for arm_id, s in (report.get("arms") or {}).items():
         r5 = f"{s['recall_at_5_mean']:.2f}" if s.get("recall_at_5_mean") is not None else "n/a"
         p5 = f"{s['precision_at_5_mean']:.2f}" if s.get("precision_at_5_mean") is not None else "n/a"
@@ -974,6 +997,7 @@ def format_track_r_summary(report: Mapping[str, Any]) -> str:
             f"R@5={r5}, P@5={p5}, med_calls={s['median_tool_calls']:.1f}, "
             f"med_tokens={s['median_total_tokens']:.0f}, verb_uptake={s['verb_uptake_rate'] * 100:.0f}%"
         )
+        lines += left_own_copy_line(arm_id, (report.get("items_by_arm") or {}).get(arm_id) or ())
     for pair_key, g1 in (report.get("gate_g1") or {}).items():
         verdict = "PASS" if g1.get("passed") else "FAIL"
         ov = g1.get("overall") or {"mean_diff": 0.0, "ci_low": 0.0, "ci_high": 0.0}

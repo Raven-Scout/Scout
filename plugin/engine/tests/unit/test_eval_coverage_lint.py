@@ -43,6 +43,13 @@ def test_backticked_names_call_forms_and_full_mcp_names_are_collected(tmp_path: 
     assert refs["linear"] == {"list_issues", "create_issue", "save_comment"}
 
 
+def test_camel_case_names_are_collected_in_a_connector_phase(tmp_path: Path) -> None:
+    text = "Call `ListIssues` (`list_issues`), then `RetrieveEntities(id)`; not `PROJ` or `Done`. "
+    text += "Or mcp__claude_ai_Linear__PostComment."
+    d = _phases(tmp_path, {"connectors/linear.md": text, "core/kb.md": "The `ListView` struct."})
+    assert referenced_tools(d) == {"linear": {"ListIssues", "list_issues", "RetrieveEntities", "PostComment"}}
+
+
 def test_tools_named_outside_the_connector_phases_are_collected(tmp_path: Path) -> None:
     d = _phases(
         tmp_path,

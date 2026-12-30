@@ -226,6 +226,32 @@ struct ActionItemsWritePathTests {
         #expect(vault.read(dayFile) == snoozed)
     }
 
+    /// The engine keeps one snooze marker per task, so snoozing again swaps it.
+    @Test(arguments: [
+        "  - snoozed-until: 2026-04-18\n",
+        "  - snoozed-until: 2026-04-18\n  - snoozed-until: 2026-04-16 (from-kind: urgent)\n",
+    ])
+    func snoozingAgainIsUndoable(old: String) async throws {
+        let vault = try TempVault()
+        try vault.write(dayFile, openTask + old)
+        let runner = scoutctl(vault) { _ in openTask + "  - snoozed-until: 2026-04-20\n" }
+        let w = writer(vault, runner)
+        let change = try #require(try await w.submit(
+            .snooze(subject: "x", shortPrefix: "QZX7", until: day, fromKind: nil), displayedDate: day).change)
+        try await w.restore(change, .undo)
+        #expect(vault.read(dayFile) == openTask + old)
+    }
+
+    @Test func aRunEditBesideASnoozeIsNotUndone() async throws {
+        let vault = try TempVault()
+        try vault.write(dayFile, openTask + "  - alex: hi\n")
+        let runner = scoutctl(vault) { _ in openTask + "  - snoozed-until: 2026-04-20\n" }
+        let result = try await writer(vault, runner).submit(
+            .snooze(subject: "x", shortPrefix: "QZX7", until: day, fromKind: nil), displayedDate: day)
+        #expect(result.change == nil)
+        #expect(result.undoUnavailable == .mixedEdit)
+    }
+
     @Test func snoozeUndoIsRefusedAfterARunRewroteTheDay() async throws {
         let vault = try TempVault()
         try vault.write(dayFile, openTask)

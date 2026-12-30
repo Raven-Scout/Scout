@@ -11,7 +11,7 @@ import datetime as dt
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,6 +22,7 @@ from scout import run_queue
 from scout.health import OutcomeRow
 from scout.schedule import SlotType, load_default_schedule
 from scout.scripts import schedule_tick
+from tests._waits import has_text, wait_until
 
 NOW = dt.datetime(2026, 12, 9, 15, 0, tzinfo=dt.UTC)
 T0 = int(NOW.timestamp())
@@ -194,10 +195,8 @@ def test_a_run_the_queue_started_keeps_its_first_request_time(vault):
 
 
 def test_a_scheduled_slot_run_never_outlives_its_missed_window(monkeypatch):
-    from types import SimpleNamespace
-
     target = NOW - dt.timedelta(minutes=10)
-    schedule = {"morning-briefing": SimpleNamespace(missed_window_hours=1)}
+    schedule = {"morning-briefing": replace(SCHEDULE["morning-briefing"], missed_window_hours=1)}
     monkeypatch.setattr(schedule_tick, "_due_target", lambda _slot, _now: target)
     requested = NOW
 
@@ -826,10 +825,7 @@ def test_an_expired_queued_run_gets_its_skipped_lock_row_and_an_event(vault, mon
         may_start=True,
     )
 
-    deadline = time.monotonic() + 10
-    while not calls.exists():
-        assert time.monotonic() < deadline, "the ledger writer was never run"
-        time.sleep(0.05)
+    wait_until(lambda: has_text(calls), timeout=60, message="the ledger writer was never run")
     args, slot, since, finished, run_id = calls.read_text(encoding="utf-8").strip().split("|")
     assert args.split() == [
         "record",

@@ -113,7 +113,7 @@ def parse_stream(lines: Iterable[str]) -> SampleMetrics:
     # (tokens, assistant messages seen when the result arrived) per brain read
     brain_reads: list[tuple[int, int]] = []
     init: dict[str, Any] = {}
-    result: dict[str, Any] = {}
+    results: list[dict[str, Any]] = []
     retries = 0
     skipped = 0
     for line in lines:
@@ -153,9 +153,15 @@ def parse_stream(lines: Iterable[str]) -> SampleMetrics:
                 elif block.get("tool_use_id") in brain_uses:
                     brain_reads.append((_result_chars(block.get("content")) // 4, len(message_ids)))
         elif kind == "result":
-            result = event
+            results.append(event)
+    # A scripted conversation ends in one result per turn. Each counts its own turn's assistant turns, usage, time and
+    # denials, and the session's cost so far (checked on claude 2.1.357).
+    result = next(
+        (r for r in results if r.get("subtype") != "success" or r.get("is_error")), results[-1] if results else {}
+    )
+    denials = [d for r in results for d in r.get("permission_denials") or [] if isinstance(d, dict)]
+    denied = {d.get("tool_use_id") for d in denials}
     total = len(uses)
-    denied = {d.get("tool_use_id") for d in result.get("permission_denials") or [] if isinstance(d, dict)}
     calls = tuple(
         ToolCall(
             seq=i,
@@ -168,29 +174,62 @@ def parse_stream(lines: Iterable[str]) -> SampleMetrics:
         )
         for i, (tid, name, inp) in enumerate(uses, start=1)
     )
-    usage = result.get("usage") or {}
-    duration = result.get("duration_ms")
+
+    def used(key: str) -> int:
+        return sum(int((r.get("usage") or {}).get(key) or 0) for r in results)
+
+    durations = [r["duration_ms"] for r in results if r.get("duration_ms") is not None]
     return SampleMetrics(
         calls=calls,
         tool_call_count=len(calls),
         error_count=sum(c.is_error for c in calls),
-        turns=int(result.get("num_turns") or len(message_ids)),
-        input_tokens=int(usage.get("input_tokens") or 0),
-        output_tokens=int(usage.get("output_tokens") or 0),
-        cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
-        cost_usd=result.get("total_cost_usd"),
-        duration_s=None if duration is None else duration / 1000,
-        denials=tuple(d.get("tool_name", "") for d in result.get("permission_denials") or []),
+        turns=sum(int(r.get("num_turns") or 0) for r in results) or len(message_ids),
+        input_tokens=used("input_tokens"),
+        output_tokens=used("output_tokens"),
+        cache_read_tokens=used("cache_read_input_tokens"),
+        cost_usd=results[-1].get("total_cost_usd") if results else None,
+        duration_s=sum(durations) / 1000 if durations else None,
+        denials=tuple(d.get("tool_name", "") for d in denials),
         model=init.get("model"),
         mcp_servers=tuple(s.get("name", "") for s in init.get("mcp_servers") or []),
         result_subtype=result.get("subtype"),
         skipped_lines=skipped,
-        cache_creation_tokens=int(usage.get("cache_creation_input_tokens") or 0),
+        cache_creation_tokens=used("cache_creation_input_tokens"),
         brain_tokens=sum(tokens for tokens, _ in brain_reads),
         brain_token_turns=sum(tokens * (len(message_ids) - seen) for tokens, seen in brain_reads),
         api_retries=retries,
         api_error=str(result.get("result") or "unknown error") if result.get("is_error") else None,
     )
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One turn of a scripted conversation: what the scenario's user said, what the session did, what it answered."""
+
+    said: str
+    calls: tuple[ToolCall, ...]
+    answer: str  # the turn's final message, which is what the user reads
+
+
+def split_turns(lines: Iterable[str], calls: Sequence[ToolCall], said: Sequence[str]) -> tuple[Turn, ...]:
+    """``calls`` (``parse_stream``'s, in order) and the answers, by turn: a turn ends at its ``result`` event."""
+    out: list[Turn] = []
+    start = seen = 0
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "assistant":
+            content = (event.get("message") or {}).get("content") or []
+            seen += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
+        elif event.get("type") == "result":
+            prompt = said[len(out)] if len(out) < len(said) else ""
+            out.append(Turn(prompt, tuple(calls[start:seen]), str(event.get("result") or "")))
+            start = seen
+    return tuple(out)
 
 
 def metrics_from_dict(d: dict[str, Any]) -> SampleMetrics:

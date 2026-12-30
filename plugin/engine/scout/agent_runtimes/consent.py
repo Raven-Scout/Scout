@@ -13,6 +13,12 @@ overlay key ``privacy.providers`` in ``scout-config.yaml`` can only *narrow* it:
 present, a provider must be in both. So a run that edits the overlay can revoke,
 never grant.
 
+**A model on this machine** (provider ``local``) is consented to by server and model: the record
+holds both (:class:`LocalTarget`). Whether a name or an address *looks* local proves little, since
+a server here can pass a request on, and ``scout-config.yaml`` is a file a run can write. The
+record is the real protection: a run goes to the server and the model the owner named, or it
+doesn't start.
+
 **Local-only paths** never go to a non-Anthropic run, consent or not (§8.4). That
 exclusion is enforced by the read gate, which learns it in Phase 2 with the first
 such runtime; until then ``check`` refuses every non-Anthropic run on the vault.
@@ -32,6 +38,7 @@ from typing import Any
 from scout.kb.hook_paths import PROVIDER_CONSENT_NAME
 
 ALWAYS = "anthropic"
+LOCAL = "local"
 SCHEMA = 1
 
 
@@ -71,6 +78,24 @@ def _write(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
+def may_run_local(vault: Path, *, env: Mapping[str, str] | None = None) -> bool:
+    """Whether a run on *vault* may have been set to a local model: the record holds a ``local`` entry for it, or it
+    is there and can't be read. For telling a slot that was never local from one Scout can't tell; it consents to
+    nothing. ``scout_may_run_local`` (``scout-lock.sh``) answers the same way."""
+    try:
+        data = json.loads(record_path(env).read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    vaults = data.get("vaults") if isinstance(data, dict) and data.get("schema") == SCHEMA else None
+    if not isinstance(vaults, dict):
+        return True
+    entry = vaults.get(_vault_key(vault), {})
+    providers = entry.get("providers", {}) if isinstance(entry, dict) else None
+    return not isinstance(providers, dict) or "local" in providers
+
+
 def _normalise(provider: str) -> str:
     p = provider.strip().lower()
     if not p or not all(c.isalnum() or c in "-_." for c in p):
@@ -82,6 +107,27 @@ def _normalise(provider: str) -> str:
 class ProviderConsent:
     provider: str
     consented_at: str | None  # ISO-8601 UTC; None for anthropic, which needs none
+
+
+@dataclass(frozen=True)
+class LocalTarget:
+    """The model server on this machine, and the model on it, that the owner consented to."""
+
+    endpoint: str
+    model: str
+
+
+def local_target(vault: Path, *, env: Mapping[str, str] | None = None) -> LocalTarget | None:
+    """The server and model recorded for *vault*, or None (no consent, or one that names neither)."""
+    entry = _read(record_path(env)).get("vaults", {}).get(_vault_key(vault), {})
+    providers = entry.get("providers") if isinstance(entry, dict) else None
+    info = providers.get(LOCAL) if isinstance(providers, dict) else None
+    if not isinstance(info, dict):
+        return None
+    endpoint, model = info.get("endpoint"), info.get("model")
+    if not (isinstance(endpoint, str) and endpoint and isinstance(model, str) and model):
+        return None
+    return LocalTarget(endpoint, model)
 
 
 def recorded(vault: Path, *, env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -100,8 +146,11 @@ def recorded(vault: Path, *, env: Mapping[str, str] | None = None) -> dict[str, 
 def overlay_providers(vault: Path) -> tuple[str, ...] | None:
     """``privacy.providers`` from scout-config.yaml, or None when absent. Raises ValueError on a wrong shape."""
     from scout.config import load_config
+    from scout.kb.privacy import privacy_config_problem
 
     privacy = load_config(vault).get("privacy")
+    if problem := privacy_config_problem(vault):  # so the list there may be missing, or not all of it
+        raise ValueError(f"scout-config.yaml: the privacy settings can't be read in full ({problem})")
     if not isinstance(privacy, dict) or privacy.get("providers") is None:
         return None
     value = privacy["providers"]
@@ -111,13 +160,18 @@ def overlay_providers(vault: Path) -> tuple[str, ...] | None:
 
 
 def consented(vault: Path, *, env: Mapping[str, str] | None = None) -> tuple[ProviderConsent, ...]:
-    """The providers a run on *vault* may send content to: anthropic, plus each recorded one the overlay allows."""
+    """The providers a run on *vault* may send content to: anthropic, plus each recorded one the overlay allows.
+
+    A ``local`` entry that names no server and model consents to nothing.
+    """
     out = [ProviderConsent(ALWAYS, None)]
     overlay = overlay_providers(vault)
     for name, at in sorted(recorded(vault, env=env).items()):
         if name == ALWAYS:
             continue
         if overlay is not None and name not in overlay:
+            continue
+        if name == LOCAL and local_target(vault, env=env) is None:
             continue
         out.append(ProviderConsent(name, at))
     return tuple(out)
@@ -129,9 +183,25 @@ def is_consented(vault: Path, provider: str, *, env: Mapping[str, str] | None = 
     return any(c.provider == provider for c in consented(vault, env=env))
 
 
-def consent(vault: Path, provider: str, *, env: Mapping[str, str] | None = None, now: datetime | None = None) -> str:
-    """Record the owner's consent for *provider* on *vault*; return its timestamp. Idempotent (keeps the first)."""
+def consent(
+    vault: Path,
+    provider: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    now: datetime | None = None,
+    target: LocalTarget | None = None,
+) -> str:
+    """Record the owner's consent for *provider* on *vault*; return its timestamp. Idempotent (keeps the first).
+
+    ``local`` needs the *target* it is for. Another server or model is a new consent, with a new timestamp.
+    """
     p = _normalise(provider)
+    if (p == LOCAL) != (target is not None):
+        raise ValueError(
+            "consent to a local model names its server and its model"
+            if p == LOCAL
+            else f"{p} takes no server or model: those are for the {LOCAL} provider"
+        )
     if p == ALWAYS:
         return ""
     path = record_path(env)
@@ -139,10 +209,13 @@ def consent(vault: Path, provider: str, *, env: Mapping[str, str] | None = None,
     vaults = data.setdefault("vaults", {})
     entry = vaults.setdefault(_vault_key(vault), {})
     providers = entry.setdefault("providers", {})
-    if p in providers and isinstance(providers[p], dict) and isinstance(providers[p].get("consented_at"), str):
-        return str(providers[p]["consented_at"])
+    named = {"endpoint": target.endpoint, "model": target.model} if target is not None else {}
+    had = providers.get(p)
+    if isinstance(had, dict) and isinstance(had.get("consented_at"), str):
+        if all(had.get(k) == v for k, v in named.items()):
+            return str(had["consented_at"])
     at = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    providers[p] = {"consented_at": at}
+    providers[p] = {"consented_at": at, **named}
     _write(path, data)
     return at
 
@@ -164,11 +237,15 @@ def revoke(vault: Path, provider: str, *, env: Mapping[str, str] | None = None) 
 
 __all__ = [
     "ALWAYS",
+    "LOCAL",
+    "LocalTarget",
     "ProviderConsent",
     "consent",
     "consented",
     "is_consented",
+    "local_target",
     "overlay_providers",
+    "may_run_local",
     "record_path",
     "recorded",
     "revoke",

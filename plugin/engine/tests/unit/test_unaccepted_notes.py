@@ -19,9 +19,9 @@ from typer.testing import CliRunner, Result
 
 import scout
 from scout.cli import app
-from scout.kb import agent_git, agent_query, note_index, relate_backend
+from scout.kb import agent_git, agent_query, note_index, outbound, privacy, relate_backend
 from scout.kb import read as kb_read
-from scout.kb.ontology import clear_frontmatter_cache
+from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
 from scout.kb.unaccepted import names_one, unaccepted_keys, unaccepted_paths
 from scout.repo_sync import RepoSyncError
 
@@ -188,10 +188,37 @@ def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Pat
         assert traces(run.output) == [], command
 
 
+# Ends that keep a header from loading: it holds itself, has a list as a key, a merge key, broken YAML, no close.
+UNREADABLE = {
+    "itself": "self: &r [*r]\n---\n",
+    "list as a key": "k: !!pairs [[a]: 1]\n---\n",
+    "merge key": "b: &b {x: 1}\n<<: *b\n---\n",
+    "broken": "x: [1, 2\n---\n",
+    "never closed": "",
+}
+
+
+@pytest.mark.parametrize("end", UNREADABLE)
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_header_that_cant_be_read_still_gives_its_names(unaccepted_vault: Path, spelling: str, end: str) -> None:
+    fields = SPELLINGS[spelling]
+    title = next(t for v in fields.values() for t in ([v] if isinstance(v, str) else v) if "Quokka" in t)
+    text = f"---\n{yaml.safe_dump(fields)}{UNREADABLE[end]}"
+    (unaccepted_vault / NOTE).write_text(text, encoding="utf-8")
+    assert names_one(title, unaccepted_keys(unaccepted_vault, "autonomous"))
+
+
+def test_a_list_or_map_is_no_name() -> None:
+    from scout.kb.unaccepted import _declared_names
+
+    doubling = "".join(f"a{n}: &a{n} [*a{n - 1}, *a{n - 1}]\n" for n in range(1, 41))
+    text = f"---\na0: &a0 [x]\n{doubling}aliases: [*a40, Quokka, {{a: 1}}]\n---\n"
+    assert _declared_names(text) == ["Quokka"]
+
+
 def test_a_delegates_export_still_drops_an_edge_to_an_unknown_end(named_vault: Path) -> None:
     """Its graph has none; one that turned up would name something the delegate can't see."""
     from scout.kb import export_jsonl
-    from scout.kb.ontology import KnowledgeGraph
 
     config = named_vault / "scout-config.yaml"
     settings = yaml.safe_load(config.read_text(encoding="utf-8"))
@@ -269,9 +296,41 @@ def test_a_run_cannot_list_the_notes_words_with_the_lossless_check(unaccepted_va
     git(unaccepted_vault, "rm", "-q", NOTE)
     command = ("kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", f"./{NOTE}")
     owner, run = ask(unaccepted_vault, *command, owner=True), ask(unaccepted_vault, *command)
-    assert (owner.exit_code, run.exit_code) == (1, 2), run.output
+    assert (owner.exit_code, run.exit_code) == (1, 3), run.output
     assert "missing: [[linked]]" in owner.output
-    assert run.output == "--lossless-path: a run never rewrites an agent's note\n"
+    assert run.output == f"--lossless-path: ./{NOTE} is not visible to autonomous\n"
+
+
+@pytest.mark.parametrize("rel", [NOTE, FOLDER, ".scout-inbox/agents/agnes/note.md", LINKED, "knowledge-base/none.md"])
+@pytest.mark.parametrize("accepted", [False, True])
+def test_the_lossless_check_covers_the_notes_git_show_shows(unaccepted_vault: Path, rel: str, accepted: bool) -> None:
+    proposed = unaccepted_vault / ".scout-inbox/agents/agnes/note.md"
+    proposed.parent.mkdir(parents=True)
+    proposed.write_text(uv.NOTE_TEXT, encoding="utf-8")
+    git(unaccepted_vault, "add", "-f", "--", str(proposed))
+    if accepted:
+        uv.accept(unaccepted_vault)
+        git(unaccepted_vault, "add", "--", NOTE)
+    git(unaccepted_vault, "commit", "-qm", "both")
+    shown = ask(unaccepted_vault, "kb", "git", "show", rel)
+    checked = ask(unaccepted_vault, "kb", "lint", "--lossless-rev", "HEAD", "--lossless-path", rel)
+    assert (checked.exit_code == 3) == (shown.exit_code == 3), (shown.output, checked.output)
+    assert (checked.exit_code in (0, 1)) == (shown.exit_code == 0), (shown.output, checked.output)
+
+
+def test_the_lossless_check_judges_the_revision_it_compares(unaccepted_vault: Path) -> None:
+    uv.accept(unaccepted_vault)
+    git(unaccepted_vault, "commit", "-qam", "accepted")
+    now, before = (
+        ask(unaccepted_vault, "kb", "lint", "--lossless-rev", rev, "--lossless-path", NOTE)
+        for rev in ("HEAD", "HEAD~1")
+    )
+    assert (now.exit_code, before.exit_code) == (0, 3), (now.output, before.output)
+
+
+def test_the_lossless_check_says_a_revision_is_missing(unaccepted_vault: Path) -> None:
+    run = ask(unaccepted_vault, "kb", "lint", "--lossless-rev", "no-such", "--lossless-path", LINKED)
+    assert (run.exit_code, run.output) == (2, "--lossless-path: no commit no-such\n")
 
 
 # ----- the vault's history -----------------------------------------------------------
@@ -403,6 +462,36 @@ def test_no_run_input_lists_the_folder_however_it_is_spelled(
     ranked = (vault / ".scout-cache" / "kb-filter.md").read_text(encoding="utf-8")
     assert "widget.md" in ranked
     assert traces(ranked) == []
+
+
+def test_the_folder_in_another_letter_case_holds_agents_text_to_every_caller(tmp_path: Path) -> None:
+    """In ``From-Agents/`` as in ``from-agents/``: an unpromoted note is no graph entity, its name is no private
+    term, and its published label is marked as an agent's."""
+    clear_frontmatter_cache()
+    vault = build_privacy_vault(tmp_path)
+    folder = vault / "knowledge-base" / "From-Agents" / "agnes"
+    folder.mkdir(parents=True)
+    head = "---\nname: {}\ntype: project\nvisibility: private\n"
+    (folder / "short.md").write_text(head.format("Quokka short") + "---\nBody\n", encoding="utf-8")
+    # Its frontmatter closes past the classifier's window, so only the graph, which reads it whole, gets a name.
+    pad = f"notes: {'x' * privacy.HEAD_BYTES}\n"
+    (folder / "long.md").write_text(head.format("Quokka long") + pad + "---\nBody\n", encoding="utf-8")
+    (folder / "promoted.md").write_text(
+        head.format("Quokka promoted") + "promoted_from: delegate:agnes\n---\nBody\n", encoding="utf-8"
+    )
+
+    graph = KnowledgeGraph(str(SCOUT / "kb" / "schema.yaml"), str(vault / "knowledge-base"), vault=vault).load()
+    assert [name for name in graph.entities if name.startswith("Quokka")] == ["Quokka promoted"]
+
+    labels = {rel: label for rel, label in kb_read.visible_files(vault, "owner") if "/From-Agents/" in rel}
+    assert [Path(rel).name for rel in sorted(labels)] == ["long.md", "promoted.md", "short.md"]
+    for rel, label in labels.items():
+        assert privacy.from_agent(label.to_json()) == "[from-agent] ", rel
+
+    for name, named in (("short.md", False), ("promoted.md", True)):
+        rel = f"knowledge-base/From-Agents/agnes/{name}"
+        note = outbound.note_from_text(rel, (folder / name).read_text("utf-8"))
+        assert any(t.startswith("Quokka") for t in note.terms) is named, rel
 
 
 def test_a_path_under_the_folder_needs_a_label_to_be_listed() -> None:
@@ -954,11 +1043,12 @@ REVIEWED = {
     "kb/delta.py::_labelled": "a commit whose changes are unknown, and inbox subjects, which name no note",
     "kb/delta.py::_SubjectCheck.__init__": "subjects: every commit that brings a research note says the same words",
     "cli.py::kb_classify.body": "only words the answer for a missing file or one in .git; visible_to is asked first",
+    "cli.py::kb_label.body": "who may ask a hook's question; its answer says a note is unaccepted, never its text",
     "cli.py::kb_shares.body": "who gets the list; list_shares leaves out what the reader can't see",
     "cli.py::_register_bootstrap.cli_bootstrap_privacy_migrate": "who gets the report; hidden notes are dropped",
     "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",
     "hooks/kb_read_gate.py::decide": "whether a reader may open notes with Read at all",
-    "hooks/kb_pre_filter.py::run": "who gets a ranking; an agent's folder is never ranked",
+    "hooks/kb_pre_filter.py::score": "who gets a ranking; an agent's folder is never ranked",
     "lab/cli.py::_labels": "lab threads and project study notes only, never an agent's folder",
     "scripts/pre_session_data.py::gather": "who gets the daily file, Linear, Telegram; agents' notes are never dated",
     "scripts/pre_session_data.py::get_kb_sections": "passes `full` on: a path in the agents' folder needs a label",

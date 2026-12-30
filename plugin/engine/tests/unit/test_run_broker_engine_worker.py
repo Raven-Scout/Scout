@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from scout.sandbox import broker, engine_push
+from tests._waits import has_text
 from tests.unit.test_run_broker_inprocess import broker_dir, keep_signals, vault  # noqa: F401 - the fixtures
 
 
@@ -135,7 +136,7 @@ def test_a_broker_that_stops_mid_clone_stops_its_git(
         threading.Thread(target=lambda: broker.call(sock, _req("engine_clone"), timeout=60), daemon=True).start()
         assert b.entered.wait(20)
         deadline = time.monotonic() + 10
-        while not pidfile.exists() and time.monotonic() < deadline:
+        while not has_text(pidfile) and time.monotonic() < deadline:
             time.sleep(0.05)
 
     code, took = _serve(vault, broker_dir, b, client)

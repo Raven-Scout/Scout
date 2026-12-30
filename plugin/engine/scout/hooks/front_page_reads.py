@@ -158,13 +158,6 @@ def touched_knowledge(lines: Iterable[str], knowledge_rel: str, vault: Path, cwd
     return False
 
 
-def visible_notes(vault: Path, knowledge_rel: str, labels: Mapping[str, str]) -> list[dict[str, Any]]:
-    """The notes under ``knowledge_rel`` the reader may see (``labels``), newest ``as_of`` first."""
-    from scout.scripts.session_context_kb import knowledge_notes
-
-    return knowledge_notes(vault, knowledge_rel, labels, full=False)
-
-
 def warning(front: str, notes: list[dict[str, Any]]) -> str:
     def name(n: Mapping[str, Any]) -> str:
         return f"`{n['path']}`" + (" (private)" if n.get("visibility") != "normal" else "")
@@ -216,18 +209,15 @@ def check(payload: Mapping[str, Any], *, reader: str) -> str | None:
     if name is None:
         return None
     from scout.hooks.session_tool_log import _resolve_transcript_path
+    from scout.kb.hook_labels import project_knowledge_notes
     from scout.kb.privacy import reads_any
-    from scout.kb.read import visibility_map
 
     if not reads_any(reader):
         return None
     knowledge_rel = f"{projects_dir}/{name}/knowledge"
-    labels = visibility_map(vault, reader, [rel, f"{knowledge_rel}/**"], who=GATE)
-    if rel not in labels:
-        return None  # a page this reader may not see (or labels unavailable): say nothing about it
-    notes = visible_notes(vault, knowledge_rel, labels)
+    notes = project_knowledge_notes(vault, rel, reader)
     if not notes:
-        return None
+        return None  # none there, or a page this reader may not see (or labels unavailable): say nothing about it
     transcript = _resolve_transcript_path(dict(payload))
     if transcript is None:
         return None
@@ -273,6 +263,5 @@ __all__ = [
     "run",
     "touched_knowledge",
     "transcript_lines",
-    "visible_notes",
     "warning",
 ]

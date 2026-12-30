@@ -28,6 +28,14 @@ A test is kept when any of these holds:
 - its file is under tests/integration, tests/smoke or tests/concurrency
   (WHOLE_DIRS): whole runs through the shipped shell scripts, real processes
   and locks, on the real OS;
+- its file is about one tool of ours (SUBJECTS: the release script, the eval
+  harness) and the pull request touches that tool. These files take about a
+  quarter of the subset's time, and what can come out differently on a Mac in
+  them is the tool's own shell and process handling. The workflow says which
+  subjects are touched (`--macos-pr-subjects`,
+  .github/scripts/macos-subjects.sh); without the option every one is.
+  An untouched subject's file is left out whatever the rules below say of it,
+  except for a test EXTRA lists by name;
 - its file, or the test itself, is listed in EXTRA: everything that has failed
   on macOS alone, and files whose subject only ever runs on a Mac;
 - a `skipif` on it names the platform in its condition or reason;
@@ -60,7 +68,6 @@ reach. tests/unit/test_ci_macos_pr_tests.py pins the rules.
 from __future__ import annotations
 
 import ast
-import copy
 import functools
 import inspect
 import os
@@ -120,15 +127,35 @@ EXTRA: tuple[str, ...] = (
     "tests/unit/test_shell_portability.py",
     "tests/unit/test_scoutctl_launcher.py",
     "tests/unit/test_bootstrap_install.py",
-    # scripts/release.sh only ever runs on a Mac
-    "tests/unit/test_release_script.py",
 )
 
-# About 80% of what the tree keeps (5,694 in all and 3,798 by the skipif,
-# parameter and source rules, on 2026-12-12). Far fewer means a rule stopped
-# matching, not that the suite shrank. Raise them as the suite grows.
-MIN_KEPT = 4400
-MIN_RULE_KEPT = 3000
+# Files about one tool of ours, by subject. A pull request's macOS leg runs a
+# subject's files when the pull request touches what the subject's line in
+# .github/scripts/macos-subjects.sh lists, and leaves them to Ubuntu when it
+# doesn't. The push to main and a release pull request run them always. Summed
+# test time on 2026-12-24, Linux, out of 1,973 s for the whole subset: release
+# 173 s, eval 313 s. The harness's quick files are not listed: the rules decide.
+SUBJECTS: dict[str, tuple[str, ...]] = {
+    # scripts/release.sh only ever runs on a Mac
+    "release": ("tests/unit/test_release_script.py",),
+    # each sample builds a vault and starts the real runner with a fake claude
+    "eval": (
+        "tests/unit/test_eval_arms_and_track_r.py",
+        "tests/unit/test_eval_build.py",
+        "tests/unit/test_eval_compare.py",
+        "tests/unit/test_eval_runner.py",
+        "tests/unit/test_eval_track_s.py",
+        "tests/unit/test_eval_validate.py",
+    ),
+}
+_SUBJECT_OF = {file: subject for subject, files in SUBJECTS.items() for file in files}
+
+# About 80% of what the tree keeps for a pull request that touches no subject
+# (9,084 in all and 6,888 by the skipif, parameter and source rules, on
+# 2026-12-24). Far fewer means a rule stopped matching, not that the suite
+# shrank. Raise them as the suite grows.
+MIN_KEPT = 7200
+MIN_RULE_KEPT = 5500
 
 _AUTOUSE = re.compile(r"autouse\s*=\s*True")
 _source_cache: dict[Any, str] = {}
@@ -148,11 +175,18 @@ def _source(obj: Any) -> str:
     return _source_cache[key]
 
 
-def _rel(path: Any, root: Path) -> str:
+@functools.cache
+def _resolved(path: str) -> Path:
+    """``path`` resolved, once per file: 46,000 tests are in some 760 files."""
+    return Path(path).resolve()
+
+
+@functools.cache
+def _rel(path: str, root: Path) -> str:
     try:
-        return Path(str(path)).resolve().relative_to(root).as_posix()
+        return _resolved(path).relative_to(root).as_posix()
     except ValueError:
-        return Path(str(path)).as_posix()
+        return Path(path).as_posix()
 
 
 def _is_test(node: ast.stmt) -> bool:
@@ -214,10 +248,11 @@ def _code(node: ast.stmt) -> str | None:
     git is slow on macOS is not a platform difference). A constant that is a
     list, tuple, set or dict is a corpus: its entries are judged one by one
     where a test is parametrized over them, so naming it does not keep a test.
+
+    Drops the docstrings from ``node`` itself; the caller is done with it.
     """
     if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, _COLLECTIONS):
         return None
-    node = copy.deepcopy(node)
     for sub in ast.walk(node):
         body = getattr(sub, "body", None)
         if (
@@ -236,7 +271,7 @@ def _module_facts(path: Any) -> frozenset[str]:
 
     Helpers it imports from other files under tests/ count with what they name there.
     """
-    here = Path(str(path)).resolve()
+    here = _resolved(str(path))
     key = str(here)
     if key in _module_cache:
         return _module_cache[key]
@@ -257,10 +292,11 @@ def _module_facts(path: Any) -> frozenset[str]:
             theirs = _module_facts(file)
             platform |= {mine for name, mine in pairs if name in theirs}
             continue
-        code = _code(node)
+        names = _bound_names(node)
+        code = _code(node) if names else None
         if code is None:
             continue
-        for name in _bound_names(node):
+        for name in names:
             sources[name] = sources.get(name, "") + "\n" + code
     platform |= {n for n, s in sources.items() if PLATFORM.search(s)}
     uses = {n: _used_names(s) for n, s in sources.items()}
@@ -324,7 +360,7 @@ def _source_reason(item: pytest.Item, platform_names: frozenset[str]) -> str | N
     info = getattr(item, "_fixtureinfo", None)
     if info is None:
         return None
-    tests_dir = Path(str(item.config.rootpath)).resolve() / "tests"
+    tests_dir = _resolved(str(item.config.rootpath)) / "tests"
     for defs in info.name2fixturedefs.values():
         for fixdef in defs:
             fn = getattr(fixdef, "func", None)
@@ -334,7 +370,7 @@ def _source_reason(item: pytest.Item, platform_names: frozenset[str]) -> str | N
             if _AUTOUSE.search(src.split("def ", 1)[0]):
                 continue  # applies to every test alike
             where = getattr(inspect.getmodule(fn), "__file__", None)
-            if not where or tests_dir not in Path(where).resolve().parents:
+            if not where or not _resolved(where).is_relative_to(tests_dir):
                 continue  # pytest's own and plugins' fixtures
             found = _platform_in(src, _module_facts(where))
             if found:
@@ -342,27 +378,59 @@ def _source_reason(item: pytest.Item, platform_names: frozenset[str]) -> str | N
     return None
 
 
-def why(item: pytest.Item, root: Path) -> str | None:
-    """Why the macOS leg of a pull request runs ``item``, or None when it doesn't."""
-    rel = _rel(item.path, root)
+def _source_reason_once(item: pytest.Item, seen: dict[Any, str | None]) -> str | None:
+    """``_source_reason``, worked out once for all the parametrizations of a test.
+
+    They share its function, class and fixtures, which is all that rule reads. ``seen`` lives as long
+    as one collection, whose items keep every object in a key alive, so no ``id`` in it is reused.
+    """
+    key = (
+        item.path,
+        getattr(item, "function", None),
+        getattr(item, "cls", None),
+        id(getattr(item, "_fixtureinfo", None)),
+    )
+    if key not in seen:
+        seen[key] = _source_reason(item, _module_facts(item.path))
+    return seen[key]
+
+
+def touched_subjects(answer: str | None) -> frozenset[str]:
+    """The subjects ``--macos-pr-subjects`` names: every one without the option, none for ``none``.
+
+    An empty answer or an unknown name is an error, so a step that said nothing can't pass for a
+    pull request that touches nothing.
+    """
+    if answer is None:
+        return frozenset(SUBJECTS)
+    names = answer.split()
+    if names == ["none"]:
+        return frozenset()
+    if not names or set(names) - set(SUBJECTS):
+        raise pytest.UsageError(
+            f"macos_pr_tests: --macos-pr-subjects={answer!r}: expected 'none' or some of: {' '.join(SUBJECTS)}"
+        )
+    return frozenset(names)
+
+
+def why(item: pytest.Item, root: Path, touched: frozenset[str], seen: dict[Any, str | None]) -> str | None:
+    """Why the macOS leg of a pull request that touches ``touched`` runs ``item``, or None when it doesn't."""
+    rel = _rel(str(item.path), root)
     if rel.startswith(WHOLE_DIRS):
         return "folder"
     if _in_extra(item, rel):
         return "EXTRA"
-    platform_names = _module_facts(item.path)
+    subject = _SUBJECT_OF.get(rel)
+    if subject:
+        return f"subject {subject}" if subject in touched else None
     for rule, found in (
         ("skipif", _skipif_reason(item)),
         ("params", _params_reason(item)),
-        ("source", _source_reason(item, platform_names)),
+        ("source", _source_reason_once(item, seen)),
     ):
         if found:
             return f"{rule} {found}"
     return None
-
-
-def keep(item: pytest.Item, root: Path) -> bool:
-    """Whether the macOS leg of a pull request runs ``item``."""
-    return why(item, root) is not None
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -393,6 +461,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="write each kept test's id and why it was kept to PATH (macos_pr_tests)",
     )
     parser.addoption(
+        "--macos-pr-subjects",
+        default=None,
+        metavar="NAMES",
+        help="the subjects the pull request touches, or 'none'; without it, all of them (macos_pr_tests: SUBJECTS)",
+    )
+    parser.addoption(
         "--macos-pr-report",
         action="store_true",
         help="deselect nothing and check no floor; only write the counts and explain files (macos_pr_tests)",
@@ -400,17 +474,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def _by_rule(reason: str) -> bool:
-    return reason not in ("folder", "EXTRA")
+    return reason not in ("folder", "EXTRA") and not reason.startswith("subject ")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     root = Path(str(config.rootpath)).resolve()
     report_only = config.getoption("--macos-pr-report")
-    # EXTRA naming a file or test that is gone is caught by
+    touched = touched_subjects(config.getoption("--macos-pr-subjects"))
+    # EXTRA or SUBJECTS naming a file or test that is gone is caught by
     # tests/unit/test_ci_macos_pr_tests.py, which every leg runs.
     kept, dropped, reasons = [], [], []
+    seen: dict[Any, str | None] = {}
     for item in items:
-        reason = why(item, root)
+        reason = why(item, root, touched, seen)
         if reason is None:
             dropped.append(item)
         else:
@@ -471,7 +547,8 @@ def misses(explain: Path, junit: Path, root: Path) -> list[str]:
     """The tests that failed in ``junit`` but that a pull request's macOS leg would not have run.
 
     ``explain`` is what ``--macos-pr-report --macos-pr-explain`` wrote on the same run. Each line
-    is the EXTRA entry that would have caught the failure.
+    is the EXTRA entry that would have caught the failure. A subject's tests count as run: a pull
+    request that touches the subject runs them.
     """
     kept = {_junit_key(line.split("\t", 1)[0]) for line in explain.read_text(encoding="utf-8").splitlines()}
     out = []

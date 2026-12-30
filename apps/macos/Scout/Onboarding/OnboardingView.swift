@@ -24,6 +24,7 @@ struct OnboardingSheet: View {
 /// `OnboardingViewModel`; this file only lays out the current step.
 struct OnboardingView: View {
     @ObservedObject var model: OnboardingViewModel
+    @State private var showsLimits = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -54,11 +55,11 @@ struct OnboardingView: View {
         case .welcome:
             return model.isRepair
                 ? "Scout's engine isn't working, so setup runs again to repair it."
-                : "Scout sets up everything it needs. You only need Claude Code."
-        case .prerequisites: return "Claude Code must already be on this Mac."
+                : "Scout sets up everything it needs. You bring a paid Claude plan."
+        case .prerequisites: return "Scout needs these on your Mac. Each one has a button if it's missing."
         case .engine: return "Installing the Scout engine."
         case .identity: return "Your name and email go in Scout's commit messages and notes."
-        case .connectors: return "Found in Claude Code. Untick anything Scout shouldn't read."
+        case .connectors: return "Scout reads the tools you've connected to Claude. Untick any it shouldn't read."
         case .vault: return "Creating your Scout folder and scheduling the runs."
         case .ready: return "Scout is set up."
         }
@@ -113,6 +114,8 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             bullet("Scout reads your work tools on a schedule and writes a short list of what needs your attention each day.")
             bullet("It keeps everything, your action items and notes, in the Scout folder below, on this Mac.")
+            bullet("What Scout reads is sent to Claude, through your own Claude account, so Claude can work on it.")
+            bullet("You need a paid Claude plan. The free plan doesn't include Claude Code, which Scout runs on.")
             DisclosureGroup("What gets installed?") {
                 VStack(alignment: .leading, spacing: 6) {
                     bullet("The Scout engine, a Claude Code plugin, in ~/.local/share/scout.")
@@ -129,8 +132,9 @@ struct OnboardingView: View {
                     .help("Pick the folder Scout keeps your action items and notes in")
             }
             .glossaryHelp(.scoutFolder)
-            if !model.vaultPathIsValid {
-                Text("Use a full path that starts with / or ~, such as ~/Scout.").font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
+            if let problem = model.vaultFolderProblem {
+                Text(problem).font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -144,10 +148,10 @@ struct OnboardingView: View {
             prereqRow("Claude Code", ok: claudeOK, detail: claudeDetail(p?.claude),
                       actionTitle: claudeOK ? nil : "Install in Terminal…", action: installClaudeCode)
             prereqRow("Signed in to Claude", ok: signedIn,
-                      detail: signedIn ? "Signed in" : "Scheduled runs need a signed-in Claude Code. You can finish setup first.",
+                      detail: signedIn ? signedInDetail(p) : "Scheduled runs need a signed-in Claude Code. You can finish setup first.",
                       actionTitle: signedIn || !claudeOK ? nil : "Sign in…", action: signIn)
-            prereqRow("Command Line Tools (git)", ok: gitOK,
-                      detail: gitOK ? "Present" : "Your Scout folder is a git repository. Apple will prompt to install the tools.",
+            prereqRow("Apple's developer tools", ok: gitOK,
+                      detail: gitOK ? "Present" : "Free from Apple. Scout uses the git in them to keep a history of your notes. Press Install, then follow Apple's window. It can take a while, and this list notices when it's done.",
                       actionTitle: gitOK || p == nil ? nil : "Install…", action: installCommandLineTools)
             Button("Re-check", action: recheck)
                 .buttonStyle(.ds(.secondary, size: .small))
@@ -184,6 +188,12 @@ struct OnboardingView: View {
         }
     }
 
+    private func signedInDetail(_ p: Prerequisites?) -> String {
+        p?.noPaidPlanSeen == true
+            ? "Signed in. Scout couldn't see a paid plan on this account, and its runs need one."
+            : "Signed in"
+    }
+
     private var identity: some View {
         VStack(alignment: .leading, spacing: 12) {
             field("Instance name", text: $model.identity.instanceName, placeholder: "Scout")
@@ -213,16 +223,29 @@ struct OnboardingView: View {
 
     /// The two budget numbers, named as Settings ▸ Budget names them, on
     /// the step that asks about you rather than among the connectors (#90).
+    /// Folded away, since the defaults suit most people; a value that blocks
+    /// Continue always shows.
     private var spendingLimits: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("Spending limits").font(DS.font(.headline, weight: .medium)).foregroundStyle(DS.Ink.p1)
                 .padding(.top, 6)
                 .accessibilityAddTraits(.isHeader)
+            helpText("Scout starts with limits that suit most people. You can change them now, or later in Settings ▸ Budget.")
+            DisclosureGroup("Change limits", isExpanded: Binding(get: { showsLimits || !model.dailyBudgetIsValid },
+                                                                 set: { showsLimits = $0 })) {
+                limitFields.padding(.top, 6)
+            }
+            .font(DS.font(.body))
+        }
+    }
+
+    private var limitFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
             field("Limit per run (USD)", text: $model.identity.maxBudget, placeholder: "5.00")
             helpText("The most one scheduled run may spend before Claude Code stops it.")
-            field("Daily budget (USD, optional)", text: $model.dailyBudget, placeholder: "20.00")
+            field("Daily budget (USD, optional)", text: $model.dailyBudget, placeholder: "Scout's default")
             if model.dailyBudgetIsValid {
-                helpText("What the scheduled runs may spend in a day. Leave it empty for Scout's default; change it later in Settings ▸ Budget.")
+                helpText("What the scheduled runs may spend in a day. With a low number, one run can use up the share for the next few hours, and Scout skips the runs in between.")
             } else {
                 Text("Enter a positive amount like 20 or 12.50, or leave it empty.").font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
             }
@@ -231,24 +254,63 @@ struct OnboardingView: View {
 
     private var connectors: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if model.isSignedOut {
+                signInFirst("Sign in to Claude first. Until you do, Scout can't see the tools you've connected.")
+            }
             ForEach(model.connectorKeys, id: \.self) { key in
                 Toggle(isOn: connectorBinding(key)) {
                     HStack(spacing: 8) {
                         Text(ConnectorDetection.displayNames[key] ?? key).font(DS.font(.body, weight: .medium)).foregroundStyle(DS.Ink.p1)
                         let status = model.detections[key]?.status
-                        Text(statusLabel(status)).font(DS.font(.caption)).foregroundStyle(status == .connected ? DS.Status.ok : DS.Ink.p3)
+                        Text(status?.label ?? "Not checked").font(DS.font(.caption)).foregroundStyle(status == .connected ? DS.Status.ok : DS.Ink.p3)
                     }
                 }
                 .toggleStyle(.checkbox)
             }
-            if model.enabledConnectors.contains("slack") { field("Slack user ID", text: $model.identity.userSlackID, placeholder: "U0123456789") }
+            if model.enabledConnectors.contains("slack") { slackMemberID }
             if model.enabledConnectors.contains("github") {
                 field("GitHub username", text: $model.identity.githubUsername, placeholder: "alex")
                 field("GitHub repos to watch (comma-separated)", text: $model.identity.githubRepos, placeholder: "example-org/app,example-org/api")
             }
-            helpText("You connect these tools in Claude Code. Connected more since this list was made? Check again.")
-            Button("Check again") { Task { await model.detectConnectors() } }
-                .buttonStyle(.ds(.secondary, size: .small)).disabled(model.busy)
+            if model.hidesGitHub {
+                helpText("GitHub shows up here once its command-line tool, gh, is signed in on this Mac.")
+            }
+            helpText("Missing one? Connect your tools opens Claude's settings in your browser. Turn on the ones you use, then come back: Scout looks again.")
+            HStack(spacing: 8) {
+                Button("Connect your tools…") { model.openConnectorsPage() }
+                    .buttonStyle(.ds(.secondary, size: .small))
+                    .accessibilityHint("Opens Claude's connector settings in your browser.")
+                Button("Check again") { Task { await model.detectConnectors() } }
+                    .buttonStyle(.ds(.secondary, size: .small)).disabled(model.busy)
+            }
+        }
+        .task { await model.pollSignIn() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.appBecameActive() }
+        }
+    }
+
+    private var slackMemberID: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            field("Slack member ID", text: $model.identity.userSlackID, placeholder: "U0123456789")
+            helpText("In Slack, open your profile, press ⋮, then Copy member ID.")
+            let id = model.identity.userSlackID.trimmingCharacters(in: .whitespaces)
+            if id.isEmpty {
+                Text("Without it, Scout can't look for your mentions, and its daily Slack message may not reach you.")
+                    .font(DS.font(.caption)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
+            } else if !OnboardingViewModel.looksLikeSlackMemberID(id) {
+                Text("That doesn't look like a member ID. It starts with U or W, then capital letters and numbers.")
+                    .font(DS.font(.caption)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// What waits on the Claude sign-in, with the button that starts it. The
+    /// steps that show it notice by themselves when it's done (`pollSignIn`).
+    private func signInFirst(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(text).font(DS.font(.label)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
+            Button("Sign in…", action: signIn).buttonStyle(.ds(.secondary, size: .small))
         }
     }
 
@@ -263,12 +325,8 @@ struct OnboardingView: View {
                 Text(note).font(DS.font(.body, weight: .medium)).foregroundStyle(DS.Status.warn)
             }
             if let d = model.doctor { readySummary(OnboardingViewModel.readySummary(d)) }
-            Button("Run your first briefing now") { Task { await model.runFirstBriefing() } }
-                .buttonStyle(.dsSecondary).disabled(model.busy)
-            if let status = model.briefingStatus { Text(status).font(DS.font(.label)).foregroundStyle(DS.Status.ok) }
-            if model.prerequisites?.auth != .signedIn {
-                Text("Sign in to Claude Code before the first scheduled run.").font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
-            }
+            // The fallback sign-in below also unlocks the button, and it's an object of its own to watch.
+            Observing(model.claudeSignIn) { firstBriefing }
             // Scheduled runs use your Claude login. The long-lived sign-in is only a fallback: runs get no
             // claude.ai connectors with it (#894, spec §6.5).
             VStack(alignment: .leading, spacing: 8) {
@@ -280,6 +338,16 @@ struct OnboardingView: View {
             }
             .padding(.top, 8)
         }
+        .task { await model.pollSignIn() }
+    }
+
+    @ViewBuilder private var firstBriefing: some View {
+        if model.briefingNeedsSignIn {
+            signInFirst("Sign in to Claude first. Scout can't run a briefing until you do.")
+        }
+        Button("Run your first briefing now") { Task { await model.runFirstBriefing() } }
+            .buttonStyle(.dsSecondary).disabled(model.busy || model.briefingNeedsSignIn)
+        if let status = model.briefingStatus { Text(status).font(DS.font(.label)).foregroundStyle(DS.Status.ok) }
     }
 
     /// The health check in plain words; the engine's own lines sit behind
@@ -384,16 +452,6 @@ struct OnboardingView: View {
             if let actionTitle {
                 Button(actionTitle, action: action).buttonStyle(.ds(.secondary, size: .small))
             }
-        }
-    }
-
-    private func statusLabel(_ s: ConnectorDetection.Status?) -> String {
-        switch s {
-        case .connected?: return "Connected"
-        case .needsAuth?: return "Sign in to it in Claude Code"
-        case .unavailable?: return "Not found"
-        case .unknown?: return "Couldn't tell"
-        case nil: return "Not checked"
         }
     }
 }

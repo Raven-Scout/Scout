@@ -354,7 +354,7 @@ def test_the_real_hook_names_a_misspelt_path_modes_key(kb_repo) -> None:
     kb_repo.git("add", "-A")
     proc = subprocess.run(["git", "commit", "-q", "-m", "note"], cwd=kb_repo.root, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
-    assert "kb-lint: config: kb_lint has unknown key ['pathmodes']" in proc.stderr
+    assert "kb-lint: config: kb_lint.pathmodes: unknown key" in proc.stderr
 
 
 @pytest.mark.skipif(not _scoutctl_has_kb(), reason="installed scoutctl predates `kb` (passes after merge)")

@@ -280,6 +280,156 @@ def test_the_default_floors_fail_a_project_this_small(tmp_path):
     assert f"under the floor of {_constant('MIN_RULE_KEPT')}" in proc.stdout + proc.stderr
 
 
+SUBJECT_FILES = {"release": "test_release_script.py", "eval": "test_eval_runner.py"}
+SUBJECT_TESTS = """
+def test_plain_but_about_the_tool():
+    pass
+
+
+def test_a_runner_that_overruns_is_killed_with_its_session_and_not_scored():
+    pass  # EXTRA lists this one of the eval runner's by name
+
+
+def test_zsh():
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("answer", "whole"),
+    [(None, {"release", "eval"}), ("release eval", {"release", "eval"}), ("eval", {"eval"}), ("none", set())],
+)
+def test_a_subjects_files_run_when_the_pull_request_touches_it(tmp_path, answer, whole):
+    root = _project(tmp_path)
+    for file in SUBJECT_FILES.values():
+        (root / "tests" / "unit" / file).write_text(SUBJECT_TESTS)
+    explain = tmp_path / "explain.tsv"
+    proc = _on_pythonpath(
+        root, "--collect-only", "-q", "--macos-pr-min-kept=1", f"--macos-pr-min-rule-kept={BY_RULE}",
+        f"--macos-pr-explain={explain}", *([] if answer is None else [f"--macos-pr-subjects={answer}"]),
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    why = dict(line.split("\t") for line in explain.read_text().splitlines())
+    for subject, file in SUBJECT_FILES.items():
+        got = {n.split("::")[-1]: r for n, r in why.items() if f"/{file}::" in n}
+        listed = "test_a_runner_that_overruns_is_killed_with_its_session_and_not_scored"
+        want = dict.fromkeys(("test_plain_but_about_the_tool", listed, "test_zsh"), f"subject {subject}")
+        if subject not in whole:
+            want = {}
+        if subject == "eval":
+            want[listed] = "EXTRA"
+        assert got == want
+    # Nothing else moves, and a subject's tests never count towards the rules' floor.
+    assert len([n for n in why if not any(f"/{f}::" in n for f in SUBJECT_FILES.values())]) == len(KEPT)
+    over = _on_pythonpath(
+        root, "--collect-only", "-q", "--macos-pr-min-kept=1", f"--macos-pr-min-rule-kept={BY_RULE + 1}"
+    )
+    assert f"kept {BY_RULE} tests by the skipif" in over.stdout + over.stderr
+
+
+@pytest.mark.parametrize("answer", ["", "evals", "none eval"])
+def test_an_answer_that_names_no_known_subject_fails(tmp_path, answer):
+    """An empty one is a step that said nothing, not a pull request that touches nothing."""
+    proc = _on_pythonpath(
+        _project(tmp_path), "--collect-only", "-q", "--macos-pr-min-kept=1", "--macos-pr-min-rule-kept=1",
+        f"--macos-pr-subjects={answer}",
+    )  # fmt: skip
+    assert proc.returncode != 0
+    assert "expected 'none' or some of: release eval" in proc.stdout + proc.stderr
+
+
+SUBJECTS_SCRIPT = SCRIPTS / "macos-subjects.sh"
+
+
+def _subjects(tmp_path: Path, *changed: str, event: str = "pull_request", **env: str):
+    """What macos-subjects.sh answers for a pull request that changes the files in ``changed``."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        return subprocess.run(
+            ["git", *who, *args], cwd=repo, check=True, capture_output=True, text=True, timeout=60
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    for rel in changed:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("x\n")
+    git("add", "-A")
+    git("commit", "-q", "--allow-empty", "-m", "change")
+    out = tmp_path / "out"
+    out.write_text("")
+    env = {
+        **_clean_env(), "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(out),
+        "BASE_SHA": base, "HEAD_SHA": git("rev-parse", "HEAD"), **env,
+    }  # fmt: skip
+    proc = subprocess.run([str(SUBJECTS_SCRIPT)], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    return proc, out.read_text()
+
+
+@pytest.mark.parametrize(
+    ("changed", "answer"),
+    [
+        (["plugin/engine/scout/kb/read.py", "README.md"], "none"),
+        ([], "none"),
+        (["scripts/release.sh"], "release"),
+        (["scripts/release.sh.md", "docs/scripts/release.sh"], "none"),
+        (["apps/macos/scripts/sparkle-release.sh"], "release"),
+        (["plugin/engine/scout/scripts/release_ci.py"], "release"),
+        (["plugin/engine/tests/unit/release_harness.py"], "release"),
+        (["plugin/engine/tests/eval/harness/runner.py"], "eval"),
+        (["plugin/engine/tests/unit/test_eval_compare.py"], "eval"),
+        (["plugin/templates/run-scout.sh.tmpl"], "eval"),
+        (["plugin/scripts/eval.sh", "scripts/release.sh"], "release eval"),
+        (["plugin/engine/tests/conftest.py"], "release eval"),
+        ([".github/scripts/macos_pr_tests.py"], "release eval"),
+        ([".github/workflows/plugin-test.yml"], "release eval"),
+    ],
+)
+def test_the_subjects_a_pull_request_touches(tmp_path, changed, answer):
+    proc, out = _subjects(tmp_path, *changed)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out == f"subjects={answer}\n"
+
+
+def test_anything_but_a_pull_request_touches_every_subject(tmp_path):
+    proc, out = _subjects(tmp_path, event="push", BASE_SHA="", HEAD_SHA="")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out == "subjects=release eval\n"
+
+
+def test_a_diff_that_cannot_be_read_fails_the_subjects_step(tmp_path):
+    proc, out = _subjects(tmp_path, BASE_SHA="0" * 40)
+    assert proc.returncode != 0
+    assert out == ""
+
+
+def _subject_table() -> dict[str, list[str]]:
+    table = re.search(r"^SUBJECTS: [^\n]* = \{\n(.*?)\n\}", PLUGIN.read_text(), re.M | re.S)
+    assert table
+    return {
+        name: re.findall(r'"(tests/[^"]+)"', files)
+        for name, files in re.findall(r'^    "(\w+)": \((.*?)\),$', table.group(1), re.M | re.S)
+    }
+
+
+def test_the_plugin_and_the_subjects_script_name_the_same_subjects_and_real_files():
+    table = _subject_table()
+    script = SUBJECTS_SCRIPT.read_text()
+    asked = dict(re.findall(r"^subject (\w+) '([^']+)'$", script, re.M))
+    assert list(table) == list(asked) == ["release", "eval"]
+    engine = Path(__file__).resolve().parents[2]
+    for subject, files in table.items():
+        assert files
+        for file in files:
+            assert (engine / file).is_file(), file
+            # A change to a subject's own tests runs them on macOS.
+            assert re.match(f"^({asked[subject]})", f"plugin/engine/{file}"), file
+
+
 FAILS = """
 import pytest
 
@@ -386,6 +536,16 @@ def test_the_workflow_loads_it_only_on_macos_and_selects_only_on_a_pull_request(
     assert step["env"]["MACOS_PUSH"] == "${{ runner.os == 'macOS' && github.event_name == 'push' }}"
     assert re.search(r"then\n\s+cp \.\./\.\./\.github/scripts/macos_pr_tests\.py ", step["run"])
     assert "set -- -p macos_pr_tests --macos-pr-counts=" in step["run"]
+    assert '--macos-pr-subjects="$MACOS_SUBJECTS"' in step["run"]
+    assert step["env"]["MACOS_SUBJECTS"] == "${{ needs.changes.outputs.macos_subjects }}"
+    changes = _workflow()["jobs"]["changes"]
+    assert changes["outputs"]["macos_subjects"] == "${{ steps.subjects.outputs.subjects }}"
+    (asks,) = [s for s in changes["steps"] if s.get("id") == "subjects"]
+    assert asks["run"] == ".github/scripts/macos-subjects.sh"
+    assert asks["env"] == {
+        "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+    }
     assert "set -- -p macos_pr_tests --macos-pr-report --macos-pr-explain=" in step["run"]
     # Not through PYTHONPATH: the suite's subprocesses would inherit it.
     assert "PYTHONPATH" not in step["run"] and "PYTHONPATH" not in str(step["env"])
@@ -413,6 +573,7 @@ def _run_step(
     script = re.sub(r"\$\{\{ matrix\.coverage[^}]*\}\}", "", script)
     assert "${{" not in script
     env = {**_clean_env(), "MACOS_PR": macos_pr, "MACOS_PUSH": macos_push, "RUNNER_TEMP": str(runner_temp)}
+    env["MACOS_SUBJECTS"] = "none"
     proc = subprocess.run(["bash", "-e", "-c", script], cwd=engine, env=env, capture_output=True, text=True, timeout=60)
     if "true" in (macos_pr, macos_push):
         assert (site / "macos_pr_tests.py").is_file()
@@ -424,6 +585,12 @@ WRITES_COUNTS = 'for a; do case "$a" in --macos-pr-counts=*) echo "3000 31000" >
 
 def test_the_step_passes_when_the_plugin_wrote_its_counts(tmp_path):
     proc = _run_step(tmp_path, WRITES_COUNTS)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_the_step_hands_the_plugin_the_subjects_the_pull_request_touches(tmp_path):
+    stub = 'case "$*" in *" --macos-pr-subjects=none "*) ;; *) exit 9;; esac\n' + WRITES_COUNTS
+    proc = _run_step(tmp_path, stub)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

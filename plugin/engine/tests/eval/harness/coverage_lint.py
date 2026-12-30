@@ -8,7 +8,8 @@ catalog, or listed in ``tests/eval/stubs/unserved.txt`` with a reason.
 It scans every ``plugin/phases/**/*.md`` for:
 
 - backticked tool-like names, bare (`` `list_issues` ``) or called
-  (`` `slack_read_channel(id, limit=20)` ``);
+  (`` `slack_read_channel(id, limit=20)` ``), and in a connector phase
+  CamelCase ones too (`` `ListIssues` ``);
 - full ``mcp__<server>__<tool>`` names;
 - ``gh`` commands inside fenced code or backticks (flags before the
   subcommand are skipped).
@@ -41,9 +42,11 @@ SERVER_PERSONAS = {
     "claude_ai_Gmail": "email",
 }
 _VERBS = "list|get|save|search|read|send|create|update|delete|fetch|find|query"
-_BACKTICKED = re.compile(r"`([a-z][a-z0-9_]*)(?=\(|`)")
+_BACKTICKED = re.compile(r"`([A-Za-z][A-Za-z0-9_]*)(?=\(|`)")
 _TOOL_LIKE = re.compile(rf"^(?:(?:slack|gcal|gmail)_[a-z0-9_]+|(?:{_VERBS})_[a-z0-9_]+)$")
-_FULL_NAME = re.compile(r"mcp__([A-Za-z0-9_]+?)__([a-z0-9_]+)")
+_CAMEL_VERBS = "|".join(v.title() for v in (*_VERBS.split("|"), "retrieve", "describe", "post", "bulk", "resolve"))
+_CAMEL_TOOL = re.compile(rf"^(?:{_CAMEL_VERBS})[A-Z][A-Za-z0-9]*$")
+_FULL_NAME = re.compile(r"mcp__([A-Za-z0-9_]+?)__([A-Za-z0-9_]+)")
 _FENCE = re.compile(r"```.*?```", re.S)
 _INLINE = re.compile(r"`[^`\n]+`")
 _GH = re.compile(
@@ -76,7 +79,7 @@ def referenced_tools(phases_dir: Path) -> dict[str, set[str]]:
         text = path.read_text(encoding="utf-8")
         file_persona = PHASE_PERSONAS.get(path.name) if path.parent.name == "connectors" else None
         for tok in _BACKTICKED.findall(text):
-            if _TOOL_LIKE.match(tok):
+            if _TOOL_LIKE.match(tok) or (file_persona and _CAMEL_TOOL.match(tok)):
                 refs.setdefault(_persona_for(tok, file_persona), set()).add(tok)
         for server, tool in _FULL_NAME.findall(text):
             if server in SERVER_PERSONAS:

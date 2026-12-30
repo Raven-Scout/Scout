@@ -24,6 +24,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner, Result
 
+from scout import safe_write
 from scout.cli import app
 from scout.kb import read as kb_read
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
@@ -404,14 +405,19 @@ def test_index_makes_a_warm_listing_read_nothing(own_vault: Path, monkeypatch: p
     index = own_vault / ".scout-cache" / kb_read.INDEX_FILENAME
     assert index.is_file()
     opened: list[str] = []
-    real_open = Path.open
 
-    def spy(self: Path, *a: Any, **k: Any) -> Any:
-        if self.suffix == ".md":
-            opened.append(str(self))
-        return real_open(self, *a, **k)
+    def watch(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
-    monkeypatch.setattr(Path, "open", spy)
+        def spy(path: Path, *a: Any, **k: Any) -> Any:
+            if path.suffix == ".md":
+                opened.append(str(path))
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    watch(Path, "open")
+    watch(safe_write, "open_read")
     warm = kb_read.visible_files(own_vault, "owner")
     monkeypatch.undo()
     assert opened == []
@@ -1016,36 +1022,25 @@ def test_a_parse_without_an_exact_json_form_is_not_stored(own_vault: Path) -> No
     assert "nan-note" in kb_read.load_graph(own_vault, "owner").entities
 
 
-@pytest.mark.parametrize(
-    ("alias", "broken"),
-    [
-        ("x: &r [1, *r]", [1, None]),
-        ("x: &r {k: *r, j: 2}", {"k": None, "j": 2}),
-        ("x: &r [[*r]]", [[None]]),
-    ],
-)
-def test_cyclic_alias_entity_does_not_crash(own_vault: Path, alias: str, broken: Any) -> None:
-    """SafeLoader accepts a cyclic alias: every graph command keeps working, cold and warm.
-
-    The back-reference becomes null in the entity (no JSON form has a cycle).
-    """
+@pytest.mark.parametrize("alias", ["x: &r [1, *r]", "x: &r {k: *r, j: 2}", "x: &r [[*r]]"])
+def test_a_note_whose_header_contains_itself_is_private_and_no_entity(own_vault: Path, alias: str) -> None:
+    """Its header doesn't parse: every graph command keeps working, cold and warm."""
     note = own_vault / "knowledge-base" / "topics" / "misc" / "cycle.md"
     note.write_text(f"---\nname: cycle-note\ntype: task\n{alias}\n---\n", encoding="utf-8")
     _settle(own_vault)
     for _ in range(2):  # cold, then warm (from the index)
         clear_frontmatter_cache()
         graph = kb_read.load_graph(own_vault, "owner")
-        assert graph.entities["cycle-note"]["x"] == broken
-        assert graph.label_of("cycle-note")["visibility"] == "normal"
+        assert "cycle-note" not in graph.entities
+        (error,) = [e for e in graph.parse_errors if e["path"].endswith("cycle.md")]
+        assert error["_label"]["visibility"] == "private" and "contains itself" in error["error"]
         for args in (["query", "--type", "task"], ["query", "--type", "task", "--json"], ["export"]):
             result = kb(own_vault, *args, reader="owner")
             assert result.exit_code == 0, (args, result.output)
-            assert "cycle-note" in result.output
-        result = kb(own_vault, "entity", "cycle-note", reader="owner")
-        assert result.exit_code == 0, result.output
+            assert "cycle-note" not in result.output
     data = json.loads((own_vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8"))
     entry = data["files"]["knowledge-base/topics/misc/cycle.md"]
-    assert entry["label"]["visibility"] == "normal"
+    assert entry["label"]["visibility"] == "private"
 
 
 @pytest.mark.parametrize("alias", ["&r [*r]", "&r {k: *r}", "&r [[1, *r]]"])

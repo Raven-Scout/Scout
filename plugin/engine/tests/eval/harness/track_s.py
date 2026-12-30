@@ -1274,6 +1274,7 @@ def run_track_s(
         raise ValueError("rescore_only needs resume_dir")
     from scout.kb.read import visibility_map
 
+    from .isolation import private_copies
     from .track_r_runner import (
         ArmCDegraded,
         _build_offline_session_contexts,
@@ -1327,10 +1328,10 @@ def run_track_s(
     rows: dict[str, list[dict[str, Any]]] = {a.id: [] for a in arm_specs}
     worktrees: dict[tuple[str, tuple[str, ...], str], Any] = {}
 
-    with _with_extra_sys_path(extra_pythonpath):
+    with _with_extra_sys_path(extra_pythonpath), private_copies() as new_copy:
         try:
             wanted = [it for idx, it in enumerate(items, start=1) if idx not in skip]
-            for wt_idx, key in enumerate(dict.fromkeys(_worktree_key(it) for it in wanted)):
+            for key in dict.fromkeys(_worktree_key(it) for it in wanted):
                 first = next(it for it in wanted if _worktree_key(it) == key)
                 edits = first.mask_edits
 
@@ -1339,7 +1340,7 @@ def run_track_s(
 
                 worktrees[key] = _prepare_worktree(
                     vault_resolved,
-                    run_dir / "_worktrees" / f"wt-{wt_idx:03d}-{key[0][:12]}",
+                    new_copy(),
                     as_of_sha=key[0],
                     exclude_paths=key[1],
                     reader=reader,
@@ -1347,6 +1348,7 @@ def run_track_s(
                     # Hinted items rebuild arm C's context per item below; a snapshot-wide one would go unused.
                     need_arm_c=need_arm_c and any(not it.context_hint for it in wanted if _worktree_key(it) == key),
                     mutate=_mutate if edits else None,
+                    private=(results_resolved, items_path.expanduser().resolve().parent),
                 )
 
             for idx, item in enumerate(items, start=1):
@@ -1472,7 +1474,7 @@ def run_track_s(
                         rows[arm.id].append(rec)
         finally:
             for prep in worktrees.values():
-                _cleanup_worktree(vault_resolved, prep)
+                _cleanup_worktree(prep)
 
     report = summarize_track_s(rows, arm_specs)
     report["generated_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1609,6 +1611,8 @@ def summarize_track_s(rows: Mapping[str, Sequence[Mapping[str, Any]]], arm_specs
 
 
 def format_track_s_summary(report: Mapping[str, Any]) -> str:
+    from .track_r_runner import left_own_copy_line
+
     lines = ["Track S summary"]
     if report.get("stopped"):
         s = report["stopped"]
@@ -1621,6 +1625,7 @@ def format_track_s_summary(report: Mapping[str, Any]) -> str:
             f"tokens={a['median_tokens']:.0f} cost=${a['total_cost_usd']} traversal-uptake={a['traversal_uptake']} "
             f"ctx-reads={a['graph_context_read_rate']} leaks={a['leaks']} (n={a['n_scored']}, aborted={a['n_aborted']})"
         )
+        lines += left_own_copy_line(a["arm"], (report.get("items_by_arm") or {}).get(a["arm"]) or ())
     for c in report["comparisons"]:
         d = c["recall_diff"]
         lines.append(

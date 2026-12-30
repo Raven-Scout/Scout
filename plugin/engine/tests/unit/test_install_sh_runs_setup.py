@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import pty
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -37,8 +41,23 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
         "cat > \"$d/scoutctl\" <<'STUB'\n"
         "#!/bin/bash\n"
         '[ "$1" = --help ] && exit 0\n'
+        # STUB_HANG_AT names a call ("try --help") that says so on the terminal and then waits, as a slow start does.
+        '[ "$1 ${2:-}" = "${STUB_HANG_AT:-}" ] && { echo "[[$1 waits]]" > /dev/tty; exec sleep 45; }\n'
+        # STUB_TRY_REAL names a python that runs the real `try`.
+        '[ "$1" = try ] && [ -n "${STUB_TRY_REAL:-}" ] && '
+        'exec "$STUB_TRY_REAL" -c \'from scout.cli import main; main()\' "$@"\n'
+        '[ "$1 ${2:-}" = "try --help" ] && exit "${STUB_TRY_HELP_EXIT:-0}"\n'
         # One argument per line, so a split argument shows up as two lines.
         f"printf '%s\\n' \"$@\" >> '{log}'\n"
+        # `try` can be told to fail, to show the installer carries on.
+        # STUB_TRY_STDIN names a file that receives "a terminal", or whatever `try` could read on its stdin.
+        # STUB_SETUP_READS names a file that receives what is already typed when `setup` asks its first question.
+        '[ "$1" = setup ] && [ -n "${STUB_SETUP_READS:-}" ] && '
+        '{ x=nothing; read -r -t 1 x < /dev/tty; echo "${x:-nothing}" > "$STUB_SETUP_READS"; }\n'
+        '[ "$1" = try ] || exit 0\n'
+        '[ -z "${STUB_TRY_STDIN:-}" ] || { [ -t 0 ] && echo "a terminal" || cat; } > "$STUB_TRY_STDIN"\n'
+        'exit "${STUB_TRY_EXIT:-0}"\n'
+        "exit 0\n"
         "STUB\n"
         'chmod +x "$d/scoutctl"\n',
     )
@@ -47,6 +66,7 @@ def _world(tmp_path: Path) -> tuple[dict[str, str], Path]:
     _stub(bin_ / "uv", f'while [ $# -gt 0 ] && [ "$1" != python ]; do shift; done; shift; exec {sys.executable} "$@"\n')
     _stub(bin_ / "xcode-select", "exit 0\n")
     _stub(bin_ / "git", "exit 0\n")
+    _stub(bin_ / "crontab", "exit 0\n")
     env = {
         "HOME": str(home),
         "PATH": f"{bin_}:/usr/bin:/bin",
@@ -112,6 +132,47 @@ def _install(
     argv = ["bash", str(INSTALL_SH), *(args or ("--yes",))]
     done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
     return done, log
+
+
+def _linux_without_cron(tmp_path: Path) -> dict[str, str]:
+    """A PATH holding only the stubs and what the installer calls, so no real `crontab` is found."""
+    env, _ = _world(tmp_path)
+    bin_ = tmp_path / "bin"
+    (bin_ / "crontab").unlink()
+    _stub(bin_ / "uname", "echo Linux\n")
+    for tool in ("bash", "cat", "tr", "dirname", "mkdir", "chmod", "ls", "sort", "tail"):
+        (bin_ / tool).symlink_to(shutil.which(tool) or f"/bin/{tool}")
+    return {**env, "PATH": str(bin_)}
+
+
+@pytest.mark.parametrize("args", [("--yes",), ("--check",)])
+def test_linux_without_cron_stops_before_it_installs_anything(tmp_path, args):
+    env = _linux_without_cron(tmp_path)
+    done = subprocess.run(["bash", str(INSTALL_SH), *args], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1
+    assert "cron is required" in done.stderr and "sudo apt install cron" in done.stderr
+    assert "Adding the Scout marketplace" not in done.stdout
+    assert not (tmp_path / "setup.log").exists()
+
+
+def test_no_jobs_installs_on_linux_without_cron(tmp_path):
+    env = _linux_without_cron(tmp_path)
+    argv = ["bash", str(INSTALL_SH), "--yes", "--no-jobs"]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "--no-jobs" in (tmp_path / "setup.log").read_text().splitlines()
+    assert "~/.local/bin" not in done.stdout, "--no-jobs writes no scoutctl command there"
+
+
+@pytest.mark.parametrize("on_path", [True, False])
+def test_the_closing_text_says_how_to_put_scoutctl_on_path(tmp_path, on_path):
+    env, _ = _world(tmp_path)
+    if on_path:
+        env["PATH"] = f"{env['HOME']}/.local/bin:{env['PATH']}"
+    argv = ["bash", str(INSTALL_SH), "--yes"]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert ('export PATH="$HOME/.local/bin:$PATH"' in done.stdout) is not on_path
 
 
 def _curl_calls(tmp_path: Path) -> list[list[str]]:
@@ -245,6 +306,144 @@ def test_the_default_manifest_url_is_the_latest_release_asset():
     text = INSTALL_SH.read_text(encoding="utf-8")
     assert "https://github.com/$MARKETPLACE/releases/latest/download/scout-release.json" in text
     assert "SCOUT_NO_RELEASE_CHECK" in text.split("set -euo pipefail")[0], "the opt-out isn't in the header"
+
+
+def _install_curl_pipe(
+    tmp_path,
+    *args: str,
+    stdout_tty: bool = True,
+    probe_ok: bool = True,
+    home_scout: bool = False,
+    engine_pointer: bool = False,
+    dangling_scout: bool = False,
+    stdin: str = "",
+    **extra: str,
+):
+    """Run install.sh the way ``curl | bash`` at a terminal does: stdin is a pipe (holding ``stdin``), stdout is a
+    pseudo-terminal (or a pipe, ``stdout_tty=False``), and ``SCOUT_TTY_DEVICE`` points at that terminal (or at
+    nothing, ``probe_ok=False``). Returns the stubs' call log and the installer's stdout."""
+    env, log = _world(tmp_path)
+    master, slave = pty.openpty()
+    env["SCOUT_TTY_DEVICE"] = os.ttyname(slave) if probe_ok else str(tmp_path / "no-such-terminal")
+    env.update(extra)
+    if home_scout:
+        (Path(env["HOME"]) / "Scout").mkdir()
+    if dangling_scout:
+        (Path(env["HOME"]) / "Scout").symlink_to(tmp_path / "gone")
+    if engine_pointer:
+        state = Path(env["HOME"]) / ".local" / "state" / "scout"
+        state.mkdir(parents=True)
+        (state / "engine.json").write_text("{}")
+    seen: list[bytes] = []
+
+    def drain() -> None:
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:  # the slave side closed
+                return
+            if not chunk:
+                return
+            seen.append(chunk)
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    try:
+        done = subprocess.run(
+            ["bash", str(INSTALL_SH), *args],
+            env=env,
+            input=stdin,
+            stdout=slave if stdout_tty else subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.close(slave)
+        reader.join(5)
+        os.close(master)
+    assert done.returncode == 0, done.stderr
+    out = b"".join(seen).decode(errors="replace").replace("\r\n", "\n") if stdout_tty else done.stdout
+    return log.read_text().splitlines(), out
+
+
+def test_installer_runs_try_before_setup_when_interactive(tmp_path):
+    calls, out = _install_curl_pipe(tmp_path)
+    assert calls == ["try", "--from-installer", "setup", "--managed-by", "install.sh"]
+    assert "| SCOUT_SKIP_TRY=1 bash" in out  # the form that works, before anything is read
+    # A blank line separates the briefing from setup's first question.
+    assert "\n\n" in out.split("Scout plugin + engine installed.")[1]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "args"),
+    [
+        ({"SCOUT_SKIP_TRY": "1"}, ()),
+        ({}, ("--yes",)),
+        ({"home_scout": True}, ()),
+        ({"stdout_tty": False}, ()),
+        ({"probe_ok": False}, ()),
+        ({"SCOUT_DATA_DIR": "/somewhere/else"}, ()),
+        ({}, ("--vault", "/somewhere/else")),
+        ({}, ("--vault=/somewhere/else",)),
+        ({}, ("--nmae", "Alex")),
+        ({"engine_pointer": True}, ()),
+        ({"dangling_scout": True}, ()),
+        ({"STUB_TRY_HELP_EXIT": "2"}, ()),
+    ],
+    ids=[
+        "env-skip",
+        "yes",
+        "vault-exists",
+        "stdout-is-a-pipe",
+        "no-terminal-to-open",
+        "scout-data-dir-set",
+        "vault-flag",
+        "vault-flag-equals",
+        "mistyped-flag",
+        "engine-already-set-up",
+        "dangling-link",
+        "engine-without-try",
+    ],
+)
+def test_installer_skips_try_when_it_should(tmp_path, kwargs, args):
+    calls, _ = _install_curl_pipe(tmp_path, *args, **kwargs)
+    assert calls[0] == "setup"
+    assert "try" not in calls
+
+
+def test_try_reads_the_terminal_and_never_the_piped_script(tmp_path):
+    # Under `curl | bash` the rest of the script is on stdin; try must never be able to read it.
+    seen = tmp_path / "try-stdin.txt"
+    calls, _ = _install_curl_pipe(tmp_path, stdin="echo the rest of install.sh\n", STUB_TRY_STDIN=str(seen))
+    assert calls[0] == "try"
+    assert seen.read_text() == "a terminal\n"
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_help_names_every_switch_and_runs_nothing(tmp_path, flag):
+    env, log = _world(tmp_path)
+    done = subprocess.run(["bash", str(INSTALL_SH), flag], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert not log.exists() and not (tmp_path / "plugin-root" / ".venv").exists()  # nothing installed, nothing run
+    for switch in ("--check", "--help", "SCOUT_SKIP_TRY=1 bash", "SCOUT_NO_RELEASE_CHECK=1 bash", "DO_NOT_TRACK=1"):
+        assert switch in done.stdout
+
+
+def test_the_header_says_any_value_of_scout_skip_try_skips():
+    header = INSTALL_SH.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+    assert "SCOUT_SKIP_TRY set to any non-empty value" in header
+
+
+def test_a_failing_try_never_stops_setup(tmp_path):
+    calls, _ = _install_curl_pipe(tmp_path, STUB_TRY_EXIT="3")
+    assert calls == ["try", "--from-installer", "setup", "--managed-by", "install.sh"]
+
+
+def test_install_sh_still_reads_the_variables_the_registry_says_it_reads():
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    for name in ("SCOUT_SKIP_TRY", "SCOUT_TTY_DEVICE"):
+        assert f"${{{name}:-" in text, f"install.sh no longer reads {name}; fix env_registry.py too"
 
 
 def test_privacy_pages_document_both_opt_outs():

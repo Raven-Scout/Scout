@@ -58,8 +58,8 @@ from scout.kb.privacy import (
     Policy,
     first_default,
     folder_ceiling,
+    load_config_yaml,
     load_policy,
-    load_yaml,
     normalize_rel,
     note_facts,
     parse_principal,
@@ -70,6 +70,7 @@ from scout.kb.privacy import (
 )
 from scout.kb.share_stops import VAULT_NOTE, ClearPlan, StopOutcome
 from scout.plural import agree, count, noun
+from scout.yaml_safe import MergeKeyError, yaml_problem
 
 COPY_WARNING = (
     "Once someone's Scout has read a shared note, it can keep what it learned in their own vault. "
@@ -426,7 +427,9 @@ def load_overlay(vault: Path) -> Overlay:
     config = paths.config_path(vault)
     try:
         text = config.read_text(encoding="utf-8") if config.exists() else ""
-        data = load_yaml(text) if text.strip() else {}
+        data = load_config_yaml(text) if text.strip() else {}
+    except MergeKeyError as e:
+        raise ShareRefused(f"refused: scout-config.yaml's privacy settings: {yaml_problem(e, text)}") from e
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         raise ShareRefused("refused: scout-config.yaml can't be read; fix it first") from e
     data = {} if data is None else data

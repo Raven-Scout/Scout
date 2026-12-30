@@ -56,7 +56,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,6 +64,7 @@ from typing import Any
 from scout import paths, safe_write
 from scout.action_items import stale
 from scout.action_items.budget import ActionItemsSettings, count_open, sub_bullet_groups
+from scout.action_items.edit_lock import edit_lock
 from scout.action_items.past_due import History, body_of, parse_due
 from scout.errors import ActionItemError
 
@@ -855,6 +856,12 @@ def fit(
 
     vault = paths.data_dir(data_dir)
     settings = settings or load_settings(vault)
+    do_apply = settings.fit == "apply" if apply is None else apply
+    with edit_lock(paths.action_items_dir(vault)) if do_apply else nullcontext():
+        return _fit_day(vault, date, do_apply=do_apply, settings=settings)
+
+
+def _fit_day(vault: Path, date: _dt.date, *, do_apply: bool, settings: ActionItemsSettings) -> FitResult | None:
     target = paths.action_items_daily_path(vault, date=date)
     if not target.exists():
         return None
@@ -868,7 +875,6 @@ def fit(
         history=History(vault, overrides={date: raw.splitlines()}),
         notes=_note_reader(vault),
     )
-    do_apply = settings.fit == "apply" if apply is None else apply
     # The backlog line's count can change with nothing moved (the stale archive took backlog items).
     writes = result.changed or result.daily != raw.splitlines()
     if do_apply and writes:

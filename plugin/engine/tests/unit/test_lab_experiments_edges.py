@@ -72,16 +72,17 @@ def test_a_bad_next_e_refuses_a_plan(vault: Path, value: str) -> None:
 @pytest.mark.parametrize(
     ("settings", "match"),
     [
-        ({"experiment_notice_hours": True}, "must be a number"),
-        ({"experiment_notice_hours": "soon"}, "must be a number"),
-        ({"experiment_notice_hours": -1}, "0 or more"),
-        ({"experiment_cost_cap_usd": 0}, "greater than 0"),
+        ("experiment_notice_hours: true", "experiment_notice_hours must be a number"),
+        ("experiment_notice_hours: soon", "must be a number"),
+        ("experiment_notice_hours: -1", "of at least 0"),
+        ("experiment_notice_hours: .inf", "must be a number"),
+        ("experiment_cost_cap_usd: '$0.10'", "experiment_cost_cap_usd must be a number"),
+        ("experiment_cost_cap_usd: 0", "greater than 0"),
     ],
 )
-def test_bad_lab_settings_refuse_a_plan(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str, object], match: str
-) -> None:
-    monkeypatch.setattr(ops, "_lab_settings", lambda _v: settings)
+def test_bad_lab_settings_refuse_a_plan(vault: Path, settings: str, match: str) -> None:
+    junk = "".join(f"junk{i}: 1\n" for i in range(60))  # a long list of other mistakes hides none of it
+    (vault / "scout-config.yaml").write_text(f"{junk}lab:\n  {settings}\n", encoding="utf-8")
     with pytest.raises(LabError, match=match):
         experiments.plan(vault, SLUG, "again", "Again", ["Q5"], BODY, now=LATE)
 

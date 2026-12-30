@@ -12,4 +12,4 @@ updated: {{today}}
 
 **Evidence:** OPS-312 is open and assigned to Alex. Priya's message in the launch channel, {{today}} 07:40 UTC. The sync is on the calendar for 15:00 UTC.
 
-**Links:** [[projects/api-gateway/api-gateway]] · [[people/priya]]
+**Links:** [[work/projects/api-gateway/api-gateway]] · [[people/priya]]

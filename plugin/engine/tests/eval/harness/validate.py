@@ -27,8 +27,9 @@ from typing import Any
 
 import yaml
 
-from .build import FixtureError, build_vault
+from .build import FixtureError, build_repo, build_vault
 from .checks import CheckResult
+from .conversation import leave_uncommitted, start_folder
 from .scenario import SCENARIOS_DIR, Scenario, load_scenario
 
 
@@ -75,6 +76,8 @@ def script_problems(scenario: Scenario) -> list[str]:
 
 
 def _vault_problems(scenario: Scenario, vault: Path) -> list[str]:
+    if scenario.conversation:  # an interactive session: no runner, no brain file
+        return []
     from scout import layout
 
     lay = layout.for_vault(vault)  # scout/runners/ and scout/brain/ on layout v2
@@ -110,7 +113,13 @@ def validate(name: str, *, today: date, work: Path) -> Validation:
     out.problems += script_problems(scenario)
     vault = work / name / "vault"
     try:
-        build_vault(vault, today=today, scenario_dir=scenario.files, connectors=scenario.connectors)
+        build_vault(
+            vault, today=today, scenario_dir=scenario.files, connectors=scenario.connectors,
+            run_history=scenario.run_history,
+        )  # fmt: skip
+        if scenario.start_in == "repo":
+            build_repo(scenario.files / "repo", start_folder(scenario, work / name), today)
+        leave_uncommitted(vault, scenario.uncommitted, today)
     except (FixtureError, FileExistsError, FileNotFoundError, ValueError, RuntimeError) as exc:
         out.problems.append(f"the fixture vault doesn't build: {exc}")
         return out

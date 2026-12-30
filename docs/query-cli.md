@@ -39,6 +39,11 @@ folder the agent is working in.
 words are in its path, when it is a canonical project, person or topic note rather than an archive or a
 run log, and then by how often they appear. Each result carries up to three matching lines.
 
+For the owner's own agent (`profile: owner`, trusted) the answer comes from a word index, and ranks finer: a rare word
+counts more than a common one, a word counts more in a title, name, alias or first heading than in the text, and the
+page about a thing comes before the pages that mention it. Scout makes that index and keeps it up during searches
+([MCP server](mcp-server.md) says where it is and what it holds).
+
 ## The output
 
 Every verb prints the same envelope:
@@ -123,7 +128,9 @@ config, but not trusted`. `scoutctl delegate untrust duet` takes it back from th
 To demote an agent, run `untrust` as well as removing `profile: owner`: the grant stays until you do,
 and the profile would count again if it came back into the config.
 
-`never:` globs match whatever the case: `Finance/**` also hides `finance/`. A delegate id written
+`never:` globs match whatever the case: `Finance/**` also hides `finance/`. An entry whose last part has
+no wildcard names a file or a folder and hides everything under it: `finance`, `finance/` and
+`*/finance` need no `/**`. `finance/*` hides one level only. A delegate id written
 twice under `privacy.delegates`, or an entry that repeats one of its own keys, drops that agent, with
 a warning: the second value would otherwise replace the first without a word. The
 `privacy-policy.json` that goes to Agnes leaves `delegates` out, and a delegate's mirror names only

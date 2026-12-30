@@ -30,6 +30,9 @@ WHOLE_FILES = {
 # (file, literal) pairs that are right as written. A literal ending in "*" allows that prefix.
 ALLOWED: dict[tuple[str, str], str] = {
     ("agent_runtimes/gate_probe.py", "hooks"): "the plugin's own hooks/hooks.json, not the vault's",
+    ("agent_runtimes/local_settings.py", "hooks/hooks.json"): "an installed plugin's own hooks/hooks.json",
+    ("hosted/assemble.py", "scripts/scoutctl"): "what a v1 vault's phase text says, next to the v2 spelling",
+    ("typed_config.py", "knowledge-base/*"): "the packaged config's defaults: each v1 glob beside its per-space one",
     ("changes/scan.py", "docs/wishlist/"): "matches commits from before the move too, next to the v2 prefix",
     ("kb/git_read.py", "hooks"): "a git repository's own hooks directory, not the vault's",
     ("kb/hook_paths.py", "hooks"): "a git hooks directory",

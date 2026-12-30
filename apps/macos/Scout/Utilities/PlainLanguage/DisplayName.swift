@@ -278,7 +278,7 @@ nonisolated enum DisplayName {
         "skippedredundant":    "Skipped: already done",
         "skippedgates":        "Skipped: privacy checks not confirmed",
         "skippedsandbox":      "Skipped: couldn't protect this run",
-        "skippedruntime":      "Skipped: agent not allowed",
+        "skippedruntime":      "Skipped: the agent couldn't start",
         "skippedlease":        "Skipped: another app was writing",
     ]
 
@@ -293,7 +293,7 @@ nonisolated enum DisplayName {
         "skippedredundant":    "An earlier run already covered this time.",
         "skippedgates":        "Scout couldn't confirm its privacy checks would work for this run, so it didn't start.",
         "skippedsandbox":      "Scout couldn't turn on write protection for this run, so it didn't start.",
-        "skippedruntime":      "The agent this schedule uses isn't allowed to run.",
+        "skippedruntime":      "Scout couldn't start this run on the agent its schedule uses. The Health page says why.",
         "skippedlease":        "Another app was writing to the Scout folder, so this run waited.",
     ]
 

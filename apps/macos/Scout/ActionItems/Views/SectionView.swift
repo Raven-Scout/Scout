@@ -665,6 +665,9 @@ struct SectionView: View {
                 .foregroundStyle(DS.Ink.p3)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if CommentDraftStore.shared.mark(for: .init(task: t, displayedDate: displayedDate)).isDrafted {
+                CommentDraftMarker()
+            }
             if !t.comments.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "text.bubble")

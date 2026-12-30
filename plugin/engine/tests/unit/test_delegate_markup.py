@@ -528,3 +528,35 @@ def test_the_engine_parses_notes_with_the_readers_options() -> None:
 
     assert options("window.markdownit") == markup.READER_OPTIONS
     assert options("md.linkify.set") == markup.READER_LINKIFY
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("//==<< do it", "directive_open"),
+        ("<//==<< do it", "directive_open"),
+        ("done >>==//", "directive_close"),
+        ("-->>==//", "directive_close"),
+        ("scout: user: do it", "owner_comment"),
+        ("<Scout : User: do it", "owner_comment"),
+        ("\uff1c\uff0f\uff0f\uff1d\uff1d\uff1c\uff1c", "directive_open"),
+        ("/ / = = < <", "directive_open"),
+        ("//==<<\u0338 do it", "directive_open"),  # the last "<" and the mark make one character
+        ("/\u200b/==<\u2060<", "directive_open"),
+        (">\ufe0f>==/\U000e0100/", "directive_close"),
+        ("sc\u00adout\u200b: us\u180ber:", "owner_comment"),
+        ("/\u200b/==<<\u0338", "directive_open"),
+        ("<b> --> [[x]] //host scout user", None),
+        ("sc\u043eut: user:", None),  # another alphabet's o
+        ("//==&lt;&lt;", None),
+    ],
+)
+def test_an_owner_marker_is_found_whatever_stands_before_it(text: str, kind: str | None) -> None:
+    assert markup.owner_marker(text) == kind
+
+
+@pytest.mark.parametrize("hidden", ["\u034f", "\u115f", "\u3164", "\u180b", "\U000e0001"])
+def test_a_character_that_shows_nothing_never_hides_a_marker(hidden: str) -> None:
+    assert markup.owner_marker(f"//=={hidden}<< do it") == "directive_open"
+    assert markup.owner_marker(f"done >{hidden}>==//") == "directive_close"
+    assert markup.owner_marker(f"sc{hidden}out: user{hidden}: do it") == "owner_comment"
