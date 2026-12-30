@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_from": "scout-plugin@c592291",
+  "generated_from": "scout-plugin@41ba456",
   "slots": [
     {
       "key": "morning-briefing",
@@ -26,20 +26,6 @@
         "Sun"
       ],
       "on_miss": "fire"
-    },
-    {
-      "key": "morning-consolidation",
-      "type": "consolidation",
-      "runner": "run-scout.sh",
-      "fires_at_local": "11:00",
-      "weekdays": [
-        "Mon",
-        "Tue",
-        "Wed",
-        "Thu",
-        "Fri"
-      ],
-      "on_miss": "collapse"
     },
     {
       "key": "midday-consolidation",

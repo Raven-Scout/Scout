@@ -104,31 +104,31 @@ def test_candidates_by_key_indexes_by_slot_key():
 def test_compute_due_slots_includes_slot_past_target_with_no_prior_fire():
     sched = load_default_schedule()
     et = ZoneInfo("America/New_York")
-    now = datetime(2026, 5, 11, 11, 30, tzinfo=et)
+    now = datetime(2026, 5, 11, 13, 30, tzinfo=et)
     last_fire = {}
     candidates = _compute_due_slots(sched, last_fire, now)
     keys = {c.slot_key for c in candidates}
     assert "morning-briefing" in keys
-    assert "morning-consolidation" in keys
-    assert "midday-consolidation" not in keys
+    assert "midday-consolidation" in keys
+    assert "afternoon-consolidation" not in keys
 
 
 def test_compute_due_slots_skips_slot_within_cooldown():
     sched = load_default_schedule()
     et = ZoneInfo("America/New_York")
-    now = datetime(2026, 5, 11, 11, 30, tzinfo=et)
-    last_fire = {"morning-consolidation": now - timedelta(minutes=30)}
+    now = datetime(2026, 5, 11, 13, 30, tzinfo=et)
+    last_fire = {"midday-consolidation": now - timedelta(minutes=30)}
     candidates = _compute_due_slots(sched, last_fire, now)
-    assert "morning-consolidation" not in {c.slot_key for c in candidates}
+    assert "midday-consolidation" not in {c.slot_key for c in candidates}
 
 
 def test_compute_due_slots_excludes_slot_with_today_fire():
     sched = load_default_schedule()
     et = ZoneInfo("America/New_York")
-    now = datetime(2026, 5, 11, 11, 30, tzinfo=et)
-    last_fire = {"morning-consolidation": datetime(2026, 5, 11, 11, 5, tzinfo=et)}
+    now = datetime(2026, 5, 11, 13, 30, tzinfo=et)
+    last_fire = {"midday-consolidation": datetime(2026, 5, 11, 13, 5, tzinfo=et)}
     candidates = _compute_due_slots(sched, last_fire, now)
-    assert "morning-consolidation" not in {c.slot_key for c in candidates}
+    assert "midday-consolidation" not in {c.slot_key for c in candidates}
 
 
 # 2. apply_miss_rules: on_miss policy + missed_window + collapse-within-type semantics.
@@ -275,13 +275,7 @@ def test_default_schedule_has_no_permanently_inert_slots():
 def test_apply_miss_rules_collapse_within_type_fires_only_latest():
     sched = load_default_schedule()
     et = ZoneInfo("America/New_York")
-    now = datetime(2026, 5, 11, 17, 30, tzinfo=et)
-    morning = SlotCandidate(
-        "morning-consolidation",
-        sched["morning-consolidation"],
-        target=datetime(2026, 5, 11, 11, 0, tzinfo=et),
-        last_fire=None,
-    )
+    now = datetime(2026, 5, 11, 19, 30, tzinfo=et)
     midday = SlotCandidate(
         "midday-consolidation",
         sched["midday-consolidation"],
@@ -294,21 +288,27 @@ def test_apply_miss_rules_collapse_within_type_fires_only_latest():
         target=datetime(2026, 5, 11, 17, 0, tzinfo=et),
         last_fire=None,
     )
-    decisions = _apply_miss_rules([morning, midday, afternoon], now=now)
-    assert decisions["afternoon-consolidation"].action == "fire"
-    assert decisions["morning-consolidation"].action == "skip"
-    assert "collapsed-into=afternoon-consolidation" in decisions["morning-consolidation"].reason
+    evening = SlotCandidate(
+        "evening-consolidation",
+        sched["evening-consolidation"],
+        target=datetime(2026, 5, 11, 19, 0, tzinfo=et),
+        last_fire=None,
+    )
+    decisions = _apply_miss_rules([midday, afternoon, evening], now=now)
+    assert decisions["evening-consolidation"].action == "fire"
     assert decisions["midday-consolidation"].action == "skip"
+    assert "collapsed-into=evening-consolidation" in decisions["midday-consolidation"].reason
+    assert decisions["afternoon-consolidation"].action == "skip"
 
 
 def test_apply_miss_rules_collapse_respects_window_for_oldest():
     sched = load_default_schedule()
     et = ZoneInfo("America/New_York")
     now = datetime(2026, 5, 11, 19, 30, tzinfo=et)
-    morning = SlotCandidate(
-        "morning-consolidation",
-        sched["morning-consolidation"],
-        target=datetime(2026, 5, 11, 11, 0, tzinfo=et),
+    midday = SlotCandidate(
+        "midday-consolidation",
+        sched["midday-consolidation"],
+        target=datetime(2026, 5, 11, 13, 0, tzinfo=et),
         last_fire=None,
     )
     evening = SlotCandidate(
@@ -317,9 +317,9 @@ def test_apply_miss_rules_collapse_respects_window_for_oldest():
         target=datetime(2026, 5, 11, 19, 0, tzinfo=et),
         last_fire=None,
     )
-    decisions = _apply_miss_rules([morning, evening], now=now)
+    decisions = _apply_miss_rules([midday, evening], now=now)
     assert decisions["evening-consolidation"].action == "fire"
-    assert decisions["morning-consolidation"].action == "skip"
+    assert decisions["midday-consolidation"].action == "skip"
 
 
 # 3. priority filter: at most one fire per tick.

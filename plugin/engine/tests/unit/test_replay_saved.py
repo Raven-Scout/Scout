@@ -9,7 +9,7 @@ import pytest
 from scout.replay.events import KINDS, ReplayEvent, parse_events, to_lines
 from scout.replay.render import play, to_svg
 from scout.replay.saved import CUSTOM, FIELDS, MODES, SAVED_LABEL, mode_name, saved
-from scout.schedule import ONE_OFF_RUNS, SlotType, load_default_schedule
+from scout.schedule import ONE_OFF_RUNS, RETIRED_DEFAULT_SLOTS, SlotType, load_default_schedule
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
 
@@ -161,7 +161,7 @@ def test_a_slot_the_owner_named_reads_custom(mode: str) -> None:
 
 
 def test_scouts_own_kinds_of_run_keep_their_names() -> None:
-    """The slots and slot types Scout ships, its one-off runs and its runners' defaults: no more, no fewer."""
+    """The slots (retired ones too) and slot types Scout ships, its one-off runs, its runners' defaults: no others."""
     runners = set()
     for template in TEMPLATES.glob("run-*.sh.tmpl"):
         text = template.read_text(encoding="utf-8")
@@ -170,6 +170,7 @@ def test_scouts_own_kinds_of_run_keep_their_names() -> None:
         )
     own = {
         *load_default_schedule().keys(),
+        *RETIRED_DEFAULT_SLOTS,
         *(t.value for t in SlotType),
         *(run.mode for run in ONE_OFF_RUNS.values()),
         *runners,
