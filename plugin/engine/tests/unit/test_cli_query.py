@@ -50,7 +50,9 @@ def vault(shared_vault: Path) -> Path:
 
 def query(vault: Path | None, *args: str, env: dict[str, str] | None = None) -> Result:
     repo = ["--repo", str(vault)] if vault is not None else []
-    return runner.invoke(app, ["query", *args, *repo], env=env or {})
+    # A scheduled or pinned reader reads the configured vault, which --repo may only repeat.
+    configured = {"SCOUT_DATA_DIR": str(vault)} if vault is not None else {}
+    return runner.invoke(app, ["query", *args, *repo], env={**configured, **(env or {})})
 
 
 def ok(vault: Path, *args: str, env: dict[str, str] | None = None) -> Any:

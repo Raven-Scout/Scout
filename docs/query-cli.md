@@ -33,7 +33,8 @@ scoutctl query links   "Widget" --as codex              # what a note links to, 
 
 All verbs take `--text` (lines for a person instead of JSON) and `--repo <vault>`. Without `--repo`
 the vault comes from Scout's configuration, the same way `scoutctl kb vault` finds it: never from the
-folder the agent is working in.
+folder the agent is working in. In a scheduled run, or for an agent pinned with `SCOUT_READER`, `--repo`
+may only name that same vault: any other folder is refused (exit 3, `vault_refused`).
 
 `search` takes plain words, not a regex. A note ranks higher the more of the words it holds, when the
 words are in its path, when it is a canonical project, person or topic note rather than an archive or a

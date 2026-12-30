@@ -3572,6 +3572,26 @@ def _query_vault(repo: Path | None) -> Path | None:
     return locate_vault(os.environ, cwd).vault
 
 
+def _scheduled_query_vault(repo: Path | None) -> tuple[Path | None, str | None]:
+    """A scheduled reader's vault for a query and, when it may not go on, why: ``(vault, refusal)``.
+
+    The vault is the configured one, ``SCOUT_DATA_DIR`` first, and never a ``--repo`` elsewhere: the privacy policy
+    and the audit log are the vault's, so a folder above it would show a note that is private by its path as an
+    ordinary one (:func:`_scheduled_vault`, for ``scoutctl kb``). A ``--repo`` that names the same vault is fine.
+    Unlike there, ``SCOUT_DATA_DIR`` may be unset: an agent pinned by ``SCOUT_READER`` alone (docs/query-cli.md)
+    reads the installed vault, which the caller doesn't choose either."""
+    from scout import paths
+
+    vault = _query_vault(None)
+    if vault is None or repo is None:
+        return vault, None
+    try:
+        same = vault in (paths.resolve_path(repo), _kb_repo(repo).resolve())
+    except (OSError, RuntimeError):
+        same = False
+    return vault, None if same else "a scheduled run or a pinned agent reads only its own vault, not --repo's"
+
+
 def _query_run(
     command: str,
     agent: str | None,
@@ -3588,7 +3608,7 @@ def _query_run(
     from scout.errors import KBError
     from scout.kb import agent_query as aq
     from scout.kb.read import Output, audit
-    from scout.kb.reader import resolve_reader
+    from scout.kb.reader import is_scheduled, resolve_reader
 
     who: str | None = None
     name: str | None = None
@@ -3613,9 +3633,11 @@ def _query_run(
 
     try:
         name = aq.agent_id(agent, os.environ)
-        vault = _query_vault(repo)
+        vault, refusal = _scheduled_query_vault(repo) if is_scheduled(os.environ) else (_query_vault(repo), None)
         if vault is None:
             raise aq.QueryError("no_vault", "no Scout vault is configured on this machine", 1)
+        if refusal is not None:
+            raise aq.QueryError("vault_refused", refusal, 3)
         who = aq.reader_for(name, vault, os.environ)
         result = body(vault, who, name)
     except aq.QueryError as e:
@@ -8321,7 +8343,7 @@ def _register_bootstrap() -> None:
 
         from scout import paths as _paths
         from scout.scripts import vault_drift
-        from scout.scripts.bootstrap import _template_vars, managed_renders
+        from scout.scripts.bootstrap import _shell_vars, managed_renders
         from scout.scripts.template_backport import backport_patch
 
         vault = Path(vault_opt).expanduser() if vault_opt else _paths.data_dir()
@@ -8360,7 +8382,7 @@ def _register_bootstrap() -> None:
             return
 
         if patch:
-            vars_ = _template_vars(cfg)
+            vars_ = _shell_vars(cfg)
             produced = 0
             for row in rows:
                 path, render = row.path, renders.get(row.path)

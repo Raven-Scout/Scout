@@ -1292,17 +1292,17 @@ def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
 def _uncommitted_overlay(vault: Path) -> list[str]:
     """``phases.local/`` paths git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
     uncommitted, in any case of the folder's name, a nested repository included (listed as its folder). Assembly
-    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. Empty when the
-    vault isn't a git repository or git can't say."""
+    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. A repository the
+    vault records is always listed: the vault's commits hold its commit's id, never its rules, and git never looks for
+    edits inside it (:func:`scout.changes.scan._run`). Empty when the vault isn't a git repository or git can't say."""
     from scout.changes.backstop import OVERLAY_PATHSPEC
     from scout.changes.scan import _git, is_overlay_path
 
     args = ("--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional")
     raw = _git(vault, "status", *args, "--", OVERLAY_PATHSPEC)
-    if not raw:
-        return []
-    out: set[str] = set()
-    fields = iter(raw.split("\0"))
+    listed = (_git(vault, "ls-files", "-s", "-z", "--", OVERLAY_PATHSPEC) or "").split("\0")
+    out = {entry.partition("\t")[2] for entry in listed if entry.startswith("160000 ")}
+    fields = iter((raw or "").split("\0"))
     for entry in fields:
         code, path = entry[:2], entry[3:]
         if code[:1] in "RC":

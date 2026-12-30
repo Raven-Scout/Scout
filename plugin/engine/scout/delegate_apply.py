@@ -318,7 +318,10 @@ def _plain(vault: Path, rel: str, *, links: int = 1) -> bool:
 def _clean(vault: Path, rel: str) -> bool:
     """Whether the working tree's ``rel`` is HEAD's: tracked, and no edit since."""
     tracked = git(vault, "ls-files", "--error-unmatch", "--", rel, check=False).returncode == 0
-    return tracked and git(vault, "diff", "--quiet", "HEAD", "--", rel, check=False).returncode == 0
+    return (
+        tracked
+        and git(vault, "diff", "--quiet", "--ignore-submodules=dirty", "HEAD", "--", rel, check=False).returncode == 0
+    )
 
 
 def _write_bytes(path: Path, data: bytes) -> None:

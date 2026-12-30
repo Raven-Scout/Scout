@@ -520,6 +520,63 @@ def _staged_paths(vault: Path, named: Sequence[str], env: Mapping[str, str]) -> 
     return out
 
 
+NESTED_REPO = (
+    "a git repository of its own; a scheduled run doesn't commit one, or a folder that holds one. "
+    "Name the other files instead, and leave the repository to the owner"
+)
+
+
+def _refuse_nested_repos(vault: Path, named: Sequence[str], env: Mapping[str, str]) -> None:
+    """A commit that names a repository inside the vault, a path in one, or a folder holding one git would stage,
+    is refused (exit 2), whether the vault already records it (a gitlink) or not.
+
+    A run can write a nested repository's config, attributes and hooks, and each can name a program. Once a gitlink
+    is in the vault's index, ``git add`` of it, or of a folder above it, runs ``git status`` inside that repository,
+    out here where no sandbox holds the program. The index is asked whatever is on disk now: the run can swap what
+    is on disk before the helper's ``git add``, but it can't write the index. Fails closed when git can't answer."""
+    root = str(vault)
+    for rel in named:
+        parts = rel.split("/")
+        for i in range(1, len(parts) + 1):
+            above = "/".join(parts[:i])
+            if os.path.lexists(os.path.join(root, above, ".git")):
+                raise Refused(EXIT_REFUSED, f"'{rel}': '{above}' is {NESTED_REPO}")
+    norms = [(rel, hook_paths._norm(rel)) for rel in named]
+    for link in _gitlinks(vault, env):
+        at = hook_paths._norm(link)
+        for rel, norm in norms:
+            if hook_paths._under(at, norm) or hook_paths._under(norm, at):
+                raise Refused(EXIT_REFUSED, f"'{rel}': '{_shown_path(link)}' is {NESTED_REPO}")
+    folders = [rel for rel in named if os.path.isdir(os.path.join(root, rel))]
+    if folders:
+        # git lists an untracked repository as one entry, its folder's name with a slash.
+        for path in _staged_paths(vault, folders, env):
+            if path.endswith("/"):
+                raise Refused(EXIT_REFUSED, f"'{_shown_path(path.rstrip('/'))}' is {NESTED_REPO}")
+
+
+def _gitlinks(vault: Path, env: Mapping[str, str]) -> list[str]:
+    """The vault-relative paths the index records as another repository. Only reads the index: git enters none of
+    them. Any failure is :class:`Refused`."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(vault), "ls-files", "-s", "-z"],
+            env=commit_env(vault, env, None),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode != 0:
+        raise Refused(EXIT_REFUSED, "couldn't ask git what the vault tracks; not committed")
+    return [os.fsdecode(row.split(b"\t", 1)[1]) for row in done.stdout.split(b"\0") if row.startswith(b"160000 ")]
+
+
+def _shown_path(rel: str) -> str:
+    return rel if rel.isprintable() else rel.encode("unicode_escape").decode("ascii")
+
+
 def _refuse_large_lab_files(vault: Path, named: Sequence[str], env: Mapping[str, str]) -> None:
     """A commit that would stage a regular file over :data:`LAB_COMMIT_MAX_FILE_BYTES` under ``knowledge-base/lab/``
     is refused (exit 2). Weights and other big outputs belong in an experiment's ``checkpoints/`` folder, which the
@@ -539,12 +596,11 @@ def _refuse_large_lab_files(vault: Path, named: Sequence[str], env: Mapping[str,
         except OSError:
             continue
         if stat.S_ISREG(st.st_mode) and st.st_size > LAB_COMMIT_MAX_FILE_BYTES:
-            shown = rel.encode("unicode_escape").decode("ascii") if not rel.isprintable() else rel
             raise Refused(
                 EXIT_REFUSED,
-                f"'{shown}' is {st.st_size} bytes, over the {LAB_COMMIT_MAX_FILE_BYTES // (1024 * 1024)} MiB a lab "
-                "file may be in a commit; put large outputs (weights, caches) under the experiment's checkpoints/ "
-                "folder, which is never committed",
+                f"'{_shown_path(rel)}' is {st.st_size} bytes, over the "
+                f"{LAB_COMMIT_MAX_FILE_BYTES // (1024 * 1024)} MiB a lab file may be in a commit; put large outputs "
+                "(weights, caches) under the experiment's checkpoints/ folder, which is never committed",
             )
 
 
@@ -552,7 +608,8 @@ def validate_commit(req: Mapping[str, Any], vault: Path, env: Mapping[str, str])
     """(message, paths relative to the vault, override) for a commit request, or :class:`Refused` (exit 2).
 
     A path must stay inside the vault as spelled and resolved, have no ``.git`` component, and neither be nor hold a
-    path :mod:`scout.kb.hook_paths` protects; options, pathspec magic and blanket forms are refused.
+    path :mod:`scout.kb.hook_paths` protects; options, pathspec magic and blanket forms are refused, and so is a
+    repository inside the vault (:func:`_refuse_nested_repos`).
     """
     msg = req.get("message")
     if not isinstance(msg, str) or not msg.strip():
@@ -603,6 +660,7 @@ def validate_commit(req: Mapping[str, Any], vault: Path, env: Mapping[str, str])
         if form is not None:
             raise Refused(EXIT_REFUSED, f"'{p}' is protected ({form}); a scheduled run doesn't commit it")
         out.append(rel)
+    _refuse_nested_repos(vault, out, env)
     _refuse_large_lab_files(vault, out, env)
     return msg, out, override
 
@@ -647,8 +705,9 @@ def _vault_git(vault: Path, *args: str) -> str | None:
     env.update({"GIT_LITERAL_PATHSPECS": "1", "GIT_PAGER": "cat"})
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.quotePath=false", *args], cwd=str(vault), env=env, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=EXPERIMENT_GIT_TIMEOUT_S, check=False,
+            ["git", "-c", "core.quotePath=false", "-c", "diff.ignoreSubmodules=dirty", *args],
+            cwd=str(vault), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=EXPERIMENT_GIT_TIMEOUT_S, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
@@ -1014,6 +1073,9 @@ def commit_env(vault: Path, base: Mapping[str, str], override: str | None) -> di
     env.setdefault("SCOUT_READER", "autonomous")
     env["SCOUT_DATA_DIR"] = str(vault)
     env["GIT_LITERAL_PATHSPECS"] = "1"
+    # A repository the vault records inside itself is the run's to write, config and hooks included: the helper's git
+    # and the hook's compare its commit and never look inside it (_refuse_nested_repos keeps `git add` out of it).
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="diff.ignoreSubmodules", GIT_CONFIG_VALUE_0="dirty")
     if override:
         env["SCOUT_LINT_OVERRIDE"] = override
     return env

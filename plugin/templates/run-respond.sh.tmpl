@@ -408,7 +408,7 @@ if [ "$AGENT_EXEC" -eq 1 ]; then
         "$LOG_FILE" \
         "$SCOUTCTL_BIN" agent-runtime exec --runtime "$SCOUT_AGENT_RUNTIME" ${AGENT_BIN_ARGS[@]+"${AGENT_BIN_ARGS[@]}"} \
         --model "$SCOUT_MODEL" \
-        --max-budget-usd {{MAX_BUDGET}} \
+        --max-budget-usd "{{MAX_BUDGET}}" \
         --name "$RUN_NAME" \
         -p "$PROMPT" \
         || EXIT_CODE=$?
@@ -419,7 +419,7 @@ else
         "$CLAUDE_BIN" \
         --permission-mode auto \
         --model "$SCOUT_MODEL" \
-        --max-budget-usd {{MAX_BUDGET}} \
+        --max-budget-usd "{{MAX_BUDGET}}" \
         --name "$RUN_NAME" \
         -p "$PROMPT" \
         || EXIT_CODE=$?
@@ -515,10 +515,10 @@ fi
 # older engine), the old fallback row with $0, so a failed run still leaves a row.
 COST_TRACKER="$SCOUT_DIR/scripts/write-session-cost.sh"
 if [ -x "$SCOUTCTL_BIN" ] && scout_step record_cost "$SCOUTCTL_BIN" budget record-run "respond" --name "$RUN_NAME" \
-    --started "$START_TIME" --cap {{MAX_BUDGET}} --exit-code "$EXIT_CODE" >> "$LOG_FILE" 2>&1; then
+    --started "$START_TIME" --cap "{{MAX_BUDGET}}" --exit-code "$EXIT_CODE" >> "$LOG_FILE" 2>&1; then
     :
 elif [ -x "$COST_TRACKER" ]; then
-    "$COST_TRACKER" "respond" {{MAX_BUDGET}} 0 "$EXIT_CODE" "runner" 2>/dev/null || true
+    "$COST_TRACKER" "respond" "{{MAX_BUDGET}}" 0 "$EXIT_CODE" "runner" 2>/dev/null || true
 fi
 
 # Delegate mirrors (#550 V2c): push what this run changed to the owner's agents' mirrors.
