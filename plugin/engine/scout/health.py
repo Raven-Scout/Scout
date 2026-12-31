@@ -1694,6 +1694,57 @@ def unfinished_merge_findings(*, vault: Path, now: datetime) -> list[Finding]:
     return []
 
 
+def damaged_git_findings(*, vault: Path) -> list[Finding]:
+    """The vault's git can't read its newest commit, its branch or its index, which a power cut or a full disk can
+    leave empty: every later run starts and is paid for, but none of its commits succeeds. Nothing is lost by that
+    (the notes are plain files), and Scout repairs nothing: what to put back is for the owner to decide."""
+    if not (vault / ".git").exists():
+        return []
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(vault), *args],
+            capture_output=True, text=True, errors="replace", check=False, timeout=10, env=_git_env(),
+        )  # fmt: skip
+
+    try:
+        found = git("rev-parse", "--absolute-git-dir")
+        if found.returncode != 0:
+            # Git refusing the folder for another reason (whose it is, its settings) is no damage.
+            what = "its .git folder" if "not a git repository" in found.stderr else None
+        elif git("rev-parse", "--quiet", "--verify", "HEAD^{tree}").returncode != 0:
+            # A repository with no commit yet has a branch to make it on and nothing that HEAD names.
+            unborn = (
+                git("symbolic-ref", "--quiet", "HEAD").returncode == 0
+                and git("rev-parse", "--quiet", "--verify", "HEAD").returncode != 0
+            )
+            what = None if unborn else "its newest commit"
+        else:
+            # One path is enough: git reads the whole index for it.
+            what = "its index" if git("ls-files", "--", ":(top,literal).git").returncode != 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if what is None:
+        return []
+    return [
+        Finding(
+            id="vault.git_damaged",
+            severity="red",
+            since=None,
+            summary=(
+                f"Git can't read {what} in the vault, so no run can commit its work. The notes themselves are "
+                "still there."
+            ),
+            fix=(
+                "First copy the whole vault folder somewhere safe. Then run `git status` and `git fsck` in the vault "
+                "to see what is damaged; `.git/logs/HEAD` lists the commits before it. Don't delete `.git`: it holds "
+                "the vault's history."
+            ),
+            source="git",
+        )
+    ]
+
+
 BRAIN_DRIFT_FINDING_ID = "brain.drift"
 
 
@@ -3769,7 +3820,8 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
-    edits = kb_edit_findings(rows, vault=vault, now=now) + unfinished_merge_findings(vault=vault, now=now)
+    edits = kb_edit_findings(rows, vault=vault, now=now)
+    edits += unfinished_merge_findings(vault=vault, now=now) + damaged_git_findings(vault=vault)
     refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
