@@ -1451,6 +1451,8 @@ def _spawn_runner(
     Raises ``ConfigError`` if ``slot.runtime == SlotRuntime.REMOTE`` — remote
     routine integration is reserved for a future plan and cannot be
     dispatched until that work lands.
+
+    Raises ``UnrecordedSpawn``, starting nothing, when the usage tracker can't be written.
     """
     if slot.runtime == SlotRuntime.REMOTE:
         raise ConfigError(
@@ -1459,6 +1461,7 @@ def _spawn_runner(
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
+    _check_fire_can_be_recorded(vault, slot_key)
     return _spawn(
         vault,
         slot.runner,
@@ -1468,6 +1471,41 @@ def _spawn_runner(
         run_id=run_id,
         recorded_spawn=recorded_spawn,
     )
+
+
+def _check_fire_can_be_recorded(vault: Path, slot_key: str) -> None:
+    """Raise ``UnrecordedSpawn`` when the usage tracker can't be opened to append (it belongs to another user after a
+    ``sudo``, it was restored read-only). The slot's fire would be recorded nowhere, so every tick of its missed window
+    would start it again, and the budget check could not see what any of those runs cost."""
+    log_dir = paths.logs_dir(vault)
+    tracker = log_dir / TRACKER_FILENAME
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        safe_write.open_append(tracker, on_unsafe=_on_unsafe(log_dir)).close()
+    except OSError as exc:
+        raise UnrecordedSpawn(
+            f"slot {slot_key}: {TRACKER_FILENAME} can't be written ({type(exc).__name__}); not started"
+        ) from exc
+
+
+def _record_started(
+    state_dir: Path, tracker_path: Path, index: dict[str, _dt.datetime], slot_key: str, slot: Slot, now: _dt.datetime
+) -> None:
+    """Record the fire of a slot whose runner was just started, in the usage tracker and the last-fire cache.
+
+    The runner is already going, so a tracker that can't take the row (the disk filled up since
+    ``_check_fire_can_be_recorded``) must not end the tick: the cache, which stays valid while the tracker doesn't
+    change, and the ``slot.fired`` event still say that it started."""
+    try:
+        _record_fire(tracker_path, slot_key, slot, now)
+    except OSError as exc:
+        print(
+            f"schedule_tick: {slot_key} started, but {tracker_path.name} could not be written: {exc}", file=sys.stderr
+        )
+    # Keep the cache consistent with the row just appended; otherwise the next tick would see a tracker-mtime
+    # mismatch and pay for a full JSONL rescan.
+    index[slot_key] = now
+    _write_last_fire_cache(state_dir, index, tracker_path, tracker_path.parent / SESSION_TOKENS_FILENAME)
 
 
 def _spawn(
@@ -2133,17 +2171,7 @@ def _do_tick(
             collapsed = {k: d for k, d in collapsed.items() if d.action == "skip"}
             continue
         started_key = key
-        _record_fire(tracker_path, key, slot, now)
-        # Keep the last-fire cache consistent with the row we just
-        # appended; otherwise the next tick would see a tracker-mtime
-        # mismatch and pay for a full JSONL rescan.
-        last_fire[key] = now
-        _write_last_fire_cache(
-            state_dir,
-            last_fire,
-            tracker_path,
-            tracker_path.parent / SESSION_TOKENS_FILENAME,
-        )
+        _record_started(state_dir, tracker_path, last_fire, key, slot, now)
         _emit_event(
             log_dir,
             kind="slot.fired",
@@ -2425,18 +2453,11 @@ def fire_now(slot_key: str) -> Event:
                     "run_id": run_id,
                 },
             )
-        # Snapshot the index BEFORE _record_fire so we don't lose entries:
-        # _record_fire bumps the tracker mtime, which would otherwise force
+        # Snapshot the index BEFORE _record_started so we don't lose entries:
+        # its _record_fire bumps the tracker mtime, which would otherwise force
         # _load_last_fire_cache to return None on the next call.
         existing = _get_last_fire_index(state, tracker_path)
-        _record_fire(tracker_path, slot_key, slot, now)
-        existing[slot_key] = now
-        _write_last_fire_cache(
-            state,
-            existing,
-            tracker_path,
-            tracker_path.parent / SESSION_TOKENS_FILENAME,
-        )
+        _record_started(state, tracker_path, existing, slot_key, slot, now)
         return _emit_event(
             log_dir,
             kind="slot.fired",

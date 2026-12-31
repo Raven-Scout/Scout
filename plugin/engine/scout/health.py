@@ -3006,7 +3006,8 @@ def _start_failed_finding(key: str, runner: str, runtime: SlotRuntime, at: datet
     elif kind == "UnrecordedSpawn":
         why, fix = (
             "its start couldn't be written down",
-            "Check that the disk isn't full, then: scoutctl bootstrap doctor",
+            "Check that the disk isn't full and that .scout-logs/usage-tracker.jsonl is yours to write "
+            "(`ls -l`; after a sudo command it can belong to root), then: scoutctl bootstrap doctor",
         )
     else:
         why = "its settings were refused" if kind == "ConfigError" else "the system refused to run it"
