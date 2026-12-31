@@ -301,9 +301,12 @@ def vault_has_uncommitted_changes(vault: Path) -> bool:
     if not (vault / ".git").is_dir():
         return False
     excludes = [f":(exclude){d}" for d in _MACHINE_STATE_DIRS] + [f":(exclude,glob){_EXPERIMENT_FOLDERS}"]
+    # The heartbeat runs outside every run's sandbox, and a run can write the config of a repository inside the vault:
+    # an edit in there isn't looked for (its commit still is), as git in it would run what that config names.
+    look = ("status", "--porcelain", "--ignore-submodules=dirty")
     try:
         proc = subprocess.run(
-            ["git", "-C", str(vault), "status", "--porcelain", "--", ".", *excludes],
+            ["git", "-C", str(vault), *look, "--", ".", *excludes],
             capture_output=True,
             text=True,
             check=False,

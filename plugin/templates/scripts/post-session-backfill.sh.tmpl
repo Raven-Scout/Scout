@@ -49,7 +49,9 @@ fi
 # the backfill committed the 807-line deletion nine minutes later.
 #
 # `--porcelain=v1 -z` so paths with spaces or non-ASCII survive the round trip.
-snapshot() { git status --porcelain=v1 -z -- "${WATCH[@]}" | tr '\0' '\n'; }
+# A repository inside action-items/ is left out: the `git add` below would run git
+# in it, and with it whatever its own config names.
+snapshot() { git status --porcelain=v1 -z --ignore-submodules=all -- "${WATCH[@]}" | tr '\0' '\n'; }
 BEFORE="$(snapshot)"
 
 "$SCOUTCTL_BIN" action-items backfill-prefixes ${1:+"$1"} || true

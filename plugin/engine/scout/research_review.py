@@ -491,6 +491,8 @@ def _comment(source: str, tokens: Sequence[yaml.Token]) -> bool:
     """Whether ``source`` holds a comment: YAML gives one no token, so it is what stands between the tokens."""
     at = 0
     for token in tokens:
+        if token.start_mark is None or token.end_mark is None:
+            return True  # a token that can't be placed can hide one; the scanner always gives both marks
         if source[at : token.start_mark.index].strip():
             return True
         at = max(at, token.end_mark.index)

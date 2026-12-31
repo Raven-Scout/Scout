@@ -225,9 +225,11 @@ def _run(
         for key in _REPO_ENV:
             env.pop(key, None)
         env["GIT_CEILING_DIRECTORIES"] = str(vault.parent)
+    # diff.ignoreSubmodules: a status never runs git in a repository inside the vault, whose config a run can write.
+    safe = ("-c", "core.quotepath=false", "-c", "diff.ignoreSubmodules=dirty")
     try:
         proc = subprocess.run(
-            ["git", "-C", str(vault), "-c", "core.quotepath=false", *args],
+            ["git", "-C", str(vault), *safe, *args],
             input=stdin if stdin is not None else b"",
             capture_output=True,
             check=False,

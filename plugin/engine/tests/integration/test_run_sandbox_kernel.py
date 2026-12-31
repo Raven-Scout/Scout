@@ -172,6 +172,23 @@ def test_the_model_agrees_with_the_kernel_on_every_write(world: World) -> None:
         assert kernel == sbx.decide(world.rules, target), (target, res.stderr)
 
 
+@pytest.mark.parametrize("name", ["scout-config.yaml", "connectors.custom.yaml", "connector-probes.local.yaml"])
+@pytest.mark.parametrize("there", [True, False])
+def test_a_run_reads_the_vaults_settings_files_and_cant_change_them(world: World, name: str, there: bool) -> None:
+    target = world.vault / name
+    if there:
+        target.write_text("a: 1\n")
+        assert world.sh(f"cat {name}").stdout == "a: 1\n"
+    for command in (
+        f"echo x > {name}",
+        f"echo x > notes/new.yaml && mv -f notes/new.yaml {name}",
+        f"ln -sf notes/seed.md {name}",
+    ):
+        assert world.sh(command).returncode != 0, command
+        assert not target.is_symlink(), command
+        assert (target.read_text() if target.exists() else None) == ("a: 1\n" if there else None), command
+
+
 def test_the_model_agrees_with_the_kernel_on_reads_of_secrets(world: World) -> None:
     secrets = world.home / ".scout-secrets"
     for rel in ("telegram-bot-token", "telegram-chat-id", "linear-api-key", "delegate-mirrors/state.key"):

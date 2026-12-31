@@ -210,6 +210,7 @@ from scout.repo_sync import (
     _rev,
     _stricter_policy,
     _write_tree,
+    committed_trading_path,
     fold,
     git,
     headless_gate,
@@ -2307,16 +2308,21 @@ def _check_id(delegate: str) -> None:
         raise RepoSyncError("bad_delegate_id", "refused: a delegate id is 1-40 of a-z, 0-9 and -, starting a-z or 0-9")
 
 
-def trading_gate(vault: Path, rules: LocalOnlyRules) -> None:
-    """A delegate mirror takes no trading-looking path that isn't local-only: there is no confirm for delegates."""
-    pending = trading_candidates(vault, rules)
+def trading_gate(vault: Path, rules: LocalOnlyRules, mirrored: Iterable[str]) -> None:
+    """A delegate mirror takes no trading-looking path that isn't local-only: there is no confirm for delegates.
+
+    ``mirrored`` is what this push holds. It comes from HEAD, so a file deleted from the disk but not yet from git is
+    in it."""
+    committed = {ask for rel in mirrored if (ask := committed_trading_path(rel))}
+    pending = sorted({*trading_candidates(vault, rules), *committed})
     if pending:
         listed = "\n".join(f"  {p}" for p in pending)
         raise RepoSyncError(
             "trading_paths_not_local_only",
             "refused: these look like trading or brokerage data and aren't local-only:\n"
             f"{listed}\n"
-            "Keep each on this computer first (scoutctl bootstrap privacy-migrate --local-only '<path>')",
+            "Keep each on this computer first (scoutctl bootstrap privacy-migrate --local-only '<path>'), or "
+            "commit its removal if you have deleted it",
         )
 
 
@@ -2345,7 +2351,7 @@ def _build_and_push(
             f"refused: {paths.VAULT_MARKER} wouldn't reach the mirror, so the engine there would show "
             f"{link.id} nothing",
         )
-    trading_gate(vault, rules)
+    trading_gate(vault, rules, (f.path for f in the_plan.files))
     tree = write_tree(vault, the_plan)
     memo.save(the_plan)
     result = Result(

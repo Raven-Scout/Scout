@@ -193,10 +193,12 @@ def _earlier_lines(data_dir: Path, day: _dt.date) -> list[str]:
 
 
 def _committed_lines(daily: Path) -> list[str]:
-    """Today's file as last committed, or nothing (not committed yet, no git, not a repo)."""
+    """Today's file as last committed, or nothing (not committed yet, no git, not a repo). Asked from the vault, not
+    from ``action-items/``: a repository a run made there would answer instead, and run what its config names."""
+    folder = daily.parent
     try:
         out = subprocess.run(
-            ["git", "-C", str(daily.parent), "show", f"HEAD:./{daily.name}"],
+            ["git", "-C", str(folder.parent), "show", "--no-textconv", f"HEAD:./{folder.name}/{daily.name}"],
             capture_output=True,
             text=True,
             timeout=10,

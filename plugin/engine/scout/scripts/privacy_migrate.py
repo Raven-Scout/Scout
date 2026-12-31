@@ -285,6 +285,17 @@ def trading_folders(vault: Path, policy: Policy) -> list[str]:
     return sorted(out)
 
 
+def trading_folder_of(rel: str) -> str | None:
+    """The outermost folder of the path ``rel`` that :func:`trading_folders` would list; None when there is none."""
+    folders = rel.split("/")[:-1]
+    for i, name in enumerate(folders):
+        if name.startswith(".") or name in _SKIP_DIRS:
+            return None
+        if _trading_name(name):
+            return "/".join(folders[: i + 1])
+    return None
+
+
 def _trading_root_files(vault: Path, policy: Policy) -> list[str]:
     """Files at the vault's root named like trading/brokerage data (``TRADING.md``) that aren't local-only.
 
