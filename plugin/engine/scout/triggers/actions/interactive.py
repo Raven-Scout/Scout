@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from scout import safe_write
+from scout.plain_text import one_line
 from scout.triggers.actions._summary import summarize
 from scout.triggers.actions.notify import _default_send_telegram
 from scout.triggers.config import Trigger
 from scout.triggers.sources.base import ConnectorEvent
 
 ARTIFACT_FILENAME = "needs-attention.md"
+MAX_LINK_CHARS = 2048
 _HEADER = "# Needs attention\n\nTrigger fires waiting on you. Work through them with `/scout-work`.\n"
 
 
@@ -34,15 +36,15 @@ def run(
     summary = summarize(trigger, event)
 
     block_lines = [
-        f"## {event.ts} — trigger `{trigger.id}`",
+        f"## {one_line(event.ts)} — trigger `{trigger.id}`",
         "",
-        f"- source: {event.source} / {event.match_type}",
-        f"- event id: `{event.source_event_id}`",
+        f"- source: {one_line(event.source)} / {one_line(event.match_type)}",
+        f"- event id: `{one_line(event.source_event_id)}`",
         f"- summary: {summary}",
     ]
     link = event.normalized_match_fields.get("permalink") or event.normalized_match_fields.get("url")
     if link:
-        block_lines.append(f"- link: {link}")
+        block_lines.append(f"- link: {one_line(str(link), limit=MAX_LINK_CHARS)}")
     preload = trigger.action.params.get("preload")
     if preload:
         block_lines.append(f"- preload: `{preload}`")
