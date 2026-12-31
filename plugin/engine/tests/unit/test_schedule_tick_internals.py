@@ -756,6 +756,21 @@ def test_a_usage_limit_skip_is_offered_again_when_the_limit_lifts() -> None:
     assert [c.attempt for c in _due([soon, skipped], now=skipped.finished_at + st.REOFFER_GAP)] == [2]
 
 
+@pytest.mark.parametrize("outcome", ["ok", "failed"])
+def test_a_run_on_another_runtime_does_not_hide_the_usage_limit(outcome: str) -> None:
+    """A local-model run between Claude's limit and the skip: the skipped slot still waits for the named reset."""
+    import dataclasses
+
+    lifts = FIRED + 5 * HOUR
+    limit = _rate_limited(TARGET - _dt.timedelta(minutes=30), lifts)
+    other = _ended(TARGET - _dt.timedelta(minutes=10), outcome, "network" if outcome == "failed" else "", slot="c")
+    local = dataclasses.replace(other, agent_runtime="claude-code-local")
+    skipped = _budget(FIRED + _dt.timedelta(minutes=1), "usage_limit")
+    rows = [limit, local, skipped]
+    assert _due(rows, now=lifts - _dt.timedelta(seconds=1)) == []
+    assert [c.attempt for c in _due(rows, now=lifts)] == [2]
+
+
 def test_a_usage_limit_skip_the_ledger_names_no_reset_for_waits_like_a_rate_limit() -> None:
     skipped = _budget(FIRED + _dt.timedelta(minutes=1), "usage_limit")
     assert _due([skipped], now=skipped.finished_at + 2 * HOUR - _dt.timedelta(seconds=1)) == []

@@ -504,10 +504,16 @@ def _clears_at(
     clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":
         from scout.health import usage_pause
+        from scout.scripts.budget_check import DEFAULT_RUNTIME
 
-        pause = usage_pause(before, now=row.finished_at)
-        if pause is not None:
-            clears = pause.lifts
+        # Per runtime, as the budget check reads it: another runtime's run says nothing about this limit. A budget
+        # skip doesn't name its runtime, so with two limits in force the first to lift counts.
+        by_runtime: dict[str, list[OutcomeRow]] = {}
+        for r in before:
+            by_runtime.setdefault(r.agent_runtime or DEFAULT_RUNTIME, []).append(r)
+        pauses = [p for rows in by_runtime.values() if (p := usage_pause(rows, now=row.finished_at)) is not None]
+        if pauses:
+            clears = min(p.lifts for p in pauses)
     return max(clears, row.finished_at + REOFFER_GAP)
 
 
