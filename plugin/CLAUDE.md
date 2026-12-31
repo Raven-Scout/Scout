@@ -77,6 +77,15 @@ session of `scenarios/kb-front-page/`) is the KB-writing release gate: the
 maintainer runs it before merging a release PR. A change to how runs write
 project pages should keep `tests/unit/test_eval_kb_gate.py`'s golden cases honest.
 
+## A rule may also need a line in `phases/short/`
+
+A vault can run on the short instructions (`instructions.short`, `scoutctl phases use-short`). They have their own text,
+`phases/short/*.md`, and don't follow the full phases by themselves. When you add or change a rule that every run of a
+kind needs, or a privacy rule, change the short text too, in as few words as you can. If code can check the rule, add a
+check instead (`scoutctl action-items precommit`). If code can find what the run must not miss, add a part to
+`scoutctl pre-session start-list` (`engine/scout/start_list.py`). A rule for a rarer job needs nothing: the run reads
+it with `scoutctl phases show <name>`. `tests/unit/test_short_instructions.py` pins the size and what must stay.
+
 ## A new environment variable goes in the registry
 
 Every environment variable the engine, hooks, run scripts (`templates/`), run prompts and the macOS app's

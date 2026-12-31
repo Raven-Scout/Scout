@@ -32,6 +32,43 @@ RUN_TARGETS = ("laptop", "agnes")
 _SECTION_KEYS = ("phase", "name", "slot", "mode", "requires", "runs_in")
 
 
+# Which sections make up each brain file: the folders under phases/, in order, and the run modes that read the file.
+# SKILL.md is read by briefings and consolidations, the others by one kind of run each.
+ASSEMBLY_MAP: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {
+    "SKILL": (("core", "connectors"), frozenset({"briefing", "consolidation"})),
+    "DREAMING": (("core", "modes"), frozenset({"dreaming"})),
+    "RESEARCH": (("core", "research"), frozenset({"research"})),
+    "RESPOND": (("core", "respond"), frozenset({"respond"})),
+}
+SHORT_FOLDER = "short"
+# scout-config.yaml's ``instructions.short``: which kinds of scheduled run follow the short instructions
+# (``phases/short/``), and the brain file each one reads. Runs that answer the owner's messages have no short text.
+SHORT_KINDS = {"daily": "SKILL", "nightly": "DREAMING", "research": "RESEARCH"}
+
+
+def assembly_sources(kind: str, short: Collection[str] = ()) -> tuple[tuple[str, ...], frozenset[str]]:
+    """``(folders under phases/, modes)`` that brain file ``kind`` is assembled from. ``short`` is the vault's
+    ``instructions.short``: a file it names takes every section from ``phases/short/``, none from the full folders."""
+    try:
+        folders, modes = ASSEMBLY_MAP[kind]
+    except KeyError:
+        raise ValueError(f"unknown brain-file kind: {kind!r} (expected {'/'.join(ASSEMBLY_MAP)})") from None
+    return ((SHORT_FOLDER,) if any(SHORT_KINDS[k] == kind for k in short) else folders), modes
+
+
+def parse_short_instructions(value: object) -> frozenset[str]:
+    """Validate scout-config.yaml's ``instructions.short``: a list drawn from ``SHORT_KINDS``, empty when unset.
+    Anything else raises ``ValueError``, so a typo can't silently leave a run on the other text."""
+    if value is None:
+        return frozenset()
+    known = ", ".join(SHORT_KINDS)
+    if not isinstance(value, list):
+        raise ValueError(f"instructions.short must be a list of any of {known}; got {value!r}")
+    if unknown := [v for v in value if v not in SHORT_KINDS]:
+        raise ValueError(f"instructions.short: unknown {', '.join(map(repr, unknown))}; expected any of {known}")
+    return frozenset(value)
+
+
 def parse_wrap_channels(value: object) -> frozenset[str] | None:
     """Validate scout-config.yaml's ``notify.wrap_channels``.
 

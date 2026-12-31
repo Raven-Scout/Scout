@@ -305,6 +305,13 @@ kb_lint:
     - {glob: "knowledge-base/projects/*/nav-history/**", bytes: 51200}
     - {glob: "knowledge-base/**", bytes: 15360}
 
+# Which text the scheduled runs follow. The full instructions are the default. `short` names the kinds of run that
+# follow the short ones instead, which cost far less per run: daily (briefings and catch-ups), nightly (dreaming) and
+# research. Don't edit it here: `scoutctl phases use-short daily` (or nightly, research, all) sets it and rebuilds
+# the brain files; `scoutctl phases use-full` goes back.
+instructions:
+  short: []
+
 # KB structure check — `scoutctl kb structure` (report-only): does each
 # project folder meet docs/kb-page-standard.md? `--next` picks the dreaming
 # run's nightly rebuild target. The defaults match the standard the plugin

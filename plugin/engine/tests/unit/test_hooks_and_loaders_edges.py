@@ -452,9 +452,10 @@ def test_backport_rejects_an_unknown_brain_file_kind(tmp_path: Path) -> None:
 
 def test_backport_skips_a_phase_file_it_cannot_parse(tmp_path: Path) -> None:
     """One hand-broken fragment must not abort the whole back-port scan."""
-    from scout.scripts.phase_backport import _ASSEMBLY_MAP, build_rendered_sections
+    from scout.scripts.phase_assembly import ASSEMBLY_MAP
+    from scout.scripts.phase_backport import build_rendered_sections
 
-    src_dirs, _modes = _ASSEMBLY_MAP["SKILL"]
+    src_dirs, _modes = ASSEMBLY_MAP["SKILL"]
     phase_dir = tmp_path / src_dirs[0]
     phase_dir.mkdir(parents=True)
     (phase_dir / "10-broken.md").write_text("no frontmatter at all\n", encoding="utf-8")

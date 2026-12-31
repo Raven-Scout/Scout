@@ -366,12 +366,12 @@ def test_brain_kinds_include_respond():
     from scout.changes.scan import BRAIN_FILES
     from scout.scripts.brain_merge import BRAIN_KINDS
     from scout.scripts.custom_assembly import TARGET_MODES
-    from scout.scripts.phase_backport import _ASSEMBLY_MAP
+    from scout.scripts.phase_assembly import ASSEMBLY_MAP
 
     assert BRAIN_KINDS == ("SKILL", "DREAMING", "RESEARCH", "RESPOND")
     names = {f"{k}.md" for k in BRAIN_KINDS}
     assert set(TARGET_MODES) == set(BRAIN_KINDS) and TARGET_MODES["RESPOND"] == {"respond"}
-    assert set(_ASSEMBLY_MAP) == set(BRAIN_KINDS) and _ASSEMBLY_MAP["RESPOND"] == (("core", "respond"), {"respond"})
+    assert set(ASSEMBLY_MAP) == set(BRAIN_KINDS) and ASSEMBLY_MAP["RESPOND"] == (("core", "respond"), {"respond"})
     assert names == BRAIN_FILES
     assert names <= diagnostics._STRUCTURAL_FILES and names <= diagnostics._STRUCTURAL_MD
 

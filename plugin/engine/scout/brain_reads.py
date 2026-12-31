@@ -95,7 +95,7 @@ _HEADING_RE = re.compile(r"^(#{1,3})[ \t]+(.*?)[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 _LOCAL_RULES = ("assembly", "local")
-_PHASE_DIRS = ("core", "connectors", "modes", "research", "respond", "custom")
+_PHASE_DIRS = ("core", "connectors", "modes", "research", "respond", "short", "custom")
 
 
 @dataclass(frozen=True)

@@ -644,6 +644,8 @@ SCHEMA: Final[tuple[Setting, ...]] = (
     ),
     # --- the KB backend and graph context (scout.kb.backend, scout.scripts.session_context_kb)
     _s("kb.precompute_graph_context", "bool", False, "precompute graph context for session start"),
+    # --- which text the scheduled runs follow (scout.scripts.phase_assembly)
+    _s("instructions.short", "list", [], "kinds of run that follow the short instructions: daily, nightly, research"),
     # --- notifications (scout.scripts.phase_assembly, scout.health_notify)
     _s(
         "notify.wrap_channels",

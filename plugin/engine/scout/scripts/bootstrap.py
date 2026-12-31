@@ -16,6 +16,7 @@ See docs/superpowers/specs/2026-05-09-plan-8-scout-setup-repair-design.md.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 import os
 import platform
@@ -48,7 +49,11 @@ from scout.scripts.custom_assembly import render_custom_sections
 from scout.scripts.install_schedule_plist import resolve_scoutctl_bin
 from scout.scripts.migrate_perfile import migrate_perfile
 from scout.scripts.phase_assembly import (
+    ASSEMBLY_MAP,
+    SHORT_KINDS,
+    assembly_sources,
     parse_phase_file,
+    parse_short_instructions,
     parse_wrap_channels,
     render_template,
     select_sections,
@@ -81,6 +86,9 @@ class BootstrapConfig:
     # (phase_assembly.WRAP_CHANNELS) get the wrap notification section.
     # None = all of them.
     wrap_channels: frozenset[str] | None = None
+    # scout-config.yaml's instructions.short: the kinds of run (phase_assembly.SHORT_KINDS) whose brain file is
+    # assembled from phases/short/ instead of the full sections. Empty = none, the default.
+    short_instructions: frozenset[str] = frozenset()
     # The clock for the times the install stamps (the Lab migration marker). None = the vault's
     # wall clock. The eval fixture build pins it, so two builds of the same day are identical.
     now: _dt.datetime | None = None
@@ -596,25 +604,8 @@ def _assemble(
     bodies: list[str] = [brain_merge.assembly_header(kind, cfg.vault)]
     # Index in `bodies` of the first shipped section whose slot is `deep-research`.
     deep_research_at: int | None = None
-    # Map assembly target → which modes this assembly is consumed by.
-    # SKILL.md is read by BOTH briefing- and consolidation-type runs (run-scout.sh
-    # auto-detects which); DREAMING.md by dreaming runs only; RESEARCH.md by
-    # research runs only; RESPOND.md by respond runs only (answering the
-    # owner's Telegram messages). Phases declaring `mode: [...]` get filtered to only
-    # those whose mode list intersects the target. Phases with no `mode:`
-    # (legacy / cross-cutting) land in every target.
-    if kind == "SKILL":
-        sources = [phases_root / "core", phases_root / "connectors"]
-        target_modes = {"briefing", "consolidation"}
-    elif kind == "DREAMING":
-        sources = [phases_root / "core", phases_root / "modes"]
-        target_modes = {"dreaming"}
-    elif kind == "RESPOND":
-        sources = [phases_root / "core", phases_root / "respond"]
-        target_modes = {"respond"}
-    else:  # RESEARCH
-        sources = [phases_root / "core", phases_root / "research"]
-        target_modes = {"research"}
+    folders, target_modes = assembly_sources(kind, cfg.short_instructions)
+    sources = [phases_root / folder for folder in folders]
     for src_dir in sources:
         if not src_dir.exists():
             continue
@@ -636,7 +627,7 @@ def _assemble(
             kept = select_sections(
                 sections,
                 enabled_connectors=cfg.enabled_connectors,
-                modes=target_modes,
+                modes=set(target_modes),
                 wrap_channels=cfg.wrap_channels,
             )
             for s in kept:
@@ -664,6 +655,24 @@ def _assemble(
         if block is not None:
             bodies.append(block)
     return "\n\n".join(bodies)
+
+
+def phase_topics(cfg: BootstrapConfig) -> dict[str, Path]:
+    """The phase files a run can ask to read (``scoutctl phases show``): name to path. The full folders only; a
+    connector's file is there when the connector is enabled."""
+    folders = dict.fromkeys(f for dirs, _ in ASSEMBLY_MAP.values() for f in dirs)
+    found = {p.stem: p for f in folders for p in sorted((cfg.plugin_root / "phases" / f).glob("*.md"))}
+    return {name: found[name] for name in sorted(found) if phase_text(cfg, found[name])}
+
+
+def phase_text(cfg: BootstrapConfig, path: Path) -> str:
+    """Every section of the phase file at ``path`` that this vault's runs would get, rendered."""
+    try:
+        kept = select_sections(parse_phase_file(path), enabled_connectors=cfg.enabled_connectors)
+    except (ValueError, yaml.YAMLError):
+        return ""
+    vars_ = _template_vars(cfg)
+    return "\n\n".join(render_template(s.body, vars_) for s in kept)
 
 
 def _snapshot_dir(cfg: BootstrapConfig) -> Path:
@@ -921,6 +930,7 @@ def config_from_vault(
         raise ValueError(f"scout-config.yaml: {problem}")
     enabled = set(connectors.get("enabled") or [])
     wrap_channels = parse_wrap_channels(_submapping("notify").get("wrap_channels"))
+    short_instructions = parse_short_instructions(_submapping("instructions").get("short"))
     if problem := wrap_channels_problem(wrap_channels, enabled):
         # Also a `bootstrap doctor` warning (_check_wrap_channels): stderr alone is easy to miss.
         print(f"warning: {problem}", file=sys.stderr)
@@ -939,6 +949,7 @@ def config_from_vault(
         skip_jobs=skip_jobs,
         managed_by=managed_by,
         wrap_channels=wrap_channels,
+        short_instructions=short_instructions,
     )
 
 
@@ -1091,6 +1102,71 @@ def _apply_local_overlay(cfg: BootstrapConfig, kinds: tuple[str, ...]) -> LocalA
         out.status = "deferred"
     elif out.updated:
         out.status = "applied"
+    return out
+
+
+@dataclass
+class InstructionsResult:
+    status: str  # "applied" | "unchanged" | "edited" | "deferred"
+    updated: list[str] = field(default_factory=list)  # brain files now assembled from the chosen text
+    edited: list[str] = field(default_factory=list)  # "edited": brain files with lines of their own; nothing written
+    waiting: list[str] = field(default_factory=list)  # "deferred": /scout-update has to settle these first
+    backups: list[str] = field(default_factory=list)  # copies of the edited files that were replaced
+
+
+def switch_instructions(
+    cfg: BootstrapConfig, short: frozenset[str], *, replace_edited: bool = False
+) -> InstructionsResult:
+    """Set ``instructions.short`` to ``short`` and reassemble the brain files it changes.
+
+    The caller holds the vault lock. The two texts share no lines, so an edit made to a brain file itself has nothing
+    to merge into: such a file stops the switch ("edited") unless ``replace_edited``, which parks a copy of it first.
+    Rules in ``phases.local/`` are folded into either text and never stand in the way. All or nothing: when a file's
+    last assembly isn't this plugin's, or a sidecar or conflict markers wait, nothing is written ("deferred").
+    """
+    after = dataclasses.replace(cfg, short_instructions=short)
+    snapshot_dir = _snapshot_dir(cfg)
+    records = brain_merge.load_provenance(snapshot_dir)
+    custom = load_custom(cfg)
+    changed = [SHORT_KINDS[k] for k in SHORT_KINDS if (k in short) != (k in cfg.short_instructions)]
+    edited: list[tuple[str, str, str]] = []
+    waiting: list[str] = []
+    with brain_overlay.quiet():
+        for kind in changed:
+            name = f"{kind}.md"
+            snap, live = snapshot_dir / name, cfg.vault / name
+            prov = records.get(name, brain_merge.Provenance())
+            last = snap.read_text(encoding="utf-8") if snap.exists() else None
+            now = live.read_text(encoding="utf-8") if live.exists() else None
+            ours = last is not None and prov.snapshot == brain_merge.ASSEMBLED
+            if (
+                last is None
+                or not ours
+                or not brain_merge.is_plugin_assembly(kind, last, prov)
+                or not _carries_assembly(last, _assemble(cfg, kind, custom=custom, overlay=False), kind)
+                or (cfg.vault / brain_merge.sidecar_name(kind)).exists()
+                or (now is not None and brain_merge.has_conflict_markers(now))
+            ):
+                waiting.append(name)
+            elif now is not None and now != last:
+                edited.append((name, now, last))
+    if waiting:
+        return InstructionsResult(status="deferred", waiting=waiting)
+    if edited and not replace_edited:
+        return InstructionsResult(status="edited", edited=[name for name, _, _ in edited])
+    if short == cfg.short_instructions:
+        return InstructionsResult(status="unchanged")
+    out = InstructionsResult(status="applied")
+    path = cfg.vault / "scout-config.yaml"
+    text = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text) or {}
+    data["instructions"] = {**(data.get("instructions") or {}), "short": [k for k in SHORT_KINDS if k in short]}
+    _atomic_write(path, _dump_keeping_comments(text, data))
+    for name, now, last in edited:
+        out.backups.append(vault_drift.park_vault_copy(cfg.vault, name, now).relative_to(cfg.vault).as_posix())
+        _atomic_write(cfg.vault / name, last)
+    _stage_cat4_upgrade(after, custom=custom, kinds=tuple(changed), propose=False)
+    out.updated = [f"{k}.md" for k in changed]
     return out
 
 
