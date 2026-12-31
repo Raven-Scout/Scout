@@ -267,6 +267,25 @@ def test_a_replay_the_state_never_recorded_is_not_redone(vault: Path, host: Fake
     assert {"laptop": replay, "mirror": agnes_sha, "kind": "recovered"} in state.pairs
 
 
+def test_a_replay_that_skipped_a_script_is_not_redone(vault: Path, host: FakeHost, tmp_path: Path) -> None:
+    """Killed at the same point, with a script in the Agnes commit: the note removed since then stays removed."""
+    _commit(vault, "scripts/tool.sh", "ours\n", "tool")
+    _link(vault, host)
+    agnes_sha = _commit_on_mirror(
+        tmp_path, host, {"scripts/tool.sh": "theirs\n", AGNES_FILE: "written in agnes\n"}, "agnes commit"
+    )
+    _sync_killed_at(vault, host, "state")
+    git(vault, "rm", "-q", AGNES_FILE)
+    git(vault, "commit", "-q", "--no-verify", "-m", "remove the agnes note")
+
+    result = rs.sync(vault, host)
+
+    assert not (vault / AGNES_FILE).exists()
+    assert _replay_commits(vault, agnes_sha) == 1
+    assert result.replay_skipped == [{"path": "scripts/tool.sh", "mirror_commit": agnes_sha}]
+    assert _tip(host, "scripts/tool.sh") == "ours\n"
+
+
 # ----- a trailer is only a claim -----------------------------------------------------------------
 
 

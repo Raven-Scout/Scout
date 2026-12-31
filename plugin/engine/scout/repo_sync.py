@@ -2059,7 +2059,7 @@ def _holds_replay(vault: Path, rules: LocalOnlyRules, commit: str, parent: str, 
     if found != dataclasses.replace(meta, sha=found.sha, tree=found.tree, message=_replay_message(meta, rev)):
         return False
     for ch in mirror_changes(vault, parent, rev):
-        if ch.path == POLICY_PATH or rules.refused(ch.path):
+        if ch.path == POLICY_PATH or rules.refused(ch.path) or _controls_execution(ch.path):
             continue
         ours = _blob_at(vault, commit, ch.path)
         if ours != ch.new and ours == _blob_at(vault, f"{commit}^", ch.path):
@@ -2109,11 +2109,12 @@ def _replay_awaits_push(vault: Path, state: LinkState) -> bool:
 
 
 def _outside_sync_only(vault: Path, rules: LocalOnlyRules, parent: str, rev: str) -> list[dict[str, str]]:
-    """What mirror commit ``rev`` (on ``parent``) wrote outside ``privacy.sync_only``, as ``replay_one`` reports it."""
+    """What mirror commit ``rev`` (on ``parent``) wrote that a replay skips, as ``replay_one`` reports it: files
+    outside ``privacy.sync_only`` and files that steer what a run runs."""
     return [
         {"path": ch.path, "mirror_commit": rev}
         for ch in mirror_changes(vault, parent, rev)
-        if ch.new is not None and rules.outside_sync_only(ch.path)
+        if ch.new is not None and (rules.outside_sync_only(ch.path) or _controls_execution(ch.path))
     ]
 
 
