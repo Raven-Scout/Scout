@@ -331,6 +331,7 @@ struct OnboardingView: View {
             if let d = model.doctor { readySummary(OnboardingViewModel.readySummary(d)) }
             // The fallback sign-in below also unlocks the button, and it's an object of its own to watch.
             Observing(model.claudeSignIn) { firstBriefing }
+            ToolConnectSection(service: model.toolConnect)
             // Scheduled runs use your Claude login. The long-lived sign-in is only a fallback: runs get no
             // claude.ai connectors with it (#894, spec §6.5).
             // Folded away: someone new to Scout who sets it up loses every connector.

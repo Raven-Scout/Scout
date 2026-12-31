@@ -281,7 +281,7 @@ Scout works with any subset of connectors. More connectors means richer cross-ch
 Scout reads more than the tools it ships instructions for. Anything you have connected to Claude Code (a mail suite, a chat tool, a CRM, a support desk) can become a **custom connector**:
 
 - During setup, `scoutctl setup` offers every connected server no connector reads yet.
-- Later, run `/scout-connect` in Claude Code, or `scoutctl connectors setup` in a terminal.
+- Later, run `/scout-connect` in Claude Code, or `scoutctl connectors setup` in a terminal, or open Settings ▸ Engine ▸ Tools in Scout.app.
 - In one step: `scoutctl connectors uncovered` lists the connected tools Scout doesn't read yet, and `scoutctl connectors custom connect --server '<name>'` adds one. Claude may write the definitions, so run it with `--dry-run` first to see what it would add.
 
 **Microsoft 365 is ready-made.** Connect it on claude.ai, and Scout adds Outlook mail, Outlook calendar, Teams, and SharePoint and OneDrive from definitions it ships, with no drafting. It first checks which of them your account really has: a personal Microsoft account has no Teams tools, so Scout leaves Teams out. The connector can also send mail and post in Teams; Scout turns those tools off for every Claude session in your Scout folder. To allow them there, remove `restrict_tools: true` from its entries in `connectors.custom.yaml`. The tool names come from Anthropic's published list and haven't been tried on a real Microsoft account yet. If they have changed, Scout drafts the definitions like any other tool's.
