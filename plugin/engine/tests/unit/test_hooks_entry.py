@@ -396,3 +396,11 @@ def test_a_broken_import_of_another_hook_still_raises(monkeypatch):
     _broken_import(monkeypatch, "kb-read-gate")
     with pytest.raises(ModuleNotFoundError):
         entry.main(["kb-read-gate"])
+
+
+def test_a_gate_that_cannot_start_never_blocks_every_call_on_windows():
+    # Windows without Git for Windows runs these sh commands in PowerShell, where each one fails, and Claude Code
+    # then blocks the call unless the entry says otherwise. Elsewhere "continue" is what happens anyway,
+    # except for a hook that times out in Code Mode. Exit 2 still blocks (tried with Claude Code 2.1.358).
+    hooks = json.loads((ENGINE.parent / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert [h.get("onFailure") for entry_ in hooks["PreToolUse"] for h in entry_["hooks"]] == ["continue"] * 6
