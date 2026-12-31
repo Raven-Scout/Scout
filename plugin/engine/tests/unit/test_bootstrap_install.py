@@ -281,6 +281,11 @@ def test_resolve_claude_bin_explicit_wins(tmp_path, monkeypatch):
     assert resolve_claude_bin("/opt/custom/claude", home=tmp_path) == "/opt/custom/claude"
 
 
+@pytest.mark.parametrize("prefix", ["~/", "$HOME/", "${HOME}/"])
+def test_resolve_claude_bin_writes_out_the_home_folder(tmp_path, prefix):
+    assert resolve_claude_bin(f"{prefix}.local/bin/claude", home=tmp_path) == str(tmp_path / ".local/bin/claude")
+
+
 def test_resolve_claude_bin_prefers_path_lookup(tmp_path, monkeypatch):
     on_path = _fake_claude(tmp_path / "bin" / "claude")
     _fake_claude(tmp_path / ".local" / "bin" / "claude")

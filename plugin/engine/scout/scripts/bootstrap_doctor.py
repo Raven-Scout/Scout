@@ -1445,6 +1445,56 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     return warnings, notes
 
 
+BUDGET_SKIPS_WINDOW = timedelta(days=7)
+
+
+def _check_budget_limits(*, vault: Path, now: datetime | None = None) -> tuple[list[str], list[str]]:
+    """The owner's spending limit, as (warnings, notes): a value the budget check can't use, runs it held back lately,
+    and what a limit set in the file comes to.
+
+    A skip for the limit is the owner's own choice, so the run ledger shows it and run health stays green. But a limit
+    can start to count long after it was typed (an upgrade learned to read it, #1248), and then runs only go missing.
+    """
+    from scout.config_text import read_config_text
+    from scout.health import BUDGET_SKIP, read_outcomes
+    from scout.scripts import budget_check
+
+    config = vault / "scout-config.yaml"
+    if not config.exists():
+        return [], []
+    text = read_config_text(config)
+    cfg, source = budget_check.config_from_text(text)
+    warnings = [
+        f"scout-config.yaml: {key} isn't a value Scout can use, so its default ({getattr(cfg, field):g}) applies. "
+        "Write a plain number, such as 50 or 7.50, with no currency sign or comma"
+        for field, key in budget_check.unusable_settings(text).items()
+    ]
+    if source == budget_check.SOURCE_DEFAULTS:
+        return warnings, []
+    limit = (
+        f"${cfg.daily_budget_usd:.2f} a day, which is ${cfg.window_budget_usd:.2f} for any {cfg.window_hours} hours. "
+        f"Scout starts no scheduled run once runs have used ${cfg.skip_threshold_usd:.2f} in that time"
+    )
+    change = "To change it: `scoutctl budget set --daily-usd <dollars>`"
+    since = (now or datetime.now(UTC)) - BUDGET_SKIPS_WINDOW
+    skipped = sum(
+        1
+        for r in read_outcomes(vault)
+        if r.outcome == BUDGET_SKIP and r.skip_reason == budget_check.COST_CAP and r.finished_at >= since
+    )
+    if cfg.skip_threshold_usd <= 0:
+        warnings.append(f"the spending limit in scout-config.yaml stops every scheduled run: it is {limit}. {change}")
+    elif skipped:
+        warnings.append(
+            f"{count(skipped, 'scheduled run')} in the last {BUDGET_SKIPS_WINDOW.days} days "
+            f"{'was' if skipped == 1 else 'were'} skipped to stay within the spending limit in scout-config.yaml: "
+            f"{limit}. {change}"
+        )
+    else:
+        return warnings, [f"spending limit from scout-config.yaml: {limit}. {change}"]
+    return warnings, []
+
+
 PRIVACY_WINDOW = timedelta(days=7)
 
 
@@ -2177,6 +2227,12 @@ def run_doctor(
         config_warnings, config_notes = [], [f"could not check scout-config.yaml's settings: {type(e).__name__}"]
     warnings.extend(config_warnings)
     notes.extend(config_notes)
+    try:
+        budget_warnings, budget_notes = _check_budget_limits(vault=vault, now=now)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        budget_warnings, budget_notes = [], [f"could not check the spending limit: {type(e).__name__}"]
+    warnings.extend(budget_warnings)
+    notes.extend(budget_notes)
     warnings.extend(_check_action_items_size(vault=vault))
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))

@@ -342,3 +342,68 @@ def test_ps_gives_a_process_age_and_command():
 def test_the_runners_judge_a_reused_pid_by_the_same_margin():
     template = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "scout-lock.sh.tmpl"
     assert f"LOCK_REUSED_MARGIN_SECS={bootstrap_lock._REUSED_MARGIN_S}\n" in template.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("left", ["", "12\ngarbage"])
+def test_a_lock_that_has_named_no_pid_for_minutes_is_recovered(tmp_path, left):
+    """A power cut or a full disk between the create and the PID write left one, and every run and upgrade waited on
+    it for good."""
+    lock = tmp_path / ".scout-session.lock"
+    lock.write_text(left)
+    with pytest.raises(LockBusyError):
+        acquire_lock(lock)
+    remove_stale_lock(lock)
+    assert lock.read_text() == left, "a fresh one may be a winner about to write its PID"
+
+    written = time.time() - bootstrap_lock._UNREADABLE_ABANDONED_S - 5
+    os.utime(lock, (written, written))
+    acquire_lock(lock)
+    assert lock.read_text() == str(os.getpid())
+
+
+def test_a_fresh_lock_that_replaced_an_abandoned_one_is_left(tmp_path):
+    """Two waiters saw the same abandoned lock; the slower one finds the other's new lock, its PID not written yet."""
+    lock = tmp_path / ".scout-session.lock"
+    lock.write_text("")
+    assert bootstrap_lock._discard_stale_lock(lock, None) is False
+    assert lock.exists()
+
+
+def test_the_runners_judge_a_lock_with_no_pid_by_the_same_age():
+    template = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "scout-lock.sh.tmpl"
+    assert f"LOCK_UNREADABLE_SECS={bootstrap_lock._UNREADABLE_ABANDONED_S}\n" in template.read_text(encoding="utf-8")
+
+
+def test_an_old_lock_that_cannot_be_read_now_is_busy(tmp_path, monkeypatch):
+    """Too many open files, say: the lock may name a live holder."""
+    lock = tmp_path / "lock"
+    lock.write_text(str(os.getppid()))
+    os.utime(lock, (time.time() - 3600,) * 2)
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == lock:
+            raise OSError(24, "Too many open files")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", read_text)
+        with pytest.raises(LockBusyError):
+            acquire_lock(lock)
+    assert lock.read_text() == str(os.getppid())
+
+
+def test_a_lock_taken_over_before_the_pid_was_written_is_not_ours(tmp_path, monkeypatch):
+    """The computer slept between the create and the PID write, and a waiter took the empty lock."""
+    lock = tmp_path / "lock"
+    real = os.fdopen
+
+    def fdopen(fd, *args, **kwargs):
+        lock.unlink()
+        lock.write_text(str(os.getppid()))
+        return real(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", fdopen)
+    with pytest.raises(LockBusyError):
+        acquire_lock(lock)
+    assert lock.read_text() == str(os.getppid())

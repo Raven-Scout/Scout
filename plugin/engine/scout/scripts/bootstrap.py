@@ -255,15 +255,19 @@ def resolve_claude_bin(explicit: str = "", *, home: Path | None = None) -> str:
     """Absolute path to the ``claude`` CLI the scheduled runners should call.
 
     An explicit value (``--claude-bin``, or one persisted in scout-config.yaml)
-    always wins. Otherwise: the first executable among ``which claude``, the
+    always wins, with a leading ``~/``, ``$HOME/`` or ``${HOME}/`` written out: the
+    runners read the path literally. Otherwise: the first executable among ``which claude``, the
     native installer's ``~/.local/bin/claude``, Homebrew, then ``/usr/local/bin``
     — the same order Scout.app's ClaudeLauncher uses. When none is executable,
     return the native-installer location (the most likely place it will land)
     rather than a path no current installer uses; the doctor flags it either way.
     """
-    if explicit:
-        return explicit
     home = home or Path.home()
+    if explicit:
+        for prefix in ("~/", "$HOME/", "${HOME}/"):
+            if explicit.startswith(prefix):
+                return str(home / explicit.removeprefix(prefix))
+        return explicit
     native = str(home / ".local" / "bin" / "claude")
     candidates = [shutil.which("claude"), native, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
     for candidate in candidates:

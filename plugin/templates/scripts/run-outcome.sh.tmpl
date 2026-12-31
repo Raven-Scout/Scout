@@ -448,8 +448,15 @@ if isinstance(offer, dict) and offer.get("measured") is True:
     counts = [n for n in (tools, servers) if isinstance(n, int) and not isinstance(n, bool) and n >= 0]
     if len(counts) == 2 and offered_at >= int(started):
         row["claude_ai_tools"], row["claude_ai_servers"] = tools, servers
-with open(ledger, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(row) + "\n")
+torn = b""  # a newline first when the last row was cut short (a power cut), or this row would be lost with it
+try:
+    with open(ledger, "rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        torn = b"" if fh.read(1) == b"\n" else b"\n"
+except OSError:
+    pass  # no ledger yet, or an empty one
+with open(ledger, "ab") as fh:
+    fh.write(torn + json.dumps(row).encode() + b"\n")
 PY
 
     # Every run, success included, so a recovery is noticed. The output lands
