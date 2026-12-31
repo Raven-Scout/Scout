@@ -219,7 +219,7 @@ def test_tui_config_follows_scout_data_dir(world: dict[str, Path], monkeypatch: 
 # A hard-coded vault in a command string, not a path: (file, the string's start), with why, until it is fixed.
 _KNOWN_COMMAND_STRINGS = {
     # The "Launch Claude" chip copies a command the owner pastes into a shell; the HTML has no vault to name.
-    ("scout/action_items/render.py", 'cd ~/Scout && claude "Help me make progress on this action item: '),
+    ("scout/action_items/render.py", "cd ~/Scout && claude "),
 }
 _SCOUT = "Scout"
 _NAME = "DEFAULT_DATA_DIR_NAME"

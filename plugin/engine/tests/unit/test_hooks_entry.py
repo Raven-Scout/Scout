@@ -403,4 +403,4 @@ def test_a_gate_that_cannot_start_never_blocks_every_call_on_windows():
     # then blocks the call unless the entry says otherwise. Elsewhere "continue" is what happens anyway,
     # except for a hook that times out in Code Mode. Exit 2 still blocks (tried with Claude Code 2.1.358).
     hooks = json.loads((ENGINE.parent / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert [h.get("onFailure") for entry_ in hooks["PreToolUse"] for h in entry_["hooks"]] == ["continue"] * 6
+    assert [h.get("onFailure") for entry_ in hooks["PreToolUse"] for h in entry_["hooks"]] == ["continue"] * 7

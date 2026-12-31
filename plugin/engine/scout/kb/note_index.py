@@ -617,13 +617,16 @@ def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> Knowl
 
 def save_graph_snapshot(vault: Path, store: Any, graph: KnowledgeGraph) -> None:
     """Store ``graph`` (just loaded) under ``store``'s fingerprint; a graph with no exact JSON form isn't stored."""
-    from scout.kb.read import _dec, _enc, _NotJSON
+    from scout.kb.read import MAX_ENCODED, _dec, _enc, _NotJSON
 
     if store is None:
         return
     (fingerprint,) = store
     try:
-        entities, parsed_schema = _enc(graph.entities), _enc(graph.schema)
+        for entity in graph.entities.values():
+            _enc(entity, left=[MAX_ENCODED])  # one note at a time: a total would grow with the vault
+        entities = _enc(graph.entities)
+        parsed_schema = _enc(graph.schema)
         if _dec(entities) != graph.entities or _dec(parsed_schema) != graph.schema:
             return
         data = json.dumps(

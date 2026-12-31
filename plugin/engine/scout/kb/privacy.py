@@ -212,6 +212,8 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 12: labels unchanged; an error in a header no longer costs the names after it, so an agent's copy made with fewer
+#     names is made again;
 # 11: a rule that keeps a file in takes in everything under a path it names (R16); a header nested more than
 #     49 deep, holding itself, or with a list or map as a key is unparseable, so private;
 # 10: a rule that keeps a file in matches its path in any letter case and Unicode form (R15);
@@ -219,7 +221,7 @@ SCHEMA_VERSION = 1
 # 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 11
+CLASSIFIER_VERSION = 12
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -1028,6 +1030,41 @@ def privacy_config_problem(vault: Path) -> str | None:
         return type(e).__name__
 
 
+def ignored_protections(vault: Path) -> tuple[str, ...]:
+    """The ``privacy:`` lists that keep files home or private but have the wrong shape, so :func:`policy_from_overlay`
+    ignores all or part of them: ``local_only_add: "people/**"`` protects nothing. One written twice counts too
+    (``privacy:`` itself included), since only the last is loaded. A blank or empty value (``""``, ``{}``) names
+    nothing, so it isn't one. Empty for a file that doesn't load (:func:`privacy_config_problem` says that)."""
+    try:
+        text = paths.config_path(vault).read_text(encoding="utf-8")
+        data = load_config_yaml(text)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return ()
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    if "privacy" in _repeats(root):
+        return ("privacy",)
+    overlay = data.get("privacy") if isinstance(data, dict) else None
+    if not overlay:
+        return ()
+    if not isinstance(overlay, Mapping):
+        return ("privacy",)
+    twice = _repeats(_child(root, "privacy"))
+    out = [
+        f"privacy.{key}"
+        for key in ("local_only_add", "shared_files_add")
+        if key in twice or (overlay.get(key) and _str_list(overlay[key]) is None)
+    ]
+    entries = overlay.get("visibility_defaults")
+    if "visibility_defaults" in twice or (
+        entries
+        and not (
+            isinstance(entries, list) and all(isinstance(e, dict) and isinstance(e.get("glob"), str) for e in entries)
+        )
+    ):
+        out.append("privacy.visibility_defaults")
+    return tuple(out)
+
+
 def _merged_privacy(text: str) -> Any:
     """The ``privacy:`` block of a file that does load, but with a merge key at its top level; else None."""
     try:
@@ -1284,13 +1321,18 @@ def classifier_block(text: str) -> list[str] | None:
 
 def protective_fields(text: str | None, keys: Collection[str]) -> dict[str, list[Any]]:
     """What the header of a note whose header can't be loaded still says under ``keys``
-    (:func:`~scout.yaml_safe.readable_fields`); a header that never closes is read as far as it goes.
+    (:func:`~scout.yaml_safe.readable_fields`), an error in it or not; a header that never closes is read as far as
+    it goes, and past an error only up to its first blank line, since the note's own text follows.
 
     Only ever to hide more: the names other notes may not mention, the shared note this one was copied from. Never
     for a note's visibility, scope, sharing or delegates, which stay what an unparseable header gives.
     """
     lines = (text or "").removeprefix("\ufeff").splitlines()
-    return readable_fields("\n".join(frontmatter_block(lines, require_close=False) or ()), keys)
+    block = frontmatter_block(lines, require_close=False) or []
+    ends = None
+    if frontmatter_block(lines) is None:
+        ends = next((n for n, line in enumerate(block) if not line.strip()), None)
+    return readable_fields("\n".join(block), keys, recover_lines=ends)
 
 
 def header_merge_key(text: str | None) -> bool:

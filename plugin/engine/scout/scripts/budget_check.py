@@ -276,10 +276,13 @@ def _session_id(row: dict) -> str | None:
 
 
 def _spent(row: dict) -> float:
+    """The row's spend in dollars; 0 when it isn't an amount. NaN and a negative count as 0 too: in a sum, NaN makes
+    every comparison with the limit false and a negative hides real spend, so either would switch the limit off."""
     try:
-        return float(row.get("budget_spent", 0) or 0)
-    except (TypeError, ValueError):
+        spent = float(row.get("budget_spent", 0) or 0)
+    except (OverflowError, TypeError, ValueError):
         return 0.0
+    return spent if spent > 0 else 0.0
 
 
 @dataclass(frozen=True)

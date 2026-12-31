@@ -287,7 +287,9 @@ def source_values(text: str | None) -> list[str]:
         data = load_frontmatter_yaml("\n".join(block)) if block is not None else protective_fields(text, _SOURCE)
     except (yaml.YAMLError, ValueError, TypeError):
         data = protective_fields(text, _SOURCE)
-    value = data.get("source") if isinstance(data, dict) else None
+    if not isinstance(data, dict):  # it loads, but not as a map
+        data = protective_fields(text, _SOURCE)
+    value = data.get("source")
     if isinstance(value, str):
         return [value]
     if isinstance(value, list):

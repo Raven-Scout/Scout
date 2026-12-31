@@ -6,7 +6,8 @@ refs, so a protected file's *committed* content could change without the file be
 unsandboxed checkout would write it. This check judges the result, not the commands that led to it.
 
 The runner calls :func:`snapshot` outside the sandbox before claude starts and keeps the JSON in its own memory (a
-shell variable, never a file the run could rewrite). After claude exits, still outside, :func:`verify` compares the
+shell variable, never a file the run could rewrite; :mod:`scout.sandbox.run_check` saves a copy where no run can write,
+for a run that is cut off before its check). After claude exits, still outside, :func:`verify` compares the
 protected tracked paths in HEAD, in the index and in every branch, tag and stash ref the run created or moved
 against that start state. A branch (or a detached HEAD) that changed gets one new commit putting each changed path
 back the way it was at the start, and the index entries go back too. A tag or the stash that changed is reported,

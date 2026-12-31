@@ -265,16 +265,19 @@ def _notify_key(finding_id: str) -> str:
     return finding_id
 
 
-def _run_failed_since(report: RunHealth, since: datetime) -> bool:
-    """A scheduled run failed after ``since``: fresh evidence, not just a standing finding."""
+def _claude_run_failed_since(report: RunHealth, since: datetime) -> bool:
+    """A scheduled run on Claude failed after ``since``: fresh evidence, not just a standing finding."""
     return any(
-        s.last_outcome is not None and s.last_outcome.outcome == "failed" and s.last_outcome.finished_at > since
+        (last := s.last_outcome) is not None
+        and last.outcome == "failed"
+        and last.finished_at > since
+        and health.signs_in_to_claude(last)
         for s in report.slots
     )
 
 
 def _remind_after(key: str, report: RunHealth, last_pushed: datetime) -> timedelta:
-    if key == AUTH_FINDING_ID and _run_failed_since(report, last_pushed):
+    if key == AUTH_FINDING_ID and _claude_run_failed_since(report, last_pushed):
         return AUTH_REMIND_AFTER
     return REMIND_AFTER
 
@@ -389,7 +392,7 @@ def plan(report: RunHealth, state: dict[str, Any], *, now: datetime) -> tuple[li
         if pause is not None and pause_due:
             # Out of red because the usage limit's reset is now known (#424): not
             # healthy, just waiting. This push is the pause's own.
-            title, body = _PAUSED_TITLE, _paused_body(pause)
+            title, body = _paused_title(pause), _paused_body(pause)
         elif pause is not None:
             # The pause had its push, and something else was red: neither "healthy again" nor a new pause. A red
             # still in its grace (GRACE) counts as remaining here, so this never says all is well over one.
@@ -416,7 +419,7 @@ def plan(report: RunHealth, state: dict[str, Any], *, now: datetime) -> tuple[li
                 finding_id=health.PAUSED_FINDING_ID,
                 kind="info",
                 severity="yellow",  # runs are stopped: the app's "Runs paused" is a warning too
-                title=_PAUSED_TITLE,
+                title=_paused_title(pause),
                 body=_paused_body(pause),
                 finding_ids=pause_ids,
             )
@@ -438,6 +441,11 @@ def _pause_due(pause: health.Finding, entry: dict[str, Any], *, now: datetime) -
     if told is None or pause.until is None:
         return False
     return told <= now or pause.until - told >= PAUSE_MOVED
+
+
+def _paused_title(pause: health.Finding) -> str:
+    """Names Claude only for Claude's own limit: another runtime's is a pause too, and its summary says whose."""
+    return _PAUSED_TITLE if pause.summary.startswith("Claude usage limit") else "Scout: runs paused (usage limit)"
 
 
 def _paused_body(pause: health.Finding) -> str:

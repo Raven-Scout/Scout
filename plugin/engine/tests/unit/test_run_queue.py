@@ -718,6 +718,20 @@ def test_the_started_run_is_the_same_run(vault):
     assert "SCOUT_RUN_ID" not in env and "SCOUT_RUN_ID_FRESH" not in env
 
 
+def test_a_run_started_on_a_local_model_never_starts_again_on_claude_code(vault):
+    chosen = {"SCOUT_AGENT_RUNTIME": "claude-code-local", "SCOUT_MODEL": "inkling-2-mini"}
+    assert _add(vault).code == run_queue.ADD_QUEUED
+    # A Claude run queued already doesn't stand in for it, nor it for one.
+    assert _add(vault, **chosen).code == run_queue.ADD_QUEUED
+    assert _add(vault, **chosen).code == run_queue.ADD_DUPLICATE
+
+    plain, local = run_queue.read(vault).values()
+    base = {"PATH": "/usr/bin"}
+    env = run_queue.spawn_env(vault, local, base=base)
+    assert {name: env.get(name) for name in chosen} == chosen
+    assert not set(chosen) & set(run_queue.spawn_env(vault, plain, base=base))
+
+
 # --- the tick: lose the wait -> queued -> fires -----------------------------------------------------------------
 
 

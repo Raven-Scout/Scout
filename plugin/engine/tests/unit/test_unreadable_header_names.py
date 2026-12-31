@@ -121,6 +121,13 @@ def test_a_header_that_never_closes_is_read_as_far_as_it_goes() -> None:
     assert source_values(text) == [SOURCE]
 
 
+def test_past_an_error_a_header_that_never_closes_is_read_up_to_a_blank_line() -> None:
+    text = f"---\nx: one: two\nname: {NAME}\nsource: {SOURCE}\n\ntitle: Words Of The Body\n"
+    terms = outbound.note_from_text(REL, text).terms
+    assert NAME in terms and "Words Of The Body" not in terms
+    assert source_values(text) == [SOURCE]
+
+
 @pytest.mark.parametrize("text", [None, "", "# Note\n\nname: Falcon Quartz\n", "---\n---\n", "---\n- a\n- b\n---\n"])
 def test_a_note_without_a_header_map_says_nothing(text: str | None) -> None:
     assert protective_fields(text, ("name", "source")) == {"name": [], "source": []}
@@ -177,15 +184,88 @@ def test_every_place_that_sets_a_key_counts() -> None:
     assert readable_fields(text, ("name", "title")) == {"name": ["One", "Two", "Three"], "title": ["x", "y"]}
 
 
-def test_a_list_cut_short_by_an_error_keeps_what_came_before() -> None:
-    assert readable_fields("aliases:\n  - One\n  - Two\n  - 'open", ("aliases",)) == {"aliases": ["One", "Two"]}
+def test_a_list_with_an_error_in_it_keeps_every_item() -> None:
+    found = readable_fields("aliases:\n  - One\n  - @two\n  - 'Three\n  - Four", ("aliases",))["aliases"]
+    assert {"One", "@two", "Three", "Four"} <= set(found)
+    found = readable_fields("title: Two\naliases: [One, 'Red', Three Four\nname: Five", ("aliases", "name"))
+    assert {"One", "Red", "Three Four"} <= set(found["aliases"]) and found["name"] == ["Five"]
+
+
+# One line that isn't valid YAML, put before, between and after the others below.
+BROKEN = [
+    "x: one: two",
+    "x: @home",
+    "x: `code`",
+    "x: %a",
+    'x: "open',
+    "x: 'open",
+    "x: [1, 2",
+    "x: {a: [}",
+    "x: a\n  b: c",
+    "x: 1\n    y: 2",
+    "just words",
+    "x:\ta: b",
+    "x: *",
+    "]",
+]
+
+
+@pytest.mark.parametrize("broken", BROKEN)
+@pytest.mark.parametrize("listed", [f"aliases: [{ALIAS}]", f"aliases:\n- {ALIAS}", f"aliases:\n  - '{ALIAS}'"])
+def test_an_error_anywhere_costs_no_other_key(broken: str, listed: str) -> None:
+    lines = [f"name: {NAME}", listed, f"title: >-\n  {TITLE}", f"source: {SOURCE}"]
+    for at in range(len(lines) + 1):
+        text = _note("\n".join([*lines[:at], broken, *lines[at:]]))
+        assert {NAME, ALIAS, TITLE} <= set(outbound.note_from_text(REL, text).terms), text
+        assert SOURCE in source_values(text), text
+
+
+@pytest.mark.parametrize(
+    ("line", "says"),
+    [
+        (f"name: Q3: {NAME}", f"Q3: {NAME}"),
+        (f'name: "{NAME}', NAME),
+        (f"name: '{NAME}", NAME),
+        ('name: "Falcon" Quartz Deal', NAME),
+        (f"name: @{NAME}", f"@{NAME}"),
+        (f"name:{NAME}", NAME),
+        (f"name:\t{NAME}", NAME),
+        (f"  name: {NAME}", NAME),
+        (f"name: [{NAME}, Red", NAME),
+        (f"name: {NAME}: # why", f"{NAME}:"),
+    ],
+)
+def test_a_name_on_the_broken_line_itself_is_kept(line: str, says: str) -> None:
+    for header in (f"visibility: private\n{line}\ntitle: {TITLE}", f"title: {TITLE}\n{line}", line):
+        assert says in outbound.note_from_text(REL, _note(header)).terms, header
+
+
+def test_a_key_inside_another_is_not_the_notes_own() -> None:
+    text = f"x: one: two\nauthor:\n  name: Someone Else Here\nname: {NAME}"
+    terms = outbound.note_from_text(REL, _note(text)).terms
+    assert NAME in terms and "Someone Else Here" not in terms
+
+
+def test_an_alias_after_an_error_still_stands_for_its_value() -> None:
+    text = f"x: one: two\ny: &n {NAME}\nb: &b {{title: {TITLE}}}\nname: *n\n<<: *b"
+    assert readable_fields(text, ("name", "title")) == {"name": [NAME], "title": [TITLE]}
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["a" + " " * 60_000, "x: " + "&" * 60_000 + " y", "- " * 30_000, "a: &b c\n" * 7_000, "name: b: c\n" * 5_000],
+)
+def test_a_broken_header_made_to_be_slow_is_not(line: str) -> None:
+    began = time.thread_time()
+    readable_fields(f"x: one: two\n{line}\nname: One", ("name",))
+    assert time.thread_time() - began < 20
 
 
 def test_nesting_past_the_interpreters_stack_is_read_up_to_the_limit() -> None:
     inside = f"name: One\nk: {'[' * (MAX_READABLE_DEPTH - 1)}{']' * (MAX_READABLE_DEPTH - 1)}\ntitle: Two"
     assert readable_fields(inside, ("name", "title")) == {"name": ["One"], "title": ["Two"]}
     past = f"name: One\nk: {'[' * 5000}{']' * 5000}\ntitle: Two"
-    assert readable_fields(past, ("name", "title")) == {"name": ["One"], "title": []}
+    assert readable_fields(past, ("name", "title")) == {"name": ["One"], "title": ["Two"]}
 
 
 def test_a_list_repeated_many_times_is_read_once() -> None:

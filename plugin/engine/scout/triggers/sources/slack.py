@@ -30,6 +30,7 @@ TOKEN_FILENAME = "slack-search-token"
 SECRETS_DIR = Path.home() / ".scout-secrets"
 DEFAULT_TIMEOUT = 15.0
 PAGE_SIZE = 100
+_LATEST = dt.datetime(2100, 1, 1, tzinfo=dt.UTC).timestamp()  # a message dated later is garbled
 
 
 def _parse_iso_z(ts: str) -> dt.datetime:
@@ -110,20 +111,30 @@ class SlackSource:
             headers={"Authorization": f"Bearer {token}"},
             timeout=DEFAULT_TIMEOUT,
         )
+        if not isinstance(data, dict):
+            raise ConfigError("slack search.messages failed: its answer is not a JSON object")
         if not data.get("ok"):
             raise ConfigError(f"slack search.messages failed: {data.get('error', 'unknown_error')}")
 
         events: list[ConnectorEvent] = []
-        for msg in (data.get("messages") or {}).get("matches", []):
+        found = data.get("messages") or {}
+        matches = (found.get("matches") or []) if isinstance(found, dict) else found
+        if not isinstance(matches, list):
+            raise ConfigError("slack search.messages failed: its answer has no list of messages")
+        for msg in matches:
+            # One entry Slack garbled must not hide the messages beside it.
+            if not isinstance(msg, dict):
+                continue
             msg_ts = str(msg.get("ts", ""))
             try:
                 epoch = float(msg_ts)
             except ValueError:
                 continue
-            if epoch <= since_epoch:
+            if not since_epoch < epoch < _LATEST:  # false for nan and inf too
                 continue
             author = msg.get("user", "")
-            channel = msg.get("channel") or {}
+            channel = msg.get("channel")
+            channel = channel if isinstance(channel, dict) else {}
             iso = (
                 dt.datetime.fromtimestamp(epoch, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.")
                 + f"{int(epoch * 1000) % 1000:03d}Z"
