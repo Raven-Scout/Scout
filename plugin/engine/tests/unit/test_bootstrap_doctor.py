@@ -193,6 +193,19 @@ def test_invalid_schedule_yaml_is_red(tmp_path):
     assert any("schedule.yaml invalid" in e for e in report.errors)
 
 
+def test_a_slot_the_scheduler_refuses_is_red(tmp_path):
+    """The YAML parses, but the tick refuses the whole file over one slot, so no schedule starts."""
+    _populate_minimal_vault(tmp_path)
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(
+        "schema_version: 1\nslots:\n  morning-briefing:\n    type: briefing\n    runner: run-scout.sh\n"
+        "    fires_at_local: '08:00'\n    weekdays: [Monday]\n    missed_window_hours: 4\n    on_miss: fire\n"
+        "    cooldown_minutes: 60\n"
+    )
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert report.severity is Severity.RED
+    assert any("schedule.yaml invalid: slot morning-briefing: invalid weekday 'Monday'" in e for e in report.errors)
+
+
 # ---------------------------------------------------------------------------
 # Run health (D2): an expired login is a run-health finding, never an install error
 # ---------------------------------------------------------------------------
@@ -1079,12 +1092,27 @@ def test_doctor_names_a_rule_that_matches_no_linted_file(tmp_path):
 
 
 def test_doctor_names_a_misspelt_kb_lint_key_and_a_misshapen_section(tmp_path):
-    assert "unknown key ['pathmodes']" in _kb_lint_warnings(tmp_path / "a", "kb_lint:\n  pathmodes: []\n")[0]
-    assert "not a mapping" in _kb_lint_warnings(tmp_path / "b", "kb_lint: nonsense\n")[0]
+    assert "kb_lint.pathmodes: unknown key" in _kb_lint_warnings(tmp_path / "a", "kb_lint:\n  pathmodes: []\n")[0]
+    assert "want a mapping" in _kb_lint_warnings(tmp_path / "b", "kb_lint: nonsense\n")[0]
 
 
-def test_doctor_says_when_the_kb_lint_config_cant_be_read(tmp_path):
-    (line,) = _kb_lint_warnings(tmp_path, "kb_lint:\n  max_line_chars: lots\n")
+def test_doctor_names_a_bad_kb_lint_value_once_and_its_default(tmp_path):
+    _populate_minimal_vault(tmp_path)
+    config = tmp_path / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + 'kb_lint:\n  max_line_chars: "1,500"\n', encoding="utf-8")
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    (line,) = [w for w in (*report.warnings, *report.notes) if "max_line_chars" in w]
+    assert line.startswith("kb-lint: kb_lint.max_line_chars: want a whole number") and "using 1500" in line
+
+
+def test_doctor_says_when_the_kb_lint_config_cant_be_read(tmp_path, monkeypatch):
+    import scout.kb.lint_config
+
+    def broken(_vault):
+        raise ValueError
+
+    monkeypatch.setattr(scout.kb.lint_config, "load_lint_config", broken)
+    (line,) = _kb_lint_warnings(tmp_path, "")
     assert "can't be read (ValueError)" in line
 
 

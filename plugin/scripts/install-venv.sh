@@ -18,8 +18,9 @@
 #
 # Usage: [SCOUT_VENV_DIR=…] bash <plugin-root>/scripts/install-venv.sh [--dev] [--if-stale]
 # --if-stale: keep a venv that is installed from this checkout and has every
-#            dependency engine/pyproject.toml declares (extras' packages too), in
-#            a version it allows; when one is missing or outside its bounds,
+#            dependency engine/pyproject.toml declares (extras' packages too, and
+#            those of the extras asked for: --dev, $SCOUT_VENV_EXTRAS), in a
+#            version it allows; when one is missing or outside its bounds,
 #            install them in place, keeping what else the venv holds (a
 #            contributor's [dev] tools); leave a venv installed from another tree
 #            alone (/scout-update reports that). An editable venv never picks up a
@@ -87,7 +88,8 @@ if [ -z "${SCOUT_INSTALL_NO_UV:-}" ]; then
 fi
 
 # --if-stale: exit 0 if the venv is installed from this engine and holds every
-# declared dependency within its >= and < bounds, 3 if it is installed from
+# declared dependency, and those of the requested extras (the third argument,
+# comma-separated), within its >= and < bounds, 3 if it is installed from
 # another tree, else 1 (any error counts as stale: the in-place install is
 # harmless).
 DEPS_CHECK='
@@ -109,7 +111,13 @@ def allowed(version, spec):
     bounds = re.findall(r"(>=|<)\s*(\d[\d.]*)", spec.split(";")[0])
     return all((release(version) >= release(b)) == (op == ">=") for op, b in bounds)
 with open(sys.argv[1], "rb") as f:
-    deps = tomllib.load(f)["project"]["dependencies"]
+    project = tomllib.load(f)["project"]
+def extra_name(name):
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+extras = {extra_name(k): v for k, v in project.get("optional-dependencies", {}).items()}
+deps = list(project["dependencies"])
+for extra in sys.argv[3].split(","):
+    deps += extras.get(extra_name(extra), [])
 for dep in deps:
     dist = present(re.match(r"[A-Za-z0-9._-]+", dep).group())
     if dist is None or not allowed(dist.version, dep):
@@ -123,7 +131,7 @@ for dep in deps:
 '
 if [ -n "$IF_STALE" ] && [ -x "$VENV/bin/scoutctl" ] && [ -x "$VENV/bin/python" ]; then
     stale=0
-    "$VENV/bin/python" -I -c "$DEPS_CHECK" "$PLUGIN_ROOT/engine/pyproject.toml" "$PLUGIN_ROOT/engine" \
+    "$VENV/bin/python" -I -c "$DEPS_CHECK" "$PLUGIN_ROOT/engine/pyproject.toml" "$PLUGIN_ROOT/engine" "$EXTRAS" \
         >/dev/null 2>&1 || stale=$?
     case "$stale" in
         0) echo "ok: venv at $VENV is current"; exit 0 ;;

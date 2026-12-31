@@ -97,7 +97,7 @@ from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import KBError
-from scout.kb import note_index, timing
+from scout.kb import hosted, note_index, timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
@@ -309,11 +309,19 @@ def _index_header(policy: str) -> dict[str, Any]:
     return {"version": INDEX_VERSION, "classifier": CLASSIFIER_VERSION, "engine": __version__, "policy": policy}
 
 
+def _index_text(path: Path) -> str:
+    """The index at ``<vault>/.scout-cache/…``; no link followed in a vault hosted here."""
+    vault = path.parent.parent
+    if hosted.is_hosted(vault):
+        return hosted.read_text(vault, (path.parent.name,), path.name)
+    return path.read_text(encoding="utf-8")
+
+
 def _read_index(path: Path) -> tuple[str | None, dict[str, Any]]:
     """``(policy hash, entries)``; empty when missing, torn, or written by another
     index version, classifier version or engine version."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_index_text(path))
     except (OSError, ValueError):
         return None, {}
     if (
@@ -331,9 +339,14 @@ def _read_index(path: Path) -> tuple[str | None, dict[str, Any]]:
 def _write_index(path: Path, policy: str, files: dict[str, Any]) -> None:
     """Replace the index atomically; a failure only costs the next call a re-read."""
     with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
+        text = json.dumps({**_index_header(policy), "files": files})
+        vault = path.parent.parent
+        if hosted.is_hosted(vault):
+            hosted.atomic_write_text(vault, (path.parent.name,), path.name, text)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         # Owner-only: entries hold private notes' frontmatter. A fresh temp name, never through a symlink.
-        safe_write.atomic_write_text(path, json.dumps({**_index_header(policy), "files": files}), mode=0o600)
+        safe_write.atomic_write_text(path, text, mode=0o600)
 
 
 def _labels_lock(vault: Path) -> threading.Lock:
@@ -438,7 +451,7 @@ def _why_cold(path: Path) -> str:
     if not timing.active():
         return ""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_index_text(path))
     except FileNotFoundError:
         return "missing"
     except (OSError, ValueError):

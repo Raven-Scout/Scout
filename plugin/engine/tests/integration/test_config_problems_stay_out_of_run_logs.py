@@ -38,6 +38,12 @@ run_start:
     kb_pre_filter: 0
 budget:
   per_runtime: [not, a, mapping]
+agent_sessions:
+  rate_limit: 5
+  pr_fetch_cap: lots
+lab:
+  rate_limit: 5
+  max_open_proposals: ten
 """
 
 # What a run calls before its session that reads scout-config.yaml through scout.typed_config.
@@ -47,10 +53,14 @@ READERS = textwrap.dedent(
     from pathlib import Path
     from scout import run_start, typed_config
     from scout.agent_runtimes import limits
+    from scout.lab import ops
+    from scout.sessions import settings
 
     vault = Path(sys.argv[1])
     run_start.timeouts(vault)
     limits._block(vault, "claude-code")
+    settings.load_settings(vault)
+    ops.max_open_proposals(vault)
     typed_config.load(vault)
     """
 )
@@ -76,6 +86,7 @@ def test_a_failed_run_with_bad_settings_is_not_a_rate_limit(tmp_path: Path) -> N
     )
     output = readers.stdout + readers.stderr
     assert "kb_pre_filter" in output  # run_start still names its own bad budget, as on main
+    assert "pr_fetch_cap" in output and "max_open_proposals" in output
     for name in ("rate_limit", "capacity"):
         assert name not in output, output
 
@@ -131,7 +142,12 @@ def test_the_doctor_names_those_settings(tmp_path: Path) -> None:
 
     (tmp_path / "scout-config.yaml").write_text(BAD_SETTINGS, encoding="utf-8")
     warnings, notes = _check_config_settings(vault=tmp_path)
-    assert {w.split(": ")[1] for w in warnings} == {"run_start.hook_timeouts_s.kb_pre_filter", "budget.per_runtime"}
+    assert {w.split(": ")[1] for w in warnings} == {
+        "run_start.hook_timeouts_s.kb_pre_filter",
+        "budget.per_runtime",
+        "agent_sessions.pr_fetch_cap",
+        "lab.max_open_proposals",
+    }
     for key in ("thresholds.rate_limit_warn_pct", "planning.capacity_pct"):
         assert any(n.startswith(f"scout-config.yaml: {key}: ") for n in notes), (key, notes)
 

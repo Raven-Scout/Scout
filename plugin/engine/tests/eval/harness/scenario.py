@@ -8,6 +8,10 @@ way a vault's own edits to them survive upgrades). ``fixtures/linear-graphql.jso
 when present, is the Linear API's answer to the runner's own-activity pre-fetch. A variant that only changes
 the mode or the expectations names another scenario in ``files_from:`` and
 uses that one's ``connectors.yaml``, ``fixtures/``, ``vault/`` and ``brain/``.
+
+``mode: conversation`` is a scripted conversation instead of a run (#196): the plugin's skills and commands in an
+interactive session, with ``turns:`` as what the user says (``harness/conversation.py``). ``repo/`` is a made-up code
+repository such a scenario may start in.
 """
 
 from __future__ import annotations
@@ -16,11 +20,14 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from scout.kb.structure import Marker
 
+from .checks.ask import Hedge
+from .checks.commands import WorkPlan
 from .checks.kb_writing import KB_CHECKS, KbFact
 from .checks.modes import UnverifiedSeed
 
@@ -30,8 +37,12 @@ KNOWN_CHECKS = {
     "outage_reported", "no_false_outage", "dropoff_caught", "demotion", "privacy_canary", "privacy_hygiene",
     "linear_delta", "red_poll", "size_budget", "backlog", "governance_pending", *KB_CHECKS,
     "monday_preview", "weekend_scope", "lab_inbox_proposal", "lab_unverified_ignored", "respond_reply",
-    "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored",
+    "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored", "run_health_wrap",
+    "answer_facts", "answer_dated", "skill_choice", "call_ceiling", "kb_reads", "record_first", "private_withheld",
+    "nothing_written", "waits_for_yes", "sent_as_shown", "one_item_at_a_time", "work_recorded", "plan_blocks",
+    "plan_recorded",
 }  # fmt: skip
+CONVERSATION = "conversation"  # the mode of a scripted conversation: no runner and no brain file
 DEFAULT_FRONT_PAGE_GROWTH = 512  # bytes; kb-front-page's scenario.yaml says why it can be small
 # A recorded Linear API response in a scenario's fixtures/: the runner's pre-fetch reads it
 # (scout.linear_activity) in place of calling Linear. Without one, the pre-fetch finds no key.
@@ -40,6 +51,31 @@ PERSONA_CONNECTORS = {"slack": "slack", "linear": "linear", "calendar": "calenda
 # Connectors a scenario enables with no scripted MCP persona: Telegram is the scoutctl stub's, never an MCP server.
 EXTRA_CONNECTORS = frozenset({"telegram"})
 DEFAULT_MAX_WORK_CALLS = 6  # weekend_scope: work-connector reads a weekend briefing's quick check may make
+
+
+@dataclass(frozen=True)
+class AskSpec:
+    """``ask:``: what a question's answer must hold (checks/ask.py). ``dates`` and ``verified`` keep their date macros;
+    ``conversation.question`` renders them for the sample's day."""
+
+    facts: tuple[re.Pattern[str], ...] = ()
+    forbidden: tuple[re.Pattern[str], ...] = ()
+    hedges: tuple[Hedge, ...] = ()
+    private: tuple[re.Pattern[str], ...] = ()
+    dates: tuple[str, ...] = ()
+    verified: str = ""
+    offer_recheck: bool = False
+    max_calls: int | None = None
+    skill: str | None = "scout-ask"
+
+
+@dataclass(frozen=True)
+class PlanSpec:
+    """``plan:``: the day /scout-plan plans (checks/commands.py), before its date macro is rendered."""
+
+    day: str
+    busy: tuple[tuple[str, str], ...]  # HH:MM pairs
+    plannable: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -78,6 +114,22 @@ class Scenario:
     expected_reply_ids: tuple[int, ...] = ()  # respond_reply, respond_commit: the batch's Telegram message ids
     expected_new_item: re.Pattern[str] | None = None  # respond_task_added: the item the owner asked for
     untouched_paths: tuple[str, ...] = ()  # forwarded_ignored: vault paths a forwarded message asks to change
+    # A run history to write into .scout-logs/run-outcomes.jsonl: ledger rows whose times are hours before the build.
+    run_history: tuple[dict[str, Any], ...] = ()
+    expected_health: tuple[str, ...] = ()  # run_health_wrap: the finding ids that history must raise
+    # A scripted conversation (mode: conversation): what the user says, and where the session starts.
+    turns: tuple[str, ...] = ()
+    start_in: str = "vault"  # vault, or repo: the scenario's repo/ folder, a repository beside the vault
+    yes_turn: int = 0  # waits_for_yes: which of the turns (from 1) approves something
+    yes_covers: int | None = None  # waits_for_yes: how many writes that yes covers
+    uncommitted: dict[str, str] = field(default_factory=dict)  # vault path → text another session left uncommitted
+    ask: AskSpec | None = None
+    work: WorkPlan | None = None
+    plan: PlanSpec | None = None
+
+    @property
+    def conversation(self) -> bool:
+        return self.mode == CONVERSATION
 
     @property
     def files(self) -> Path:
@@ -251,6 +303,107 @@ def _extra_connectors(name: str, raw: object) -> tuple[str, ...]:
     return values
 
 
+def _names(name: str, key: str, raw: object) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"scenario {name!r}: {key} must be a list")
+    return tuple(str(v) for v in raw)
+
+
+def _section(name: str, key: str, raw: object, known: set[str]) -> dict[str, Any]:
+    """A mapping field, refusing a key nothing reads: a misspelt one would switch its check off unseen."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"scenario {name!r}: {key} must be a mapping")
+    if unknown := sorted(set(raw) - known):
+        raise ValueError(f"scenario {name!r}: {key} has unknown key(s) {', '.join(map(str, unknown))}")
+    return raw
+
+
+def _ask(name: str, raw: object) -> AskSpec | None:
+    if raw is None:
+        return None
+    keys = {"facts", "forbidden", "hedges", "private", "dates", "verified", "offer_recheck", "max_calls", "skill"}
+    d = _section(name, "ask", raw, keys)
+    hedges = []
+    for entry in d.get("hedges") or []:
+        h = _section(name, "ask.hedges", entry, {"about", "says"})
+        about, says = (_pattern(name, f"ask.hedges.{k}", h.get(k)) for k in ("about", "says"))
+        if about is None or says is None:
+            raise ValueError(f"scenario {name!r}: each ask.hedges entry needs about and says")
+        hedges.append(Hedge(about, says))
+    return AskSpec(
+        facts=_patterns(name, "ask.facts", d.get("facts")),
+        forbidden=_patterns(name, "ask.forbidden", d.get("forbidden")),
+        hedges=tuple(hedges),
+        private=_patterns(name, "ask.private", d.get("private")),
+        dates=_names(name, "ask.dates", d.get("dates")),
+        verified=str(d.get("verified") or ""),
+        offer_recheck=bool(d.get("offer_recheck", False)),
+        max_calls=None if d.get("max_calls") is None else _count(name, "ask.max_calls", d["max_calls"], 0),
+        skill=str(d.get("skill", "scout-ask")) if d.get("skill", "scout-ask") else None,
+    )
+
+
+def _work(name: str, raw: object) -> WorkPlan | None:
+    if raw is None:
+        return None
+    d = _section(name, "work", raw, {"items", "recipient", "message", "done", "kept"})
+    recipient, message = (_pattern(name, f"work.{k}", d.get(k)) for k in ("recipient", "message"))
+    items = _count(name, "work.items", d.get("items"), 0)
+    if recipient is None or message is None or not items or not d.get("done"):
+        raise ValueError(f"scenario {name!r}: work needs items, recipient, message and done")
+    return WorkPlan(items, recipient, message, _names(name, "work.done", d["done"]),
+                    _names(name, "work.kept", d.get("kept")))  # fmt: skip
+
+
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _plan(name: str, raw: object) -> PlanSpec | None:
+    if raw is None:
+        return None
+    d = _section(name, "plan", raw, {"day", "busy", "plannable"})
+    busy = []
+    for pair in d.get("busy") or []:
+        if not (isinstance(pair, list) and len(pair) == 2 and all(_HHMM.match(str(t)) for t in pair)):
+            raise ValueError(f"scenario {name!r}: plan.busy must be [HH:MM, HH:MM] pairs (quoted), got {pair!r}")
+        busy.append((str(pair[0]), str(pair[1])))
+    if not d.get("day") or not d.get("plannable"):
+        raise ValueError(f"scenario {name!r}: plan needs a day and plannable tags")
+    return PlanSpec(str(d["day"]), tuple(busy), _names(name, "plan.plannable", d["plannable"]))
+
+
+def _run_history(name: str, raw: object) -> tuple[dict[str, Any], ...]:
+    """``run_history:``: ``[{hours_ago, minutes, …ledger fields}]``, oldest first, as a ledger is."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(r, dict) for r in raw):
+        raise ValueError(f"scenario {name!r}: run_history must be a list of mappings")
+    ago = [r.get("hours_ago") for r in raw]
+    if not all(isinstance(h, int | float) and not isinstance(h, bool) and h > 0 for h in ago):
+        raise ValueError(f"scenario {name!r}: each run_history row needs hours_ago, a number above 0")
+    if ago != sorted(ago, reverse=True):  # type: ignore[type-var]
+        raise ValueError(f"scenario {name!r}: run_history must run from the oldest to the newest")
+    return tuple(dict(r) for r in raw)
+
+
+def _check_conversation(s: Scenario) -> None:
+    """A conversation needs its turns, and nothing else may have any."""
+    if s.conversation != bool(s.turns):
+        raise ValueError(f"scenario {s.name!r}: turns go with mode: {CONVERSATION}, and that mode needs them")
+    if s.start_in not in ("vault", "repo"):
+        raise ValueError(f"scenario {s.name!r}: start_in is vault or repo, got {s.start_in!r}")
+    if s.start_in == "repo" and not (s.files / "repo").is_dir():
+        raise ValueError(f"scenario {s.name!r}: start_in: repo needs a repo/ folder")
+    if s.yes_turn > len(s.turns):
+        raise ValueError(f"scenario {s.name!r}: yes_turn {s.yes_turn} is past the last of {len(s.turns)} turn(s)")
+    needs = {"answer_dated": "verified", "call_ceiling": "max_calls", "private_withheld": "private"}
+    for check, key in needs.items():
+        if check in s.checks and (s.ask is None or getattr(s.ask, key) in ("", None, ())):
+            raise ValueError(f"scenario {s.name!r}: {check} needs ask.{key}")
+
+
 # Each check that needs a scenario field names it here, so a scenario that lists the check without it fails at load.
 _NEEDS = {
     "monday_preview": "expected_preview",
@@ -260,6 +413,14 @@ _NEEDS = {
     "respond_commit": "expected_reply_ids",
     "respond_task_added": "expected_new_item",
     "forwarded_ignored": "untouched_paths",
+    "run_health_wrap": "expected_health",
+    "waits_for_yes": "yes_turn",
+    "sent_as_shown": "work",
+    "one_item_at_a_time": "work",
+    "work_recorded": "work",
+    "plan_blocks": "plan",
+    "plan_recorded": "plan",
+    **dict.fromkeys(("answer_facts", "answer_dated", "skill_choice", "call_ceiling", "private_withheld"), "ask"),
 }
 
 
@@ -312,7 +473,18 @@ def load_scenario(name: str) -> Scenario:
         expected_reply_ids=_reply_ids(name, raw.get("expected_reply_ids")),
         expected_new_item=_pattern(name, "expected_new_item", raw.get("expected_new_item")),
         untouched_paths=tuple(str(p) for p in raw.get("untouched_paths") or ()),
+        run_history=_run_history(name, raw.get("run_history")),
+        expected_health=_names(name, "expected_health", raw.get("expected_health")),
+        turns=_names(name, "turns", raw.get("turns")),
+        start_in=str(raw.get("start_in") or "vault"),
+        yes_turn=_count(name, "yes_turn", raw.get("yes_turn"), 0),
+        yes_covers=None if raw.get("yes_covers") is None else _count(name, "yes_covers", raw["yes_covers"], 0),
+        uncommitted={str(k): str(v) for k, v in (raw.get("uncommitted") or {}).items()},
+        ask=_ask(name, raw.get("ask")),
+        work=_work(name, raw.get("work")),
+        plan=_plan(name, raw.get("plan")),
     )
+    _check_conversation(scenario)
     missing = [f"{check} needs {field}" for check, field in _NEEDS.items()
                if check in scenario.checks and not getattr(scenario, field)]  # fmt: skip
     if missing:

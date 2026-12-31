@@ -24,13 +24,15 @@ from pathlib import Path
 import yaml
 
 from scout.config import config_load_problem
+from scout.config_text import read_config_text
 from scout.doctor_triage import TriageEntry, WarningMeta
 from scout.health import CLI_AUTH_FAILURE_ERE, RunHealth  # noqa: F401  (re-export; test_claude_with_retry pins it)
 from scout.plural import count, noun, were
 from scout.run_progress import ENGINE_WORD
+from scout.schedule import schedule_load_problem
 from scout.scripts.brain_merge import BRAIN_KINDS, PROPOSED_DIR, has_conflict_markers, pending_brain_sidecars
 from scout.scripts.brain_merge import sidecar_name as sidecar_name_for
-from scout.yaml_safe import load_yaml, yaml_problem
+from scout.yaml_safe import load_yaml
 
 
 class Severity(Enum):
@@ -561,8 +563,7 @@ def _scheduled_runtimes(*, vault: Path) -> tuple[dict[str, list[str]], list[str]
     don't inherit it. Claude Code comes first. When the schedule or the config can't be resolved, the answer
     is Claude Code alone, so the doctor checks what it checked before the loop. A ConfigError (an unknown
     ``agent_runtime:`` or ``agent_runtimes.default``, or a schedule the engine rejects) is a warning: the
-    same load refuses the run. The schedule's YAML check only parses the file, so it doesn't catch an unknown
-    runtime. Any other failure is a note.
+    same load refuses the run. A schedule the engine rejects is an error of its own too. Any other failure is a note.
     """
     from scout.agent_runtimes import registry
     from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
@@ -1291,17 +1292,17 @@ def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
 def _uncommitted_overlay(vault: Path) -> list[str]:
     """``phases.local/`` paths git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
     uncommitted, in any case of the folder's name, a nested repository included (listed as its folder). Assembly
-    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. Empty when the
-    vault isn't a git repository or git can't say."""
+    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. A repository the
+    vault records is always listed: the vault's commits hold its commit's id, never its rules, and git never looks for
+    edits inside it (:func:`scout.changes.scan._run`). Empty when the vault isn't a git repository or git can't say."""
     from scout.changes.backstop import OVERLAY_PATHSPEC
     from scout.changes.scan import _git, is_overlay_path
 
     args = ("--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional")
     raw = _git(vault, "status", *args, "--", OVERLAY_PATHSPEC)
-    if not raw:
-        return []
-    out: set[str] = set()
-    fields = iter(raw.split("\0"))
+    listed = (_git(vault, "ls-files", "-s", "-z", "--", OVERLAY_PATHSPEC) or "").split("\0")
+    out = {entry.partition("\t")[2] for entry in listed if entry.startswith("160000 ")}
+    fields = iter((raw or "").split("\0"))
     for entry in fields:
         code, path = entry[:2], entry[3:]
         if code[:1] in "RC":
@@ -1414,12 +1415,13 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     doctor is where they show.
 
     - Warnings: a bad value of a key every reader takes from typed_config.load() (the hook budgets,
-      ``budget.per_runtime``): its default is in use, whatever the file says.
+      ``budget.per_runtime``, ``kb_structure``, ``agent_sessions``): its default is in use, whatever the file says.
     - Notes, which change neither the status nor the exit code: an unknown key, a section that isn't a mapping, and
       a bad value of a key whose reader still applies its own fallback, which may accept it.
     - Nothing for a key a line scanner or another check reads and judges itself (the budget gate's, the
       heartbeat's, the log cap, vault maintenance): that reader decides what it accepts, and a value it takes
-      (``budget.daily_usd: "50"``) is no problem. Nor for a file that doesn't load, which the doctor reports already.
+      (``budget.daily_usd: "50"``) is no problem. Nor for ``kb_lint`` and ``kb_budgets``, which
+      :func:`_check_kb_lint_config` reports, or for a file that doesn't load, which the doctor reports already.
     """
     from scout import typed_config
     from scout.scripts.budget_check import _SETTINGS as gate_settings
@@ -1431,7 +1433,9 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     notes: list[str] = []
     for p in typed_config.load(vault).problems:
-        if p.key == "(the file)" or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+        if p.key == typed_config.THE_FILE or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+            continue
+        if p.key.split(".")[0] in ("kb_lint", "kb_budgets"):
             continue
         line = f"scout-config.yaml: {p.key}: {p.message}"
         if p.default_in_use:
@@ -2059,11 +2063,10 @@ def run_doctor(
     if not schedule_path.exists():
         errors.append(f"missing schedule.yaml at {schedule_path}")
     else:
-        schedule_text = schedule_path.read_text(encoding="utf-8")
-        try:
-            load_yaml(schedule_text)
-        except yaml.YAMLError as e:
-            errors.append(f"schedule.yaml invalid: {yaml_problem(e, schedule_text)}")
+        # As the tick loads it: one slot it refuses stops every schedule, though the YAML parses.
+        schedule_problem = schedule_load_problem(schedule_path)
+        if schedule_problem is not None:
+            errors.append(f"schedule.yaml invalid: {schedule_problem}")
 
     # scout-config.yaml must record version stamps.
     config_path = vault / "scout-config.yaml"
@@ -2072,7 +2075,7 @@ def run_doctor(
     elif problem := config_load_problem(vault):
         errors.append(f"scout-config.yaml invalid: {problem}")
     else:
-        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        cfg = yaml.safe_load(read_config_text(config_path)) or {}
         plugin = cfg.get("plugin") or {}
         if not plugin.get("version_at_last_setup"):
             errors.append("scout-config.yaml: plugin.version_at_last_setup missing")

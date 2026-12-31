@@ -51,10 +51,11 @@ def _read(path: Path) -> str:
 
 
 def _committed(folder: Path, name: str) -> str:
-    """``name`` as last committed, or "" (not committed, no git, not a repo)."""
+    """``name`` as last committed, or "" (not committed, no git, not a repo). Asked from the vault, not from
+    ``folder``: a repository a run made there would answer instead, and run what its config names."""
     try:
         out = subprocess.run(
-            ["git", "-C", str(folder), "show", f"HEAD:./{name}"],
+            ["git", "-C", str(folder.parent), "show", "--no-textconv", f"HEAD:./{folder.name}/{name}"],
             capture_output=True,
             text=True,
             timeout=10,

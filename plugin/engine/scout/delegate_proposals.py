@@ -35,9 +35,18 @@ shape below; anything else is refused with a reason code, never repaired.
   deletes ``old``) is written, so it passes every text rule below. Nothing is
   applied from a note edit automatically: it waits for the owner's
   ``inbox review``, which checks it against the note and the delegate's mirror.
+- ``kind: document``: a whole document the agent holds elsewhere, in one proposal:
+  ``document`` (its own id there: 1–64 lower-case letters, digits and hyphens, so a
+  UUID fits), ``title`` (one line, at most 200), ``revision`` (a whole number that
+  grows with each change), ``text`` (Markdown, at most 100,000 characters) and an
+  optional ``url`` (its web address, at most 500). It too waits for ``inbox review``.
+  Its file may be larger than any other proposal's (:data:`MAX_DOCUMENT_BYTES`).
 
 Text that can reach the vault can't forge a line there, hide one, or speak
-for the owner. No text field holds a control, format, surrogate, private-use,
+for the owner. A document's ``text`` may hold web links, task checkboxes, code
+blocks and rules, since it is filed as a quote in a note of the agent's own
+(:func:`scout.delegate_markup.banned_in_document`); every other rule holds for
+it too. No text field holds a control, format, surrogate, private-use,
 unassigned or invisible character (``text`` alone may keep a newline and a
 tab). None holds markup (:func:`scout.delegate_markup.banned`, after NFKC
 folding): ``[[`` or ``[#`` (a proposal can neither link a note nor name a
@@ -70,10 +79,14 @@ from scout import delegate_markup as markup
 from scout.ids import new_ulid
 
 SCHEMA_VERSION = 1
-MAX_BYTES = 16 * 1024  # one proposal file
+MAX_BYTES = 16 * 1024  # one proposal file, of any kind but a document
+MAX_DOCUMENT_BYTES = 256 * 1024  # one document's proposal file: the most any proposal's may hold
+DOCUMENT_LIMIT = 100_000  # characters of a document's text
+MAX_REVISION = 10**9
 MAX_PER_PULL = 50  # proposals taken from one inbox in one pull, in ULID order
-KINDS = ("observation", "action_item_op", "note_edit")
-REVIEWED_KINDS = frozenset({"observation", "note_edit"})  # never applied by inbox apply: the owner reviews them
+KINDS = ("observation", "action_item_op", "note_edit", "document")
+# Never applied by inbox apply: the owner reviews them.
+REVIEWED_KINDS = frozenset({"observation", "note_edit", "document"})
 MAX_EDITS = 10  # {old, new} pairs in one note edit
 OLD_LIMIT = 2000
 NEW_LIMIT = 4000
@@ -91,6 +104,8 @@ OPS: dict[str, dict[str, bool]] = {  # op -> {arg: required}
 ULID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}\Z")  # Crockford base32, as ids.new_ulid makes them
 PATH_RE = re.compile(r"^inbox/([a-z0-9][a-z0-9-]{0,39})/([0-7][0-9A-HJKMNP-TV-Z]{25})\.json\Z")
 TAG_RE = re.compile(r"^(?=[A-Z0-9]{2,8}\Z)[A-Z0-9]*[A-Z][A-Z0-9]*\Z")  # ids._TAG_BODY, anchored
+# A document's id names its note's file: one case only, since a Mac's disk takes "Ab" and "ab" for one file.
+DOCUMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d\Z")
 _MADE_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
@@ -229,6 +244,62 @@ def _text(value: Any, field: str, limit: int, *, one_line: bool, minimum: int = 
             "//), lines of only --- or ... or owner-directive markers",
         )
     return value
+
+
+def _lines(numbers: list[int]) -> str:
+    """Line numbers as an agent reads them, the first ten: they say where, never what."""
+    listed = [str(n) for n in dict.fromkeys(numbers)]
+    more = f" and {len(listed) - 10} more" if len(listed) > 10 else ""
+    return f"{'line' if len(listed) == 1 else 'lines'} {', '.join(listed[:10])}{more}"
+
+
+def _document_text(value: Any) -> str:
+    """A document's Markdown: checked as :func:`_text` checks other text, with what a document may also hold."""
+    if not isinstance(value, str):
+        raise ProposalError("bad_field", "text isn't a string")
+    if not 1 <= len(value) <= DOCUMENT_LIMIT or not value.strip():
+        raise ProposalError("bad_field", f"text must be 1-{DOCUMENT_LIMIT} characters, not blank")
+    if _hidden(value, keep="\n\t"):
+        lines = [n for n, line in enumerate(value.split("\n"), 1) if _hidden(line, keep="\t")]
+        raise ProposalError(
+            "bad_field",
+            f"text holds a control, format, invisible or unassigned character on {_lines(lines)} "
+            "(an emoji can hold one)",
+        )
+    found = markup.refused_in_document(value)
+    squeezed = re.sub(r"\s+", "", markup.fold(value))
+    if not found and any(d in squeezed for d in _DIRECTIVES):
+        found = [(1, "directive_open")]
+    if found:
+        kinds = dict.fromkeys(kind for _line, kind in found)
+        where = "; ".join(f"{markup.name(k)} on {_lines([n for n, kind in found if kind == k])}" for k in kinds)
+        raise ProposalError(
+            "bad_field",
+            f"text holds markup a document may not ({where}): no [[, ]], [#, [!, ][, ]:, <!--, -->, ![, "
+            "%%, [from-agent, HTML tags but <br>, scout: user: or owner-directive markers, and only links "
+            "that start with http:// or https://",
+        )
+    return value
+
+
+def _web_address(value: Any) -> str:
+    url = _text(value, "url", 500, one_line=True, addresses=True)
+    if not re.match(r"https?://[^\s/]", url) or re.search(r"\s", url):
+        raise ProposalError("bad_field", "url must start with http:// or https://")
+    return url
+
+
+def _document(doc: dict[str, Any]) -> dict[str, Any]:
+    key, revision = doc["document"], doc["revision"]
+    if not isinstance(key, str) or not DOCUMENT_RE.match(key):
+        raise ProposalError("bad_field", "document must be 1-64 lower-case letters, digits and hyphens")
+    if isinstance(revision, bool) or not isinstance(revision, int) or not 0 <= revision <= MAX_REVISION:
+        raise ProposalError("bad_field", f"revision must be a whole number from 0 to {MAX_REVISION}")
+    body = {"document": key, "title": _text(doc["title"], "title", 200, one_line=True), "revision": revision,
+            "text": _document_text(doc["text"])}  # fmt: skip
+    if "url" in doc:
+        body["url"] = _web_address(doc["url"])
+    return body
 
 
 def _hidden(value: str, *, keep: str) -> bool:
@@ -383,7 +454,7 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
         raise ProposalError("bad_path")
     if match[1] != delegate:
         raise ProposalError("wrong_delegate", "the path names another delegate")
-    if len(data) > MAX_BYTES:
+    if len(data) > MAX_DOCUMENT_BYTES:
         raise ProposalError("too_big", f"{len(data)} bytes")
     try:
         text = data.decode("utf-8")
@@ -399,11 +470,15 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
     kind = doc.get("kind")
     if kind not in KINDS:
         raise ProposalError("bad_kind")
+    if kind != "document" and len(data) > MAX_BYTES:
+        raise ProposalError("too_big", f"{len(data)} bytes")
     common = {"schema_version", "id", "delegate", "made_at", "kind"}
     if kind == "observation":
         _exact_keys(doc, common | {"text"}, {"about", "source"}, "proposal")
     elif kind == "note_edit":
         _exact_keys(doc, common | {"path", "edits"}, {"reason"}, "proposal")
+    elif kind == "document":
+        _exact_keys(doc, common | {"document", "title", "revision", "text"}, {"url"}, "proposal")
     else:
         _exact_keys(doc, common | {"op", "tag", "date", "args"}, set(), "proposal")
     if doc["id"] != match[2] or not isinstance(doc["id"], str) or not ULID_RE.match(doc["id"]):
@@ -429,6 +504,8 @@ def _parse(path: str, data: bytes, delegate: str, *, now: dt.datetime | None) ->
         body = {"path": _note_path(doc["path"]), "edits": _edits(doc["edits"])}
         if "reason" in doc:
             body["reason"] = _text(doc["reason"], "reason", REASON_LIMIT, one_line=True)
+    elif kind == "document":
+        body = _document(doc)
     else:
         op = doc["op"]
         if not isinstance(op, str) or op not in OPS:

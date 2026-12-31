@@ -220,6 +220,15 @@ def test_red_or_unreadable_verify_fails(tmp_path, doctor):
         assert row.doctor == "unknown"
 
 
+def test_a_config_that_isnt_utf8_holds_the_update_before_anything_is_fetched(tmp_path):
+    """The doctor is only yellow for it, and the new engine's `bootstrap auto` would refuse the file halfway."""
+    deps, world, _ = make_deps(tmp_path, doctor_severity=lambda: "yellow")
+    (deps.vault / "scout-config.yaml").write_bytes(b"# caf\xe9\nauto_update:\n  enabled: true\n")
+    attempt = sur.run_update(deps, scheduled=True)
+    assert (attempt.row.result, attempt.row.step) == ("held", "check") and "UTF-8" in attempt.row.detail
+    assert world.calls == []
+
+
 def test_red_doctor_before_the_update_holds(tmp_path):
     deps, world, _ = make_deps(tmp_path, doctor_severity=lambda: "red")
     attempt = sur.run_update(deps, scheduled=True)

@@ -4,7 +4,8 @@ Model-backed samples spend someone's subscription, so main's arm is reused
 until something that shapes the run changes. The key is a content hash of
 exactly that:
 
-- the arm's ``plugin/phases``, ``plugin/templates`` and ``plugin/engine/scout``;
+- the arm's ``plugin/phases``, ``plugin/skills``, ``plugin/commands``, ``plugin/templates`` and
+  ``plugin/engine/scout``;
 - the scenario directory;
 - this checkout's harness, stubs and base overlay (the scorer and the fixture);
 - ``HARNESS_VERSION``, the model alias, ``claude --version`` and the weekday.
@@ -28,7 +29,7 @@ HARNESS_VERSION = "1"
 EVAL_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CACHE_ROOT = Path.home() / ".cache" / "scout-eval"
 _SKIP = {"__pycache__", ".venv", ".pytest_cache", ".ruff_cache"}
-ARM_DIRS = ("phases", "templates", "engine/scout")
+ARM_DIRS = ("phases", "skills", "commands", "templates", "engine/scout")
 HARNESS_DIRS = ("harness", "stubs", "vault")
 
 

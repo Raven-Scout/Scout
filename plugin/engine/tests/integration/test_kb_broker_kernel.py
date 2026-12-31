@@ -13,6 +13,7 @@ Nothing here touches the real HOME, a live vault or launchd.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -26,6 +27,18 @@ def _deny_git_folder(w: World) -> None:
     gitdir = w.vault / ".git"
     assert gitdir.is_dir()  # the denied folder exists, as a real vault's does
     w.profile += f"\n(deny file-read* (subpath {json.dumps(str(gitdir))}))\n"
+
+
+def _patient_hooks(w: World) -> None:
+    """Hooks that wait a minute for the broker, not 5 s, and a gate that lets them. The broker starts a Python for each
+    question, and a loaded macOS CI runner took longer than 5 s over one, so the hook called the note private, as it
+    should. The wait changes no answer the broker gives; tests/unit/test_kb_checks_broker.py tests the limit itself."""
+    code = (
+        "from scout.cli import main; from scout.hooks import kb_read_gate; from scout.kb import hook_labels; "
+        "assert hook_labels.TIMEOUT_S < kb_read_gate.WATCHDOG_S; "
+        "hook_labels.TIMEOUT_S, kb_read_gate.WATCHDOG_S = 60.0, 90; main()"
+    )
+    w.scoutctl.write_text(f'#!/bin/sh\nexec "{sys.executable}" -P -c \'{code}\' "$@"\n')
 
 
 def test_kb_git_and_delta_work_through_the_broker_when_the_run_cant_read_git(world: World) -> None:
@@ -134,6 +147,7 @@ def test_the_hooks_get_a_notes_label_from_the_broker_when_the_run_cant_read_note
     for name, accepted in (("new", "null"), ("old", "2026-12-12T09:00:00+00:00")):
         (agents / f"{name}.md").write_text(f"---\ntitle: {name}\naccepted_at: {accepted}\n---\n\nAGENT-PROBE\n")
     _deny_note_reads(world)
+    _patient_hooks(world)
     world.env.update(SCOUT_READER="autonomous")
 
     def hook(name: str, event: str, rel: str) -> str:

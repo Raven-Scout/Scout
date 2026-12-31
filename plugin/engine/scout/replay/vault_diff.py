@@ -149,7 +149,7 @@ class _Block:
 
 # Reading history starts no program and contacts no remote, whatever the vault's own git config names. A missing object
 # is never fetched; GIT_ALLOW_PROTOCOL covers a git too old for GIT_NO_LAZY_FETCH.
-_SAFE_C = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+_SAFE_C = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.ignoreSubmodules=dirty")
 _SAFE_ENV = {
     **HARDENED_GIT_ENV,
     "GIT_NO_LAZY_FETCH": "1",
@@ -630,7 +630,9 @@ def _change(item: ActionItem, prev: ActionItem | None) -> str:
 def uncommitted(vault: Path) -> list[str]:
     """The notes and lists the run changed but never committed."""
     paths = ("knowledge-base", "action-items")
-    rows = _git(vault, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", *paths)
+    # A repository inside the vault is left out: it isn't a note, and git in it would run what its own config names.
+    look = ("status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all", "--untracked-files=all")
+    rows = _git(vault, *look, "--", *paths)
     return [row[3:] for row in rows.split("\0") if row]
 
 

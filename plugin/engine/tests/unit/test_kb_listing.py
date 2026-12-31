@@ -4,6 +4,7 @@ a search's time. No test here measures seconds: a slow walk is one that waits fo
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -14,7 +15,7 @@ import pytest
 
 from scout import mcp_server as ms
 from scout.kb import agent_query as aq
-from scout.kb import delegate_trust, listing
+from scout.kb import delegate_trust, listing, word_index
 from scout.kb import read as kb_read
 from scout.kb.ontology import clear_frontmatter_cache
 from scout.kb.privacy import load_policy
@@ -37,6 +38,13 @@ def _note(vault: Path, rel: str, text: str) -> None:
     path = vault / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def _commit(vault: Path) -> None:
+    """A delegate that isn't the owner's own agent reads what is committed."""
+    identity = ["-c", "user.name=Alex", "-c", "user.email=alex@example.com", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "notes"]):
+        subprocess.run(["git", "-C", str(vault), *identity, *args], check=True)
 
 
 @pytest.fixture
@@ -112,9 +120,11 @@ def test_a_kept_listing_holds_what_a_listing_made_for_the_call_does(
     vault: Path, cache: listing.ListingCache, scope: str
 ) -> None:
     policy = load_policy(vault)
-    got = cache.files(vault, OWNER_AGENT, policy, aq.SCOPES[scope])
-    assert got is not None
-    assert got[0] == kb_read.visible_files(vault, OWNER_AGENT, aq.SCOPES[scope])
+    kept = cache.newest(vault, policy)
+    assert kept is not None
+    assert kept.files(OWNER_AGENT, policy, aq.SCOPES[scope]) == kb_read.visible_files(
+        vault, OWNER_AGENT, aq.SCOPES[scope]
+    )
 
 
 def test_a_search_answers_from_the_last_listing_while_the_vault_is_slow_to_list(
@@ -178,20 +188,23 @@ def test_a_note_changed_since_the_listing_is_shown_as_it_is_now(
 
 
 @pytest.mark.parametrize("reader", [NARROWED, "elsewhere"])
-def test_only_the_owners_own_agent_gets_a_kept_listing(
+def test_only_the_owners_own_agent_gets_a_kept_listing_or_the_word_index(
     vault: Path, cache: listing.ListingCache, monkeypatch: pytest.MonkeyPatch, reader: str
 ) -> None:
     def never(*_a: Any, **_kw: Any) -> None:
-        raise AssertionError("a narrowed reader reached the kept listing")
+        raise AssertionError("a narrowed reader reached the kept listing or the word index")
 
-    monkeypatch.setattr(cache, "files", never)
-    assert aq._kept_files(cache, vault, reader, "all", None) is None
+    _commit(vault)
+    monkeypatch.setattr(cache, "newest", never)
+    monkeypatch.setattr(word_index, "search", never)
+    assert "listing_age_s" not in _search(vault, cache, reader).extra
 
 
 def test_taking_the_owners_trust_back_ends_the_kept_listing_at_once(vault: Path, cache: listing.ListingCache) -> None:
-    assert aq._kept_files(cache, vault, OWNER_AGENT, "all", None) is not None
+    _commit(vault)
+    assert "listing_age_s" in _search(vault, cache).extra
     delegate_trust.revoke(vault, "duet", {})
-    assert aq._kept_files(cache, vault, OWNER_AGENT, "all", None) is None
+    assert "listing_age_s" not in _search(vault, cache).extra
 
 
 def test_a_listing_made_under_another_policy_is_never_used(
@@ -206,7 +219,7 @@ def test_a_listing_made_under_another_policy_is_never_used(
 
 def test_a_walk_under_the_old_policy_never_replaces_a_newer_listing(vault: Path, cache: listing.ListingCache) -> None:
     policy = load_policy(vault)
-    assert cache.files(vault, OWNER_AGENT, policy, ("**/*.md",)) is not None
+    assert cache.newest(vault, policy) is not None
     newest = cache._kept[str(vault.resolve())]
     cache._kept[str(vault.resolve())] = newer = listing.Listing(newest.labels, newest.policy, time.time() + 3600)
     cache._run(vault.resolve(), policy, "an-older-policy", listing._Walk())

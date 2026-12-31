@@ -10,8 +10,8 @@ two sources disagree, it shows you both and asks.
 ## Before you start
 
 - A Mac with macOS 15.7 or later. To check, choose **About This Mac** in the Apple menu.
-- A paid Claude plan. Max is recommended, because Scout uses your plan every time it runs, about eight times on a
-  weekday.
+- A paid Claude plan. Max is recommended, because Scout uses your plan every time it runs: about eight times on a
+  weekday, plus a few extra runs when its budget allows.
 - Your tools, connected to Claude. Go to [claude.ai/settings/connectors](https://claude.ai/settings/connectors), sign
   in, and connect the ones you use. If you use Slack, connect it: Scout can then send you a short summary there.
 
@@ -22,13 +22,15 @@ two sources disagree, it shows you both and asks.
 2. **Welcome.** Scout suggests a new folder called `Scout` for its notes. Keep it and choose **Continue**.
 3. **Check this Mac.** Scout runs on Claude Code, a program from Anthropic. Next to anything without a tick, press its
    button: **Install in Terminal…**, **Sign in…** or **Install…**. If macOS asks whether Scout may control Terminal,
-   allow it. When all three have a tick (press **Re-check** if one doesn't change), choose **Install engine**, wait for
-   it to finish, and choose **Continue**.
+   allow it. **Install…** gets Apple's free developer tools, which can take a while; Scout waits for them. When all three
+   have a tick (press **Re-check** if one doesn't change), choose **Install engine**, wait for it to finish, and choose
+   **Continue**.
 4. **About you.** Enter your name and email and check the time zone. Leave the spending limits as they are: they're
    Scout's own estimates, there to stop it using too much of your plan.
-5. **Connectors.** Untick anything Scout shouldn't read. If Slack is ticked, Scout asks for your Slack user ID: in
-   Slack, open your profile, choose **⋮**, then **Copy member ID**. Leave GitHub unticked if you don't use it. Choose
-   **Create Scout folder**, then **Continue**.
+5. **Connectors.** Untick anything Scout shouldn't read. If a tool says "Not connected yet", choose **Connect your
+   tools…**, turn it on in your browser, then come back: Scout looks again. If Slack is ticked, Scout asks for your
+   Slack member ID: in Slack, open your profile, choose **⋮**, then **Copy member ID**. Choose **Create Scout folder**,
+   then **Continue**.
 6. **Done.** Choose **Run your first briefing now**, then **Open Scout**. The briefing works in the background.
 
 **If a button in step 3 doesn't open Terminal,** open the Terminal app yourself (press ⌘ and Space, then type
@@ -74,8 +76,9 @@ work, it sends what it reads to Claude under your own account. Nothing goes to t
 
 ## Stopping Scout
 
-Quitting the app doesn't stop the scheduled runs. To stop one kind of run, open **Schedules**, select it and choose
-**Delete schedule**.
+Quitting the app doesn't stop the scheduled runs. To stop one kind of run, open **Schedules**, select it, open **More**
+and choose **Delete schedule**. Scout can still start an extra evening-review or research run now and then, so to be sure
+nothing runs, stop everything as below.
 
 To stop everything, quit Scout, move it to the Trash, then paste these lines into Terminal. Your notes stay in the Scout folder
 until you delete it.

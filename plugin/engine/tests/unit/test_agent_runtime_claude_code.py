@@ -70,7 +70,7 @@ def test_headless_argv_flags_match_each_runner_template(runner: str) -> None:
         "--model",
         '"$SCOUT_MODEL"',
         "--max-budget-usd",
-        "{{MAX_BUDGET}}",
+        '"{{MAX_BUDGET}}"',
         "--name",
         '"$RUN_NAME"',
         "-p",

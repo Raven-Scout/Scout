@@ -133,3 +133,54 @@ def test_does_not_commit_a_dying_sessions_wreckage(vault: Path) -> None:
     assert "leaving pre-existing uncommitted changes alone" in r.stderr
     committed = _git(vault, "show", "HEAD:action-items/action-items-2026-06-04.md")
     assert committed == survivor, "the committed daily file must still hold the item list"
+
+
+def _fake_scoutctl(vault: Path, daily: Path) -> str:
+    """A scoutctl whose backfill gives the daily file's one unprefixed task an id."""
+    fake = vault.parent / "scoutctl"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f"sed 's/^- \\[ \\] \\*\\*Unprefixed/- [ ] [#ZZ99] **Unprefixed/' '{daily}' > '{vault.parent}/new'\n"
+        f"cat '{vault.parent}/new' > '{daily}'\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return str(fake)
+
+
+def test_leaves_what_a_dead_session_staged_staged(vault: Path) -> None:
+    """A run killed between `git add` and `git commit` leaves its files staged; a bare `git commit` took them in."""
+    note = vault / "note.md"
+    note.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    _git(vault, "add", "note.md")
+    _git(vault, "commit", "-q", "-m", "note")
+    daily = vault / "action-items" / "action-items-2026-06-04.md"
+    script = _render(TEMPLATE, vault, _fake_scoutctl(vault, daily))
+    note.write_text("", encoding="utf-8")  # truncated, and staged
+    _git(vault, "add", "note.md")
+
+    r = subprocess.run([str(script)], env={**os.environ, "SCOUT_DATA_DIR": str(vault)}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert _git(vault, "show", "--name-only", "--format=%s", "HEAD").split("\n") == [
+        "chore(action-items): backfill stable [#XXXX] prefixes",
+        "",
+        "action-items/action-items-2026-06-04.md",
+        "",
+    ]
+    assert _git(vault, "status", "--porcelain", "--", "note.md") == "M  note.md\n"
+
+
+def test_never_commits_a_daily_file_the_session_left_staged(vault: Path) -> None:
+    """Our edit turns its status from `M ` to `MM`, which read as a file only we had changed."""
+    daily = vault / "action-items" / "action-items-2026-06-04.md"
+    script = _render(TEMPLATE, vault, _fake_scoutctl(vault, daily))
+    daily.write_text("- [ ] **Unprefixed urgent task** and the rest is gone\n", encoding="utf-8")
+    _git(vault, "add", "action-items")
+    before = _git(vault, "rev-parse", "HEAD")
+
+    r = subprocess.run([str(script)], env={**os.environ, "SCOUT_DATA_DIR": str(vault)}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "[#ZZ99]" in daily.read_text(encoding="utf-8")
+    assert _git(vault, "rev-parse", "HEAD") == before
+    assert "leaving pre-existing uncommitted changes alone" in r.stderr
+    assert "MM action-items/action-items-2026-06-04.md" in r.stderr

@@ -1,3 +1,3 @@
 """Scout engine package."""
 
-__version__ = "0.18.40"
+__version__ = "0.19.0"

@@ -14,7 +14,7 @@ memory: the search then ends before it has read a note, and the next one starts 
   waits until its deadline. The walk goes on after that, so asking again finds its result.
 - **One walk at a time** per vault and policy, however many searches ask.
 
-**Privacy.** Only the labels are kept, never a decision about who sees what: :meth:`ListingCache.files` applies the
+**Privacy.** Only the labels are kept, never a decision about who sees what: :meth:`Listing.files` applies the
 policy the caller has just loaded, and a listing made under another policy is never used. A label can still be older
 than its file, so a listing is only for a caller that labels each note again from its own bytes before it shows it
 (:func:`scout.kb.read.read_file`, which ``agent_query.search`` calls on every result), and for a reader who sees every
@@ -24,6 +24,7 @@ a note hidden since the walk.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -46,16 +47,25 @@ class StillListing(Exception):
 
 @dataclass(frozen=True)
 class Listing:
-    """One walk of a vault: every listed file's label, under one policy. ``at`` is when the walk began
+    """One walk of a vault: every listed file's label, under one policy, and its lstat. ``at`` is when the walk began
     (:func:`time.time`: a monotonic clock may stand still while the machine sleeps)."""
 
     labels: Mapping[str, Label]
     policy: str
     at: float
+    stats: Mapping[str, os.stat_result] = field(default_factory=dict)
 
     @property
     def age(self) -> float:
         return max(0.0, time.time() - self.at)
+
+    def files(self, reader: str, policy: Policy, globs: Sequence[str]) -> list[tuple[str, Label]]:
+        """What :func:`scout.kb.read.visible_files` lists for ``globs``, each of them one the walk was made for."""
+        from scout.kb.file_walk import Scope
+        from scout.kb.read import seen_among
+
+        scope = Scope(policy, globs)  # the walk went wherever any scope's glob does: leave out what this one doesn't
+        return [(rel, lab) for rel, lab in seen_among(self.labels, reader, policy, globs) if not scope.unwalked(rel)]
 
 
 @dataclass
@@ -80,29 +90,13 @@ class ListingCache:
         self._kept: dict[str, Listing] = {}  # by resolved vault
         self._walks: dict[tuple[str, str], _Walk] = {}  # by resolved vault and policy hash
 
-    def files(
-        self, vault: Path, reader: str, policy: Policy, globs: Sequence[str], deadline: float | None = None
-    ) -> tuple[list[tuple[str, Label]], float] | None:
-        """``(files, age in seconds)``: what :func:`scout.kb.read.visible_files` lists for ``globs`` (each of them one
-        of this cache's), from the newest listing there is time for. None when the walk failed and there is no earlier
-        one: the caller lists the vault itself, and meets the error. :class:`StillListing` when ``deadline`` (a
-        :func:`time.monotonic` value) passes with nothing to use."""
-        from scout.kb.file_walk import Scope
-        from scout.kb.read import seen_among
-
-        root = vault.resolve()
-        listing = self._newest(root, policy, deadline)
-        if listing is None:
-            return None
-        scope = Scope(policy, globs)  # the walk went wherever any scope's glob does: leave out what this one doesn't
-        files = [
-            (rel, lab) for rel, lab in seen_among(listing.labels, reader, policy, globs) if not scope.unwalked(rel)
-        ]
-        return files, listing.age
-
-    def _newest(self, root: Path, policy: Policy, deadline: float | None) -> Listing | None:
+    def newest(self, vault: Path, policy: Policy, deadline: float | None = None) -> Listing | None:
+        """The newest listing there is time for. None when the walk failed and there is no earlier one: the caller
+        lists the vault itself, and meets the error. :class:`StillListing` when ``deadline`` (a :func:`time.monotonic`
+        value) passes with nothing to use."""
         from scout.kb.read import policy_hash
 
+        root = vault.resolve()
         want = policy_hash(policy)
         earlier = self._usable(root, want)
         walk = self._walk(root, policy, want)
@@ -142,7 +136,8 @@ class ListingCache:
         state = "failed"
         with timing.recording() as spent:
             try:
-                listing = Listing(all_labels(root, policy, self.globs), want, at)
+                stats: dict[str, os.stat_result] = {}
+                listing = Listing(all_labels(root, policy, self.globs, stats=stats), want, at, stats)
                 state = "listed the vault"
                 with self._lock:
                     kept = self._kept.get(str(root))

@@ -12,9 +12,14 @@ from pathlib import Path
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
+# A repository the vault records inside itself is a run's to write, config included: a status or a diff compares its
+# commit and never runs git in it, which would run what that config names.
+_SAFE_C = ("-c", "core.quotepath=false", "-c", "diff.ignoreSubmodules=dirty")
+
+
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "-c", "core.quotepath=false", *args],
+        ["git", *_SAFE_C, *args],
         cwd=repo,
         check=check,
         capture_output=True,
@@ -254,8 +259,9 @@ def _names(repo: Path, *args: str) -> set[str]:
 
 
 def uncommitted_paths(repo: Path) -> set[str]:
-    """Every path whose working-tree, index or HEAD versions differ (renames as both sides)."""
-    paths = _names(repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff")
+    """Every path whose working-tree, index or HEAD versions differ (renames as both sides). A repository inside the
+    vault isn't entered: it has no text here, and git in it would run what its own config names."""
+    paths = _names(repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=all")
     if _has_head(repo):
         paths |= _names(repo, "diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff")
     else:
@@ -348,7 +354,7 @@ def tracked_files(repo: Path) -> list[str]:
 
 def git_bytes(repo: Path, *args: str, check: bool = False) -> subprocess.CompletedProcess[bytes]:
     """``git`` with raw bytes out: history holds files that aren't UTF-8."""
-    return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=repo, check=check, capture_output=True)
+    return subprocess.run(["git", *_SAFE_C, *args], cwd=repo, check=check, capture_output=True)
 
 
 def _text(data: bytes) -> str:

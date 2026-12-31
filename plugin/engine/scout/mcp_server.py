@@ -5,7 +5,7 @@ A Claude chat, a phone app or any other client that reaches tools only through a
 tools over the streamable HTTP transport, so the client adds it as a remote (custom) connector.
 
 Writes never reach the vault from here. An agent that is a delegate (``privacy.delegates`` lists it) and has an
-inbox clone on this server (``--inbox <agent>=<clone>``) also gets three propose tools: each one writes a
+inbox clone on this server (``--inbox <agent>=<clone>``) also gets four propose tools: each one writes a
 proposal in that clone and pushes it to the delegate's inbox, exactly as ``scoutctl inbox propose`` would, and
 the owner's Scout reviews it (``scoutctl inbox pull``, ``inbox review``). Nothing is applied until the owner
 accepts it.
@@ -107,8 +107,9 @@ INSTRUCTIONS = (
 PROPOSE_INSTRUCTIONS = (
     " You can't change the knowledge base, but you can propose a change for the owner to review: "
     "`propose_note_edit` (exact replacements in a note you read with `get`), `propose_observation` (a new fact "
-    "or a correction, in words) and `propose_task_update` (an action item: done, snoozed, a comment, an "
-    "estimate, a time block). Nothing is applied until the owner accepts it; say what you proposed."
+    "or a correction, in words), `propose_document` (a whole document you keep elsewhere, in one proposal; send it "
+    "again with a higher revision when it changes) and `propose_task_update` (an action item: done, snoozed, a "
+    "comment, an estimate, a time block). Nothing is applied until the owner accepts it; say what you proposed."
 )
 
 # With sign-in on, a token in the URL is never taken: it would sit in browser histories and proxies' logs.
@@ -250,7 +251,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "name": "search",
         "title": "Search Scout",
         "description": "Find the notes in the owner's Scout knowledge base that best match some plain words "
-        "(not a regex), best first: canonical project, person and topic notes outrank logs and archives. Each "
+        "(not a regex), best first: the page about a thing before the pages that mention it, and canonical project, "
+        "person and topic notes before logs and archives. Each "
         "result has its path, title, freshness and up to three matching lines. Follow up with `get`. A search "
         "that runs out of time answers with what it found so far: `partial` is then true and `searched_notes` "
         "says how many of `notes_in_scope` it read (canonical notes first), so the answer isn't exhaustive; "
@@ -417,6 +419,38 @@ PROPOSE_TOOLS: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "propose_document",
+        "title": "Send Scout a whole document",
+        "description": "Propose a copy of a whole document you keep elsewhere, for the owner to review. Once accepted "
+        "it is one private note of yours in the knowledge base; sending the same `document` again with a higher "
+        "`revision` replaces that note once the owner accepts it. Write it in your own words: leave out passages "
+        "copied from mail or web pages. Markdown with web links, tables, checklists and code blocks is fine; "
+        "[[wikilinks]], images, HTML tags (but <br>), footnotes and [#TAG]s are refused, "
+        "with the lines to mend.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "document": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+                    "description": "The document's own id, the same every time: lower-case letters, digits and hyphens "
+                    "(a UUID fits).",
+                },
+                "title": {"type": "string", "description": "Its title (one line, up to 200 characters)."},
+                "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1_000_000_000,
+                    "description": "Its revision number, higher each time it changes.",
+                },
+                "text": {"type": "string", "description": "The whole document as Markdown, up to 100,000 characters."},
+                "url": {"type": "string", "description": "Its web address (http or https)."},
+            },
+            "required": ["document", "title", "revision", "text"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "propose_task_update",
         "title": "Propose a change to an action item",
         "description": "Propose a change to one action item, addressed by its [#TAG] in one day's file under "
@@ -511,6 +545,12 @@ def _proposal(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
             if key in args:
                 body[key] = _arg(args, key, str)
         return "observation", body
+    if name == "propose_document":
+        body = {key: _arg(args, key, str) for key in ("document", "title", "text")}
+        body["revision"] = _arg(args, "revision", int)
+        if "url" in args:
+            body["url"] = _arg(args, "url", str)
+        return "document", body
     task = {k: args[k] for k in _TASK_ARGS if k in args and args[k] is not None and args[k] is not False}
     body = {"op": _arg(args, "op", str), "tag": _arg(args, "tag", str), "date": _arg(args, "date", str), "args": task}
     return "action_item_op", body

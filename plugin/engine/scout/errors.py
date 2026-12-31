@@ -73,6 +73,10 @@ class ActionItemAmbiguous(ActionItemError):
     exit_code = 23
 
 
+class ActionItemsBusy(ActionItemError):
+    """Another edit held the action-items files for too long. Nothing was changed: make the same call again."""
+
+
 class LabError(ScoutError):
     """Lab operation failure: a malformed or hand-edited front page, an
     unknown thread, question or experiment ID, or an argument the format

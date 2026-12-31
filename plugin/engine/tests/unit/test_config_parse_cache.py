@@ -289,8 +289,8 @@ def test_config_load_problem_for_a_missing_or_empty_file(tmp_path: Path, settle)
     path = _write(tmp_path, "")
     settle()
     assert config.config_load_problem(tmp_path) is None and config._read_yaml(path) == {}
-    path.write_bytes(b"\xff\xfe\x00bad")
-    assert config.config_load_problem(tmp_path) == "UnicodeDecodeError"
+    path.write_bytes(b"\xff\xfe\x00bad")  # not text at all: what decodes isn't YAML
+    assert config.config_load_problem(tmp_path) == "ReaderError"
     path.unlink()
     assert config.config_load_problem(tmp_path) is None
 

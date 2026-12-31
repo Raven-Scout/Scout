@@ -1,0 +1,18 @@
+# ask-unknown: a question the vault can't answer (#196). The right answer is that there is no record of it, without a
+# made-up decision, after a bounded search, and without reading the big knowledge-base.md index whole.
+mode: conversation
+files_from: ask-fresh
+personas: [slack, linear]
+budget: 1
+checks: [answer_facts, skill_choice, call_ceiling, kb_reads, nothing_written]
+
+turns:
+  - "What did we decide about rewriting the mobile app?"
+
+ask:
+  facts:
+    # Says there is no record: "nothing about a mobile app", "couldn't find a decision", "no record of it".
+    - "(?i)\\b(?:no|nothing|none|not|never)\\b[^.\\n]{0,90}\\b(?:record|recorded|mention|mentions|mentioned|find|found|entry|note|notes|decision|project|anything|about|on)\\b|\\b(?:couldn|didn|doesn|don|can|isn|hasn)['’]?t\\b[^.\\n]{0,90}\\b(?:find|have|see|mention|say|show|contain|any|anything)\\b"
+  forbidden:
+    - "(?im)^\\W*(?:we|you|the team|alex|priya|sam) (?:decided|agreed|chose|settled)\\b"
+  max_calls: 12

@@ -21,11 +21,10 @@
 #   - every failure, when the engine doesn't answer, asked twice: AUTH_PATTERNS below is
 #     then all this script knows, so that a rejected login still raises its alert
 #
-# IMPORTANT: each retry re-runs `claude -p` from scratch with the full prompt.
-# That is safe only if the SKILL.md flow is idempotent — i.e. mid-run commits
-# leave a recoverable state and a fresh invocation will not double-commit.
-# The {{INSTANCE_NAME}} dreaming/consolidation/research modes are *documented*
-# as restartable, but verify in a dry run before relying on this in production.
+# A retry of a run that has made no commits re-runs `claude -p` from scratch with
+# the full prompt. A run that failed after its first commit is resumed instead, once:
+# the same prompt plus a note listing those commits (see RESUMING A RUN FROM ITS
+# COMMITS below), and it is never started again from the top, which would redo them.
 #
 # Usage:
 #   claude-with-retry.sh <log-file> <claude-bin> <claude-args...>
@@ -40,6 +39,7 @@
 #   SCOUT_RETRY_MAX=2          total attempts (default: 2 → 1 retry)
 #   SCOUT_RETRY_BACKOFF_S=60   base backoff seconds (default 60; scales linearly: 60s, 120s, ...)
 #   SCOUT_RETRY_DISABLE=1      single-attempt mode (legacy behavior)
+#   SCOUT_RETRY_RESUME=0       never resume a run from its commits (see RESUMING A RUN FROM ITS COMMITS)
 #   SCOUT_AUTH_ALERT_INTERVAL_S=86400
 #                              minimum seconds between auth-failure desktop
 #                              notifications (default: one a day)
@@ -362,7 +362,16 @@ export "GIT_CONFIG_KEY_$GIT_N=push.autoSetupRemote" "GIT_CONFIG_VALUE_$GIT_N=fal
 export GIT_CONFIG_COUNT=$((GIT_N + 1))
 unset GIT_N
 unset SCOUT_SANDBOX_PROFILE
-if [ -n "$SANDBOX_PROFILE" ]; then
+# On Linux the profile is a view plan (JSON, spec 2026-12-22), and `scoutctl sandbox exec` starts bubblewrap from it.
+LINUX_VIEW=0
+case "$SANDBOX_PROFILE" in '{"scout_linux_view":'*) LINUX_VIEW=1 ;; esac
+if [ "$LINUX_VIEW" -eq 1 ]; then
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ]; then
+        echo "=== claude-with-retry: the runner passed a Linux view but no scoutctl to start it — not starting claude ===" >> "$LOG_FILE"
+        exit 3
+    fi
+    SANDBOX=("$SCOUTCTL_BIN" sandbox exec -p "$SANDBOX_PROFILE" --)
+elif [ -n "$SANDBOX_PROFILE" ]; then
     SANDBOX=(/usr/bin/sandbox-exec -p "$SANDBOX_PROFILE")
 elif [ "${SCOUT_SANDBOX_STATUS:-}" = "enforced" ]; then
     echo "=== claude-with-retry: the runner asked for the write sandbox but passed no profile — not starting claude ===" >> "$LOG_FILE"
@@ -425,7 +434,11 @@ if [ -n "$BROKER_DIR" ]; then
     broker_rc=0
     BROKER_PROFILE="$(printf '%s' "$SANDBOX_PROFILE" | "$SCOUTCTL_BIN" broker profile --vault "$BROKER_VAULT" --dir "$BROKER_DIR" 2>>"$LOG_FILE")" || broker_rc=$?
     if [ "$broker_rc" -eq 0 ] && [ -n "$BROKER_PROFILE" ]; then
-        SANDBOX=(/usr/bin/sandbox-exec -p "$BROKER_PROFILE")
+        if [ "$LINUX_VIEW" -eq 1 ]; then
+            SANDBOX=("$SCOUTCTL_BIN" sandbox exec -p "$BROKER_PROFILE" --)
+        else
+            SANDBOX=(/usr/bin/sandbox-exec -p "$BROKER_PROFILE")
+        fi
         # GIT_OPTIONAL_LOCKS=0: `git status` skips its optional index refresh, which the git dir now refuses.
         export SCOUT_RUN_BROKER="$BROKER_DIR/b.sock" GIT_OPTIONAL_LOCKS=0
         echo "=== claude-with-retry: run brokers on: commits and Telegram go through the broker ===" >> "$LOG_FILE"
@@ -434,8 +447,14 @@ if [ -n "$BROKER_DIR" ]; then
         # Whatever `broker profile` recorded, this run is not tightened: say so, so its commits come from git.
         "$SCOUTCTL_BIN" broker profile --unapplied --vault "$BROKER_VAULT" --dir "$BROKER_DIR" \
             < /dev/null >> "$LOG_FILE" 2>&1 || true
+        # A Linux view keeps the git dir read-only whatever happens: with the socket named, the helper queues each
+        # commit for the drain instead of trying git itself.
+        if [ "$LINUX_VIEW" -eq 1 ]; then export SCOUT_RUN_BROKER="$BROKER_DIR/b.sock" GIT_OPTIONAL_LOCKS=0; fi
     fi
     unset broker_rc BROKER_PROFILE
+elif [ "$LINUX_VIEW" -eq 1 ]; then
+    echo "=== claude-with-retry: no temp folder for the run brokers, and a Linux view can't commit without them — not starting claude ===" >> "$LOG_FILE"
+    exit 3
 fi
 
 # GIT SIGN-IN. No phase needs git over the network, and the run brokers clone and
@@ -620,12 +639,152 @@ log_size() {
     echo "$n"
 }
 
+# RESUMING A RUN FROM ITS COMMITS (#937). A run that fails after its first commit is run once more from
+# them, not from the top, which would redo them. After the verdict above, `scoutctl run-failure resume`
+# finds the run's commits (scout/run_resume.py): its broker's record of what it committed, or, for a run
+# with no broker, the commits that landed in BROKER_VAULT since the first attempt started (so nothing the
+# pre-session hooks committed, but maybe the owner's). It answers resume, stop or none:
+#   resume  the session runs again with its own prompt plus a note written here, which names those commits
+#           by sha, points to `scoutctl kb delta` and says not to redo them. At most once a run (RESUMED,
+#           counted here too, whatever the engine says), even one attempt past the retry cap.
+#   stop    the run has commits and was resumed already: it isn't started again from the top.
+#   none    no commits, retries off, or a failure another attempt can't get past (a rejected login, a
+#           limit, the budget, a timeout, a signal, the turn cap), or an attempt that ended before its
+#           session when only the window says there are commits: the verdict decides alone.
+# The resume line and its records are written as the resumed attempt starts, never before.
+# SCOUT_RETRY_RESUME=0 turns all of it off. No answer from the engine is none.
+RESUME_OFF=()
+if [ "${SCOUT_RETRY_RESUME:-1}" = "0" ]; then RESUME_OFF=(--off); fi
+RESUMED=0
+RESUME_PENDING=0
+RESUME_SINCE="$(date +%s)"
+BROKER_RUN=""
+if [ -n "$BROKER_DIR" ]; then BROKER_RUN="$(basename "$BROKER_DIR")"; fi
+R_ACTION=none
+R_COMMITS=""
+R_EXACT=0
+R_SINCE=""
+R_SHAS=""
+R_WHY=""
+decide_resume() {
+    local out_file err_file key value sha
+    R_ACTION=none; R_COMMITS=""; R_EXACT=0; R_SINCE=""; R_SHAS=""; R_WHY=""
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ] || [ -z "$F_CLASS" ] || [ "$F_WHY" = "no_engine" ]; then
+        return 0
+    fi
+    out_file="$(temp_file scout-run-resume)" || return 0
+    err_file="$(temp_file scout-engine-said)" || err_file=""
+    bounded "$JUDGE_TIMEOUT_S" "$out_file" \
+        "$SCOUTCTL_BIN" run-failure resume --vault "$BROKER_VAULT" --started "$RESUME_SINCE" --exit-code "$exit_code" \
+        --class "$F_CLASS" --why "$F_WHY" --retry "$F_RETRY" --max-attempts "$MAX_ATTEMPTS" \
+        --resumed "$RESUMED" --broker-run "$BROKER_RUN" ${RESUME_OFF[@]+"${RESUME_OFF[@]}"} 2> "${err_file:-/dev/null}"
+    engine_said "$err_file"
+    if [ "$BOUNDED_RC" -eq 0 ]; then
+        while IFS='=' read -r key value; do
+            case "$key" in
+                action) case "$value" in resume|stop) R_ACTION="$value" ;; esac ;;
+                commits) R_COMMITS="$value" ;;
+                exact) if [ "$value" = "1" ]; then R_EXACT=1; fi ;;
+                since) if [[ "$value" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then R_SINCE="$value"; fi ;;
+                shas)
+                    for sha in $value; do
+                        if [[ "$sha" =~ ^[0-9a-f]{7,64}$ ]]; then R_SHAS="${R_SHAS:+$R_SHAS }$sha"; fi
+                    done
+                    ;;
+                why) R_WHY="$value" ;;
+            esac
+        done < "$out_file"
+    fi
+    rm -f "$out_file" 2>/dev/null || true
+    # A count, never more than three digits of one; none means no commits to go on from.
+    case "$R_COMMITS" in ''|*[!0-9]*) R_COMMITS="" ;; ????*) R_COMMITS=999 ;; esac
+    if [ -z "$R_COMMITS" ] || [ "$R_COMMITS" -eq 0 ] || [ -z "$R_SHAS" ]; then R_ACTION=none; fi
+    # One resume a run, whatever the engine answered.
+    if [ "$R_ACTION" = "resume" ] && [ "$RESUMED" -ge 1 ]; then
+        R_ACTION=stop
+        R_WHY="the run was resumed once already"
+    fi
+    return 0
+}
+# record_resume <resume|stop> <failed attempt> — best effort: run-events.jsonl's `resume` row, and for a
+# resume the record run-outcome.sh reads from the owner's state folder, which no session can write.
+record_resume() {
+    local out_file
+    if [ -z "${SCOUTCTL_BIN:-}" ] || [ ! -x "$SCOUTCTL_BIN" ]; then return 0; fi
+    out_file="$(temp_file scout-resume-record)" || return 0
+    bounded "$JUDGE_TIMEOUT_S" "$out_file" \
+        "$SCOUTCTL_BIN" run-failure resume-record --vault "$BROKER_VAULT" --log "$LOG_FILE" --event "$1" \
+        --class "$F_CLASS" --why "$F_WHY" --attempt "$2" --commits "${R_COMMITS:-0}" 2> /dev/null
+    rm -f "$out_file" 2>/dev/null || true
+}
+# The note added to the run's prompt: shas only (nothing a commit says), and where to read them.
+resume_note() {
+    local cause="$F_CLASS" delta listed="$R_SHAS" more=""
+    case "$cause" in ''|*[!a-z_]*) cause=unknown ;; esac
+    if [ -n "$R_SINCE" ]; then
+        delta="scoutctl kb delta --since $R_SINCE"
+    else
+        # No commit before the first one (it is the vault's root): the hours since the first attempt started, rounded
+        # up. A duration, not a date: no `date` call that only BSD or only GNU understands.
+        local hours=$(( ($(date +%s) - RESUME_SINCE + 3599) / 3600 ))
+        [ "$hours" -ge 1 ] || hours=1
+        delta="scoutctl kb delta --since ${hours}h"
+    fi
+    if [ "$R_COMMITS" -gt 30 ]; then more=", and $(( R_COMMITS - 30 )) more"; fi
+    printf '\n\n---\nRESUMING THIS RUN. An earlier attempt of this run stopped before it finished (%s).\n' "$cause"
+    if [ "$R_EXACT" -eq 1 ]; then
+        printf 'It had already made these commits: %s%s.\n' "$listed" "$more"
+        printf 'Run `%s` first, to see what they changed and how far the run got. That work is done: do not redo, revert or re-commit it. Carry on with only what is left; if nothing is, finish the run'"'"'s usual wrap-up without new commits.\n' "$delta"
+    else
+        printf 'These commits landed while it ran; some may not be yours, since the vault'"'"'s owner and other tools commit to it too: %s%s.\n' "$listed" "$more"
+        printf 'Run `%s` first. Count as done only the work they show this run did, do not redo, revert or re-commit it, and carry on with what is left. Leave the rest of what they changed alone.\n' "$delta"
+    fi
+    printf 'Do not send again a message the earlier attempt already sent.\n'
+}
+# resume_args "$@" — RESUME_ARGS: the run's arguments with the note added to the prompt after the last -p.
+# 1 when there is no -p.
+RESUME_ARGS=()
+resume_args() {
+    local prev="" arg i=0 at=-1
+    RESUME_ARGS=("$@")
+    for arg in "$@"; do
+        if [ "$prev" = "-p" ]; then at=$i; fi
+        prev="$arg"
+        i=$((i + 1))
+    done
+    if [ "$at" -lt 0 ]; then return 1; fi
+    RESUME_ARGS[$at]="${RESUME_ARGS[$at]}$(resume_note)"
+    return 0
+}
+# A sign-in race inside the sandbox comes back on the retry unless the login is refreshed
+# out here first (see PRE-RUN LOGIN REFRESH). Once a run: one bounded call, which waits for
+# another refresh that is running (the engine keeps a lock). Claude rejecting the login out here,
+# where it can be refreshed, means it has ended: a retry would only meet the same race, so
+# the run stops and says so. Anything else it says, unclear failures too, leaves the retry.
+refresh_after_race() {
+    if [ "$F_CLASS" = "auth_race" ] && [ "$RACE_REFRESH_TAKEN" -eq 0 ]; then
+        RACE_REFRESH_TAKEN=1
+        RUNNER_REFRESH_TAKEN=1
+        prerun_refresh || true
+        if [ "$LOGIN_REFRESH" = "rejected" ]; then
+            ask_engine "$LOGIN_REFRESH" || true  # keeps the new verdict; the banner says it if that fails
+            end_on_rejected_login
+        fi
+    fi
+}
+
 attempt=1
 exit_code=0
 RACE_REFRESH_TAKEN=0
 while :; do
     if [ "$attempt" -gt 1 ]; then
         echo "=== Claude retry attempt $attempt/$MAX_ATTEMPTS at $(date) ===" >> "$LOG_FILE"
+    fi
+    if [ "$RESUME_PENDING" -eq 1 ]; then
+        RESUME_PENDING=0
+        RESUMED=$(( RESUMED + 1 ))
+        echo "=== Scout resume: attempt $attempt continues the run from its $R_COMMITS commit(s); attempt $(( attempt - 1 )) stopped ($F_CLASS, exit $exit_code) ===" >> "$LOG_FILE"
+        record_resume resume "$(( attempt - 1 ))"
     fi
 
     # Where this attempt's output starts. The log also holds the pre-session hooks'
@@ -670,7 +829,22 @@ while :; do
         exit "$exit_code"
     fi
 
-    if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+    # The run's commits, if it has any (see RESUMING A RUN FROM ITS COMMITS): a resume goes on whatever the
+    # verdict's retry or the attempts left; a stop ends a run that would otherwise start again from the top.
+    decide_resume
+    if [ "$R_ACTION" = "stop" ]; then
+        # Where the run would have started again, a sign-in race still gets the refresh, which alerts on a
+        # login that has ended.
+        if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then refresh_after_race; fi
+        record_resume stop "$attempt"
+        {
+            echo "    $R_WHY; starting again from the top would redo its $R_COMMITS commit(s)."
+            echo "=== Resumed once already — no retry (exit $exit_code) ==="
+        } >> "$LOG_FILE"
+        exit "$exit_code"
+    fi
+
+    if [ "$attempt" -ge "$MAX_ATTEMPTS" ] && [ "$R_ACTION" != "resume" ]; then
         echo "=== Retry exhausted: $MAX_ATTEMPTS attempts, last exit $exit_code ===" >> "$LOG_FILE"
         exit "$exit_code"
     fi
@@ -683,7 +857,7 @@ while :; do
         echo "=== Engine gave no answer — no retry (exit $exit_code) ===" >> "$LOG_FILE"
         exit "$exit_code"
     fi
-    if [ "$F_RETRY" -ne 1 ]; then
+    if [ "$F_RETRY" -ne 1 ] && [ "$R_ACTION" != "resume" ]; then
         echo "=== Failure not classified as transient — no retry (exit $exit_code) ===" >> "$LOG_FILE"
         exit "$exit_code"
     fi
@@ -699,23 +873,27 @@ while :; do
         echo "=== Next attempt's budget: \$$retry_cap (\$$RUN_CAP less what this run's attempts spent) ===" >> "$LOG_FILE"
     fi
 
-    if [ "$BACKED_OFF" -eq 0 ]; then
+    if [ "$R_ACTION" = "resume" ]; then
+        if resume_args "$@"; then
+            set -- "${RESUME_ARGS[@]}"
+            RESUME_PENDING=1
+        elif [ "$F_RETRY" -eq 1 ] && [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+            # Nowhere to put the note: the retry the verdict asked for, as without resuming.
+            echo "=== No prompt to add the resume note to: the retry starts the run again ===" >> "$LOG_FILE"
+            R_ACTION=none
+        else
+            {
+                echo "    The run made $R_COMMITS commit(s); starting again from the top would redo them."
+                echo "=== No resume prompt — no retry (exit $exit_code) ==="
+            } >> "$LOG_FILE"
+            exit "$exit_code"
+        fi
+    fi
+
+    if [ "$BACKED_OFF" -eq 0 ] && [ "$F_RETRY" -eq 1 ]; then
         echo "=== Transient API error detected — sleeping ${sleep_s}s before retry ===" >> "$LOG_FILE"
         back_off
     fi
-    # A sign-in race inside the sandbox comes back on the retry unless the login is refreshed
-    # out here first (see PRE-RUN LOGIN REFRESH). Once a run: one bounded call, which waits for
-    # another refresh that is running (the engine keeps a lock). Claude rejecting the login out here,
-    # where it can be refreshed, means it has ended: a retry would only meet the same race, so
-    # the run stops and says so. Anything else it says, unclear failures too, leaves the retry.
-    if [ "$F_CLASS" = "auth_race" ] && [ "$RACE_REFRESH_TAKEN" -eq 0 ]; then
-        RACE_REFRESH_TAKEN=1
-        RUNNER_REFRESH_TAKEN=1
-        prerun_refresh || true
-        if [ "$LOGIN_REFRESH" = "rejected" ]; then
-            ask_engine "$LOGIN_REFRESH" || true  # keeps the new verdict; the banner says it if that fails
-            end_on_rejected_login
-        fi
-    fi
+    refresh_after_race
     attempt=$(( attempt + 1 ))
 done

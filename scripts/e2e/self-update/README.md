@@ -10,9 +10,23 @@ publishing it, for example 0.18.0 → 0.18.1 with the release branch as the targ
 scripts/e2e/self-update/run.sh --from v0.18.0 --to release/v0.18.1
 ```
 
-It needs Docker or Podman. If you have neither, run the **e2e-self-update** workflow
-(Actions tab → Run workflow; ubuntu, free runners, manual only). The report and logs are
-uploaded as an artifact.
+It needs Docker or Podman.
+
+## On GitHub
+
+The **e2e-self-update** workflow (`.github/workflows/e2e-self-update.yml`) runs the same script
+on a free Ubuntu runner:
+
+- **By itself on every release PR.** Each push to a `release/v*` branch, which includes the one
+  `release.sh prepare` makes, rehearses the newest `vX.Y.Z` tag updating itself to the branch's
+  head, with all three scenarios. The result is the `e2e` check on the release PR. A release
+  candidate is cut from that branch, so its commit has been rehearsed too.
+- **By hand, for any other pair.** Actions tab → e2e-self-update → Run workflow. The inputs are
+  the flags below.
+
+It is not a gate: a failed rehearsal doesn't block the merge or `release.sh finalize`. Read the
+job's log before you merge anyway, because the hosts that update themselves will take the same
+path. The report and logs are uploaded as an artifact.
 
 ## What it never touches
 

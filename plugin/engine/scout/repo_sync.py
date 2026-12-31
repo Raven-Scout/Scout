@@ -79,7 +79,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
 import yaml
@@ -87,6 +87,7 @@ import yaml
 import scout
 from scout import paths, safe_write
 from scout.kb import agent_git
+from scout.kb.hook_paths import AGENT_DIRS, RUNNER_FILES, installed_scripts
 from scout.kb.lint_config import covers, glob_match
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -247,13 +248,62 @@ def fold(path: str) -> str:
 _folded = lru_cache(maxsize=4096)(fold)
 
 
+# Files that decide what code a scheduled run executes, as vault-relative paths. A replay must never
+# bring a mirror commit's version of these home: git plumbing writes them straight to the working tree,
+# under no run sandbox and no file/shell gate, so an Agnes-side commit could otherwise replace the
+# runner, helper, hook or config the next scheduled run executes. These are the mirror-reachable subset
+# of hook_paths.protected_specs (the one list the OS sandbox and the gates already share), sourced from
+# the same RUNNER_FILES / installed_scripts() / AGENT_DIRS so the three never drift. Compared folded,
+# because a Mac's case-insensitive disk makes `Run-Scout.sh` the same file as `run-scout.sh`. The laptop
+# keeps and re-pushes its own copy; bootstrap regenerates these per machine, so they never need to travel.
+_EXEC_CONTROL_RELS = frozenset(
+    _folded(rel)
+    for rel in (
+        *RUNNER_FILES,
+        *installed_scripts(),
+        "scout-config.yaml",
+        "connectors.custom.yaml",
+        "connector-probes.local.yaml",
+        ".gitattributes",
+        ".gitmodules",
+    )
+)
+_EXEC_CONTROL_PREFIXES = tuple(f"{_folded(d)}/" for d in ("scripts", "hooks", *AGENT_DIRS))
+# The folders those files are in. A mirror commit's own entry at one of these paths is a link or a file in the folder's
+# place: a link to a folder of ordinary notes would swap in everything the rules above keep out. The two hidden ones
+# hold files a session or the scheduler reads.
+_EXEC_CONTROL_FOLDERS = frozenset(
+    str(folder)
+    for rel in (
+        *_EXEC_CONTROL_RELS,
+        *(f"{prefix}x" for prefix in _EXEC_CONTROL_PREFIXES),
+        ".claude/x",
+        ".scout-state/x",
+    )
+    for folder in PurePosixPath(rel).parents
+    if str(folder) != "."
+)
+
+
+def _controls_execution(rel: str) -> bool:
+    """True when ``rel`` is a file a replay must not apply because it steers what a run runs."""
+    f = _folded(rel)
+    return f in _EXEC_CONTROL_RELS or f in _EXEC_CONTROL_FOLDERS or f.startswith(_EXEC_CONTROL_PREFIXES)
+
+
 @lru_cache(maxsize=1 << 16)
 def _named(globs: tuple[str, ...], rel: str) -> bool:
-    """Whether a Local-Only glob takes in ``rel``: as the label reads it (:func:`covers`), or in the host's form.
+    """Whether a Local-Only entry takes in ``rel``: as the label reads it (:func:`covers`), the same in the host's
+    folding (:func:`fold`), or as the host's own list would (:func:`host_entry`), on that list or not.
 
     Cached: a sync asks twice about every file of every mirror commit it builds."""
     folded_path = _folded(rel)
-    return any(covers(g, rel) or glob_match(_folded(g), folded_path) for g in globs)
+    return any(
+        covers(g, rel)
+        or ((folded_glob := _folded(g), folded_path) != (g, rel) and covers(folded_glob, folded_path))
+        or ((entry := host_entry(g)) is not None and _host_matches(folded_path, entry))
+        for g in globs
+    )
 
 
 def _host_matches(folded_path: str, entry: str) -> bool:
@@ -349,6 +399,11 @@ class LocalOnlyRules:
     ``sync_only`` holds one tuple per allowlist in force: the owner's pinned list,
     the live config's and a mirrored commit's own. A path must be on all of them.
     Empty means no allowlist; a list inside it that is empty allows nothing.
+
+    ``globs`` is every Local-Only entry of the policies. ``host_entries`` is the
+    host's own list: a policy's entry is on it only when it is in scope
+    (:meth:`entry_in_scope`) and has a host form (:func:`host_entry`), so what the
+    policies keep home never depends on it.
     """
 
     globs: tuple[str, ...]
@@ -399,9 +454,11 @@ class LocalOnlyRules:
 
         True when, for every allowlist, the entry is on it, or the folder it names
         outright is allowed, or the folder an allowlist entry names outright falls
-        under it. So ``**/name/**`` or ``other/*`` beside ``notes/**`` is False:
-        dropping an entry here can't send more, because the laptop still enforces
-        all of them, and it is the only way to be sure the name stays home.
+        under it. So ``**/name/**`` or ``other/*`` beside ``notes/**`` is False,
+        and so is ``notes/health`` beside ``**/*.md``, which names no folder. This
+        decides only what the server is told. :meth:`local_only` enforces every
+        Local-Only entry of the policies, in scope or not and whether or not it has
+        a host form, so dropping one here sends no more, and its name stays home.
         """
         e = as_written(entry)
         root = _literal_root(e)
@@ -422,6 +479,10 @@ class LocalOnlyRules:
         """``entries`` the server may be told about: all of them unless an allowlist is on."""
         return [e for e in entries if not self.sync_only or self.entry_in_scope(e)]
 
+    def owner_keeps(self, rel: str) -> bool:
+        """The part of :meth:`local_only` that comes from the Local-Only Paths themselves, in either form."""
+        return _named(self.globs, rel) or any(_host_matches(_folded(rel), e) for e in self.host_entries)
+
     def local_only(self, rel: str) -> bool:
         """True when ``rel`` must never leave the laptop."""
         f = fold(rel)
@@ -429,9 +490,7 @@ class LocalOnlyRules:
             return True  # only the generated file may carry that name; a lookalike would carry laptop content
         if self.outside_sync_only(rel):
             return True
-        if _named(self.globs, rel):
-            return True
-        if any(_host_matches(f, e) for e in self.host_entries):
+        if self.owner_keeps(rel):
             return True
         if rel in HOST_SYNCED_STATE or any(glob_match(g, rel) for g in self.sync_allow):  # only as spelled
             return False
@@ -477,8 +536,9 @@ def git(
     input: str | bytes | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
+    # A repository inside the vault isn't entered: a status or a diff there would run what its own config names.
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=false", *args],
+        ["git", "-c", "core.quotepath=false", "-c", "diff.ignoreSubmodules=dirty", *args],
         cwd=vault,
         env=_git_env(env),
         input=input.encode("utf-8") if isinstance(input, str) else input,
@@ -1304,14 +1364,47 @@ def trading_candidates(vault: Path, rules: LocalOnlyRules) -> list[str]:
 def trading_gate(vault: Path, rules: LocalOnlyRules, confirmed: Iterable[str]) -> None:
     pending = [p for p in trading_candidates(vault, rules) if p not in set(confirmed)]
     if pending:
-        listed = "\n".join(f"  {p}" for p in pending)
-        raise RepoSyncError(
-            "trading_paths_unconfirmed",
-            "refused: these look like trading or brokerage data and would sync to Agnes:\n"
-            f"{listed}\n"
-            "Keep each on this computer (scoutctl bootstrap privacy-migrate --local-only '<path>', or "
-            "'<folder>/**' for a folder), or sync it anyway with --confirm-sync '<path>' as listed",
-        )
+        _refuse_trading(pending)
+
+
+def committed_trading_path(rel: str) -> str | None:
+    """What :func:`trading_candidates` would list for a committed file at ``rel``: the file itself at the vault's root,
+    or its folder's glob. None when it doesn't look like trading or brokerage data."""
+    from scout.scripts.privacy_migrate import trading_folder_of
+
+    if "/" not in rel:
+        return rel if _trading_name(rel) else None
+    folder = trading_folder_of(rel)
+    return None if folder is None else f"{folder}/**"
+
+
+def committed_trading_gate(vault: Path, base: str, commits: Sequence[str], confirmed: Iterable[str]) -> None:
+    """:func:`trading_gate` for what mirror ``commits`` (in order, the first on ``base``) add.
+
+    That one looks at the files on disk. A file committed and since removed is on no disk, and its commit would
+    still carry it up. ``confirmed`` is compared folded: it can hold the disk's spelling of a folder, and a Mac's
+    disk can differ from git in case or Unicode form."""
+    pending: set[str] = set()
+    parent = base
+    for commit in commits:
+        for ch in mirror_changes(vault, parent, commit):
+            if ch.old is None and ch.new is not None and (ask := committed_trading_path(ch.path)):
+                pending.add(ask)
+        parent = commit
+    settled = {fold(p) for p in confirmed}
+    if unconfirmed := sorted(p for p in pending if fold(p) not in settled):
+        _refuse_trading(unconfirmed)
+
+
+def _refuse_trading(pending: Sequence[str]) -> None:
+    listed = "\n".join(f"  {p}" for p in pending)
+    raise RepoSyncError(
+        "trading_paths_unconfirmed",
+        "refused: these look like trading or brokerage data and would sync to Agnes:\n"
+        f"{listed}\n"
+        "Keep each on this computer (scoutctl bootstrap privacy-migrate --local-only '<path>', or "
+        "'<folder>/**' for a folder), or sync it anyway with --confirm-sync '<path>' as listed",
+    )
 
 
 def headless_gate(env: Mapping[str, str], what: str) -> None:
@@ -1446,6 +1539,20 @@ def _host_entries_for(policy: Policy, rules: LocalOnlyRules) -> list[str]:
     return rules.in_scope_entries(e for e in (host_entry(g) for g in policy.local_only) if e is not None)
 
 
+def kept_home_in_copy(policy: Policy, rels: Iterable[str], *, pinned: Sequence[str] | None) -> tuple[int, str]:
+    """For a copy of the vault, such as a clone of the one on Agnes: how many of its files the next sync takes out
+    because ``policy`` names them Local-Only, and one folder the owner named that holds one (or "").
+
+    The plumbing Scout keeps home on its own doesn't count, nor does what an allowlist leaves out.
+    """
+    entries = _host_entries_for(policy, LocalOnlyRules.build([policy], (), pinned=pinned))
+    rules = LocalOnlyRules.build([policy], entries, pinned=pinned)
+    found = [rel for rel in rels if rel != POLICY_PATH and rules.owner_keeps(rel)]
+    named = [entry.rstrip("/") for entry in map(host_entry, policy.local_only) if entry is not None]
+    # Below it, not equal to it: an entry for one file would give away its name.
+    return len(found), next((f for f in named if any(_folded(rel).startswith(f"{_folded(f)}/") for rel in found)), "")
+
+
 def _sync_only_mismatch(pinned: Sequence[str], policy: Policy) -> str | None:
     """What to tell the owner when ``scout-config.yaml``'s list isn't the pinned one, or None when it is."""
     if policy.sync_only is None:
@@ -1537,6 +1644,8 @@ def link(
             notes.append(SYNC_ONLY_HISTORY_NOTE)
     snapshot = _commit_tree(vault, tree, [existing] if existing else [], message, meta.env())
     check_mirror_commits(vault, rules, [snapshot])
+    empty = git(vault, "hash-object", "-t", "tree", "--stdin", input="").stdout.strip()
+    committed_trading_gate(vault, empty, [snapshot], confirm_sync)
     from scout import repo_lease
 
     with repo_lease.for_push(vault, host) as lease:
@@ -1647,8 +1756,13 @@ def replay_one(
     for ch in mirror_changes(vault, parent, rev):
         if ch.path == POLICY_PATH:
             continue
-        if rules.refused(ch.path):
-            if skipped is not None and ch.new is not None and rules.outside_sync_only(ch.path):
+        if rules.refused(ch.path) or _controls_execution(ch.path):
+            # Keep the laptop's own copy; if the mirror still has a version, the push reconciles it.
+            if (
+                skipped is not None
+                and ch.new is not None
+                and (rules.outside_sync_only(ch.path) or _controls_execution(ch.path))
+            ):
                 skipped.append({"path": ch.path, "mirror_commit": rev})
             continue
         ours = _blob_at(vault, head, ch.path)
@@ -1892,6 +2006,7 @@ def _sync_under_lease(
 
     if pushes:
         check_mirror_commits(vault, rules, [m for _, m in pushes])
+        committed_trading_gate(vault, state.last_mirror, [m for _, m in pushes], confirmed)
         result.dropped = _dropped_from_head(vault, rules, state, pushes[-1][1])
         if result.dropped:
             result.notes.append(_dropped_note(result.dropped))

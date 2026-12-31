@@ -200,6 +200,39 @@ def test_a_profile_python_cannot_start_under_is_not_used(world: World) -> None:
     assert reason is not None and "didn't start" in reason
 
 
+def test_the_broker_never_enters_a_repository_inside_the_vault(world: World) -> None:
+    """Its git runs outside the sandbox, so it never goes where a run could have named a program: here a ``.git`` file
+    and the plain folder it names. The last step shows that this git does run the program when it goes in."""
+    repo, plain = world.vault / "notes" / "r", world.vault / "notes" / "plain"
+    ran, program = world.root / "ran", world.vault / "notes" / "program.sh"
+    program.write_text(f'#!/bin/sh\ntouch "{ran}"\n')
+    program.chmod(0o755)
+    world.git("init", "-q", f"--separate-git-dir={plain}", str(repo))
+    (repo / "x.md").write_text("x\n")
+    world.git("-C", str(repo), "add", "x.md")
+    world.git("-C", str(repo), "commit", "-qm", "x")
+    sha = world.git("-C", str(repo), "rev-parse", "HEAD").strip()
+    with (plain / "config").open("a") as f:
+        f.write(f'[core]\n\tfsmonitor = "{program}"\n')
+    ran.unlink(missing_ok=True)
+    head = world.git("rev-parse", "HEAD")
+
+    def refused() -> None:
+        for path in ("notes/r", "notes/r/x.md", "notes"):
+            res = world.sh(f'scripts/git-safe-commit.sh "notes: x" {path}')
+            assert res.returncode == broker.EXIT_REFUSED, (path, res.stderr)
+        assert world.git("rev-parse", "HEAD") == head and not ran.exists()
+
+    refused()
+    world.git("update-index", "--add", "--cacheinfo", f"160000,{sha},notes/r")
+    refused()
+    res = world.sh('echo new > notes/new.md && scripts/git-safe-commit.sh "notes: new" notes/new.md')
+    assert res.returncode == 0, res.stderr
+    assert not ran.exists()
+    world.git("add", "notes/r")
+    assert ran.exists()
+
+
 # -- secrets and the broker's folder -------------------------------------------------------------------------------
 
 

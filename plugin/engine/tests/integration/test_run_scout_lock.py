@@ -21,6 +21,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[3]  # …/scout-plugin
 TEMPLATE = REPO_ROOT / "templates" / "run-scout.sh.tmpl"
 TEMPLATES = REPO_ROOT / "templates"
@@ -285,3 +287,38 @@ def test_dead_holder_stale_lock_still_removed(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert marker.exists(), "a crashed holder's lock must not block the run"
     assert not lock.exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "held_for_s", "takes_over"),
+    [("other-app", 3600, True), ("other-app", 120, False), ("run-research.sh", 3600, False)],
+)
+def test_a_lock_whose_pid_another_program_was_given(
+    tmp_path: Path, name: str, held_for_s: int, takes_over: bool
+) -> None:
+    """A killed run's PID can be given to any program: its lock then looked held for as long as that program ran,
+    and every run was skipped. A program that may be the holder keeps the lock, and none is ever signalled."""
+    scout_dir = tmp_path / "vault"
+    scout_dir.mkdir()
+    script = _render(TEMPLATE, scout_dir)
+    marker = _stub_retry_wrapper(scout_dir)
+    log_dir = scout_dir / ".scout-logs"
+    log_dir.mkdir()
+    stranger = subprocess.Popen(["bash", "-c", f"exec -a {name} sleep 300"])
+    try:
+        lock = log_dir / ".scout-session.lock"
+        lock.write_text(f"{stranger.pid}\n", encoding="utf-8")
+        written = time.time() - held_for_s
+        os.utime(lock, (written, written))
+
+        result = _run(script, max_age_s=3600)
+
+        assert result.returncode == 0, result.stderr
+        assert marker.exists() is takes_over
+        assert stranger.poll() is None
+        assert lock.exists() is not takes_over
+        if takes_over:
+            assert "another program has its PID now" in (log_dir / "failures.log").read_text(encoding="utf-8")
+    finally:
+        stranger.kill()
+        stranger.wait()

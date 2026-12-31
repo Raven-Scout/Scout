@@ -14,12 +14,13 @@ import datetime as _dt
 import fcntl
 import os
 import re
+import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from scout import config, plural
+from scout import config, plural, typed_config
 from scout.errors import LabError
 from scout.lab import paths, writer
 from scout.lab.model import CLOSE_PREFIX, Thread, TimelineEntry
@@ -474,13 +475,13 @@ def timeline_add(
 # --- proposals -------------------------------------------------------------------------
 
 
-# Proposed threads that may await the owner before `lab propose` refuses more (`lab.max_open_proposals`).
-DEFAULT_MAX_OPEN_PROPOSALS = 10
-
-
-def _lab_settings(vault: Path) -> dict[str, Any]:
-    raw = config.load_config(vault).get("lab")
-    return raw if isinstance(raw, dict) else {}
+def max_open_proposals(vault: Path) -> int:
+    """Proposed threads that may await the owner before `lab propose` refuses more (``lab.max_open_proposals``).
+    A value that isn't a whole number of at least 0 is the default, with a line on stderr."""
+    cfg = typed_config.load(vault)
+    for p in cfg.problems_in("lab.max_open_proposals"):
+        print(f"scout-config.yaml: {p.key}: {p.message}", file=sys.stderr)
+    return cfg.get_int("lab.max_open_proposals")
 
 
 def _threads(vault: Path) -> list[Thread]:
@@ -522,7 +523,7 @@ def propose(
     parsed = parse_front_page(slug, page)
     entry = TimelineEntry(when, "proposal", [f"**Proposed:** {question}"])
     timeline_text = writer.prepend_timeline(writer.new_timeline(slug, title, parsed.visibility), entry)
-    limit = int(_lab_settings(vault).get("max_open_proposals", DEFAULT_MAX_OPEN_PROPOSALS))
+    limit = max_open_proposals(vault)
     folder = paths.thread_dir(vault, slug)
     if migration:
         from scout.lab import migration as lab_migration

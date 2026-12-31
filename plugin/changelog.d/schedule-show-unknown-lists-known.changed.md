@@ -1,1 +1,0 @@
-- `scoutctl schedule show` now names the known slots when given an unknown one, like `connectors show` and `trigger show` already do.

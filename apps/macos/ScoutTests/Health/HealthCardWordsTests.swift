@@ -68,7 +68,8 @@ struct HealthCardWordsTests {
         "auth.expired", "auth.login_ending", "auth.token_unreadable", "auth.token_expiring",
         "connectors.unavailable", "connectors.off_by_token", "agent_runtime.signed_out",
         "runs.failing", "runs.failed_today", "runs.hollow_ok", "runs.paused", "runs.recurring", "session.no_progress",
-        "lock.skips", "lease.unavailable", "lane.silent:scout", "lane.dark:research", "config.unreadable",
+        "runs.budget_check_failed", "vault.merge_unfinished",
+        "schedule.unreadable", "lock.skips", "lease.unavailable", "lane.silent:scout", "lane.dark:research", "config.unreadable",
         "gates.probe_unsafe", "gates.not_loaded", "sandbox.failed", "runs.unsandboxed", "runs.broker_unavailable",
         "run.integrity_restored", "run.integrity_unchecked",
         "agent_runtime.denied_calls", "agent_runtime.fallback", "agent_runtime.refused",
@@ -79,7 +80,7 @@ struct HealthCardWordsTests {
         "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
         "delegate.sync_failed", "delegate.sync_stalled",
         "slot.stale:morning-briefing", "slot.never_fired:morning-briefing", "slot.fired_silent:morning-briefing",
-        "scheduler.stalled",
+        "slot.start_failed:morning-briefing", "scheduler.stalled",
     ]
 
     static let fallbackTitles: Set<String> = [

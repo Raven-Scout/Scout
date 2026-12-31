@@ -126,6 +126,12 @@ AGENT_SETTINGS = "agent settings"
 PLUGIN_FOLDERS = "a folder Claude Code loads plugins from"
 ENGINE = "Scout's engine"
 OWNER_STATE = "the owner's Scout settings"
+# The vault's scout-config.yaml. A scheduled run never edits it (the owner's setup and bootstrap write it,
+# outside any run), but it feeds code that runs OUTSIDE the run's sandbox: notify.command is run through
+# ``/bin/sh -c`` by ``scoutctl health notify`` (run-outcome.sh, the heartbeat, self-update), and
+# instance.name / connectors.inputs.* are substituted into the runner scripts that bootstrap regenerates. So a run
+# that could write it could run anything the owner can, defeating the write sandbox. Protected like schedule.yaml.
+VAULT_CONFIG = "Scout's config"
 RUNNER_SCRIPTS = "Scout's runner scripts"
 STARTUP = "startup files"
 # The vault copies of the scripts the plugin installs (its templates/ .py files) and bootstrap's record of what it
@@ -957,6 +963,12 @@ def protected_specs(
             add(vault / ".claude" / name, AGENT_SETTINGS, tree=True)
         for name in AGENT_DIRS:
             add(vault / name, AGENT_SETTINGS, tree=True)
+        add(vault / "scout-config.yaml", VAULT_CONFIG, tree=False)
+        # The connector config feeds a shell: a bash probe's `command` is run with shell=True
+        # (scout.scripts.connector_detect.run_bash_probe) the next time the owner runs `connectors detect`,
+        # `connectors add` or setup — outside any run, as the owner. A run never edits either file.
+        for rel in ("connectors.custom.yaml", "connector-probes.local.yaml"):
+            add(vault / rel, VAULT_CONFIG, tree=False)
         for rel in RUNNER_FILES:
             add(vault / rel, RUNNER_SCRIPTS, tree=False)
         for rel in installed_scripts():

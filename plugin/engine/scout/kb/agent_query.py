@@ -33,7 +33,7 @@ it can't see).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,11 +42,11 @@ import yaml
 
 from scout.kb.delta import DELEGATE_SUBJECT as DELTA_DELEGATE_SUBJECT
 from scout.kb.frontmatter import frontmatter_block
-from scout.kb.privacy import Label, load_frontmatter_yaml, load_policy
+from scout.kb.privacy import Label, Policy, load_frontmatter_yaml, load_policy
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id, resolve_reader
 
 if TYPE_CHECKING:
-    from scout.kb.listing import ListingCache
+    from scout.kb.listing import Listing, ListingCache
 
 SCHEMA_VERSION = 1
 
@@ -81,6 +81,8 @@ _DEMOTED = ("/archive/", "/archived/", "knowledge-base/session-log/", "knowledge
 _DAILY_LISTS = "action-items/"
 
 MAX_TERMS = 8
+# The word index weighs each word by how rare it is, so a whole question can go in: its small words cost nothing.
+MAX_INDEX_TERMS = 24
 MAX_LIMIT = 50
 SNIPPETS_PER_HIT = 3
 SNIPPET_WIDTH = 240
@@ -365,16 +367,23 @@ def info(vault: Path, reader: str, agent: str) -> QueryResult:
     )
 
 
-def _terms(text: str) -> list[str]:
+def _terms(text: str, most: int = MAX_TERMS) -> list[str]:
     words = [w.lower() for w in re.findall(r"[^\W_]+(?:[-'][^\W_]+)*", text)]
     long = [w for w in words if len(w) >= 2] or words
-    return list(dict.fromkeys(long))[:MAX_TERMS]
+    return list(dict.fromkeys(long))[:most]
 
 
 def _folder_weight(rel: str) -> float:
     if any(d in rel for d in _DEMOTED) or rel.startswith(_DAILY_LISTS):
         return -2.0
     return next((w for prefix, w in _FOLDER_WEIGHT if rel.startswith(prefix)), 0.0)
+
+
+def _folder_share(rel: str) -> float:
+    """What a note's folder multiplies its score by, from the word index: up to 1.3, and 0.6 for a daily list, a log
+    or an archive."""
+    weight = _folder_weight(rel)
+    return 1 + weight * (0.1 if weight > 0 else 0.2)
 
 
 def _search_order(rel: str) -> tuple[float, str]:
@@ -393,28 +402,59 @@ def _clip(line: str, terms: Sequence[str]) -> str:
     return ("…" if start else "") + line[start : start + SNIPPET_WIDTH] + "…"
 
 
-def _kept_files(
-    listings: ListingCache | None, vault: Path, reader: str, scope: str, deadline: float | None
-) -> tuple[list[tuple[str, Label]], float] | None:
-    """``scope``'s files and how old their listing is, from a server's kept listings. None when the search lists the
-    vault itself: no server, or a reader that isn't the owner's own agent (one that may not see every note is only
-    ever answered from labels made for that call)."""
-    if listings is None:
-        return None
-    from scout.kb.listing import StillListing
-
-    policy = load_policy(vault)
+def _own_agent(policy: Policy, reader: str) -> bool:
+    """Whether ``reader`` is the owner's own agent: the one a kept listing and the word index are for. Any other agent
+    may not see every note, and is only ever answered from labels and notes read for that call."""
     rule = policy.delegate(reader)
-    if rule is None or not rule.owner:
-        return None
-    try:
-        return listings.files(vault, reader, policy, SCOPES[scope], deadline)
-    except StillListing as e:
-        raise QueryError(
-            "timed_out",
-            "Scout is still listing the vault's notes, and goes on with that meanwhile; ask again in a minute",
-            2,
-        ) from e
+    return rule is not None and rule.owner
+
+
+def _listing(
+    listings: ListingCache | None, vault: Path, policy: Policy, scope: str, deadline: float | None
+) -> tuple[Listing, bool]:
+    """``(listing, whether a server keeps it)`` for the owner's own agent: the newest a server has time for, else one
+    made for this call."""
+    import os
+    import time
+
+    from scout.kb.listing import Listing, StillListing
+    from scout.kb.read import all_labels, policy_hash
+
+    if listings is not None:
+        try:
+            kept = listings.newest(vault, policy, deadline)
+        except StillListing as e:
+            raise QueryError(
+                "timed_out",
+                "Scout is still listing the vault's notes, and goes on with that meanwhile; ask again in a minute",
+                2,
+            ) from e
+        if kept is not None:
+            return kept, True
+    stats: dict[str, os.stat_result] = {}
+    at = time.time()
+    labels = all_labels(vault.resolve(), policy, (*SCOPES["all"], *SCOPES[scope]), stats=stats)
+    return Listing(labels, policy_hash(policy), at, stats), False
+
+
+@dataclass
+class _Ranked:
+    """What a search matched, before any of it is read to be shown: best first, whichever way it was found."""
+
+    terms: list[str]
+    paths: list[str]
+    show: Callable[[str, str], dict[str, Any] | None]  # (path, the note as it is now) -> its score, terms and lines
+    searched: int
+    files: int
+
+
+def _ran_out() -> QueryError:
+    return QueryError(
+        "timed_out",
+        "Scout ran out of time listing the vault or reading its first notes (this computer may be busy); "
+        "ask again in a minute",
+        2,
+    )
 
 
 def search(
@@ -427,57 +467,167 @@ def search(
     deadline: float | None = None,
     listings: ListingCache | None = None,
 ) -> QueryResult:
-    """The notes that best match ``text``'s words, best first: a lexical rank over the reader's
-    visible notes (distinct words matched first, then words in the path and title, then the folder,
-    then how often), each with up to three matching lines.
+    """The notes that best match ``text``'s words, best first, each with up to three matching lines.
 
-    With ``deadline`` (a :func:`time.monotonic` value) the scan stops when it passes and ranks what
-    it found: ``partial`` is then true, and ``searched_notes`` says how many of ``notes_in_scope``
-    it looked at (canonical notes first, so those are the ones it covered). A scan the deadline stopped
-    before it read one note is ``QueryError`` ``timed_out`` (2), never an empty answer.
+    The owner's own agent is answered from the word index (:mod:`scout.kb.word_index`, which says how it ranks).
+    Any other agent, and any search the index can't answer, by a scan of the reader's visible notes, ranked by
+    distinct words matched first, then words in the path, then the folder, then how often.
+
+    With ``deadline`` (a :func:`time.monotonic` value) the search stops reading notes when it passes and ranks what
+    it has: ``partial`` is then true, and ``searched_notes`` says how many of ``notes_in_scope``
+    it covers (canonical notes first). A search the deadline stopped
+    before it covered one note is ``QueryError`` ``timed_out`` (2), never an empty answer.
 
     With ``listings`` (a server's :class:`~scout.kb.listing.ListingCache`) the owner's own agent searches the files of
     the newest listing there is time for, and ``listing_age_s`` says how old it is: a note added since isn't found.
-    Every note returned is read and labelled again first, whatever the listing said."""
+    Every note returned is read and labelled again first, whatever the listing or the index said."""
     from scout.kb import timing
-    from scout.kb.read import search_within
 
     if scope not in SCOPES:
         raise QueryError("bad_scope", f"--in takes one of: {', '.join(SCOPES)}", 2)
     if not 1 <= limit <= MAX_LIMIT:
         raise QueryError("bad_limit", f"--limit takes 1 to {MAX_LIMIT}", 2)
-    terms = _terms(text)
-    if not terms:
+    if not _terms(text):
         raise QueryError("bad_query", "the search has no words in it", 2)
     vault = _served(vault, reader)
-    pattern = "|".join(re.escape(t) for t in terms)
-    kept = _kept_files(listings, vault, reader, scope, deadline)
+    policy = load_policy(vault)
+    listing, kept, ranked = None, False, None
+    if _own_agent(policy, reader):
+        listing, kept = _listing(listings, vault, policy, scope, deadline)
+        ranked = _from_index(vault, reader, policy, listing, text, scope, deadline, listings if kept else None)
+    if ranked is None:
+        files = None if listing is None else listing.files(reader, policy, SCOPES[scope])
+        ranked = _from_scan(vault, reader, text, scope, deadline, files)
+
+    results = []
+    labels: list[Mapping[str, Any]] = []
+    with timing.phase("read"):
+        read = [(rel, *_read_shown(vault, reader, rel)) for rel in ranked.paths[:limit]]
+    for rel, label, body in read:
+        if label is None:  # changed under us since the search: leave it out
+            continue
+        shown = ranked.show(rel, body)
+        if shown is None:
+            continue
+        results.append({**_note_row(rel, label, body), **shown})
+        labels.append(label.to_json())
+    complete = ranked.searched >= ranked.files
+    return QueryResult(
+        results=results,
+        extra={
+            "query": {"text": text, "terms": ranked.terms, "scope": scope, "limit": limit},
+            "truncated": len(ranked.paths) > limit or not complete,
+            "total_matching_notes": len(ranked.paths),
+            "partial": not complete,
+            "searched_notes": ranked.searched,
+            "notes_in_scope": ranked.files,
+            **({"listing_age_s": round(listing.age)} if listing is not None and kept else {}),
+        },
+        labels=labels,
+        code=0 if results else 1,
+    )
+
+
+def _from_index(
+    vault: Path,
+    reader: str,
+    policy: Policy,
+    listing: Listing,
+    text: str,
+    scope: str,
+    deadline: float | None,
+    server: ListingCache | None,
+) -> _Ranked | None:
+    """The search by the word index, for the owner's own agent; None when the index can't answer. A ``server`` goes on
+    indexing what this search had no time for, or no need of (the notes outside its scope)."""
+    from scout.kb import word_index
+    from scout.kb.note_index import stat_key
+
+    terms = _terms(text, MAX_INDEX_TERMS)
+    files = listing.files(reader, policy, SCOPES[scope])
+    if not files:
+        return _Ranked(terms, [], lambda _rel, _body: None, 0, 0)
+    scoped = [rel for rel, _label in files]
+    every = [*listing.files(reader, policy, SCOPES["all"]), *files]
+    notes = word_index.Notes.listed(vault, reader, policy, every, listing.stats, _search_order)
+    found = word_index.search(notes, text, terms, scoped, _folder_share, deadline)
+    if found is None:
+        return None
+    if server is not None and not found.all_current:
+        word_index.catch_up_later(notes, server.log)
+    if not found.covered:
+        raise _ran_out()
+    hits = {hit.path: hit for hit in found.hits}
+
+    def show(rel: str, body: str) -> dict[str, Any] | None:
+        matched, lines = _matching_lines(body, rel, terms)
+        if not matched:  # it changed since it was indexed, or the index folds a letter this search doesn't
+            try:
+                if stat_key((vault / rel).lstat()) != notes.keys[rel]:
+                    return None
+            except OSError:
+                return None
+        return {"score": hits[rel].score, "matched_terms": matched, "snippets": lines}
+
+    return _Ranked(terms, list(hits), show, found.covered, len(files))
+
+
+def _matching_lines(text: str, rel: str, terms: Sequence[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """``(terms in the note or its path, its best lines)``: the lines with the most, and the longest, of the terms;
+    body lines before frontmatter, whole words before parts of one, then the earliest."""
+    from scout.kb.word_index import fold, start_of
+
+    folded = {t: start_of(fold(t)) for t in terms}
+    whole = {t: re.compile(rf"(?<![^\W_]){re.escape(fold(t))}(?![^\W_])") for t in terms}
+    path = fold(rel)
+    matched = {t for t, f in folded.items() if f in path}
+    start = _body_start(text)
+    scored = []
+    for n, line in enumerate(text.split("\n"), 1):
+        low = fold(line)
+        here = [t for t, f in folded.items() if f in low]
+        if not here:
+            continue
+        matched.update(here)
+        value = sum(len(t) * (2 if whole[t].search(low) else 1) for t in here)
+        scored.append((n < start, -value, n, line))
+    best = sorted(scored)[:SNIPPETS_PER_HIT]
+    return sorted(matched), [
+        {"line": n, "text": _clip(line, terms)} for _front, _value, n, line in sorted(best, key=lambda s: s[2])
+    ]
+
+
+def _from_scan(
+    vault: Path,
+    reader: str,
+    text: str,
+    scope: str,
+    deadline: float | None,
+    files: Sequence[tuple[str, Label]] | None,
+) -> _Ranked:
+    """The search by reading every note in scope that ``reader`` may see (``files``, when the caller has them)."""
+    from scout.kb.read import search_within
+
+    terms = _terms(text)
     run = search_within(
         vault,
         reader,
-        pattern,
+        "|".join(re.escape(t) for t in terms),
         SCOPES[scope],
         ignore_case=True,
         deadline=deadline,
         first=_search_order,
-        files=None if kept is None else kept[0],
+        files=files,
     )
     if run.files and not run.searched:  # the time went on the listing or the first notes: not "nothing found"
-        raise QueryError(
-            "timed_out",
-            "Scout ran out of time listing the vault or reading its first notes (this computer may be busy); "
-            "ask again in a minute",
-            2,
-        )
-    hits = run.matches
+        raise _ran_out()
 
     by_file: dict[str, dict[str, Any]] = {}
-    for m in hits:
-        row = by_file.setdefault(m.path, {"label": m.label, "count": 0, "terms": set(), "lines": []})
+    for m in run.matches:
+        row = by_file.setdefault(m.path, {"count": 0, "terms": set(), "lines": []})
         low = m.text.lower()
-        found = {t for t in terms if t in low}
         row["count"] += 1
-        row["terms"] |= found
+        row["terms"] |= {t for t in terms if t in low}
         if len(row["lines"]) < 4 * SNIPPETS_PER_HIT:
             row["lines"].append({"line": m.line, "text": _clip(m.text, terms)})
 
@@ -486,41 +636,18 @@ def search(
         in_path = sum(1 for t in terms if t in path_low)
         return len(row["terms"]) * 10 + in_path * 4 + _folder_weight(rel) + min(row["count"], 20) / 10
 
-    ranked = sorted(by_file.items(), key=lambda kv: (-score(*kv), kv[0]))
-    shown = ranked[:limit]
-    results = []
-    labels: list[Mapping[str, Any]] = []
-    with timing.phase("read"):
-        rows = [(rel, row, *_read_shown(vault, reader, rel)) for rel, row in shown]
-    for rel, row, label, body in rows:
-        if label is None:  # changed under us since the search: leave it out
-            continue
-        note = _note_row(rel, label, body)
+    def show(rel: str, body: str) -> dict[str, Any]:
+        row = by_file[rel]
         start = _body_start(body)  # body lines first: a frontmatter line says less than a sentence does
         snippets = sorted(row["lines"], key=lambda s: (s["line"] < start, s["line"]))[:SNIPPETS_PER_HIT]
-        results.append(
-            {
-                **note,
-                "score": round(score(rel, row), 2),
-                "matched_terms": sorted(row["terms"]),
-                "snippets": sorted(snippets, key=lambda s: s["line"]),
-            }
-        )
-        labels.append(label.to_json())
-    return QueryResult(
-        results=results,
-        extra={
-            "query": {"text": text, "terms": terms, "scope": scope, "limit": limit},
-            "truncated": len(ranked) > limit or not run.complete,
-            "total_matching_notes": len(ranked),
-            "partial": not run.complete,
-            "searched_notes": run.searched,
-            "notes_in_scope": run.files,
-            **({} if kept is None else {"listing_age_s": round(kept[1])}),
-        },
-        labels=labels,
-        code=0 if results else 1,
-    )
+        return {
+            "score": round(score(rel, row), 2),
+            "matched_terms": sorted(row["terms"]),
+            "snippets": sorted(snippets, key=lambda s: s["line"]),
+        }
+
+    paths = [rel for rel, _row in sorted(by_file.items(), key=lambda kv: (-score(*kv), kv[0]))]
+    return _Ranked(terms, paths, show, run.searched, run.files)
 
 
 def _read_shown(vault: Path, reader: str, rel: str) -> tuple[Label | None, str]:
