@@ -2305,13 +2305,16 @@ def _kb_args(command: str, params: dict[str, object]) -> list[str]:
     return [command, *(f"{k}={params[k]}" for k in sorted(params))]
 
 
-def _scheduled_vault(repo: Path | None) -> tuple[Path | None, str | None]:
+def _scheduled_vault(repo: Path | None, kb_root: str | None = None) -> tuple[Path | None, str | None]:
     """A scheduled run's vault and, when it may not go on, why: ``(vault, refusal)``.
 
-    The vault is ``SCOUT_DATA_DIR``, which every scheduled runner exports, and must hold ``scout-config.yaml``.
-    Never the cwd's repo or a ``--repo`` of the run's choosing: a vault frame built at another folder would
-    judge the write gate, the privacy policy and the audit log there (#826's review). A ``--repo`` that resolves
-    to the same folder is fine. ``vault`` is None when there is no vault to write the refusal's audit line to.
+    The vault is ``SCOUT_DATA_DIR``, which every scheduled runner (and ``delegate init``, in a mirror clone)
+    exports, and must hold ``scout-config.yaml``. Never the cwd's repo, a ``--repo`` or the vault of a
+    ``--kb-root`` of the run's choosing: a vault frame built at a folder above the vault, or outside it, would
+    judge the write gate and the privacy policy there, so a note that is private by its path would be labelled
+    as an ordinary one, and the audit line would leave the vault (#826's review). A ``--repo`` that names the
+    same folder is fine, and so is a ``--kb-root`` inside the vault. ``vault`` is None when there is no vault to
+    write the refusal's audit line to.
     """
     import os
 
@@ -2319,7 +2322,7 @@ def _scheduled_vault(repo: Path | None) -> tuple[Path | None, str | None]:
 
     explicit = os.environ.get("SCOUT_DATA_DIR")
     if not explicit:
-        return None, "a scheduled run edits only the vault in SCOUT_DATA_DIR, and it isn't set"
+        return None, "a scheduled run reads and edits only the vault in SCOUT_DATA_DIR, and it isn't set"
     try:
         vault = paths.resolve_path(explicit)
     except (OSError, RuntimeError):
@@ -2328,11 +2331,18 @@ def _scheduled_vault(repo: Path | None) -> tuple[Path | None, str | None]:
         return None, f"SCOUT_DATA_DIR has no {paths.VAULT_MARKER}: not a Scout vault"
     if repo is not None:
         try:
-            same = _kb_repo(repo).resolve() == vault
+            same = vault in (paths.resolve_path(repo), _kb_repo(repo).resolve())
         except (OSError, RuntimeError):
             same = False
         if not same:
-            return vault, "a scheduled run edits only its own vault (SCOUT_DATA_DIR), not --repo's"
+            return vault, "a scheduled run reads and edits only its own vault (SCOUT_DATA_DIR), not --repo's"
+    if kb_root is not None:
+        try:
+            inside = paths.resolve_path(kb_root).is_relative_to(vault)
+        except (OSError, RuntimeError):
+            inside = False
+        if not inside:
+            return vault, "a scheduled run reads only its own vault (SCOUT_DATA_DIR): --kb-root is outside it"
     return vault, None
 
 
@@ -2343,15 +2353,18 @@ def _kb_run(
     as_json: bool,
     body: Callable[[str, Path], object],
     kb_root: str | None = None,
-    pinned: bool = False,
+    writes: bool = False,
     live: bool = False,
 ) -> None:
     """Resolve the reader and vault, run ``body(reader, vault)`` (a ``scout.kb.read.Output``), print.
 
     Every call writes its audit line (non-owner readers, spec §7.4), failures
     too: a refused ``--reader``, a missing argument, a bad pattern or path
-    (exit 2), a KB error, each with ``paths_returned`` 0. ``pinned``: a
-    scheduled run never chooses the vault (:func:`_scheduled_vault`).
+    (exit 2), a KB error, each with ``paths_returned`` 0. A scheduled run
+    (:func:`scout.kb.reader.is_scheduled`: a run, a delegate, another
+    person's agent) never chooses the vault: it is :func:`_scheduled_vault`'s,
+    and a ``--repo`` or ``--kb-root`` elsewhere is refused (exit 3). ``writes``:
+    the command changes notes, so its refusal's JSON says nothing was written.
 
     A delegate reader's ``body`` runs over its view (what its mirror would hold, :mod:`scout.delegate_view`),
     and is refused (exit 3) when that can't be built, so no kb command serves it the working tree. ``live``
@@ -2371,20 +2384,20 @@ def _kb_run(
     from scout.kb.read import Output, UsageError, audit, graph_vault
     from scout.kb.reader import delegate_id, is_scheduled, resolve_reader
 
-    # A delegate never gets --kb-root's vault lookup: it would stat a path of its choosing.
-    delegate = delegate_id(resolve_reader(None, os.environ)) is not None
-    if pinned and is_scheduled(os.environ):
-        vault, refusal = _scheduled_vault(repo)
+    if is_scheduled(os.environ):
+        # A delegate's --kb-root is load_graph's to refuse (a usage error), wherever it points.
+        delegate = delegate_id(resolve_reader(None, os.environ)) is not None
+        vault, refusal = _scheduled_vault(repo, None if delegate else kb_root)
         if refusal is not None:
             if vault is not None:
                 audit(vault, resolve_reader(None, os.environ), args[0], args, Output(data=None))
             if as_json:
-                print(json.dumps({"refused": refusal, "written": False}, indent=2))
+                print(json.dumps({"refused": refusal, **({"written": False} if writes else {})}, indent=2))
             print(f"refused: {refusal}", file=sys.stderr)
             raise typer.Exit(3)
         assert vault is not None
     else:
-        vault = graph_vault(_kb_repo(repo), None if repo or delegate else kb_root)
+        vault = graph_vault(_kb_repo(repo), None if repo else kb_root)
     try:
         who = resolve_reader(reader, os.environ)
     except typer.BadParameter:
@@ -2618,8 +2631,7 @@ def kb_usage(
         doc = usage_report(vault, who, since=start, now=now, page=rel)
         return Output(data=doc, lines=[*note, *render_text(doc)], labels=doc_labels(doc))
 
-    # pinned: a scheduled run reports on SCOUT_DATA_DIR's vault only, never one it names (#826's rule).
-    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)  # the owner's sessions only
+    _kb_run(args, reader, repo, as_json, body, writes=True, live=True)  # the owner's sessions only
 
 
 @kb_app.command("search")
@@ -2811,7 +2823,7 @@ def kb_edit(
         return cmd_edit(vault, who, load_ops(raw, path), check=check)
 
     # a write: it goes to the vault or is refused (cmd_edit judges the reader), never to a delegate's view
-    _kb_run(args, reader, repo, as_json, body, pinned=True, live=True)
+    _kb_run(args, reader, repo, as_json, body, writes=True, live=True)
 
 
 @kb_app.command("delta")

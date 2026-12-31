@@ -163,7 +163,7 @@ def lines(vault: Path, text: str, surface: str = "slack") -> list[int]:
 
 
 def kb(vault: Path, *args: str, env: dict[str, str] | None = None) -> Result:
-    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env or {})
+    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_DATA_DIR": str(vault), **(env or {})})
 
 
 # --- the allowlist ----------------------------------------------------------------------------
