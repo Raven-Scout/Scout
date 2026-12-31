@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 
+from scout.scripts import bootstrap_lock
 from scout.scripts.bootstrap_lock import (
     LockBusyError,
     acquire_lock,
@@ -302,3 +304,106 @@ def test_release_lock_tolerates_a_lock_that_vanished(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap_lock, "_read_lock_pid", read_then_vanish)
     release_lock(lock)  # must not raise
     assert not lock.exists()
+
+
+@pytest.mark.parametrize(
+    ("found", "held"),
+    [
+        ((60, "/Applications/Other.app/Contents/MacOS/Other"), False),
+        ((60, "/bin/bash /Users/alex/Notes/run-dreaming.sh"), True),
+        ((60, "/Users/alex/Scout/.venv/bin/scoutctl bootstrap upgrade"), True),
+        ((60, "/usr/bin/python3 -m x"), True),
+        ((3500, "/Applications/Other.app/Contents/MacOS/Other"), True),  # it started within the margin
+        (None, True),  # ps can't say
+    ],
+)
+def test_a_pid_given_to_another_program_holds_nothing(tmp_path, monkeypatch, found, held):
+    """A killed holder's PID can be given to any program; the lock then looked held for as long as that one ran."""
+    lock = tmp_path / ".scout-session.lock"
+    lock.write_text(str(os.getpid()))
+    written = time.time() - 3600
+    os.utime(lock, (written, written))
+    monkeypatch.setattr(bootstrap_lock, "_process_age_and_command", lambda _pid: found)
+    assert is_lock_held_by_live_pid(lock) is held
+    if held:
+        with pytest.raises(LockBusyError):
+            acquire_lock(lock)
+    else:
+        acquire_lock(lock)
+        assert time.time() - lock.stat().st_mtime < 60
+
+
+def test_ps_gives_a_process_age_and_command():
+    age, command = bootstrap_lock._process_age_and_command(os.getpid())
+    assert 0 <= age < 86400 and "python" in command.lower()
+    assert bootstrap_lock._process_age_and_command(999999) is None
+
+
+def test_the_runners_judge_a_reused_pid_by_the_same_margin():
+    template = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "scout-lock.sh.tmpl"
+    assert f"LOCK_REUSED_MARGIN_SECS={bootstrap_lock._REUSED_MARGIN_S}\n" in template.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("left", ["", "12\ngarbage"])
+def test_a_lock_that_has_named_no_pid_for_minutes_is_recovered(tmp_path, left):
+    """A power cut or a full disk between the create and the PID write left one, and every run and upgrade waited on
+    it for good."""
+    lock = tmp_path / ".scout-session.lock"
+    lock.write_text(left)
+    with pytest.raises(LockBusyError):
+        acquire_lock(lock)
+    remove_stale_lock(lock)
+    assert lock.read_text() == left, "a fresh one may be a winner about to write its PID"
+
+    written = time.time() - bootstrap_lock._UNREADABLE_ABANDONED_S - 5
+    os.utime(lock, (written, written))
+    acquire_lock(lock)
+    assert lock.read_text() == str(os.getpid())
+
+
+def test_a_fresh_lock_that_replaced_an_abandoned_one_is_left(tmp_path):
+    """Two waiters saw the same abandoned lock; the slower one finds the other's new lock, its PID not written yet."""
+    lock = tmp_path / ".scout-session.lock"
+    lock.write_text("")
+    assert bootstrap_lock._discard_stale_lock(lock, None) is False
+    assert lock.exists()
+
+
+def test_the_runners_judge_a_lock_with_no_pid_by_the_same_age():
+    template = Path(__file__).resolve().parents[3] / "templates" / "scripts" / "scout-lock.sh.tmpl"
+    assert f"LOCK_UNREADABLE_SECS={bootstrap_lock._UNREADABLE_ABANDONED_S}\n" in template.read_text(encoding="utf-8")
+
+
+def test_an_old_lock_that_cannot_be_read_now_is_busy(tmp_path, monkeypatch):
+    """Too many open files, say: the lock may name a live holder."""
+    lock = tmp_path / "lock"
+    lock.write_text(str(os.getppid()))
+    os.utime(lock, (time.time() - 3600,) * 2)
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == lock:
+            raise OSError(24, "Too many open files")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", read_text)
+        with pytest.raises(LockBusyError):
+            acquire_lock(lock)
+    assert lock.read_text() == str(os.getppid())
+
+
+def test_a_lock_taken_over_before_the_pid_was_written_is_not_ours(tmp_path, monkeypatch):
+    """The computer slept between the create and the PID write, and a waiter took the empty lock."""
+    lock = tmp_path / "lock"
+    real = os.fdopen
+
+    def fdopen(fd, *args, **kwargs):
+        lock.unlink()
+        lock.write_text(str(os.getppid()))
+        return real(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", fdopen)
+    with pytest.raises(LockBusyError):
+        acquire_lock(lock)
+    assert lock.read_text() == str(os.getppid())

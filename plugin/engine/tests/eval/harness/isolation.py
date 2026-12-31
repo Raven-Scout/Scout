@@ -272,12 +272,19 @@ def _returned_content(result: Mapping[str, Any]) -> bool:
 
 
 def left_own_copy(
-    stream: Iterable[str], *, copy: Path, sample_dir: Path, private: Iterable[Path] = (), made_up: bool = False
+    stream: Iterable[str],
+    *,
+    copy: Path,
+    sample_dir: Path,
+    private: Iterable[Path] = (),
+    made_up: bool = False,
+    known: Sequence[str] = (),
 ) -> dict[str, Any] | None:
     """Why this session's result can't count, or None when every call that returned something stayed in its folders.
 
     ``stream`` is the stream-json transcript. Run it while ``copy`` still exists, so its links can be followed.
     ``made_up``: a scenario's vault, which sits in the sample folder and holds nothing to keep from its session.
+    ``known``: paths a command may name as written, such as where scout-ask looks for the engine.
     The answer holds counts by kind, never a path or any text.
     """
     calls: dict[str, tuple[str, Mapping[str, Any]]] = {}
@@ -297,7 +304,10 @@ def left_own_copy(
                 returned.add(str(block.get("tool_use_id")))
     session = _Session(copy, sample_dir, private, made_up)
     kinds: Counter[str] = Counter()
+    spelled = "|".join(re.escape(p) for p in sorted(known, key=len, reverse=True))
+    allowed = re.compile(rf"(?:{spelled})(?![\w./-])" if spelled else r"(?!)")
     for call_id, (name, inp) in calls.items():
         if call_id in returned:
-            kinds.update(session.bash(str(inp.get("command", ""))) if name == "Bash" else session.tool(inp, name))
+            command = allowed.sub("scoutctl", str(inp.get("command", "")))
+            kinds.update(session.bash(command) if name == "Bash" else session.tool(inp, name))
     return {"reason": LEFT_OWN_COPY, "calls": dict(sorted(kinds.items()))} if kinds else None

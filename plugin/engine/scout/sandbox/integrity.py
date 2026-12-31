@@ -6,7 +6,8 @@ refs, so a protected file's *committed* content could change without the file be
 unsandboxed checkout would write it. This check judges the result, not the commands that led to it.
 
 The runner calls :func:`snapshot` outside the sandbox before claude starts and keeps the JSON in its own memory (a
-shell variable, never a file the run could rewrite). After claude exits, still outside, :func:`verify` compares the
+shell variable, never a file the run could rewrite; :mod:`scout.sandbox.run_check` saves a copy where no run can write,
+for a run that is cut off before its check). After claude exits, still outside, :func:`verify` compares the
 protected tracked paths in HEAD, in the index and in every branch, tag and stash ref the run created or moved
 against that start state. A branch (or a detached HEAD) that changed gets one new commit putting each changed path
 back the way it was at the start, and the index entries go back too. A tag or the stash that changed is reported,
@@ -99,6 +100,8 @@ class Result:
     # A branch the run changed that another worktree has checked out: reported, never rewritten. ref -> worktree.
     held_by: dict[str, str] = field(default_factory=dict)
     reason: str = ""
+    # What a Linux run left in the note folders and the check moved out (scout.sandbox.linux_names), a line each.
+    names: list[str] = field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -106,6 +109,15 @@ class Result:
 
     def lines(self) -> list[str]:
         """What the runner's log gets: one line per finding, paths but never file content."""
+        return [*self.names, *self._git_lines()]
+
+    def add_names(self, lines: list[str]) -> None:
+        """Findings outside git: a clean result becomes ``restored``, a worse one keeps its status."""
+        self.names += lines
+        if lines and self.status == "clean":
+            self.status = "restored"
+
+    def _git_lines(self) -> list[str]:
         if self.status == "error":
             return [f"integrity check: couldn't run: {self.reason}"]
         out = [
@@ -121,7 +133,7 @@ class Result:
             "commits)"
             for where, paths in sorted(self.foreign.items())
         ]
-        if self.status == "clean":
+        if self.status == "clean" or (self.names and not self.changed):
             done = "protected tracked files unchanged" if not self.foreign else "this run changed no protected file"
             return [*out, f"integrity check: {done}"]
         for where, paths in sorted(self.changed.items()):

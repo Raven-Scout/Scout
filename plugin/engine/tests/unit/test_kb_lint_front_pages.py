@@ -327,12 +327,13 @@ def test_a_code_fence_neither_ends_the_section_nor_counts_as_an_entry(kb_repo) -
 
 
 @pytest.mark.parametrize("limit", [0, -5])
-def test_a_bullet_limit_that_isnt_positive_is_a_bad_setting(kb_repo, limit: int) -> None:
+def test_a_bullet_limit_that_isnt_positive_warns_and_the_default_applies(kb_repo, limit: int) -> None:
     kb_repo.write("scout-config.yaml", f"kb_structure:\n  max_bullet_chars: {limit}\n")
     kb_repo.stage(FRONT, page([LONG]))
     result = lint_staged(kb_repo.root, load_lint_config(kb_repo.root))
-    [config] = [f for f in result.findings if f.check.startswith("page-")]
-    assert config.check == "page-config" and "max_bullet_chars" in config.message
+    found = {f.check: f for f in result.findings if f.check.startswith("page-")}
+    assert "max_bullet_chars" in found["page-config"].message and "using 300" in found["page-config"].message
+    assert "page-bullet" in found and not found["page-config"].blocking
 
 
 def test_a_folder_glob_keeps_glob_matchs_trailing_newline_tolerance(tmp_path: Path) -> None:

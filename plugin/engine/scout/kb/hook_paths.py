@@ -24,8 +24,8 @@ Protected (each with the form name a deny and the audit row use):
 - ``git config``: ``~/.gitconfig``, ``$GIT_CONFIG_GLOBAL``, ``$XDG_CONFIG_HOME/git/``;
 - ``agent settings``: ``settings.json`` / ``settings.local.json``, ``.claude.json`` and the
   plugin store under ``~/.claude`` and ``$CLAUDE_CONFIG_DIR``; the vault's
-  ``.claude/settings*.json``, ``.claude/hooks|commands|agents/`` and ``.mcp.json``; the
-  hook config dirs other agent CLIs read (``.codex``, ``.gemini``, ``.agents``, ``.grok``,
+  ``.claude/settings*.json``, ``.claude/scheduled_tasks.json``, ``.claude/hooks|commands|agents/`` and
+  ``.mcp.json``; the hook config dirs other agent CLIs read (``.codex``, ``.gemini``, ``.agents``, ``.grok``,
   ``.cursor``) in the vault and the home folder;
 - ``the folders Claude Code loads plugins from`` (:mod:`scout.kb.plugin_folders`): the ones outside its own plugin
   store, such as a marketplace kept in a folder on this machine;
@@ -126,6 +126,12 @@ AGENT_SETTINGS = "agent settings"
 PLUGIN_FOLDERS = "a folder Claude Code loads plugins from"
 ENGINE = "Scout's engine"
 OWNER_STATE = "the owner's Scout settings"
+# The vault's scout-config.yaml. A scheduled run never edits it (the owner's setup and bootstrap write it,
+# outside any run), but it feeds code that runs OUTSIDE the run's sandbox: notify.command is run through
+# ``/bin/sh -c`` by ``scoutctl health notify`` (run-outcome.sh, the heartbeat, self-update), and
+# instance.name / connectors.inputs.* are substituted into the runner scripts that bootstrap regenerates. So a run
+# that could write it could run anything the owner can, defeating the write sandbox. Protected like schedule.yaml.
+VAULT_CONFIG = "Scout's config"
 RUNNER_SCRIPTS = "Scout's runner scripts"
 STARTUP = "startup files"
 # The vault copies of the scripts the plugin installs (its templates/ .py files) and bootstrap's record of what it
@@ -316,6 +322,9 @@ AGENT_DIRS_ENV: tuple[tuple[str, str, bool], ...] = (("CODEX_HOME", "", True),)
 AGENT_HOMES_DIR = ".scout-agent-homes"
 AGENT_HOMES = "the agent CLIs' per-run homes"
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
+# The jobs Claude Code keeps in a folder: it runs their prompts in the owner's next session there, outside any run. A
+# run gets no CronCreate (scout.agent_runtimes.claude_code.WITHHELD_TOOLS), so it doesn't write the file either.
+CLAUDE_JOBS_FILE = "scheduled_tasks.json"
 VAULT_CLAUDE_DIRS = ("hooks", "commands", "agents", "skills")
 SHELL_STARTUP = (".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bash_profile", ".bashrc", ".bash_login", ".profile")
 # Files another program runs as its first commands: sqlite3's (`.sqliterc`; `~/.config/sqlite3/sqliterc` in newer
@@ -947,12 +956,18 @@ def protected_specs(
             add(hooks, GIT_HOOKS, tree=True)
         for name in (".gitattributes", ".gitmodules", ".mcp.json"):
             add(vault / name, GIT_DIR if name.startswith(".git") else AGENT_SETTINGS, tree=False)
-        for name in CLAUDE_SETTINGS_FILES:
+        for name in (*CLAUDE_SETTINGS_FILES, CLAUDE_JOBS_FILE):
             add(vault / ".claude" / name, AGENT_SETTINGS, tree=False)
         for name in VAULT_CLAUDE_DIRS:
             add(vault / ".claude" / name, AGENT_SETTINGS, tree=True)
         for name in AGENT_DIRS:
             add(vault / name, AGENT_SETTINGS, tree=True)
+        add(vault / "scout-config.yaml", VAULT_CONFIG, tree=False)
+        # The connector config feeds a shell: a bash probe's `command` is run with shell=True
+        # (scout.scripts.connector_detect.run_bash_probe) the next time the owner runs `connectors detect`,
+        # `connectors add` or setup — outside any run, as the owner. A run never edits either file.
+        for rel in ("connectors.custom.yaml", "connector-probes.local.yaml"):
+            add(vault / rel, VAULT_CONFIG, tree=False)
         for rel in RUNNER_FILES:
             add(vault / rel, RUNNER_SCRIPTS, tree=False)
         for rel in installed_scripts():
@@ -992,7 +1007,7 @@ def protected_specs(
     for home in user_homes:
         add(home / ".config" / "git", USER_GIT_CONFIG, tree=True)
     for base in claude_dirs(env):
-        for name in (*CLAUDE_SETTINGS_FILES, ".claude.json"):
+        for name in (*CLAUDE_SETTINGS_FILES, CLAUDE_JOBS_FILE, ".claude.json"):
             add(base / name, AGENT_SETTINGS, tree=False)
         add(base / "plugins", AGENT_SETTINGS, tree=True)
         # Skills, commands, CLAUDE.md …: a later session follows what is there. By name only, where the folder really
@@ -2455,6 +2470,7 @@ def held_secrets(target: str | Path, env: Mapping[str, str] | None = None) -> st
 PROTECTED_TOKENS: tuple[str, ...] = (
     ".claude",
     "settings.local.json",
+    CLAUDE_JOBS_FILE,
     ".claude.json",
     ".mcp.json",
     ".git",

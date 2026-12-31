@@ -495,14 +495,14 @@ def _stage_a_mega_line(vault: Path) -> None:
 
 
 @pytest.mark.parametrize("body", UNCONSTRUCTIBLE)
-def test_the_size_lint_runs_on_the_defaults(vault: Path, capfd: pytest.CaptureFixture[str], body: str) -> None:
+def test_the_size_lint_runs_on_the_defaults(vault: Path, body: str) -> None:
     _break_config(vault, "kb_lint:\n  mode: block\n" + body + "\n")
     _write(vault, "knowledge-base/topics/misc/plain.md", "# Plain\n\nBody.\n")
     git(vault, "add", "knowledge-base/topics/misc/plain.md")
     out = io.StringIO()
     assert run_hook(vault, env={}, out=out) == 0
     assert "size/diary check failed" not in out.getvalue()
-    assert "ignoring unreadable scout-config.yaml" in capfd.readouterr().err
+    assert "scout-config.yaml could not be used" in out.getvalue()
     assert load_lint_config(vault).mode == "block"
 
 
@@ -629,7 +629,7 @@ def test_run_health_names_the_line_and_not_the_value(tmp_path: Path) -> None:
         pytest.param(b"a: 1\n", None, id="fine"),
         pytest.param(b"", None, id="empty"),
         pytest.param(b"- a\n", "not a mapping", id="not-a-mapping"),
-        pytest.param(b"\xff\xfe\x00", "UnicodeDecodeError", id="binary"),
+        pytest.param(b"\xff\xfe\x00", "ReaderError", id="binary"),
         pytest.param(b"a: [x\n", "ParserError at line 2", id="syntax-error"),
     ],
 )

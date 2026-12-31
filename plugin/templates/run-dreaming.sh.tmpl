@@ -162,6 +162,10 @@ if [ -x "$BUDGET_CHECK" ]; then
         # Why, from the check's `skip_reason:` line, for the skip's ledger row: the scheduler offers the slot
         # again after a limit that lifts by itself, never after a cost cap. An older engine prints none.
         SCOUT_SKIP_REASON="$(sed -n 's/^\[budget-check\] skip_reason: \([a-z_]*\)$/\1/p' <<<"$BUDGET_OUT" | tail -n 1)"
+        # Neither a reason nor the check's closing `window:` line: it crashed or never started, so it decided nothing.
+        # The run is still skipped (nothing runs unchecked), but run health says so and the slot is offered again.
+        [ -n "$SCOUT_SKIP_REASON" ] || grep -q '^\[budget-check\] window: ' <<<"$BUDGET_OUT" ||
+            SCOUT_SKIP_REASON=check_failed
         export SCOUT_SKIP_REASON
         scout_record_skip skipped_budget
         exit 0
@@ -400,7 +404,7 @@ if [ "$AGENT_EXEC" -eq 1 ]; then
         "$LOG_FILE" \
         "$SCOUTCTL_BIN" agent-runtime exec --runtime "$SCOUT_AGENT_RUNTIME" ${AGENT_BIN_ARGS[@]+"${AGENT_BIN_ARGS[@]}"} \
         --model "$SCOUT_MODEL" \
-        --max-budget-usd {{MAX_BUDGET}} \
+        --max-budget-usd "{{MAX_BUDGET}}" \
         --name "$RUN_NAME" \
         -p "$PROMPT" \
         || EXIT_CODE=$?
@@ -411,7 +415,7 @@ else
         "$CLAUDE_BIN" \
         --permission-mode auto \
         --model "$SCOUT_MODEL" \
-        --max-budget-usd {{MAX_BUDGET}} \
+        --max-budget-usd "{{MAX_BUDGET}}" \
         --name "$RUN_NAME" \
         -p "$PROMPT" \
         || EXIT_CODE=$?
@@ -464,7 +468,8 @@ if [ $EXIT_CODE -ne 0 ]; then
     echo "{{INSTANCE_NAME}} Dreaming run FAILED with exit code $EXIT_CODE at $(date)" >> "$LOG_DIR/failures.log"
     RATE_DETECT="$SCOUT_DIR/scripts/rate-limit-detect.sh"
     if [ -x "$RATE_DETECT" ]; then
-        if "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
+        if SCOUT_RUN_NAME="$RUN_NAME" SCOUT_RUN_STARTED="$START_TIME" \
+            "$RATE_DETECT" "$LOG_FILE" --write-tracker --exit-code "$EXIT_CODE" 2>/dev/null; then
             echo "Rate limit detected — logged to usage tracker" >> "$LOG_FILE"
         fi
     fi
@@ -506,10 +511,10 @@ fi
 # older engine), the old fallback row with $0, so a failed run still leaves a row.
 COST_TRACKER="$SCOUT_DIR/scripts/write-session-cost.sh"
 if [ -x "$SCOUTCTL_BIN" ] && scout_step record_cost "$SCOUTCTL_BIN" budget record-run "dreaming" --name "$RUN_NAME" \
-    --started "$START_TIME" --cap {{MAX_BUDGET}} --exit-code "$EXIT_CODE" >> "$LOG_FILE" 2>&1; then
+    --started "$START_TIME" --cap "{{MAX_BUDGET}}" --exit-code "$EXIT_CODE" >> "$LOG_FILE" 2>&1; then
     :
 elif [ -x "$COST_TRACKER" ]; then
-    "$COST_TRACKER" "dreaming" {{MAX_BUDGET}} 0 "$EXIT_CODE" "runner" 2>/dev/null || true
+    "$COST_TRACKER" "dreaming" "{{MAX_BUDGET}}" 0 "$EXIT_CODE" "runner" 2>/dev/null || true
 fi
 
 # Delegate mirrors (#550 V2c): push what this run changed to the owner's agents' mirrors.

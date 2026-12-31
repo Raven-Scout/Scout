@@ -207,6 +207,25 @@ def test_an_unavailable_source_is_reported_not_raised(tmp_path: Path, monkeypatc
     assert "unavailable:" in result.errors[0]["error"]
 
 
+def test_a_mistyped_config_stops_only_the_source_that_reads_it(tmp_path: Path) -> None:
+    (tmp_path / ".scout-state").mkdir()
+    (tmp_path / ".scout-state" / "triggers.yaml").write_text(
+        "schema_version: 1\ntriggers:\n"
+        "  - {id: s, source: slack, match: {type: mention}, action: {kind: notify}, daily_fire_cap: 3}\n"
+        "  - {id: i, source: scout_internal, match: {type: slot.fire_failed}, action: {kind: notify}, "
+        "daily_fire_cap: 3}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "scout-config.yaml").write_text("connectors: slack\n", encoding="utf-8")
+    log_dir = tmp_path / ".scout-logs"
+    log_dir.mkdir()
+    row = {"id": "01HXAAA0000000000000000000", "ts": "2026-05-28T13:59:00.000Z", "kind": "slot.fire_failed"}
+    (log_dir / "schedule-events-2026-05-28.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    result = engine_mod.evaluate(vault=tmp_path, now=NOW, send_telegram=lambda **_kw: None)
+    assert [e["source"] for e in result.errors] == ["slack"]
+    assert [f.trigger_id for f in result.fired] == ["i"]
+
+
 def test_a_source_the_seam_dict_does_not_hold_is_reported(tmp_path: Path) -> None:
     """The `sources` seam is a plain dict; a trigger naming a key it lacks
     raises KeyError, which must surface as a collected error."""

@@ -1,0 +1,1 @@
+- **Run health no longer turns red when a usage limit lifts** (`engine/scout/health.py`). After two runs in a row stopped at Claude usage limits, the moment the last limit lifted, health went red and pushed "The last 2 scheduled runs failed", though the next run was free to start. It now stays a warning until three runs in a row were lost that way.

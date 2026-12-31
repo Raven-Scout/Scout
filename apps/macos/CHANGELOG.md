@@ -5,6 +5,37 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.19.0] - 2026-12-31
+
+### Added
+- **Health has plain words for a budget check that doesn't work** (the engine's new `runs.budget_check_failed` finding).
+- **Health has plain words for a schedule file with a mistake** (the engine's new `schedule.unreadable` finding).
+- **Health has plain words for a schedule that can't start** (the engine's new `slot.start_failed` finding).
+- **Health has plain words for a git merge left unfinished in the vault** (the engine's new `vault.merge_unfinished` finding).
+
+### Changed
+- Two messages that told you to run `/scout-setup` in Claude Code, which has retired, now name the terminal installer and `scoutctl setup`.
+- **Setup's Connectors step can connect your tools.** "Connect your tools…" opens Claude's connector settings in your
+  browser, and Scout looks again when you come back. A tool you haven't connected says "Not connected yet" instead of
+  "Couldn't tell", GitHub and Telegram are listed only once they work on this Mac, and looking again keeps what you ticked.
+- **Setup says what it needs and what it does up front**: a paid Claude plan, and that what Scout reads is sent to Claude
+  through your own account. The spending limits are folded away under "Change limits", without the example daily budget
+  that made Scout skip runs, and the Slack step says where to find your member ID and what happens without it.
+
+### Fixed
+- **A skipped run's card says why its AI tool wasn't used.** Every such card said Scout "couldn't confirm that tool
+  keeps your notes private", whatever the reason. It now says when Scout couldn't reach the model on this Mac, when
+  you haven't agreed to the tool, or when a setting names another model, and keeps the privacy line for when that is
+  the reason. The menu bar and the run lists said "agent not allowed" for all of them; they now say the agent
+  couldn't start, and the menu bar opens Health, where the reason is.
+- **Snoozing an item again can be undone.** The new date replaces the old one, and Undo puts the old one back.
+- **Setup no longer goes on without Apple's developer tools.** It used to finish without them, keep no history of your
+  notes, and still say "Everything checks out". "Check this Mac" now waits for them and notices when they arrive.
+- **Setup refuses a Scout folder inside Documents, Desktop or Downloads**, where macOS can stop the scheduled runs from
+  reading it. A folder Scout already uses there still opens for a repair.
+- **"Run your first briefing now" waits until you're signed in to Claude**, with a Sign in button beside it, instead of
+  saying "Started" for a run that couldn't finish.
+
 ## [0.18.40] - 2026-12-23
 
 ### Fixed

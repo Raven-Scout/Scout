@@ -209,6 +209,27 @@ def test_a_usage_limit_without_a_future_reset_reads_as_before(tmp_path, resets_a
     assert finding.fix.startswith("Run scoutctl bootstrap doctor")
 
 
+@pytest.mark.parametrize(("first", "severity"), [("rate_limited", "yellow"), ("network", "red")])
+def test_two_limits_in_a_row_are_not_red_once_the_last_one_lifted(tmp_path, first, severity):
+    """The budget gate lets the next run start, so there is nothing to repair; any other failure in the streak
+    is still red."""
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=8), code=1, klass=first, resets_at=int((NOW - timedelta(hours=6)).timestamp())),
+            _row(
+                NOW - timedelta(hours=5),
+                code=1,
+                klass="rate_limited",
+                resets_at=int((NOW - timedelta(minutes=10)).timestamp()),
+            ),
+        ],
+    )
+
+    assert _failing(health.evaluate(v, now=NOW)).severity == severity
+
+
 def test_a_reset_on_an_older_row_does_not_speak_for_a_newer_failure(tmp_path):
     v = _vault(tmp_path)
     resets = int((NOW + timedelta(hours=3)).timestamp())
@@ -381,6 +402,27 @@ def test_a_non_string_where_a_code_belongs_reads_as_no_code(tmp_path, field, bad
     (row,) = health.read_outcomes(v)
     assert getattr(row, field) == ("ok" if field == "outcome" else None)
     health.evaluate(v, now=NOW)
+
+
+@pytest.mark.parametrize(
+    ("newest", "red"),
+    [
+        ([], True),
+        ([{"outcome": "skipped_lock"}], True),  # says nothing about the check
+        ([{"outcome": "skipped_budget", "skip_reason": "cost_cap"}], False),  # the check answered
+        ([{}], False),
+    ],
+)
+def test_a_budget_check_that_crashed_is_red_until_it_works(tmp_path, newest, red):
+    v = _vault(tmp_path)
+    crashed = {"outcome": "skipped_budget", "skip_reason": "check_failed"}
+    rows = [{}, crashed, crashed, *newest]
+    _ledger(v, [_row(NOW - timedelta(hours=len(rows) - i), **extra) for i, extra in enumerate(rows)])
+    found = {f.id: f for f in health.evaluate(v, now=NOW).findings}
+    assert ("runs.budget_check_failed" in found) is red
+    if red:
+        finding = found["runs.budget_check_failed"]
+        assert finding.severity == "red" and "The last 2 scheduled runs were skipped" in finding.summary
 
 
 def test_report_to_dict_shape(tmp_path):
@@ -622,3 +664,19 @@ def test_failures_older_than_two_days_do_not_recur(tmp_path):
         ],
     )
     assert health.evaluate(v, now=NOW).severity == "green"
+
+
+def test_three_lifted_limits_in_a_row_are_red(tmp_path):
+    """No run has got through for three tries: that is no pause any more."""
+    v = _vault(tmp_path)
+    rows = [
+        _row(
+            NOW - timedelta(hours=h),
+            code=1,
+            klass="rate_limited",
+            resets_at=int((NOW - timedelta(hours=h - 2)).timestamp()),
+        )
+        for h in (12, 8, 4)
+    ]
+    _ledger(v, rows)
+    assert _failing(health.evaluate(v, now=NOW)).severity == "red"

@@ -57,10 +57,11 @@ each came from, and asks you.
 
 Four words you'll meet on this page:
 
-- **Run:** one short, scheduled Claude Code session on your computer. A weekday has about eight. Each reads what changed
-  in your tools and updates your notes.
+- **Run:** one short Claude Code session that Scout starts on your computer. A weekday has about eight on the schedule,
+  plus a few extra when your budget allows. Each reads what changed in your tools and updates your notes.
 - **Vault:** the folder where Scout keeps those notes and your daily lists, `~/Scout` by default. The notes are plain
-  Markdown files that open in any editor or in Obsidian, and every run is saved as a git commit you can read and undo.
+  Markdown files that open in any editor or in Obsidian, and what each run changes is saved in git, so you can read it and
+  undo it.
 - **Connector:** the link between Claude and one of your tools, such as Gmail. You choose which ones Scout may read.
 - **Agent:** another AI assistant, such as Claude Duet on your phone, that can read the vault if you let it.
 
@@ -114,7 +115,7 @@ existing install as-is and never modifies an install it didn't create. You can [
 | You need | Details |
 |---|---|
 | **Claude Code** | Installed and signed in. Each run is a headless `claude -p` session under your login. The Mac app helps you install it; the terminal install needs it there already. |
-| **A paid Claude plan** | Max is recommended: a weekday is about eight runs. A daily cap, a per-run cap and a five-hour limit keep usage in check. |
+| **A paid Claude plan** | Max is recommended: a weekday is about eight scheduled runs, plus a few extra when your budget allows. Two limits keep usage in check: one on what Scout spends in any five hours, and one on each run. |
 | **The Mac app** | macOS 15.7 or later. |
 | **The engine** | macOS or Linux (the terminal install), with `git`. There's no Windows support. |
 | **Your tools** | Connected to Claude, for example at [claude.ai/settings/connectors](https://claude.ai/settings/connectors). Any subset works. GitHub is read through its own [`gh`](https://cli.github.com) command, signed in. |
@@ -146,9 +147,12 @@ first install, with no installer options, it also runs `try` for you and asks be
 ## Claude Duet: your vault on your phone
 
 Scout writes on your machine. Claude Duet, an always-on agent on the web and your phone, reads what it wrote. From a
-chat you can search the vault, open a note, follow its links and ask what changed since yesterday. Duet can also
-propose an edit, a new fact or a change to an action item. A proposal waits in its inbox and changes nothing until
-you accept it with `scoutctl inbox review`.
+chat you can search the vault, open a note, follow its links and ask what changed since yesterday.
+
+Duet can also suggest changes. A new fact, a document, a note edit or a comment waits until you accept it with
+`scoutctl inbox review`. Four small changes to today's list don't wait: marking an item done, snoozing it, and setting a
+time estimate or a time block. Scout makes those itself, up to a daily limit, and you can undo each one with
+`scoutctl inbox revert`.
 
 This is what Duet gets back when it opens a note. It is real `scoutctl query` output, the same verbs the MCP server
 serves, run against the demo vault that [`docs/demo/build-demo-vault.sh`](docs/demo/build-demo-vault.sh) builds. The
@@ -186,29 +190,31 @@ timeline of what each run did.
 - **You choose what it studies.** Scout proposes threads, a few at a time, and researches only the ones you approve.
   Pause, resume, close or reopen any of them.
 - **Steer it with a comment.** Comment on a whole thread or on one open question, or start a comment with `Q:` to add
-  a question. The next research run handles your comments first and replies to each one with what it did.
+  a question. The next research run starts with your comments and replies to each with what it did. If the run's budget
+  ends first, the rest wait for the next one.
 - **It shows its reasoning.** Each run rewrites the thread's current understanding, moves questions from open to
   answered with the reason, and cites the notes it relied on.
 - **Small experiments, only if you allow them.** Experiments are off until you turn them on. Then Scout can plan a
   small one to settle a question and run it in a sandbox, under a cost cap, hours after it announces it, and you can
-  veto or stop it.
-- **Plain files.** A thread is a folder of Markdown in your vault, and every run is a git commit.
+  veto or stop it. Experiments need a Mac.
+- **Plain files.** A thread is a folder of Markdown in your vault, and every change to it is in git.
 
 <sub>Example thread: *"Which retrieval approach holds up as my notes grow?"*</sub>
 
 ### The Changes tab: every change it makes to itself
 
 When Scout changes its own instructions or scripts, the app's Changes tab gets a card: what changed, why in plain
-words, whether the change is helping, and the diff. **Undo** queues the undo for the next run. Changes to what Scout
-may do on its own wait for your OK there, and one made without it is flagged.
+words, whether the change is helping, and the diff. **Undo** queues the undo for the next evening run. Scout is told to
+wait for your OK, on that tab, before it changes what it may do on its own. If it makes such a change without asking, the
+tab flags it afterwards.
 
 ## Why Scout
 
 | Your work today | What Scout does about it |
 |---|---|
 | **It's scattered.** The thing that matters is half in a Slack thread, half in an email, and the rest in a ticket. | Reads every tool you've connected and puts the pieces together into one list. |
-| **It goes stale.** Notes are out of date a week later; the tracker says "done" while the pull request is still open. | Rechecks through the day, and keeps project pages to a one-screen summary that a nightly pass rebuilds. |
-| **Summaries sound sure.** An AI summary reads the same whether three sources agree or one person said it once. | Cross-checks before it writes. Knowledge-base claims carry a confidence marker (`single-source`, `contradicted`, …). When two sources conflict, Scout records both and puts the question in a review queue for you instead of picking one. |
+| **It goes stale.** Notes are out of date a week later; the tracker says "done" while the pull request is still open. | Rechecks through the day, and keeps project pages to a one-screen summary. A nightly pass tidies one that has grown too long. |
+| **Summaries sound sure.** An AI summary reads the same whether three sources agree or one person said it once. | Cross-checks before it writes. In its notes, a claim that only one source backs, or that two sources dispute, is marked (`single-source`, `contradicted`, …). No marker is meant to say that two or more sources agree. When two sources conflict, Scout records both and puts the question in a review queue for you instead of picking one. |
 
 ## What you get
 
@@ -218,7 +224,7 @@ may do on its own wait for your OK there, and one made without it is flagged.
 
 ### ✅ A list you can trust
 No single tool is taken at its word. A meeting invite is checked against the transcript, a ticket against its pull
-request. Each item links to a note with its sources.
+request. Behind each item is a note that says where it came from.
 
 </td>
 <td width="50%" valign="top">
@@ -232,16 +238,17 @@ cited notes. Open it in any editor or in Obsidian.
 <tr>
 <td valign="top">
 
-### 🔁 Undo anything
-The vault is a git repository and every run is a commit with a readable message, including the changes Scout makes
-to its own instructions. `git revert` any of them.
+### 🔁 Undo what it wrote
+The vault is a git repository. What a run changes is saved with a readable message, including changes to Scout's own
+instructions, and `git revert` takes any of it back. It can't take back a message already sent.
 
 </td>
 <td valign="top">
 
 ### 🌙 It reviews its own day
-Evening "dreaming" runs read your 👍 and 👎, log Scout's mistakes and fix its instructions, then check whether each
-fix held.
+Evening "dreaming" runs read your 👍 and 👎 in Slack, log Scout's mistakes and change its instructions, then watch
+whether each fix held. [Not all of them do](https://raven-scout.github.io/Scout/writing/mistake-log-analysis.html), and
+Scout publishes the figures.
 
 </td>
 </tr>
@@ -249,15 +256,16 @@ fix held.
 <td valign="top">
 
 ### 🖥️ A menu-bar app
-Scout.app shows today's items, what's running and whether anything needs you. It alerts you when runs stop working,
-for example an expired sign-in, and keeps itself and its engine up to date.
+Scout.app shows today's list, what's running and whether anything needs you. It alerts you when runs stop working, for
+example when your sign-in expires. It tells you when an update is ready, and one click updates the app and its engine.
 
 </td>
 <td valign="top">
 
 ### 🎛️ Your model, your budget
-Pick Opus, Sonnet or Haiku for each scheduled run. Set a daily cap and a per-run cap; runs back off after failures and
-pause at your plan's usage limit instead of failing.
+Pick Opus, Sonnet or Haiku for each scheduled run. Set how much Scout may spend in any five hours and on each run. The
+amounts are Scout's own estimates. After a failed run it waits before trying again, and if you reach your plan's limit,
+later runs pause until it resets.
 
 </td>
 </tr>
@@ -298,7 +306,9 @@ The Changes tab lists each change Scout makes to itself, why, whether it's helpi
 ## A day with Scout
 
 These are the default times. You can move them, pick each run's model, or turn runs off, in the app or in
-`~/Scout/.scout-state/schedule.yaml`. If your machine is asleep, missed runs catch up later.
+`~/Scout/.scout-state/schedule.yaml`. Scout can't run while your machine is asleep. When it wakes, Scout catches up on the
+latest run of each kind if it was due in the last few hours (four for a weekday briefing), and skips the rest. It also
+starts a few extra evening-review or research runs when your budget allows.
 
 | When | Run | What it does |
 |---|---|---|
@@ -308,17 +318,18 @@ These are the default times. You can move them, pick each run's model, or turn r
 | 18:30 · 22:00 daily, and 07:00 weekends | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
 
-After each run you can get a short summary as a Slack DM or a Telegram message. Reply 👎 with a one-line fix, and the
-next dreaming run learns from it.
+After each run you can get a short summary as a Slack DM. In Slack, reply 👎 with a one-line fix, and the next dreaming
+run reads it. Telegram works for summaries too, but
+[setting it up](plugin/engine/scout/docs/connectors/telegram-setup.md) needs a terminal.
 
 ## One vault, across your agents and devices
 
 Scout is the engine behind and across your agents: a knowledge graph and query layer above any one agent's memory, not
-another memory store. Scout's scheduled runs keep the vault current on your machine. Your other agents read it, and
-suggest additions that you accept or reject, from whichever device you're on.
+another memory store. Scout's scheduled runs keep the vault current on your machine. Your other agents read it and can
+suggest changes, from whichever device you're on.
 
-**Claude Duet is the first always-on agent to work this way.** From the web or a phone, Duet searches your full vault,
-reads notes, follows their links, asks what changed since yesterday, and proposes edits, all over MCP.
+**Claude Duet is the first always-on agent to work this way.** From the web or a phone, Duet searches the notes you
+let it see, reads them, follows their links, asks what changed since yesterday, and suggests edits, all over MCP.
 
 ```mermaid
 flowchart LR
@@ -334,13 +345,13 @@ flowchart LR
     vault --> clis
     server -- "search, get, links, changes" --> duet
     duet -- "propose" --> inbox
-    inbox -- "you accept" --> vault
+    inbox -- "you accept<br/>(small list changes go straight in)" --> vault
 ```
 
 | | What a connected agent can do |
 |---|---|
 | **Read** | `info`, `search`, `get`, `links`, `list`, `related` and `changes`: find a person or project, read its note, follow what it links to, see what changed since a date. |
-| **Propose** | `propose_note_edit`, `propose_observation` and `propose_task_update`. A proposal lands in that agent's own inbox and changes nothing until you accept it with `scoutctl inbox review`. |
+| **Propose** | `propose_note_edit`, `propose_observation`, `propose_document` (a whole document in one go) and `propose_task_update`. New facts, documents, note edits and comments wait in that agent's own inbox until you accept them with `scoutctl inbox review`. Marking an item on today's list done, snoozing it, or setting its estimate or time block happens without asking, up to a daily limit, and `scoutctl inbox revert` undoes it. |
 | **See only its own view** | Each agent reads through its own delegate view, set under `privacy.delegates`. It sees private notes only if you allow that for that agent. Every read is logged with the agent's name. |
 
 The query interface comes in two forms over the same verbs. `scoutctl query` is the CLI another agent calls, with
@@ -370,7 +381,7 @@ flowchart TB
     sched --> engine
     app -- "scoutctl" --> engine
     engine -- "launches" --> session
-    session -- "MCP, gh (read)" --> tools
+    session -- "MCP, gh<br/>(mostly reads)" --> tools
     session -- "read, write, commit" --> vault
     session --> notify
     app -- "reads" --> vault
@@ -383,8 +394,8 @@ flowchart TB
   your vault, matched to the tools you connected. You can edit them; upgrades three-way merge instead of overwriting.
 - **The engine** ([`plugin/engine/`](plugin/engine)) is `scoutctl`, a Python CLI. It installs the vault and the
   schedule, dispatches runs, enforces the budget, checks privacy at commit time, and reports run health.
-- **A session** is one unattended Claude Code run. It is the only part that talks to your tools, and it writes its
-  result to the vault as one commit.
+- **A session** is one unattended Claude Code run. It reads your tools and saves what it
+  writes to the vault in git. It can also send you the summary, and change a Linear ticket when you ask it to.
 - **The app** ([`apps/macos/`](apps/macos)) is a SwiftUI menu-bar app that reads the vault and drives the engine
   through `scoutctl`. It is optional: the terminal install runs the same engine and schedule.
 
@@ -393,10 +404,11 @@ The full C4 model (context, containers, components, deployment and one scheduled
 
 ### Works with
 
-Slack · Gmail · Google Calendar · Google Drive · Linear · GitHub · Granola · Fathom · WhatsApp · Google Messages, plus
-your local Claude Code sessions. Scout can also draft a **read-only custom connector** for any other tool you've
-connected to Claude Code (`/scout-connect`); the draft check rejects any tool that sends, posts, creates, updates or
-deletes. The roster lives in [`plugin/engine/scout/connectors.yaml`](plugin/engine/scout/connectors.yaml).
+Slack · Gmail · Google Calendar · Google Drive · Linear · GitHub · Granola · Fathom, plus your local Claude Code
+sessions. Scout can also draft a **custom connector** for another tool you've connected to Claude Code
+(`/scout-connect`). It's meant to pick only tools that read, not ones that send, post, create, update or
+delete; look the draft over before you accept it. WhatsApp and Google Messages are in the list below, but Scout's runs
+don't read them yet. The list is [`plugin/engine/scout/connectors.yaml`](plugin/engine/scout/connectors.yaml).
 
 ### Runtimes
 
@@ -407,7 +419,7 @@ Scout's scheduled runs run on Claude Code. Other agents can read the vault today
 | **Claude Code** | Yes | Yes |
 | **Claude Duet** (Anthropic's research preview) | Yes, over MCP, and proposes changes | No: it reads the vault, it doesn't keep it |
 | **Antigravity CLI** | Yes, with `scoutctl query` | Not yet. The adapter is in releases, but every run is refused until a run's own copy of agy can sign in ([#911](https://github.com/Raven-Scout/Scout/pull/911), draft). It will start with research runs only. |
-| **Codex CLI, Gemini CLI** | Yes, with `scoutctl query` | Not yet. Their adapters and Scout's gates for them are on `main`, unregistered; registering them as previews is [#889](https://github.com/Raven-Scout/Scout/pull/889), draft. |
+| **Codex CLI, Gemini CLI** | Yes, with `scoutctl query` | Not yet. Both can be set up as previews, but Scout refuses every run until its safety checks are proven to hold in them. |
 | **Any other agent that runs a command** | Yes, with `scoutctl query` | No |
 
 `scoutctl query` gives any of them the same read verbs as Duet, as versioned JSON, through the same privacy views. The
@@ -434,9 +446,10 @@ first stops when something looks wrong.
 <details>
 <summary><b>What does it cost?</b></summary>
 
-Scout is free and MIT licensed. Its runs use your Claude plan's usage, like any other Claude Code session. A daily
-cap, a per-run cap and a rolling five-hour limit keep that in check (`scoutctl budget show`), and you can move any
-run to a cheaper model.
+Scout is free and MIT licensed. Its runs use your Claude plan's usage, like any other Claude Code session. Two limits
+keep that in check (`scoutctl budget show`): one on what Scout spends in any five hours, worked out from the daily budget
+you set, and one on each run. They're Scout's own estimates, so a day can still come out above or below that budget. You
+can move any run to a cheaper model.
 </details>
 
 <details>
@@ -451,23 +464,24 @@ Scout's website counts page views anonymously, without cookies. See [PRIVACY.md]
 <details>
 <summary><b>Do I need the Mac app?</b></summary>
 
-No. The terminal install runs the same engine and the same schedule. The app adds the menu-bar panel, the Control
-Center, settings, alerts and automatic updates.
+No. The terminal install runs the same engine and the same schedule. The app adds the menu-bar panel, pages for
+today's list, your notes and Scout's health, settings, and updates with one click.
 </details>
 
 <details>
 <summary><b>What about Linux and Windows?</b></summary>
 
-The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install, scheduled with cron.
-There's no Windows support.
+The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install, scheduled with cron. On
+Linux, scheduled runs aren't sandboxed by default, and Lab experiments don't run. There's no Windows support.
 </details>
 
 <details>
 <summary><b>Scout has gone quiet. What now?</b></summary>
 
-Almost always your Claude Code sign-in has expired. Run `claude auth login`; the next run picks it up. To stop it
-happening again, give scheduled runs a long-lived token with `scoutctl auth setup-token`. For anything else, start
-with `scoutctl bootstrap doctor`. More in the plugin's [troubleshooting FAQ](plugin/README.md#faq--troubleshooting).
+Almost always your Claude Code sign-in has expired. In the app, open **Settings ▸ Engine** and choose **Sign in to Claude
+again**. Without the app, run `claude auth login`. The next run picks it up. There is also a sign-in that lasts a year,
+`scoutctl auth setup-token`, but runs that use it can't read the tools you connected at claude.ai, such as Slack, Gmail
+and Calendar, so most people shouldn't. For anything else, start with `scoutctl bootstrap doctor`. More in the plugin's [troubleshooting FAQ](plugin/README.md#faq--troubleshooting).
 </details>
 
 <details>
@@ -580,9 +594,11 @@ because they spend model usage. `release.sh prepare` prints each step.
    --many` writes `plugin/engine/tests/eval/baselines/vX.Y.json` and compares it with the previous minor release's.
    Commit the file and paste the comparison into the release PR. See
    [`plugin/engine/tests/eval/README.md`](plugin/engine/tests/eval/README.md).
-3. **Headless self-update rehearsal (not a gate).** `scripts/e2e/self-update/run.sh --from <last tag> --to
-   release/vX.Y.Z` in a throwaway Linux container, or the manual **e2e-self-update** workflow. The release PR has a
-   checkbox for it. See [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
+3. **Headless self-update rehearsal (not a gate).** The **e2e-self-update** workflow starts by itself on every push to
+   `release/vX.Y.Z`: in a throwaway Linux container, the last release updates itself to the branch. Its `e2e` check
+   shows on the release PR, which has a checkbox for it. To run it locally:
+   `scripts/e2e/self-update/run.sh --from <last tag> --to release/vX.Y.Z`. See
+   [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
 
 </details>
 

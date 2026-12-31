@@ -1,0 +1,1 @@
+- The spending limit holds when a row in the usage log has an amount that isn't one (`NaN`, or a negative number). One such row used to switch the limit off for as long as it was counted, five hours by default.

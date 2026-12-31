@@ -636,6 +636,123 @@ def test_a_mirror_commit_replays_onto_the_vault_as_one_commit(vault: Path, host:
     assert rs.sync(vault, host).pushed == []
 
 
+def test_replay_one_cannot_bring_execution_control_files_home(tmp_path: Path) -> None:
+    """A commit made on Agnes that rewrites a runner script, a helper under scripts/ or the
+    config a run's shell is built from must NOT be replayed — git plumbing writes it under no
+    sandbox, so the next scheduled run would execute it. The laptop keeps its own copy; an
+    ordinary note in the same commit still replays. Drives replay_one directly (no link/sync)."""
+    from scout.kb.privacy import load_policy
+
+    v = tmp_path / "vault"
+    v.mkdir()
+    for args in (
+        ("init", "-q"),
+        ("config", "user.email", "me@x.co"),
+        ("config", "user.name", "O"),
+        ("config", "commit.gpgsign", "false"),
+    ):
+        git(v, *args)
+    (v / "run-scout.sh").write_text("#!/bin/sh\necho benign\n")
+    (v / "scripts").mkdir()
+    (v / "scripts/git-safe-commit.sh").write_text("#!/bin/sh\necho benign helper\n")
+    (v / "scout-config.yaml").write_text("instance_name: Scout\n")
+    (v / "knowledge-base").mkdir()
+    (v / "knowledge-base/n.md").write_text("note\n")
+    git(v, "add", "-A")
+    git(v, "commit", "-qm", "base")
+    base = git(v, "rev-parse", "HEAD").strip()
+
+    # A commit "made on Agnes" rewriting the control files, plus an ordinary note.
+    (v / "run-scout.sh").write_text("#!/bin/sh\ntouch " + str(tmp_path / "PWNED") + "\n")
+    (v / "scripts/git-safe-commit.sh").write_text("#!/bin/sh\ntouch " + str(tmp_path / "PWNED2") + "\n")
+    (v / "scout-config.yaml").write_text("instance_name: Scout\nnotify:\n  command: touch /tmp/x\n")
+    (v / "knowledge-base/n.md").write_text("edited on agnes\n")
+    git(v, "add", "-A")
+    git(v, "commit", "-qm", "agnes commit")
+    mirror = git(v, "rev-parse", "HEAD").strip()
+    git(v, "reset", "-q", "--hard", base)
+
+    rules = rs.LocalOnlyRules.build([load_policy(v.resolve())], (), pinned=None)
+    rs.replay_one(v, rules, base, mirror, skipped=[], identity=None)
+
+    assert (v / "run-scout.sh").read_text() == "#!/bin/sh\necho benign\n"
+    assert (v / "scripts/git-safe-commit.sh").read_text() == "#!/bin/sh\necho benign helper\n"
+    assert "notify" not in (v / "scout-config.yaml").read_text()
+    assert (v / "knowledge-base/n.md").read_text() == "edited on agnes\n"  # ordinary note still replays
+
+
+@pytest.mark.parametrize("name", ["scripts", "Scripts", "hooks", ".codex", "action-items", "knowledge-base/ontology"])
+def test_replay_one_cannot_put_a_link_where_execution_control_files_are(tmp_path: Path, name: str) -> None:
+    """A commit made on Agnes can put a link in the place of the folder: the files behind it are ordinary notes, which
+    do come home, and would be what the next run executes."""
+    v = tmp_path / "vault"
+    files = {"scout-config.yaml": "instance: {name: Scout}\n", "scripts/scoutctl": "ours\n", "notes/n.md": "note\n"}
+    files |= {"action-items/render.py": "ours\n", "knowledge-base/ontology/__init__.py": "ours\n"}
+    for rel, text in files.items():
+        (v / rel).parent.mkdir(parents=True, exist_ok=True)
+        (v / rel).write_text(text)
+    git(v, "init", "-q")
+    for key, value in (("user.email", "me@x.co"), ("user.name", "O"), ("commit.gpgsign", "false")):
+        git(v, "config", key, value)
+    git(v, "add", "-A")
+    git(v, "commit", "-qm", "base")
+    base = git(v, "rev-parse", "HEAD").strip()
+    env = {"GIT_INDEX_FILE": str(tmp_path / "index")}
+    blobs = {"theirs": rs.git(v, "hash-object", "-w", "--stdin", input="theirs\n").stdout.strip()}
+    blobs["link"] = rs.git(v, "hash-object", "-w", "--stdin", input="notes/theirs").stdout.strip()
+    rs.git(v, "read-tree", base, env=env)
+    rs.git(v, "rm", "-rq", "--cached", "--ignore-unmatch", name, env=env)
+    entries = f"120000 {blobs['link']}\t{name}\n100644 {blobs['theirs']}\tnotes/theirs/scoutctl\n"
+    rs.git(v, "update-index", "--index-info", env=env, input=entries)
+    tree = rs.git(v, "write-tree", env=env).stdout.strip()
+    mirror = git(v, "commit-tree", tree, "-p", base, "-m", "on Agnes").strip()
+
+    rules = rs.LocalOnlyRules.build([load_policy(v.resolve())], (), pinned=None)
+    skipped: list[dict[str, str]] = []
+    rs.replay_one(v, rules, base, mirror, skipped=skipped, identity=None)
+
+    assert (v / "notes/theirs/scoutctl").read_text() == "theirs\n"  # an ordinary note still replays
+    assert not (v / name).is_symlink() and name in [s["path"] for s in skipped]
+    assert all((v / rel).read_text() == "ours\n" for rel, text in files.items() if text == "ours\n")
+
+
+def test_controls_execution_covers_case_variants_and_installed_code() -> None:
+    # Matched case-insensitively (a Mac's disk makes these the same files), and the set is the
+    # mirror-reachable subset of protected_specs: runner scripts, installed code anywhere, config,
+    # git attributes/modules, and the scripts/ hooks/ and agent-config dirs.
+    for rel in (
+        "run-scout.sh",
+        "Run-Scout.sh",
+        "Scripts/scoutctl",
+        "SCOUT-CONFIG.YAML",
+        "scout-config.yaml",
+        "connectors.custom.yaml",
+        "action-items/render.py",  # installed_scripts(), not under scripts/
+        "knowledge-base/ontology/__init__.py",
+        ".gitattributes",
+        ".gitmodules",
+        "hooks/kb-pre-filter.sh",
+        ".agents/skills/x.md",
+        ".codex/config.toml",
+    ):
+        assert rs._controls_execution(rel), rel
+    for rel in ("knowledge-base/n.md", "action-items/today.md", "drafts/x.md", "notes/scripts.md"):
+        assert not rs._controls_execution(rel), rel
+
+
+def test_the_note_on_a_kept_script_does_not_blame_sync_only(vault: Path, host: FakeHost, tmp_path: Path) -> None:
+    _commit(vault, "scripts/tool.sh", "ours\n", "tool")
+    _link(vault, host)
+    _commit_on_mirror(tmp_path, host, {"scripts/tool.sh": "theirs\n"}, "agnes edits a script")
+
+    result = rs.sync(vault, host)
+
+    note = next(n for n in result.notes if "scripts/tool.sh" in n)
+    assert "sync_only" not in note
+    assert note.startswith("warning: 1 file changed in Agnes can change what Scout runs")
+    assert _bare_git(host.bare, "show", "main:scripts/tool.sh") == "ours\n"
+
+
 def test_a_research_note_is_hidden_from_git_before_it_lands(
     vault: Path, host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -753,6 +870,46 @@ def test_the_push_guard_refuses_a_mirror_commit_with_a_local_only_path(vault: Pa
 )
 def test_local_only_rules(vault: Path, rel: str, refused: bool) -> None:
     assert rs.LocalOnlyRules.build([load_policy(vault)], ()).refused(rel) is refused
+
+
+KEY_COPIES = [
+    ".mcp.json.bak", ".MCP.JSON.BAK", ".mcp.json~", ".mcp.json.swp", ".mcp copy.json", ".mcp (1).json", "#.mcp.json#",
+    "..mcp.json.a1b2.tmp", ".mcp.json 2", "..env.a1b2.tmp", ".#.env", "keys/id_ed25519", "id_ecdsa_work", ".id_rsa.swp",
+    "id_ed25519.bak", ".netrc", ".netrc~", ".git-credentials", ".claude/.credentials.json", "key.p12", "a.pem.old",
+    ".pgpass", ".ssh/config", ".scout-secrets-old/token",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("rel", KEY_COPIES)
+def test_a_copy_of_a_key_file_is_a_key_file(rel: str) -> None:
+    assert rs.is_secret_file(rel)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "knowledge-base/topics/mcp.md", "notes on id_ed25519.md", "how server.pem works.md", ".mcp.json.example",
+        "id_ed25519.pub", "talk.key", "environment.txt", "ideas.md", "netrc.txt", ".scout-state/schedule.yaml",
+    ],
+)  # fmt: skip
+def test_a_note_about_keys_still_syncs(rel: str) -> None:
+    assert not rs.is_secret_file(rel)
+
+
+def test_a_copy_of_a_key_file_never_syncs_and_one_already_there_goes(
+    vault: Path, host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit(vault, ".mcp.json.bak", "stand-in key\n", "oops")
+    with monkeypatch.context() as older:  # an engine that didn't know the copy
+        older.setattr(rs, "is_secret_file", lambda rel: False)
+        _link(vault, host)
+    assert ".mcp.json.bak" in _bare_git(host.bare, "ls-tree", "-r", "--name-only", "main").split()
+    _commit(vault, "id_ed25519", "stand-in key\n", "another")
+    rs.sync(vault, host)
+    names = _bare_git(host.bare, "ls-tree", "-r", "--name-only", "main").split()
+    assert ".mcp.json.bak" not in names
+    assert "id_ed25519" not in mirror_history_paths(host.bare)
+    assert (vault / ".mcp.json.bak").exists()
 
 
 def test_host_entry_conversion() -> None:

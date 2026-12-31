@@ -71,6 +71,22 @@ def test_every_protected_spec_is_denied_by_the_profile(world) -> None:
             assert sbx.decide(rules, real + "/anything/below") == "deny", spec
 
 
+def test_scout_config_yaml_is_write_protected(world) -> None:
+    # scout-config.yaml feeds code that runs OUTSIDE the run sandbox: notify.command (run via /bin/sh -c by
+    # `scoutctl health notify`) and instance.name / connectors.inputs.* (substituted into the runner scripts
+    # bootstrap regenerates). A scheduled run that could write it could run anything the owner can. It must be
+    # denied like .scout-state/schedule.yaml beside it, which the run never edits either.
+    _, vault, env = world
+    rules = _rules(vault, env)
+    # The connector config feeds a shell too (a bash probe's command runs with shell=True on the next owner
+    # `connectors detect` / `add` / setup), so it is protected alongside scout-config.yaml.
+    protected = {s.path for s in hook_paths.protected_specs(vault, env)}
+    for rel in ("scout-config.yaml", "connectors.custom.yaml", "connector-probes.local.yaml"):
+        assert sbx.decide(rules, os.path.realpath(vault / rel)) == "deny", rel
+        # And it is one list: the hook layer's protected set carries it too (both layers read protected_specs).
+        assert str(vault / rel) in protected, rel
+
+
 def test_the_switch_file_and_the_pointer_venv_are_protected_in_both_layers(world) -> None:
     home, vault, env = world
     venv = home / "venvs" / "engine"

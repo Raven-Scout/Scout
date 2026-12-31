@@ -11,7 +11,7 @@ import datetime as dt
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -195,10 +195,8 @@ def test_a_run_the_queue_started_keeps_its_first_request_time(vault):
 
 
 def test_a_scheduled_slot_run_never_outlives_its_missed_window(monkeypatch):
-    from types import SimpleNamespace
-
     target = NOW - dt.timedelta(minutes=10)
-    schedule = {"morning-briefing": SimpleNamespace(missed_window_hours=1)}
+    schedule = {"morning-briefing": replace(SCHEDULE["morning-briefing"], missed_window_hours=1)}
     monkeypatch.setattr(schedule_tick, "_due_target", lambda _slot, _now: target)
     requested = NOW
 
@@ -718,6 +716,20 @@ def test_the_started_run_is_the_same_run(vault):
     assert "SCOUT_MODE" not in env
     # Whatever starts it gives it an id of its own (#941): none is passed on from the tick's environment.
     assert "SCOUT_RUN_ID" not in env and "SCOUT_RUN_ID_FRESH" not in env
+
+
+def test_a_run_started_on_a_local_model_never_starts_again_on_claude_code(vault):
+    chosen = {"SCOUT_AGENT_RUNTIME": "claude-code-local", "SCOUT_MODEL": "inkling-2-mini"}
+    assert _add(vault).code == run_queue.ADD_QUEUED
+    # A Claude run queued already doesn't stand in for it, nor it for one.
+    assert _add(vault, **chosen).code == run_queue.ADD_QUEUED
+    assert _add(vault, **chosen).code == run_queue.ADD_DUPLICATE
+
+    plain, local = run_queue.read(vault).values()
+    base = {"PATH": "/usr/bin"}
+    env = run_queue.spawn_env(vault, local, base=base)
+    assert {name: env.get(name) for name in chosen} == chosen
+    assert not set(chosen) & set(run_queue.spawn_env(vault, plain, base=base))
 
 
 # --- the tick: lose the wait -> queued -> fires -----------------------------------------------------------------

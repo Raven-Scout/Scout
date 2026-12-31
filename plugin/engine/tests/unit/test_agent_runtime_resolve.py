@@ -230,3 +230,54 @@ def test_a_config_that_loads_is_read_as_before_with_local_consent(
     v = _vault(tmp_path, schedule=_schedule(("plain", "")), config="models:\n  default: haiku\n")
     _consent_record(monkeypatch, tmp_path, v, "this vault")
     assert resolve_runtime(v, "plain", environ={}).runtime == "claude-code"
+
+
+# A byte that isn't valid UTF-8 damages only the setting it is in (scout.config_text), so the file loads. Where it
+# may have damaged agent_runtimes.default itself, that setting reads as absent.
+DAMAGED = {
+    "the block's key": b"agent_runtim\xe9s:\n  default: claude-code-local\n",
+    "a comment": b"# caf\xe9\nmodels:\n  default: haiku\n",
+}
+
+
+@pytest.mark.parametrize("damaged", DAMAGED)
+def test_a_config_that_isnt_utf8_and_names_no_runtime_is_refused_where_a_local_model_may_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: str
+) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("own", "    agent_runtime: claude-code\n"), ("plain", "")))
+    (v / "scout-config.yaml").write_bytes(DAMAGED[damaged])
+    _consent_record(monkeypatch, tmp_path, v, "this vault")
+    with pytest.raises(ConfigError, match="isn't valid UTF-8"):
+        resolve_runtime(v, "plain", environ={})
+    assert resolve_runtime(v, "own", environ={}).runtime == "claude-code"
+
+
+@pytest.mark.parametrize("damaged", DAMAGED)
+def test_a_config_that_isnt_utf8_still_runs_on_claude_code_without_local_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: str
+) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("plain", "")))
+    (v / "scout-config.yaml").write_bytes(DAMAGED[damaged])
+    _consent_record(monkeypatch, tmp_path, v, "none")
+    r = resolve_runtime(v, "plain", environ={})
+    assert (r.runtime, r.source) == ("claude-code", "builtin")
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "claude-code-local"])
+def test_a_readable_default_runtime_applies_from_a_config_that_isnt_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: str
+) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("plain", "")))
+    (v / "scout-config.yaml").write_bytes(b"# caf\xe9\nagent_runtimes:\n  default: " + runtime.encode() + b"\n")
+    _consent_record(monkeypatch, tmp_path, v, "this vault")
+    r = resolve_runtime(v, "plain", environ={})
+    assert (r.runtime, r.source) == (runtime, "config")
+
+
+@pytest.mark.parametrize("line", [b"default: claude-code-loc\xe9l", b"def\xe9ult: claude-code-local"])
+def test_a_damaged_default_runtime_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: bytes) -> None:
+    v = _vault(tmp_path, schedule=_schedule(("plain", "")))
+    (v / "scout-config.yaml").write_bytes(b"agent_runtimes:\n  " + line + b"\n")
+    _consent_record(monkeypatch, tmp_path, v, "this vault")
+    with pytest.raises(ConfigError, match="agent_runtimes.def"):
+        resolve_runtime(v, "plain", environ={})

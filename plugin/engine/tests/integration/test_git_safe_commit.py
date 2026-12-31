@@ -110,7 +110,7 @@ def test_a_fresh_install_ships_the_helper_executable_and_rendered_for_this_vault
     text = script.read_text(encoding="utf-8")
     assert os.access(script, os.X_OK)
     assert "{{" not in text
-    assert f'VAULT="${{SCOUT_DATA_DIR:-{installed}}}"' in text
+    assert f'VAULT="{installed}"' in text
 
 
 def test_an_upgrade_gives_an_existing_vault_the_helper(installed: Path, plugin: Path) -> None:
@@ -390,6 +390,30 @@ def test_a_fresh_git_index_lock_is_left_alone(repo: Path, helper: Path, path_env
 
     assert result.returncode == 5
     assert index_lock.exists()
+    # The run's record then has no gap: nothing was committed.
+    assert result.stdout.splitlines()[-1] == "scout-commit none"
+
+
+def test_a_file_in_an_unfinished_merge_keeps_its_index_entries(repo: Path, helper: Path, path_env: str) -> None:
+    """Putting them back beside the entry `git reset` made broke `git merge --abort` and `git fsck`."""
+    trunk = _git(repo, "symbolic-ref", "--short", "HEAD").strip()
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "a.md").write_text("theirs\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "side")
+    _git(repo, "checkout", "-q", trunk)
+    (repo / "a.md").write_text("ours\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "main")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(repo, "merge", "side")
+    before = _git(repo, "ls-files", "-s")
+
+    result = _run(helper, path_env, "msg", "a.md")
+
+    assert result.returncode == 5
+    assert _git(repo, "ls-files", "-s") == before
+    _git(repo, "fsck")
+    _git(repo, "merge", "--abort")
+    assert (repo / "a.md").read_text(encoding="utf-8") == "ours\n"
 
 
 def test_an_old_git_lock_is_left_alone_while_a_git_process_is_live(
@@ -405,6 +429,25 @@ def test_an_old_git_lock_is_left_alone_while_a_git_process_is_live(
 
     assert result.returncode == 5
     assert index_lock.exists()
+
+
+@pytest.mark.parametrize(("age", "live_git", "cleared"), [(600, False, True), (0, False, False), (600, True, False)])
+def test_a_branch_lock_is_cleared_by_the_same_rule(
+    repo: Path, helper: Path, path_env: str, stubs: Path, age: int, live_git: bool, cleared: bool
+) -> None:
+    """A commit cut off by a crash can leave its branch's lock too, on a branch name with a slash included."""
+    _pgrep(stubs, live_git=live_git)
+    _git(repo, "checkout", "-q", "-b", "notes/daily")
+    locks = [repo / ".git" / name for name in ("index.lock", "HEAD.lock", "refs/heads/notes/daily.lock")]
+    for lock in locks:
+        lock.touch()
+        _age(lock, age)
+    (repo / "a.md").write_text("mine\n", encoding="utf-8")
+
+    result = _run(helper, path_env, "msg", "a.md")
+
+    assert result.returncode == (0 if cleared else 5), result.stderr
+    assert [lock.exists() for lock in locks] == [not cleared] * 3
 
 
 def test_a_gitignored_path_is_skipped_with_a_clear_message(repo: Path, helper: Path, path_env: str) -> None:
@@ -559,6 +602,19 @@ def test_a_scheduled_commit_to_a_shared_source_note(
 
     owner = _run(helper, path_env, "owner: widget budget", source)
     assert owner.returncode == 0, owner.stderr
+
+
+def test_a_stop_after_the_commit_landed_stages_nothing_and_names_it(repo: Path, helper: Path, path_env: str) -> None:
+    """The run broker stops a commit with SIGTERM. When git has moved HEAD by then, putting the old index entries
+    back would undo the commit in the owner's next one."""
+    _script(repo / ".git" / "hooks" / "post-commit", '#!/bin/sh\nkill -TERM $(ps -o ppid= -p "$PPID")\n')
+    head = _head(repo)
+    (repo / "a.md").write_text("a2\n", encoding="utf-8")
+    r = _run(helper, path_env, "run: a", "a.md")
+    assert r.returncode == 143, r.stderr
+    assert _head(repo) != head
+    assert _staged(repo) == set()
+    assert r.stdout.splitlines()[-1] == f"scout-commit {_head(repo)}"
 
 
 def test_scout_data_dir_overrides_the_installed_vault_path(tmp_path: Path, helper: Path, path_env: str) -> None:

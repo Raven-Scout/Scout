@@ -30,7 +30,7 @@ GATE_PATTERNS = (
     "test_run_gate*.py",
     "test_hooks_kb_read_gate.py",
     "test_hooks_kb_pre_filter.py",
-    "test_hooks_outbound_gate.py",
+    "test_hooks_outbound_gate*.py",
     "test_hooks_session_tokens*.py",
     "test_mcp_tool_gate*.py",
     "test_pre_tool_hook.py",

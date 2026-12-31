@@ -64,7 +64,13 @@ def test_the_lint_override_is_carried_and_nothing_else_from_the_request(vault: P
     env = broker.commit_env(vault, {"PATH": "/usr/bin", "HOME": "/h", "GIT_DIR": "/x", "SCOUT_MODE": "scout"}, override)
     assert env["SCOUT_LINT_OVERRIDE"] == override
     assert env["GIT_LITERAL_PATHSPECS"] == "1" and env["SCOUT_DATA_DIR"] == str(vault)
-    assert not [k for k in env if k.startswith("GIT_") and k != "GIT_LITERAL_PATHSPECS"]
+    # git's settings here are the broker's own: no change inside a nested repository is looked for.
+    assert {k: v for k, v in env.items() if k.startswith("GIT_")} == {
+        "GIT_LITERAL_PATHSPECS": "1",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "diff.ignoreSubmodules",
+        "GIT_CONFIG_VALUE_0": "dirty",
+    }
     assert env["SCOUT_MODE"] == "scout"
 
 

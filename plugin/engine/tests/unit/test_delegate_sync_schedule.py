@@ -7,6 +7,7 @@ test starts a real background process or touches a real scheduler.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ from scout import health
 from scout import repo_sync as rs
 from scout.cli import app
 from scout.kb.outbound import note_from_text, terms_of
+from scout.kb.privacy import CLASSIFIER_VERSION
 from scout.scripts import bootstrap_doctor, privacy_migrate, schedule_tick
 
 from . import office_fixtures as of
@@ -350,6 +352,19 @@ def test_a_config_edit_alone_makes_a_mirror_due(vault: Path, tmp_path: Path) -> 
     config = vault / "scout-config.yaml"
     config.write_text(config.read_text(encoding="utf-8") + "# narrowed by hand\n", encoding="utf-8")
     assert dm.needs_sync(vault, dm.load_links(vault)) == ["grok-personal"]  # uncommitted, HEAD unchanged
+
+
+def test_a_new_classifier_version_alone_makes_a_mirror_due(
+    vault: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _synced(vault, tmp_path)
+    assert dm.needs_sync(vault, dm.load_links(vault)) == []
+    monkeypatch.setattr(dm, "CLASSIFIER_VERSION", CLASSIFIER_VERSION + 1)
+    assert dm.needs_sync(vault, dm.load_links(vault)) == ["grok-personal"]  # nothing in the vault changed
+    dm.sync(vault, "grok-personal")
+    assert dm.needs_sync(vault, dm.load_links(vault)) == []
 
 
 def test_a_sync_rescans_only_what_changed(
@@ -1262,14 +1277,16 @@ def test_a_trusted_check_still_judges_every_office_file_and_archive(
         assert e.value.code == "delegate_mirror_unsafe" and rel in verdicts, rel
 
 
-def test_the_matcher_source_covers_the_container_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Trap b: a change to delegate_containers changes the fingerprint, so no memo or trust outlives it."""
-    from scout import delegate_containers
-
+@pytest.mark.parametrize("module", ["delegate_containers", "yaml_safe", "kb.lint_config"])
+def test_the_matcher_source_covers_what_a_scan_depends_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    """Trap b: a change to a module a scan reads by changes the fingerprint, so no memo or trust outlives it."""
+    source = importlib.import_module(f"scout.{module}")
     before = dm._matcher_source()
-    edited = tmp_path / "delegate_containers.py"
-    edited.write_bytes(Path(delegate_containers.__file__).read_bytes() + b"\n# changed\n")
-    monkeypatch.setattr(delegate_containers, "__file__", str(edited))
+    edited = tmp_path / "edited.py"
+    edited.write_bytes(Path(str(source.__file__)).read_bytes() + b"\n# changed\n")
+    monkeypatch.setattr(source, "__file__", str(edited))
     dm._matcher_source.cache_clear()
     try:
         assert dm._matcher_source() != before

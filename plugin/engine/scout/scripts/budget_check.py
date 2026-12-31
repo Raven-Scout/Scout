@@ -16,6 +16,8 @@ unparseable rows are silently skipped (same as the bash original).
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import paths
+from scout.config_text import read_config_text
 from scout.scripts._config_scan import scan_overrides
 from scout.typed_config import BY_KEY, float_default, int_default
 
@@ -184,10 +187,30 @@ def load_config_with_source(config_path: Path) -> tuple[BudgetConfig, str]:
     if not config_path.exists():
         return BudgetConfig(), SOURCE_DEFAULTS
     try:
-        text = config_path.read_text(encoding="utf-8")
+        text = read_config_text(config_path)
     except OSError:
         return BudgetConfig(), SOURCE_DEFAULTS
 
+    return config_from_text(text)
+
+
+def unusable_settings(text: str) -> dict[str, str]:
+    """``{field: key as written}`` for each knob that is in the file with a value the gate can't use, so its default is
+    in force. For the doctor: the gate itself says nothing of a value that is no number."""
+    legacy_raw = scan_overrides(
+        text,
+        flat_keys={k: v[0] for k, v in _LEGACY_FLAT_KEYS.items()},
+        nested_keys={k: v[0] for k, v in _LEGACY_NESTED_KEYS.items()},
+    )
+    canonical_raw = scan_overrides(text, nested_keys={k: v[0] for k, v in _CANONICAL_NESTED_KEYS.items()})
+    with contextlib.redirect_stderr(io.StringIO()):  # an out-of-range value's own warning: the caller reports it
+        usable = {**_coerce(legacy_raw), **_coerce(canonical_raw)}
+    keys = {field_name: s.key for field_name, s in _SETTINGS.items()}
+    return {f: keys[f] for f in {**legacy_raw, **canonical_raw} if f not in usable}
+
+
+def config_from_text(text: str) -> tuple[BudgetConfig, str]:
+    """:func:`load_config_with_source` for text already read: what the gate makes of it."""
     legacy = _coerce(
         scan_overrides(
             text,
@@ -253,10 +276,13 @@ def _session_id(row: dict) -> str | None:
 
 
 def _spent(row: dict) -> float:
+    """The row's spend in dollars; 0 when it isn't an amount. NaN and a negative count as 0 too: in a sum, NaN makes
+    every comparison with the limit false and a negative hides real spend, so either would switch the limit off."""
     try:
-        return float(row.get("budget_spent", 0) or 0)
-    except (TypeError, ValueError):
+        spent = float(row.get("budget_spent", 0) or 0)
+    except (OverflowError, TypeError, ValueError):
         return 0.0
+    return spent if spent > 0 else 0.0
 
 
 @dataclass(frozen=True)
@@ -368,7 +394,8 @@ def decide(
     sum, last exit_code + ts, and whether any rate_limit event landed within
     the failure-backoff window (×2). A rate_limit event that carries
     ``resets_at`` (the reset time Claude Code named) backs off until then
-    instead of for the window.
+    instead of for the window: the runtime's newest such row, not the one
+    naming the latest reset.
 
     With ``runtime`` (the run's agent runtime, plan 2F.2) the back-offs read only that runtime's rows, so one
     provider's quota or failure never pauses another's slots; the window's cost is everyone's. Without it, every
@@ -386,8 +413,11 @@ def decide(
     last_exit: int | None = None
     last_ts: datetime | None = None
     saw_recent_rate_limit = False
-    limit_lifts_at: datetime | None = None
-    limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
+    # Each runtime's newest limit row that named its reset: (row ts, reset). Claude Code names the limit that
+    # holds when a run hits it, so a newer message is newer news, even when it names an earlier reset (the older
+    # limit lifted early). health.usage_pause reads the newest failure's reset too, but finds no pause when that
+    # failure names none; here the one named before it still holds.
+    newest_reset: dict[str, tuple[datetime, datetime]] = {}
     in_window: list[tuple[datetime, dict]] = []
 
     for row in iter_tracker_rows(tracker_path):
@@ -404,9 +434,9 @@ def decide(
             if resets_at is not None:
                 if resets_at.tzinfo is None:
                     resets_at = resets_at.replace(tzinfo=UTC)
-                if resets_at > now and (limit_lifts_at is None or resets_at > limit_lifts_at):
-                    limit_lifts_at = resets_at
-                    limit_runtime = row_runtime(row)
+                held = newest_reset.get(row_runtime(row))
+                if held is None or ts >= held[0]:
+                    newest_reset[row_runtime(row)] = (ts, resets_at)
             # Otherwise the gate uses the wider 2× backoff window from bash:86-103.
             elif ts >= rate_limit_cutoff:
                 saw_recent_rate_limit = True
@@ -424,6 +454,13 @@ def decide(
         last_ts = ts
 
     total_cost = window_cost_of_rows(in_window)
+
+    # The limit still in force that lifts last, across runtimes (one runtime's limit never ends another's).
+    limit_lifts_at: datetime | None = None
+    limit_runtime = DEFAULT_RUNTIME  # whose limit it is, for the message (#909 review)
+    for who, (_, resets_at) in sorted(newest_reset.items()):
+        if resets_at > now and (limit_lifts_at is None or resets_at > limit_lifts_at):
+            limit_lifts_at, limit_runtime = resets_at, who
 
     # The owner's cap comes first: a skip over it is recorded as cost_cap even while a limit or a failure also
     # holds, so the tick never offers the slot again just to skip it on the cap (#919 review).
@@ -534,6 +571,7 @@ __all__ = [
     "USAGE_LIMIT",
     "BudgetConfig",
     "BudgetDecision",
+    "config_from_text",
     "decide",
     "iter_tracker_rows",
     "load_config",

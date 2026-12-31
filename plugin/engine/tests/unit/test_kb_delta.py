@@ -41,7 +41,7 @@ def vault(shared_vault: Path) -> Path:
 
 
 def kb(vault: Path, *args: str, reader: str | None = None) -> Result:
-    env = {"SCOUT_READER": reader} if reader else {}
+    env = {"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)} if reader else {}
     return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
 
 
@@ -121,6 +121,25 @@ def test_delta_deleted_renamed_and_binary(tmp_path: Path) -> None:
     assert _vis(move) == {PERMIT: "private", moved: "normal"}
     assert _vis(binary) == {"Raw/photo.png": "normal", "Raw/latin1.md": "normal"}
     assert binary.diff is not None and "Binary" in binary.diff
+
+
+def test_delta_a_note_moved_into_a_private_folder_is_private_at_its_old_path(tmp_path: Path) -> None:
+    """At the move, and in the commits before it, also when it moved twice."""
+    vault = build_privacy_vault(tmp_path)
+    first, second = "knowledge-base/topics/salary.md", "knowledge-base/topics/salary-talk.md"
+    (vault / first).write_text("# Salary\n" + "CANARY-MOVED\n" * 5, encoding="utf-8")
+    _commit(vault, "add")
+    git(vault, "mv", first, second)
+    _commit(vault, "rename")
+    git(vault, "mv", second, "knowledge-base/personal/salary-talk.md")
+    (vault / PRIYA).write_text((vault / PRIYA).read_text(encoding="utf-8") + "more\n", encoding="utf-8")
+    _commit(vault, "move")
+
+    for commit in delta(vault, "owner", "HEAD~3", with_diff=False):
+        assert all(label.visibility == "private" for path, label in commit.paths if path != PRIYA)
+    (move,) = delta(vault, "elsewhere", "2h", with_diff=True)[:1]
+    assert [path for path, _ in move.paths] == [PRIYA]
+    assert "CANARY-MOVED" not in json.dumps([c.to_json() for c in delta(vault, "elsewhere", "2h", with_diff=True)])
 
 
 def test_delta_file_now_private_is_private(tmp_path: Path) -> None:

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -254,15 +256,19 @@ def resolve_claude_bin(explicit: str = "", *, home: Path | None = None) -> str:
     """Absolute path to the ``claude`` CLI the scheduled runners should call.
 
     An explicit value (``--claude-bin``, or one persisted in scout-config.yaml)
-    always wins. Otherwise: the first executable among ``which claude``, the
+    always wins, with a leading ``~/``, ``$HOME/`` or ``${HOME}/`` written out: the
+    runners read the path literally. Otherwise: the first executable among ``which claude``, the
     native installer's ``~/.local/bin/claude``, Homebrew, then ``/usr/local/bin``
     — the same order Scout.app's ClaudeLauncher uses. When none is executable,
     return the native-installer location (the most likely place it will land)
     rather than a path no current installer uses; the doctor flags it either way.
     """
-    if explicit:
-        return explicit
     home = home or Path.home()
+    if explicit:
+        for prefix in ("~/", "$HOME/", "${HOME}/"):
+            if explicit.startswith(prefix):
+                return str(home / explicit.removeprefix(prefix))
+        return explicit
     native = str(home / ".local" / "bin" / "claude")
     candidates = [shutil.which("claude"), native, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
     for candidate in candidates:
@@ -291,23 +297,31 @@ _MANAGED_FILES = (
 )
 
 
+def _text(value: object) -> str:
+    """A config value as text: a key left blank (YAML's null) is "", and a bare number is what it reads as."""
+    return "" if value is None else str(value)
+
+
 def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
+    """The values as they are, for Markdown (the brain files, seeds, connector sections). A shell script takes
+    :func:`_shell_vars`."""
+    inputs = cfg.connector_inputs
     return {
-        "INSTANCE_NAME": cfg.instance_name,
-        "INSTANCE_NAME_LOWER": cfg.instance_name_lower,
-        "USER_NAME": cfg.user_name,
+        "INSTANCE_NAME": _text(cfg.instance_name),
+        "INSTANCE_NAME_LOWER": _text(cfg.instance_name_lower),
+        "USER_NAME": _text(cfg.user_name),
         # The handle the app signs the owner's comments with, so a run never folds the name itself.
-        "USER_HANDLE": owner_handle(cfg.user_name),
-        "USER_EMAIL": cfg.user_email,
-        "USER_SLACK_ID": cfg.connector_inputs.get("user_slack_id", ""),
-        "GITHUB_USERNAME": cfg.connector_inputs.get("github_username", ""),
-        "GITHUB_REPOS": cfg.connector_inputs.get("github_repos", ""),
+        "USER_HANDLE": owner_handle(_text(cfg.user_name)),
+        "USER_EMAIL": _text(cfg.user_email),
+        "USER_SLACK_ID": _text(inputs.get("user_slack_id")),
+        "GITHUB_USERNAME": _text(inputs.get("github_username")),
+        "GITHUB_REPOS": _text(inputs.get("github_repos")),
         "SCOUT_DIR": str(cfg.vault),
         "SCOUTCTL_BIN": str(resolve_scoutctl_bin()),
-        "TIMEZONE": cfg.timezone,
-        "PLATFORM": cfg.platform,
-        "MAX_BUDGET": cfg.connector_inputs.get("max_budget", "5.00"),
-        "CLAUDE_BIN": resolve_claude_bin(cfg.connector_inputs.get("claude_bin", "")),
+        "TIMEZONE": _text(cfg.timezone),
+        "PLATFORM": _text(cfg.platform),
+        "MAX_BUDGET": _text(inputs.get("max_budget")).strip() or DEFAULT_MAX_BUDGET,
+        "CLAUDE_BIN": resolve_claude_bin(_text(inputs.get("claude_bin"))),
         # Today in the timezone being installed: the override if one was
         # given, else the host's zone. Not config.today(): during a fresh
         # install the vault's scout-config.yaml does not exist yet, so the
@@ -315,6 +329,50 @@ def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
         "TODAY_DATE": _dt.datetime.now(scout_config.timezone_or_default(cfg.timezone)).date().isoformat(),
         "AUTO_UPDATE_ENABLED": _auto_update_enabled(cfg),
     }
+
+
+PLAIN_NUMBER = re.compile(r"[0-9]+\.?[0-9]*|\.[0-9]+")
+DEFAULT_MAX_BUDGET = "5.00"  # USD per session, when connectors.inputs.max_budget is absent or blank
+# Every variable the rendered managed files (all shell scripts) use, and the setting each comes from. Only these are
+# escaped and checked: a value that never reaches a script can't stop an upgrade.
+_SHELL_VARS = {
+    "INSTANCE_NAME": "instance.name",
+    "INSTANCE_NAME_LOWER": "instance.name_lower",
+    "USER_NAME": "user.name",
+    "USER_EMAIL": "user.email",
+    "SCOUT_DIR": "the vault path",
+    "SCOUTCTL_BIN": "the scoutctl path",
+    "CLAUDE_BIN": "connectors.inputs.claude_bin",
+    "MAX_BUDGET": "connectors.inputs.max_budget",
+}
+
+
+def _shell_vars(cfg: BootstrapConfig) -> dict[str, str]:
+    """:func:`_template_vars` for the shell scripts, which put each value in a double-quoted string or a comment."""
+    vars_ = _template_vars(cfg)
+    for name, setting in _SHELL_VARS.items():
+        vars_[name] = _shell_escape(setting, vars_[name])
+    # The cap is a number, not text: anything else would only fail later, in every run.
+    if not PLAIN_NUMBER.fullmatch(vars_["MAX_BUDGET"]):
+        raise ConfigError(
+            "scout-config.yaml: connectors.inputs.max_budget must be a plain number (e.g. 5.00), "
+            f"not {cfg.connector_inputs.get('max_budget')!r}."
+        )
+    return vars_
+
+
+def _shell_escape(setting: str, value: str) -> str:
+    """``value`` made literal inside a double-quoted shell string, where only ``\\``, ``"``, ``$`` and a backtick are
+    special: anything else (an apostrophe, ``&``, a space) is left as it is. A template never
+    puts one inside ``"${VAR:-…}"``, where bash reads an apostrophe or a ``}`` as syntax. Line ends around it are
+    dropped; any other control character is refused, since a newline would end a comment the value is in."""
+    value = value.strip("\r\n")
+    if bad := sorted({hex(ord(c)) for c in value if ord(c) < 0x20 or c == "\x7f"}):
+        raise ConfigError(
+            f"scout-config.yaml: {setting} contains a control character ({', '.join(bad)}) that can't go into the "
+            "runner scripts. Remove it and run the update again."
+        )
+    return re.sub(r'([\\"$`])', r"\\\1", value)
 
 
 def _auto_update_enabled(cfg: BootstrapConfig) -> str:
@@ -395,7 +453,7 @@ def managed_renders(cfg: BootstrapConfig) -> list[ManagedRender]:
     A file whose source is missing gets its placeholder, or is left out when
     it has none (the runners, parser.py).
     """
-    vars_ = _template_vars(cfg)
+    vars_ = _shell_vars(cfg)
     out: list[ManagedRender] = []
     for m in _MANAGED_FILES:
         src = cfg.plugin_root / m.plugin_rel
@@ -419,7 +477,7 @@ def _stage_managed_files(cfg: BootstrapConfig) -> list[VaultEdit]:
     # With no recorded base, a file only counts as an unedited render if every
     # template variable has this upgrade's value — a hand-fixed path or budget
     # is an edit. The exceptions move on their own: the plugin root, the date.
-    pinned = {k: v for k, v in _template_vars(cfg).items() if k not in _UNPINNED_VARS}
+    pinned = {k: v for k, v in _shell_vars(cfg).items() if k not in _UNPINNED_VARS}
     edits: list[VaultEdit] = []
     for r in managed_renders(cfg):
         m = r.file
@@ -801,6 +859,23 @@ def resolve_brain_file(vault: Path, kind: str) -> ResolveResult:
     return ResolveResult(name=name, recorded_base=recorded, removed_sidecar=removed)
 
 
+def connectors_enabled_problem(value: object) -> str | None:
+    """What is wrong with ``connectors.enabled``, or None. Text (``enabled: slack, linear``) is refused: read as a
+    list it is one connector per letter, and an upgrade would switch every real one off."""
+    if value is None or value == "" or (isinstance(value, list) and all(isinstance(k, str) for k in value)):
+        return None
+    return "connectors 'enabled' must be a list of connector names, e.g. enabled: [slack, linear]"
+
+
+def host_platform(default: str) -> str:
+    """This computer's platform as a :class:`BootstrapConfig` names it; ``default`` when Scout has no scheduler here.
+
+    An upgrade goes by this, not by the ``platform:`` recorded in scout-config.yaml: a vault copied from a Mac, or a
+    settings file without the line, sent a Linux upgrade to launchctl.
+    """
+    return {"Darwin": "macos", "Linux": "linux"}.get(platform.system(), default)
+
+
 def config_from_vault(
     vault: Path,
     *,
@@ -814,8 +889,9 @@ def config_from_vault(
     Shared by `bootstrap upgrade` / `auto` (via cli._config_from_existing_vault) and
     the custom-connector commands. Raises yaml.YAMLError / UnicodeDecodeError / OSError,
     and ValueError when the file parses but isn't shaped as a mapping (top level, or
-    its instance/user/connectors/notify blocks, or connectors.inputs), or when
-    notify.wrap_channels isn't a non-empty list of known wrap channels.
+    its instance/user/connectors/notify blocks, or connectors.inputs), when
+    connectors.enabled isn't a list of names, or when notify.wrap_channels isn't
+    a non-empty list of known wrap channels.
     """
     text = (vault / "scout-config.yaml").read_text(encoding="utf-8")
     try:
@@ -841,6 +917,8 @@ def config_from_vault(
     inputs = connectors.get("inputs")
     if inputs is not None and not isinstance(inputs, dict):
         raise ValueError("scout-config.yaml: connectors 'inputs' must be a mapping")
+    if problem := connectors_enabled_problem(connectors.get("enabled")):
+        raise ValueError(f"scout-config.yaml: {problem}")
     enabled = set(connectors.get("enabled") or [])
     wrap_channels = parse_wrap_channels(_submapping("notify").get("wrap_channels"))
     if problem := wrap_channels_problem(wrap_channels, enabled):
@@ -854,7 +932,7 @@ def config_from_vault(
         user_name=user.get("name", ""),
         user_email=user.get("email", ""),
         timezone=existing.get("timezone") or "",  # "" = follow the host (#279)
-        platform=existing.get("platform", "macos"),
+        platform=host_platform(existing.get("platform") or "macos"),
         plugin_version=plugin_version,
         enabled_connectors=enabled,
         connector_inputs=dict(inputs or {}),
@@ -1293,6 +1371,12 @@ def _stage_version_stamp(cfg: BootstrapConfig, *, is_upgrade: bool) -> None:
     config_path = cfg.vault / "scout-config.yaml"
     text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     existing = yaml.safe_load(text) or {}
+    # A blank section (`user:` with nothing under it) reads as None, which setdefault keeps.
+    for section in ("user", "connectors", "auto_update", "plugin"):
+        if section in existing and existing[section] is None:
+            existing[section] = {}
+    if "plugin" in existing and not isinstance(existing["plugin"], dict):
+        existing["plugin"] = {}  # only Scout's own version stamps go here
     existing.setdefault("user", {})
     existing["user"]["name"] = cfg.user_name
     existing["user"]["email"] = cfg.user_email

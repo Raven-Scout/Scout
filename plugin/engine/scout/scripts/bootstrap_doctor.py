@@ -24,13 +24,15 @@ from pathlib import Path
 import yaml
 
 from scout.config import config_load_problem
+from scout.config_text import read_config_text
 from scout.doctor_triage import TriageEntry, WarningMeta
 from scout.health import CLI_AUTH_FAILURE_ERE, RunHealth  # noqa: F401  (re-export; test_claude_with_retry pins it)
 from scout.plural import count, noun, were
 from scout.run_progress import ENGINE_WORD
+from scout.schedule import schedule_load_problem
 from scout.scripts.brain_merge import BRAIN_KINDS, PROPOSED_DIR, has_conflict_markers, pending_brain_sidecars
 from scout.scripts.brain_merge import sidecar_name as sidecar_name_for
-from scout.yaml_safe import load_yaml, yaml_problem
+from scout.yaml_safe import load_yaml
 
 
 class Severity(Enum):
@@ -282,10 +284,25 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     A block without a SCOUT_DATA_DIR line (written before #271) runs ~/Scout.
     """
     try:
-        proc = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False, timeout=5)
-    except (subprocess.SubprocessError, FileNotFoundError):
+        proc = subprocess.run(
+            ["crontab", "-l"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=5,
+            env={**os.environ, "LC_ALL": "C"},  # the "no crontab" message is matched in English
+        )
+    except (subprocess.SubprocessError, OSError):
         return [], ["crontab unavailable — skipped job registration check"]
-    # A non-zero `crontab -l` is "no crontab for <user>": nothing is scheduled.
+    from scout.scripts.install_cron import has_no_crontab
+
+    message = " ".join((proc.stderr or proc.stdout or "").split())
+    if proc.returncode != 0 and not has_no_crontab(message):
+        # Not "no jobs": the table couldn't be read, and installing again would be refused for the same reason.
+        return [], [
+            f"crontab -l failed (exit {proc.returncode}: {message or 'no output'}) — skipped job registration check"
+        ]
     block: list[str] = []
     in_block = False
     for line in proc.stdout.splitlines() if proc.returncode == 0 else []:
@@ -427,7 +444,8 @@ def _check_engine_pointer(*, home: Path, vault: Path | None = None) -> tuple[lis
             f"the pointer; run `scoutctl bootstrap upgrade` against the vault you use."
         )
     plist_path = home / "Library" / "LaunchAgents" / "com.scout.schedule-tick.plist"
-    if plist_path.exists():
+    # Linux has no launchd: a plist there is left over from an upgrade that took the computer for a Mac.
+    if platform.system() != "Linux" and plist_path.exists():
         try:
             with plist_path.open("rb") as f:
                 data = plistlib.load(f)
@@ -561,8 +579,7 @@ def _scheduled_runtimes(*, vault: Path) -> tuple[dict[str, list[str]], list[str]
     don't inherit it. Claude Code comes first. When the schedule or the config can't be resolved, the answer
     is Claude Code alone, so the doctor checks what it checked before the loop. A ConfigError (an unknown
     ``agent_runtime:`` or ``agent_runtimes.default``, or a schedule the engine rejects) is a warning: the
-    same load refuses the run. The schedule's YAML check only parses the file, so it doesn't catch an unknown
-    runtime. Any other failure is a note.
+    same load refuses the run. A schedule the engine rejects is an error of its own too. Any other failure is a note.
     """
     from scout.agent_runtimes import registry
     from scout.agent_runtimes.resolve import default_runtime, slot_runtimes
@@ -1119,7 +1136,8 @@ _PRIVACY_GROUP_TEXT = {
     "runner-no-reader": (
         "vault runners don't export SCOUT_READER=autonomous or SCOUT_MODE, so their sessions' reads "
         "aren't marked as unattended",
-        'add `export SCOUT_MODE="<run-name>"` and `export SCOUT_READER=autonomous` before each launches claude',
+        'add `export SCOUT_DATA_DIR="<this vault>"`, `export SCOUT_MODE="<run-name>"` and '
+        "`export SCOUT_READER=autonomous` before each launches claude",
     ),
     "script-raw-kb-read": (
         "vault scripts read the knowledge base directly, not through `scoutctl kb`, so what they produce "
@@ -1291,17 +1309,17 @@ def _check_brain_drift(*, vault: Path) -> tuple[list[str], list[str]]:
 def _uncommitted_overlay(vault: Path) -> list[str]:
     """``phases.local/`` paths git doesn't hold as they are: untracked, ``.gitignore``'d or changed and left
     uncommitted, in any case of the folder's name, a nested repository included (listed as its folder). Assembly
-    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. Empty when the
-    vault isn't a git repository or git can't say."""
+    reads rules all the same, so without this a rule no commit shows reaches the brain files unseen. A repository the
+    vault records is always listed: the vault's commits hold its commit's id, never its rules, and git never looks for
+    edits inside it (:func:`scout.changes.scan._run`). Empty when the vault isn't a git repository or git can't say."""
     from scout.changes.backstop import OVERLAY_PATHSPEC
     from scout.changes.scan import _git, is_overlay_path
 
     args = ("--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional")
     raw = _git(vault, "status", *args, "--", OVERLAY_PATHSPEC)
-    if not raw:
-        return []
-    out: set[str] = set()
-    fields = iter(raw.split("\0"))
+    listed = (_git(vault, "ls-files", "-s", "-z", "--", OVERLAY_PATHSPEC) or "").split("\0")
+    out = {entry.partition("\t")[2] for entry in listed if entry.startswith("160000 ")}
+    fields = iter((raw or "").split("\0"))
     for entry in fields:
         code, path = entry[:2], entry[3:]
         if code[:1] in "RC":
@@ -1396,6 +1414,19 @@ def _check_wrap_channels(*, vault: Path) -> list[str]:
     ]
 
 
+def _check_connectors_enabled(*, vault: Path) -> list[str]:
+    """A warning when connectors.enabled isn't a list of names: ``bootstrap upgrade`` refuses it, so no update
+    installs, a self-update included. A file that doesn't load is not this check's to report."""
+    from scout.scripts.bootstrap import connectors_enabled_problem
+
+    try:
+        value = load_yaml((vault / "scout-config.yaml").read_text(encoding="utf-8"))["connectors"]["enabled"]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError):
+        return []
+    problem = connectors_enabled_problem(value)
+    return [f"scout-config.yaml: {problem}. Until it is fixed, updates are refused"] if problem else []
+
+
 def _check_heartbeat_config(*, vault: Path) -> list[str]:
     """One warning per bad value or unknown key in the heartbeat's config (#231).
 
@@ -1414,12 +1445,13 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     doctor is where they show.
 
     - Warnings: a bad value of a key every reader takes from typed_config.load() (the hook budgets,
-      ``budget.per_runtime``): its default is in use, whatever the file says.
+      ``budget.per_runtime``, ``kb_structure``, ``agent_sessions``): its default is in use, whatever the file says.
     - Notes, which change neither the status nor the exit code: an unknown key, a section that isn't a mapping, and
       a bad value of a key whose reader still applies its own fallback, which may accept it.
     - Nothing for a key a line scanner or another check reads and judges itself (the budget gate's, the
       heartbeat's, the log cap, vault maintenance): that reader decides what it accepts, and a value it takes
-      (``budget.daily_usd: "50"``) is no problem. Nor for a file that doesn't load, which the doctor reports already.
+      (``budget.daily_usd: "50"``) is no problem. Nor for ``kb_lint`` and ``kb_budgets``, which
+      :func:`_check_kb_lint_config` reports, or for a file that doesn't load, which the doctor reports already.
     """
     from scout import typed_config
     from scout.scripts.budget_check import _SETTINGS as gate_settings
@@ -1431,7 +1463,9 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     notes: list[str] = []
     for p in typed_config.load(vault).problems:
-        if p.key == "(the file)" or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+        if p.key == typed_config.THE_FILE or p.setting in theirs or p.key in theirs or p.key.startswith("heartbeat."):
+            continue
+        if p.key.split(".")[0] in ("kb_lint", "kb_budgets"):
             continue
         line = f"scout-config.yaml: {p.key}: {p.message}"
         if p.default_in_use:
@@ -1439,6 +1473,56 @@ def _check_config_settings(*, vault: Path) -> tuple[list[str], list[str]]:
         else:
             notes.append(line)
     return warnings, notes
+
+
+BUDGET_SKIPS_WINDOW = timedelta(days=7)
+
+
+def _check_budget_limits(*, vault: Path, now: datetime | None = None) -> tuple[list[str], list[str]]:
+    """The owner's spending limit, as (warnings, notes): a value the budget check can't use, runs it held back lately,
+    and what a limit set in the file comes to.
+
+    A skip for the limit is the owner's own choice, so the run ledger shows it and run health stays green. But a limit
+    can start to count long after it was typed (an upgrade learned to read it, #1248), and then runs only go missing.
+    """
+    from scout.config_text import read_config_text
+    from scout.health import BUDGET_SKIP, read_outcomes
+    from scout.scripts import budget_check
+
+    config = vault / "scout-config.yaml"
+    if not config.exists():
+        return [], []
+    text = read_config_text(config)
+    cfg, source = budget_check.config_from_text(text)
+    warnings = [
+        f"scout-config.yaml: {key} isn't a value Scout can use, so its default ({getattr(cfg, field):g}) applies. "
+        "Write a plain number, such as 50 or 7.50, with no currency sign or comma"
+        for field, key in budget_check.unusable_settings(text).items()
+    ]
+    if source == budget_check.SOURCE_DEFAULTS:
+        return warnings, []
+    limit = (
+        f"${cfg.daily_budget_usd:.2f} a day, which is ${cfg.window_budget_usd:.2f} for any {cfg.window_hours} hours. "
+        f"Scout starts no scheduled run once runs have used ${cfg.skip_threshold_usd:.2f} in that time"
+    )
+    change = "To change it: `scoutctl budget set --daily-usd <dollars>`"
+    since = (now or datetime.now(UTC)) - BUDGET_SKIPS_WINDOW
+    skipped = sum(
+        1
+        for r in read_outcomes(vault)
+        if r.outcome == BUDGET_SKIP and r.skip_reason == budget_check.COST_CAP and r.finished_at >= since
+    )
+    if cfg.skip_threshold_usd <= 0:
+        warnings.append(f"the spending limit in scout-config.yaml stops every scheduled run: it is {limit}. {change}")
+    elif skipped:
+        warnings.append(
+            f"{count(skipped, 'scheduled run')} in the last {BUDGET_SKIPS_WINDOW.days} days "
+            f"{'was' if skipped == 1 else 'were'} skipped to stay within the spending limit in scout-config.yaml: "
+            f"{limit}. {change}"
+        )
+    else:
+        return warnings, [f"spending limit from scout-config.yaml: {limit}. {change}"]
+    return warnings, []
 
 
 PRIVACY_WINDOW = timedelta(days=7)
@@ -1492,11 +1576,18 @@ def privacy_blocked_count(vault: Path, *, now: datetime) -> int:
 
 def _check_privacy_config(*, vault: Path) -> list[str]:
     """A scout-config.yaml that loads but whose ``privacy:`` settings can't be used in full (a YAML merge key):
-    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own."""
-    from scout.kb.privacy import privacy_config_problem
+    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own.
+    Also one line per protecting list with the wrong shape, which is ignored."""
+    from scout.kb.privacy import ignored_protections, privacy_config_problem
 
-    if config_load_problem(vault) is not None or (problem := privacy_config_problem(vault)) is None:
+    if config_load_problem(vault) is not None:
         return []
+    if (problem := privacy_config_problem(vault)) is None:
+        return [
+            f"scout-config.yaml: {key} can't be used in full as written, so what it should keep home or private isn't "
+            "all protected. Write it once, as a list: each entry on its own `- ` line, in quotes"
+            for key in ignored_protections(vault)
+        ]
     return [
         f"scout-config.yaml's privacy settings can't be read in full ({problem}). Until then scheduled runs' "
         "commits, sync and sharing are refused"
@@ -2059,11 +2150,10 @@ def run_doctor(
     if not schedule_path.exists():
         errors.append(f"missing schedule.yaml at {schedule_path}")
     else:
-        schedule_text = schedule_path.read_text(encoding="utf-8")
-        try:
-            load_yaml(schedule_text)
-        except yaml.YAMLError as e:
-            errors.append(f"schedule.yaml invalid: {yaml_problem(e, schedule_text)}")
+        # As the tick loads it: one slot it refuses stops every schedule, though the YAML parses.
+        schedule_problem = schedule_load_problem(schedule_path)
+        if schedule_problem is not None:
+            errors.append(f"schedule.yaml invalid: {schedule_problem}")
 
     # scout-config.yaml must record version stamps.
     config_path = vault / "scout-config.yaml"
@@ -2072,8 +2162,10 @@ def run_doctor(
     elif problem := config_load_problem(vault):
         errors.append(f"scout-config.yaml invalid: {problem}")
     else:
-        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-        plugin = cfg.get("plugin") or {}
+        cfg = yaml.safe_load(read_config_text(config_path)) or {}
+        plugin = cfg.get("plugin")
+        if not isinstance(plugin, dict):
+            plugin = {}
         if not plugin.get("version_at_last_setup"):
             errors.append("scout-config.yaml: plugin.version_at_last_setup missing")
         if not plugin.get("version_at_last_update"):
@@ -2166,6 +2258,7 @@ def run_doctor(
     notes.extend(brain_notes)
 
     warnings.extend(_check_custom_connectors(vault=vault))
+    warnings.extend(_check_connectors_enabled(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
     try:
@@ -2174,6 +2267,12 @@ def run_doctor(
         config_warnings, config_notes = [], [f"could not check scout-config.yaml's settings: {type(e).__name__}"]
     warnings.extend(config_warnings)
     notes.extend(config_notes)
+    try:
+        budget_warnings, budget_notes = _check_budget_limits(vault=vault, now=now)
+    except Exception as e:  # noqa: BLE001 - a bug here must not break the doctor
+        budget_warnings, budget_notes = [], [f"could not check the spending limit: {type(e).__name__}"]
+    warnings.extend(budget_warnings)
+    notes.extend(budget_notes)
     warnings.extend(_check_action_items_size(vault=vault))
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))

@@ -33,11 +33,17 @@ scoutctl query links   "Widget" --as codex              # what a note links to, 
 
 All verbs take `--text` (lines for a person instead of JSON) and `--repo <vault>`. Without `--repo`
 the vault comes from Scout's configuration, the same way `scoutctl kb vault` finds it: never from the
-folder the agent is working in.
+folder the agent is working in. In a scheduled run, or for an agent pinned with `SCOUT_READER`, `--repo`
+may only name that same vault: any other folder is refused (exit 3, `vault_refused`).
 
 `search` takes plain words, not a regex. A note ranks higher the more of the words it holds, when the
 words are in its path, when it is a canonical project, person or topic note rather than an archive or a
 run log, and then by how often they appear. Each result carries up to three matching lines.
+
+For the owner's own agent (`profile: owner`, trusted) the answer comes from a word index, and ranks finer: a rare word
+counts more than a common one, a word counts more in a title, name, alias or first heading than in the text, and the
+page about a thing comes before the pages that mention it. Scout makes that index and keeps it up during searches
+([MCP server](mcp-server.md) says where it is and what it holds).
 
 ## The output
 
@@ -123,7 +129,9 @@ config, but not trusted`. `scoutctl delegate untrust duet` takes it back from th
 To demote an agent, run `untrust` as well as removing `profile: owner`: the grant stays until you do,
 and the profile would count again if it came back into the config.
 
-`never:` globs match whatever the case: `Finance/**` also hides `finance/`. A delegate id written
+`never:` globs match whatever the case: `Finance/**` also hides `finance/`. An entry whose last part has
+no wildcard names a file or a folder and hides everything under it: `finance`, `finance/` and
+`*/finance` need no `/**`. `finance/*` hides one level only. A delegate id written
 twice under `privacy.delegates`, or an entry that repeats one of its own keys, drops that agent, with
 a warning: the second value would otherwise replace the first without a word. The
 `privacy-policy.json` that goes to Agnes leaves `delegates` out, and a delegate's mirror names only
@@ -150,10 +158,11 @@ reader, and how many notes it returned. The log keeps a hash of the arguments, n
 ### What enforces it
 
 `--as` is the agent's own word. An agent that runs as your user account could still call
-`scoutctl kb read` as you. What holds it is the ambient reader: set `SCOUT_READER=delegate:<agent>` in
-the environment you start that agent in (a wrapper script or launcher), and every `scoutctl` read in it
-is pinned there. `--as` can't name another agent or widen it, and the call is refused (exit 3) if it tries. A
-pinned agent that `privacy.delegates` doesn't list sees nothing (`info` reports its view as `"kind": "none"`).
+`scoutctl kb read` as you. What holds it is the ambient reader: set `SCOUT_READER=delegate:<agent>`, and
+`SCOUT_DATA_DIR` to your vault's path, in the environment you start that agent in (a wrapper script or
+launcher), and every `scoutctl` read in it is pinned there. Without `SCOUT_DATA_DIR`, `scoutctl kb` is
+refused for a pinned agent (exit 3). `--as` can't name another agent or widen it, and the call is refused
+(exit 3) if it tries. A pinned agent that `privacy.delegates` doesn't list sees nothing (`info` reports its view as `"kind": "none"`).
 For an agent on another machine, a delegate checkout (`scoutctl delegate init`) is the boundary.
 
 ## Telling your agent about it

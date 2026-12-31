@@ -126,8 +126,8 @@ def test_a_fresh_install_ships_run_outcome_rendered_for_this_vault(vault: Path, 
     text = script.read_text(encoding="utf-8")
     assert os.access(script, os.X_OK)
     assert "{{" not in text
-    assert f'SCOUT_DIR="${{SCOUT_DATA_DIR:-{vault}}}"' in text
-    assert f'SCOUTCTL="${{SCOUTCTL_BIN:-{plugin / ".venv" / "bin" / "scoutctl"}}}"' in text
+    assert f'SCOUT_DIR="{vault}"' in text
+    assert f'SCOUTCTL="{plugin / ".venv" / "bin" / "scoutctl"}"' in text
 
 
 @pytest.mark.parametrize("rel", SHIPPED_VERBATIM)

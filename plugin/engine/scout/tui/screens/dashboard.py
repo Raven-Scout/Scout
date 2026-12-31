@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+from collections.abc import Callable
 from pathlib import Path
 
 from textual.app import ComposeResult
@@ -37,6 +38,28 @@ FILTER_OPTIONS = ["all", "🔴", "🟡", "🟢", "open", "done"]
 # action_add_note) are gated on a selected item, and an unresolved path always
 # comes with an empty list, so nothing is selectable.
 UNRESOLVED_PATH = Path("(no action-items file)")
+
+
+# The screen can't redraw while it waits for another edit, so not for long.
+_WAIT_SECONDS = 1.0
+
+
+def _write_at(filepath: Path, item: ActionItem, write: Callable[[], None]) -> str | None:
+    """Run ``write``, which goes by ``item``'s line number, if that line is still the item's.
+
+    Returns None once written, else why not: the file changed since the list was read, or an edit failed."""
+    from scout.action_items.edit_lock import edit_lock
+    from scout.errors import ActionItemError
+
+    try:
+        with edit_lock(filepath.parent, wait=_WAIT_SECONDS):
+            lines = filepath.read_text(encoding="utf-8").splitlines()
+            if lines[item.line_number - 1 : item.line_number] != [item.raw_line]:
+                return "The file changed since this list was read. Nothing was written; try again."
+            write()
+    except (ActionItemError, OSError) as e:
+        return str(e)
+    return None
 
 
 def _make_tui_note_line(note_text: str) -> str:
@@ -224,9 +247,14 @@ class DashboardScreen(Screen):
         if item and item.status != "done" and item.line_number > 0:
             from scout.action_items.writer import flip_checkbox
 
-            flip_checkbox(self.filepath, line_number=item.line_number, to_done=True)
+            failed = _write_at(
+                self.filepath, item, lambda: flip_checkbox(self.filepath, line_number=item.line_number, to_done=True)
+            )
             self.refresh_items()
-            self.notify(f"Marked done: {item.title[:40]}")
+            if failed is None:
+                self.notify(f"Marked done: {item.title[:40]}")
+            else:
+                self.notify(failed, severity="warning")
 
     def action_add_note(self) -> None:
         """Open note input for the selected item."""
@@ -307,7 +335,14 @@ class NoteInputScreen(Screen):
             from scout.action_items.writer import insert_below
 
             note_line = _make_tui_note_line(event.value.strip())
-            insert_below(self.filepath, line_number=self.item.line_number, text=note_line)
+            failed = _write_at(
+                self.filepath,
+                self.item,
+                lambda: insert_below(self.filepath, line_number=self.item.line_number, text=note_line),
+            )
+            if failed is not None:  # the note stays in the box
+                self.notify(failed, severity="warning")
+                return
             self.dismiss(True)
         else:
             self.dismiss(False)

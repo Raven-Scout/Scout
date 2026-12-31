@@ -56,7 +56,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,6 +64,7 @@ from typing import Any
 from scout import paths, safe_write
 from scout.action_items import stale
 from scout.action_items.budget import ActionItemsSettings, count_open, sub_bullet_groups
+from scout.action_items.edit_lock import edit_lock
 from scout.action_items.past_due import History, body_of, parse_due
 from scout.errors import ActionItemError
 
@@ -806,7 +807,8 @@ def _started_by_the_run(vault: Path, lock: Path) -> bool:
     at least as long as the lock file is old (so a PID reused after a crash isn't
     taken for the run).
 
-    Without ``ps`` (a sandboxed run can't start the setuid ``/bin/ps``): the
+    Without ``ps`` (a sandboxed run can't start the setuid ``/bin/ps``; in a
+    Linux run view it shows no process outside the view, the holder included): the
     commit hook's no-ps rule (:func:`scout.kb.live_run.run_without_ps`: marker
     and lock name the same live PID), and this process carries a run's
     environment (:func:`scout.kb.reader.is_scheduled`: ``SCOUT_MODE``, or a
@@ -855,10 +857,16 @@ def fit(
 
     vault = paths.data_dir(data_dir)
     settings = settings or load_settings(vault)
+    do_apply = settings.fit == "apply" if apply is None else apply
+    with edit_lock(paths.action_items_dir(vault)) if do_apply else nullcontext():
+        return _fit_day(vault, date, do_apply=do_apply, settings=settings)
+
+
+def _fit_day(vault: Path, date: _dt.date, *, do_apply: bool, settings: ActionItemsSettings) -> FitResult | None:
     target = paths.action_items_daily_path(vault, date=date)
     if not target.exists():
         return None
-    raw = target.read_text(encoding="utf-8")
+    raw = target.read_bytes().decode("utf-8")  # read_text would hide CRLF line endings
     raw_backlog = stale.read_backlog(vault)
     result = plan_fit(
         raw.splitlines(),
@@ -868,7 +876,6 @@ def fit(
         history=History(vault, overrides={date: raw.splitlines()}),
         notes=_note_reader(vault),
     )
-    do_apply = settings.fit == "apply" if apply is None else apply
     # The backlog line's count can change with nothing moved (the stale archive took backlog items).
     writes = result.changed or result.daily != raw.splitlines()
     if do_apply and writes:

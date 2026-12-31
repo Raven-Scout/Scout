@@ -1,0 +1,1 @@
+- An agent you gave read access to can open your notes again after Scout commits a change. Until now every note that had not changed since the agent's last read was refused, and searches found it without showing it.

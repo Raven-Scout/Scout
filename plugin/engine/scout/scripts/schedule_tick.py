@@ -116,13 +116,17 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 # budget check's backoff (``_budget_backoff``). A cap the owner set (cost_cap, token_cap) is never
 # re-offered, nor is a budget skip from a runner that recorded no reason. A run that did start a
 # session, or that only a person can unblock (an expired login, the gates, the sandbox), is not
-# offered again.
+# offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
+# first attempt had a session, and a new run would start from the top and redo those commits.
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
-REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure"})  # budget_check's codes
+# budget_check's codes, and the runners' own for a check that crashed or never started (check_failed),
+# offered again after the same backoff as a recent failure.
+REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
+CLAUDE_RUNTIME = "claude-code"  # budget_check.DEFAULT_RUNTIME, a run that names no agent runtime
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=int_default("budget.failure_backoff_minutes"))
 
 # A fire whose run left no ledger row at all (#919): the runner was killed, or the Mac went down, before
@@ -463,13 +467,11 @@ def _due_target(slot: Slot, now: _dt.datetime) -> _dt.datetime | None:
     today = slot.target_today(now=now)
     if today is not None and today <= now:
         return today
-    window = _dt.timedelta(hours=slot.missed_window_hours)
-    if window >= _DAY:
+    if _dt.timedelta(hours=slot.missed_window_hours) >= _DAY:
         return None
     yesterday = slot.target_on(now=now, days_ago=1)
-    # Both carry the slot's zone, so this is wall-clock time, as everywhere a window is measured:
-    # on the night the clocks change, a six-hour window is seven real hours, or five.
-    if yesterday is not None and now - yesterday <= window:
+    # Real hours, as everywhere a window is measured, so a night the clocks change shortens none.
+    if yesterday is not None and now.astimezone(_dt.UTC) <= slot.closes(yesterday):
         return yesterday
     return None
 
@@ -483,7 +485,11 @@ class Reoffer:
 
 
 def _clears_at(
-    row: OutcomeRow, before: list[OutcomeRow], *, budget_backoff: Callable[[], _dt.timedelta]
+    row: OutcomeRow,
+    before: list[OutcomeRow],
+    *,
+    budget_backoff: Callable[[], _dt.timedelta],
+    runtime: Callable[[], str] = lambda: CLAUDE_RUNTIME,
 ) -> _dt.datetime | None:
     """When the run ``row`` ended may be tried again, or None when it may not: it started a session,
     or only a person can unblock it. ``before`` is the ledger's rows ahead of ``row``.
@@ -491,17 +497,21 @@ def _clears_at(
     A budget skip waits out what held it, as the budget check does: a usage limit until the reset
     the ledger names (``health.usage_pause``; twice the backoff when it names none), a rate limit
     with no reset for twice the backoff, a recent failure for the backoff. A cost cap, a token cap
-    or no reason (an older runner) is final.
+    or no reason (an older runner) is final. The limit is the one on the slot's agent runtime:
+    ``runtime`` names it when the row doesn't (the budget check runs before the runner resolves it).
     """
+    if row.resumed:
+        return None
     if row.outcome in REOFFER_SKIPS or (row.outcome == "failed" and row.failure_class in REOFFER_FAILURES):
         return row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
         return None
-    clears = row.finished_at + budget_backoff() * (1 if row.skip_reason == "recent_failure" else 2)
+    # A check that crashed (check_failed) waits as a recent failure does.
+    clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":
         from scout.health import usage_pause
 
-        pause = usage_pause(before, now=row.finished_at)
+        pause = usage_pause(before, now=row.finished_at, runtime=row.agent_runtime or runtime())
         if pause is not None:
             clears = pause.lifts
     return max(clears, row.finished_at + REOFFER_GAP)
@@ -510,7 +520,8 @@ def _clears_at(
 def _ended_as(row: OutcomeRow) -> str:
     """How ``row`` ended, in the ledger's words."""
     if row.outcome == "failed" and row.failure_class:
-        return f"failed ({row.failure_class})"
+        resumed = ", after it was resumed from its commits" if row.resumed else ""
+        return f"failed ({row.failure_class}{resumed})"
     return row.outcome
 
 
@@ -611,11 +622,12 @@ def _killed_before_session(
     *,
     slot_key: str,
     target: _dt.datetime,
-    fired: _dt.datetime,
+    fired: _dt.datetime | None,
     row_ids: Collection[str],
     alive: Callable[[int], bool] | None = None,
 ) -> Killed | None:
     """Whether the run of ``slot_key``'s latest fire, at ``fired``, was killed while it waited for its session.
+    ``fired`` is None for a run the run queue started again, which records no fire: the latest spawn is asked about.
 
     ``events`` is run-events.jsonl, oldest first. The slot's spawns since ``target`` (``_slot_spawns``) are matched
     to their runs by run id, and ``row_ids`` (the ledger rows' run ids) says which of them ended with a row. The
@@ -625,7 +637,7 @@ def _killed_before_session(
     the slot as it is too.
     """
     spawns = _slot_spawns(events, slot_key=slot_key, target=target)
-    if not spawns or abs(fired - spawns[-1][1]) > FIRE_MATCH_SLACK:
+    if not spawns or (fired is not None and abs(fired - spawns[-1][1]) > FIRE_MATCH_SLACK):
         return None  # the fire the index holds is not the latest spawn the events have
     by_run: dict[str, list[dict[str, Any]]] = {}
     for row in events:
@@ -657,8 +669,10 @@ def _next_attempt(
     fired: _dt.datetime,
     now: _dt.datetime,
     budget_backoff: Callable[[], _dt.timedelta] = lambda: _DEFAULT_BUDGET_BACKOFF,
+    runtime: Callable[[], str] = lambda: CLAUDE_RUNTIME,
     queued_slots: Callable[[], frozenset[str]] = frozenset,
     killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
+    killed_again: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
     spawned: Callable[[], Iterable[str]] = tuple,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
@@ -678,6 +692,7 @@ def _next_attempt(
     slot's rows since ``target``): a run killed while it waited is offered again as one that did not happen.
     ``spawned`` gives the run ids of the slot's spawns since ``target``: those that left no row count toward
     ``REOFFER_MAX`` with the rows, so a killed run and the rows after it share the cap.
+    ``killed_again`` is ``killed`` for a run the run queue started again.
     """
     mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
     capped = Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
@@ -713,12 +728,20 @@ def _next_attempt(
         if r.outcome != run_queue.QUEUED:
             attempts.append((i, r))
         elif r.finished_at == newest_at and slot_key not in queued_slots():
+            ids = list(spawned())
+            again = ids[ids.index(r.run_id) + 1 :] if r.run_id in ids else []
+            if any(rid not in named for rid in again):
+                # The queue started it again, and that run has no row yet: a lost wait only if it was killed waiting.
+                dead = killed_again(named)
+                if dead is None:
+                    return Reoffer(None, "the run queue started its run again; that run has not ended yet")
+                r = dataclasses.replace(r, finished_at=dead.at)
             attempts.append((i, dataclasses.replace(r, outcome="skipped_lock")))
     if not attempts:
         if mine:
             return Reoffer(None, "its run lost its wait for the lock and is queued: the run queue starts it again")
         return unended(f"fired at {_clock(fired, now)}; its run has not ended yet", 0)
-    clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff) for i, r in attempts]
+    clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff, runtime=runtime) for i, r in attempts]
     for (_, r), at in zip(attempts, clears, strict=True):
         if at is None:
             return Reoffer(None, f"a run for this target ended {_ended_as(r)} at {_clock(r.finished_at, now)}")
@@ -746,6 +769,7 @@ def _compute_due_slots(
     *,
     outcomes: Callable[[], Iterable[OutcomeRow]] | None = None,
     budget_backoff: Callable[[], _dt.timedelta] | None = None,
+    slot_runtime: Callable[[str], str] | None = None,
     notes: dict[str, str] | None = None,
     queued_slots: Callable[[], frozenset[str]] | None = None,
     run_events: Callable[[], list[dict[str, Any]]] | None = None,
@@ -765,6 +789,9 @@ def _compute_due_slots(
     ``REOFFER_MAX`` with its rows (``_slot_spawns``). The events are read once, and only when a fired slot needs
     them.
 
+    ``slot_runtime`` names the agent runtime a slot's run uses, whose usage limit a budget skip waits out; without
+    it, Claude Code's.
+
     With ``notes``, each slot that is not a candidate gets the reason why, for ``--explain``.
     """
     candidates: list[SlotCandidate] = []
@@ -776,6 +803,9 @@ def _compute_due_slots(
         if backoff is None:
             backoff = budget_backoff() if budget_backoff is not None else _DEFAULT_BUDGET_BACKOFF
         return backoff
+
+    def runtime_of(key: str) -> Callable[[], str]:
+        return lambda: slot_runtime(key) if slot_runtime is not None else CLAUDE_RUNTIME
 
     def note(key: str, why: str) -> None:
         if notes is not None:
@@ -792,7 +822,9 @@ def _compute_due_slots(
     events: list[dict[str, Any]] | None = None
     idle: bool | None = None
 
-    def killed_for(key: str, target: _dt.datetime, fired: _dt.datetime) -> Callable[[Collection[str]], Killed | None]:
+    def killed_for(
+        key: str, target: _dt.datetime, fired: _dt.datetime | None
+    ) -> Callable[[Collection[str]], Killed | None]:
         def killed(row_ids: Collection[str]) -> Killed | None:
             nonlocal idle
             if run_events is None or busy is None:
@@ -823,14 +855,13 @@ def _compute_due_slots(
             note(key, f"next at {_clock(today, now)}" if today is not None else "not a day it runs")
             continue
         prev_fire = last_fire.get(key)
-        window = _dt.timedelta(hours=slot.missed_window_hours)
         if prev_fire is not None and prev_fire >= target:
             # Already fired for this target. Offered again only inside the missed window, so a
             # slot that fired never turns into a stale skip. The cooldown does not apply: it
             # spaces runs that happened.
             fired = f"fired at {_clock(prev_fire, now)} for its {_clock(target, now)} run"
-            if now - target > window:
-                note(key, f"{fired}; its missed window closed at {_clock(target + window, now)}")
+            if now.astimezone(_dt.UTC) > slot.closes(target):
+                note(key, f"{fired}; its missed window closed at {_clock(slot.closes(target), now)}")
                 continue
             if outcomes is None:
                 note(key, fired)
@@ -844,8 +875,10 @@ def _compute_due_slots(
                 fired=prev_fire,
                 now=now,
                 budget_backoff=read_backoff,
+                runtime=runtime_of(key),
                 queued_slots=read_queued,
                 killed=killed_for(key, target, prev_fire),
+                killed_again=killed_for(key, target, None),
                 spawned=spawned_for(key, target),
             )
             if reoffer.attempt is None:
@@ -864,6 +897,18 @@ def _compute_due_slots(
                 continue
         candidates.append(SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire))
     return candidates
+
+
+def _slot_runtime(vault: Path, slot: str) -> str:
+    """The agent runtime the run of ``slot`` will use, as the budget check reads it (``budget_check.slot_runtime``):
+    Claude Code when it can't be told."""
+    try:
+        from scout.scripts.budget_check import slot_runtime
+
+        return slot_runtime(vault, slot)
+    except Exception as exc:  # noqa: BLE001 - a setting the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: agent runtime not read: {type(exc).__name__}", file=sys.stderr)
+        return CLAUDE_RUNTIME
 
 
 def _budget_backoff(vault: Path) -> _dt.timedelta:
@@ -998,7 +1043,7 @@ def _asleep_skips(
             continue
         if already.get(c.slot_key) == _target_key(c.target):
             continue
-        if gap is not None and gap.since < c.target <= gap.until and now - c.target > ON_TIME:
+        if gap is not None and gap.since < c.target <= gap.until and now.astimezone(_dt.UTC) - c.target > ON_TIME:
             dropped[c.slot_key] = Decision(
                 action="skip",
                 reason=ASLEEP_REASON,
@@ -1088,12 +1133,11 @@ class _SkipsReported:
 
     def hold(self, cand: SlotCandidate) -> None:
         """Record that this re-offer was held back on this tick."""
-        window = _dt.timedelta(hours=cand.slot.missed_window_hours)
         entry = {
             "target": _target_key(cand.target),
             "target_local": cand.target.isoformat(),
             "slot_type": cand.slot.type.value,
-            "closes": _utc_iso(cand.target + window),
+            "closes": _utc_iso(cand.slot.closes(cand.target)),
         }
         if self.held.get(cand.slot_key) != entry:
             self.held[cand.slot_key] = entry
@@ -1121,9 +1165,45 @@ WINDOW_CLOSED_WHILE_HELD = "window-closed-while-held"  # slot.skipped reason of 
 
 # ----- on_miss / collapse policy ------------------------------------------
 
+COLLAPSED_INTO = "collapsed-into="  # Decision.reason of a slot a later one of its type stands in for, and its key
 
-def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> dict[str, Decision]:
+
+@dataclass(frozen=True)
+class StandIn:
+    """A collapse slot that has fired for ``target``, so the ones of its type due before then are not run."""
+
+    slot_key: str
+    type: SlotType
+    target: _dt.datetime  # UTC
+
+
+def _stand_ins(
+    schedule: Schedule, last_fire: Mapping[str, _dt.datetime], now: _dt.datetime, *, without: Collection[str] = ()
+) -> list[StandIn]:
+    """The collapse slots that fired for today's or yesterday's target. Once it has fired, a slot is no longer a
+    candidate, and the older ones it stood in for would each run on the next ticks. ``without`` leaves out the
+    slots whose start failed on this very tick. Any other fire counts, also one whose run then did not happen or
+    failed: a slot has its own further tries (REOFFER_MAX), and those are enough for one kind of run."""
+    found: list[StandIn] = []
+    for key, slot in schedule.items():
+        fired = last_fire.get(key)
+        if fired is None or slot.on_miss is not OnMissPolicy.COLLAPSE or key in without:
+            continue
+        for days_ago in (0, 1):
+            target = slot.target_on(now=now, days_ago=days_ago)
+            if target is not None and target.astimezone(_dt.UTC) <= fired:
+                found.append(StandIn(slot_key=key, type=slot.type, target=target.astimezone(_dt.UTC)))
+                break
+    return found
+
+
+def _apply_miss_rules(
+    candidates: list[SlotCandidate], *, now: _dt.datetime, stand_ins: Iterable[StandIn] = ()
+) -> dict[str, Decision]:
     """Apply per-slot ``on_miss`` policy and collapse-within-type semantics.
+
+    A collapse candidate due no later than one of ``stand_ins`` of its type is collapsed into it: that slot has
+    fired already, on an earlier tick.
 
     Returns a dict ``slot_key -> Decision``. Decisions are either ``fire``
     (the slot will be considered for the priority filter) or ``skip``
@@ -1132,23 +1212,37 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
     if not candidates:
         return {}
 
+    def in_window(c: SlotCandidate) -> bool:
+        return now.astimezone(_dt.UTC) <= c.slot.closes(c.target)
+
+    collapsed: dict[str, StandIn] = {}
+    stand_ins = list(stand_ins)
+    for c in candidates:
+        later = [
+            s
+            for s in stand_ins
+            if s.type is c.slot.type and s.slot_key != c.slot_key and s.target >= c.target.astimezone(_dt.UTC)
+        ]
+        if later and c.slot.on_miss is OnMissPolicy.COLLAPSE:
+            collapsed[c.slot_key] = max(later, key=lambda s: s.target)
+
     # Group collapse candidates by slot type so we can pick the latest target
     # within each group.
     by_type: dict[SlotType, list[SlotCandidate]] = {}
     for c in candidates:
-        if c.slot.on_miss is OnMissPolicy.COLLAPSE:
+        if c.slot.on_miss is OnMissPolicy.COLLAPSE and c.slot_key not in collapsed:
             by_type.setdefault(c.slot.type, []).append(c)
 
-    collapse_winner: dict[SlotType, str] = {}
+    # The latest that may still run: a later slot whose own (shorter) window has closed can't stand in for an
+    # earlier one that is still due, or neither would run.
+    collapse_winner: dict[SlotType, SlotCandidate] = {}
     for slot_type, group in by_type.items():
-        latest = max(group, key=lambda c: c.target)
-        collapse_winner[slot_type] = latest.slot_key
+        collapse_winner[slot_type] = max([c for c in group if in_window(c)] or group, key=lambda c: c.target)
 
     decisions: dict[str, Decision] = {}
     for c in candidates:
         policy = c.slot.on_miss
-        window = _dt.timedelta(hours=c.slot.missed_window_hours)
-        within_window = (now - c.target) <= window
+        within_window = in_window(c)
 
         if policy is OnMissPolicy.SKIP:
             # `skip` means "don't fire *late*", not "never fire". Every candidate
@@ -1173,17 +1267,23 @@ def _apply_miss_rules(candidates: list[SlotCandidate], *, now: _dt.datetime) -> 
                 decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
             continue
 
+        if c.slot_key in collapsed:
+            decisions[c.slot_key] = Decision(action="skip", reason=f"{COLLAPSED_INTO}{collapsed[c.slot_key].slot_key}")
+            continue
+
         if policy is OnMissPolicy.COLLAPSE:
-            winner_key = collapse_winner.get(c.slot.type)
-            if c.slot_key == winner_key:
+            winner = collapse_winner[c.slot.type]
+            if c.slot_key == winner.slot_key:
                 if within_window:
                     decisions[c.slot_key] = Decision(action="fire")
                 else:
                     decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
+            elif c.target > winner.target:  # passed over because its window closed, not collapsed
+                decisions[c.slot_key] = Decision(action="skip", reason="stale-after-window")
             else:
                 decisions[c.slot_key] = Decision(
                     action="skip",
-                    reason=f"collapsed-into={winner_key}",
+                    reason=f"{COLLAPSED_INTO}{winner.slot_key}",
                 )
             continue
 
@@ -1351,6 +1451,8 @@ def _spawn_runner(
     Raises ``ConfigError`` if ``slot.runtime == SlotRuntime.REMOTE`` — remote
     routine integration is reserved for a future plan and cannot be
     dispatched until that work lands.
+
+    Raises ``UnrecordedSpawn``, starting nothing, when the usage tracker can't be written.
     """
     if slot.runtime == SlotRuntime.REMOTE:
         raise ConfigError(
@@ -1359,6 +1461,7 @@ def _spawn_runner(
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
+    _check_fire_can_be_recorded(vault, slot_key)
     return _spawn(
         vault,
         slot.runner,
@@ -1368,6 +1471,41 @@ def _spawn_runner(
         run_id=run_id,
         recorded_spawn=recorded_spawn,
     )
+
+
+def _check_fire_can_be_recorded(vault: Path, slot_key: str) -> None:
+    """Raise ``UnrecordedSpawn`` when the usage tracker can't be opened to append (it belongs to another user after a
+    ``sudo``, it was restored read-only). The slot's fire would be recorded nowhere, so every tick of its missed window
+    would start it again, and the budget check could not see what any of those runs cost."""
+    log_dir = paths.logs_dir(vault)
+    tracker = log_dir / TRACKER_FILENAME
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        safe_write.open_append(tracker, on_unsafe=_on_unsafe(log_dir)).close()
+    except OSError as exc:
+        raise UnrecordedSpawn(
+            f"slot {slot_key}: {TRACKER_FILENAME} can't be written ({type(exc).__name__}); not started"
+        ) from exc
+
+
+def _record_started(
+    state_dir: Path, tracker_path: Path, index: dict[str, _dt.datetime], slot_key: str, slot: Slot, now: _dt.datetime
+) -> None:
+    """Record the fire of a slot whose runner was just started, in the usage tracker and the last-fire cache.
+
+    The runner is already going, so a tracker that can't take the row (the disk filled up since
+    ``_check_fire_can_be_recorded``) must not end the tick: the cache, which stays valid while the tracker doesn't
+    change, and the ``slot.fired`` event still say that it started."""
+    try:
+        _record_fire(tracker_path, slot_key, slot, now)
+    except OSError as exc:
+        print(
+            f"schedule_tick: {slot_key} started, but {tracker_path.name} could not be written: {exc}", file=sys.stderr
+        )
+    # Keep the cache consistent with the row just appended; otherwise the next tick would see a tracker-mtime
+    # mismatch and pay for a full JSONL rescan.
+    index[slot_key] = now
+    _write_last_fire_cache(state_dir, index, tracker_path, tracker_path.parent / SESSION_TOKENS_FILENAME)
 
 
 def _spawn(
@@ -1637,6 +1775,26 @@ def _in_a_run() -> bool:
     from scout.kb.reader import is_scheduled
 
     return is_scheduled(os.environ)
+
+
+def _check_cut_off_run(*, vault: Path, log_dir: Path) -> None:
+    """Give a run that was cut off the integrity check it never got (:mod:`scout.sandbox.run_check`), before anything
+    is started. Outside a run only, as the other owner steps. Never raises."""
+    if _in_a_run():
+        return
+    try:
+        from scout.sandbox import run_check
+
+        found = run_check.settle(vault)
+        if found is not None:
+            _emit_event(log_dir, kind="run.integrity_checked", source="cli:schedule_tick", payload=found)
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="run.integrity_check_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
 
 
 def _spawn_inbox_sync(vault: Path, log_dir: Path) -> int:
@@ -1910,6 +2068,8 @@ def _do_tick(
     started_at: float,
     gap: AsleepGap | None = None,
 ) -> Event:
+    # Before anything that may commit or start a run: what a cut-off run left in git.
+    _check_cut_off_run(vault=vault, log_dir=log_dir)
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
@@ -1928,6 +2088,7 @@ def _do_tick(
         now,
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
+        slot_runtime=lambda key: _slot_runtime(vault, key),
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
         busy=busy,
@@ -1936,7 +2097,7 @@ def _do_tick(
     asleep_already = _read_asleep_skips(state_dir)
     candidates, asleep = _asleep_skips(candidates, gap=gap, now=now, already=asleep_already)
     _record_asleep_skips(state_dir, asleep_already, asleep, cand_index)
-    decisions = _apply_miss_rules(candidates, now=now)
+    decisions = _apply_miss_rules(candidates, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
 
     result = _TickResult()
@@ -1961,71 +2122,80 @@ def _do_tick(
         reported.save(schedule)
         return _finalize_tick(log_dir, result, started_at=started_at)
 
-    # Emit non-fire skip decisions (skip / collapsed / stale).
+    # Emit non-fire skip decisions (skip / stale). A slot collapsed into another waits for that one to start.
+    collapsed = {k: decisions.pop(k) for k, d in list(decisions.items()) if d.reason.startswith(COLLAPSED_INTO)}
     _emit_skip_decisions(log_dir, decisions, cand_index, result, reported=reported)
     reported.save(schedule)
 
-    # Pick at most one winner by priority among the fire decisions.
-    winner_key = _filter_winner_by_priority(schedule, decisions)
-    fire_keys_remaining = [k for k, d in decisions.items() if d.action == "fire" and k != winner_key]
-    result.deferred.extend(fire_keys_remaining)
-
-    if winner_key is not None:
-        winner_slot = schedule[winner_key]
-        winner_target = cand_index[winner_key].target
-        winner_attempt = cand_index[winner_key].attempt
+    # Start one slot, the highest priority of the fire decisions. One that can't start (its runner is gone, or it is
+    # set to runtime: remote) gives its turn to the next: it is tried again on every tick until its window closes,
+    # and would otherwise hold every other slot back for as long. The slots collapsed into it are judged again
+    # without it, or neither it nor they would run.
+    started_key: str | None = None
+    cant_start: set[str] = set()
+    to_fire = {k: d for k, d in decisions.items() if d.action == "fire"}
+    while started_key is None and (key := _filter_winner_by_priority(schedule, to_fire)) is not None:
+        del to_fire[key]
+        slot = schedule[key]
+        target = cand_index[key].target
+        attempt = cand_index[key].attempt
         run_id = run_ids.mint()
         try:
             # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
-            pid = _spawn_runner(vault, winner_key, winner_slot, run_id=run_id, recorded_spawn=winner_attempt > 1)
+            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
                 kind="slot.fire_failed",
                 source="cli:schedule_tick",
                 payload={
-                    "slot_key": winner_key,
-                    "slot_type": winner_slot.type.value,
-                    "target_local": winner_target.isoformat(),
+                    "slot_key": key,
+                    "slot_type": slot.type.value,
+                    "target_local": target.isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
                     "run_id": run_id,
                 },
             )
-            result.skipped.append({"slot_key": winner_key, "reason": "fire_failed"})
-        else:
-            _record_fire(tracker_path, winner_key, winner_slot, now)
-            # Keep the last-fire cache consistent with the row we just
-            # appended; otherwise the next tick would see a tracker-mtime
-            # mismatch and pay for a full JSONL rescan.
-            last_fire[winner_key] = now
-            _write_last_fire_cache(
-                state_dir,
-                last_fire,
-                tracker_path,
-                tracker_path.parent / SESSION_TOKENS_FILENAME,
+            result.skipped.append({"slot_key": key, "reason": "fire_failed"})
+            cant_start.add(key)
+            again = _apply_miss_rules(
+                [c for c in candidates if c.slot_key not in cant_start],
+                now=now,
+                stand_ins=_stand_ins(schedule, last_fire, now, without=cant_start),
             )
-            _emit_event(
-                log_dir,
-                kind="slot.fired",
-                source="cli:schedule_tick",
-                payload={
-                    "slot_key": winner_key,
-                    "slot_type": winner_slot.type.value,
-                    "target_local": winner_target.isoformat(),
-                    "target_utc": _target_utc_iso(winner_target),
-                    "runner": winner_slot.runner,
-                    "pid_spawned": pid,
-                    "run_id": run_id,
-                    # Only when the slot is offered again: its earlier run for this target did not happen.
-                    **({"attempt": winner_attempt} if winner_attempt > 1 else {}),
-                },
-            )
-            result.fired.append(winner_key)
-            reported.release(winner_key)  # a held re-offer that fired is settled
+            collapsed = {k: again[k] for k in collapsed}
+            for k in _hold_reoffers(collapsed, cand_index, busy):
+                result.deferred.append(k)
+                reported.hold(cand_index[k])
+            to_fire.update({k: d for k, d in collapsed.items() if d.action == "fire"})
+            collapsed = {k: d for k, d in collapsed.items() if d.action == "skip"}
+            continue
+        started_key = key
+        _record_started(state_dir, tracker_path, last_fire, key, slot, now)
+        _emit_event(
+            log_dir,
+            kind="slot.fired",
+            source="cli:schedule_tick",
+            payload={
+                "slot_key": key,
+                "slot_type": slot.type.value,
+                "target_local": target.isoformat(),
+                "target_utc": _target_utc_iso(target),
+                "runner": slot.runner,
+                "pid_spawned": pid,
+                "run_id": run_id,
+                # Only when the slot is offered again: its earlier run for this target did not happen.
+                **({"attempt": attempt} if attempt > 1 else {}),
+            },
+        )
+        result.fired.append(key)
+        reported.release(key)  # a held re-offer that fired is settled
+    result.deferred.extend(to_fire)
+    _emit_skip_decisions(log_dir, collapsed, cand_index, result, reported=reported)
 
     reported.save(schedule)
     # A run that lost its wait for the lock (scout.run_queue) starts again on a tick that started nothing else.
-    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=winner_key is None)
+    _drain_queue(vault=vault, log_dir=log_dir, now=now, schedule=schedule, may_start=started_key is None)
     return _finalize_tick(log_dir, result, started_at=started_at)
 
 
@@ -2283,18 +2453,11 @@ def fire_now(slot_key: str) -> Event:
                     "run_id": run_id,
                 },
             )
-        # Snapshot the index BEFORE _record_fire so we don't lose entries:
-        # _record_fire bumps the tracker mtime, which would otherwise force
+        # Snapshot the index BEFORE _record_started so we don't lose entries:
+        # its _record_fire bumps the tracker mtime, which would otherwise force
         # _load_last_fire_cache to return None on the next call.
         existing = _get_last_fire_index(state, tracker_path)
-        _record_fire(tracker_path, slot_key, slot, now)
-        existing[slot_key] = now
-        _write_last_fire_cache(
-            state,
-            existing,
-            tracker_path,
-            tracker_path.parent / SESSION_TOKENS_FILENAME,
-        )
+        _record_started(state, tracker_path, existing, slot_key, slot, now)
         return _emit_event(
             log_dir,
             kind="slot.fired",
@@ -2334,13 +2497,23 @@ def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
     return run_state.starting_run(log_dir, now)
 
 
-def _usage_hold_until(vault: Path, now: _dt.datetime, *, caller: str = "run-once") -> _dt.datetime | None:
-    """When the Claude usage limit holding the runs lifts, or None when none does (or the ledger can't be read).
+def _limit_words(runtime: str) -> str:
+    """ "Claude usage limit", or "usage limit on Codex CLI" for another agent runtime's."""
+    from scout.health import limit_owner
+
+    owner = limit_owner(runtime)
+    return "Claude usage limit" if runtime == CLAUDE_RUNTIME else f"usage limit on {owner}"
+
+
+def _usage_hold_until(
+    vault: Path, now: _dt.datetime, *, caller: str = "run-once", runtime: str = CLAUDE_RUNTIME
+) -> _dt.datetime | None:
+    """When the usage limit holding the runs on ``runtime`` lifts, or None when none does (or the ledger can't be read).
     ``caller`` names the command in the line logged when the ledger can't be read."""
     try:
         from scout.health import read_outcomes, usage_pause
 
-        pause = usage_pause(read_outcomes(vault), now=now)
+        pause = usage_pause(read_outcomes(vault), now=now, runtime=runtime)
     except Exception as exc:  # noqa: BLE001 - a ledger that can't be read holds nothing; the runner checks again
         print(f"scout: {caller}: run ledger not read: {type(exc).__name__}", file=sys.stderr)
         return None
@@ -2360,7 +2533,8 @@ def run_once(kind: str) -> Event:
     It takes the tick lock, as ``fire_now`` does, and is refused, never queued, when the run couldn't start now:
     the tick lock is held, a live process holds the session lock (a run, or scoutctl work such as an upgrade), a
     runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet (``_starting_run``), or
-    a Claude usage limit holds the runs. Returns ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
+    a usage limit holds the runs on the agent runtime it would use. Returns
+    ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
     ``unknown_kind``, ``lock_held``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
     whose ``error`` says it in words. Neither is a ``slot.*`` event: health reads those as the schedule's.
     """
@@ -2389,12 +2563,12 @@ def run_once(kind: str) -> Event:
         if starting is not None:
             what = f"a {starting} run is" if starting else "another run is"
             return _run_once_refused(log_dir, kind, "run_starting", f"{what} starting; Scout runs one at a time")
-        lifts = _usage_hold_until(vault, now)
+        runtime = _slot_runtime(vault, run.mode)
+        lifts = _usage_hold_until(vault, now, runtime=runtime)
         if lifts is not None:
             until = lifts.astimezone(now.tzinfo).strftime("%H:%M %Z").strip()
-            return _run_once_refused(
-                log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
-            )
+            what = f"a {_limit_words(runtime)} is holding Scout's runs"
+            return _run_once_refused(log_dir, kind, "usage_limit", f"{what} until {until}")
         run_id = run_ids.mint()
         try:
             pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual", run_id=run_id)
@@ -2447,6 +2621,7 @@ def explain() -> str:
         now,
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
+        slot_runtime=lambda key: _slot_runtime(vault, key),
         notes=notes,
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
@@ -2456,7 +2631,7 @@ def explain() -> str:
     kept, asleep = _asleep_skips(
         candidates, gap=_asleep_gap(_read_tick_seen(state), now), now=now, already=_read_asleep_skips(state)
     )
-    decisions = _apply_miss_rules(kept, now=now)
+    decisions = _apply_miss_rules(kept, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
     _hold_reoffers(decisions, cand_index, busy)
     winner = _filter_winner_by_priority(schedule, decisions)
@@ -2494,11 +2669,16 @@ def explain() -> str:
             f"Queued: a {entry.kind} run ({entry.mode}) that lost its wait for the lock, asked for at "
             f"{_clock(asked, now)}; it starts on a tick once no run is going, until {_clock(until, now)}."
         )
-    lifts = _usage_hold_until(vault, now, caller="schedule tick --explain")
-    if lifts is not None:
+    # Each runtime the schedule uses has limits of its own; with only one, its limit holds every run.
+    runtimes = sorted({_slot_runtime(vault, key) for key in schedule}, key=lambda r: (r != CLAUDE_RUNTIME, r))
+    for runtime in runtimes:
+        lifts = _usage_hold_until(vault, now, caller="schedule tick --explain", runtime=runtime)
+        if lifts is None:
+            continue
+        on = f" of {', '.join(k for k in schedule if _slot_runtime(vault, k) == runtime)}" if runtimes[1:] else ""
         lines.append(
-            f"A Claude usage limit holds runs until {_clock(lifts, now)}: a run started before then is skipped "
-            "(skipped_budget) and its slot offered again after it."
+            f"A {_limit_words(runtime)} holds runs{on} until {_clock(lifts, now)}: a run started before then is "
+            "skipped (skipped_budget) and its slot offered again after it."
         )
     return "\n".join(lines)
 

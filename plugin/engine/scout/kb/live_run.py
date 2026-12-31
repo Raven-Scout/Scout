@@ -117,7 +117,12 @@ def parse_etime(text: str) -> int:
 
 
 def process_table() -> dict[int, Proc]:
-    """Every process: one ``ps`` call. Raises when ``ps`` can't run."""
+    """Every process: one ``ps`` call. Raises when ``ps`` can't run, and in a Linux run view, where it would list only
+    the view's own processes: the runner that holds the lock isn't one of them."""
+    from scout.sandbox.backend import in_linux_view
+
+    if in_linux_view():
+        raise OSError("ps lists only this view's processes")
     out = subprocess.run(
         ["ps", "-A", "-w", "-w", "-o", "pid=,ppid=,stat=,etime=,command="],
         capture_output=True,
@@ -389,6 +394,10 @@ def _backslashes(text: str, at: int) -> int:
 
 
 def _alive(pid: int) -> bool:
+    from scout.sandbox.backend import in_linux_view
+
+    if in_linux_view():
+        return True  # a PID from outside: it can't be looked up in here
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

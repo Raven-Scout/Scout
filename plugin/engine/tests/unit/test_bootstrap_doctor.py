@@ -193,6 +193,19 @@ def test_invalid_schedule_yaml_is_red(tmp_path):
     assert any("schedule.yaml invalid" in e for e in report.errors)
 
 
+def test_a_slot_the_scheduler_refuses_is_red(tmp_path):
+    """The YAML parses, but the tick refuses the whole file over one slot, so no schedule starts."""
+    _populate_minimal_vault(tmp_path)
+    (tmp_path / ".scout-state" / "schedule.yaml").write_text(
+        "schema_version: 1\nslots:\n  morning-briefing:\n    type: briefing\n    runner: run-scout.sh\n"
+        "    fires_at_local: '08:00'\n    weekdays: [Monday]\n    missed_window_hours: 4\n    on_miss: fire\n"
+        "    cooldown_minutes: 60\n"
+    )
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    assert report.severity is Severity.RED
+    assert any("schedule.yaml invalid: slot morning-briefing: invalid weekday 'Monday'" in e for e in report.errors)
+
+
 # ---------------------------------------------------------------------------
 # Run health (D2): an expired login is a run-health finding, never an install error
 # ---------------------------------------------------------------------------
@@ -754,9 +767,10 @@ def test_doctor_silent_when_pointer_and_plist_agree(tmp_path):
     assert _check_engine_pointer(home=home) == ([], [])
 
 
-def test_doctor_warns_when_pointer_and_plist_disagree(tmp_path):
+def test_doctor_warns_when_pointer_and_plist_disagree(tmp_path, monkeypatch):
     from scout.scripts.bootstrap_doctor import _check_engine_pointer
 
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Darwin")
     home = tmp_path / "home"
     scoutctl = home / "venv" / "bin" / "scoutctl"
     scoutctl.parent.mkdir(parents=True)
@@ -766,6 +780,8 @@ def test_doctor_warns_when_pointer_and_plist_disagree(tmp_path):
     errors, warnings = _check_engine_pointer(home=home)
     assert errors == []
     assert len(warnings) == 1 and "different scoutctl" in warnings[0]
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Linux")
+    assert _check_engine_pointer(home=home) == ([], [])  # no launchd there: the plist is a leftover
 
 
 def test_doctor_warns_when_pointer_scoutctl_is_missing(tmp_path):
@@ -783,11 +799,12 @@ def test_doctor_silent_without_pointer(tmp_path):
     assert _check_engine_pointer(home=tmp_path / "home") == ([], [])
 
 
-def test_doctor_pointer_check_ignores_truncated_xml_plist(tmp_path):
+def test_doctor_pointer_check_ignores_truncated_xml_plist(tmp_path, monkeypatch):
     """A truncated XML plist (malformed mid-document) must not crash the pointer
     check — xml.parsers.expat.ExpatError is now caught alongside InvalidFileException."""
     from scout.scripts.bootstrap_doctor import _check_engine_pointer
 
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Darwin")
     home = tmp_path / "home"
     scoutctl = home / "venv" / "bin" / "scoutctl"
     scoutctl.parent.mkdir(parents=True)
@@ -927,12 +944,13 @@ def test_doctor_pointer_vault_compares_resolved_paths(tmp_path):
     assert _check_engine_pointer(home=home, vault=tmp_path / "alias") == ([], [])
 
 
-def test_doctor_warns_when_the_plist_runs_another_vault(tmp_path):
+def test_doctor_warns_when_the_plist_runs_another_vault(tmp_path, monkeypatch):
     """#271: the schedule-tick plist's SCOUT_DATA_DIR and the pointer's vault differ."""
     import plistlib
 
     from scout.scripts.bootstrap_doctor import _check_engine_pointer
 
+    monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: "Darwin")
     home = tmp_path / "home"
     scoutctl = _real_scoutctl(home)
     _write_pointer(home, scoutctl)
@@ -1079,12 +1097,27 @@ def test_doctor_names_a_rule_that_matches_no_linted_file(tmp_path):
 
 
 def test_doctor_names_a_misspelt_kb_lint_key_and_a_misshapen_section(tmp_path):
-    assert "unknown key ['pathmodes']" in _kb_lint_warnings(tmp_path / "a", "kb_lint:\n  pathmodes: []\n")[0]
-    assert "not a mapping" in _kb_lint_warnings(tmp_path / "b", "kb_lint: nonsense\n")[0]
+    assert "kb_lint.pathmodes: unknown key" in _kb_lint_warnings(tmp_path / "a", "kb_lint:\n  pathmodes: []\n")[0]
+    assert "want a mapping" in _kb_lint_warnings(tmp_path / "b", "kb_lint: nonsense\n")[0]
 
 
-def test_doctor_says_when_the_kb_lint_config_cant_be_read(tmp_path):
-    (line,) = _kb_lint_warnings(tmp_path, "kb_lint:\n  max_line_chars: lots\n")
+def test_doctor_names_a_bad_kb_lint_value_once_and_its_default(tmp_path):
+    _populate_minimal_vault(tmp_path)
+    config = tmp_path / "scout-config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + 'kb_lint:\n  max_line_chars: "1,500"\n', encoding="utf-8")
+    report = run_doctor(vault=tmp_path, check_jobs=False)
+    (line,) = [w for w in (*report.warnings, *report.notes) if "max_line_chars" in w]
+    assert line.startswith("kb-lint: kb_lint.max_line_chars: want a whole number") and "using 1500" in line
+
+
+def test_doctor_says_when_the_kb_lint_config_cant_be_read(tmp_path, monkeypatch):
+    import scout.kb.lint_config
+
+    def broken(_vault):
+        raise ValueError
+
+    monkeypatch.setattr(scout.kb.lint_config, "load_lint_config", broken)
+    (line,) = _kb_lint_warnings(tmp_path, "")
     assert "can't be read (ValueError)" in line
 
 

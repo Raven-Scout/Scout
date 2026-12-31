@@ -6,7 +6,8 @@ Runtime precedence, first match wins: ``SCOUT_AGENT_RUNTIME``, the slot's
 
 A scout-config.yaml that doesn't load gives the packaged defaults, so ``claude-code``, as it always has. Not on a
 vault with a local model consented to (``consent.may_run_local``): the file may have named it, so a slot that names
-no runtime itself is a ConfigError there, and the runner skips the run.
+no runtime itself is a ConfigError there, and the runner skips the run. The same goes for a file that isn't valid
+UTF-8 and has no ``agent_runtimes.default`` that can be read: the damaged part may be that setting.
 
 Model precedence is ``scout.models``' unchanged for Claude Code. For any other
 runtime: ``SCOUT_MODEL``, the slot's ``model:``, ``agent_runtimes.<id>.model``, then
@@ -68,19 +69,27 @@ def slot_runtimes(data_dir: Path | None = None) -> dict[str, str | None]:
 
 
 def default_runtime(data_dir: Path | None = None) -> ResolvedRuntime:
-    """``agent_runtimes.default``, else ``claude-code``. ConfigError when the file doesn't load and may have named a
-    local model."""
+    """``agent_runtimes.default``, else ``claude-code``. ConfigError when the file doesn't load, or isn't valid
+    UTF-8 and gives no default, and may have named a local model."""
     from scout.agent_runtimes import consent
     from scout.config import config_load_problem
+    from scout.config_text import is_utf8
 
+    vault = data_dir if data_dir is not None else paths.data_dir()
     problem = config_load_problem(data_dir)
-    if problem and consent.may_run_local(data_dir if data_dir is not None else paths.data_dir()):
+    if problem and consent.may_run_local(vault):
         raise ConfigError(
             f"scout-config.yaml doesn't load ({problem}), and a model on this machine is consented to for this vault, "
             "so Scout can't tell whether agent_runtimes.default names it; fix the file"
         )
     value = runtimes_config(data_dir).get("default")
     if value is None:
+        if not is_utf8(paths.config_path(data_dir)) and consent.may_run_local(vault):
+            raise ConfigError(
+                "scout-config.yaml isn't valid UTF-8 and gives no agent_runtimes.default that can be read, and a "
+                "model on this machine is consented to for this vault, so Scout can't tell whether the damaged part "
+                "names it; save the file as UTF-8"
+            )
         return ResolvedRuntime(registry.BUILTIN_DEFAULT, "builtin")
     return ResolvedRuntime(validate_runtime(value, where="scout-config.yaml agent_runtimes.default"), "config")
 

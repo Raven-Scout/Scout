@@ -112,6 +112,10 @@ class Entry:
     times: int = 1  # how many times a run of it has been queued
     folded: bool = False  # queued under its kind: one run of the kind stands in for the others (#218 enforce)
     run_id: str = ""  # the id of the run that was queued (SCOUT_RUN_ID, #941); its expired or superseded row keeps it
+    # SCOUT_AGENT_RUNTIME and SCOUT_MODEL as the run was started with: a run asked for on this machine's model must
+    # never start again on Claude Code.
+    agent_runtime: str = ""
+    model: str = ""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Entry | None:
@@ -129,7 +133,10 @@ def _valid(e: Entry) -> bool:
         return False
     if not isinstance(e.folded, bool) or (e.folded and e.kind not in FOLDED_KINDS):
         return False
-    strs = (e.kind, e.runner, e.mode, e.slot, e.trigger, e.log, e.trigger_id, e.event_path, e.run_id)
+    strs = (
+        *(e.kind, e.runner, e.mode, e.slot, e.trigger, e.log),
+        *(e.trigger_id, e.event_path, e.run_id, e.agent_runtime, e.model),
+    )
     if not all(isinstance(s, str) for s in strs):
         return False
     return (
@@ -142,6 +149,7 @@ def _valid(e: Entry) -> bool:
         and (not e.log or bool(_NAME_RE.fullmatch(e.log)))
         and (not e.event_path or Path(e.event_path).is_absolute())
         and (not e.run_id or run_ids.valid(e.run_id))
+        and all(not s or (len(s) <= 100 and s.isprintable()) for s in (e.agent_runtime, e.model))
     )
 
 
@@ -192,9 +200,10 @@ def redundant_policy(runner: str, env: Mapping[str, str]) -> str:
 def entry_key(e: Entry) -> str:
     """The queue's key for ``e``: its kind when it is folded (one run of the kind stands in for the rest), else the
     run itself: what it runs, when it first asked for the lock, and its run id, so two runs of one mode that asked in
-    the same second are two entries."""
+    the same second are two entries. A folded run started on a runtime or model of its own stands in only for runs
+    started on the same ones."""
     if e.folded:
-        return e.kind
+        return ".".join(part for part in (e.kind, e.agent_runtime, e.model) if part)
     key = f"{e.kind}.{e.trigger_id or e.slot or e.mode}.{e.requested_at}"
     return f"{key}.{e.run_id}" if e.run_id else key
 
@@ -211,7 +220,7 @@ def expiry_for(
 
         sl = schedule[slot]
         target = _due_target(sl, requested.astimezone(_local_tz()))
-        closes = target + _dt.timedelta(hours=sl.missed_window_hours) if target is not None else None
+        closes = sl.closes(target) if target is not None else None
         if target is not None and closes is not None and target <= requested <= closes:
             expires = min(expires, closes)
     return expires
@@ -323,7 +332,8 @@ def add(
     """Queue the run that just lost its wait for the session lock (see the module docstring).
 
     ``env`` is the runner's environment: ``SCOUT_FORCE_MODE``, ``SCOUT_TRIGGER``, ``SCOUT_TRIGGER_ID``,
-    ``SCOUT_TRIGGER_EVENT_PATH``, and ``SCOUT_QUEUED_SINCE`` for a run the queue started that lost the lock again.
+    ``SCOUT_TRIGGER_EVENT_PATH``, ``SCOUT_AGENT_RUNTIME``, ``SCOUT_MODEL``, and ``SCOUT_QUEUED_SINCE`` for a run the
+    queue started that lost the lock again.
     """
     env = os.environ if env is None else env
     now = now if now is not None else _dt.datetime.now(_dt.UTC)
@@ -358,6 +368,8 @@ def add(
         event_path=_event_path(vault, env.get("SCOUT_TRIGGER_EVENT_PATH", "")),
         folded=folded,
         run_id=run_ids.current(env) or "",
+        agent_runtime=env.get("SCOUT_AGENT_RUNTIME", "").strip(),
+        model=env.get("SCOUT_MODEL", "").strip(),
     )
     if kind is None or not _valid(entry):
         return AddResult(
@@ -523,6 +535,10 @@ def spawn_env(vault: Path, entry: Entry, base: Mapping[str, str] | None = None) 
         env["SCOUT_TRIGGER_ID"] = entry.trigger_id
     if entry.event_path:
         env["SCOUT_TRIGGER_EVENT_PATH"] = entry.event_path
+    if entry.agent_runtime:
+        env["SCOUT_AGENT_RUNTIME"] = entry.agent_runtime
+    if entry.model:
+        env["SCOUT_MODEL"] = entry.model
     return env
 
 

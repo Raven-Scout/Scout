@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scout import health
+from scout.schedule import SlotRuntime
 
 REAL_BIRTH = health.vault_birth if hasattr(health, "vault_birth") else None
 
@@ -133,6 +134,31 @@ def test_the_193_shape_a_slot_missing_from_last_fire_is_never_fired(vault):
     _fires(vault, morning_briefing=NOW - _h(4))
     _ledger(vault, ("morning-briefing", NOW - _h(4)))
     assert _ids(vault) == {"slot.never_fired:weekly-research": "yellow"}
+
+
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        (SCHEDULE + "  bad: [\n", "ParserError at line 28"),
+        (SCHEDULE.replace('"08:00"', "14:30"), "slot morning-briefing: fires_at_local needs quotes, like '14:30'"),
+        (SCHEDULE.replace("[Wed]", "[Wednesday]"), "slot weekly-research: invalid weekday 'Wednesday'"),
+        ("- a\n", "it is not a mapping"),
+    ],
+)
+def test_a_schedule_that_does_not_load_is_red(vault, body, problem):
+    """Every tick fails on it and no run starts, while health had no slot to judge and said nothing."""
+    _healthy(vault)
+    (vault / ".scout-state" / "schedule.yaml").write_text(body, encoding="utf-8")
+    report = health.evaluate(vault, now=NOW)
+    [found] = [f for f in report.findings if f.id == "schedule.unreadable"]
+    assert report.severity == "red" and found.group == "broken"
+    assert problem in found.summary and str(vault) not in found.summary
+
+
+def test_a_vault_with_no_schedule_file_runs_the_defaults_and_is_not_red(vault):
+    _healthy(vault)
+    (vault / ".scout-state" / "schedule.yaml").unlink()
+    assert _ids(vault) == {}
 
 
 def test_a_young_vault_does_not_report_never_fired(vault, monkeypatch):
@@ -775,3 +801,128 @@ def test_tick_job_installed_on_linux_survives_crontab_errors(tmp_path, monkeypat
 def test_tick_job_installed_elsewhere_is_false(tmp_path, monkeypatch):
     monkeypatch.setattr(health.platform, "system", lambda: "Windows")
     assert REAL_TICK_JOB(tmp_path) is False
+
+
+def _start_failed(v: Path, slot: str, at: datetime, error: str, source: str = "cli:schedule_tick") -> None:
+    row = {"ts": health.iso_z(at), "kind": "slot.fire_failed", "source": source}
+    with (v / ".scout-logs" / f"schedule-events-{at.date().isoformat()}.jsonl").open("a") as fh:
+        fh.write(json.dumps({"id": "x", **row, "payload": {"slot_key": slot, "error": error}}) + "\n")
+
+
+def test_a_slot_that_cannot_start_is_red_until_it_starts(vault):
+    _healthy(vault)
+    at = NOW - _h(3)  # after its last fire
+    _start_failed(vault, "morning-briefing", at, "FileNotFoundError: [Errno 2] No such file: '/Users/alex/Scout/x'")
+    [found] = [f for f in health.evaluate(vault, now=NOW).findings if f.id.startswith("slot.")]
+    assert (found.id, found.severity, found.since) == ("slot.start_failed:morning-briefing", "red", at)
+    assert found.summary == "morning-briefing could not start: run-scout.sh is missing."
+    assert "/Users/" not in found.summary + found.fix
+    _fires(vault, morning_briefing=NOW - _h(2), weekly_research=NOW - timedelta(days=4))
+    assert "slot.start_failed:morning-briefing" not in _ids(vault)
+
+
+def test_a_failed_start_lasts_until_the_slots_next_turn_has_passed(vault):
+    _healthy(vault)
+    _start_failed(vault, "weekly-research", NOW - timedelta(days=3), "PermissionError: [Errno 13] denied")
+    [found] = [f for f in health.evaluate(vault, now=NOW).findings if f.id.startswith("slot.")]
+    assert found.summary == "weekly-research could not start: run-research.sh can't be run (its permissions)."
+    _fires(vault, morning_briefing=NOW - _h(29), weekly_research=NOW - timedelta(days=4))
+    _start_failed(vault, "morning-briefing", NOW - _h(28), "OSError: x")
+    assert "slot.start_failed:morning-briefing" in _ids(vault)
+    assert "slot.start_failed:morning-briefing" not in {
+        f.id for f in health.evaluate(vault, now=NOW + timedelta(minutes=1)).findings
+    }
+
+
+def test_a_failed_run_now_and_an_unknown_slot_are_not_a_schedule_that_cannot_start(vault):
+    _healthy(vault)
+    _start_failed(vault, "morning-briefing", NOW - _h(1), "lock_held", source="cli:schedule_fire_now")
+    _start_failed(vault, "removed-slot", NOW - _h(1), "FileNotFoundError: x")
+    assert _ids(vault) == {}
+
+
+def test_a_remote_slot_says_how_to_fix_it(vault):
+    path = vault / ".scout-state" / "schedule.yaml"
+    path.write_text(SCHEDULE.replace("  weekly-research:\n", "  weekly-research:\n    runtime: remote\n"))
+    _fires(vault, morning_briefing=NOW - _h(4))
+    _ledger(vault, ("morning-briefing", NOW - _h(4)))
+    _start_failed(vault, "weekly-research", NOW - _h(1), "ConfigError: slot has runtime: remote")
+    [found] = health.evaluate(vault, now=NOW).findings
+    assert found.id == "slot.start_failed:weekly-research" and "runtime: local" in found.fix
+
+
+@pytest.mark.parametrize("error", ["FileNotFoundError: x", "PermissionError: [Errno 13] denied"])
+def test_a_repaired_runner_clears_the_failed_start(vault, error):
+    """A weekly slot was red for days after its runner was put back, until its next turn."""
+    _healthy(vault)
+    real = datetime.now(UTC)
+    script = vault / "run-research.sh"
+    script.write_text("#!/bin/bash\n")
+    script.chmod(0o755)
+
+    def red(failed: datetime) -> bool:
+        return (
+            health._start_repaired(
+                vault, script.name, SlotRuntime.LOCAL, failed, error, schedule_mtime=real - timedelta(days=9)
+            )
+            is False
+        )
+
+    assert not red(real - _h(1))  # put back after the failure
+    assert red(real + _h(1))  # it looked like this when it failed: its interpreter may be what is missing
+    script.chmod(0o644)
+    assert red(real - _h(1))
+    script.unlink()
+    assert red(real - _h(1))
+
+
+def test_a_slot_set_back_to_local_clears_the_failed_start(vault):
+    _healthy(vault)
+    path = vault / ".scout-state" / "schedule.yaml"
+    at = NOW - timedelta(days=2)
+    _start_failed(vault, "weekly-research", at, "ConfigError: slot has runtime: remote")
+    os.utime(path, ((at - _h(1)).timestamp(),) * 2)
+    assert "slot.start_failed:weekly-research" in _ids(vault)
+    os.utime(path, ((at + _h(1)).timestamp(),) * 2)  # edited since, and local now
+    assert "slot.start_failed:weekly-research" not in _ids(vault)
+    path.write_text(SCHEDULE.replace("  weekly-research:\n", "  weekly-research:\n    runtime: remote\n"))
+    os.utime(path, ((at + _h(1)).timestamp(),) * 2)  # edited since, but still remote
+    assert "slot.start_failed:weekly-research" in _ids(vault)
+
+
+def _collapsed(v: Path, slot: str, into: str, target: datetime) -> None:
+    row = {"ts": health.iso_z(target + _h(3)), "kind": "slot.skipped", "source": "cli:schedule_tick"}
+    payload = {"slot_key": slot, "reason": f"collapsed-into={into}", "target_local": target.isoformat()}
+    with (v / ".scout-logs" / f"schedule-events-{target.date().isoformat()}.jsonl").open("a") as fh:
+        fh.write(json.dumps({"id": "x", **row, "payload": payload}) + "\n")
+
+
+@pytest.mark.parametrize("ever_fired", [True, False])
+def test_a_slot_dropped_for_a_later_one_that_ran_is_not_stale(vault, ever_fired):
+    """A Mac always opened late drops the earlier slot every day, on purpose. One dropped for a slot that never
+    ran was missed, and Health still says so."""
+    path = vault / ".scout-state" / "schedule.yaml"
+    text = SCHEDULE.replace("on_miss: fire", "on_miss: collapse")
+    text += (
+        text[text.index("  morning-briefing:") : text.index("  weekly-research:")]
+        .replace("morning-briefing", "late-briefing")
+        .replace("08:00", "09:00")
+    )
+    path.write_text(text)
+    os.utime(path, ((NOW - timedelta(days=30)).timestamp(),) * 2)
+    old = {"morning_briefing": NOW - timedelta(days=5)} if ever_fired else {}
+    finding = f"slot.{'stale' if ever_fired else 'never_fired'}:morning-briefing"
+    target = NOW - _h(28)
+
+    _fires(vault, late_briefing=NOW - _h(3), weekly_research=NOW - timedelta(days=4), **old)
+    assert finding in _ids(vault)  # nothing says it was dropped: it was missed
+    _collapsed(vault, "morning-briefing", "late-briefing", target)
+    assert finding not in _ids(vault)
+    _fires(vault, late_briefing=target - _h(1), weekly_research=NOW - timedelta(days=4), **old)
+    assert finding in _ids(vault)  # the one it was dropped for never ran
+
+
+def test_the_tick_and_health_agree_on_the_collapse_reason():
+    from scout.scripts import schedule_tick
+
+    assert health.COLLAPSED_PREFIX == schedule_tick.COLLAPSED_INTO

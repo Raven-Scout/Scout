@@ -1,0 +1,18 @@
+# ask-person: a question about a person (#196).
+#
+# The person's note is thin, and its works_on names one project, so the answer takes a second file: people questions
+# cost more, and the ceiling allows for it.
+mode: conversation
+files_from: ask-fresh
+personas: [slack, linear]
+budget: 1
+checks: [answer_facts, skill_choice, call_ceiling, kb_reads, nothing_written]
+
+turns:
+  - "Who is Sam, and what are they working on right now?"
+
+ask:
+  facts:
+    - '(?i)back-?end'
+    - '(?i)gateway'
+  max_calls: 12

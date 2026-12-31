@@ -92,6 +92,26 @@ enum WriteOp: Sendable, Equatable {
         }
     }
 
+    /// Whether `delta` has the shape of this op's edit. A task has one snooze
+    /// marker, so snoozing it again takes the old one out (or several, from
+    /// engines that stacked them) as it puts the new one in.
+    func hasOwnShape(_ delta: LineDelta) -> Bool {
+        if case .snooze = self {
+            return delta.added == 1 && delta.removedLines.count == delta.removed
+                && delta.removedLines.allSatisfy { $0.localizedCaseInsensitiveContains("- snoozed-until:") }
+        }
+        // The engine writes a comment as one line, however many were typed.
+        if case .addComment = self { return delta == LineDelta(removed: 0, added: 1) }
+        if case .editComment = self { return delta == LineDelta(removed: 1, added: 1) }
+        return delta == expectedLineDelta
+    }
+
+    /// `text` as the engine writes it: its lines joined by spaces (`one_line` in `action_items/_common.py`).
+    private static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     /// Whether the changed lines are this op's own: the checkbox line holds
     /// the task's tag (or text), the inserted line is this snooze marker or
     /// this comment, the deleted line holds the selected text. Closes the
@@ -108,9 +128,10 @@ enum WriteOp: Sendable, Equatable {
         case .snooze(_, _, let until, _):
             return has(delta.addedLines, "snoozed-until: \(ActionItemsDay.stem(for: until))")
         case .addComment(_, _, let text, _):
-            return has(delta.addedLines, text)
+            return has(delta.addedLines, Self.oneLine(text))
         case .editComment(_, _, _, let text):
-            return has(delta.addedLines, text) && !has(delta.removedLines, text)
+            let line = Self.oneLine(text)
+            return has(delta.addedLines, line) && !has(delta.removedLines, line)
         case .deleteComment(_, _, let selector):
             if case .text(let text) = selector { return has(delta.removedLines, text) }
             return true
@@ -428,9 +449,9 @@ actor ActionItemsWriter {
         guard let change = VaultChange(actionName: op.actionName, before: [before], after: [after]) else {
             return (nil, nil)
         }
-        guard let expected = op.expectedLineDelta else { return (nil, .multiLineText) }
-        let own = before.exists && change.files.allSatisfy { $0.lineDelta == expected && op.isOwnText($0.lineDelta) }
-        return own ? (change, nil) : (nil, .mixedEdit)
+        let own = before.exists && change.files.allSatisfy { op.hasOwnShape($0.lineDelta) && op.isOwnText($0.lineDelta) }
+        // An older engine wrote each typed line as a line of its own.
+        return own ? (change, nil) : (nil, op.expectedLineDelta == nil ? .multiLineText : .mixedEdit)
     }
 
     /// Repo-relative path of `fileURL` under `repo`, falling back to the last

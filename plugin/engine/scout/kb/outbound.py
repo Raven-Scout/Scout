@@ -21,7 +21,10 @@ checks; the lint checks ``private-link`` / ``private-mention`` (Task 8) reuse
   (#576). A file whose slug is under 4 characters matches the same way
   (``people/sam``, never ``sam``), by the parts of its path whose folders have a
   letter in them, so that ``journal/2026/12/23.md`` doesn't make the date
-  ``12/23`` a term. Aliases of 4 characters or more are always terms.
+  ``12/23`` a term. Aliases of 4 characters or more are always terms. A context
+  note is named after its task's tag (``action-items/context/SEAT.md``), often an
+  everyday word, so its tag is matched where it stands as one (``[#SEAT]``) or in
+  a path or link, not in every sentence that says "seat".
 - *wikilinks*: ``[[target]]``, ``[[target|display]]`` (``\\|`` inside a table
   too), ``[[target#heading]]``, ``![[target]]`` and ``[[path/to/target]]``
   whose target is the note's slug, file name, ``name:``, an alias, or its vault
@@ -99,6 +102,7 @@ from scout.kb.privacy import (
     facts_from_frontmatter,
     load_frontmatter_yaml,
     load_policy,
+    protective_fields,
     read_head,
     surface_class,
     under_from_agents,
@@ -143,6 +147,8 @@ _SPANNING = re.compile(r"<!--|" + _TAG + r"|\]\([^()\n]*\)")
 _MARKUP = re.compile(r"\*\*|__|~~|==|`|\*|!\[")
 _SEP = r"[-_\s]+"
 _SPLIT = re.compile(_SEP)
+# A task's tag, the name of its context note (``delegate_proposals.TAG_RE`` spells the same rule).
+_CONTEXT_TAG = re.compile(r"(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,8}")
 # Not a letter or digit on either side: `_` and punctuation are boundaries.
 _BEFORE = r"(?<![^\W_])"
 _AFTER = r"(?![^\W_])"
@@ -316,17 +322,31 @@ def _strings(value: Any) -> list[str]:
 
 
 def _frontmatter(text: str | None) -> dict[Any, Any]:
-    """A note's (leading) text's frontmatter; {} when it has none or it doesn't parse."""
-    if text is None:
-        return {}
-    block = classifier_block(text)
+    """A note's (leading) text's frontmatter; what :func:`_naming_fields` still finds when it doesn't parse."""
+    block = classifier_block(text) if text else None
     if block is None:
-        return {}
+        return _naming_fields(text)
     try:
         data = load_frontmatter_yaml("\n".join(block))
     except yaml.YAMLError:
-        return {}
-    return data if isinstance(data, dict) else {}
+        return _naming_fields(text)
+    return data if isinstance(data, dict) else _naming_fields(text)
+
+
+def _naming_fields(text: str | None) -> dict[Any, Any]:
+    """What makes a private note's terms, from a header that can't be loaded; {} when it has none.
+
+    The note is private either way (:func:`~scout.kb.privacy.classify`), so its names must stay out of other notes.
+    ``type`` and ``promoted_from`` are kept only where they add terms (:func:`note_from_text`).
+    """
+    found = protective_fields(text, ("name", "aliases", "title", "type", "promoted_from"))
+    data: dict[Any, Any] = {key: found[key] for key in ("name", "aliases", "title") if found[key]}
+    for kind in filter(_is_proper_type, found["type"]):
+        data["type"] = kind
+    for ref in found["promoted_from"]:
+        if facts_from_frontmatter({"promoted_from": ref}).promoted:
+            data["promoted_from"] = ref
+    return data
 
 
 def _ordinary(name: str) -> bool:
@@ -334,11 +354,18 @@ def _ordinary(name: str) -> bool:
     return _words(name) == 1 and name.strip().casefold() in ORDINARY_WORDS
 
 
+def _tag_of(rel: str, slug: str) -> str | None:
+    """The task tag a context note is named after, or None for any other file."""
+    folder = rel.casefold().split("/")[:-1]
+    return slug if folder[-2:] == ["action-items", "context"] and _CONTEXT_TAG.fullmatch(slug) else None
+
+
+def _is_proper_type(kind: Any) -> bool:
+    return isinstance(kind, str) and kind.strip().casefold() in PROPER_NOUN_TYPES
+
+
 def _names_a_proper_noun(rel: str, data: dict[Any, Any]) -> bool:
-    kind = data.get("type")
-    return (isinstance(kind, str) and kind.strip().casefold() in PROPER_NOUN_TYPES) or (
-        "people" in rel.casefold().split("/")[:-1]
-    )
+    return _is_proper_type(data.get("type")) or "people" in rel.casefold().split("/")[:-1]
 
 
 def _strip_md(name: str) -> str:
@@ -360,8 +387,10 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     slug = _strip_md(name) if name.lower().endswith(".md") else Path(name).stem
     data = _frontmatter(text) if name.lower().endswith(".md") else {}
     proper = _names_a_proper_noun(rel, data)
+    tag = _tag_of(rel, slug)
+    by_path = tag is not None or (_ordinary(slug) and not proper)  # the slug alone is no term
     names = [slug]
-    named = [slug] if proper or not _ordinary(slug) else []
+    named = [] if by_path else [slug]
     # An agent's note (under from-agents/, not promoted) is named by the agent, not the owner: its name, aliases
     # and title (an older accepted note's title is the agent's ``about``) are no private terms, or one agent could
     # redact an entity from every delegate's mirror and get the owner's sends naming it refused (delegate inbox
@@ -371,10 +400,12 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     for key in () if agents else ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)
-            if key == "aliases" or proper or not _ordinary(n):
+            if key == "aliases" or proper or not (_ordinary(n) or n.strip() == tag):
                 named.append(n)
+    if tag is not None:
+        named.append(f"#{tag}")
     short = len(slug) < MIN_TERM_CHARS
-    if short or (_ordinary(slug) and not proper):
+    if by_path or short:
         parts = (rel[: len(rel) - len(name)] + slug).split("/")
         paths = ["/".join(parts[i:]) for i in range(len(parts) - 1)] if len(parts) > 1 else [name]
         # The folders' part of a short slug's path needs a letter: ``12/23`` is a date more often than a note.

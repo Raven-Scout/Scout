@@ -11,6 +11,7 @@ on:
     paths:
       - "plugin/**"
       - "hosted-plugin/**"
+      - "directory-plugin/**"
       - ".claude-plugin/**"
       - "scripts/**"
       - "apps/macos/Scout.xcodeproj/project.pbxproj"
@@ -22,6 +23,11 @@ on:
       - ".github/scripts/macos-subjects.sh"
       - ".github/scripts/changed-paths.sh"
       - ".github/scripts/version-bump-only.sh"
+      # test_agnes_plugin builds the plugin for Agnes and runs its workflow's steps.
+      - ".github/scripts/build-agnes-plugin.sh"
+      - ".github/scripts/agnes-plugin-requirements.txt"
+      - ".github/scripts/agnes-plugin-build-tools.txt"
+      - ".github/workflows/agnes-plugin.yml"
       # The engine parses agent note edits with the reader's options; test_delegate_markup checks they match.
       - "apps/macos/Scout/KnowledgeBase/Web/kb-reader.js"
   pull_request:
@@ -69,7 +75,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only)\.sh$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|directory-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired|agnes-plugin)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only|build-agnes-plugin)\.sh$|\.github/scripts/agnes-plugin-(requirements|build-tools)\.txt$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -212,6 +218,19 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then brew install ripgrep; else sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; fi
           rg --version
+      # The Linux run view (scout.sandbox.linux_view) needs bubblewrap, and on Ubuntu 24.04 and later an AppArmor
+      # profile that lets it make user namespaces: the one an owner adds. The suite then fails, never skips, if a
+      # view can't start (SCOUT_REQUIRE_LINUX_VIEW).
+      - name: Set up bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq bubblewrap
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' \
+              | sudo tee /etc/apparmor.d/bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
       # The JUnit XML keeps every test's duration, so a slow leg can be
       # broken down by file afterwards, not only by the 30 slowest tests.
       #
@@ -251,6 +270,7 @@ jobs:
           MACOS_PUSH: ${{ runner.os == 'macOS' && github.event_name == 'push' }}
           MACOS_SUBJECTS: ${{ needs.changes.outputs.macos_subjects }}
           SUITE_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+          SCOUT_REQUIRE_LINUX_VIEW: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           set --
           if [ "$MACOS_PR" = true ] || [ "$MACOS_PUSH" = true ]; then

@@ -250,6 +250,32 @@ def test_uninstall_removes_the_status_file(tmp_path: Path) -> None:
     assert not record.exists() and other.exists()  # only its own port's
 
 
+@pytest.mark.parametrize(("refused", "loads"), [(0, True), (3, True), (99, False)])
+def test_an_update_waits_for_the_old_server_to_stop(tmp_path: Path, refused: int, loads: bool) -> None:
+    """launchd refuses the new job while the old one shuts down; giving up at once left no server running."""
+    import re
+    import subprocess
+
+    script = Path(mh.__file__).resolve().parent.parent / "deploy" / "mcp" / "mac-setup.sh"
+    found = re.search(r"^load_job\(\) \{\n.*?^\}\n(?=load_job$)", script.read_text(encoding="utf-8"), re.M | re.S)
+    assert found is not None
+    calls = tmp_path / "calls"
+    fake = tmp_path / "launchctl"
+    fake.write_text(
+        f'#!/bin/sh\necho "$1" >> "{calls}"\n[ "$1" = bootout ] && exit 0\n'
+        f'[ "$(grep -c bootstrap "{calls}")" -gt {refused} ] && exit 0\n'
+        'echo "Bootstrap failed: 5: Input/output error" >&2\nexit 5\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    run = f"set -eu\nsleep() {{ :; }}\n{found.group()}load_job\necho loaded\n"
+    env = {"PATH": os.environ["PATH"], "launchctl": str(fake), "domain": "gui/501", "label": "x", "plist": "/x.plist"}
+    done = subprocess.run(["sh", "-c", run], env=env, capture_output=True, text=True, timeout=30)
+    assert (done.returncode == 0, "loaded" in done.stdout) == (loads, loads)
+    assert calls.read_text(encoding="utf-8").split() == ["bootout"] + ["bootstrap"] * min(refused + 1, 30)
+    assert ("Input/output error" in done.stderr and "Start it with" in done.stderr) is not loads
+
+
 @pytest.mark.parametrize("pid", [0, -1, True, False, "1", None, 1.0])
 def test_only_a_positive_int_is_a_pid(pid: object) -> None:
     assert not mh._pid_alive(pid)
@@ -314,3 +340,112 @@ def test_mcp_serve_logs_and_records_the_handshake(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(mh, "write_status", lambda *a, **k: (None, "can't write x (OSError)"))
     result = CliRunner().invoke(app, ["mcp", "serve", "--repo", str(vault)], env=env)
     assert "can't write x (OSError), so `scoutctl bootstrap doctor` can't check this server" in result.stderr
+
+
+# ----- scoutctl mcp status -------------------------------------------------------------------------------------------
+
+
+def test_running_servers_lists_every_vaults_server_by_port(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    _status(home, vault, "1.2.3", port=10000)
+    _status(home, other, "1.0.0", port=9000)
+    _status(home, vault, "1.2.0", port=9500)
+    report = mh.running_servers(home)
+    assert (report["schema_version"], report["notes"]) == (1, [])
+    assert [(s["port"], s["engine_check"]) for s in report["servers"]] == [
+        (9000, "unknown"),
+        (9500, "mismatch"),
+        (10000, "match"),
+    ]
+    unknown, mismatch, match = report["servers"]
+    assert unknown["vault_engine_version"] is None and "is missing" in unknown["reason"] and unknown["fix"] == ""
+    assert "install engine 1.2.3" in mismatch["fix"]
+    assert match == {
+        "port": 10000,
+        "pid": os.getpid(),
+        "vault": str(vault),
+        "started_at": "2026-01-01T00:00:00",
+        "engine_version": "1.2.3",
+        "vault_engine_version": "1.2.3",
+        "engine_check": "match",
+        "reason": "",
+        "fix": "",
+    }
+
+
+def test_running_servers_compares_with_the_vault_as_it_is_now(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    _status(home, vault, "1.2.3")  # a match when it started
+    (vault / "scout-config.yaml").write_text("plugin:\n  version_at_last_update: 1.3.0\n", encoding="utf-8")
+    server = mh.running_servers(home)["servers"][0]
+    assert (server["engine_check"], server["vault_engine_version"]) == ("mismatch", "1.3.0")
+
+
+def test_running_servers_skips_files_left_by_stopped_servers(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    left = _status(home, vault, "1.2.3", port=1, pid=2**22 + 12345)  # above the default pid ceilings: never alive
+    _status(home, vault, "1.2.3", port=2)
+    report = mh.running_servers(home)
+    assert [s["port"] for s in report["servers"]] == [2] and report["notes"] == []
+    assert left.exists()  # it only reads
+
+
+def test_running_servers_shows_no_other_field_of_a_status_file(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    path = _status(home, vault, "1.2.3")
+    doc: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    doc |= {"token": "s3cret", "port": "s3cret", "started_at": {"token": "s3cret"}}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = mh.running_servers(home)
+    assert len(report["servers"]) == 1 and report["servers"][0]["port"] is None
+    assert "s3cret" not in json.dumps(report) + mh.running_text(report)
+
+
+def test_running_servers_notes_a_damaged_file_and_lists_the_rest(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    _status(home, vault, "1.2.3", port=2)
+    mh.status_path(home, 1).write_text("{not json", encoding="utf-8")
+    report = mh.running_servers(home)
+    assert [s["port"] for s in report["servers"]] == [2]
+    assert len(report["notes"]) == 1 and "can't read its status file" in report["notes"][0]
+    assert report["notes"][0] in mh.running_text(report)
+
+
+def test_running_servers_ignores_a_file_removed_while_it_looks(tmp_path: Path) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path)
+    path = _status(home, vault, "1.2.3")
+    path.unlink()
+    path.symlink_to(tmp_path / "gone")  # listed by the glob, gone when it is read
+    assert mh.running_servers(home) == {"schema_version": 1, "servers": [], "notes": []}
+
+
+@pytest.mark.parametrize("served", ["/a\u0000b", None])
+def test_running_servers_survives_a_vault_it_cant_read(tmp_path: Path, served: str | None) -> None:
+    home, vault = tmp_path / "home", _vault(tmp_path, body="when: 2026-13-45\n")  # a date YAML can't make
+    path = _status(home, vault, "1.2.3")
+    if served is not None:
+        doc = json.loads(path.read_text(encoding="utf-8")) | {"vault": served}
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    server = mh.running_servers(home)["servers"][0]
+    assert server["engine_check"] == "unknown" and "can't be read (ValueError)" in server["reason"]
+
+
+def test_mcp_status_command(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    empty = CliRunner().invoke(app, ["mcp", "status", "--json"])  # the per-test HOME (conftest), never the real one
+    assert empty.exit_code == 0, empty.output
+    assert json.loads(empty.stdout) == {"schema_version": 1, "servers": [], "notes": []}
+    assert "No running MCP server found" in CliRunner().invoke(app, ["mcp", "status"]).stdout
+
+    vault = _vault(tmp_path, "1.3.0")
+    _status(Path.home(), vault, "1.2.0", port=9997)
+    shown = CliRunner().invoke(app, ["mcp", "status", "--json"])
+    assert json.loads(shown.stdout) == mh.running_servers(Path.home())
+    text = CliRunner().invoke(app, ["mcp", "status"]).stdout
+    assert f"port 9997: {vault} (pid {os.getpid()}, since 2026-01-01T00:00:00)" in text
+    assert "engine 1.2.0, but the vault's is 1.3.0: install engine 1.3.0" in text

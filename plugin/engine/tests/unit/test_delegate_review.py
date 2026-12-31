@@ -25,7 +25,17 @@ from scout.kb.privacy import classify, load_policy, policy_from_overlay, visible
 from scout.repo_sync import RepoSyncError
 
 from .privacy_vault_helpers import git
-from .test_delegate_apply import DAILY, DATE, TASKS, _commits, _daily, _op, _take, mirrored  # noqa: F401 - fixtures
+from .test_delegate_apply import (  # noqa: F401 - fixtures
+    DAILY,
+    DATE,
+    TASKS,
+    _commits,
+    _daily,
+    _op,
+    _take,
+    mirrored,
+    other_edit,
+)
 from .test_delegate_mirror import vault  # noqa: F401 - the fixture
 
 D = "grok-personal"
@@ -748,3 +758,25 @@ def test_the_cli_lists_accepts_and_refuses_without_confirmation(
     )  # shown with --confirm too
     assert runner.invoke(app, ["inbox", "review", "unpromote", ulid]).exit_code == 0
     assert runner.invoke(app, ["inbox", "review", "reject", ulid]).exit_code == 2
+
+
+def test_a_comment_refused_as_busy_changes_nothing(mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scout.action_items.edit_lock.WAIT_SECONDS", 0.05)
+    p = _op(mirrored, "add-comment", args={"comment": "The numbers came in"})
+    da.apply(mirrored, D)
+    before = _daily(mirrored)
+    with other_edit(mirrored, None), pytest.raises(RepoSyncError) as e:
+        dr.accept(mirrored, p.id, confirm=p.id)
+    assert e.value.code == "busy"
+    assert _daily(mirrored) == before
+
+
+def test_a_comment_that_waited_for_another_edit_leaves_it_alone(mirrored: Path) -> None:
+    p = _op(mirrored, "add-comment", args={"comment": "The numbers came in"})
+    da.apply(mirrored, D)
+    ticked = _daily(mirrored).replace("- [ ] [#EF56]", "- [x] [#EF56]")
+    head = da._head(mirrored)
+    with other_edit(mirrored, ticked), pytest.raises(RepoSyncError) as e:
+        dr.accept(mirrored, p.id, confirm=p.id)
+    assert e.value.code == "dirty"
+    assert (_daily(mirrored), da._head(mirrored)) == (ticked, head)

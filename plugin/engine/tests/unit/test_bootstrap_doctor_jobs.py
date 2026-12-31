@@ -54,7 +54,9 @@ def _cron_block(vault: Path, *, tick: bool = True, heartbeat: bool = True) -> st
     return "\n".join(lines) + "\n"
 
 
-def _fake(monkeypatch, system: str, crontab: str | None = "", *, rc: int = 0) -> list[list[str]]:
+def _fake(
+    monkeypatch, system: str, crontab: str | None = "", *, rc: int = 0, stderr: str = "no crontab for user"
+) -> list[list[str]]:
     """Run the doctor as ``system``. ``crontab=None``: no crontab binary. Returns the argv of every call."""
     calls: list[list[str]] = []
 
@@ -63,7 +65,7 @@ def _fake(monkeypatch, system: str, crontab: str | None = "", *, rc: int = 0) ->
         if args[:2] == ["crontab", "-l"]:
             if crontab is None:
                 raise FileNotFoundError("crontab")
-            return CompletedProcess(args, rc, stdout=crontab if rc == 0 else "", stderr="no crontab for user")
+            return CompletedProcess(args, rc, stdout=crontab if rc == 0 else "", stderr=stderr)
         if args[:2] == ["launchctl", "list"]:
             return CompletedProcess(args, 0, stdout="-\t0\tcom.scout.schedule-tick\n-\t0\tcom.scout.heartbeat\n")
         return CompletedProcess(args, 0, stdout="", stderr="")
@@ -118,6 +120,16 @@ def test_linux_with_no_crontab_at_all_is_red(tmp_path, monkeypatch):
     assert report.severity is Severity.RED
     assert any("schedule tick" in e for e in report.errors)
     assert any("heartbeat" in e for e in report.errors)
+
+
+def test_linux_an_unreadable_crontab_is_a_skipped_check_not_missing_jobs(tmp_path, monkeypatch):
+    _populate_minimal_vault(tmp_path)
+    _fake(monkeypatch, "Linux", "", rc=1, stderr="You (alex) are not allowed to use this program (crontab)\n")
+    report = run_doctor(vault=tmp_path, check_jobs=True, home=tmp_path)
+    assert _job_findings(report) == [
+        "crontab -l failed (exit 1: You (alex) are not allowed to use this program (crontab)) "
+        "— skipped job registration check"
+    ]
 
 
 def test_linux_scout_lines_outside_the_managed_block_do_not_count(tmp_path, monkeypatch):

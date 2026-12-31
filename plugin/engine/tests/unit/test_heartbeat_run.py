@@ -557,3 +557,17 @@ def test_main_converts_an_unexpected_exception_into_exit_error(monkeypatch: pyte
 
     monkeypatch.setattr(hb, "run", boom)
     assert hb.main() == hb.EXIT_ERROR
+
+
+def test_no_run_is_launched_while_the_tracker_cannot_be_written(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gaps between runs are read from the tracker: one that belongs to root never names a run, so every
+    heartbeat launched another, without end."""
+    _seed_runner(vault, "run-dreaming.sh")
+    (vault / ".scout-logs" / "usage-tracker.jsonl").mkdir()  # nobody can append to a folder, not even root
+    monkeypatch.setattr(hb, "_on_unsafe", lambda _path: None)
+    monkeypatch.setattr(hb, "scout_session_running", lambda: False)
+    monkeypatch.setattr(hb, "run_budget_check", lambda *_a: 0)
+    monkeypatch.setattr(hb, "launch_runner", lambda *_a, **_k: pytest.fail("launched a run nobody would record"))
+    monkeypatch.setattr(hb, "read_tracker_stats", lambda *_a, **_k: hb.TrackerStats.empty())
+    assert hb.run(data_dir=vault, now=_now()) == hb.EXIT_SKIPPED
+    assert "skipped: tracker_unwritable (" in (vault / ".scout-logs" / "heartbeat.log").read_text(encoding="utf-8")

@@ -97,7 +97,7 @@ from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import KBError
-from scout.kb import note_index, timing
+from scout.kb import hosted, note_index, timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
@@ -309,11 +309,19 @@ def _index_header(policy: str) -> dict[str, Any]:
     return {"version": INDEX_VERSION, "classifier": CLASSIFIER_VERSION, "engine": __version__, "policy": policy}
 
 
+def _index_text(path: Path) -> str:
+    """The index at ``<vault>/.scout-cache/…``; no link followed in a vault hosted here."""
+    vault = path.parent.parent
+    if hosted.is_hosted(vault):
+        return hosted.read_text(vault, (path.parent.name,), path.name)
+    return path.read_text(encoding="utf-8")
+
+
 def _read_index(path: Path) -> tuple[str | None, dict[str, Any]]:
     """``(policy hash, entries)``; empty when missing, torn, or written by another
     index version, classifier version or engine version."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_index_text(path))
     except (OSError, ValueError):
         return None, {}
     if (
@@ -331,9 +339,14 @@ def _read_index(path: Path) -> tuple[str | None, dict[str, Any]]:
 def _write_index(path: Path, policy: str, files: dict[str, Any]) -> None:
     """Replace the index atomically; a failure only costs the next call a re-read."""
     with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
+        text = json.dumps({**_index_header(policy), "files": files})
+        vault = path.parent.parent
+        if hosted.is_hosted(vault):
+            hosted.atomic_write_text(vault, (path.parent.name,), path.name, text)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         # Owner-only: entries hold private notes' frontmatter. A fresh temp name, never through a symlink.
-        safe_write.atomic_write_text(path, json.dumps({**_index_header(policy), "files": files}), mode=0o600)
+        safe_write.atomic_write_text(path, text, mode=0o600)
 
 
 def _labels_lock(vault: Path) -> threading.Lock:
@@ -438,7 +451,7 @@ def _why_cold(path: Path) -> str:
     if not timing.active():
         return ""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_index_text(path))
     except FileNotFoundError:
         return "missing"
     except (OSError, ValueError):
@@ -469,13 +482,21 @@ class _NotJSON(Exception):
     pass
 
 
-def _enc(v: Any, _path: frozenset[int] = frozenset()) -> Any:
+MAX_ENCODED = 20_000  # values one note's stored parse may hold: a few hundred bytes of aliases can stand for billions
+
+
+def _enc(v: Any, _path: frozenset[int] = frozenset(), *, left: list[int] | None = None) -> Any:
     """``v`` (what ``yaml.safe_load`` yields) as JSON; ``_NotJSON`` when it has no exact form.
 
     A cyclic alias (``x: &r [*r]``, which ``SafeLoader`` accepts) has none:
     ``_path`` holds the containers being encoded, and meeting one again raises.
-    A shared anchor that isn't a cycle is encoded once per use.
+    A shared anchor that isn't a cycle is encoded once per use. ``left``: how many
+    values it may hold, each use counted; one more is ``_NotJSON`` too.
     """
+    if left is not None:
+        left[0] -= 1
+        if left[0] < 0:
+            raise _NotJSON
     t = type(v)
     if v is None or t in (bool, int, str):
         return v
@@ -495,12 +516,12 @@ def _enc(v: Any, _path: frozenset[int] = frozenset()) -> Any:
         raise _NotJSON  # a cycle
     inner = _path | {id(v)}
     if t is list:
-        return [_enc(x, inner) for x in v]
+        return [_enc(x, inner, left=left) for x in v]
     if t is dict:
         if _TAG not in v and all(type(k) is str for k in v):
-            return {k: _enc(x, inner) for k, x in v.items()}
-        return {_TAG: "map", "v": [[_enc(k, inner), _enc(x, inner)] for k, x in v.items()]}
-    return {_TAG: "set" if t is set else "tuple", "v": [_enc(x, inner) for x in v]}
+            return {k: _enc(x, inner, left=left) for k, x in v.items()}
+        return {_TAG: "map", "v": [[_enc(k, inner, left=left), _enc(x, inner, left=left)] for k, x in v.items()]}
+    return {_TAG: "set" if t is set else "tuple", "v": [_enc(x, inner, left=left) for x in v]}
 
 
 def _dec(v: Any) -> Any:
@@ -603,7 +624,7 @@ class IndexStore:
                 new["err"] = None if error is None else str(error)
         else:
             try:
-                encoded = _enc(frontmatter)
+                encoded = _enc(frontmatter, left=[MAX_ENCODED])
                 if _dec(encoded) == frontmatter:  # lossless, or not stored
                     new["fm"] = encoded
             except (_NotJSON, RecursionError, ValueError, TypeError, KeyError):
@@ -629,7 +650,16 @@ def visible_files(vault: Path, reader: str, globs: Sequence[str] = ()) -> list[t
         return []
     root = vault.resolve()
     policy = load_policy(root)
-    labels = all_labels(root, policy, globs)
+    return seen_among(all_labels(root, policy, globs), reader, policy, globs)
+
+
+def seen_among(
+    labels: Mapping[str, Label], reader: str, policy: Policy, globs: Sequence[str] = ()
+) -> list[tuple[str, Label]]:
+    """The files of ``labels`` that ``reader`` may see under ``policy`` and ``globs``, sorted: the one filter between a
+    listing and a reader, for a listing just made (:func:`visible_files`) and a kept one (:mod:`scout.kb.listing`)."""
+    if not reads_any(reader):
+        return []
     return [
         (rel, label)
         for rel, label in sorted(labels.items())
@@ -867,15 +897,18 @@ def search_within(
     *,
     deadline: float | None = None,
     first: Callable[[str], Any] | None = None,
+    files: Sequence[tuple[str, Label]] | None = None,
 ) -> SearchRun:
     """:func:`search`, stopping when ``deadline`` (a :func:`time.monotonic` value) passes.
 
     Files are searched in the order ``first`` gives (a sort key over the path; default the
     path itself), so a search that runs out of time has looked at the files that matter
     most. The matches still come back sorted by path. Listing and labelling the files is
-    not cut short: a file is only searched once its label is known.
+    not cut short: a file is only searched once its label is known. ``files`` is a listing
+    the caller already has (:class:`scout.kb.listing.ListingCache`), in place of making one.
     """
-    files = visible_files(vault, reader, globs)
+    if files is None:
+        files = visible_files(vault, reader, globs)
     if not files:
         return SearchRun([], 0, 0)
     root = vault.resolve()
@@ -915,11 +948,12 @@ def search(
 _NO_FOLLOW = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
-def read_no_follow(root: Path, rel: str) -> bytes:
+def read_no_follow(root: Path, rel: str, *, links: bool = False) -> bytes:
     """The bytes of ``rel`` (vault-relative, as :func:`normalize_rel` gives it), opened one name at a time from
     ``root`` without following a symlink, and read only if it is a regular file with one link. A file or folder
     swapped for a symlink, or a hard link, since the path was checked raises :class:`OSError` instead of being read:
-    the label is the path's, so what is read must be the path's own file."""
+    the label is the path's, so what is read must be the path's own file. ``links`` allows a hard link: a delegate's
+    view links its unchanged files from the last one."""
     fd = os.open(root, _NO_FOLLOW | getattr(os, "O_DIRECTORY", 0))
     try:
         parts = rel.split("/")
@@ -932,7 +966,7 @@ def read_no_follow(root: Path, rel: str) -> bytes:
         os.close(fd)
     try:
         st = os.fstat(f)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        if not stat.S_ISREG(st.st_mode) or (st.st_nlink != 1 and not links):
             raise OSError(0, "a hard link or a file that isn't a regular one")
         chunks = []
         while chunk := os.read(f, 1 << 16):
@@ -951,6 +985,8 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
     ``Denied`` for a path under ``.git/``, a missing or unreadable file and a
     hidden one alike, so a denial never tells it which (#550 §4.1).
     """
+    from scout.delegate_view import is_view
+
     if not reads_any(reader):
         raise Denied(reader)
     full = reader in FULL_READERS
@@ -969,7 +1005,7 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
             raise Denied(reader)
         raise UsageError(f"no such file: {rel}")
     try:
-        data = read_no_follow(root, rel)
+        data = read_no_follow(root, rel, links=is_view(root))
     except OSError as e:
         if not full:
             raise Denied(reader) from e

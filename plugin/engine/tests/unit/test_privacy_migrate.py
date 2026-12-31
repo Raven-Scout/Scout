@@ -234,6 +234,14 @@ def test_already_local_only_paths_are_not_proposed(vault: Path) -> None:
     assert pm.report(vault).local_only_proposals == []
 
 
+@pytest.mark.parametrize("entry", ["trading", "trading/", "Trading", "**/trading"])
+def test_a_folder_kept_home_by_its_name_alone_is_not_proposed(vault: Path, entry: str) -> None:
+    config = _no_overlay(vault)
+    config.write_text(CONFIG_NO_PRIVACY + f"\nprivacy:\n  local_only_add: ['{entry}']\n", encoding="utf-8")
+    assert label_file(vault, "trading/positions.md", load_policy(vault)).local_only is True
+    assert pm.report(vault).local_only_proposals == []
+
+
 def test_proposes_trading_files_at_the_root_only(vault: Path) -> None:
     _no_overlay(vault)
     for rel in ("TRADING.md", "brokerage-notes.md", ".trading-cache", "trade-show.md", "knowledge-base/portfolio.md"):

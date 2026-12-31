@@ -461,7 +461,9 @@ def _undo(vault: Path, plan: _Plan) -> list[_Op] | str:
     The mode merges 3-way like the content: a restored file gets ``P``'s; a merged one gets ``P``'s where the change
     changed it and the file still has ``C``'s, and otherwise keeps its own (a later ``chmod +x`` stays)."""
     # Uncommitted work on these paths (a run mid-edit, a rollback not yet committed) would be mixed into the undo.
-    dirty = _git_bytes(vault, "--literal-pathspecs", "status", "--porcelain", "-z", "--", *plan.paths)
+    dirty = _git_bytes(
+        vault, "--literal-pathspecs", "status", "--porcelain", "-z", "--ignore-submodules=dirty", "--", *plan.paths
+    )
     if dirty is None:
         return "git-unreadable"
     if dirty.strip(b"\0"):

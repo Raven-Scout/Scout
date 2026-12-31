@@ -17,6 +17,7 @@ rather than loud:
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 import json
 import os
@@ -580,6 +581,19 @@ def test_a_run_that_happened_or_cannot_clear_by_itself_is_not_offered_again(outc
     assert _due([_ended(ended, outcome, failure_class)], now=ended + _dt.timedelta(hours=1)) == []
 
 
+@pytest.mark.parametrize("failure_class", sorted(st.REOFFER_FAILURES))
+def test_a_run_resumed_from_its_commits_is_not_offered_again(failure_class: str) -> None:
+    """Its first attempt had a session and made commits (#937); only the resumed one failed before a session. A new
+    run would start from the top and redo them."""
+    ended = FIRED + _dt.timedelta(minutes=3)
+    row = dataclasses.replace(_ended(ended, "failed", failure_class), resumed=True, resume_commits=2)
+    now = ended + _dt.timedelta(hours=1)
+    notes: dict[str, str] = {}
+    sched = Schedule({"b": _slot("b", **MORNING)})
+    assert st._compute_due_slots(sched, {"b": FIRED}, now, outcomes=lambda: [row], notes=notes) == []
+    assert f"failed ({failure_class}, after it was resumed from its commits)" in notes["b"]
+
+
 def test_a_slot_is_not_offered_again_before_the_gap_has_passed() -> None:
     ended = FIRED + _dt.timedelta(minutes=3)
     assert _due([_ended(ended)], now=ended + st.REOFFER_GAP - _dt.timedelta(seconds=1)) == []
@@ -742,6 +756,21 @@ def test_a_usage_limit_skip_is_offered_again_when_the_limit_lifts() -> None:
     assert [c.attempt for c in _due([soon, skipped], now=skipped.finished_at + st.REOFFER_GAP)] == [2]
 
 
+@pytest.mark.parametrize("outcome", ["ok", "failed"])
+def test_a_run_on_another_runtime_does_not_hide_the_usage_limit(outcome: str) -> None:
+    """A local-model run between Claude's limit and the skip: the skipped slot still waits for the named reset."""
+    import dataclasses
+
+    lifts = FIRED + 5 * HOUR
+    limit = _rate_limited(TARGET - _dt.timedelta(minutes=30), lifts)
+    other = _ended(TARGET - _dt.timedelta(minutes=10), outcome, "network" if outcome == "failed" else "", slot="c")
+    local = dataclasses.replace(other, agent_runtime="claude-code-local")
+    skipped = _budget(FIRED + _dt.timedelta(minutes=1), "usage_limit")
+    rows = [limit, local, skipped]
+    assert _due(rows, now=lifts - _dt.timedelta(seconds=1)) == []
+    assert [c.attempt for c in _due(rows, now=lifts)] == [2]
+
+
 def test_a_usage_limit_skip_the_ledger_names_no_reset_for_waits_like_a_rate_limit() -> None:
     skipped = _budget(FIRED + _dt.timedelta(minutes=1), "usage_limit")
     assert _due([skipped], now=skipped.finished_at + 2 * HOUR - _dt.timedelta(seconds=1)) == []
@@ -801,7 +830,8 @@ def test_the_reasons_offered_again_are_ones_the_ledger_can_hold() -> None:
     from scout.scripts import budget_check
 
     assert st.REOFFER_BUDGET_REASONS < health.BUDGET_SKIP_REASONS
-    assert {budget_check.USAGE_LIMIT, budget_check.RATE_LIMIT, budget_check.RECENT_FAILURE} == st.REOFFER_BUDGET_REASONS
+    lifts = {budget_check.USAGE_LIMIT, budget_check.RATE_LIMIT, budget_check.RECENT_FAILURE}
+    assert lifts | {health.BUDGET_CHECK_FAILED} == st.REOFFER_BUDGET_REASONS
     assert budget_check.COST_CAP in health.BUDGET_SKIP_REASONS - st.REOFFER_BUDGET_REASONS
     assert _dt.timedelta(minutes=budget_check.DEFAULT_FAILURE_BACKOFF_MIN) == st._DEFAULT_BUDGET_BACKOFF
 
