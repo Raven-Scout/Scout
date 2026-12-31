@@ -865,7 +865,7 @@ def _fit_day(vault: Path, date: _dt.date, *, do_apply: bool, settings: ActionIte
     target = paths.action_items_daily_path(vault, date=date)
     if not target.exists():
         return None
-    raw = target.read_text(encoding="utf-8")
+    raw = target.read_bytes().decode("utf-8")  # read_text would hide CRLF line endings
     raw_backlog = stale.read_backlog(vault)
     result = plan_fit(
         raw.splitlines(),
