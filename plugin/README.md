@@ -64,7 +64,7 @@ Underneath all of it: **everything is git.** A knowledge graph of typed people, 
 | **A paid Claude plan** — Max recommended | Every run is a Claude Code session, on Opus unless you pick another model (~$2.50–$5 each by Scout's estimate; ~8 scheduled runs on a weekday, plus a few extra when the budget allows) | [claude.com/pricing](https://claude.com/pricing) |
 | **Claude Code, installed and signed in** | Scout runs as headless `claude -p` sessions under your login | [Install Claude Code](https://docs.claude.com/claude-code), then run `claude` once in Terminal to sign in |
 | **Your tools connected on claude.ai** | Scout reads Slack, Gmail, Calendar, Linear, Granola, Drive through claude.ai connectors | [claude.ai/settings/connectors](https://claude.ai/settings/connectors) — turn on the ones you use |
-| **Slack (strongly recommended)** | Scout's daily summary and the 👍/👎 feedback loop arrive as a Slack DM. Without Slack you still get the files, the Mac app, desktop alerts and, if you set it up, [Telegram](engine/scout/docs/connectors/telegram-setup.md) summaries | Connect Slack at the link above |
+| **Slack (strongly recommended)** | Scout's daily summary arrives as a Slack DM, and Scout learns from your 👍/👎 on it. Without Slack you still get the files, the Mac app, a desktop notice when a briefing is ready, `scoutctl feedback` to say what was useful, and, if you set it up, [Telegram](engine/scout/docs/connectors/telegram-setup.md) summaries | Connect Slack at the link above |
 | *GitHub CLI (optional)* | PR / review-request tracking | Install [`gh`](https://cli.github.com) (on a Mac with Homebrew, `brew install gh`), then `gh auth login` |
 | *Your computer awake at run times* | Nothing runs while it sleeps (a Mac with its lid closed, say); when it wakes, the latest run of each kind catches up if it was due in the last few hours, and the rest are skipped | Optional, on a Mac: `scoutctl schedule install-wake-schedule` (on AC power) |
 
@@ -263,7 +263,7 @@ The `.scout-cache/` directory is gitignored — everything in it is recomputed o
 
 | Connector | What it provides | Required? | Connect via |
 |-----------|-----------------|-----------|-------------|
-| Slack | Message monitoring, outbound tracking, **the daily summary DM and the feedback loop** | No. Without it there is no daily DM and no 👍/👎 feedback; desktop alerts and Telegram still work | claude.ai connector |
+| Slack | Message monitoring, outbound tracking, **the daily summary DM and 👍/👎 feedback on it** | No. See [Without Slack](#without-slack) | claude.ai connector |
 | Google Calendar | Meeting context, scheduling verification | No | claude.ai connector |
 | Gmail | Email tracking, sent mail verification | No | claude.ai connector |
 | Linear | Issue tracking, status sync | No | claude.ai connector (or the Linear Claude Code plugin) |
@@ -275,6 +275,30 @@ The `.scout-cache/` directory is gitignored — everything in it is recomputed o
 | Telegram | A private chat for the summary after each run, with or instead of Slack | No | [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md) |
 
 Scout works with any subset of connectors. More connectors means richer cross-checking, but even a Calendar-only Scout is useful. The setup wizard detects what you have and assembles skill files accordingly. Connect claude.ai connectors at [claude.ai/settings/connectors](https://claude.ai/settings/connectors) — scheduled runs use these. You can also add your own connector to detection via `~/Scout/connector-probes.local.yaml` (same format as [`templates/connector-probes.yaml`](templates/connector-probes.yaml)).
+
+### Without Slack
+
+Scout doesn't need a chat app. Two things Slack would do work without it:
+
+- **A desktop notice when a briefing is ready**, with up to three open 🔴 and 🟡 items. By default (`auto`) it shows only when no summary goes to Slack or Telegram. A task that names or links a private note, has a private context note, or sits under such a task is left out, and when Scout can't check, the notice names no task at all. It can't recognise private content retold in other words. To always or never get it:
+
+  ```yaml
+  notify:
+    desktop_briefing: always   # auto, always or never
+  ```
+
+  `scoutctl notify briefing --dry-run` prints what it would say now. On a Mac the notice comes from macOS's script runner, so clicking it doesn't open Scout. On Linux it needs `notify-send`.
+- **Feedback on what was useful.** Scout reads it the next time it dreams, and a note saying why teaches it the most:
+
+  ```bash
+  scoutctl feedback useful --by-id A1B2
+  scoutctl feedback not-useful --by-id C3D4 --note "Sam already handles these"
+  scoutctl feedback not-useful --briefing --note "too long"
+  scoutctl feedback clear --by-id A1B2
+  scoutctl feedback list
+  ```
+
+  The id is the `[#A1B2]` on the task. A mark never closes the task. Marks are kept for 60 days in `~/.local/state/scout/`, outside your Scout folder, and scheduled runs can read them but not make or change them.
 
 ### Custom connectors
 
@@ -627,7 +651,7 @@ Every change is committed. The history is the system's memory of its own evoluti
 
 ### Feedback Loop
 
-Scout sends notifications. You react with a thumbs-up or thumbs-down, or leave inline comments (`//==<< comment >>==//`) in KB files. Dreaming sessions process the feedback, identify patterns (action items that were always dismissed, KB entries that were always wrong), and feed those patterns into skill improvements. Future runs get better because past runs were evaluated.
+Scout sends notifications. You react with a thumbs-up or thumbs-down in Slack, mark an item useful or not useful with `scoutctl feedback`, or leave inline comments (`//==<< comment >>==//`) in KB files. Dreaming sessions process the feedback, identify patterns (action items that were always dismissed, KB entries that were always wrong), and feed those patterns into skill improvements. Future runs get better because past runs were evaluated.
 
 ### Depth Self-Check
 

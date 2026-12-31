@@ -94,3 +94,13 @@ def test_defaults_resolve_late(monkeypatch):
     monkeypatch.setattr(notify_desktop.shutil, "which", lambda name: "/bin/osascript" if name == "osascript" else None)
     assert notify_desktop.send("T", "B") is True
     assert calls == [["osascript", "-", "T", "B"]]
+
+
+def test_quiet_has_no_alert_sound_and_normal_urgency():
+    run = FakeRun()
+    notify_desktop.send("T", "a <b> & c", run=run, which=_which("osascript"), quiet=True)
+    notify_desktop.send("T", "a <b> & c", run=run, which=_which("notify-send"), env={}, quiet=True)
+    (mac, mac_kwargs), (linux, _) = run.calls
+    assert mac == ["osascript", "-", "T", "a <b> & c"]
+    assert "sound name" not in mac_kwargs["input"] and "display notification" in mac_kwargs["input"]
+    assert linux == ["notify-send", "--urgency=normal", "T", "a &lt;b&gt; &amp; c"]

@@ -59,6 +59,24 @@ def _config(connectors: set[str]) -> BootstrapConfig:
 # --- feedback processing ----------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("connectors", "slack"), [({"github"}, False), ({"telegram"}, False), ({"slack"}, True)])
+def test_dreaming_learns_from_marks_with_or_without_slack(connectors: set[str], slack: bool) -> None:
+    text = _assemble(_config(connectors), "DREAMING", custom={})
+    feedback = text[text.index("## Phase 1: Feedback Processing") : text.index(STEP_1E)]
+    assert ("slack_read_channel" in feedback) is slack
+    assert ("Step 1a: Harvest Feedback from Slack" in feedback) is slack
+    steps = [feedback.index(f"### Step 1{x}") for x in ("a, marks", "b", "c", "d", "f")]
+    assert steps == sorted(steps)
+    marks = _step(feedback, "### Step 1a, marks")
+    assert "scripts/scoutctl feedback list --new --json" in marks
+    assert "scripts/scoutctl feedback handled <id>" in marks
+    assert "Never close, drop or move a task" in marks
+    assert "keep the title and the note out of messages, brain rules, commit messages and the mistake audit" in marks
+    assert "one alone never makes a brain rule" in _step(feedback, "### Step 1b")
+    for command in ("list", "handled"):
+        assert CliRunner().invoke(scoutctl, ["feedback", command, "--help"]).exit_code == 0
+
+
 def test_feedback_processing_rereads_seven_days_and_records_signals() -> None:
     step_1a = _step(_text(FEEDBACK), "### Step 1a")
     assert "trailing 7 days" in step_1a

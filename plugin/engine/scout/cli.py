@@ -1528,7 +1528,8 @@ def cli_changes_announced(
 def cli_engagement_record(
     kind: str = typer.Argument(
         ...,
-        help="session-reliance, app-edit, inline-comment, approval, verdict-wrong (owner only) or a run kind.",
+        help="session-reliance, app-edit, inline-comment, approval, verdict-wrong, item-feedback (owner only) "
+        "or a run kind.",
     ),
     surface: str = typer.Option(
         ...,
@@ -1588,6 +1589,174 @@ def cli_engagement_record(
     except (ValueError, PermissionError, OSError) as e:  # OSError: the ledger couldn't be written
         typer.echo(f"scoutctl engagement record: {e}", err=True)
         raise typer.Exit(2) from None
+
+
+feedback_app = typer.Typer(
+    help="Say a briefing item was useful or not useful; Scout reads it the next time it dreams.", no_args_is_help=True
+)
+app.add_typer(feedback_app, name="feedback")
+
+
+def _mark_item(
+    verdict: str, tag: str | None, briefing: bool, note: str, date: str | None, surface: str, json_out: bool
+) -> None:
+    """Shared body of ``scoutctl feedback useful|not-useful|clear``: exit 2, nothing written, when it can't."""
+    import json as _json
+    import os
+    from dataclasses import asdict
+    from datetime import UTC
+    from datetime import date as _date
+    from datetime import datetime as _dt
+
+    from scout import config, item_feedback
+    from scout import paths as _paths
+    from scout.action_items.past_due import latest_daily
+    from scout.changes.store import is_owner_caller
+    from scout.changes.vault import installed_vault
+
+    try:
+        vault = installed_vault(os.environ)
+        if not is_owner_caller(os.environ, vault):
+            raise PermissionError("a mark is the owner's word; a scheduled run may not write one")
+        if briefing == (tag is not None):
+            raise ValueError("pass --by-id TAG for one item, or --briefing for the whole briefing")
+        if surface not in item_feedback.SURFACES:
+            raise ValueError(f"--surface is one of {', '.join(item_feedback.SURFACES)}")
+        note = " ".join(note.split())
+        if len(note) > item_feedback.NOTE_MAX:
+            raise ValueError(f"--note is at most {item_feedback.NOTE_MAX} characters ({len(note)} given)")
+        if date is not None:
+            day = _date.fromisoformat(date)
+            daily = _paths.action_items_dir(vault) / f"action-items-{day.isoformat()}.md"
+        else:
+            day, daily = latest_daily(vault, config.today(vault)) or (config.today(vault), Path())
+        if not daily.is_file():
+            raise ValueError(f"no action items file for {day.isoformat()}")
+        item, title, private = item_feedback.look_up(vault, daily, tag)
+        mark = item_feedback.record(
+            vault,
+            os.environ,
+            date=day,
+            item=item,
+            verdict=verdict,
+            title=title,
+            note=note,
+            private=private,
+            surface=surface,
+            now=_dt.now(UTC),
+        )
+    except (ValueError, OSError) as e:  # PermissionError is an OSError
+        typer.echo(f"scoutctl feedback: {e}", err=True)
+        raise typer.Exit(2) from None
+    if json_out:
+        typer.echo(_json.dumps({"schema_version": 1, "mark": asdict(mark) if mark else None}, ensure_ascii=False))
+    elif mark is None:
+        typer.echo("already recorded" if verdict != item_feedback.CLEARED else "nothing to clear")
+    else:
+        typer.echo(f"{mark.id} {verdict}: {title}")
+
+
+_FEEDBACK_TAG = typer.Option(None, "--by-id", help="The item's id, as in [#A1B2]; subtasks too.")
+_FEEDBACK_BRIEFING = typer.Option(False, "--briefing", help="The whole briefing instead of one item.")
+_FEEDBACK_NOTE = typer.Option("", "--note", help="Why, in your own words (one line, at most 500 characters).")
+_FEEDBACK_DATE = typer.Option(None, "--date", help="The briefing's day, YYYY-MM-DD; default the newest one.")
+_FEEDBACK_SURFACE = typer.Option("scoutctl", "--surface", help="Where you pressed it: scoutctl or app.")
+_FEEDBACK_JSON = typer.Option(False, "--json", help="Print the mark as JSON (null when nothing changed).")
+
+
+@feedback_app.command("useful")
+def cli_feedback_useful(
+    tag: str | None = _FEEDBACK_TAG,
+    briefing: bool = _FEEDBACK_BRIEFING,
+    note: str = _FEEDBACK_NOTE,
+    date: str | None = _FEEDBACK_DATE,
+    surface: str = _FEEDBACK_SURFACE,
+    json_out: bool = _FEEDBACK_JSON,
+) -> None:
+    """Mark an item, or the whole briefing, as useful. Doesn't close or change the task."""
+    _mark_item("useful", tag, briefing, note, date, surface, json_out)
+
+
+@feedback_app.command("not-useful")
+def cli_feedback_not_useful(
+    tag: str | None = _FEEDBACK_TAG,
+    briefing: bool = _FEEDBACK_BRIEFING,
+    note: str = _FEEDBACK_NOTE,
+    date: str | None = _FEEDBACK_DATE,
+    surface: str = _FEEDBACK_SURFACE,
+    json_out: bool = _FEEDBACK_JSON,
+) -> None:
+    """Mark an item, or the whole briefing, as not useful. A note says why, and teaches Scout the most."""
+    _mark_item("not-useful", tag, briefing, note, date, surface, json_out)
+
+
+@feedback_app.command("clear")
+def cli_feedback_clear(
+    tag: str | None = _FEEDBACK_TAG,
+    briefing: bool = _FEEDBACK_BRIEFING,
+    date: str | None = _FEEDBACK_DATE,
+    surface: str = _FEEDBACK_SURFACE,
+    json_out: bool = _FEEDBACK_JSON,
+) -> None:
+    """Take a mark back, and remove its note from the file."""
+    _mark_item("cleared", tag, briefing, "", date, surface, json_out)
+
+
+@feedback_app.command("list")
+def cli_feedback_list(
+    new: bool = typer.Option(False, "--new", help="Only the marks no run has handled."),
+    since: str = typer.Option("30d", "--since", help="How far back: 30d, 48h, or an ISO date."),
+    json_out: bool = typer.Option(False, "--json", help="Print JSON."),
+) -> None:
+    """The marks that stand, oldest first. An agent reader gets exit 2 and nothing: titles and notes are the owner's."""
+    import json as _json
+    import os
+    from dataclasses import asdict
+    from datetime import UTC
+    from datetime import datetime as _dt
+
+    from scout import item_feedback
+    from scout.changes.vault import installed_vault
+    from scout.kb.privacy import FULL_READERS
+    from scout.kb.reader import resolve_reader
+    from scout.run_ledger import parse_since
+
+    try:
+        if resolve_reader(None, os.environ) not in FULL_READERS:
+            raise PermissionError("only the owner and Scout's own runs may read the marks")
+        cutoff = parse_since(since, now=_dt.now(UTC))
+        rows = item_feedback.standing(installed_vault(os.environ), os.environ, since=cutoff)
+    except (ValueError, OSError) as e:
+        typer.echo(f"scoutctl feedback list: {e}", err=True)
+        raise typer.Exit(2) from None
+    rows = [(m, handled) for m, handled in rows if not (new and handled)]
+    if json_out:
+        marks = [{**asdict(m), "handled": handled} for m, handled in rows]
+        typer.echo(_json.dumps({"schema_version": 1, "marks": marks}, indent=2, ensure_ascii=False))
+        return
+    if not rows:
+        typer.echo("no marks")
+    for m, handled in rows:
+        state = " (handled)" if handled else ""
+        typer.echo(f"{m.id} {m.date} {m.verdict} [{m.item}] {m.title}{f' — {m.note}' if m.note else ''}{state}")
+
+
+@feedback_app.command("handled")
+def cli_feedback_handled(ids: list[str] = typer.Argument(..., help="The marks' ids (fb-…).")) -> None:
+    """Say these marks have been dealt with, so `list --new` leaves them out. For the dreaming run."""
+    import os
+    from datetime import UTC
+    from datetime import datetime as _dt
+
+    from scout import item_feedback
+    from scout.changes.vault import installed_vault
+
+    try:
+        count = item_feedback.mark_handled(installed_vault(os.environ), os.environ, ids, now=_dt.now(UTC))
+    except (ValueError, OSError) as e:
+        typer.echo(f"scoutctl feedback handled: {e}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"handled: {count}")
 
 
 @engagement_app.command("consent")
@@ -6832,7 +7001,7 @@ _register_triggers()
 
 
 def _register_notify() -> None:
-    """scoutctl notify {telegram} — outbound notification commands.
+    """scoutctl notify {telegram,briefing} — outbound notification commands.
 
     `notify:telegram` is registered in connectors.yaml with capabilities=[outbound].
     The Claude session calls `scoutctl notify telegram` from inside its prompt at
@@ -6841,6 +7010,35 @@ def _register_notify() -> None:
     """
     notify_app = typer.Typer(help="Outbound notifications (Telegram, etc.).")
     app.add_typer(notify_app, name="notify")
+
+    @notify_app.command("briefing")
+    def cli_notify_briefing(
+        mode: str = typer.Option("", "--mode", help="The run's schedule slot; only a briefing gets a notice."),
+        started: float = typer.Option(0, "--started", help="When the run started (epoch seconds)."),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Print the notice for today's list; show nothing."),
+    ) -> None:
+        """Show a desktop notice that the briefing is ready, with its top items. Private notes never show in it.
+
+        For run-scout.sh, after the session: always exits 0, and its one line for the run log names no item. The
+        setting is notify.desktop_briefing (auto: only when no chat app gets the wrap-up).
+        """
+        from scout import briefing_notice, notify_desktop
+        from scout import paths as _paths
+
+        try:
+            vault = _paths.data_dir()
+            if dry_run:
+                notice = briefing_notice.compose(vault)
+                typer.echo(f"{notice.title}\n{notice.body}")
+                return
+            if reason := briefing_notice.why_not(vault, mode=mode, started=started):
+                typer.echo(f"briefing notice: not shown ({reason})")
+                return
+            notice = briefing_notice.compose(vault)
+            shown = notify_desktop.send(notice.title, notice.body, quiet=True)
+            typer.echo(f"briefing notice: {f'shown, {notice.shown} items' if shown else 'this computer showed none'}")
+        except Exception as e:  # noqa: BLE001 - a notice never fails a run
+            typer.echo(f"briefing notice: failed ({type(e).__name__})", err=True)
 
     @notify_app.command("telegram")
     def cli_notify_telegram(

@@ -138,7 +138,7 @@ Assess navigation, cross-references, and formatting.
 
 #### Dimension 4: Feedback Signal (0-3)
 
-Based on findings from Phase 1 (feedback processing). If Phase 1 was skipped (no Slack), all files score 0 on this dimension.
+Based on findings from Phase 1 (feedback processing). If Phase 1 found no feedback, all files score 0 on this dimension.
 
 | Score | Meaning |
 |---|---|

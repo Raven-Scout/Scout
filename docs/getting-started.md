@@ -53,6 +53,8 @@ These are the commands the buttons run. Then go back to Scout.
   weekends. On weekdays it is updated until about 7 in the evening.
 - **Clear it.** Mark an item done, snooze it, or add a comment if Scout got something wrong. It reads your comments and
   learns from them.
+- **Not using Slack?** Your computer shows a notice when the morning list is ready, with its top items. Notes you marked
+  private are kept out of it.
 - **Look something up.** **Knowledge Base** holds Scout's notes on people, projects and decisions, with their sources.
 - **Keep your Mac awake if you can.** Scout can't run while your Mac sleeps. It catches up on a missed morning briefing
   if the Mac wakes within about four hours.

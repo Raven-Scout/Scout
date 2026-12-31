@@ -652,6 +652,14 @@ SCHEMA: Final[tuple[Setting, ...]] = (
         "channels a run's wrap-up goes to; unset is every enabled one",
         nullable=True,
     ),
+    _s(
+        "notify.desktop_briefing",
+        "str",
+        "auto",
+        "a desktop notice when a briefing is ready: auto (no chat app gets the wrap-up), always or never",
+        choices=("auto", "always", "never"),
+        typed_reader=True,
+    ),
     _s("notify.command", "str", None, "a command run with each health notification", nullable=True),
     # --- bootstrap state: written by setup and bootstrap, read back by them and the doctor
     _s("platform", "str", "macos", "the platform setup ran on"),

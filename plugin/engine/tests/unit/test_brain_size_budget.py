@@ -116,7 +116,10 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # context, and `materialize` does Step 0's archive move, so the phase reads lists instead of explaining the reading,
 # the date arithmetic and the move. The bigger saving is at run time: no whole-audit read per run. Its review
 # added +54 back: a `judge` row's conditions, date distances included, are the run's to decide on daily tasks too.
-PINS = {"SKILL": 47_194, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
+# 2026-12-31 (Scout without Slack): DREAMING re-pinned to its new measure. Phase 1 now also reads the owner's useful
+# and not useful marks (`scoutctl feedback`), with or without Slack (+~255). It also absorbs ~1,070 of drift already on
+# main (25,027), which had left it 124 tokens under the limit.
+PINS = {"SKILL": 47_194, "DREAMING": 25_282, "RESEARCH": 11_369, "RESPOND": 6_147}
 GROWTH = 0.05
 SHRINK = 0.10
 

@@ -149,6 +149,13 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
     runner_pid = watchers[0].split()[6] if watchers else "?"
     assert watchers == [f"{vault} progress watch --vault {vault} --runner-pid {runner_pid} --log {log_file}"]
     lines = [line for line in lines if line not in watchers]
+    # run-scout alone asks for the briefing notice, right before the changes-map scan and only after a good end.
+    notices = [line for line in lines if " notify " in line]
+    wanted = [f"{vault} notify briefing --mode {slot} --started {started}"]
+    assert notices == (wanted if template == "run-scout.sh.tmpl" and exit_code == 0 else [])
+    if notices:
+        assert lines.index(notices[0]) == lines.index(f"{vault} changes scan") - 1
+    lines = [line for line in lines if line not in notices]
     assert lines[0] == f"{vault} agent-runtime resolve --slot {slot}"
     assert lines[1].startswith(f"{vault} gates probe --cached --vault {vault} --claude-bin ")
     assert "--runtime" not in lines[1]  # claude-code's probe is the call it always was

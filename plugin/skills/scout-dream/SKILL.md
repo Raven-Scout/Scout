@@ -16,4 +16,4 @@ Do the following steps:
 3. Report to the user:
    - Confirm the dreaming session is running and show the PID
    - Show the log file path so they can tail it if they want: `tail -f <log_file>`
-   - Remind them that dreaming typically takes 10-15 minutes and covers: feedback processing (Slack reactions/replies), KB deep work (file scoring and targeted improvements), wishlist items, and a Slack summary DM when done.
+   - Remind them that dreaming typically takes 10-15 minutes and covers: feedback processing (useful and not useful marks, Slack reactions and replies), KB deep work (file scoring and targeted improvements), wishlist items, and a summary message when done, if Slack or Telegram is connected.

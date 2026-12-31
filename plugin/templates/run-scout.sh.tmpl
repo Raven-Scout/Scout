@@ -489,6 +489,13 @@ if [ -x "$POST_BACKFILL" ]; then
     scout_step post_session_backfill "$POST_BACKFILL" >> "$LOG_FILE" 2>&1 || true
 fi
 
+# Tell someone with no chat app connected that the briefing is ready. Here and not in the session, because the
+# run's sandbox can't show a notice. The engine decides whether to (notify.desktop_briefing) and keeps private
+# notes out of it. Never fatal.
+if [ "$EXIT_CODE" -eq 0 ]; then
+    scout_step briefing_notice "$SCOUTCTL_BIN" notify briefing --mode "$MODE" --started "$START_TIME" >> "$LOG_FILE" 2>&1 || true
+fi
+
 # Record what changed in Scout's own brain (the changes map). Reads the vault's git log from
 # where the last scan stopped, so commits made while runs were skipped are still read;
 # idempotent, never fatal, and it writes no session content.

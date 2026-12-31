@@ -41,9 +41,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scout import paths
+from scout.action_items.parser import PRIORITY_EMOJI, WIKILINK_PATTERN
 from scout.action_items.past_due import latest_daily
 from scout.action_items.prefetched import daily_lines, unfenced
 from scout.action_items.stale import STALE_AFTER_DAYS, last_changed_by_tag, task_blocks
+from scout.plain_text import one_line
 
 TITLE_MAX = 80
 LEGACY_PER_RUN = 5
@@ -65,6 +67,18 @@ def title_of(line: str) -> str:
     if bold:
         return bold.group(1).strip()
     return _SEPARATOR_RE.split(rest, maxsplit=1)[0].strip()
+
+
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_URL_RE = re.compile(r"https?://\S+")
+_MARKUP_RE = re.compile(r"\*\*|__|~~|`|\[#[A-Za-z0-9]+\]")
+
+
+def plain_title(line: str, *, limit: int) -> str:
+    """:func:`title_of` a task line at any depth, as plain words on one line: no links, markup, id or priority."""
+    text = WIKILINK_PATTERN.sub(lambda m: m.group(1).split("|")[-1].split("/")[-1], title_of(line.strip()))
+    text = _URL_RE.sub("", _MD_LINK_RE.sub(r"\1", text))
+    return one_line(PRIORITY_EMOJI.sub("", _MARKUP_RE.sub("", text)), limit=limit).strip()
 
 
 @dataclass(frozen=True)

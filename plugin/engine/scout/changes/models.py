@@ -24,10 +24,12 @@ INBOX_PREFIX = "inbox:"
 LANES = frozenset(
     {"briefing", "consolidation", "dreaming", "research", "work", "run", "interactive", "update", "agent_accepted"}
 )
-OWNER_KINDS = frozenset({"session-reliance", "app-edit", "inline-comment", "approval", "verdict-wrong"})
+OWNER_KINDS = frozenset(
+    {"session-reliance", "app-edit", "inline-comment", "approval", "verdict-wrong", "item-feedback"}
+)
 RUN_KINDS = frozenset({"dm-reply", "dm-reaction", "dm-sent", "red-carried", "recurrence", "owner-away"})
 # Kinds whose row means nothing without an id to dedupe on and to join to: the CLI refuses them without --ref.
-REF_REQUIRED = RUN_KINDS | {"approval", "verdict-wrong"}
+REF_REQUIRED = RUN_KINDS | {"approval", "verdict-wrong", "item-feedback"}
 SURFACES = frozenset(
     {
         "slack-dm",

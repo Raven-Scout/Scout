@@ -22,7 +22,7 @@ from scout.changes.store import read_changes, read_signals
 if TYPE_CHECKING:
     from scout.changes.commit_cache import CommitCache
 
-FEEDBACK_KINDS = frozenset({"dm-reply", "dm-reaction", "inline-comment", "app-edit", "verdict-wrong"})
+FEEDBACK_KINDS = frozenset({"dm-reply", "dm-reaction", "inline-comment", "app-edit", "verdict-wrong", "item-feedback"})
 RELIANCE_KIND = "session-reliance"
 ANSWER_KINDS = frozenset({"dm-reply", "dm-reaction"})
 # A DM is noise once it has gone this long with no reply or reaction (the owner may still answer later; the answer
