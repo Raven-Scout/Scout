@@ -622,11 +622,12 @@ def _killed_before_session(
     *,
     slot_key: str,
     target: _dt.datetime,
-    fired: _dt.datetime,
+    fired: _dt.datetime | None,
     row_ids: Collection[str],
     alive: Callable[[int], bool] | None = None,
 ) -> Killed | None:
     """Whether the run of ``slot_key``'s latest fire, at ``fired``, was killed while it waited for its session.
+    ``fired`` is None for a run the run queue started again, which records no fire: the latest spawn is asked about.
 
     ``events`` is run-events.jsonl, oldest first. The slot's spawns since ``target`` (``_slot_spawns``) are matched
     to their runs by run id, and ``row_ids`` (the ledger rows' run ids) says which of them ended with a row. The
@@ -636,7 +637,7 @@ def _killed_before_session(
     the slot as it is too.
     """
     spawns = _slot_spawns(events, slot_key=slot_key, target=target)
-    if not spawns or abs(fired - spawns[-1][1]) > FIRE_MATCH_SLACK:
+    if not spawns or (fired is not None and abs(fired - spawns[-1][1]) > FIRE_MATCH_SLACK):
         return None  # the fire the index holds is not the latest spawn the events have
     by_run: dict[str, list[dict[str, Any]]] = {}
     for row in events:
@@ -670,6 +671,7 @@ def _next_attempt(
     budget_backoff: Callable[[], _dt.timedelta] = lambda: _DEFAULT_BUDGET_BACKOFF,
     queued_slots: Callable[[], frozenset[str]] = frozenset,
     killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
+    killed_again: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
     spawned: Callable[[], Iterable[str]] = tuple,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
@@ -689,6 +691,7 @@ def _next_attempt(
     slot's rows since ``target``): a run killed while it waited is offered again as one that did not happen.
     ``spawned`` gives the run ids of the slot's spawns since ``target``: those that left no row count toward
     ``REOFFER_MAX`` with the rows, so a killed run and the rows after it share the cap.
+    ``killed_again`` is ``killed`` for a run the run queue started again.
     """
     mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
     capped = Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
@@ -724,6 +727,14 @@ def _next_attempt(
         if r.outcome != run_queue.QUEUED:
             attempts.append((i, r))
         elif r.finished_at == newest_at and slot_key not in queued_slots():
+            ids = list(spawned())
+            again = ids[ids.index(r.run_id) + 1 :] if r.run_id in ids else []
+            if any(rid not in named for rid in again):
+                # The queue started it again, and that run has no row yet: a lost wait only if it was killed waiting.
+                dead = killed_again(named)
+                if dead is None:
+                    return Reoffer(None, "the run queue started its run again; that run has not ended yet")
+                r = dataclasses.replace(r, finished_at=dead.at)
             attempts.append((i, dataclasses.replace(r, outcome="skipped_lock")))
     if not attempts:
         if mine:
@@ -803,7 +814,9 @@ def _compute_due_slots(
     events: list[dict[str, Any]] | None = None
     idle: bool | None = None
 
-    def killed_for(key: str, target: _dt.datetime, fired: _dt.datetime) -> Callable[[Collection[str]], Killed | None]:
+    def killed_for(
+        key: str, target: _dt.datetime, fired: _dt.datetime | None
+    ) -> Callable[[Collection[str]], Killed | None]:
         def killed(row_ids: Collection[str]) -> Killed | None:
             nonlocal idle
             if run_events is None or busy is None:
@@ -856,6 +869,7 @@ def _compute_due_slots(
                 budget_backoff=read_backoff,
                 queued_slots=read_queued,
                 killed=killed_for(key, target, prev_fire),
+                killed_again=killed_for(key, target, None),
                 spawned=spawned_for(key, target),
             )
             if reoffer.attempt is None:

@@ -1,0 +1,1 @@
+- A run that waited for another one, was queued and then started again no longer counts as a run that never happened. If it was cut off in the middle (the computer restarted, say), Scout ran the whole slot a second time, redoing and paying for the same work. While it worked, the log could also say the slot was skipped.
