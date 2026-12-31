@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime as _dt
 from pathlib import Path
 
+import pytest
+
 from scout.action_items.materialize import materialize
 
 TODAY = _dt.date(2026, 7, 6)
@@ -272,3 +274,68 @@ def test_all_item_less_falls_back_to_newest(tmp_path: Path) -> None:
 
     assert "[[action-items-2026-07-05]]" in text
     assert "Skipped an item-less day" not in text
+
+
+@pytest.mark.parametrize(
+    "tasks",
+    [
+        "- [ ] [#AAAA] one\n  ```npm i``` then restart\n- [ ] [#BBBB] two\n",
+        "- [ ] [#AAAA] one\n  ```bash\n  npm i\n- [ ] [#BBBB] two\n",
+        "- [ ] [#AAAA] one\n* [ ] [#BBBB] two\n",
+        "- [ ] [#AAAA] one\n1. [ ] [#BBBB] two\n",
+    ],
+    ids=["inline-code", "unclosed-fence", "star", "numbered"],
+)
+def test_a_task_the_parser_skips_is_carried_too(tmp_path: Path, tasks: str) -> None:
+    vault = _vault(tmp_path)
+    _write_daily(vault, "2026-07-05", "# Action Items — Sunday, Jul 5, 2026\n\n## 🟡 To Do\n" + tasks)
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert tasks in text
+
+
+def test_a_task_removed_into_a_comment_stays_in_it(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    comment = "<!-- removed on request:\n- [ ] [#CCCC] dropped\n-->\n"
+    body = "# Action Items — Sunday, Jul 5, 2026\n\n## 🟡 To Do\n- [ ] [#AAAA] one\n" + comment
+    _write_daily(vault, "2026-07-05", body)
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert comment in text
+
+
+def test_a_file_with_no_title_keeps_its_first_task(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    _write_daily(vault, "2026-07-05", "- [ ] [#AAAA] one\n- [ ] [#BBBB] two\n")
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert "[#AAAA]" in text and "[#BBBB]" in text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<!-- removed on request:\n- [ ] [#CCCC] dropped\n-->\n",
+        "- [ ] [#CCCC] fix the template\n  ```markdown\n  - [ ] [#TAG] a sample\n  ```\n",
+        "- [ ] [#CCCC] one\n  ```npm i``` then restart\n",
+        "* [ ] [#CCCC] star\n1. [ ] [#DDDD] numbered\n",
+        "- [ ] [#CCCC] one\n  ```bash\n  npm i\n",
+    ],
+    ids=["comment", "code-block", "inline-code", "star-and-number", "unclosed-fence"],
+)
+def test_an_ordinary_extra_does_not_carry_the_days_notes_forward(tmp_path: Path, extra: str) -> None:
+    """The day is still shortened, or each day's run notes would pile up in the next day's file."""
+    vault = _vault(tmp_path)
+    tasks = "- [ ] [#AAAA] one\n" + extra + "- [ ] [#BBBB] two\n"
+    notes = "\n## 🪵 Run notes\n\nA long paragraph about the run.\n"
+    _write_daily(vault, "2026-07-05", "# Action Items — Sunday, Jul 5, 2026\n\n## 🟡 To Do\n" + tasks + notes)
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert "[#AAAA]" in text and "[#BBBB]" in text and "[#CCCC]" in text
+    assert "A long paragraph" not in text
+
+
+def test_a_tasks_own_code_block_is_carried_with_it(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    tasks = "- [ ] [#AAAA] one\n  - run this:\n    ```\n    make\n\n    make install\n    ```\n- [ ] [#BBBB] two\n"
+    sample = "\n## 🪵 Run notes\n\n```\nprinted output\n```\n"
+    _write_daily(vault, "2026-07-05", "# Action Items — Sunday, Jul 5, 2026\n\n## 🟡 To Do\n" + tasks + sample)
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert tasks in text
+    assert "printed output" not in text
