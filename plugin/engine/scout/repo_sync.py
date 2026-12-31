@@ -96,6 +96,7 @@ from scout.kb.privacy import (
     Policy,
     classify,
     decode_head,
+    ignored_protections,
     load_config_yaml,
     load_policy,
     policy_from_overlay,
@@ -1312,6 +1313,12 @@ def overlay_gate(policy: Policy, vault: Path) -> None:
             f"refused: scout-config.yaml's privacy settings can't be read in full ({privacy_config_problem(vault)}), "
             "so the vault's local-only paths are unknown (scoutctl kb policy warns privacy-overlay-unreadable). "
             "Fix the file, then sync",
+        )
+    if ignored := ignored_protections(vault):
+        raise RepoSyncError(
+            "privacy_list_invalid",
+            f"refused: {', '.join(ignored)} in scout-config.yaml isn't written as a list Scout can read, so files it "
+            "should keep home would upload. Write each entry on its own `- ` line, in quotes, then sync",
         )
     if SYNC_ONLY_INVALID in policy.warnings:
         raise RepoSyncError(

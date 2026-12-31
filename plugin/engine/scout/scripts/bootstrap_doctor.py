@@ -1576,11 +1576,18 @@ def privacy_blocked_count(vault: Path, *, now: datetime) -> int:
 
 def _check_privacy_config(*, vault: Path) -> list[str]:
     """A scout-config.yaml that loads but whose ``privacy:`` settings can't be used in full (a YAML merge key):
-    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own."""
-    from scout.kb.privacy import privacy_config_problem
+    every scheduled run's commit is refused, so say which line. One that doesn't load is an error of its own.
+    Also one line per protecting list with the wrong shape, which is ignored."""
+    from scout.kb.privacy import ignored_protections, privacy_config_problem
 
-    if config_load_problem(vault) is not None or (problem := privacy_config_problem(vault)) is None:
+    if config_load_problem(vault) is not None:
         return []
+    if (problem := privacy_config_problem(vault)) is None:
+        return [
+            f"scout-config.yaml: {key} isn't written as a list Scout can read, so what it should keep home or private "
+            "isn't protected. Write each entry on its own `- ` line, in quotes"
+            for key in ignored_protections(vault)
+        ]
     return [
         f"scout-config.yaml's privacy settings can't be read in full ({problem}). Until then scheduled runs' "
         "commits, sync and sharing are refused"
