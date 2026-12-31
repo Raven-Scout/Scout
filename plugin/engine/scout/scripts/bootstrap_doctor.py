@@ -1397,6 +1397,19 @@ def _check_wrap_channels(*, vault: Path) -> list[str]:
     ]
 
 
+def _check_connectors_enabled(*, vault: Path) -> list[str]:
+    """A warning when connectors.enabled isn't a list of names: ``bootstrap upgrade`` refuses it, so no update
+    installs, a self-update included. A file that doesn't load is not this check's to report."""
+    from scout.scripts.bootstrap import connectors_enabled_problem
+
+    try:
+        value = load_yaml((vault / "scout-config.yaml").read_text(encoding="utf-8"))["connectors"]["enabled"]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError):
+        return []
+    problem = connectors_enabled_problem(value)
+    return [f"scout-config.yaml: {problem}. Until it is fixed, updates are refused"] if problem else []
+
+
 def _check_heartbeat_config(*, vault: Path) -> list[str]:
     """One warning per bad value or unknown key in the heartbeat's config (#231).
 
@@ -2219,6 +2232,7 @@ def run_doctor(
     notes.extend(brain_notes)
 
     warnings.extend(_check_custom_connectors(vault=vault))
+    warnings.extend(_check_connectors_enabled(vault=vault))
     warnings.extend(_check_wrap_channels(vault=vault))
     warnings.extend(_check_heartbeat_config(vault=vault))
     try:

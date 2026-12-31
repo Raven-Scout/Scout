@@ -857,6 +857,14 @@ def resolve_brain_file(vault: Path, kind: str) -> ResolveResult:
     return ResolveResult(name=name, recorded_base=recorded, removed_sidecar=removed)
 
 
+def connectors_enabled_problem(value: object) -> str | None:
+    """What is wrong with ``connectors.enabled``, or None. Text (``enabled: slack, linear``) is refused: read as a
+    list it is one connector per letter, and an upgrade would switch every real one off."""
+    if value is None or value == "" or (isinstance(value, list) and all(isinstance(k, str) for k in value)):
+        return None
+    return "connectors 'enabled' must be a list of connector names, e.g. enabled: [slack, linear]"
+
+
 def config_from_vault(
     vault: Path,
     *,
@@ -870,8 +878,9 @@ def config_from_vault(
     Shared by `bootstrap upgrade` / `auto` (via cli._config_from_existing_vault) and
     the custom-connector commands. Raises yaml.YAMLError / UnicodeDecodeError / OSError,
     and ValueError when the file parses but isn't shaped as a mapping (top level, or
-    its instance/user/connectors/notify blocks, or connectors.inputs), or when
-    notify.wrap_channels isn't a non-empty list of known wrap channels.
+    its instance/user/connectors/notify blocks, or connectors.inputs), when
+    connectors.enabled isn't a list of names, or when notify.wrap_channels isn't
+    a non-empty list of known wrap channels.
     """
     text = (vault / "scout-config.yaml").read_text(encoding="utf-8")
     try:
@@ -897,6 +906,8 @@ def config_from_vault(
     inputs = connectors.get("inputs")
     if inputs is not None and not isinstance(inputs, dict):
         raise ValueError("scout-config.yaml: connectors 'inputs' must be a mapping")
+    if problem := connectors_enabled_problem(connectors.get("enabled")):
+        raise ValueError(f"scout-config.yaml: {problem}")
     enabled = set(connectors.get("enabled") or [])
     wrap_channels = parse_wrap_channels(_submapping("notify").get("wrap_channels"))
     if problem := wrap_channels_problem(wrap_channels, enabled):
