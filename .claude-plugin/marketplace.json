@@ -1,0 +1,23 @@
+{
+  "name": "scout-on-agnes",
+  "owner": {
+    "name": "Raven Scout",
+    "url": "https://github.com/Raven-Scout"
+  },
+  "description": "Scout for Agnes",
+  "plugins": [
+    {
+      "name": "scout-on-agnes",
+      "version": "0.19.0",
+      "description": "Scout's daily briefing, written by your own agent on Agnes from the notes you synced there.",
+      "author": {
+        "name": "Raven Scout",
+        "url": "https://github.com/Raven-Scout"
+      },
+      "homepage": "https://github.com/Raven-Scout/Scout",
+      "repository": "https://github.com/Raven-Scout/Scout",
+      "license": "MIT",
+      "source": "./"
+    }
+  ]
+}
