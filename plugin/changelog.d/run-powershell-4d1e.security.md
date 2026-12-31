@@ -1,0 +1,1 @@
+- **A scheduled run can no longer use Claude Code's PowerShell tool** (`hooks/hooks.json`). The tool is off on a Mac and on Linux unless you turned it on and installed PowerShell. When it was on, a run could read notes and write files with it without passing the checks its Bash commands go through. A run is now told to use Bash.

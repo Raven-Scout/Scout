@@ -54,7 +54,9 @@ DECLARED_CAPABILITIES: frozenset[Capability] = FULL_CAPABILITIES - HOOK_CAPABILI
 
 # Claude Code's tools a scheduled run doesn't need, by their exact names. hooks.json refuses each in a run, its
 # subagents included, and says what to use instead; an owner's session keeps them all. A test holds the two together.
+# PowerShell (off unless the owner turned it on, except on Windows): the gates read shell commands as Bash's.
 WITHHELD_TOOLS: tuple[str, ...] = (
+    "PowerShell",
     "Monitor",
     "Skill",
     "NotebookEdit",

@@ -52,7 +52,7 @@ def test_a_run_and_its_subagents_are_told_what_to_use(tmp_path: Path, env: dict[
     assert "Instead of Monitor, run the command with Bash" in res.stderr
 
 
-@pytest.mark.parametrize("tool", ["Monitor", "Skill", "NotebookEdit", "MCP resource"])
+@pytest.mark.parametrize("tool", ["PowerShell", "Monitor", "Skill", "NotebookEdit", "MCP resource"])
 def test_each_tool_with_a_replacement_names_it(tmp_path: Path, tool: str) -> None:
     assert f"nstead of {tool}" in _call(tool, RUN, tmp_path).stderr.replace("reading an ", "")
 
