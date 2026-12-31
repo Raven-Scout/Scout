@@ -149,6 +149,7 @@ _TABLE: dict[str, _Rule] = {
     "slot.start_failed": (BROKEN, INVESTIGATE),
     "slot.fired_silent": (FYI, None),
     "slot.asleep_skipped": (FYI, EDIT_SCHEDULE),
+    "triggers.failing": (FIX, INVESTIGATE),
     "scheduler.stalled": (BROKEN, REPAIR_ENGINE),
     "lane.dark": (BROKEN, INVESTIGATE),
     "lane.silent": (BROKEN, INVESTIGATE),

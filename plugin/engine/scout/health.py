@@ -1745,6 +1745,42 @@ def damaged_git_findings(*, vault: Path) -> list[Finding]:
     ]
 
 
+TRIGGER_FAILING_TICKS = 12  # an hour of ticks; counted, not timed, so a night asleep isn't an hour of failing
+
+
+def trigger_findings(*, vault: Path) -> list[Finding]:
+    """Event triggers that have gone nowhere for an hour of ticks: their triggers.yaml doesn't load, or a connector
+    they listen to can't be read (its key expired, no network). The tick carries on without them and has nobody to
+    tell. Names the source, never the error's own text, which can hold local paths."""
+    if not (vault / ".scout-state" / "triggers.yaml").exists():
+        return []
+    from scout.triggers import engine as triggers_engine
+
+    findings = []
+    for key, failed in sorted(triggers_engine.read_failures(vault).items()):
+        if failed["ticks"] < TRIGGER_FAILING_TICKS:
+            continue
+        why = (
+            "their file, .scout-state/triggers.yaml, has a mistake"
+            if key == triggers_engine.CONFIG
+            else f"Scout can't check {key}"
+        )
+        findings.append(
+            Finding(
+                id=f"triggers.failing:{key}",
+                severity="yellow",
+                since=_parse_ts(failed.get("since")),
+                summary=f"Event triggers aren't firing: {why}.",
+                fix=(
+                    f".scout-cache/{triggers_engine.FAILURES_FILENAME} says why. `scoutctl trigger validate` checks "
+                    "the file; an expired key has to be replaced."
+                ),
+                source="state",
+            )
+        )
+    return findings
+
+
 BRAIN_DRIFT_FINDING_ID = "brain.drift"
 
 
@@ -3822,6 +3858,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     edits += unfinished_merge_findings(vault=vault, now=now) + damaged_git_findings(vault=vault)
+    edits += trigger_findings(vault=vault)
     refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
