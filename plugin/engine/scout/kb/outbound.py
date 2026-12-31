@@ -327,7 +327,7 @@ def _frontmatter(text: str | None) -> dict[Any, Any]:
         data = load_frontmatter_yaml("\n".join(block))
     except yaml.YAMLError:
         return _naming_fields(text)
-    return data if isinstance(data, dict) else {}
+    return data if isinstance(data, dict) else _naming_fields(text)
 
 
 def _naming_fields(text: str | None) -> dict[Any, Any]:

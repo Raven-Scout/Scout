@@ -212,6 +212,8 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 12: labels unchanged; an error in a header no longer costs the names after it, so an agent's copy made with fewer
+#     names is made again;
 # 11: a rule that keeps a file in takes in everything under a path it names (R16); a header nested more than
 #     49 deep, holding itself, or with a list or map as a key is unparseable, so private;
 # 10: a rule that keeps a file in matches its path in any letter case and Unicode form (R15);
@@ -219,7 +221,7 @@ SCHEMA_VERSION = 1
 # 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 11
+CLASSIFIER_VERSION = 12
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -1319,13 +1321,18 @@ def classifier_block(text: str) -> list[str] | None:
 
 def protective_fields(text: str | None, keys: Collection[str]) -> dict[str, list[Any]]:
     """What the header of a note whose header can't be loaded still says under ``keys``
-    (:func:`~scout.yaml_safe.readable_fields`); a header that never closes is read as far as it goes.
+    (:func:`~scout.yaml_safe.readable_fields`), an error in it or not; a header that never closes is read as far as
+    it goes, and past an error only up to its first blank line, since the note's own text follows.
 
     Only ever to hide more: the names other notes may not mention, the shared note this one was copied from. Never
     for a note's visibility, scope, sharing or delegates, which stay what an unparseable header gives.
     """
     lines = (text or "").removeprefix("\ufeff").splitlines()
-    return readable_fields("\n".join(frontmatter_block(lines, require_close=False) or ()), keys)
+    block = frontmatter_block(lines, require_close=False) or []
+    ends = None
+    if frontmatter_block(lines) is None:
+        ends = next((n for n, line in enumerate(block) if not line.strip()), None)
+    return readable_fields("\n".join(block), keys, recover_lines=ends)
 
 
 def header_merge_key(text: str | None) -> bool:

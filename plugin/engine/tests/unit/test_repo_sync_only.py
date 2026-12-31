@@ -170,7 +170,7 @@ def test_labels_do_not_depend_on_the_key() -> None:
     text = "---\nvisibility: normal\n---\nBody.\n"
     plain, scoped = policy_from_overlay({}), policy_from_overlay({"sync_only": ["notes/**"]})
     assert classify(HOME, text, plain) == classify(HOME, text, scoped)
-    assert CLASSIFIER_VERSION == 11  # sync_only never bumped it
+    assert CLASSIFIER_VERSION == 12  # sync_only never bumped it
 
 
 # ----- link: what goes up ------------------------------------------------------------------
