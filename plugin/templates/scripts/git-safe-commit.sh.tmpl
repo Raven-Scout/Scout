@@ -254,6 +254,7 @@ if [ "${#ADD[@]}" -gt 0 ]; then
   trap 'unstage_ours; exit 143' TERM INT
   git add -- "${ADD[@]}" || {
     unstage_ours
+    echo "scout-commit none"
     die 5 "git add failed"
   }
 fi

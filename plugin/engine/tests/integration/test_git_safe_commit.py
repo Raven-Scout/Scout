@@ -390,6 +390,8 @@ def test_a_fresh_git_index_lock_is_left_alone(repo: Path, helper: Path, path_env
 
     assert result.returncode == 5
     assert index_lock.exists()
+    # The run's record then has no gap: nothing was committed.
+    assert result.stdout.splitlines()[-1] == "scout-commit none"
 
 
 def test_a_file_in_an_unfinished_merge_keeps_its_index_entries(repo: Path, helper: Path, path_env: str) -> None:
