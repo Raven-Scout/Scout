@@ -64,4 +64,4 @@ def test_skill_front_matter(skill: Path) -> None:
 
 
 def test_the_skills_are_the_two_the_readme_names() -> None:
-    assert [p.parent.name for p in SKILLS] == ["setup", "today"]
+    assert [p.parent.name for p in SKILLS] == ["note", "setup"]
