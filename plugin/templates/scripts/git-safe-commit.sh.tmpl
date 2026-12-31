@@ -228,10 +228,21 @@ done
 # can't unstage anything itself. Index entries the paths had before (something
 # the owner staged) are put back as they were.
 unstage_ours() {
+  local line meta sha
   if [ "${#ADD[@]}" -gt 0 ]; then
     git reset -q -- "${ADD[@]}" >/dev/null 2>&1 || true
     if [ -n "$INDEX_BEFORE" ]; then
-      printf '%s\n' "$INDEX_BEFORE" | git update-index --index-info >/dev/null 2>&1 || true
+      # A file in an unfinished merge has several entries: drop the one `reset` made first, or git
+      # keeps it beside them and `git merge --abort` and `git fsck` fail.
+      {
+        while IFS= read -r line; do
+          meta="${line%%$'\t'*}"
+          sha="${meta#* }"
+          sha="${sha%% *}"
+          case "$meta" in *" "[123]) printf '0 %s\t%s\n' "${sha//[0-9a-f]/0}" "${line#*$'\t'}" ;; esac
+        done <<<"$INDEX_BEFORE"
+        printf '%s\n' "$INDEX_BEFORE"
+      } | git update-index --index-info >/dev/null 2>&1 || true
     fi
   fi
 }

@@ -392,6 +392,28 @@ def test_a_fresh_git_index_lock_is_left_alone(repo: Path, helper: Path, path_env
     assert index_lock.exists()
 
 
+def test_a_file_in_an_unfinished_merge_keeps_its_index_entries(repo: Path, helper: Path, path_env: str) -> None:
+    """Putting them back beside the entry `git reset` made broke `git merge --abort` and `git fsck`."""
+    trunk = _git(repo, "symbolic-ref", "--short", "HEAD").strip()
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "a.md").write_text("theirs\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "side")
+    _git(repo, "checkout", "-q", trunk)
+    (repo / "a.md").write_text("ours\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "main")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(repo, "merge", "side")
+    before = _git(repo, "ls-files", "-s")
+
+    result = _run(helper, path_env, "msg", "a.md")
+
+    assert result.returncode == 5
+    assert _git(repo, "ls-files", "-s") == before
+    _git(repo, "fsck")
+    _git(repo, "merge", "--abort")
+    assert (repo / "a.md").read_text(encoding="utf-8") == "ours\n"
+
+
 def test_an_old_git_lock_is_left_alone_while_a_git_process_is_live(
     repo: Path, helper: Path, path_env: str, stubs: Path
 ) -> None:
