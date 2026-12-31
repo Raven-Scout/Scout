@@ -35,6 +35,47 @@ by Scout.
 If any of those don't sit right, don't enable this connector — your Slack DM
 covers the same wrap-message use case.
 
+## Quick setup
+
+You need Telegram on your phone or computer, and about three minutes. In a
+terminal, run:
+
+```bash
+scoutctl telegram setup
+```
+
+It takes you through three steps:
+
+1. **Make a bot.** You open [@BotFather](https://t.me/BotFather) in Telegram,
+   send `/newbot`, and paste the token it gives you. The token stays hidden as
+   you paste it, and Scout checks it with Telegram. Never paste it into a chat
+   with Claude, or into a command: a command stays in your shell history.
+2. **Show Scout which chat is yours.** Scout shows a link with a one-time code.
+   Open it and tap **Start**, or send the code to your bot from your phone.
+   Only the private chat that sends that code is accepted, so a stranger who
+   finds your bot first can't be taken for you.
+3. **Test it and turn it on.** Scout sends you a test message. Once Telegram
+   accepts it, Scout saves the token and the chat id in `~/.scout-secrets/`
+   (only your account can read them) and turns on the `telegram` connector in
+   your vault, so runs send their summaries there.
+
+Nothing is saved if you stop before the test message has gone out. If it says
+one step is left, run `/scout-update` in Claude Code. If a Scout run was busy,
+run the command again when it has finished.
+
+**Run it again any time** to send another test message, to use a new token, or to
+switch to another bot. When you switch, Scout sets aside its record of the old
+bot's messages in `.scout-state/telegram-inbound/`. A bot that another program already
+uses (one with a webhook) is refused: make a new one for Scout.
+
+Last, it asks whether Scout should also answer messages you send the bot. The
+default is No; §8 says what Yes does.
+
+## Setting it up by hand
+
+Steps 1 to 6 do the same without the guided command. You need them only to send
+to a group, or on a computer where you can't use a terminal prompt.
+
 ## 1. Create the bot via @BotFather
 
 Open Telegram and DM [@BotFather](https://t.me/BotFather):
@@ -173,9 +214,10 @@ by the inbound trigger) sends no wrap at all:
 
 Turn it on with the `telegram` connector:
 
-- **New vault:** once both secrets from steps 2 and 4 exist, setup
+- **With `scoutctl telegram setup`:** nothing to do, it already did.
+- **By hand, new vault:** once both secrets from steps 2 and 4 exist, setup
   (`scoutctl setup` or Scout.app) detects `telegram` (`test -s` on the two files; no network call). Enable it.
-- **Existing vault:** add `telegram` to `connectors.enabled` in your vault's
+- **By hand, existing vault:** add `telegram` to `connectors.enabled` in your vault's
   `scout-config.yaml`, then run `/scout-update`.
 
 SKILL.md then gains a **Telegram Notification** section and RESEARCH.md a
@@ -226,8 +268,10 @@ or RESEARCH.md; `/scout-update` keeps your edits.
 
 Scout can answer what you send the bot within a few minutes, instead of at the
 next scheduled run. The code ships finished (`scout/telegram_inbound/` and the
-trigger engine's Telegram source), but nothing polls the bot until you add a
-trigger for it:
+trigger engine's Telegram source), but nothing polls the bot until there is a
+trigger for it. Say Yes to the last question of `scoutctl telegram setup` and it
+adds the one below; run the command again if you said No before. Each answer is
+a Claude run on your plan, at most 20 a day. By hand:
 
 1. Finish steps 1–5 above, so both secret files exist.
 2. Run `/scout-update`, so the vault has `RESPOND.md` and `run-respond.sh`.
@@ -322,8 +366,8 @@ chunk (about 2000 characters of nesting): Scout stops carrying them over.
 
 | Symptom                                                          | Likely cause                                                                |
 |------------------------------------------------------------------|------------------------------------------------------------------------------|
-| `Missing secret: .../telegram-bot-token`                         | Step 2 not done or path typo.                                                |
-| `Missing secret: .../telegram-chat-id`                           | Step 4 not done.                                                             |
+| `Missing secret: .../telegram-bot-token`                         | Run `scoutctl telegram setup`. By hand: step 2 not done or path typo.                                                |
+| `Missing secret: .../telegram-chat-id`                           | Run `scoutctl telegram setup`. By hand: step 4 not done.                                                             |
 | `HTTP error: 401 Unauthorized`                                    | Token revoked by BotFather (`/revoke`) or copy-paste corruption.            |
 | `HTTP error: 400 Bad Request: chat not found`                     | Wrong chat-id, or you never DM'd the bot (step 3 missed).                   |
 | `warning: Telegram refused the HTML of chunk …`                  | `--parse-mode html` body has an unsupported or unclosed tag, or an unescaped `<`/`&`. The chunk was sent as plain text. |
@@ -332,8 +376,8 @@ chunk (about 2000 characters of nesting): Scout stops carrying them over.
 | `getUpdates` returns empty `result`                              | No recent activity in the chat. Send the bot a message; retry within 24h.   |
 
 To rotate the token: in BotFather, `/revoke` against the bot, get a new
-token, overwrite `~/.scout-secrets/telegram-bot-token`. The chat-id stays
-valid across token rotations.
+token, and run `scoutctl telegram setup` again. By hand: overwrite
+`~/.scout-secrets/telegram-bot-token`; the chat-id stays valid.
 
 ## See also
 

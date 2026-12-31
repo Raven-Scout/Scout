@@ -203,7 +203,8 @@ def _read_secret(name: str) -> str:
     path = secrets_dir() / name
     if not path.exists():
         raise ConfigError(
-            f"Missing secret: {path}. Create it (mode 600) — see engine/scout/docs/connectors/telegram-setup.md."
+            f"Missing secret: {path}. Run `scoutctl telegram setup` in a terminal, or create it (mode 600) — see "
+            "engine/scout/docs/connectors/telegram-setup.md."
         )
     mode = path.stat().st_mode & 0o777
     if mode & 0o077:

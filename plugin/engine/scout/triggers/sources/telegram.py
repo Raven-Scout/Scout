@@ -85,9 +85,12 @@ class TelegramSource:
     # -- polling -----------------------------------------------------------------
     def scan_since(self, ts: str) -> list[ConnectorEvent]:
         del ts  # the stored offset replaces the lookback window
-        token, chat_id = self._credentials()
+        self._credentials()  # not set up: say so before the ledger's folder is made
         ledger = self._ledger
         with ledger.locked():
+            # Read again under the lock: `scoutctl telegram setup` switches bots under it, and the old bot's offset
+            # must not be stored for the new one.
+            token, chat_id = self._credentials()
             now = self._clock()
             offset = int(ledger.get_poll_state().get("offset") or 0)
             try:
