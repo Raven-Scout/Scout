@@ -7,6 +7,360 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.19.0] - 2026-12-31
+
+### Upgrade notes
+- **If you run `scoutctl mcp serve --accounts`:** set `git config core.symlinks false` in each account's clone before
+  you upgrade, or the server refuses the accounts file. `scoutctl mcp check-accounts <file>` says which clone lacks
+  it, and `docs/mcp-server.md` says how to replace links a clone already has. Nothing changes for a server with one
+  vault.
+- **`scoutctl query --repo` for a pinned agent names the configured vault only.** With `SCOUT_READER` (not `owner`) or
+  `SCOUT_MODE` set, a `--repo` that isn't the vault in `SCOUT_DATA_DIR`, or the installed one when that is unset, is
+  refused (exit 3). To point such an agent at another vault, set `SCOUT_DATA_DIR` to it.
+
+### Added
+- **Evals for questions, commands and run health** (`engine/tests/eval/`, #196). Ten new scenarios: five knowledge
+  questions on the fixture vault with a limit on tool calls, scout-ask from a code repository (where it should answer
+  from the vault, and where it should stay out), `/scout-work`, `/scout-plan`, and how a run's wrap reports Scout's own
+  health. A new `mode: conversation` runs the plugin's skills and commands as an interactive session with scripted
+  user turns. The scoring is tested on written sessions; no model has run the scenarios yet, so the limits are
+  provisional.
+- A scheduled run that fails after it has made commits is now resumed once instead of started again from the top, which redid those commits (#937). After the attempt's verdict, the retry wrapper asks `scoutctl run-failure resume` for the run's own commits, from its broker's record. A run with no broker falls back to the commits that landed while it ran. The resumed attempt gets the run's prompt plus a note written by the wrapper. The note names those commits by sha, points to `scoutctl kb delta`, and says not to redo them or send a message again. With no broker it also says that some of the commits may not be the run's. A resume may take the run one attempt past the retry cap, and costs up to one more session within the run's remaining budget. A run that was resumed once already and fails again stops instead of starting over, and the schedule does not offer its slot again. These are never resumed: a rejected login (Claude's, or another CLI's that couldn't sign in), a refusal from a local model's server that isn't retried, a usage limit, a spent budget, the run's timeout, a signal, the turn cap, an account out of credit, a prompt that is too long, a model that doesn't exist, retries turned off, or an attempt that ended before its session began, unless the broker's record shows the run's own commits. The run log says when a run is resumed, and its ledger row gets `resumed` and `resume_commits` (also in `scoutctl runs --json`), from a record kept where the run can't write. `run-events.jsonl` records each resume or stop. `SCOUT_RETRY_RESUME=0` turns resuming off.
+- **A scheduled run can use a model that runs on your own machine: the `claude-code-local` agent runtime**
+  (`engine/scout/agent_runtimes/claude_code_local.py`, `local_endpoint.py`). It is Claude Code, with its hooks and
+  the same gate probe, pointed at a model server on loopback that speaks Anthropic's Messages API (llama.cpp's
+  `llama-server` does). Design: `docs/superpowers/specs/2026-12-12-local-model-runtime-design.md`.
+  - Off unless you opt in: run `scoutctl privacy consent-provider local --endpoint http://127.0.0.1:<port> --model
+    <name>`, and give a research slot `agent_runtime: claude-code-local` (only run kinds that read no claude.ai
+    connectors may leave Claude Code). The server and the model are kept in a record runs can't write, and a run
+    whose settings name another is skipped (`local_target_changed`).
+  - The endpoint must be plain http on this machine. The session carries a dummy key and never your Claude sign-in,
+    gets only a short list of environment variables, and uses the one model for its subagents too, which needs Claude
+    Code 2.1.257 or newer. `agent-runtime exec` refuses to start anything else.
+  - Only the model's traffic stays on your machine. Web tools, MCP servers and Slack or Telegram messages work as in
+    any other run. Scout takes the server's word for where the model runs.
+  - **It has not been tried with a real model yet**, only with stand-in servers.
+  - A run is skipped when a Claude Code settings file names another server, provider or model
+    (`local_settings_conflict`). A default model you saved with `/model` is fine: the run's own model comes before it.
+  - A run is skipped when the server isn't answering (`endpoint_unavailable`), or doesn't say that it runs the model
+    on this machine (`model_not_local`): Ollama's cloud models, a proxy and a gateway are refused. Run health says
+    why. Scout doesn't start the server.
+  - When a run's agent runtime can't be read, the run is skipped (`local_unresolved`) if it is set to a local model,
+    or may be because you consented to one for this vault. Otherwise it runs on Claude Code as before.
+  - A local run has no claude.ai connectors and no spend cap, so the run timeout and daily token ceiling apply. Its
+    usage row keeps the tokens and records $0, so the budget ignores it. A Lab experiment it starts can't make metered
+    model calls, since those go to Anthropic. An error from its server isn't reported as a Claude login or limit.
+  - A one-off run (`scoutctl schedule run-once`, `/scout-research`) uses `agent_runtimes.default`, not a slot's
+    setting, and now prints which agent runtime it will use before it starts.
+- **The eval harness can measure a local model** (`scripts/eval.sh run --endpoint http://127.0.0.1:<port>
+  --model <name> [--timeout <seconds>]`, `compare-models --b-endpoint …`). The session runs on the synthetic
+  vault as before, and is stopped unless it reports that it is on the dummy key.
+- **A template for a meeting's home file** (`templates/docs/meeting-home-template.md.tmpl`, #169). Setup and upgrade put
+  it at `docs/meeting-home-template.md` in the vault: the calendar match, running themes, key decisions and notes for
+  the next session. A briefing copies it when it starts tracking a meeting, and now also adds the meeting to
+  `meetings/meetings.md`, the list it finds meetings through. The file is yours to edit: an upgrade never overwrites
+  it, and home files you already have are left alone.
+- **The knowledge base index links the list of meetings** (`templates/knowledge-base/knowledge-base.md.tmpl`, #169). A
+  new vault starts with the row. An upgrade never touches an index that already exists; a later run adds the one row if
+  the index has no link to the list.
+- **Health turns red when a git merge or cherry-pick in the vault was left unfinished for an hour**
+  (`vault.merge_unfinished`). Git then refuses every run's commit, and nothing said why. Scout only reports it:
+  finishing it means choosing which text to keep, and undoing it could drop what runs wrote since.
+- **A trial write sandbox for scheduled runs on Linux, off by default** (`engine/scout/sandbox/linux_view.py`,
+  `scoutctl sandbox linux-view on`). With bubblewrap installed, a run gets its own view of the disk: the vault is
+  read-only but for its note folders, logs and a few files it edits in place, the home folder is almost empty, and
+  commits go through the run's broker. The view is built from the same rules as the macOS sandbox, and a rule it would
+  break stops the run. A `.claude/`, `.mcp.json` or repository a run leaves in a note folder is moved to a quarantine
+  folder after the run, and health turns red. That includes a repository you make there yourself while a run is going, or
+  after a run was killed and before the next one starts. `scoutctl sandbox status` says whether it works on this machine. Nothing
+  changes for a run until the owner turns it on, and nothing changes on macOS.
+- **`scoutctl sandbox replay --platform linux`** counts which calls of past scheduled runs the Linux view would refuse
+  and macOS wouldn't. Counts and kinds of place only, never a path.
+- **`scoutctl mcp status [--json]` lists the MCP servers running on this machine** (`engine/scout/mcp_handshake.py`,
+  #897): each one's port, vault and engine version, and whether that is still the vault's engine, with the fix when
+  it isn't. It skips files left by stopped servers and never shows a token.
+- **An agent can send Scout a whole document in one proposal** (`propose_document` on the MCP server,
+  `scoutctl inbox propose document`). A document an agent keeps elsewhere used to reach the vault in pieces of
+  4,000 characters, each one to accept. Now it is one proposal of up to 100,000 characters, with its links,
+  tables, checklists and code blocks, and one thing to accept, in `scoutctl inbox review` or in the app.
+  - Each document is one private note, `knowledge-base/from-agents/<agent>/document-<hash of its id>.md`, that says which
+    revision it holds. A higher revision of the same document replaces it once you accept it; git keeps the
+    earlier text, and `scoutctl inbox revert <ULID>` puts it back.
+  - Nothing is accepted by itself, and a note you edited by hand is never replaced.
+  - Update Scout on the computer that pulls the inbox before an agent sends a document: an older Scout refuses one.
+- **`scoutctl hosted prepare` gets a briefing on Agnes ready** (`engine/scout/hosted/prepare.py`). An agent there runs it
+  on a clone of your notes, one step per call (`check`, `context`, `kb-filter`, `assemble`), and each step answers with
+  one line of JSON. `check` says in plain words when the run can't start: notes from a newer Scout, no usable `timezone`
+  in `scout-config.yaml`, a `privacy:` block written twice there, something missing from the clone or the sandbox, or a
+  file in the clone that your privacy settings keep on your computer. The other steps write the agent's instructions, the open tasks, the notes that are
+  out of date and the version of the notes to an output folder outside the notes, where they replace only their own
+  files. A warning names each task, project or person note they could not use, and another says when
+  `privacy.sync_only` leaves part of the notes at home. Only trial runs exist so far, and they change nothing in your
+  notes.
+- **`scoutctl hosted finish` checks the briefing an agent wrote on Agnes and makes the posts from it**
+  (`engine/scout/hosted/finish.py`). It names everything that has to be corrected at once: a source without an entry in
+  `sources.json`, one that could not be read and isn't in a `Not read:` line at the start of the briefing, a text that is too long for
+  a post, or an open item of your previous list whose tag is missing from the new one. An item may be left out only when
+  its task is muted, and the answer names it. An open item without a tag is looked for by its title; since the title may
+  have been reworded, the last post names what wasn't found, and nothing is refused. When all is right, it writes the briefing as the first post and the list as the
+  next ones, split between items, with the version of your notes at the end. A refusal leaves no post from an earlier try.
+- **A plugin that lets your agent on Agnes write the briefing: `scout-on-agnes`** (`agnes/skills/scout-briefing/`). It
+  has one skill, which clones your notes, runs the commands above and posts the result, and brings the engine as one
+  file that needs no installation. Each release adds a build of it to the branch `agnes-plugin`, which an Agnes admin
+  registers by commit id; the README says how, under "Briefings written by Agnes".
+- **`scoutctl doctor` names a list setting that isn't a list**: a `connectors.enabled` or `privacy.local_only_add` in
+  `scout-config.yaml` with another kind of value (`engine/scout/typed_config.py`).
+
+### Changed
+- **Every `scout-config.yaml` key now has one type and one default, in one place** (`engine/scout/typed_config.py`, #943). Its `SCHEMA` lists each key the engine reads, with its range or choices and the older spellings still honoured; the packaged `scout-config.yaml` documents the same defaults, and a test fails if the two disagree. The run path reads through it: the pre-run budget gate, the heartbeat and the log cap keep their line scanners (no pyyaml on that path) but take their keys, defaults and ranges from the schema; the schedule tick's budget backoff, the pre-session hooks' time budgets and the per-runtime run limits read the typed view. Nothing fails, and existing vaults work as before; the on-disk format is unchanged.
+  - `scoutctl doctor` now names each key Scout doesn't know, and each value of the wrong type or out of range, with its file. A bad hook budget or `budget.per_runtime` is a warning; an unknown key or a value whose own reader may still take it is a note, which changes neither the status nor the exit code. Runs don't print these: some setting names contain the words the rate-limit check looks for in a failed run's log. A line names the value's type, never the value, and the diagnostics report replaces an unknown key's name with `<a key>`. Keys older templates wrote (`scout_dir`, `github_repos`, `sessions`, `connector_policy`, `user.slack_id`) are ignored without a word.
+  - Changed wording: a bad `run_start.hook_timeouts_s` value is reported in the run log as `scout: run-start: scout-config.yaml: run_start.hook_timeouts_s.<hook>: …`, and any other key under `run_start` as `an unknown key under run_start; ignored`, without its name.
+- **`/scout-setup` has retired** (`commands/scout-setup.md`). It now only says where setup happens: Scout.app on a Mac, `scoutctl setup` or the one-line installer in a terminal, or `/scout-update` when you already have a Scout folder. The manual reset steps are still there. Every engine message that said "run /scout-setup" now says to open Scout.app or run `scoutctl setup`. The command will be removed in a later release.
+- **The demo vault is complete enough to show someone** (`../docs/demo/build-demo-vault.sh`). Three
+  invented people, four project pages on the KB page standard, two recurring meetings and a kickoff with
+  prep, notes and synthesis, two days of action items with a note behind each open one, a topic, a source and
+  a working index. It no longer carries the eval fixture's generated index, whose 600 links went nowhere.
+  A test builds it on four different days and runs the graph, lint, page-standard, action-item and query
+  readers over it.
+- `scoutctl schedule show` now names the known slots when given an unknown one, like `connectors show` and `trigger show` already do.
+- **`scoutctl connectors detect` tells a tool nobody connected from one it couldn't check**
+  (`engine/scout/scripts/connector_detect.py`). A tool missing from `claude mcp list` is now `not_connected`; `unknown` is
+  kept for when Claude Code gave no answer. The setup wizard says "not connected in Claude yet" beside it.
+- **The same searches put the right note first more often** (`engine/scout/kb/word_index.py`). Every word used to
+  count the same, wherever it was. Now a rare word counts more than a common one, so a whole question works; a word
+  counts more in a title, name, alias or first heading than in the text, and more than a longer word that holds it;
+  the page about a thing comes before the pages that mention it; and equal notes come latest updated first. Accents no
+  longer matter.
+
+### Fixed
+- **A late wake runs one schedule of a kind, not each in turn** (`engine/scout/scripts/schedule_tick.py`). With
+  `on_miss: collapse`, only the latest overdue schedule of a type should run. That held for one tick: five minutes
+  after it started, the one dropped for it started as well, so a Mac opened at 22:05 ran both dreaming sessions. The
+  drop now lasts. If the later schedule can't start, the earlier one still runs. Health doesn't call a schedule stale
+  when it was dropped for one that ran, and still does when that one never ran.
+- **A `scout-config.yaml` that isn't valid UTF-8 no longer stops runs** (`engine/scout/config_text.py`,
+  `engine/scout/scripts/budget_check.py`, `templates/scripts/scout-tz.sh.tmpl`). One bad byte, for example an accented
+  letter saved in another encoding, made the budget check fail, and every scheduled run was skipped. The settings that
+  can be read now still apply, with a warning in the run's log: a budget you lowered stays low, and the heartbeat, the
+  scheduler, the hooks' time limits, the model and the timezone keep your settings too. `scoutctl budget set` refuses
+  to rewrite such a file until it is saved as UTF-8. Where you allowed a model on this machine, a run whose slot names
+  no runtime is still skipped if no `agent_runtimes.default` can be read, because the damaged part may have named that
+  model. Until the file is saved as UTF-8, automatic updates wait instead of failing halfway, and `notify.command`
+  still tells you about it.
+- **`kb` graph commands say when a name isn't in the knowledge base** (`engine/scout/kb/read.py`,
+  `scout/kb/name_resolution.py`). A mistyped name got "No neighbors found" or "No path", which reads as an entity with
+  no connections. `kb neighbors`, `related`, `traverse`, `path`, `paths` and `via` now answer `no entity matches
+  "<name>"` with the closest names or "check the spelling", and `kb backlinks` answers `no note at "<path>"`. A note
+  the reader may not see gets exactly the same answer as one that doesn't exist. With `--json` the line goes to stderr
+  and the JSON keeps its shape. The exit code is still 0.
+- **One odd note no longer empties the lists a run starts with** (`engine/scout/kb/ontology.py`,
+  `engine/scout/scripts/session_context_kb.py`, `engine/scout/hooks/kb_pre_filter.py`). A list as a note's `name`,
+  `relationships` written as plain words, a date as a key in the frontmatter, or a file name that isn't UTF-8 made the
+  whole entity graph, `session-context.json` or `kb-filter.md` fail. Now everything else is still there, a note
+  whose name isn't text is reported like one with broken frontmatter, and `scoutctl kb validate` names a note whose
+  `relationships`, or some of them, aren't written as a type and a target.
+- **A failed run pauses the next ones only when Claude itself reported a limit** (`templates/scripts/rate-limit-detect.sh.tmpl`,
+  `engine/scout/run_failure.py`). The check looked for words such as "429", "capacity", "throttle" or "rate limit"
+  anywhere in the last 100 lines of the run's log, so a connector's error, a file size or the session's own summary
+  could hold every run for two hours. The engine now answers (`scoutctl run-failure limit`): a limit counts only where
+  it opens one of Claude Code's own lines, in the last attempt, outside the session's last message. Spend limits, used-up
+  extra usage or credits, an API account's own limits, a paused organization and "experiencing high load" are recognised
+  too. The reset, in the pause and in the run ledger, is read only from the limit's own line, and the run ledger names a
+  run `rate_limited` by the same rule.
+- **A line indented with a tab belongs to the task above it** (`engine/scout/action_items/parser.py`). In an action items file or the backlog, a note, a link or a sub-task indented with one tab was read as a task of its own, so `scoutctl action-items list` and the counts a run starts from showed tasks that weren't there, and the backfill could give them tags. A tab now counts as one level, the same as two spaces and the same as in the app. Files without tabs read as before.
+- **Marking a task by its text still refuses when a tab-indented sub-task fits the text too** (`engine/scout/action_items/_common.py`). Such a sub-task is no longer a task of its own, so `mark-done --by-subject`, `snooze` and the comment commands could have picked a similarly named task instead.
+- **A run on a local model no longer gets made-up web search results** (`engine/scout/agent_runtimes/claude_code_local.py`).
+  Claude Code leaves a web search to the server its model runs on. A local server that runs none answered with the
+  model's own text, which came back as real results with no error. A `claude-code-local` run and its subagents now go
+  without WebSearch, also on a server that could search. WebFetch, MCP servers and messages work as before, and so
+  do runs on Claude.
+- **Action item edits no longer get lost or land in the wrong place** (`engine/scout/action_items/`).
+  - Edits made at the same moment (`mark-done`, `snooze`, comments, plan markers, `fit`, `archive-stale`) take
+    turns on a short lock, so each one is saved. One that can't get its turn within 10 seconds fails with an
+    error and changes nothing. A scheduled run doesn't hold the lock while it works. `materialize` takes a turn
+    too, so two at once can't undo an edit to the new day's file, and an agent's proposal that finds the files
+    busy is tried again at the next apply.
+  - A task has one snooze date. Snoozing it again replaces the date and clears any old duplicates.
+  - A comment is one line under its task. Line breaks become spaces, so the rest of the text can't spill out or
+    turn into a new task. An empty comment is refused.
+  - `add-comment --author` writes the name as one word, as the app does ("Priya Example" becomes
+    `Priya-Example`), so `edit-comment` and `delete-comment` find the comment.
+  - The terminal dashboard no longer ticks or notes the wrong task when the file changed after its list was read.
+- **The step after a run no longer commits work a dead run left staged**
+  (`templates/scripts/post-session-backfill.sh.tmpl`). It adds missing task ids and commits them. A run killed
+  between `git add` and `git commit` leaves its files staged, half-written ones included, and that commit took them
+  all in under "backfill stable prefixes". It now commits only the files it changed itself that were clean before,
+  and names the rest in the run log.
+- **A commit cut off by a crash no longer blocks every later one** (`templates/scripts/git-safe-commit.sh.tmpl`). A
+  commit holds three git locks. The helper cleared two of them once they were provably stale, but not the branch's own
+  (`.git/refs/heads/<branch>.lock`), so after a power loss at the wrong moment every run's commit failed until
+  someone deleted that file by hand. It is now cleared under the same rule: old enough, and no git process running. A run that
+  fails on that lock is now named a git lock failure too.
+- **A budget check that crashes no longer looks like "over budget".** Its runs were skipped as if a cap was reached,
+  never tried again, and Health said nothing. The run is still skipped, since Scout runs nothing it couldn't check,
+  but the schedule is tried again after the budget back-off (twice at most) and Health turns red
+  (`runs.budget_check_failed`).
+- **A schedule in the hour the clocks change fires once** (`engine/scout/schedule.py`). When the clocks went back,
+  a schedule between 01:00 and 02:00 ran in both passes of that hour. When they went forward, one in the missing
+  hour ran again each time its cooldown ended, until the clock had moved a further hour on. The first pass now
+  counts, and a time that never comes runs one hour later (02:30 at 03:30). None of the shipped schedules is in
+  those hours.
+- **Catching up after missed schedules no longer runs nothing** (`engine/scout/scripts/schedule_tick.py`). When two
+  "collapse" schedules of one kind were both late, Scout kept only the later one. If that one's missed window was
+  shorter and had already closed, both were skipped, though the earlier one could still run. It now keeps the latest
+  one that can still run. The shipped schedules' windows can't reach this; edited ones can.
+- **A schedule's missed window is now real hours on the nights the clocks change.** It was measured on the clock
+  face, so when the clocks went forward it was an hour short, and a run only 15 minutes late could be dropped as too
+  old. When the clocks go back, it no longer stays open an hour longer than set.
+- **A killed run's leftover lock no longer blocks later runs when another program got its process number.** The
+  system reuses process numbers, so the lock could look held for days and every run was skipped. Scout now takes the
+  lock over when the process with that number started more than five minutes after the lock was written and isn't a
+  Scout run, `scoutctl` or Python. It never signals that process.
+- **A mistake in `schedule.yaml` turns Health red** (`engine/scout/health.py`, `engine/scout/schedule.py`). One bad
+  line or one bad slot makes the scheduler refuse the whole file, so no scheduled run starts. Health then dropped
+  every schedule check, the stalled scheduler's included, and could stay green. A red `schedule.unreadable` finding
+  now says what is wrong, and `scoutctl bootstrap doctor` fails on a slot the scheduler refuses, where it checked
+  only that the file was YAML.
+- **A schedule time without quotes says so.** YAML reads `fires_at_local: 14:30` as the number 870, and the error
+  said "'870' is not HH:MM". It now says the time needs quotes.
+- **A schedule that can't start no longer holds up the others, and Health says so**
+  (`engine/scout/scripts/schedule_tick.py`, `engine/scout/health.py`). When the first schedule due couldn't start,
+  because its runner script was missing or not executable or it was set to `runtime: remote`, Scout tried only that
+  one every five minutes until its window closed. Every other schedule waited, some past their own window, and Health
+  stayed green. The next schedule due now starts instead, and a red `slot.start_failed:<schedule>` finding names the
+  one that can't and why.
+  A "collapse" schedule that can't start no longer stands in for the earlier ones of its kind either. The finding
+  goes away once the runner script or the schedule file is repaired, not only at the schedule's next turn.
+- **Setup on Linux without cron stops before it changes anything** (`install.sh`, `engine/scout/setup_wizard.py`, `engine/scout/scripts/install_cron.py`). On a machine with no `crontab` command, the installer used to fail near the end with `No such file or directory: 'crontab'` and leave a half-made Scout folder. It now says how to install cron first, or to pass `--no-jobs` for a setup without a schedule.
+- **The installer says when your terminal can't find `scoutctl`** (`install.sh`). If `~/.local/bin` isn't on your PATH, it prints the line to add to your shell's startup file.
+- **`/scout-status` shows your scheduled jobs whatever your Scout is called** (`commands/scout-status.md`). It looked for jobs under the instance's name, but they are always `com.scout.schedule-tick` and `com.scout.heartbeat`, so a renamed Scout showed none and was told to choose a "Reconfigure" option that doesn't exist. It now looks for those two jobs, covers cron on Linux, and gives the command that puts missing jobs back. It also finds a Scout folder that isn't at `~/Scout`, and reads the connectors and run times from where they are stored.
+- The run broker frees a knowledge base call's place before the caller has its whole answer, so a run or hook that asks again at once is no longer told the broker is busy with the call that just ended. The same goes for engine clones and pushes.
+- **A mistyped number in `scout-config.yaml` no longer turns off or stops a check** (#943). The `kb_lint`, `kb_budgets`, `kb_structure` and `agent_sessions` settings and `lab.max_open_proposals` are now read through `engine/scout/typed_config.py`: a value of the wrong type or out of range is its default, and a warning names the key. Before, `kb_lint.max_line_chars: "1,500"` turned the size and line check off at every commit and crashed `scoutctl kb structure`, a bad or empty `kb_structure.stale_days` stopped `kb structure`, a bad `lab.max_open_proposals` stopped every new Lab proposal, and `agent_sessions.use_gh: "false"` was ignored without a word (it still means the default, on: write `false` without quotes).
+  - A size budget that isn't a number (`kb_budgets: {"notes/**": 10k}`) is dropped with a warning, and the next matching budget applies.
+  - A list written as plain text (`exclude_globs: notes/**`) is the default list, with a warning; it used to be read letter by letter, so its `*` could match far more than meant.
+  - `kb lint`, `kb structure`, the agent-session index, `lab propose` and `scoutctl doctor` show the warnings. The doctor now warns about these, and names a `kb_lint` mistake once instead of twice.
+  - Changed for existing vaults: a key with nothing after it means its default; write `[]` for an empty list. A number in quotes (`"2000"`) still counts.
+  - A bad `lab.experiment_cost_cap_usd` or `lab.experiment_notice_hours` still refuses the experiment plan, because the default could cost more, or give less notice, than you meant. `kb structure` still stops on a folder outside the vault or a marker pattern that doesn't work.
+- `install-venv.sh --dev --if-stale` now installs a developer tool the environment lacks or holds in a version the engine no longer accepts. It only checked the runtime dependencies before, so it called such an environment current. The same goes for any extra named in `SCOUT_VENV_EXTRAS`.
+- **Budget settings in `scout-config.yaml` always count.** With a `per_runtime` section under `budget:`, the budget
+  check ignored the settings below it, and `scoutctl budget set` wrote its values there and said it had saved them. A
+  budget on one line (`budget: {daily_usd: 7}`) was ignored too, and the $50 default applied. Both are read now, also
+  for `heartbeat:`, `off_peak:` and `logs:`. Limits you set earlier that had no effect start to apply.
+- **`scoutctl budget set` reports only what the budget check will use.** It reads its own edit back before it saves,
+  and says so and writes nothing when the file is written in a way it can't edit safely. It no longer adds a second
+  `budget:` key below one it didn't recognize, and it keeps limits set under the older `plan:` and `thresholds:` keys.
+- `../docs/demo/build-demo-vault.sh` finds the engine virtualenv where CONTRIBUTING has you make it
+  (`engine/.venv`), and rewrites the checkout's path in the vault's scripts as well as your home folder's.
+- **A search over MCP no longer spends its whole time budget listing the vault** (`engine/scout/kb/listing.py`,
+  `engine/scout/mcp_server.py`). Every search walked and labelled the whole vault first, whatever its scope, and on an
+  overloaded computer that alone could take longer than the 20 seconds a search has, so it failed without reading a
+  note. `scoutctl mcp serve` now keeps the last list between searches and renews it beside them: a search waits up to
+  2 seconds for the new one, then uses the last one and says how old it is (`listing_age_s`). Every note it returns is
+  still read and labelled again first. This is for the owner's own agent (`profile: owner`, trusted); any other agent's
+  searches list the vault as before.
+- The two "ask again in a minute" answers of `scoutctl mcp serve` say what happened: that the listing goes on
+  meanwhile, and that an answer is kept only if it comes in time.
+- **The health check says when the Scout folder keeps no history** (`engine/scout/scripts/bootstrap_doctor.py`). Setup
+  goes on when git is missing, and the folder it makes is then no git repository, so runs can't save their changes. The
+  check used to pass it as healthy. It is a warning, not an error, so it never holds a self-update; its fix is to install
+  git and run `/scout-update` or `scoutctl bootstrap upgrade`, which starts the history.
+- **A Claude usage limit that pauses every run now tells you so** (`engine/scout/health_notify.py`). When a
+  run's limit message named its reset, the pause was in the health report from its first sweep, but the
+  notifier pushed only red findings and the one red-to-paused change, so a pause that started paused sent
+  nothing on any channel and runs could stop for a day and a half unannounced. The first sweep of a pause now
+  pushes once, saying until when. It is tried again if no channel delivered it. A later pause pushes again, and
+  so does one whose end moves half an hour or more later, such as a weekly limit hit right after a 5-hour one
+  lifted.
+- **The budget check waits for the newest usage-limit reset, not the latest one it has seen**
+  (`engine/scout/scripts/budget_check.py`). It kept runs paused until the latest reset any limit message in
+  the last eight days had named, so a newer message naming an earlier reset could never end the pause
+  sooner, while the health report's `runs.paused` already said the earlier time. Each agent runtime's newest
+  limit message that names a reset now decides that runtime's pause; one runtime's message still never ends
+  another's.
+
+### Security
+- **A sync to Agnes asks about trading-looking files in every commit it sends** (`engine/scout/repo_sync.py`), not only
+  those on disk. `scoutctl repo link` and `scoutctl repo sync` name the path and wait for `--confirm-sync` or a
+  Local-Only Path, as before. An agent's mirror checks the files it sends the same way
+  (`engine/scout/delegate_mirror.py`).
+- **The vault's settings files are handled more strictly** (`engine/scout/kb/hook_paths.py`,
+  `engine/scout/scripts/bootstrap.py`). `scout-config.yaml` and the two connector-probe files join the protected files
+  only you and Scout's own commands change; a scheduled run can still read them. Names, paths and the budget are written
+  into the generated runner scripts exactly as you typed them, and an upgrade stops with a clear message if the budget
+  isn't a plain number.
+- **`scoutctl mcp serve --accounts` follows no link in the vaults it hosts** (`engine/scout/kb/hosted.py`,
+  `engine/scout/mcp_accounts.py`, #1156). An accounts file loads only when git checks out no links in each account's
+  clone (`core.symlinks=false`), and the kb read log, the privacy index, the relate cache and the shared-reads ledger
+  open their folder in a hosted vault without following links. A server with one vault works as before.
+- **Scout leaves git repositories inside the vault alone** (`engine/scout/sandbox/broker.py`,
+  `engine/scout/kb/git_io.py`). A scheduled run's commit that names such a repository, a path in one or a folder that
+  holds one is refused, with a message to name the other files instead. Scout's own checks for changes in the vault no
+  longer look inside them.
+- **A privacy rule that keeps a file in now takes in everything under a path it names, with or without `/**`**
+  (`engine/scout/kb/{lint_config,privacy,lint_privacy}.py`, `engine/scout/repo_sync.py`,
+  `engine/scout/sandbox/note_reads.py`, `engine/scout/scripts/privacy_migrate.py`). An entry whose last segment has no
+  `*` or `?` names a file or a folder: `notes/health`, `notes/health/`, `*/health` and `**/health` keep in
+  `notes/health/knee.md`. This covers `local_only_add`, a private `visibility_defaults` entry, `shared_files_add`, a
+  delegate's `never` list, and the entries of `federation_ceilings` and `federation_defaults` that narrow a share. An
+  entry that ends in a wildcard is unchanged: `notes/*` is one level. A rule that lets a file out (a `normal` default,
+  a ceiling, a folder's scope, `allow_unscanned`) still matches only what it spells, so a folder needs `/**` there.
+- `scoutctl repo sync` keeps home everything a `local_only_add` entry takes in, whatever `sync_only` lists and
+  whether or not Agnes can be told the entry. A delegate's mirror does the same.
+- **If your `privacy:` block names a folder without `/**`, its files may be labelled more strictly after this update.**
+  The next sync takes any that are now kept home off Agnes's current files. The README says how each form of a path is
+  read.
+- A note whose header nests lists or maps more than 49 deep, contains itself through an alias, or uses a list or map
+  as a key is now unparseable, so private (`engine/scout/yaml_safe.py`). Its own map is level 1, and an alias counts
+  as what it repeats, where it is used. Ordinary anchors and aliases read as before.
+- The names and aliases of a private note are protected even when its header can't be read
+  (`engine/scout/kb/{outbound,privacy,shared_reads,unaccepted}.py`), and so are the shared note a `source:` names and
+  the names of an agent's note you haven't reviewed.
+- An update that changes how notes are classified makes a delegate's mirror due, with no new commit in the vault.
+- The classifier version goes to 11, so cached labels rebuild, and `privacy-corpus.json` gains cases for it. The
+  Agnes indexer needs the new corpus and the same matching.
+- **A scheduled run's `scoutctl query` reads only its own vault** (`engine/scout/cli.py`). The vault decides the
+  privacy policy and where the audit line goes. A run, or an agent pinned with `SCOUT_READER`, could choose it with
+  `--repo`, and at a folder above the vault a note that is private by its path was shown as an ordinary one. It now
+  reads the configured vault (`SCOUT_DATA_DIR`, else the installed one). A `--repo` that names another folder is
+  refused (exit 3, `vault_refused`), and the refusal's audit line goes to the real vault. The owner's own sessions
+  are unchanged.
+- **A sync from Agnes keeps this computer's own runner scripts, helpers and run config** (`engine/scout/repo_sync.py`).
+  Replaying a mirror commit no longer overwrites the runner scripts, the installed helpers under `scripts/`, `hooks/`
+  and the agent-config dirs, or `scout-config.yaml` and the connector-config files; this computer keeps its own copy
+  (bootstrap regenerates them per machine) and reconciles the mirror on the next push. Ordinary notes still come home.
+
+### Performance
+- **`scoutctl kb` commands start about a quarter faster** (`engine/scout/cli.py`, `scout/kb/note_index.py`,
+  `scout/sandbox/kb_broker.py`). On a small vault `kb query` went from about 245 ms to 175 ms. `scoutctl` builds only
+  the command group it was called with, a lookup outside a scheduled run no longer loads the run broker, the check
+  that the engine's code hasn't changed takes 2 ms instead of 17, and a stored graph keeps its parsed schema. A test
+  limits which modules a `kb` read may load. Labels, denials and the audit log are unchanged.
+- **Search by the owner's own agent answers from a word index** (`engine/scout/kb/word_index.py`, #940).
+  `scoutctl query search` and the MCP `search` read every note in scope on each call. For the owner's own agent
+  (`profile: owner`, trusted) they now read a note once and again only when it changes. Searches make the index and
+  keep it up themselves, so there is nothing to set up: a first search that runs out of time answers with what it has
+  (`partial`), and the server goes on by itself. The index is one owner-only file per vault and agent on this computer,
+  outside the vault, that no run can open. It holds the words, paths and titles of the notes that agent may see, not their text, and
+  a note that is deleted or hidden is cleared from it. Any other agent's search is unchanged.
+
+### Documentation
+- **The README, website, guides and privacy page now match what Scout does.** They say which of an agent's suggestions
+  wait for your yes and which small changes to today's list don't, which optional copies hold private notes, how the
+  spending limits work, that Scout starts a few extra runs, when a missed run is skipped, which tools runs can read, and
+  that a year-long sign-in token cuts runs off from claude.ai connectors.
+- **The getting-started guide matches the app's new setup steps** (`docs/getting-started.md`): waiting for Apple's
+  developer tools, and connecting a tool from the Connectors step (#1227).
+- **Setup guide checked step by step on a clean Linux machine** (`README.md`, `engine/README.md`). It now covers cron, `--no-jobs`, `scoutctl` on your PATH, every question setup asks, Fathom and Telegram, and a full uninstall. The hosting guide for `scoutctl mcp` no longer says to build from a branch: the command has been in releases since v0.18.28.
+- The README no longer says that `scoutctl try` needs a newer release, now that v0.18.40 has it. It also says what a
+  Linux install needs: cron installed and running, and `~/.local/bin` on your `PATH`.
+- **A step-by-step guide for people who don't code** (`docs/getting-started.md` in the repository): setting up the Mac
+  app one screen at a time, what to do if a setup button doesn't open Terminal, daily use, what Scout can see, and how
+  to stop it. The README now opens with what Scout does in plain words, puts the quick start first, and says that
+  `scoutctl try` needs a release newer than v0.18.39.
+- **`docs/runtimes.md` names the test behind each claim about an agent runtime, and lists what a Linux machine can't show** (what needs a Mac, a signed-in account, or only the CLI installed).
+  - Claude Code's hooks are now checked against the real `claude` on Linux (2.1.357, a local fake model, no spend): a run's read of a note is blocked, its label reaches the model after a Read, and a broken Scout engine blocks the call. The tests skip where `claude` isn't installed.
+  - Corrected: `scoutctl gates probe --runtime <id>` starts no session of Codex CLI, Gemini CLI or Antigravity CLI (`python -m scout.agent_runtimes.hook_probe` does); every run may read the shared skills folder, `~/.agents/skills`; Codex CLI and Gemini CLI do list a post-tool hook, which Scout hasn't tried; and provider consent and local-only paths also stand between those runtimes and a run.
+
 ## [0.18.40] - 2026-12-23
 
 ### Upgrade notes

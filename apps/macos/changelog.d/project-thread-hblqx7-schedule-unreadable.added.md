@@ -1,1 +1,0 @@
-- **Health has plain words for a schedule file with a mistake** (the engine's new `schedule.unreadable` finding).

@@ -1,1 +1,0 @@
-- Two messages that told you to run `/scout-setup` in Claude Code, which has retired, now name the terminal installer and `scoutctl setup`.
