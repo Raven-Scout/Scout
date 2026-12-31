@@ -330,6 +330,7 @@ def _template_vars(cfg: BootstrapConfig) -> dict[str, str]:
     }
 
 
+PLAIN_NUMBER = re.compile(r"[0-9]+\.?[0-9]*|\.[0-9]+")
 DEFAULT_MAX_BUDGET = "5.00"  # USD per session, when connectors.inputs.max_budget is absent or blank
 # Every variable the rendered managed files (all shell scripts) use, and the setting each comes from. Only these are
 # escaped and checked: a value that never reaches a script can't stop an upgrade.
@@ -351,7 +352,7 @@ def _shell_vars(cfg: BootstrapConfig) -> dict[str, str]:
     for name, setting in _SHELL_VARS.items():
         vars_[name] = _shell_escape(setting, vars_[name])
     # The cap is a number, not text: anything else would only fail later, in every run.
-    if not re.fullmatch(r"[0-9]+\.?[0-9]*|\.[0-9]+", vars_["MAX_BUDGET"]):
+    if not PLAIN_NUMBER.fullmatch(vars_["MAX_BUDGET"]):
         raise ConfigError(
             "scout-config.yaml: connectors.inputs.max_budget must be a plain number (e.g. 5.00), "
             f"not {cfg.connector_inputs.get('max_budget')!r}."

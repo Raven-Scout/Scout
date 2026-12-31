@@ -575,6 +575,33 @@ def test_budget_reask_on_non_numeric_input(tmp_path):
     assert auto[auto.index("--max-budget") + 1] == "7.50"
 
 
+@pytest.mark.parametrize(
+    ("flags", "said"),
+    [
+        ({"timezone": "Berlin"}, "--timezone 'Berlin' isn't an IANA zone name"),
+        ({"connectors": "gmail,Slack,google-calendar"}, "unknown Slack, google-calendar. Known: calendar,"),
+        ({"max_budget": "$5"}, "--max-budget '$5' isn't a plain amount"),
+        ({"max_budget": "0"}, "--max-budget '0' isn't a plain amount"),
+    ],
+)
+def test_a_bad_flag_is_refused_before_anything_is_written(tmp_path, capsys, flags, said):
+    """The zone and the connector names were saved and then ignored; the budget stopped the install halfway."""
+    deps, calls = _deps(tmp_path)
+    opts = _opts(tmp_path, yes=True, name="Alex", email="alex@example.com", **flags)
+    assert sw.run_setup(opts, sw.HeadlessPrompter(), deps) == 2
+    assert said in capsys.readouterr().out
+    assert calls == []
+
+
+@pytest.mark.parametrize("budget", ["1e1", "inf", "$5"])
+def test_a_session_budget_the_install_refuses_is_asked_again(tmp_path, budget):
+    deps, calls = _deps(tmp_path)
+    # instance, name, email, keep tz, toggle enter, slack id, budget(bad) budget(good), daily, auto-update, first run
+    p = Scripted(["", "", "", "", "", "U1", budget, "7.50", "", "", "n"])
+    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
+    assert calls[0][calls[0].index("--max-budget") + 1] == "7.50"
+
+
 def test_email_reask_on_invalid_format(tmp_path):
     deps, calls = _deps(tmp_path)
     # instance, name, email(bad) email(good), keep tz, toggle enter, slack id, budget, daily, first run
