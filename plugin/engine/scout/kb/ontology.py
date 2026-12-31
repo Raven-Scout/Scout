@@ -545,7 +545,11 @@ class KnowledgeGraph:
         # A name YAML reads as a date or a number is no end of these: they sort and compare as text.
         named = {name: entity for name, entity in self.entities.items() if isinstance(name, str)}
         links = NoteLinks(
-            self.notes, {str(e["_label"]["path"]): name for name, e in named.items()}, kb_rel, self.link_target
+            self.notes,
+            {str(e["_label"]["path"]): name for name, e in named.items()},
+            kb_rel,
+            self.link_target,
+            lambda text: text if text in named else self._alias_index.get(text),
         )
         seen = {(r["source"], r["type"], r["target"]) for r in self.relationships}
         sources = [(name, linked_values(entity, self._note_props)) for name, entity in named.items()]

@@ -234,6 +234,31 @@ def test_a_path_to_a_hidden_note_does_not_become_the_entity_with_its_name(vault:
     assert not {e for e in _edges(load_graph(vault, "elsewhere")) if b in e}
 
 
+@pytest.mark.parametrize(
+    ("value", "target"),
+    [
+        ("[[CI/CD]]", "CI/CD"),
+        ("CI/CD", "CI/CD"),
+        ("[[CI/CD|the pipeline]]", "CI/CD"),
+        ("[[Build/Deploy]]", "CI/CD"),  # its alias
+        ("[[C# port]]", "C# port"),
+        ("[[C# port|the port]]", "C# port"),
+        ("[[CI/CD#Setup|setup]]", "CI/CD"),  # a heading in it
+        ("[[C#Notes]]", "C"),
+        ("[[Ana Reyes#Role]]", "Ana Reyes"),
+        ("[[other/CI/CD]]", None),
+    ],
+)
+def test_a_name_with_a_slash_or_a_hash_is_read_whole(vault: Path, value: str, target: str | None) -> None:
+    folder = "knowledge-base/ontology/entities"
+    _write(vault, f"{folder}/pipeline.md", _entity("CI/CD", "technology", "aliases: [Build/Deploy]\n"))
+    _write(vault, f"{folder}/c-port.md", _entity("C# port", "project"))
+    _write(vault, f"{folder}/c.md", _entity("C", "technology"))
+    b = "knowledge-base/topics/b.md"
+    _write(vault, b, f'---\nrelated: "{value}"\n---\n# B\n')
+    assert {t for s, _, t in _edges(load_graph(vault, "owner")) if s == b} == ({target} if target else set())
+
+
 def test_archived_snapshots_stay_out(vault: Path) -> None:
     rel = "knowledge-base/projects/orchard/archive/orchard-2026-01-01.md"
     _write(vault, rel, '---\nparent: "[[Orchard]]"\n---\n# Old\n')

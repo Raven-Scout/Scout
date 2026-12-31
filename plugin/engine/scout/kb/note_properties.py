@@ -146,7 +146,8 @@ def is_stale(parsed: Any, props: Iterable[str]) -> bool:
 class NoteLinks:
     """Which entity or note a property's link names, among those one reader's graph holds.
 
-    ``entities`` maps each entity file's vault-relative path to the entity's name.
+    ``entities`` maps each entity file's vault-relative path to the entity's name, and ``named`` gives the
+    entity whose name or declared alias is exactly some text.
     """
 
     def __init__(
@@ -155,8 +156,10 @@ class NoteLinks:
         entities: Mapping[str, str],
         kb_rel: str,
         entity_of: Callable[[str], str | None],
+        named: Callable[[str], str | None],
     ) -> None:
         self._entity_of = entity_of
+        self._named = named
         self._paths: dict[str, str] = {}
         stems: dict[str, set[str]] = {}
         prefix = f"{kb_rel}/"
@@ -172,14 +175,20 @@ class NoteLinks:
     def resolve(self, text: str) -> str | None:
         """The entity name or note path ``text`` (a link's inside, or a bare name) names; None when none.
 
-        A path names the file there and nothing else: when the graph holds none (it has no frontmatter,
-        or this reader can't see it), a namesake elsewhere would be a guess. Otherwise what the link
+        An entity's exact name or alias comes first, so one with a ``/`` or ``#`` in it (``CI/CD``) is not
+        cut up. Any other ``/`` makes it a path, from the vault or the KB root (not a part of one), that names
+        the file there and nothing else: when the graph holds none (it has no frontmatter, or this reader
+        can't see it), a namesake elsewhere would be a guess. Otherwise what the link
         points at wins over the words it shows: an entity as the graph resolves one, a note by its file
         name, and only then the shown words, as an entity's name.
         """
-        target = text.partition("|")[0].partition("#")[0].strip().removesuffix(".md")
+        link = text.partition("|")[0].strip()
+        target = link.partition("#")[0].strip().removesuffix(".md")
         if not target:
             return None
+        for exact in (text, link, target):
+            if (name := self._named(exact)) is not None:
+                return name
         if "/" in target:
             return self._paths.get(target)
         return self._entity_of(target) or self._stems.get(target) or self._entity_of(text)
