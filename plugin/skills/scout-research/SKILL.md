@@ -7,7 +7,7 @@ Launch a SCOUT research session as a background process on this machine.
 
 Do the following steps:
 
-1. Run `~/Scout/scripts/scoutctl schedule run-once research`. It starts the research session in the background as a one-off run that belongs to no schedule (no schedule's wait between runs or next start changes, and the scheduled research run still runs) and prints `started: research-oneoff (pid N)`.
+1. Run `~/Scout/scripts/scoutctl schedule run-once research`. It starts the research session in the background as a one-off run that belongs to no schedule (no schedule's wait between runs or next start changes, and the scheduled research run still runs) and prints the agent runtime the run will use, then `started: research-oneoff (pid N)`. A one-off uses `agent_runtimes.default`, not the scheduled research run's own agent runtime, so tell the user which one it printed when it isn't `claude-code`.
    - If it fails with `failed: …`, nothing started: tell the user the reason it gives (a run is already going, or a usage limit is holding runs) and stop.
    - If scoutctl says it has no `run-once` command (an older engine), run `nohup bash ~/Scout/run-research.sh > /dev/null 2>&1 &` instead and capture the PID.
 

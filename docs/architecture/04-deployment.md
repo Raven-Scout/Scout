@@ -95,8 +95,8 @@ if the path is missing, not executable, or under a macOS TCC-protected folder
    `claude plugin install scout@scout-plugin`, finds the install path via
    `claude plugin list --json`, then runs `scripts/install-venv.sh` to create
    `<plugin_root>/.venv` and editable-install `engine/`.
-2. `/scout-setup` probes connectors, collects user details and runs
-   `scoutctl bootstrap install`, which creates the vault, renders the runtime
+2. `scoutctl setup`, which the installer starts, detects connectors, collects
+   user details and runs `scoutctl bootstrap auto`. A first install creates the vault, renders the runtime
    scripts, assembles the brain files, seeds `.scout-state/schedule.yaml`,
    installs both LaunchAgents (or the cron block) and the `~/.local/bin` shim,
    and stamps the plugin version into `scout-config.yaml`.

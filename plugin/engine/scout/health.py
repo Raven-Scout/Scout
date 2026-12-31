@@ -52,6 +52,7 @@ SKIP_OUTCOMES = frozenset(
 GATES_SKIP = "skipped_gates"
 # A run skipped because the write sandbox expected on this machine couldn't be set up (spec 2026-11-15 §8).
 SANDBOX_SKIP = "skipped_sandbox"
+BUDGET_SKIP = "skipped_budget"
 # A run skipped because `scoutctl agent-runtime check` refused its agent runtime (spec 2026-11-13 §8.3).
 RUNTIME_SKIP = "skipped_runtime"
 # A vault linked to Agnes skips a run it can't take the Repository Writer Lease
@@ -217,6 +218,8 @@ class OutcomeRow:
     agent_runtime: str | None = None
     # Why the run is on claude-code instead of the runtime it was set to: "resolve_failed"; None when it isn't.
     agent_runtime_fallback: str | None = None
+    # Why the runtime was refused (skipped_runtime only): the check's code, or the runner's local_unresolved.
+    runtime_refusal: str | None = None
     # Tool calls the runtime denied in this run (its events file, plan 2F.1): Scout's pre-tool gate and the runtime's
     # own permission engine together. None when there were none, and for Claude Code, which keeps no events file.
     denied_actions: int | None = None
@@ -250,6 +253,10 @@ class OutcomeRow:
     brain_sha256: str | None = None
     brain_bytes: int | None = None
     plugin_version: str | None = None
+    # Whether the retry wrapper resumed the run from its commits after an attempt died midway (#937), and how many
+    # commits that attempt had made. False / None when it wasn't resumed, and for rows from older runners.
+    resumed: bool = False
+    resume_commits: int | None = None
 
 
 @dataclass(frozen=True)
@@ -269,7 +276,8 @@ class Finding:
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
     # slot.stale whose runs were dropped that way). VAULT_WORDS_CAUSE: an engine push refused because the branch
-    # held words from the vault (the names or vault-content check), so clients may say so.
+    # held words from the vault (the names or vault-content check), so clients may say so. agent_runtime.refused: the
+    # newest refusal's code (agent_runtimes.check.REFUSAL_CODES, or the runner's local_unresolved).
     cause: str | None = None
     # Who has to act, and the fix as a verb the app turns into a button (scout.health_groups). A producer sets
     # them when its data decides; build_report fills in the rest from the table and sets severity to match.
@@ -395,6 +403,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         awake_s=_opt_nonneg(obj.get("awake_s")),
         agent_runtime=_opt_token(obj.get("agent_runtime"), _RUNTIME_RE),
         agent_runtime_fallback=_member(obj.get("agent_runtime_fallback"), _RUNTIME_FALLBACKS),
+        runtime_refusal=_opt_token(obj.get("runtime_refusal"), _FAILURE_CLASS_RE),
         denied_actions=_opt_nonneg(obj.get("denied_actions")) or None,
         model=_opt_token(obj.get("model"), _MODEL_RE),
         runner=_member(obj.get("runner"), _RUNNERS),
@@ -410,6 +419,8 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         brain_sha256=_opt_token(obj.get("brain_sha256"), _SHA256_RE),
         brain_bytes=_opt_nonneg(obj.get("brain_bytes")),
         plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
+        resumed=obj.get("resumed") is True,
+        resume_commits=_opt_nonneg(obj.get("resume_commits")) if obj.get("resumed") is True else None,
     )
 
 
@@ -432,12 +443,26 @@ def _member(value: object, allowed: Collection[str]) -> str | None:
 # The same shapes run-outcome.sh writes, so a hand-edited row can't carry free text into a client.
 _RUNTIME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 _RUNTIME_FALLBACKS = ("resolve_failed",)
+# What run health says for a refusal code (agent_runtimes.check.REFUSAL_CODES). A code without words here gets the
+# finding's general sentence.
+_REFUSAL_WHY = {
+    "endpoint_unavailable": "the model server on this machine wasn't answering, or its settings are wrong",
+    "local_settings_conflict": "a Claude Code settings file names another model or server, or couldn't be read",
+    "model_not_local": "the model server on this machine didn't confirm that it runs the model itself",
+    "local_target_changed": "a setting names another local model or server than the one you agreed to",
+    "provider_not_consented": "you haven't agreed to its model provider for this vault",
+    "local_unresolved": "it is set to a model on this machine, or may be, and Scout couldn't read that setting",
+    "sandbox_not_enforced": "the run wasn't inside Scout's write sandbox",
+}
 _MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
 # The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
-BUDGET_SKIP_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap"})
+BUDGET_CHECK_FAILED = "check_failed"  # the check crashed or never started: it decided nothing
+BUDGET_SKIP_REASONS = frozenset(
+    {"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", BUDGET_CHECK_FAILED}
+)
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _LOG_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.log")
@@ -1019,6 +1044,7 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     findings.extend(gates_findings(rows, vault=vault))
     findings.extend(runtime_findings(rows, vault=vault))
     findings.extend(hook_timeout_findings(rows, vault=vault))
+    findings.extend(budget_check_findings(rows, vault=vault))
     findings.extend(sandbox_findings(rows, vault=vault))
     findings.extend(integrity_findings(rows, vault=vault, now=now))
     findings.extend(broker_findings(rows, vault=vault))
@@ -1265,6 +1291,13 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
         return []
     streak.reverse()
     log = _run_log(vault, streak[-1])
+    refusal = streak[-1].runtime_refusal
+    why = _REFUSAL_WHY.get(refusal or "")
+    general = (
+        f"last time, {why}"
+        if why
+        else "its privacy gates aren't proven, its provider isn't consented, or the check couldn't run"
+    )
     return [
         Finding(
             id="agent_runtime.refused",
@@ -1272,9 +1305,8 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             since=streak[0].finished_at,
             summary=(
                 f"{last_runs_were_skipped(len(streak))}: Scout refused the agent runtime "
-                f"{'it was' if len(streak) == 1 else 'they were'} set to use here (its privacy gates aren't "
-                "proven, its provider isn't consented, or the check couldn't run). Scout never falls back to "
-                "another runtime on its own."
+                f"{'it was' if len(streak) == 1 else 'they were'} set to use here ({general}). Scout never "
+                "runs a refused slot on another runtime."
             ),
             fix=(
                 "Run `scoutctl agent-runtime check --slot <slot>` to see why. Fix that, or set the slot back to "
@@ -1282,6 +1314,7 @@ def _refused_runtime(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
             ),
             source="ledger",
             log=str(log) if log else None,
+            cause=refusal,
         )
     ]
 
@@ -1296,6 +1329,37 @@ def _trailing_sandbox_skips(rows: list[OutcomeRow]) -> list[OutcomeRow]:
             break
         streak.append(r)
     return streak[::-1]
+
+
+def budget_check_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Finding]:
+    """Runs skipped because the budget check itself failed, not because it said no. Any other budget skip, or a run,
+    means the check works again."""
+    streak: list[OutcomeRow] = []
+    for r in reversed(rows):
+        if r.outcome == BUDGET_SKIP and r.skip_reason == BUDGET_CHECK_FAILED:
+            streak.append(r)
+        elif r.outcome == BUDGET_SKIP or r.outcome not in SKIP_OUTCOMES:
+            break
+    if not streak:
+        return []
+    log = _run_log(vault, streak[0])
+    return [
+        Finding(
+            id="runs.budget_check_failed",
+            severity="red",
+            since=streak[-1].finished_at,
+            summary=(
+                f"{last_runs_were_skipped(len(streak))}: the check that keeps runs within your budget didn't work, "
+                "and Scout runs nothing it couldn't check."
+            ),
+            fix=(
+                "Run `scoutctl budget check --verbose` to see the error; the run log has it too. If scoutctl itself "
+                "is missing or broken: `scoutctl bootstrap doctor`, or /scout-update."
+            ),
+            source="ledger",
+            log=str(log) if log else None,
+        )
+    ]
 
 
 # Why the newest run went without the write sandbox: (severity, what happened, what to do).
@@ -1461,6 +1525,49 @@ def shallow_vault_findings(*, vault: Path) -> list[Finding]:
             source="git",
         )
     ]
+
+
+# While git holds one of these, it refuses to commit some of the vault's files and not others, which is the only
+# kind of commit a run makes. A rebase or a revert in progress lets it.
+_UNFINISHED = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick"}
+UNFINISHED_AFTER = timedelta(hours=1)  # until then the owner may be in the middle of it
+
+
+def unfinished_merge_findings(*, vault: Path, now: datetime) -> list[Finding]:
+    """A merge or cherry-pick someone started in the vault and left: every run's commit fails until it is finished.
+    Scout never finishes or undoes it: which side of a conflict to keep is the owner's choice, and undoing it can
+    drop what runs wrote since."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(vault), "rev-parse", "--absolute-git-dir"],
+            capture_output=True, text=True, check=False, timeout=10, env=_git_env(),
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    for name, what in _UNFINISHED.items():
+        try:
+            began = datetime.fromtimestamp((Path(proc.stdout.strip()) / name).lstat().st_mtime, UTC)
+        except OSError:
+            continue
+        if now - began < UNFINISHED_AFTER:
+            continue
+        return [
+            Finding(
+                id="vault.merge_unfinished",
+                severity="red",
+                since=began,
+                summary=f"A git {what} in the vault was started and never finished, so no run can commit its work.",
+                fix=(
+                    "In the vault, run `git status`, settle the files it lists as unmerged, `git add` them, then "
+                    f"`git commit`. Don't use `git {what} --abort` before you have checked for uncommitted notes: "
+                    "it can drop what runs wrote since."
+                ),
+                source="git",
+            )
+        ]
+    return []
 
 
 BRAIN_DRIFT_FINDING_ID = "brain.drift"
@@ -1705,9 +1812,9 @@ KB_EDIT_RUNS = 10  # the runs counted
 KB_EDIT_QUIET = timedelta(days=14)  # how long the line stays once the runs have stopped
 
 
-def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[datetime, object]]:
+def _event_rows(vault: Path, kind: str, *, since: datetime, source: str | None = None) -> list[tuple[datetime, object]]:
     """When each ``kind`` record at or after ``since`` was written, and its payload, oldest first (event logs, by
-    file date)."""
+    file date). With ``source``, only the records that source wrote."""
     first = since.astimezone(UTC).date().isoformat()
     found: list[tuple[datetime, object]] = []
     for path in sorted((vault / ".scout-logs").glob("schedule-events-*.jsonl"), key=lambda p: p.name):
@@ -1725,7 +1832,9 @@ def _event_rows(vault: Path, kind: str, *, since: datetime) -> list[tuple[dateti
             except ValueError:
                 continue
             ts = _parse_ts(obj.get("ts")) if isinstance(obj, dict) else None
-            if ts is not None and ts >= since and obj.get("kind") == kind:
+            if ts is None or ts < since or obj.get("kind") != kind:
+                continue
+            if source is None or obj.get("source") == source:
                 found.append((ts, obj.get("payload")))
     return sorted(found, key=lambda row: row[0])
 
@@ -1988,6 +2097,21 @@ _STALLED_FIX = (
     "Reinstall the scheduler job: scoutctl schedule install-plist --force (macOS) "
     "or scoutctl schedule install-cron (Linux)"
 )
+
+
+# A tick that couldn't start a slot's runner logs this and tries again on the next, until the slot's missed window
+# closes. No run starts, so no ledger row says so.
+START_FAILED_EVENT = "slot.fire_failed"
+# The tick's reason for a slot dropped for a later one of its type, then that slot's key (schedule_tick's own is
+# COLLAPSED_INTO).
+COLLAPSED_PREFIX = "collapsed-into="
+_TICK_SOURCE = "cli:schedule_tick"  # Run now logs the same event under its own source, and tells the person there
+START_FAILED_LOOKBACK = timedelta(days=8)  # a weekly slot's gap, and a day
+_START_FAILED_FIX = (
+    "Check the vault with: scoutctl bootstrap doctor. /scout-update puts back a runner script that is missing "
+    "or can't be run"
+)
+_REMOTE_FIX = "Set it to runtime: local in .scout-state/schedule.yaml, or remove the schedule"
 
 
 def longest_gap_hours(weekdays: tuple[str, ...]) -> int:
@@ -2556,6 +2680,26 @@ def _live_session_slot(vault: Path, fires: dict[str, datetime]) -> str | None:
     return max(before, key=lambda k: before[k]) if before else None
 
 
+def _schedule_unreadable(vault: Path) -> list[Finding]:
+    """Red while schedule.yaml is there and doesn't load: every tick fails on it, so no schedule starts, and no slot
+    can be judged to say so."""
+    from scout.schedule import schedule_load_problem
+
+    problem = schedule_load_problem(vault / ".scout-state" / "schedule.yaml")
+    if problem is None:
+        return []
+    return [
+        Finding(
+            id="schedule.unreadable",
+            severity="red",
+            since=None,
+            summary=f"schedule.yaml doesn't load ({problem}), so no scheduled run starts",
+            fix="Fix that in .scout-state/schedule.yaml, then check it with: scoutctl schedule validate",
+            source="schedule",
+        )
+    ]
+
+
 def _schedule_findings(
     vault: Path,
     loaded: tuple[Schedule, datetime] | None,
@@ -2566,7 +2710,7 @@ def _schedule_findings(
 ) -> tuple[list[Finding], tuple[SlotStatus, ...]]:
     statuses: list[SlotStatus] = []
     if loaded is None:
-        return [], ()
+        return _schedule_unreadable(vault), ()
     schedule, schedule_mtime = loaded
 
     birth = vault_birth(vault)
@@ -2580,7 +2724,18 @@ def _schedule_findings(
     never_fired = 0
     judged = 0
     asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
+    start_failures = _start_failures(vault, now=now)
+    stood_in = _stood_in_for(vault, schedule, fires, now=now)
     for slot in schedule.values():
+        failed = start_failures.get(slot.key)
+        # Until it starts, or its next turn has come and gone without another failure.
+        if (
+            failed is not None
+            and (slot.key not in fires or fires[slot.key] < failed[0])
+            and now - failed[0] <= timedelta(hours=longest_gap_hours(slot.weekdays) + slot.missed_window_hours)
+            and not _start_repaired(vault, slot.runner, slot.runtime, *failed, schedule_mtime=schedule_mtime)
+        ):
+            slot_findings.append(_start_failed_finding(slot.key, slot.runner, slot.runtime, *failed))
         if slot.type is SlotType.MANUAL or slot.runtime is not SlotRuntime.LOCAL:
             continue
         judged += 1
@@ -2597,8 +2752,15 @@ def _schedule_findings(
             skip = None  # the slot has run since
         if skip is not None and now - skip.at <= ASLEEP_SKIP_NOTE_WINDOW:
             slot_findings.append(_asleep_skip_finding(key, skip))
+        # Dropped on purpose for a later one of its type that did fire: not missed, however long it goes on.
+        if key in stood_in and now - stood_in[key] <= timedelta(hours=2 * gap + mw):
+            overdue = False
+        elif fire is None:
+            overdue = ref is not None and now - ref > timedelta(hours=gap + mw)
+        else:
+            overdue = now - fire > timedelta(hours=2 * gap + mw)
         if fire is None:
-            if ref is not None and now - ref > timedelta(hours=gap + mw):
+            if overdue:
                 never_fired += 1
                 slot_findings.append(
                     Finding(
@@ -2611,7 +2773,7 @@ def _schedule_findings(
                     )
                 )
             continue
-        if now - fire > timedelta(hours=2 * gap + mw):
+        if overdue:
             stale.append(
                 Finding(
                     id=f"slot.stale:{key}",
@@ -2656,6 +2818,82 @@ def _schedule_findings(
         stale = [replace(f, severity="red", group=None, action=None) for f in stale]
     stalled = _scheduler_stalled(vault, now=now, ref=ref) if judged else None
     return ([stalled] if stalled else []) + slot_findings + stale, tuple(statuses)
+
+
+def _stood_in_for(vault: Path, schedule: Schedule, fires: dict[str, datetime], *, now: datetime) -> dict[str, datetime]:
+    """Each collapse slot's newest target the tick dropped for a later slot of its type, when that slot did fire
+    since. A slot that was dropped for one that never ran was missed, and stays so."""
+    slots = [s for s in schedule.values() if s.on_miss is OnMissPolicy.COLLAPSE]
+    if not slots:
+        return {}
+    lookback = max(2 * longest_gap_hours(s.weekdays) + s.missed_window_hours for s in slots)
+    found: dict[str, datetime] = {}
+    for _, payload in _event_rows(vault, "slot.skipped", since=now - timedelta(hours=lookback), source=_TICK_SOURCE):
+        if not isinstance(payload, dict) or not isinstance(reason := payload.get("reason"), str):
+            continue
+        key, target = payload.get("slot_key"), _parse_ts(payload.get("target_local"))
+        fired = fires.get(reason.removeprefix(COLLAPSED_PREFIX)) if reason.startswith(COLLAPSED_PREFIX) else None
+        if isinstance(key, str) and target is not None and fired is not None and fired >= target:
+            found[key] = max(target, found.get(key, target))
+    return found
+
+
+def _start_failures(vault: Path, *, now: datetime) -> dict[str, tuple[datetime, str]]:
+    """Each slot's newest failed start on a tick, and its error."""
+    found: dict[str, tuple[datetime, str]] = {}
+    for ts, payload in _event_rows(vault, START_FAILED_EVENT, since=now - START_FAILED_LOOKBACK, source=_TICK_SOURCE):
+        if isinstance(payload, dict) and isinstance(key := payload.get("slot_key"), str):
+            found[key] = (ts, str(payload.get("error") or ""))
+    return found
+
+
+def _start_repaired(
+    vault: Path, runner: str, runtime: SlotRuntime, at: datetime, error: str, *, schedule_mtime: datetime
+) -> bool:
+    """Whether what kept a slot from starting was put right after the failure at ``at``, so a weekly slot isn't
+    red for days after the fix. A wrong guess is short: the next tick that can't start it says so again."""
+    if runtime is SlotRuntime.REMOTE:
+        return False
+    kind = error.split(":", 1)[0]
+    if kind == "ConfigError":
+        return schedule_mtime > at
+    if kind not in ("FileNotFoundError", "PermissionError"):
+        return False
+    script = vault / runner
+    try:
+        changed = datetime.fromtimestamp(script.stat().st_ctime, tz=UTC)
+    except OSError:
+        return False
+    # Newer than the failure as well: a script whose interpreter is missing fails the same way and looks fine here.
+    return script.is_file() and os.access(script, os.X_OK) and max(changed, schedule_mtime) > at
+
+
+def _start_failed_finding(key: str, runner: str, runtime: SlotRuntime, at: datetime, error: str) -> Finding:
+    """Red: the scheduler is due to start this slot and can't. Names the cause, never the error's own text, which
+    holds local paths."""
+    kind = error.split(":", 1)[0]
+    fix = _START_FAILED_FIX
+    if runtime is SlotRuntime.REMOTE:
+        why, fix = "it is set to runtime: remote, which Scout can't start yet", _REMOTE_FIX
+    elif kind == "FileNotFoundError":
+        why = f"{runner} is missing"
+    elif kind == "PermissionError":
+        why = f"{runner} can't be run (its permissions)"
+    elif kind == "UnrecordedSpawn":
+        why, fix = (
+            "its start couldn't be written down",
+            "Check that the disk isn't full, then: scoutctl bootstrap doctor",
+        )
+    else:
+        why = "its settings were refused" if kind == "ConfigError" else "the system refused to run it"
+    return Finding(
+        id=f"slot.start_failed:{key}",
+        severity="red",
+        since=at,
+        summary=f"{key} could not start: {why}.",
+        fix=fix,
+        source="events",
+    )
 
 
 def _asleep_skip_finding(key: str, skip: AsleepSkip) -> Finding:
@@ -3383,7 +3621,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
-    edits = kb_edit_findings(rows, vault=vault, now=now)
+    edits = kb_edit_findings(rows, vault=vault, now=now) + unfinished_merge_findings(vault=vault, now=now)
     refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(

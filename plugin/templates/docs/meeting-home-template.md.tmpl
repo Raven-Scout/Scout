@@ -1,0 +1,41 @@
+# Meeting home file template
+
+A meeting's home file is `meetings/<slug>/<slug>.md`: what the meeting is for, who comes, and what carries over from one session to the next. What happened in one session goes in that session's own file, `meetings/<slug>/YYYY-MM-DD.md`.
+
+{{INSTANCE_NAME}} copies the block below when it starts tracking a meeting. This file is yours: change it, and home files made from then on follow your version. Upgrades never overwrite it, and home files that already exist keep the shape they have.
+
+```markdown
+---
+calendar_match:
+  - <part of the event's title, in lowercase>
+last_updated: <YYYY-MM-DD>
+---
+# <Meeting name>
+
+[new - needs review]
+
+**Parent:** [[meetings/meetings]]
+**Purpose:** <one sentence: what the meeting is for>
+**When:** <weekly, Tuesday 10:00>
+**Attendees:** <[[people/…]] links, who runs it first>
+**Projects:** <[[projects/…]] links>
+
+## Running Themes
+
+- **<Theme>:** <where it stands>. Open since <YYYY-MM-DD>.
+
+## Key Decisions
+
+| Date | Decision | Source |
+|------|----------|--------|
+| <YYYY-MM-DD> | <the decision, one line> | [[<slug>/<YYYY-MM-DD>]] |
+
+## Next Session Notes
+```
+
+- **`calendar_match`** is what ties a calendar event to this file. An event matches when its title contains one of these, ignoring case, so pick words no other meeting's title has. List a second one if the event has gone by two names.
+- **`[new - needs review]`** means nobody has checked the file yet. {{USER_NAME}} deletes the line once the purpose, attendees and `calendar_match` are right.
+- **Running Themes** holds what comes up session after session. Update a theme in place, and remove it once it's settled.
+- **Key Decisions** gets one row per decision, newest first, linked to the session it was made in.
+- **Next Session Notes** holds notes waiting for the next prep, which moves them into the session file. Keep the heading when it's empty.
+- Leave out what isn't known. Never keep a `<…>` placeholder or invent a value to fill one.

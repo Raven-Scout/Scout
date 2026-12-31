@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from scout.kb import hook_paths, live_run
+from scout.sandbox import linux_view
 from scout.sandbox import profile as sbx
 
 FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
@@ -262,7 +263,68 @@ def _secret_read_kind(target: str, env: dict[str, str]) -> str:
     return "another secret"
 
 
-def replay(project: Path, vault: Path, *, limit: int = 50, brokers: bool = False) -> dict[str, Any]:
+# -- Linux: what its view changes (spec 2026-12-22 §10) ----------------------------------------------------------------
+
+# Commands that save a file by putting a new one in its place, which a file edited in place on Linux refuses.
+_REPLACES = re.compile(r"(?:^|[;&|(\s])(?:mv|install|rsync|sed\s+(?:-\S+\s+)*-\S*i|perl\s+(?:-\S+\s+)*-\S*i)\b")
+
+
+def _linux_place(target: str, vault: Path, env: dict[str, str]) -> str:
+    """Where a path the Linux view refuses is, by kind of place: never its name."""
+    root = os.path.realpath(vault)
+    if sbx._under(target, root):
+        first, _, rest = os.path.relpath(target, root).partition("/")
+        if not rest:
+            return "a file in the vault root"
+        return f"the vault's {first}/" if first in linux_view.OWNER_DIRS else "a folder in the vault"
+    if any(sbx._under(target, os.path.realpath(h)) for h in hook_paths.homes(env)):
+        return "the home folder"
+    return "outside the vault and home"
+
+
+class _Linux:
+    """Counts what the view refuses and the macOS rules allow."""
+
+    def __init__(self, vault: Path, rules: list[sbx.Rule], env: dict[str, str]) -> None:
+        self.vault, self.rules, self.env = vault, rules, env
+        self.plan = linux_view.build_plan(vault, env, model=True)
+        self.writes: Counter[str] = Counter()
+        self.reads: Counter[str] = Counter()
+        self.calls = 0
+
+    def write(self, target: str, op: str, command: str) -> bool:
+        if sbx.decide(self.rules, target, op) == "deny":
+            return False
+        if linux_view.decide(self.plan, target, op) == "allow":
+            if op == "write" and command and target in self.plan.entries and _REPLACES.search(command):
+                self.writes["a root file, if this command replaces it instead of editing it"] += 1
+                return True
+            return False
+        self.writes[_linux_place(target, self.vault, self.env)] += 1
+        return True
+
+    def read(self, target: str) -> bool:
+        if sbx.decide(self.rules, target, "read") == "deny" or linux_view.decide(self.plan, target, "read") == "allow":
+            return False
+        self.reads[_linux_place(target, self.vault, self.env)] += 1
+        return True
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "calls_only_linux_refuses": self.calls,
+            "writes_only_linux_refuses": dict(self.writes.most_common()),
+            "reads_only_linux_refuses": dict(self.reads.most_common()),
+            "limits": [
+                "a lower bound: what scoutctl and other programs write by themselves isn't in a command's text",
+                "reads are the Read tool's; a shell command's reads aren't judged, only its secrets paths",
+                "paths under /usr, /etc or /opt on another system say nothing about Linux",
+            ],
+        }
+
+
+def replay(
+    project: Path, vault: Path, *, limit: int = 50, brokers: bool = False, linux: bool = False
+) -> dict[str, Any]:
     vault = vault.resolve()
     home = Path.home()
     env = dict(os.environ)
@@ -272,6 +334,7 @@ def replay(project: Path, vault: Path, *, limit: int = 50, brokers: bool = False
         base_rules + sbx.broker_rules(vault, Path("/private/tmp/scout-broker.replay"), env) if brokers else base_rules
     )
     sessions = scheduled_sessions(project, limit)
+    view = _Linux(vault, rules, env) if linux else None
     newly_writes: Counter[str] = Counter()
     newly_reads: Counter[str] = Counter()
     calls: Counter[str] = Counter()
@@ -316,6 +379,7 @@ def replay(project: Path, vault: Path, *, limit: int = 50, brokers: bool = False
                         inline.append(item)
                 reads += [m.group(0) for m in _SECRET_PATH.finditer(command)]
             call_denied = False
+            linux_only = False
             for raw, removes in targets:
                 target = _resolve(raw, vault, home)
                 if target is None:
@@ -323,6 +387,8 @@ def replay(project: Path, vault: Path, *, limit: int = 50, brokers: bool = False
                     continue
                 checked["write targets"] += 1
                 op = "unlink" if removes else "write"
+                if view is not None:
+                    linux_only |= view.write(target, op, str(inp.get("command", "")) if name == "Bash" else "")
                 if sbx.decide(rules, target, op) == "deny":
                     form = _form(target, vault, rules)
                     deny_forms[form] += 1
@@ -343,12 +409,16 @@ def replay(project: Path, vault: Path, *, limit: int = 50, brokers: bool = False
                     unresolved += 1
                     continue
                 checked["read targets in scope"] += 1
+                if view is not None:
+                    linux_only |= view.read(target)
                 if sbx.decide(rules, target, "read") == "deny":
                     read_deny += 1
                     call_denied = True
                     if brokers and sbx.decide(base_rules, target, "read") == "allow":
                         newly_reads[_secret_read_kind(target, env)] += 1
             denied_calls += call_denied
+            if view is not None:
+                view.calls += linux_only
     report = {
         "sessions": len(sessions),
         "tool_calls": sum(calls.values()),
@@ -367,6 +437,8 @@ def replay(project: Path, vault: Path, *, limit: int = 50, brokers: bool = False
             "git's own writes under the git dir aren't in transcripts (see the git matrix test)",
         ],
     }
+    if view is not None:
+        report["linux"] = view.report()
     if brokers:
         report["brokers"] = _broker_summary(sessions, vault, home, newly_writes, newly_reads)
     return report
@@ -420,6 +492,12 @@ def format_report(report: dict[str, Any]) -> str:
         f"{report['inline_program_literals_under_a_deny'] or 'none'}",
         f"git subcommands: {report['git_subcommands']}",
     ]
+    if lin := report.get("linux"):
+        lines += [
+            f"on Linux only: {lin['calls_only_linux_refuses']} calls refused that macOS allows",
+            f"  writes: {lin['writes_only_linux_refuses'] or 'none'}",
+            f"  reads: {lin['reads_only_linux_refuses'] or 'none'}",
+        ]
     b = report.get("brokers")
     if b:
         lines += [

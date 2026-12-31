@@ -51,7 +51,7 @@ import yaml
 
 from scout import paths, safe_write
 from scout.kb.frontmatter import FENCE
-from scout.kb.lint_config import glob_match
+from scout.kb.lint_config import any_covers, glob_match
 from scout.kb.outbound import PrivateTerms, find_mentions, private_terms
 from scout.kb.privacy import (
     VISIBILITIES,
@@ -277,12 +277,23 @@ def trading_folders(vault: Path, policy: Policy) -> list[str]:
                 continue
             rel = (base / d).relative_to(root).as_posix()
             if _trading_name(d):
-                if not any(glob_match(g, f"{rel}/x") for g in covered):
+                if not any_covers(covered, f"{rel}/x"):
                     out.append(f"{rel}/**")
                 continue
             keep.append(d)
         dirnames[:] = keep
     return sorted(out)
+
+
+def trading_folder_of(rel: str) -> str | None:
+    """The outermost folder of the path ``rel`` that :func:`trading_folders` would list; None when there is none."""
+    folders = rel.split("/")[:-1]
+    for i, name in enumerate(folders):
+        if name.startswith(".") or name in _SKIP_DIRS:
+            return None
+        if _trading_name(name):
+            return "/".join(folders[: i + 1])
+    return None
 
 
 def _trading_root_files(vault: Path, policy: Policy) -> list[str]:
@@ -296,10 +307,7 @@ def _trading_root_files(vault: Path, policy: Policy) -> list[str]:
     return sorted(
         p.name
         for p in root.iterdir()
-        if not p.name.startswith(".")
-        and _trading_name(p.name)
-        and p.is_file()
-        and not any(glob_match(g, p.name) for g in covered)
+        if not p.name.startswith(".") and _trading_name(p.name) and p.is_file() and not any_covers(covered, p.name)
     )
 
 

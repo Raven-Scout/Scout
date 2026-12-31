@@ -57,6 +57,7 @@ RESERVED_SLUGS = frozenset(
         "scout-mistake-audit",
         "connector-probes",
         "kb-page-standard",
+        "meeting-home-template",
     }
 )
 DEFAULT_SUMMARY = "Seen in your recent work; Scout will fill this in once it runs."

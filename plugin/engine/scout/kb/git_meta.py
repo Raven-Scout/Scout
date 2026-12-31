@@ -26,7 +26,8 @@ around the read rules. The repository's own attributes hold (a ``-diff`` path di
 ``--text``, a text conversion or an external diff.
 
 **git.** Every call runs with no system or global git config, no inherited ``GIT_*`` variable, no hooks and no
-fsmonitor (:func:`_git`).
+fsmonitor, and never looks for changes inside a repository the vault records in itself, whose own config could name
+programs (:func:`_git`).
 """
 
 from __future__ import annotations
@@ -50,7 +51,8 @@ MAX_DIFF_BYTES = 2 << 20  # a diff over this is refused, never cut: a cut diff a
 MAX_SHOW_BYTES = 4 << 20  # a file over this at HEAD is refused, never cut: `> path` would truncate it
 MAX_PATHS = 200
 MAX_FOLDER_ENTRIES = 5000  # an untracked folder with more files and folders below isn't listed (can't be judged)
-_SAFE_C = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+_SAFE_C = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+           "-c", "diff.ignoreSubmodules=dirty")  # fmt: skip
 _SAFE_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": os.devnull,

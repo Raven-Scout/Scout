@@ -724,6 +724,13 @@ def _size(value: Any) -> int:
     return len(json.dumps(value, indent=2, default=str).encode("utf-8"))
 
 
+def _text_keys(value: Any) -> Any:
+    """``value`` with every key JSON has no form for as text: YAML reads an unquoted ``2026-12-01:`` as a date."""
+    if isinstance(value, dict):
+        return {k if k is None or isinstance(k, (str, int, float)) else str(k): _text_keys(v) for k, v in value.items()}
+    return [_text_keys(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
 def _trim_projects(section: dict[str, Any], limit: int) -> dict[str, Any]:
     """Shorten every project's lists until the section fits, down to one note and no Go deeper text each; only then
     drop whole projects from the end. ``truncated`` says something went; ``total`` still counts every project."""
@@ -801,7 +808,7 @@ def fit_budget(data: dict[str, Any], max_bytes: int = SESSION_CONTEXT_MAX_BYTES)
     The older fields (the checks read them) are never touched, so a file whose older fields
     alone pass ``max_bytes`` keeps them whole and these sections at their floor.
     """
-    out = dict(data)
+    out: dict[str, Any] = _text_keys(data)
     for key, limit, trim in _SECTIONS:
         if key in out and _size(out[key]) > limit:
             out[key] = trim(out[key], limit)

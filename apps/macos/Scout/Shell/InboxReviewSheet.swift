@@ -218,6 +218,9 @@ struct InboxConfirmView: View {
         case .accept(let i) where i.kind == "observation":
             return "It is written into knowledge-base/from-agents/ as delegate-\(i.delegate)'s, private: runs read it, "
                 + "no agent sees it until you promote it."
+        case .accept(let i) where i.kind == "document":
+            return "Scout saves it as one private note. Your scheduled runs can read it; no connected agent can. If Scout "
+                + "has an earlier version of this document, this one replaces it."
         case .accept(let i):
             return "It is added to today's file as delegate-\(i.delegate)'s comment, never as yours."
         case .promote(let p):

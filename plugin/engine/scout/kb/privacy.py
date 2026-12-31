@@ -56,8 +56,8 @@ touch ``visibility_forced_private``: the paths private whatever a file's own
 frontmatter says (``visibility_source == "forced"``; a lab experiment's folder).
 
 Fail-closed everywhere: an unknown ``visibility`` value, an unparseable
-frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``, or
-a YAML merge key, ``<<:``, included) and a frontmatter fence that never closes all classify as
+frontmatter block (a value PyYAML can't build, like ``date: 2026-13-45``, and
+what R2 lists included) and a frontmatter fence that never closes all classify as
 ``private``; an unparseable ``federation_scope`` counts as ``none``.
 
 Warning rule ids carried on a :class:`Label` (kb-lint ids, spec §8.2):
@@ -119,7 +119,8 @@ privacy bug, not a reason to reword the rule.
 - R1 Pure: :func:`classify` gives the same label (every field) for the same path, text and
   policy, in any call order, and equals ``label_from_facts(rel, note_facts(text), policy)``.
 - R2 Fail closed: a markdown file that can't be read, or whose frontmatter doesn't parse (a header
-  holding a YAML merge key counts as one that doesn't), is private
+  holding a YAML merge key counts as one that doesn't, and so does one nested more than 49 lists or
+  maps deep, one that contains itself through an alias, and one with a list or map as a key), is private
   (source ``forced``), shared with no one, and seen by no reader but ``owner`` and
   ``autonomous``. A ``visibility`` that isn't ``normal`` or ``private`` reads as private.
 - R3 A private, local-only, shared-in (``source: shared:…``) or unpromoted agent note has
@@ -155,14 +156,23 @@ privacy bug, not a reason to reword the rule.
 - R12 A private note (by its own frontmatter, a path default or a forced folder) is seen by no
   reader but ``owner``, ``autonomous`` and a listed delegate with ``include_private: true`` or
   that is the owner's own agent (``profile: owner`` and the owner's grant). Never ``elsewhere``.
-- R13 Every file a ``local_only_add`` glob matches is local-only, and a local-only file is seen by
-  no reader but ``owner``, ``autonomous`` and the owner's own agent. Never ``elsewhere``.
+- R13 Every file a ``local_only_add`` entry takes in (R16) is local-only, and a local-only file is seen
+  by no reader but ``owner``, ``autonomous`` and the owner's own agent. Never ``elsewhere``.
 - R14 A note with a ``delegate_scope`` is seen by no delegate it doesn't name, whatever that
   delegate is granted; an empty or malformed value names none.
 - R15 Respelling a path (another letter case, an accent composed or decomposed) never exposes a note: no
   reader sees it, and no scope reaches it, that wouldn't under the spelling the rules name. Whatever keeps
   a file in matches every spelling (:func:`~scout.kb.lint_config.covers`); whatever lets one out (a
   ``sync_allow`` path, a ``normal`` default, a ceiling, a folder's scope) matches only its own.
+- R16 An entry that keeps a file in and whose last segment holds no wildcard (``*`` or ``?``; trailing
+  slashes don't count) names a file or a folder: it takes in what it names and everything under it.
+  ``notes/health``, ``notes/health/`` and ``*/health`` keep in ``notes/health/knee.md`` as
+  ``notes/health/**`` does. One whose last segment holds a wildcard matches only what it spells
+  (``notes/*`` is one level). That goes for ``local_only``, private and forced-private paths,
+  ``shared_files``, ``never``, a ceiling that lowers and a folder scope that takes one away. An entry that
+  lets a file out never takes in what is under a path it names: ``normal`` needs ``notes/open/**``. Where the
+  first match decides, a ``federation_defaults`` entry that takes a note in only this way (or only in
+  another spelling) gives it no scope, and nothing behind it does either.
 """
 
 from __future__ import annotations
@@ -170,7 +180,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import lru_cache
@@ -184,7 +194,16 @@ from scout import paths, safe_write
 from scout.kb.frontmatter import FENCE, frontmatter_block
 from scout.kb.lint_config import any_covers, any_match, covers, fold_path, glob_match
 from scout.kb.reader import ELSEWHERE_READER, delegate_id, is_delegate_id
-from scout.yaml_safe import _KEY_TAGS, MergeKeyError, NoMergeLoader, load_yaml, load_yaml_key, merge_key, yaml_problem
+from scout.yaml_safe import (
+    _KEY_TAGS,
+    HeaderLoader,
+    MergeKeyError,
+    load_yaml,
+    load_yaml_key,
+    merge_key,
+    readable_fields,
+    yaml_problem,
+)
 
 SCHEMA_VERSION = 1
 
@@ -193,12 +212,14 @@ SCHEMA_VERSION = 1
 # changed default, a different YAML parse): caches of labels or NoteFacts (the
 # kb read index, .scout-cache/privacy-index.json) record it and rebuild on a
 # mismatch, so a stale label can never outlive the rules that made it.
+# 11: a rule that keeps a file in takes in everything under a path it names (R16); a header nested more than
+#     49 deep, holding itself, or with a list or map as a key is unparseable, so private;
 # 10: a rule that keeps a file in matches its path in any letter case and Unicode form (R15);
 # 9: a header holding a YAML merge key is unparseable, so private;
 # 8: a from-agents/ note in any letter case is an agent's (holds_delegate, from_agent);
 # 7: unaccepted agent notes (accepted); 6: a shared: source caps federation at none;
 # 5: delegate_source/delegate_scope (V4b2)
-CLASSIFIER_VERSION = 10
+CLASSIFIER_VERSION = 11
 
 
 # Frontmatter is parsed with pure ``yaml.SafeLoader``, never libyaml's C
@@ -215,9 +236,12 @@ def load_frontmatter_yaml(text: str) -> Any:
     """``yaml.safe_load`` of a frontmatter block: pure ``SafeLoader``, never libyaml.
 
     A block holding a YAML merge key (``<<:``, at any depth) raises :class:`~scout.yaml_safe.MergeKeyError`, a
-    ``YAMLError``: YAML versions resolve merge keys differently, and a label must not depend on the version.
+    ``YAMLError``: YAML versions resolve merge keys differently, and a label must not depend on the version. So does
+    one with lists or maps nested more than 49 deep, one that contains itself through an alias, and one that uses a
+    list or map as a key (:class:`~scout.yaml_safe.HeaderShapeError`); :class:`~scout.yaml_safe.HeaderLoader` says
+    how depth is counted.
     """
-    return load_yaml(text, loader=NoMergeLoader)  # a pure SafeLoader, never the C loader
+    return load_yaml(text, loader=HeaderLoader)  # a pure SafeLoader, never the C loader
 
 
 class _ConfigLoader(yaml.SafeLoader):
@@ -911,6 +935,45 @@ def policy_from_config_text(text: str | None) -> Policy:
 ALL_DELEGATES: frozenset[str] = frozenset({"*"})
 
 
+def repeated_privacy_key(text: str) -> str | None:
+    """The first key written twice in a ``scout-config.yaml`` text that makes ``privacy:`` settings disappear, since
+    loading keeps only the last: ``privacy`` itself, or a key in it by its path (``privacy.local_only_add``)."""
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return None
+    return "privacy" if "privacy" in _repeats(root) else _first_repeat(_child(root, "privacy"), "privacy")
+
+
+def _repeats(node: Any) -> set[str]:
+    """The keys a composed mapping has more than once."""
+    seen: set[str] = set()
+    twice: set[str] = set()
+    if isinstance(node, yaml.MappingNode):
+        for k, _ in node.value:
+            key = _key(k)  # a plain-string key, as loading keeps it: a !!null duet is no second duet
+            if key is None:
+                continue
+            (twice if key in seen else seen).add(key)
+    return twice
+
+
+def _first_repeat(node: Any, path: str, above: frozenset[int] = frozenset()) -> str | None:
+    """The path of a repeated key at any depth below ``node``, which is at ``path``. ``above``: the nodes it is in,
+    since an alias can lead back to one."""
+    if id(node) in above:
+        return None
+    if isinstance(node, yaml.MappingNode):
+        if twice := _repeats(node):
+            return f"{path}.{min(twice)}"
+        below = [(v, f"{path}.{_key(k)}") for k, v in node.value]
+    elif isinstance(node, yaml.SequenceNode):
+        below = [(v, path) for v in node.value]
+    else:
+        return None
+    return next((found for v, at in below if (found := _first_repeat(v, at, above | {id(node)}))), None)
+
+
 def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
     """The delegates a repeated key touches, and whether any mapping in the ``privacy:`` block (or ``privacy:``
     itself) repeats a key. A delegate is touched when its id is written twice under ``privacy.delegates`` or its own
@@ -923,31 +986,13 @@ def _privacy_duplicates(text: str) -> tuple[frozenset[str], bool]:
         return frozenset(), False
     privacy = _child(root, "privacy")
 
-    def repeats(node: Any) -> set[str]:
-        seen: set[str] = set()
-        twice: set[str] = set()
-        if isinstance(node, yaml.MappingNode):
-            for k, _ in node.value:
-                key = _key(k)  # a plain-string key, as loading keeps it: a !!null duet is no second duet
-                if key is None:
-                    continue
-                (twice if key in seen else seen).add(key)
-        return twice
-
-    def walk(node: Any) -> bool:
-        if isinstance(node, yaml.MappingNode):
-            return bool(repeats(node)) or any(walk(v) for _, v in node.value)
-        if isinstance(node, yaml.SequenceNode):
-            return any(walk(v) for v in node.value)
-        return False
-
-    any_repeat = walk(privacy) or "privacy" in repeats(root)
-    if "privacy" in repeats(root) or "delegates" in repeats(privacy):
+    any_repeat = _first_repeat(privacy, "privacy") is not None
+    if "privacy" in _repeats(root) or "delegates" in _repeats(privacy):
         return ALL_DELEGATES, True
     delegates = _child(privacy, "delegates")
-    touched = repeats(delegates)
+    touched = _repeats(delegates)
     if isinstance(delegates, yaml.MappingNode):
-        touched |= {key for k, v in delegates.value if (key := _key(k)) is not None and walk(v)}
+        touched |= {key for k, v in delegates.value if (key := _key(k)) is not None and _first_repeat(v, key)}
     return frozenset(touched), any_repeat
 
 
@@ -1216,7 +1261,7 @@ def policy_from_overlay(
 
 
 def never_matches(rule: DelegateRule, rel: str) -> bool:
-    """Whether ``rel`` is under one of the delegate's ``never`` globs, in any letter case or Unicode form."""
+    """Whether one of the delegate's ``never`` entries takes in ``rel`` (R15, R16)."""
     return any_covers(rule.never, rel)
 
 
@@ -1235,6 +1280,17 @@ def classifier_block(text: str) -> list[str] | None:
     if not lines or lines[0].rstrip() != FENCE:
         return None
     return frontmatter_block(lines)
+
+
+def protective_fields(text: str | None, keys: Collection[str]) -> dict[str, list[Any]]:
+    """What the header of a note whose header can't be loaded still says under ``keys``
+    (:func:`~scout.yaml_safe.readable_fields`); a header that never closes is read as far as it goes.
+
+    Only ever to hide more: the names other notes may not mention, the shared note this one was copied from. Never
+    for a note's visibility, scope, sharing or delegates, which stay what an unparseable header gives.
+    """
+    lines = (text or "").removeprefix("\ufeff").splitlines()
+    return readable_fields("\n".join(frontmatter_block(lines, require_close=False) or ()), keys)
 
 
 def header_merge_key(text: str | None) -> bool:
@@ -1464,7 +1520,7 @@ def _level(level: CeilingLevel) -> int:
 
 def _first_ceiling(rules: tuple[CeilingRule, ...], rel: str, kind: str | None) -> tuple[bool, CeilingLevel]:
     """Whether an entry matches ``rel`` as spelled, and the lowest ceiling among the first that does and the
-    entries before it that name ``rel`` in another spelling (R15)."""
+    entries before it that name ``rel`` in another spelling, or a folder above it (R15, R16)."""
     lowest: CeilingLevel = CEILING_LEVELS[-1]
     for rule in rules:
         if rule.takes(kind) and covers(rule.glob, rel):
@@ -1479,7 +1535,8 @@ def folder_ceiling(policy: Policy, rel: str, kind: str | None) -> CeilingLevel:
 
     The engine's first matching entry (``none`` when none matches), lowered to
     the overlay's first matching entry when there is one. An entry that names
-    ``rel`` only in another spelling can lower the ceiling, never set it.
+    ``rel`` only in another spelling, or a folder above it, can lower the
+    ceiling, never set it.
     """
     matched, engine = _first_ceiling(policy.federation_ceilings, rel, kind)
     if not matched:
@@ -1505,14 +1562,15 @@ def scope_admits(scope: FederationScope, principal: str) -> bool:
 
 def first_default(policy: Policy, rel: str) -> ScopeDefault | None:
     """The ``federation_defaults`` entry that decides ``rel``: the first that names it, if it does so as spelled.
-    One that names it only in another spelling gives it no scope, and no later, wider entry does either (R15)."""
+    One that names it only in another spelling, or only names a folder above it, gives it no scope, and no later,
+    wider entry does either (R15, R16)."""
     first = next((d for d in policy.federation_defaults if covers(d.glob, rel)), None)
     return first if first is not None and glob_match(first.glob, rel) else None
 
 
 def path_visibility(policy: Policy, rel: str) -> Visibility | None:
-    """What ``visibility_defaults`` gives ``rel``: the first entry that matches, a private one in any spelling and
-    a ``normal`` one only as spelled (R15). None when none does."""
+    """What ``visibility_defaults`` gives ``rel``: the first entry that matches, a private one in any spelling or
+    under a path it names, and a ``normal`` one only as spelled (R15, R16). None when none does."""
     for glob, value in policy.visibility_defaults:
         if value == "normal":
             if glob_match(glob, rel):
@@ -1705,7 +1763,7 @@ def normalize_rel(vault: Path, path: str | Path) -> str:
     the vault or the vault root itself.
 
     A rule that lets a file out matches only this spelling; one that keeps it
-    in matches any (R15).
+    in matches any (R15), and what is under a path it names (R16).
     """
     p = Path(path)
     if str(path) == "":

@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from scout.action_items.edit_lock import exclusive_edit
 from scout.action_items.parser import parse_lines
 from scout.action_items.writer import add_prefix_to_line
 from scout.id_map import IdMap, IdMapEntry
@@ -28,6 +29,7 @@ from scout.ids import new_short_prefix, new_ulid
 _CHECKBOX_RE = re.compile(r"^\s*- \[[ xX]\] ")
 
 
+@exclusive_edit
 def backfill_prefixes(
     *,
     target: Path,

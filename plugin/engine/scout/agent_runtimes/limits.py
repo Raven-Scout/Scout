@@ -201,15 +201,10 @@ def default_daily_token_ceiling(data_dir: Path | None, runtime_id: str, *, now: 
 def _block(data_dir: Path | None, runtime_id: str) -> dict[str, Any]:
     """budget.per_runtime.<id>, or {} when absent or unreadable (limits never fail a run's start)."""
     try:
-        from scout.config import load_config
+        from scout import typed_config
 
-        budget = load_config(data_dir).get("budget")
+        per = typed_config.load(data_dir).get_mapping("budget.per_runtime")
     except Exception:  # noqa: BLE001 - an unreadable config means the defaults
-        return {}
-    if not isinstance(budget, dict):
-        return {}
-    per = budget.get("per_runtime")
-    if not isinstance(per, dict):
         return {}
     block = per.get(runtime_id)
     return block if isinstance(block, dict) else {}

@@ -36,6 +36,7 @@ import fnmatch
 import os
 import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -471,6 +472,17 @@ def _mark(entry: dict[str, Any]) -> str:
     return "" if entry.get("visibility", "normal") == "normal" else _PRIVATE_MARK
 
 
+def stale_line(entry: dict[str, Any]) -> str:
+    return (
+        f"- {_mark(entry)}**{entry['rel']}** — {entry['age_hours']}h old "
+        f"(standard: {entry['budget_hours']}h) — last: {entry['datestr']}"
+    )
+
+
+def undated_line(entry: dict[str, Any]) -> str:
+    return f"- {_mark(entry)}{entry['rel']}"
+
+
 def render_output(
     stale: list[dict[str, Any]],
     no_date: list[dict[str, Any]],
@@ -501,17 +513,12 @@ def render_output(
 
     if stale:
         lines.append("## STALE — Need reading/audit")
-        for entry in stale:
-            lines.append(
-                f"- {_mark(entry)}**{entry['rel']}** — {entry['age_hours']}h old "
-                f"(standard: {entry['budget_hours']}h) — last: {entry['datestr']}"
-            )
+        lines += map(stale_line, stale)
         lines.append("")
 
     if no_date:
         lines.append("## NO DATE — Need checking")
-        for entry in no_date:
-            lines.append(f"- {_mark(entry)}{entry['rel']}")
+        lines += map(undated_line, no_date)
         lines.append("")
 
     # FRESH section is always written, even when empty (bash line 156 has no guard).
@@ -532,28 +539,25 @@ def render_output(
     return "\n".join(lines) + "\n"
 
 
-def run(
-    session_type: str = "dreaming",
-    *,
-    now: datetime | None = None,
-) -> Event | None:
-    """Score the KB and write .scout-cache/kb-filter.md.
+@dataclass(frozen=True)
+class Scores:
+    """Each scanned file by its list: the details :func:`classify` gives, plus ``visibility``."""
 
-    Returns:
-        Event in all paths where the KB dir exists (including empty KB).
-        None when knowledge-base/ does not exist (truly unrecoverable input).
-    """
+    stale: list[dict[str, Any]]
+    no_date: list[dict[str, Any]]
+    fresh: list[dict[str, Any]]
+    roots: list[str]
+    at: str  # when, in the configured zone
+
+
+def score(*, now: datetime | None = None) -> Scores:
+    """Score the KB of ``paths.data_dir()`` for the reader the environment names."""
     scout_dir = paths.data_dir()
-    kb_root = scout_dir / "knowledge-base"
-    if not kb_root.is_dir():
-        return None
-
     # Resolve the configured zone ONCE per run and thread it through — the
     # classify loop would otherwise re-read the config per KB file.
     zone = _boundary_zone()
     if now is None:
         now = datetime.now(zone)
-    now_et = now.strftime("%Y-%m-%d %H:%M %Z")
 
     reader = resolve_reader(None, os.environ)
     files = discover_kb_files(scout_dir) if reader in FULL_READERS else []
@@ -578,13 +582,32 @@ def run(
             fresh.append(details)
         else:
             no_date.append(details)
+    return Scores(stale, no_date, fresh, roots, now.strftime("%Y-%m-%d %H:%M %Z"))
 
-    content = render_output(stale, no_date, fresh, session_type=session_type, now_et=now_et, roots=roots)
+
+def run(
+    session_type: str = "dreaming",
+    *,
+    now: datetime | None = None,
+) -> Event | None:
+    """Score the KB and write .scout-cache/kb-filter.md.
+
+    Returns:
+        Event in all paths where the KB dir exists (including empty KB).
+        None when knowledge-base/ does not exist (truly unrecoverable input).
+    """
+    scout_dir = paths.data_dir()
+    if not (scout_dir / "knowledge-base").is_dir():
+        return None
+    found = score(now=now)
+    stale, no_date, fresh = found.stale, found.no_date, found.fresh
+    content = render_output(stale, no_date, fresh, session_type=session_type, now_et=found.at, roots=found.roots)
     cache_dir = scout_dir / ".scout-cache"
     out_path = cache_dir / "kb-filter.md"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        safe_write.atomic_write_text(out_path, content)
+        # "replace": a file name on Linux need not be UTF-8, and one must not cost the whole list.
+        safe_write.atomic_write_bytes(out_path, content.encode("utf-8", "replace"))
     except OSError:
         # Best-effort — never raise from a hook.
         pass
@@ -593,8 +616,8 @@ def run(
         "stale": len(stale),
         "no_date": len(no_date),
         "fresh": len(fresh),
-        "scanned": len(files),
-        "roots": roots,
+        "scanned": len(stale) + len(no_date) + len(fresh),
+        "roots": found.roots,
         "dated_by": _count_sources(stale + fresh),
         "session_type": session_type,
         "output_path": str(out_path),

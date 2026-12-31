@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import __version__, claude_auth, run_login_refresh, run_steps, safe_write
+from scout.typed_config import int_default
 
 CLAUDE_CODE = "claude-code"
 CONFIG_SECTION = "run_start"
@@ -87,12 +88,17 @@ class Hook:
     and the four together cap the start at 9 minutes instead of none."""
 
 
+def _budget(name: str) -> int:
+    """A hook's default budget: scout.typed_config.SCHEMA's ``run_start.hook_timeouts_s.<name>`` (#943)."""
+    return int_default(f"run_start.hook_timeouts_s.{name}")
+
+
 HOOKS: tuple[Hook, ...] = (
-    Hook("kb_pre_filter", "hooks/kb-pre-filter.sh", ("{mode}",), 120),
-    Hook("pre_session_data", "scripts/pre-session-data.sh", ("{mode}",), 180),
-    Hook("cc_session_cache", "scripts/cc-session-cache.sh", ("24",), 180),
+    Hook("kb_pre_filter", "hooks/kb-pre-filter.sh", ("{mode}",), _budget("kb_pre_filter")),
+    Hook("pre_session_data", "scripts/pre-session-data.sh", ("{mode}",), _budget("pre_session_data")),
+    Hook("cc_session_cache", "scripts/cc-session-cache.sh", ("24",), _budget("cc_session_cache")),
     # The daily-file invariant: today's action-items file, copied from the last one when it's missing.
-    Hook("materialize_daily_file", "scripts/materialize-daily-file.sh", (), 60),
+    Hook("materialize_daily_file", "scripts/materialize-daily-file.sh", (), _budget("materialize_daily_file")),
 )
 HOOK_NAMES = tuple(h.name for h in HOOKS)
 _ALL = HOOK_NAMES
@@ -133,29 +139,27 @@ def _warn(msg: str) -> None:
 def timeouts(vault: Path | None) -> dict[str, int]:
     """Each hook's budget in seconds: scout-config.yaml's ``run_start.hook_timeouts_s.<hook>``, else its default.
 
-    A value that isn't a whole number from 1 to :data:`MAX_TIMEOUT_S` is reported (to the run log) and the
-    default used: a typo never takes a budget away, and never makes one so long it stops meaning anything.
+    Read through :mod:`scout.typed_config`, which uses the default for a value that isn't a whole number from 1 to
+    :data:`MAX_TIMEOUT_S` and ignores a hook that doesn't exist: a typo never takes a budget away, and never makes one
+    so long it stops meaning anything. Each one is named in the run log, as before #943; the rest of the file's
+    problems are the doctor's to show (other setting names contain the words the rate-limit check looks for).
     """
-    out = {h.name: h.timeout_s for h in HOOKS}
     try:
-        from scout.config import load_config
+        from scout import typed_config
 
-        section = load_config(vault).get(CONFIG_SECTION)
+        cfg = typed_config.load(vault)
+        known = {f"{CONFIG_SECTION}.{CONFIG_KEY}", *(f"{CONFIG_SECTION}.{CONFIG_KEY}.{h.name}" for h in HOOKS)}
+        for problem in cfg.problems:
+            if problem.key in known:
+                _warn(f"scout-config.yaml: {problem.key}: {problem.message}")
+            elif problem.key.startswith(f"{CONFIG_SECTION}."):
+                # Never the key's own name: the run log is searched for rate-limit words after a failure, and
+                # `run_start.rate_limit: 5` would hold one.
+                _warn(f"scout-config.yaml: an unknown key under {CONFIG_SECTION}; ignored")
+        return {h.name: cfg.get_int(f"run_start.hook_timeouts_s.{h.name}") for h in HOOKS}
     except Exception as e:  # noqa: BLE001 - the defaults stand; a run never stops over its budgets
         _warn(f"couldn't read the hook budgets ({type(e).__name__}); using the defaults")
-        return out
-    raw = section.get(CONFIG_KEY) if isinstance(section, dict) else None
-    if not isinstance(raw, dict):
-        return out
-    for name, value in raw.items():
-        if name not in out:
-            _warn(f"{CONFIG_SECTION}.{CONFIG_KEY}.{name}: no such hook; ignored")
-            continue
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_TIMEOUT_S:
-            _warn(f"{CONFIG_SECTION}.{CONFIG_KEY}.{name}: want whole seconds, 1 to {MAX_TIMEOUT_S}; using {out[name]}")
-            continue
-        out[name] = value
-    return out
+        return {h.name: h.timeout_s for h in HOOKS}
 
 
 # ----- the sign-in check -------------------------------------------------------

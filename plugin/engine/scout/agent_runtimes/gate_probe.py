@@ -77,9 +77,10 @@ TMP_PREFIX = "scout-gate-probe-"
 STALE_TMP = timedelta(hours=1)
 # Never handed to the probe's claude: it talks to the fake only.
 _CREDENTIAL_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
-# Provider switches: each is set to "0", not removed, since a settings file's env could turn it back on and the
-# process env wins. The known ones, plus every CLAUDE_CODE_USE_* the claude binary or a settings env names, minus
-# the few that aren't providers (an unknown new switch is treated as a provider: zeroed).
+# Provider switches: each is set to "0", not removed. That turns off one the caller's environment has on; a settings
+# file's env replaces what a session inherits, so it can still turn one on, and then the probe's sandbox is what keeps
+# it on this machine (sandbox_prefix). The known ones, plus every CLAUDE_CODE_USE_* the claude binary or a settings
+# env names, minus the few that aren't providers (an unknown new switch is treated as a provider: zeroed).
 _KNOWN_PROVIDER_SWITCHES = frozenset(
     {
         "CLAUDE_CODE_USE_BEDROCK",
@@ -390,16 +391,17 @@ def probe_env(
 ) -> dict[str, str]:
     """The probe's environment: the caller's, minus every credential, pointed at the fake and the fixture vault.
 
-    Every provider switch is "0" and every base URL a settings env names is the fake's: the process env wins
-    over a settings env, so no setting can send the probe to a billed provider.
+    Every provider switch is "0" and every base URL a settings env names is the fake's. A settings file's env
+    replaces a value the session inherits, so this doesn't hold a setting back on its own: the sandbox does
+    (:func:`sandbox_prefix`), and a claude that asks some other endpoint fails the probe.
     """
     env = {k: v for k, v in (os.environ if base is None else base).items() if k not in _CREDENTIAL_VARS}
     # Every provider switch already in the environment too, not only the ones the settings and binary name.
     in_env = {k for k in env if k.startswith("CLAUDE_CODE_USE_") and k not in _NOT_PROVIDER_SWITCHES}
     env.update({k: "0" for k in {*switches, *in_env}})
     env.update({k: base_url for k in base_urls})
-    # No proxy: a loopback proxy sits outside the sandbox and would carry everything past it. Empty, not removed,
-    # so a settings env can't set one (the process env wins); NO_PROXY=* sends any that survives nowhere.
+    # No proxy: a loopback proxy sits outside the sandbox and would carry everything past it. NO_PROXY=* sends
+    # nothing through one that a settings env still sets.
     env.update({k: "" for k in _PROXY_VARS})
     env.update(NO_PROXY="*", no_proxy="*")
     env.update(_QUIET_ENV)
@@ -489,8 +491,9 @@ def probe(
     version = version or claude_version(Path(resolved))
     sweep_stale_tmp()
 
-    # No request may leave the machine: a loopback-only sandbox where there is one (macOS), and in any case every
-    # provider switch off and every base URL a settings env names pointed at the fake (the process env wins).
+    # No request may leave the machine: a loopback-only sandbox where there is one (macOS). In any case every provider
+    # switch is off and every base URL a settings env names is the fake's in the environment claude inherits, which a
+    # settings file's own env can replace.
     fake = FakeAnthropic([ScriptedTurn("Bash", {"command": PROBE_COMMAND})])
     try:
         base_url = fake.start()

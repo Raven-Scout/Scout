@@ -98,7 +98,9 @@ def cli_add_comment(
     subject: str | None = typer.Option(None, "--subject", help="Substring of task title (legacy fallback)."),
     by_id: str | None = typer.Option(None, "--by-id", help="Stable [#TAG] id (2-8 [A-Z0-9], >=1 letter)."),
     author: str = typer.Option(
-        "scout", "--author", help="Comment attribution (default: scout). GUI passes the signed-in user."
+        "scout",
+        "--author",
+        help="Comment attribution (default: scout). Written as one word: 'Priya Example' becomes Priya-Example.",
     ),
     path: Path | None = typer.Argument(
         None,

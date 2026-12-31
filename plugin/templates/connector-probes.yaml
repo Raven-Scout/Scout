@@ -1,4 +1,4 @@
-# Declarative probe registry for /scout-setup connector detection.
+# Declarative probe registry for connector detection (setup, `scoutctl connectors detect`).
 # When MCP namespaces shift, update this file (no wizard prose changes needed).
 
 slack:

@@ -13,6 +13,9 @@ skills, commands or settings are loaded; slash commands are disabled), with an e
 only from that env token or API key, never from the user's home. The ``model`` value is passed as an
 argv value, so it is held to a strict pattern.
 
+A run whose model is on this machine makes no metered call: ``claude -p`` here would go to Anthropic, and be
+billed. The runner starts its meter with ``refuse`` set, and every request is answered with that refusal.
+
 Cost accounting fails closed: a timed-out call, or one whose JSON lacks a valid non-negative finite
 ``total_cost_usd``, is charged the remaining budget so the next call is refused. Each call reads the
 ledger, runs and appends its row under an exclusive ``flock`` on the ledger, so two meters on one
@@ -40,6 +43,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from scout import safe_write
+from scout.agent_runtimes import registry
 
 ENV_METER = "SCOUT_LAB_METER"
 MAX_PROMPT_CHARS = 200_000
@@ -47,6 +51,11 @@ MAX_REQUEST_BYTES = 1 << 20
 _READ_TIMEOUT_S = 10.0
 _MODEL_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _PASS_ENV = ("PATH", "LANG", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+REFUSED_LOCAL_RUN = "local_run"  # a reply's ``refused`` when the run's model is on this machine
+LOCAL_RUN_REASON = (
+    "this run's model is on this machine, and a metered call would send the prompt to Anthropic; "
+    "run the experiment from a Claude Code run"
+)
 
 
 class MeterUnavailable(Exception):
@@ -68,6 +77,8 @@ class MeterServer:
         claude_argv: Sequence[str] = ("claude",),
         call_timeout_s: float = 600,
         now: Callable[[], datetime] = _utc_now,
+        *,
+        refuse: bool = False,
     ) -> None:
         self.sock_path = Path(sock_path)
         self.ledger = Path(ledger)
@@ -75,6 +86,8 @@ class MeterServer:
         self.claude_argv = tuple(claude_argv)
         self.call_timeout_s = call_timeout_s
         self._now = now
+        # A local run's: no call is made, whatever is asked. This process's own environment is enough to say so.
+        self.refuse = refuse or registry.is_local_run(os.environ)
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -160,6 +173,8 @@ class MeterServer:
         model = req.get("model")
         if model is not None and not (isinstance(model, str) and _MODEL_RE.fullmatch(model)):
             return {"ok": False, "error": "bad model name (allowed: letters, digits, '.', '_', ':', '-'; max 64)"}
+        if self.refuse:
+            return {"ok": False, "refused": REFUSED_LOCAL_RUN, "error": LOCAL_RUN_REASON}
         with self._lock:
             return self._call(prompt, model)
 

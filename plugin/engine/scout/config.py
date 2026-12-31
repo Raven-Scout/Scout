@@ -3,13 +3,14 @@
 Precedence (low → high, later overrides earlier):
   1. Engine defaults (scout/defaults/scout-config.yaml, shipped with package)
   2. The vault's scout-config.yaml ($SCOUT_DATA_DIR/scout-config.yaml — the
-     file /scout-setup and bootstrap write; NO dot, see #207/#202)
+     file setup and bootstrap write; NO dot, see #207/#202)
   3. SCOUT_* environment variables (whitelisted keys)
 
 The vault file doubles as bootstrap state (version stamps, connectors,
 schedule, plan) and predates the canonical schema, so layer 2 is read
 tolerantly: legacy key shapes are normalized on read (never rewritten on
-disk), unreadable YAML degrades to defaults with a stderr warning, and a
+disk), a byte that isn't valid UTF-8 costs only the value it is in,
+unreadable YAML degrades to defaults with a stderr warning, and a
 scalar where the defaults define a mapping is ignored with a warning instead
 of clobbering the subtree. This layer was silently dead for every existing
 vault until #207 — tolerance keeps switching it on from turning a stale or
@@ -32,6 +33,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from scout import paths
+from scout.config_text import read_config_text
 from scout.errors import ConfigError
 from scout.yaml_safe import load_yaml, yaml_problem
 
@@ -123,7 +125,7 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     hit = _cached(path, key)
     if hit is not None:
         return copy.deepcopy(hit)
-    text = path.read_text(encoding="utf-8")
+    text = read_config_text(path)
     try:
         raw = load_yaml(text)
     except yaml.YAMLError as e:
@@ -237,8 +239,7 @@ def load_config(data_dir: Path | None = None) -> dict[str, Any]:
     user_path = paths.config_path(data_dir)
     try:
         user_overrides = _read_yaml(user_path)
-    except (ConfigError, OSError, UnicodeDecodeError) as e:
-        # OSError: permissions/races; UnicodeDecodeError: binary corruption.
+    except (ConfigError, OSError) as e:  # OSError: permissions/races
         _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
         user_overrides = {}
     env_overrides = _env_overrides()
@@ -248,9 +249,37 @@ def load_config(data_dir: Path | None = None) -> dict[str, Any]:
     return merged
 
 
+def vault_layer(data_dir: Path | None = None, *, errors: list[str] | None = None) -> dict[str, Any]:
+    """Layers 2 and 3 without the packaged defaults: the vault's own file, its legacy spellings normalized, with
+    the ``SCOUT_USER_*`` overrides on top. What :mod:`scout.typed_config` checks against its schema, which holds
+    the defaults itself. An unreadable file reads as {}: its error's type goes on ``errors`` when given (never its
+    text, which can quote the file), else it warns as :func:`load_config` does."""
+    user_path = paths.config_path(data_dir)
+    try:
+        user_overrides = _read_yaml(user_path)
+    except (ConfigError, OSError) as e:
+        if errors is None:
+            _warn(f"ignoring unreadable {user_path.name}: {e} — running on packaged defaults")
+        else:
+            errors.append("not valid YAML" if isinstance(e, ConfigError) else type(e).__name__)
+        user_overrides = {}
+    return _deep_merge(_normalize_legacy_keys(user_overrides), _env_overrides())
+
+
+def stable_stat_key(path: Path) -> _StatKey | None:
+    """``path``'s stat key when it is safe to cache on (see the parse cache above), else None: the file is missing
+    or changed too recently for its key to be trusted."""
+    key = _stat_key(path)
+    if key is None or time.time_ns() - max(key[0], key[1]) <= _RACY_WINDOW_NS:
+        return None
+    return key
+
+
 def config_load_problem(data_dir: Path | None = None) -> str | None:
     """Why the vault's scout-config.yaml doesn't load, or None when it does (or isn't there).
 
+    A file that loads but isn't valid UTF-8 is None here, as :func:`load_config` uses it;
+    ``scout.kb.privacy.privacy_config_problem`` reports it, since commits need all of it.
     The cause and line only, never the file's text: this reaches the doctor and
     run-health pushes, and YAML errors can quote what they choked on.
     """
@@ -259,10 +288,10 @@ def config_load_problem(data_dir: Path | None = None) -> str | None:
     if _cached(path, key) is not None:
         return None  # only a file that loaded as a mapping, or was empty, is in the parse cache
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_config_text(path)
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as e:
+    except OSError as e:
         return type(e).__name__
     try:
         data = load_yaml(text)
@@ -280,7 +309,7 @@ def user_value(key: str, data_dir: Path | None = None) -> Any:
     For telling a person what they wrote, which the merge can hide."""
     try:
         return _read_yaml(paths.config_path(data_dir)).get(key)
-    except (ConfigError, OSError, UnicodeDecodeError):
+    except (ConfigError, OSError):
         return None
 
 

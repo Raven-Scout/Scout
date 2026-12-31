@@ -1,0 +1,127 @@
+name: agnes-plugin
+
+# Keeps the `agnes-plugin` branch in step with `stable`: Scout's plugin for Agnes, built as a folder an Agnes
+# admin can register (.github/scripts/build-agnes-plugin.sh says what is in it; plugin/README.md, "Briefings
+# written by Agnes", how to register it). It is built here because the engine in it is one file with its
+# Python packages, which doesn't belong in the source.
+#
+# Every push to `stable` (a release) adds one commit to `agnes-plugin`; the branch is never force-pushed, so a
+# commit an admin pinned stays there. Run it by hand (workflow_dispatch) to create the branch or to catch up
+# after a failure. Never commit to `agnes-plugin` directly: the next release replaces everything in it.
+
+on:
+  push:
+    branches: [stable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# With this named, GitHub runs each step with pipefail; without it, only with -e.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: agnes-plugin
+  cancel-in-progress: false
+
+jobs:
+  # Runs code downloaded from PyPI (pinned by hash), so it gets no token that can write.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: stable  # for a manual run too
+          persist-credentials: false
+      - name: Build the plugin
+        id: build
+        run: |
+          if [ ! -d plugin/agnes ]; then
+            echo "stable has no plugin/agnes yet: nothing to publish"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          .github/scripts/build-agnes-plugin.sh "$RUNNER_TEMP/agnes-plugin"
+          # A tar file: upload-artifact drops the executable bit.
+          tar -cf "$RUNNER_TEMP/agnes-plugin.tar" -C "$RUNNER_TEMP" agnes-plugin
+          echo "built=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.built == 'true'
+        with:
+          name: agnes-plugin
+          path: ${{ runner.temp }}/agnes-plugin.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: needs.build.outputs.built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write  # push the `agnes-plugin` branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: stable
+          persist-credentials: true  # the push below uses this job's token
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agnes-plugin
+          path: ${{ runner.temp }}/download
+      # What the build made is not trusted here: this job has the token, and checkout keeps it in a file in
+      # $RUNNER_TEMP. So the build gets a folder of its own, and nothing but plain files is published.
+      - name: Unpack
+        run: |
+          mkdir "$RUNNER_TEMP/build"
+          tar -xf "$RUNNER_TEMP/download/agnes-plugin.tar" -C "$RUNNER_TEMP/build"
+          if [ -L "$RUNNER_TEMP/build/agnes-plugin" ] || [ ! -d "$RUNNER_TEMP/build/agnes-plugin" ]; then
+            echo "::error::the build has no folder agnes-plugin"
+            exit 1
+          fi
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          plugin="$RUNNER_TEMP/build/agnes-plugin"
+          parent=()
+          if git ls-remote --exit-code --heads origin agnes-plugin >/dev/null; then
+            git fetch --no-tags --depth=1 origin agnes-plugin
+            parent=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          # An index of its own: the commit holds the built folder and nothing of this checkout.
+          export GIT_INDEX_FILE="$RUNNER_TEMP/agnes-plugin.index"
+          rm -f "$GIT_INDEX_FILE"
+          git --work-tree="$plugin" add --all --force .
+          if git ls-files --stage | grep -Ev '^100(644|755) '; then
+            echo "::error::the build holds something that isn't a plain file"
+            exit 1
+          fi
+          tree="$(git write-tree)"
+          unset GIT_INDEX_FILE
+          # An old run started again, or a release since this build: that release has a run of its own.
+          built_from="$(cat "$plugin/BUILT_FROM")"
+          stable="$(git rev-parse HEAD)"
+          if [ "$built_from" != "$stable" ]; then
+            echo "this build is from $built_from and stable is at $stable: nothing to publish"
+            exit 0
+          fi
+          if [ "${#parent[@]}" -gt 0 ] && [ "$(git rev-parse "FETCH_HEAD^{tree}")" = "$tree" ]; then
+            echo "agnes-plugin already holds this build"
+            exit 0
+          fi
+          version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
+            "$plugin/.claude-plugin/plugin.json")"
+          new="$({
+            echo "agnes-plugin: v$version from stable $built_from"
+            echo
+            echo "Built by .github/workflows/agnes-plugin.yml. Change stable, not this branch."
+          } | git commit-tree "$tree" ${parent[@]+"${parent[@]}"})"
+          git push origin "$new:refs/heads/agnes-plugin"
+          echo "agnes-plugin -> $new" >> "$GITHUB_STEP_SUMMARY"
+          git show -s --format=%B "$new" >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,11 @@
 schema_version: 1
 
-# Paths that never leave the laptop. Gitignore-style globs, vault-relative.
+# How an entry reads. A list that keeps files in (local_only, a private default, visibility_forced_private,
+# shared_files, a ceiling that lowers): `a/b`, `a/b/` and `*/b` take in the file or folder they name and everything
+# under it. `a/b/*` is one level, `a/b/**` every level. A list that lets files out (sync_allow, a normal default,
+# a scope) matches only what it spells: write `a/b/**` for a folder.
+
+# Paths that never leave the laptop. Vault-relative entries, read as above.
 local_only:
   always:            # machine plumbing; the overlay can't remove these
     - ".scout-logs/**"

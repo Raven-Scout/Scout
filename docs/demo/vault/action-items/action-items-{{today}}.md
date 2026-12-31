@@ -17,7 +17,7 @@
 
 - [ ] [#OVRD] **Send the vendor survey answers** — due {{d-14}}; still want this? · → [[projects/billing-cleanup/billing-cleanup]]
 - [ ] [#LCHK] **Finish the launch checklist item** — the rollout notes are the last open step · → [[projects/widgets/widgets]]
-  - Refs: PROJ-1207
+  - Refs: PROJ-1201
 - [ ] [#RUNB] **Update the gateway runbook** — add the new rate-limit alert to the on-call steps · → [[projects/api-gateway/api-gateway]]
 - [ ] [#INVX] **Check the invoice export numbers** — compare last month's totals before the cleanup cutover · → [[projects/billing-cleanup/billing-cleanup]]
   - Refs: DESK-88
@@ -38,13 +38,16 @@
 
 ## 📅 Meetings
 
-- Platform sync — 15:00 UTC (Priya, Sam)
+| Time | Meeting | Prep | Status |
+|------|---------|------|--------|
+| 09:30 | Widgets standup | [[widgets-standup/{{today}}]] | upcoming |
+| 15:00 | Platform sync | [[platform-sync/{{today}}]] | upcoming |
 
 ## ✅ Recently Completed
 
-- [x] [#ALRT] **Tune the noisy cache alert** — done {{d-1}}; quiet since the threshold change
-- [x] [#KICK] **Run the widgets launch kickoff** — done {{d-4}}
+- [x] [#ALRT] **Tune the noisy cache alert** — done {{d-1}}; quiet since the threshold change · → [[projects/api-gateway/api-gateway]]
+- [x] [#KICK] **Run the widgets launch kickoff** — done {{wd-2}} · → [[widgets-kickoff/{{wd-2}}]]
 
 ## 🪵 Run notes & connector availability
 
-- **{{today}} 08:00 UTC** (morning briefing) — 1 new / 1 completed / 12 carried forward. Connectors: Slack, Linear, Calendar, GitHub.
+- **{{today}} 08:00 UTC** (morning briefing) — 0 new / 0 completed / 15 carried forward. Connectors: Slack, Linear, Calendar, GitHub.

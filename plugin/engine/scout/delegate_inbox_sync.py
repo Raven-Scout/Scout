@@ -110,7 +110,9 @@ def _uncommitted(vault: Path, rels: list[str]) -> list[str]:
     """Which of ``rels`` differ from HEAD (new or changed)."""
     if not rels:
         return []
-    out = git(vault, "status", "--porcelain", "--untracked-files=all", "--", *rels, check=False).stdout
+    out = git(
+        vault, "status", "--porcelain", "--ignore-submodules=dirty", "--untracked-files=all", "--", *rels, check=False
+    ).stdout
     changed = {line[3:].strip() for line in out.splitlines() if len(line) > 3}
     return [r for r in rels if r in changed]
 
@@ -343,7 +345,15 @@ def mark_started(vault: Path) -> None:
 
 # ----- what health and the doctor show --------------------------------------------------------
 
-WAITING = (None, "held", "limited", "dirty", "no_mirror", "not_taken")  # taken, not settled: for the owner or a retry
+WAITING = (
+    None,
+    "held",
+    "limited",
+    "dirty",
+    "busy",
+    "no_mirror",
+    "not_taken",
+)  # taken, not settled: for the owner or a retry
 
 
 def summary(vault: Path, *, now: dt.datetime | None = None) -> dict[str, dict[str, Any]]:

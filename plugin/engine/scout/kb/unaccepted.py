@@ -25,6 +25,7 @@ from scout.kb.privacy import (
     label_file,
     load_frontmatter_yaml,
     load_policy,
+    protective_fields,
     visible_to,
 )
 from scout.kb.wikilinks import frontmatter_head_info, norm_target, path_keys_for_md, split_target
@@ -113,19 +114,24 @@ def unaccepted_keys(vault: Path, reader: str, policy: Policy | None = None) -> f
     return frozenset(keys)
 
 
+_NAMING = ("name", "title", "aka", "aliases")
+
+
 def _declared_names(text: str) -> list[str]:
     """The names a note's frontmatter declares, as YAML reads them: a wrapped or escaped title comes out whole, which
-    :func:`~scout.kb.wikilinks.frontmatter_head_info`, reading line by line, can't do. Empty when it doesn't parse."""
+    :func:`~scout.kb.wikilinks.frontmatter_head_info`, reading line by line, can't do. From a header that doesn't
+    load, the ones it can still be read for (:func:`~scout.kb.privacy.protective_fields`)."""
     block = classifier_block(text)
     try:
-        fm = load_frontmatter_yaml("\n".join(block)) if block else None
+        fm = load_frontmatter_yaml("\n".join(block)) if block is not None else protective_fields(text, _NAMING)
     except yaml.YAMLError:
-        return []
+        fm = protective_fields(text, _NAMING)
     if not isinstance(fm, dict):
         return []
-    values = [fm.get(key) for key in ("name", "title", "aka", "aliases")]
+    values = [fm.get(key) for key in _NAMING]
     flat = [v for value in values for v in (value if isinstance(value, list) else [value])]
-    return [str(v) for v in flat if v is not None]
+    # A list or map is no name, and one built of aliases can be huge written out.
+    return [str(v) for v in flat if v is not None and not isinstance(v, (list, dict, set, tuple))]
 
 
 def names_one(target: str, keys: Collection[str]) -> bool:
