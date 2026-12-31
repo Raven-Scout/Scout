@@ -48,3 +48,18 @@ def test_a_failure_never_reaches_the_tick(tmp_path, monkeypatch, events):
 
     st._count_usage(log_dir=tmp_path, now=NOW, spawn=broken)
     assert events == ["telemetry.spawn_failed"]
+
+
+def test_the_send_is_a_detached_scoutctl_outside_the_vault(monkeypatch):
+    seen: dict = {}
+
+    class Proc:
+        pid = 42
+
+        def __init__(self, argv, **kw):
+            seen.update(kw, argv=argv)
+
+    monkeypatch.setattr(st.subprocess, "Popen", Proc)
+    assert st._spawn_usage_count() == 42
+    assert seen["argv"][-3:] == ["scout", "telemetry", "send"] and seen["start_new_session"] is True
+    assert seen["cwd"] == str(st.Path.home())

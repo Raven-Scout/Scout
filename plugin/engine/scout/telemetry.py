@@ -217,7 +217,7 @@ def report(
     *,
     path: Path | None = None,
     env: Mapping[str, str] | None = None,
-    opts_out: Callable[[], bool] = shell_opts_out,
+    opts_out: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """``scoutctl telemetry status --json``: what the Mac app's switch and its one question show. Sends nothing.
 
@@ -229,7 +229,7 @@ def report(
     return {
         "schema_version": REPORT_SCHEMA,
         "enabled": state.enabled,
-        "may_ask": not has_answer and not blocked(env) and not opts_out(),
+        "may_ask": not has_answer and not blocked(env) and not (opts_out or shell_opts_out)(),
         "last_sent": state.last_sent.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if state.last_sent else None,
         "message": json.dumps(message(state.install_id or NO_ID), indent=2),
         "url": URL,
