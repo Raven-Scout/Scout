@@ -1739,6 +1739,26 @@ def _in_a_run() -> bool:
     return is_scheduled(os.environ)
 
 
+def _check_cut_off_run(*, vault: Path, log_dir: Path) -> None:
+    """Give a run that was cut off the integrity check it never got (:mod:`scout.sandbox.run_check`), before anything
+    is started. Outside a run only, as the other owner steps. Never raises."""
+    if _in_a_run():
+        return
+    try:
+        from scout.sandbox import run_check
+
+        found = run_check.settle(vault)
+        if found is not None:
+            _emit_event(log_dir, kind="run.integrity_checked", source="cli:schedule_tick", payload=found)
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="run.integrity_check_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 def _spawn_inbox_sync(vault: Path, log_dir: Path) -> int:
     """Start ``scoutctl inbox sync`` detached. ``SCOUT_MODE`` and ``SCOUT_READER`` are both removed: the sync is
     the owner's (apply refuses a run's reader by design), and it holds the session lock only briefly."""
@@ -2010,6 +2030,8 @@ def _do_tick(
     started_at: float,
     gap: AsleepGap | None = None,
 ) -> Event:
+    # Before anything that may commit or start a run: what a cut-off run left in git.
+    _check_cut_off_run(vault=vault, log_dir=log_dir)
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
