@@ -579,20 +579,21 @@ def _run_log(vault: Path, row: OutcomeRow) -> Path | None:
 
 
 def with_log_reset(rows: list[OutcomeRow], vault: Path) -> list[OutcomeRow]:
-    """Fill the newest failure's missing usage-limit reset from its log (#445).
+    """Fill each agent runtime's newest failure's missing usage-limit reset from its log (#445).
 
     Runners before #407 recorded no ``resets_at``; their logs still name it. The
     reset is read against the run's own end, so a bare "resets 2pm" is that run's 2pm.
     """
-    failed = _trailing_failures(rows)
-    newest = failed[-1] if failed else None
-    if newest is None or newest.failure_class != "rate_limited" or newest.resets_at is not None:
-        return rows
-    log = _run_log(vault, newest)
-    reset = reset_from_log(log, now=newest.finished_at) if log else None
-    if reset is None:
-        return rows
-    return [replace(r, resets_at=reset) if r is newest else r for r in rows]
+    filled: dict[int, OutcomeRow] = {}
+    for runtime in {row_runtime(r) for r in rows}:
+        failed = _runtime_failures(rows, runtime)
+        newest = failed[-1] if failed else None
+        if newest is None or newest.failure_class != "rate_limited" or newest.resets_at is not None:
+            continue
+        log = _run_log(vault, newest)
+        if (reset := reset_from_log(log, now=newest.finished_at) if log else None) is not None:
+            filled[id(newest)] = replace(newest, resets_at=reset)
+    return [filled.get(id(r), r) for r in rows]
 
 
 def _log_auth_finding(vault: Path) -> Finding | None:
@@ -645,6 +646,20 @@ def _trailing_failures(rows: list[OutcomeRow]) -> list[OutcomeRow]:
     return failed[::-1]
 
 
+# A row that names no runtime is from a runner that only knew Claude Code (budget_check.row_runtime).
+CLAUDE_RUNTIME = "claude-code"
+
+
+def row_runtime(row: OutcomeRow) -> str:
+    """The agent runtime a run used."""
+    return row.agent_runtime or CLAUDE_RUNTIME
+
+
+def _runtime_failures(rows: list[OutcomeRow], runtime: str) -> list[OutcomeRow]:
+    """:func:`_trailing_failures` of the runs on ``runtime`` alone."""
+    return _trailing_failures([r for r in rows if row_runtime(r) == runtime])
+
+
 def signs_in_to_claude(row: OutcomeRow) -> bool:
     """Whether the run signed in to Claude, so how it ended says something about that login. A row that names no
     runtime is from a runner that only knew Claude Code."""
@@ -688,25 +703,75 @@ def _login_failures(rows: list[OutcomeRow], *, vault: Path) -> list[OutcomeRow]:
 
 @dataclass(frozen=True)
 class UsagePause:
-    """A Claude usage limit in force: the newest failure named a reset still ahead (#424)."""
+    """A usage limit in force: the runtime's newest failure named a reset still ahead (#424)."""
 
     began: datetime  # the first run of the trailing streak that failed on the limit
     lifts: datetime
     failed_runs: int  # trailing runs that failed on the limit
 
 
-def usage_pause(rows: list[OutcomeRow], *, now: datetime) -> UsagePause | None:
-    """The usage-limit pause in force at ``now``, or None.
+def usage_pause(rows: list[OutcomeRow], *, now: datetime, runtime: str = CLAUDE_RUNTIME) -> UsagePause | None:
+    """The pause a usage limit puts on the runs of ``runtime`` at ``now``, or None.
+
+    A limit belongs to one provider, so only that runtime's runs are read, as the budget check does
+    (``budget_check.decide``): a run on another one neither ends the pause nor is held by it.
 
     Every earlier run that failed on the limit (a reset not yet parsed, #424) is
     part of the same pause; a different failure before them is not.
     """
-    failed = _trailing_failures(rows)
+    failed = _runtime_failures(rows, runtime)
     newest = failed[-1] if failed else None
     if newest is None or newest.failure_class != "rate_limited" or not newest.resets_at or newest.resets_at <= now:
         return None
     on_limit = list(takewhile(lambda r: r.failure_class == "rate_limited", reversed(failed)))
     return UsagePause(began=on_limit[-1].finished_at, lifts=newest.resets_at, failed_runs=len(on_limit))
+
+
+def _paused_failures(rows: list[OutcomeRow], *, now: datetime) -> list[OutcomeRow]:
+    """The failed Claude runs behind a Claude usage limit still in force, oldest first; else []. ``runs.paused``
+    speaks for all of them, so no other finding counts them."""
+    return _runtime_failures(rows, CLAUDE_RUNTIME) if usage_pause(rows, now=now) else []
+
+
+def limit_owner(runtime: str) -> str:
+    """Whose usage limit it is, in words."""
+    from scout.agent_runtimes import registry
+
+    if runtime == CLAUDE_RUNTIME:
+        return "Claude"
+    try:
+        return registry.get(runtime).display_name
+    except KeyError:
+        return runtime
+
+
+def _pause_finding(pause: UsagePause, newest: OutcomeRow, *, rows: list[OutcomeRow], vault: Path) -> Finding:
+    """runs.paused for the limit ``newest`` failed on.
+
+    It lifts on its own, and the budget gate holds that runtime's slots until then (#424): one pause that says when,
+    however many slots failed on the limit first, rather than a red streak that sends anyone to the doctor.
+    """
+    runtime = row_runtime(newest)
+    owner = limit_owner(runtime)
+    others_ran = any(
+        row_runtime(r) != runtime and r.outcome not in SKIP_OUTCOMES and r.finished_at > pause.began for r in rows
+    )
+    on = f" on {owner}" if others_ran or runtime != CLAUDE_RUNTIME else ""
+    log = _run_log(vault, newest)
+    return Finding(
+        id=PAUSED_FINDING_ID,
+        severity="yellow",
+        since=_last_ok_at([r for r in rows if row_runtime(r) == runtime]),
+        summary=(
+            f"{owner} usage limit — runs{on} paused until {iso_z(pause.lifts)}. "
+            f"{the_last(pause.failed_runs, f'scheduled run{on}', f'scheduled runs{on}')} failed on the limit."
+        ),
+        fix="Nothing to fix: the first scheduled run after the reset picks up.",
+        source="ledger",
+        detail=failure_line(log, newest.failure_class) if log else None,
+        log=str(log) if log else None,
+        until=pause.lifts,
+    )
 
 
 def _window_text(row: OutcomeRow) -> str:
@@ -886,7 +951,9 @@ def open_failures_today(
         return r.slot in loaded[0]
 
     in_streak = {r.slot for r in _trailing_failures(rows)}
-    login = set(_login_failures(rows, vault=vault))
+    # auth.expired already reports a slot whose newest failure is the ended Claude login, and runs.paused one whose
+    # newest failure is in the paused streak.
+    said = set(_login_failures(rows, vault=vault)) | set(_paused_failures(rows, now=now))
     open_: dict[str, list[OutcomeRow]] = {}
     for r in sorted(rows, key=lambda r: r.finished_at):
         if r.outcome == "ok":
@@ -895,8 +962,7 @@ def open_failures_today(
                 del open_[slot]
         elif r.outcome == "failed" and r.finished_at >= day_start and r.slot not in in_streak:
             open_.setdefault(r.slot, []).append(r)
-    # auth.expired already reports a slot whose newest failure is the ended Claude login.
-    found = [OpenFailure(first=f[0], newest=f[-1]) for f in open_.values() if f[-1] not in login]
+    found = [OpenFailure(first=f[0], newest=f[-1]) for f in open_.values() if f[-1] not in said]
     return sorted(found, key=lambda o: o.newest.finished_at), zone
 
 
@@ -1012,8 +1078,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     # The Claude login is judged by the runs that sign in to it: a run on another agent runtime that worked, or that
     # failed for a reason of its own, says nothing about it. What the other runs did is reported beside it.
     login = _login_failures(rows, vault=vault)
-    in_login = set(login)
-    rest = [r for r in rows if r not in in_login]
+    # So is a Claude usage limit: it holds the runs on Claude until it lifts, whatever the others do meanwhile.
+    paused = _paused_failures(rows, now=now)
+    said = {*login, *paused}
+    rest = [r for r in rows if r not in said]
     if login:
         others_ran = any(r.outcome == "ok" and r.finished_at > login[0].finished_at for r in rest)
         findings.append(
@@ -1027,7 +1095,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
     last_ok = _last_ok_at(rows)
     failed = _trailing_failures(rest)
     streak = len(failed)
-    pause = usage_pause(rows, now=now)
+    if paused and (pause := usage_pause(rows, now=now)) is not None:
+        findings.append(_pause_finding(pause, paused[-1], rows=rows, vault=vault))
 
     if streak:
         newest = failed[-1]
@@ -1038,26 +1107,14 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             # Another runtime's run that printed Claude's rejected-login line (run_failure._judge_other_runtime).
             if not login:
                 findings.append(_auth_finding(failed, last_ok=last_ok, vault=vault, lead="Scout can't run"))
-        elif pause is not None:
-            # It lifts on its own, and the budget gate holds every slot until then
-            # (#424): one pause that says when, however many slots failed on the
-            # limit first, rather than a red streak that sends anyone to the doctor.
-            findings.append(
-                Finding(
-                    id=PAUSED_FINDING_ID,
-                    severity="yellow",
-                    since=last_ok,
-                    summary=(
-                        f"Claude usage limit — runs paused until {iso_z(pause.lifts)}. "
-                        f"{the_last(pause.failed_runs, 'scheduled run')} failed on the limit."
-                    ),
-                    fix="Nothing to fix: the first scheduled run after the reset picks up.",
-                    source="ledger",
-                    detail=detail,
-                    log=log_path,
-                    until=pause.lifts,
-                )
-            )
+        elif other := usage_pause(rest, now=now, runtime=row_runtime(newest)):
+            # Another runtime's own limit, said while it is the newest thing to go wrong. One finding per id: beside
+            # a Claude pause it is a second sentence.
+            limit = _pause_finding(other, newest, rows=rows, vault=vault)
+            if paused:
+                findings[-1] = replace(findings[-1], summary=f"{findings[-1].summary} {limit.summary}")
+            else:
+                findings.append(limit)
         else:
             log_hint = f": .scout-logs/{newest.log}" if newest.log else ""
             # A streak of sign-in races, or of runs that never got a session (_SELF_CLEARING_FIX), only: nothing
@@ -3150,7 +3207,7 @@ def lane_findings(
     *,
     now: datetime,
     commits: list[tuple[datetime, str]] | None = None,
-    paused_since: datetime | None = None,
+    paused_since: Mapping[str, datetime] | None = None,
 ) -> list[Finding]:
     """Does each session type (lane) still produce commits? (port of session-lane-liveness.py)
 
@@ -3166,10 +3223,11 @@ def lane_findings(
     pushed. Both ids share one notifier key (``lane:<type>``), so a lane flapping
     between them is one outage.
 
-    ``paused_since`` is when a Claude usage limit that is still in force began
-    (:func:`usage_pause`). A lane that was inside its dark budget then has gone
-    quiet only because runs are paused, which ``runs.paused`` already says, so it
-    is not reported (#424). A lane that was already dark is.
+    ``paused_since`` maps each slot a usage limit still holds to when that limit
+    began (:func:`_paused_slots`). A lane whose slots are all held, and that was
+    inside its dark budget then, has gone quiet only because its runs are paused,
+    which ``runs.paused`` already says, so it is not reported (#424). A lane that
+    was already dark is, and so is one with a slot that could still run.
     """
     if schedule is None:
         return []
@@ -3230,8 +3288,9 @@ def lane_findings(
             continue  # OK, or DEGRADED (inside the dark budget): not worth a finding
         if commit_age is None and (observed is None or observed < dark):
             continue  # NO DATA YET: not observed for the lane's whole dark budget
-        if paused_since is not None and commit_dt is not None and (paused_since - commit_dt).days < dark:
-            continue  # inside its budget when the usage limit paused runs
+        if paused_since and commit_dt is not None and all(k in paused_since for k in slots):
+            if (min(paused_since[k] for k in slots) - commit_dt).days < dark:
+                continue  # inside its budget when the usage limit paused its runs
         silent = fire_age is not None and fire_age < RECENT_FIRE_DAYS
         summary = (
             f"{lane} has produced no commits in {_days_text(commit_age)}"
@@ -3670,6 +3729,28 @@ def progress_findings(vault: Path, *, now: datetime, env: Mapping[str, str] | No
     ]
 
 
+def _paused_slots(
+    schedule: Schedule | None, rows: list[OutcomeRow], *, vault: Path, now: datetime
+) -> dict[str, datetime]:
+    """Each scheduled slot whose agent runtime a usage limit holds now, with when that pause began. A slot whose
+    runtime can't be told counts as Claude's, which is what its runner falls back to."""
+    from scout.agent_runtimes.resolve import default_runtime
+
+    began = {
+        runtime: pause.began
+        for runtime in {row_runtime(r) for r in rows}
+        if (pause := usage_pause(rows, now=now, runtime=runtime)) is not None
+    }
+    if schedule is None or not began:
+        return {}
+    try:
+        fallback = default_runtime(vault).runtime
+    except Exception:  # noqa: BLE001 - run health never breaks on a setting it can't read
+        fallback = CLAUDE_RUNTIME
+    runtimes = {key: slot.agent_runtime or fallback for key, slot in schedule.items()}
+    return {key: began[runtime] for key, runtime in runtimes.items() if runtime in began}
+
+
 def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = None) -> RunHealth:
     """``home`` locates the stored Claude token and the engine pointer (default: the real home)."""
     now = now or datetime.now(UTC)
@@ -3680,10 +3761,9 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     loaded = _load_schedule(vault)
     fires = read_last_fires(vault)
     sched, slots = _schedule_findings(vault, loaded, rows, fires, now=now)
-    pause = usage_pause(rows, now=now)
-    lanes = lane_findings(
-        vault, loaded[0] if loaded else None, rows, fires, now=now, paused_since=pause.began if pause else None
-    )
+    schedule = loaded[0] if loaded else None
+    held = _paused_slots(schedule, rows, vault=vault, now=now)
+    lanes = lane_findings(vault, schedule, rows, fires, now=now, paused_since=held)
     updates = update_findings(vault, read_updates(vault), now=now)
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
