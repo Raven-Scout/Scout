@@ -940,11 +940,12 @@ def search(
 _NO_FOLLOW = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
-def read_no_follow(root: Path, rel: str) -> bytes:
+def read_no_follow(root: Path, rel: str, *, links: bool = False) -> bytes:
     """The bytes of ``rel`` (vault-relative, as :func:`normalize_rel` gives it), opened one name at a time from
     ``root`` without following a symlink, and read only if it is a regular file with one link. A file or folder
     swapped for a symlink, or a hard link, since the path was checked raises :class:`OSError` instead of being read:
-    the label is the path's, so what is read must be the path's own file."""
+    the label is the path's, so what is read must be the path's own file. ``links`` allows a hard link: a delegate's
+    view links its unchanged files from the last one."""
     fd = os.open(root, _NO_FOLLOW | getattr(os, "O_DIRECTORY", 0))
     try:
         parts = rel.split("/")
@@ -957,7 +958,7 @@ def read_no_follow(root: Path, rel: str) -> bytes:
         os.close(fd)
     try:
         st = os.fstat(f)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        if not stat.S_ISREG(st.st_mode) or (st.st_nlink != 1 and not links):
             raise OSError(0, "a hard link or a file that isn't a regular one")
         chunks = []
         while chunk := os.read(f, 1 << 16):
@@ -976,6 +977,8 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
     ``Denied`` for a path under ``.git/``, a missing or unreadable file and a
     hidden one alike, so a denial never tells it which (#550 §4.1).
     """
+    from scout.delegate_view import is_view
+
     if not reads_any(reader):
         raise Denied(reader)
     full = reader in FULL_READERS
@@ -994,7 +997,7 @@ def read_file(vault: Path, reader: str, path: str) -> tuple[Label, bytes]:
             raise Denied(reader)
         raise UsageError(f"no such file: {rel}")
     try:
-        data = read_no_follow(root, rel)
+        data = read_no_follow(root, rel, links=is_view(root))
     except OSError as e:
         if not full:
             raise Denied(reader) from e
