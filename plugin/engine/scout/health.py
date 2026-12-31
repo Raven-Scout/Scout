@@ -1000,7 +1000,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
             # what it is rather than sending anyone to the doctor.
             races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
-            red_at = RECURRING_FAILURE_THRESHOLD if races else 2
+            # Only usage limits, and the newest has lifted: the gate is open and the next run may pass, so yellow too
+            # until as many runs were lost.
+            lifted = newest.resets_at is not None and all(r.failure_class == "rate_limited" for r in failed)
+            red_at = RECURRING_FAILURE_THRESHOLD if races or lifted else 2
             findings.append(
                 Finding(
                     id="runs.failing",
