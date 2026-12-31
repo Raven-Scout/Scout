@@ -117,7 +117,7 @@ existing install as-is and never modifies an install it didn't create. You can [
 | **Claude Code** | Installed and signed in. Each run is a headless `claude -p` session under your login. The Mac app helps you install it; the terminal install needs it there already. |
 | **A paid Claude plan** | Max is recommended: a weekday is about eight scheduled runs, plus a few extra when your budget allows. Two limits keep usage in check: one on what Scout spends in any five hours, and one on each run. |
 | **The Mac app** | macOS 15.7 or later. |
-| **The engine** | macOS or Linux (the terminal install), with `git`. There's no Windows support. |
+| **The engine** | macOS or Linux (the terminal install), with `git`. There's no Windows version; it can run in [WSL 2](docs/windows-wsl.md), which nobody has tried yet. |
 | **Your tools** | Connected to Claude, for example at [claude.ai/settings/connectors](https://claude.ai/settings/connectors). Any subset works. GitHub is read through its own [`gh`](https://cli.github.com) command, signed in. |
 
 ### See what it finds before you install
@@ -472,7 +472,8 @@ today's list, your notes and Scout's health, settings, and updates with one clic
 <summary><b>What about Linux and Windows?</b></summary>
 
 The app is macOS only (15.7 or later). The engine runs on Linux through the terminal install, scheduled with cron. On
-Linux, scheduled runs aren't sandboxed by default, and Lab experiments don't run. There's no Windows support.
+Linux, scheduled runs aren't sandboxed by default, and Lab experiments don't run. There's no Windows version. The
+engine can run in Windows' own Linux, [WSL 2](docs/windows-wsl.md), but nobody has tried that yet.
 </details>
 
 <details>
