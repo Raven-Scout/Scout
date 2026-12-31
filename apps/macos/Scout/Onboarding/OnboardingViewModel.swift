@@ -95,6 +95,7 @@ final class OnboardingViewModel: ObservableObject {
     @Published private(set) var didStart = false
 
     private var started = false
+    private var finishing = false
     private var pollGeneration = 0
     private var signInPollGeneration = 0
     /// "Connect your tools" opened the browser; the next time Scout comes to the front, look again.
@@ -145,6 +146,10 @@ final class OnboardingViewModel: ObservableObject {
         runner: runner, environment: [:],
         scoutctl: { [weak self] in self?.engineScoutctl },
         claudePath: { [weak self] in self?.claudePath?.path })
+
+    /// The optional weekly usage count, offered once on the Ready step. Off unless the owner turns it on there.
+    private(set) lazy var usageCount = UsageCountService(
+        runner: runner, environment: [:], scoutctl: { [weak self] in self?.engineScoutctl })
 
     /// The engine this onboarding drives: an external engine's own scoutctl,
     /// else the managed venv for the bundled version, else whatever the
@@ -455,7 +460,16 @@ final class OnboardingViewModel: ObservableObject {
         step = prev
     }
 
-    func finish() { onFinished() }
+    /// Left untouched, the usage count's switch is a no. It's stored before the app opens, so Today doesn't ask again.
+    func finish() {
+        guard usageCount.status?.mayAsk == true else { return onFinished() }
+        guard !finishing else { return }
+        finishing = true
+        Task {
+            await usageCount.set(false)
+            onFinished()
+        }
+    }
 
     static let changeVaultHint = "To use a different folder, choose Change… beside the Scout folder (it goes back to the first step, where you pick the folder)."
 

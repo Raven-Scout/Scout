@@ -192,9 +192,10 @@ Claude. If you run
 ### The optional usage count
 
 Scout is an open-source project, and we can't see who uses it. If you'd like to help, Scout can tell us once
-a week that this copy is in use. **It is off unless you turn it on.** The installer's setup asks once,
-at a terminal, and the answer is no unless you type yes. An upgrade never asks, and an install without
-questions leaves it off.
+a week that this copy is in use. **It is off unless you turn it on.** You are asked once: by the
+installer's setup at a terminal, or by the Mac app, on the last step of its setup or, if you set Scout up
+before, on its Today page. The answer is no unless you say yes, and Scout remembers it. An upgrade never
+turns it on, and an install without questions leaves it off.
 
 This is the whole message:
 
@@ -218,12 +219,13 @@ This is the whole message:
   two settings that tell the service to keep no profile for the ID and to look up no location.
 
 It never includes your name, your email, your notes, which tools you connect, what Scout did or how
-often it ran. To see it on your own computer, run `scoutctl telemetry status`, which sends nothing.
+often it ran. To see it on your own computer, run `scoutctl telemetry status`, or open "See exactly what
+is sent" under the switch in the Mac app. Neither sends anything.
 
-- **Turn it on:** `scoutctl telemetry on`
-- **Turn it off:** `scoutctl telemetry off`, which also deletes the ID. Turning it on again makes a
-  new one.
-- **`DO_NOT_TRACK=1`:** where it is set, setup doesn't ask. While your shell's startup files (such as
+- **Turn it on:** `scoutctl telemetry on`, or the switch in the Mac app's Settings, under General.
+- **Turn it off:** `scoutctl telemetry off`, or the same switch, which also deletes the ID. Turning it on
+  again makes a new one.
+- **`DO_NOT_TRACK=1`:** where it is set, neither setup nor the app asks. While your shell's startup files (such as
   `~/.zshrc`) export it, Scout doesn't send.
 
 The message goes to [PostHog](https://posthog.com/privacy), the service that counts this website's

@@ -8851,12 +8851,17 @@ app.add_typer(telemetry_app, name="telemetry")
 
 
 @telemetry_app.command("status")
-def telemetry_status() -> None:
+def telemetry_status(
+    as_json: bool = typer.Option(False, "--json", help="Print it as JSON (the Mac app reads this)."),
+) -> None:
     """Say whether the count is on, and print the exact message it sends. Sends nothing."""
     import json as _json
 
     from scout import telemetry
 
+    if as_json:
+        typer.echo(_json.dumps(telemetry.report(), indent=2))
+        return
     state = telemetry.load()
     if not state.enabled:
         typer.echo("The usage count is off: Scout sends the project nothing. This is what it would send once a week,")
@@ -8867,7 +8872,7 @@ def telemetry_status() -> None:
     else:
         sent = state.last_sent.date().isoformat() if state.last_sent else "never"
         typer.echo(f"The usage count is on. Last sent: {sent}. The whole message, sent once a week:")
-    typer.echo(_json.dumps(telemetry.message(state.install_id or "00000000-0000-0000-0000-000000000000"), indent=2))
+    typer.echo(_json.dumps(telemetry.message(state.install_id or telemetry.NO_ID), indent=2))
     typer.echo(f"To: {telemetry.URL}")
 
 
@@ -8895,7 +8900,7 @@ def telemetry_off() -> None:
     from scout import telemetry
 
     was = telemetry.turn_off()
-    typer.echo("The usage count is off, and its random ID is deleted." if was else "The usage count was already off.")
+    typer.echo("The usage count is off, and its random ID is deleted." if was else "The usage count is off.")
 
 
 @telemetry_app.command("send", hidden=True)

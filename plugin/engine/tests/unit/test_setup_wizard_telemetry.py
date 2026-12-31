@@ -13,6 +13,7 @@ from tests.unit.test_setup_wizard import Scripted, _deps, _opts
 from tests.unit.test_setup_wizard_auto_update import ANSWERS
 
 ON = ["telemetry", "on"]
+OFF = ["telemetry", "off"]
 
 
 def _setup(tmp_path, answers, *, may_ask=True, opts=None, **kw):
@@ -27,11 +28,12 @@ def test_asked_on_a_fresh_install_and_no_is_the_default(tmp_path, answer, on):
     p, calls = _setup(tmp_path, [*ANSWERS, "", answer, "n"])
     assert telemetry.QUESTION in p.said and telemetry.EXPLAIN in p.said
     assert (ON in calls) is on
+    assert (OFF in calls) is not on  # stored, so the Mac app does not ask again
 
 
 def test_ctrl_d_at_the_question_leaves_it_off(tmp_path):
     _p, calls = _setup(tmp_path, [*ANSWERS, ""])
-    assert ON not in calls
+    assert ON not in calls and OFF not in calls
 
 
 def test_not_asked_when_already_on_or_blocked(tmp_path):

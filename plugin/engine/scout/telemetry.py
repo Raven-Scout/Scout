@@ -12,8 +12,9 @@ Keep the three in step: ``tests/unit/test_telemetry.py`` fails when a field is a
 
 **Who can turn it on.** The choice is an owner store, ``~/.local/state/scout/scout-telemetry.json``
 (``kb.hook_paths.TELEMETRY_NAME``), outside the vault: a scheduled run can't write it, and a vault that is shared or
-synced to another computer carries neither the choice nor the ID. Setup asks once, at a terminal, and the default is
-no. ``--yes``, an upgrade and a missing or damaged file all mean off.
+synced to another computer carries neither the choice nor the ID. The owner is asked once: by ``scoutctl setup`` at a
+terminal, or by the Mac app (its setup's last step, else the Today page), and the default is no. Any answer is stored,
+so neither asks again (:func:`answered`). ``--yes``, an upgrade and a missing or damaged file all mean off.
 
 **When it sends.** The schedule tick asks :func:`due` when it has no slot to fire, and starts :func:`send` in a process
 of its own. A send that fails is tried again a day later, without a word: counting never holds up or fails a run.
@@ -43,6 +44,7 @@ from scout import __version__, safe_write
 from scout.kb.hook_paths import TELEMETRY_NAME, account_home
 
 SCHEMA = 1
+REPORT_SCHEMA = 1  # `scoutctl telemetry status --json`, which the Mac app reads
 URL = "https://us.i.posthog.com/i/v0/e/"
 # PostHog's public project key: it can only add events, and the website publishes the same one.
 KEY = "phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj"
@@ -51,6 +53,7 @@ EVERY = _dt.timedelta(days=7)
 RETRY = _dt.timedelta(days=1)
 TIMEOUT_S = 5
 SHELL_TIMEOUT_S = 15
+NO_ID = "00000000-0000-0000-0000-000000000000"  # shown while the count is off
 _SHELL_MARK = "scout-usage-count-env"
 
 QUESTION = "Share a small weekly count, so the project knows Scout is being used?"
@@ -103,6 +106,15 @@ def load(path: Path | None = None) -> State:
     return State(True, install_id, _time(data.get("last_sent")), _time(data.get("last_try")))
 
 
+def answered(path: Path | None = None) -> bool:
+    """Whether the owner has said yes or no. A missing or unreadable file is no answer, so they may be asked."""
+    try:
+        data = json.loads((path or store_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("schema") == SCHEMA and isinstance(data.get("enabled"), bool)
+
+
 def _save(state: State, path: Path) -> None:
     data: dict[str, Any] = {"schema": SCHEMA, "enabled": state.enabled}
     if state.enabled:
@@ -150,7 +162,8 @@ def shell_opts_out(shell: str | None = None, *, timeout: float = SHELL_TIMEOUT_S
 
     launchd and cron start the tick with an environment of their own, so a ``DO_NOT_TRACK=1`` in ``~/.zshrc`` never
     reaches it. The shell runs as a login and interactive one, which reads every startup file, and in a session of its
-    own that is killed afterwards. Only a send that is due gets here, so nobody who left the count off starts one.
+    own that is killed afterwards. Only a send that is due and the app's question (:func:`report`) get here, so nobody
+    who said no starts one.
     """
     shell = _owner_shell() if shell is None else shell
     if not shell:
@@ -197,6 +210,29 @@ def message(install_id: str) -> dict[str, Any]:
             "$process_person_profile": False,
             "$geoip_disable": True,
         },
+    }
+
+
+def report(
+    *,
+    path: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    opts_out: Callable[[], bool] = shell_opts_out,
+) -> dict[str, Any]:
+    """``scoutctl telemetry status --json``: what the Mac app's switch and its one question show. Sends nothing.
+
+    ``may_ask`` is true only while the owner has given no answer and hasn't set ``DO_NOT_TRACK``. The app never sees
+    what their shell exports, so their shell is asked, but only when nothing else already says not to ask.
+    """
+    state = load(path)
+    has_answer = answered(path)
+    return {
+        "schema_version": REPORT_SCHEMA,
+        "enabled": state.enabled,
+        "may_ask": not has_answer and not blocked(env) and not opts_out(),
+        "last_sent": state.last_sent.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if state.last_sent else None,
+        "message": json.dumps(message(state.install_id or NO_ID), indent=2),
+        "url": URL,
     }
 
 

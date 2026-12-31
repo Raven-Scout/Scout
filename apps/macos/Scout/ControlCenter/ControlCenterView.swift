@@ -72,6 +72,8 @@ struct ControlCenterView: View {
                     // It stays a banner: its button is offered nowhere else.
                     if !state.engineGatesTabs {
                         ClaudeSignInRenewalBanner(service: state.claudeSignIn) { state.requestClaudeSignIn(.token) }
+                        // Asked once, and only of an owner who hasn't answered in setup.
+                        UsageCountQuestionBanner(service: state.usageCount)
                     }
                 }
                 TodayNeedsYouSection()
