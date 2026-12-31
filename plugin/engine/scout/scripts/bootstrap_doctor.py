@@ -2139,7 +2139,9 @@ def run_doctor(
         errors.append(f"scout-config.yaml invalid: {problem}")
     else:
         cfg = yaml.safe_load(read_config_text(config_path)) or {}
-        plugin = cfg.get("plugin") or {}
+        plugin = cfg.get("plugin")
+        if not isinstance(plugin, dict):
+            plugin = {}
         if not plugin.get("version_at_last_setup"):
             errors.append("scout-config.yaml: plugin.version_at_last_setup missing")
         if not plugin.get("version_at_last_update"):

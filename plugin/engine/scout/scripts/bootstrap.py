@@ -1360,6 +1360,12 @@ def _stage_version_stamp(cfg: BootstrapConfig, *, is_upgrade: bool) -> None:
     config_path = cfg.vault / "scout-config.yaml"
     text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     existing = yaml.safe_load(text) or {}
+    # A blank section (`user:` with nothing under it) reads as None, which setdefault keeps.
+    for section in ("user", "connectors", "auto_update", "plugin"):
+        if section in existing and existing[section] is None:
+            existing[section] = {}
+    if "plugin" in existing and not isinstance(existing["plugin"], dict):
+        existing["plugin"] = {}  # only Scout's own version stamps go here
     existing.setdefault("user", {})
     existing["user"]["name"] = cfg.user_name
     existing["user"]["email"] = cfg.user_email

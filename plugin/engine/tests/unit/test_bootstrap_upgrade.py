@@ -16,6 +16,7 @@ from scout.scripts.bootstrap import (
     install,
     upgrade,
 )
+from scout.scripts.bootstrap_doctor import run_doctor
 
 
 def _config(vault: Path, *, plugin_root: Path) -> BootstrapConfig:
@@ -55,6 +56,23 @@ def test_upgrade_idempotent_after_install(tmp_path):
     new_cfg = yaml.safe_load(cfg_text)
     assert new_cfg["plugin"]["version_at_last_update"] == "0.4.1"
     assert new_cfg["plugin"]["version_at_last_setup"] == "0.4.0"  # unchanged
+
+
+@pytest.mark.parametrize(
+    ("section", "value"), [("user", None), ("connectors", None), ("plugin", None), ("plugin", "x"), ("plugin", [1])]
+)
+def test_upgrade_finishes_when_a_config_section_is_blank(tmp_path, section, value):
+    """`plugin:` with nothing under it reads as None; the version stamp, the last stage, crashed on it."""
+    plugin = Path(__file__).parent.parent.parent.parent
+    vault = tmp_path / "Scout"
+    install(_config(vault, plugin_root=plugin))
+    config = vault / "scout-config.yaml"
+    config.write_text(yaml.safe_dump({**yaml.safe_load(config.read_text()), section: value}))
+    run_doctor(vault=vault, check_jobs=False)  # crashed on a `plugin` that isn't a mapping
+    cfg = _config(vault, plugin_root=plugin)
+    cfg.plugin_version = "0.4.1"
+    upgrade(cfg)
+    assert yaml.safe_load(config.read_text())["plugin"]["version_at_last_update"] == "0.4.1"
 
 
 def test_upgrade_proposes_when_the_snapshot_was_changed_by_hand(tmp_path):
