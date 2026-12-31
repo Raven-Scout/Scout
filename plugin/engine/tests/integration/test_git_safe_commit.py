@@ -604,6 +604,19 @@ def test_a_scheduled_commit_to_a_shared_source_note(
     assert owner.returncode == 0, owner.stderr
 
 
+def test_a_stop_after_the_commit_landed_stages_nothing_and_names_it(repo: Path, helper: Path, path_env: str) -> None:
+    """The run broker stops a commit with SIGTERM. When git has moved HEAD by then, putting the old index entries
+    back would undo the commit in the owner's next one."""
+    _script(repo / ".git" / "hooks" / "post-commit", '#!/bin/sh\nkill -TERM $(ps -o ppid= -p "$PPID")\n')
+    head = _head(repo)
+    (repo / "a.md").write_text("a2\n", encoding="utf-8")
+    r = _run(helper, path_env, "run: a", "a.md")
+    assert r.returncode == 143, r.stderr
+    assert _head(repo) != head
+    assert _staged(repo) == set()
+    assert r.stdout.splitlines()[-1] == f"scout-commit {_head(repo)}"
+
+
 def test_scout_data_dir_overrides_the_installed_vault_path(tmp_path: Path, helper: Path, path_env: str) -> None:
     other = tmp_path / "elsewhere"
     other.mkdir()
