@@ -68,6 +68,8 @@ WITHHELD_TOOLS: tuple[str, ...] = (
     "PublishPlugin",
     "DesignSync",
     "RemoteTrigger",
+    "CronCreate",  # a kept job runs later, in the owner's own session
+    "EnterWorktree",  # a copy of the vault, whose notes the gates don't know
 )
 
 # The argv words live_run.py and kb/hook.py look for in a run's claude process (#595).

@@ -39,7 +39,7 @@ def test_the_hook_names_exactly_the_withheld_tools() -> None:
 def test_the_tools_a_run_works_with_are_not_withheld() -> None:
     kept = {
         "Bash", "Read", "Write", "Edit", "MultiEdit", "Grep", "Glob", "Task", "Agent", "WebFetch", "WebSearch",
-        "TodoWrite", "ToolSearch", "SendMessage", "PushNotification", "EnterWorktree", "ReportFindings",
+        "TodoWrite", "ToolSearch", "SendMessage", "PushNotification", "ReportFindings",
     }  # fmt: skip
     assert not kept & set(WITHHELD_TOOLS)
 
@@ -64,3 +64,26 @@ def test_an_owners_session_keeps_them(tmp_path: Path, env: dict[str, str]) -> No
     for cwd in (tmp_path, vault):
         res = _call("Skill", {**env, "SCOUT_DATA_DIR": str(vault)}, cwd)
         assert (res.returncode, res.stdout, res.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    ("tool_input", "env", "code"),
+    [
+        ({"prompt": "x", "isolation": "worktree"}, RUN, 2),
+        ({"prompt": "x", "isolation": "remote"}, {"SCOUT_READER": "headless"}, 2),
+        ({"prompt": "x", "isolation": "worktree"}, {}, 0),
+        ({"prompt": 'say {"isolation": "worktree"}'}, RUN, 0),
+        ({"prompt": "x"}, RUN, 0),
+    ],
+)
+def test_a_runs_subagent_never_works_in_a_copy_of_the_vault(tmp_path, tool_input, env, code) -> None:
+    entries = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    (entry,) = [e for e in entries if e["matcher"] == "Agent|Task"]
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("SCOUT_")}
+    for separators in ((",", ":"), (", ", ": ")):
+        payload = json.dumps({"tool_name": "Agent", "tool_input": tool_input}, separators=separators)
+        res = subprocess.run(
+            ["/bin/sh", "-c", entry["hooks"][0]["command"]],
+            env={**clean, **env}, input=payload, capture_output=True, text=True, timeout=30,
+        )  # fmt: skip
+        assert res.returncode == code, payload
