@@ -226,7 +226,7 @@
   "event": "scout_active_week",
   "distinct_id": "1f0c7c1e-5d0b-4c39-9a55-0d3f6a1b2c4d",
   "properties": {
-    "version": "0.18.41",
+    "version": "0.20.0",
     "$process_person_profile": false,
     "$geoip_disable": true
   }
@@ -250,7 +250,7 @@
   <p>The message goes to <a href="https://posthog.com/privacy">PostHog</a>, the service that counts this website's page
   views, on its servers in the <b>United States</b> (<code>us.i.posthog.com</code>). Like any web request, it arrives
   from your IP address. The project is set to discard that address before the event is stored. PostHog keeps the events
-  for <b>one year</b> and then deletes them.</p>
+  for <b>one year</b> and then deletes them in a monthly cleanup, so an event can stay up to about two months longer.</p>
   <p>The ID lets us see that the same copy was in use in more than one week, so data-protection law treats it as
   <b>pseudonymous</b> personal data. Our reason for handling it is your consent, which you can take back at any time by
   turning the count off. To have past counts deleted, send us the ID that <code>scoutctl telemetry status</code> shows
