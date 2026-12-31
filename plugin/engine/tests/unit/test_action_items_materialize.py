@@ -339,3 +339,22 @@ def test_a_tasks_own_code_block_is_carried_with_it(tmp_path: Path) -> None:
     text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
     assert tasks in text
     assert "printed output" not in text
+
+
+def test_a_task_between_an_unclosed_code_block_and_the_next_one_is_carried(tmp_path: Path) -> None:
+    """The run notes hold a code block of their own: its first line looks like the end of the unclosed one."""
+    vault = _vault(tmp_path)
+    tasks = "- [ ] [#AAAA] one\n```bash\nnpm i\n- [ ] [#BBBB] two\n"
+    notes = "\n## 🪵 Run notes\n\n```\nprinted output\n```\n"
+    _write_daily(vault, "2026-07-05", "# Action Items — Sunday, Jul 5, 2026\n\n## 🟡 To Do\n" + tasks + notes)
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert "- [ ] [#AAAA] one" in text and "- [ ] [#BBBB] two" in text
+
+
+def test_a_live_task_printed_in_the_run_notes_does_not_carry_them_forward(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    notes = "\n## 🪵 Run notes\n\n```\n- [ ] [#AAAA] one\nprinted output\n```\n"
+    body = "# Action Items — Sunday, Jul 5, 2026\n\n## 🟡 To Do\n- [ ] [#AAAA] one\n" + notes
+    _write_daily(vault, "2026-07-05", body)
+    text = materialize(data_dir=vault, date=TODAY).read_text(encoding="utf-8")
+    assert "[#AAAA]" in text and "printed output" not in text

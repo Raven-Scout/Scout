@@ -300,16 +300,24 @@ def _signature(body: str) -> list[tuple[str, str, str, str, tuple[str, ...]]]:
     )
 
 
-def _task_rows(body: str) -> tuple[int, list[str]]:
-    """How many task rows ``body`` has, and the tags of its live tasks. ``_signature`` misses what the parser
-    skips: a ``* [ ]`` row, rows after a code fence nobody closed, rows inside a comment. A row in a closed code
-    block is an example, which the shortened file leaves out."""
+_ROW_TAG = re.compile(r"\[#([A-Za-z0-9]+)\]")
+
+
+def _task_rows(body: str) -> tuple[int, list[str], set[str]]:
+    """How many task rows ``body`` has, the tags of its live tasks, and the tags found only in a code block.
+    ``_signature`` misses what the parser skips: a ``* [ ]`` row, rows after a code fence nobody closed, rows inside
+    a comment. A row in a closed code block is an example or a copy, which the shortened file leaves out. One whose
+    tag is nowhere else is a task: a fence nobody closed runs on to the next block, and takes the tasks between."""
     from scout.action_items.stale import task_blocks
 
     lines = body.splitlines()
     code = _code_lines(lines)
-    rows = sum(1 for i, line in enumerate(lines) if i not in code and _TASK_ROW.match(line))
-    return rows, sorted(b.tag for b in task_blocks(lines))
+    rows = [(i, line) for i, line in enumerate(lines) if _TASK_ROW.match(line)]
+    tags: dict[bool, set[str]] = {True: set(), False: set()}  # by whether the row is in a code block
+    for i, line in rows:
+        tags[i in code].update(_ROW_TAG.findall(line)[:1])
+    live = sorted(b.tag for b in task_blocks(lines))
+    return sum(1 for i, _ in rows if i not in code), live, tags[True] - tags[False]
 
 
 # How long the day's file waits for another edit to finish. Longer than an edit does, since nothing else makes the
