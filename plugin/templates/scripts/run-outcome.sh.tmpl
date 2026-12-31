@@ -415,7 +415,7 @@ if re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,40}", plugin_version):
 # The model the runner passed to claude (scoutctl model resolve), so health and
 # eval can attribute a run's cost; left out for rows from older runners.
 model = os.environ.get("SCOUT_MODEL", "").strip().lower()
-if re.fullmatch(r"[a-z0-9][a-z0-9.\-]*", model):
+if re.fullmatch(r"[a-z0-9][a-z0-9._:\-]*", model):
     row["model"] = model
 # How the run signed in to Claude (claude-with-retry.sh's .claude-sign-in.json, written this run): login, token (a
 # stored long-lived token) or environment (CLAUDE_CODE_OAUTH_TOKEN set by the user), and why it isn't the login when

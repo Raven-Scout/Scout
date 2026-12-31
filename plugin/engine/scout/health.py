@@ -454,7 +454,7 @@ _REFUSAL_WHY = {
     "local_unresolved": "it is set to a model on this machine, or may be, and Scout couldn't read that setting",
     "sandbox_not_enforced": "the run wasn't inside Scout's write sandbox",
 }
-_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
+_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._:\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
