@@ -645,6 +645,47 @@ def _trailing_failures(rows: list[OutcomeRow]) -> list[OutcomeRow]:
     return failed[::-1]
 
 
+def signs_in_to_claude(row: OutcomeRow) -> bool:
+    """Whether the run signed in to Claude, so how it ended says something about that login. A row that names no
+    runtime is from a runner that only knew Claude Code."""
+    from scout.agent_runtimes import registry
+
+    return row.agent_runtime is None or row.agent_runtime in registry.ANTHROPIC_RUNTIMES
+
+
+def _claude_scheduled(vault: Path) -> bool:
+    """Whether a slot this machine runs is set to Claude. True when the settings can't be read."""
+    from scout.agent_runtimes import registry
+    from scout.agent_runtimes.resolve import default_runtime
+
+    loaded = _load_schedule(vault)
+    if loaded is None:
+        return True
+    slots = [s for s in loaded[0].values() if s.type is not SlotType.MANUAL and s.runtime is SlotRuntime.LOCAL]
+    try:
+        return not slots or any(
+            (s.agent_runtime or default_runtime(vault).runtime) in registry.ANTHROPIC_RUNTIMES for s in slots
+        )
+    except Exception:  # noqa: BLE001 - run health never breaks on a setting it can't read
+        return True
+
+
+def _login_failures(rows: list[OutcomeRow], *, vault: Path) -> list[OutcomeRow]:
+    """The failed runs behind an ended Claude login, oldest first: the Claude runs since the last one that worked,
+    when the newest was a rejected login; else [].
+
+    A run on another agent runtime signs in to something else, or to nothing, so it neither ends this streak nor
+    counts in it. On a vault whose slots have all moved off Claude no run would ever end it, so there it stands only
+    until any run succeeds, as :func:`_trailing_failures` has it.
+    """
+    failed = _trailing_failures([r for r in rows if signs_in_to_claude(r)])
+    if not failed or failed[-1].failure_class != "oauth_expired":
+        return []
+    if failed[-1] not in _trailing_failures(rows) and not _claude_scheduled(vault):
+        return []
+    return failed
+
+
 @dataclass(frozen=True)
 class UsagePause:
     """A Claude usage limit in force: the newest failure named a reset still ahead (#424)."""
@@ -845,6 +886,7 @@ def open_failures_today(
         return r.slot in loaded[0]
 
     in_streak = {r.slot for r in _trailing_failures(rows)}
+    login = set(_login_failures(rows, vault=vault))
     open_: dict[str, list[OutcomeRow]] = {}
     for r in sorted(rows, key=lambda r: r.finished_at):
         if r.outcome == "ok":
@@ -853,7 +895,8 @@ def open_failures_today(
                 del open_[slot]
         elif r.outcome == "failed" and r.finished_at >= day_start and r.slot not in in_streak:
             open_.setdefault(r.slot, []).append(r)
-    found = [OpenFailure(first=f[0], newest=f[-1]) for f in open_.values()]
+    # auth.expired already reports a slot whose newest failure is the ended Claude login.
+    found = [OpenFailure(first=f[0], newest=f[-1]) for f in open_.values() if f[-1] not in login]
     return sorted(found, key=lambda o: o.newest.finished_at), zone
 
 
@@ -940,6 +983,25 @@ def hollow_ok(rows: list[OutcomeRow], *, vault: Path) -> Finding | None:
     )
 
 
+def _auth_finding(failed: list[OutcomeRow], *, last_ok: datetime | None, vault: Path, lead: str) -> Finding:
+    """auth.expired for ``failed``, oldest first. :func:`token_findings` rewords "your Claude login expired"."""
+    newest = failed[-1]
+    log = _run_log(vault, newest)
+    when = iso_z(last_ok) if last_ok else "never"
+    return Finding(
+        id="auth.expired",
+        severity="red",
+        since=last_ok,
+        summary=(
+            f"{lead}: your Claude login expired. {count(len(failed), 'failed run')} since the last success ({when})."
+        ),
+        fix=_AUTH_FIX,
+        source="ledger",
+        detail=failure_line(log, newest.failure_class) if log else None,
+        log=str(log) if log else None,
+    )
+
+
 def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> list[Finding]:
     """Findings derived from the ledger (or the newest log when there is no ledger)."""
     if not rows:
@@ -947,8 +1009,23 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
         return [auth] if auth else []
 
     findings: list[Finding] = []
+    # The Claude login is judged by the runs that sign in to it: a run on another agent runtime that worked, or that
+    # failed for a reason of its own, says nothing about it. What the other runs did is reported beside it.
+    login = _login_failures(rows, vault=vault)
+    in_login = set(login)
+    rest = [r for r in rows if r not in in_login]
+    if login:
+        others_ran = any(r.outcome == "ok" and r.finished_at > login[0].finished_at for r in rest)
+        findings.append(
+            _auth_finding(
+                login,
+                last_ok=_last_ok_at([r for r in rows if signs_in_to_claude(r)]),
+                vault=vault,
+                lead="Scout's runs on Claude can't start" if others_ran else "Scout can't run",
+            )
+        )
     last_ok = _last_ok_at(rows)
-    failed = _trailing_failures(rows)
+    failed = _trailing_failures(rest)
     streak = len(failed)
     pause = usage_pause(rows, now=now)
 
@@ -958,22 +1035,9 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
         detail = failure_line(log, newest.failure_class) if log else None
         log_path = str(log) if log else None
         if newest.failure_class == "oauth_expired":
-            when = iso_z(last_ok) if last_ok else "never"
-            findings.append(
-                Finding(
-                    id="auth.expired",
-                    severity="red",
-                    since=last_ok,
-                    summary=(
-                        "Scout can't run: your Claude login expired. "
-                        f"{count(streak, 'failed run')} since the last success ({when})."
-                    ),
-                    fix=_AUTH_FIX,
-                    source="ledger",
-                    detail=detail,
-                    log=log_path,
-                )
-            )
+            # Another runtime's run that printed Claude's rejected-login line (run_failure._judge_other_runtime).
+            if not login:
+                findings.append(_auth_finding(failed, last_ok=last_ok, vault=vault, lead="Scout can't run"))
         elif pause is not None:
             # It lifts on its own, and the budget gate holds every slot until then
             # (#424): one pause that says when, however many slots failed on the
@@ -1027,10 +1091,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
 
     # One finding per slot: a slot runs.recurring names that failed again today is said there.
     today, zone = open_failures_today(rows, vault=vault, now=now)
-    recurring_slots = {r.slot for r in _recurring_rows(rows, now=now)}
+    recurring_slots = {r.slot for r in _recurring_rows(rest, now=now)}
     folded = [o for o in today if o.slot in recurring_slots]
     recurring = recurring_failures(
-        rows, vault=vault, now=now, still_failing=describe_open_failures(folded, zone) if folded else None
+        rest, vault=vault, now=now, still_failing=describe_open_failures(folded, zone) if folded else None
     )
     if recurring is not None:
         findings.append(recurring)

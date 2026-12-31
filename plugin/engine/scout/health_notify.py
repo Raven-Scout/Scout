@@ -265,16 +265,19 @@ def _notify_key(finding_id: str) -> str:
     return finding_id
 
 
-def _run_failed_since(report: RunHealth, since: datetime) -> bool:
-    """A scheduled run failed after ``since``: fresh evidence, not just a standing finding."""
+def _claude_run_failed_since(report: RunHealth, since: datetime) -> bool:
+    """A scheduled run on Claude failed after ``since``: fresh evidence, not just a standing finding."""
     return any(
-        s.last_outcome is not None and s.last_outcome.outcome == "failed" and s.last_outcome.finished_at > since
+        (last := s.last_outcome) is not None
+        and last.outcome == "failed"
+        and last.finished_at > since
+        and health.signs_in_to_claude(last)
         for s in report.slots
     )
 
 
 def _remind_after(key: str, report: RunHealth, last_pushed: datetime) -> timedelta:
-    if key == AUTH_FINDING_ID and _run_failed_since(report, last_pushed):
+    if key == AUTH_FINDING_ID and _claude_run_failed_since(report, last_pushed):
         return AUTH_REMIND_AFTER
     return REMIND_AFTER
 
