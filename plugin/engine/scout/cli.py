@@ -502,6 +502,29 @@ def cli_protection_status(
     typer.echo(json.dumps(data, indent=2) if as_json else run_protection.format_text(data))
 
 
+@protection_app.command("writes")
+def cli_protection_writes(
+    vault: str | None = typer.Option(None, "--vault", help="The vault (default: SCOUT_DATA_DIR / cwd)."),
+    days: int = typer.Option(7, "--days", min=1, max=365, help="How far back to look."),
+    everything: bool = typer.Option(False, "--all", help="List also the writes a block would let through."),
+    as_json: bool = typer.Option(False, "--json", help="Print every write as JSON."),
+) -> None:
+    """What scheduled runs tried to write to other people through a connector, and what a block would stop.
+
+    Read-only, and nothing is blocked: the outbound gate notes each write without its text in
+    .scout-logs/outbound-writes.jsonl. Shell commands such as gh aren't in it.
+    """
+    import json
+
+    from scout import outbound_log, paths
+
+    writes = outbound_log.read(paths.data_dir(vault), days=days)
+    if as_json:
+        typer.echo(json.dumps(outbound_log.report(writes, days=days), indent=2))
+    else:
+        typer.echo(outbound_log.render(writes, days=days, everything=everything))
+
+
 @sandbox_app.command("snapshot")
 def cli_sandbox_snapshot(
     vault: str | None = typer.Option(None, "--vault", help="The run's vault (default: SCOUT_DATA_DIR / cwd)."),
