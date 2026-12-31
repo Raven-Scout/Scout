@@ -250,6 +250,32 @@ def test_uninstall_removes_the_status_file(tmp_path: Path) -> None:
     assert not record.exists() and other.exists()  # only its own port's
 
 
+@pytest.mark.parametrize(("refused", "loads"), [(0, True), (3, True), (99, False)])
+def test_an_update_waits_for_the_old_server_to_stop(tmp_path: Path, refused: int, loads: bool) -> None:
+    """launchd refuses the new job while the old one shuts down; giving up at once left no server running."""
+    import re
+    import subprocess
+
+    script = Path(mh.__file__).resolve().parent.parent / "deploy" / "mcp" / "mac-setup.sh"
+    found = re.search(r"^load_job\(\) \{\n.*?^\}\n(?=load_job$)", script.read_text(encoding="utf-8"), re.M | re.S)
+    assert found is not None
+    calls = tmp_path / "calls"
+    fake = tmp_path / "launchctl"
+    fake.write_text(
+        f'#!/bin/sh\necho "$1" >> "{calls}"\n[ "$1" = bootout ] && exit 0\n'
+        f'[ "$(grep -c bootstrap "{calls}")" -gt {refused} ] && exit 0\n'
+        'echo "Bootstrap failed: 5: Input/output error" >&2\nexit 5\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    run = f"set -eu\nsleep() {{ :; }}\n{found.group()}load_job\necho loaded\n"
+    env = {"PATH": os.environ["PATH"], "launchctl": str(fake), "domain": "gui/501", "label": "x", "plist": "/x.plist"}
+    done = subprocess.run(["sh", "-c", run], env=env, capture_output=True, text=True, timeout=30)
+    assert (done.returncode == 0, "loaded" in done.stdout) == (loads, loads)
+    assert calls.read_text(encoding="utf-8").split() == ["bootout"] + ["bootstrap"] * min(refused + 1, 30)
+    assert ("Input/output error" in done.stderr and "Start it with" in done.stderr) is not loads
+
+
 @pytest.mark.parametrize("pid", [0, -1, True, False, "1", None, 1.0])
 def test_only_a_positive_int_is_a_pid(pid: object) -> None:
     assert not mh._pid_alive(pid)
