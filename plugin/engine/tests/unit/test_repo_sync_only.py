@@ -1021,3 +1021,17 @@ def test_the_document_agnes_gets_gives_the_labels_of_a_named_folder(vault: Path,
     doc = mirror_policy(host.bare)
     assert entry in doc["policy"]["visibility_defaults"]
     assert {lb["path"]: lb["visibility"] for lb in doc["labels"]}["knowledge-base/health/knee.md"] == "private"
+
+
+def test_a_script_outside_the_allowlist_is_said_to_be_removed_from_agnes(
+    vault: Path, host: FakeHost, tmp_path: Path
+) -> None:
+    _set_privacy(vault, sync_only=[ALLOWED])
+    _link(vault, host)
+    _commit_on_mirror(tmp_path, host, {"scripts/tool.sh": "theirs\n"}, "agnes adds a script")
+
+    result = rs.sync(vault, host)
+
+    assert "scripts/tool.sh" not in _tip_paths(host)
+    (note,) = [n for n in result.notes if "scripts/tool.sh" in n]
+    assert "sync_only" in note and "puts Agnes back" not in note

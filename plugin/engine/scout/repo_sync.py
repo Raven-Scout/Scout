@@ -1947,7 +1947,16 @@ def _sync_under_lease(
     if rules.sync_only:
         result.replay_skipped[:0] = _skips_since_last_push(vault, rules, state, replayed_to)
     if result.replay_skipped:
-        result.notes.append(_replay_skipped_note(result.replay_skipped))
+        own_files = [
+            s
+            for s in result.replay_skipped
+            if _controls_execution(s["path"]) and not rules.outside_sync_only(s["path"])
+        ]
+        outside = [s for s in result.replay_skipped if s not in own_files]
+        if outside:
+            result.notes.append(_replay_skipped_note(outside))
+        if own_files:
+            result.notes.append(_own_files_note(own_files))
 
     head = _head(vault)
     replayed = {p["laptop"] for p in state.pairs if p.get("kind") in REPLAY_KINDS}
@@ -2363,6 +2372,16 @@ def _replay_skipped_note(skipped: Sequence[Mapping[str, str]]) -> str:
         f"this computer and this sync removes {them} from Agnes's current files. Each one is still in the "
         "repository's "
         "history; to keep one, copy it into the vault:\n" + _listed_files(skipped)
+    )
+
+
+def _own_files_note(skipped: Sequence[Mapping[str, str]]) -> str:
+    n = len(skipped)
+    return (
+        f"warning: {count(n, 'file')} changed in Agnes can change what Scout runs or how it is set up, so "
+        f"{agree(n, 'it was', 'they were')} not copied to this computer, and this sync puts Agnes back to what "
+        "this computer has. The Agnes version is still in the repository's history; to use it, copy it into the vault "
+        "yourself:\n" + _listed_files(skipped)
     )
 
 
