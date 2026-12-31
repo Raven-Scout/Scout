@@ -18,7 +18,10 @@ checks; the lint checks ``private-link`` / ``private-mention`` (Task 8) reuse
   a ``people/`` folder). A note with such a slug matches by its path instead,
   from its last two segments up (``billing/billing``), as a note shared with
   this person does, or by its file name (``billing.md``) at the vault root
-  (#576). Aliases are always terms.
+  (#576). Aliases are always terms. A context note is named after its task's
+  tag (``action-items/context/SEAT.md``), often an everyday word, so its tag is
+  matched where it stands as one (``[#SEAT]``) or in a path or link, not in
+  every sentence that says "seat".
 - *wikilinks*: ``[[target]]``, ``[[target|display]]`` (``\\|`` inside a table
   too), ``[[target#heading]]``, ``![[target]]`` and ``[[path/to/target]]``
   whose target is the note's slug, file name, ``name:``, an alias, or its vault
@@ -141,6 +144,8 @@ _SPANNING = re.compile(r"<!--|" + _TAG + r"|\]\([^()\n]*\)")
 _MARKUP = re.compile(r"\*\*|__|~~|==|`|\*|!\[")
 _SEP = r"[-_\s]+"
 _SPLIT = re.compile(_SEP)
+# A task's tag, the name of its context note (``delegate_proposals.TAG_RE`` spells the same rule).
+_CONTEXT_TAG = re.compile(r"(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,8}")
 # Not a letter or digit on either side: `_` and punctuation are boundaries.
 _BEFORE = r"(?<![^\W_])"
 _AFTER = r"(?![^\W_])"
@@ -346,6 +351,12 @@ def _ordinary(name: str) -> bool:
     return _words(name) == 1 and name.strip().casefold() in ORDINARY_WORDS
 
 
+def _tag_of(rel: str, slug: str) -> str | None:
+    """The task tag a context note is named after, or None for any other file."""
+    folder = rel.casefold().split("/")[:-1]
+    return slug if folder[-2:] == ["action-items", "context"] and _CONTEXT_TAG.fullmatch(slug) else None
+
+
 def _is_proper_type(kind: Any) -> bool:
     return isinstance(kind, str) and kind.strip().casefold() in PROPER_NOUN_TYPES
 
@@ -373,8 +384,10 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     slug = _strip_md(name) if name.lower().endswith(".md") else Path(name).stem
     data = _frontmatter(text) if name.lower().endswith(".md") else {}
     proper = _names_a_proper_noun(rel, data)
+    tag = _tag_of(rel, slug)
+    by_path = tag is not None or (_ordinary(slug) and not proper)  # the slug alone is no term
     names = [slug]
-    named = [slug] if proper or not _ordinary(slug) else []
+    named = [] if by_path else [slug]
     # An agent's note (under from-agents/, not promoted) is named by the agent, not the owner: its name, aliases
     # and title (an older accepted note's title is the agent's ``about``) are no private terms, or one agent could
     # redact an entity from every delegate's mirror and get the owner's sends naming it refused (delegate inbox
@@ -384,9 +397,11 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
     for key in () if agents else ("name", "aliases", "title"):
         for n in _strings(data.get(key)):
             names.append(n)
-            if key == "aliases" or proper or not _ordinary(n):
+            if key == "aliases" or proper or not (_ordinary(n) or n.strip() == tag):
                 named.append(n)
-    if _ordinary(slug) and not proper:
+    if tag is not None:
+        named.append(f"#{tag}")
+    if by_path:
         parts = (rel[: len(rel) - len(name)] + slug).split("/")
         named += ["/".join(parts[i:]) for i in range(len(parts) - 1)] if len(parts) > 1 else [name]
     terms = tuple(dict.fromkeys(n for n in named if len(n) >= MIN_TERM_CHARS))
