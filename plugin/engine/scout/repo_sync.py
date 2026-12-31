@@ -316,17 +316,39 @@ def _host_matches(folded_path: str, entry: str) -> bool:
     return folded_path == entry or folded_path.startswith(entry + "/")
 
 
+# Copies of key files, whatever editors, sync tools and people add to the name (`.bak`, `~`, `.swp`, ` copy`, `(1)`, a
+# dot or `#` in front), and other files that only ever hold keys. Matched on the folded name.
+_KEY_COPY = re.compile(
+    r"[.#~]*\.(?:mcp|credentials)\b.*\.json.*"
+    r"|[.#~]*\.env\b.*"
+    r"|[.#~]*[._](?:netrc|git-credentials|pgpass)\b.*"
+    r"|.*\.(?:pem|p12|pfx|ppk|jks|keystore)(?![a-z0-9]).*"
+    r"|[.#~]*id_(?:rsa|dsa|ecdsa|ed25519)(?![a-z0-9]).*"
+)
+_KEY_FOLDERS = frozenset({".ssh", ".gnupg", ".aws"})
+_NOT_A_KEY = (".md", ".pub", ".example", ".sample", ".template", ".tmpl", ".dist")
+
+
 def is_secret_file(path: str) -> bool:
-    """The host's secret-carrier rule: ``.mcp.json``, ``.env*``, ``*.pem``, ``id_rsa*``, ``.scout-secrets/``."""
+    """A file that holds keys: it never syncs, in either direction.
+
+    The host's secret-carrier rule (``.mcp.json``, ``.env*``, ``*.pem``, ``id_rsa*``, ``.scout-secrets/``), and this
+    computer's own wider one: a copy of such a file (``.mcp.json.bak``), other key files and folders. The host only
+    knows the first, so this is the check that counts for the rest.
+    """
     segments = fold(path).split("/")
     name = segments[-1]
-    return (
+    if (
         ".scout-secrets" in segments[:-1]
         or name == ".mcp.json"
         or name.startswith(".env")
         or name.endswith(".pem")
         or name.startswith("id_rsa")
-    )
+    ):
+        return True
+    if any(part.startswith(".scout-secrets") or part in _KEY_FOLDERS for part in segments):
+        return True
+    return _KEY_COPY.fullmatch(name) is not None and not name.endswith(_NOT_A_KEY)
 
 
 _PLAIN_ENTRY = re.compile(r"^[^*?\[\]{}!]+(/\*\*)?$")
