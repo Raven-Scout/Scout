@@ -162,6 +162,18 @@ def test_a_calendar_date_on_new_years_eve_rolls_into_next_year() -> None:
     assert find_reset(text, now=now) == _utc(2027, 1, 2, 8, 0)
 
 
+@pytest.mark.parametrize("date", ["Jan 2, 2027, 3pm", "Jan 2, 2027 at 3pm", "Jan 2, 2027, 3:00pm", "2 Jan 2027, 15:00"])
+def test_a_date_that_names_next_year_is_read(date: str) -> None:
+    """Claude Code adds the year when the limit lifts in another one, so in the last week of December."""
+    text = f"You've hit your weekly limit \u00b7 resets {date} (America/Chicago)"
+    assert find_reset(text, now=_utc(2026, 12, 29, 15, 30)) == _utc(2027, 1, 2, 21, 0)
+
+
+def test_a_date_with_its_year_is_never_moved_to_the_next() -> None:
+    text = "You've hit your weekly limit \u00b7 resets Jan 2, 2027, 9am (UTC)"
+    assert find_reset(text, now=_utc(2027, 1, 2, 12, 0)) == _utc(2027, 1, 2, 9, 0)
+
+
 def test_a_calendar_date_lands_on_the_far_side_of_a_dst_change() -> None:
     """Prague leaves summer time on Sunday 2026-10-25: Oct 27 09:00 is UTC+1."""
     now = _utc(2026, 10, 23, 12, 0)
