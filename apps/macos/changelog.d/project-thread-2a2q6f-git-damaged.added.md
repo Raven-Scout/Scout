@@ -1,1 +1,0 @@
-- **Health has plain words for a vault whose git history is damaged** (the engine's new `vault.git_damaged` finding).
