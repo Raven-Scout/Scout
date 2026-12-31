@@ -69,6 +69,13 @@ final class OnboardingViewModel: ObservableObject {
     /// Confirmation after "Run your first briefing now" started a session.
     @Published var briefingStatus: String?
 
+    /// No tool Scout reads is ticked. Telegram only carries Scout's messages to you.
+    var readsNoTool: Bool { enabledConnectors.subtracting(["telegram"]).isEmpty }
+
+    /// On Ready, whether starting the first briefing is the button to press, before "Open Scout": the app is
+    /// empty until one has run. Not when it couldn't run or would read nothing.
+    var briefingComesFirst: Bool { briefingStatus == nil && !briefingNeedsSignIn && !readsNoTool }
+
     /// How often the prerequisites screen re-checks while something on it is
     /// missing, and the later steps re-check a sign-in. Settable so tests poll in milliseconds.
     var prerequisitePollInterval: Duration = .seconds(3)
@@ -693,7 +700,7 @@ final class OnboardingViewModel: ObservableObject {
         do {
             let r = try await runner.run(executable: scoutctl, arguments: ["schedule", "fire-now", slot.key], environment: environment, workingDirectory: vaultURL)
             if r.exitCode == 0 {
-                briefingStatus = "Started \u{201C}\(slot.key)\u{201D}. It runs in the background; results land in your Scout folder."
+                briefingStatus = "Started \u{201C}\(slot.key)\u{201D}. It runs in the background and takes a while. Your list shows up under Action Items."
             } else {
                 lastError = "Could not start the briefing: \(Self.oneLine(r.stderr.isEmpty ? r.stdout : r.stderr))"
             }

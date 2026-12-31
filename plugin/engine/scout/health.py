@@ -1053,13 +1053,16 @@ def _auth_finding(failed: list[OutcomeRow], *, last_ok: datetime | None, vault: 
     """auth.expired for ``failed``, oldest first. :func:`token_findings` rewords "your Claude login expired"."""
     newest = failed[-1]
     log = _run_log(vault, newest)
-    when = iso_z(last_ok) if last_ok else "never"
+    failed_runs = count(len(failed), "failed run")
     return Finding(
         id="auth.expired",
         severity="red",
         since=last_ok,
         summary=(
-            f"{lead}: your Claude login expired. {count(len(failed), 'failed run')} since the last success ({when})."
+            f"{lead}: your Claude login expired. {failed_runs} since the last success ({iso_z(last_ok)})."
+            if last_ok
+            # Never a good run: more likely never signed in than expired.
+            else f"{lead}: Claude Code isn't signed in. {failed_runs}, and no good run on record."
         ),
         fix=_AUTH_FIX,
         source="ledger",
@@ -3696,6 +3699,7 @@ def token_findings(found: list[Finding], *, vault: Path, home: Path | None, now:
     for f in found:
         if f.id == "auth.expired":
             summary = f.summary.replace("your Claude login expired", "your stored Claude token was rejected")
+            summary = summary.replace("Claude Code isn't signed in", "your stored Claude token was rejected")
             f = replace(f, summary=summary, fix=f"{_TOKEN_FIX} (or scoutctl auth clear to use your Claude login)")
         out.append(f)
     expiry = st.expiry_text()

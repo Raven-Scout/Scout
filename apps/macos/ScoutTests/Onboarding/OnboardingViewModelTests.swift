@@ -914,6 +914,18 @@ struct OnboardingViewModelTests {
         #expect(m.briefingStatus != nil)
     }
 
+    /// On Ready the first briefing is the button to press until it has started, unless it couldn't run or read anything.
+    @Test func startingTheFirstBriefingComesBeforeOpeningScout() {
+        let m = model(engineState: .managed(install, vaultBootstrapped: true))
+        m.prerequisites = ready
+        m.enabledConnectors = ["telegram"]
+        #expect(m.readsNoTool && !m.briefingComesFirst)
+        m.enabledConnectors = ["telegram", "calendar"]
+        #expect(!m.readsNoTool && m.briefingComesFirst)
+        m.briefingStatus = "Started."
+        #expect(!m.briefingComesFirst)
+    }
+
     @Test func firstBriefingFallsBackToTheFirstSlot() async {
         let runner = RuleBasedRunner()
         runner.on(tool: "scoutctl", prefix: ["schedule", "list"], stdout: #"[{"key": "dream", "type": "dreaming"}, {"key": "research", "type": "research"}]"#)

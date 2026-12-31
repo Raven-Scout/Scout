@@ -485,6 +485,12 @@ def test_lint_on_a_vault_without_projects_prints_no_study_notes_warnings(vault: 
     assert result.exit_code == 0 and "lab-studies" not in result.output
 
 
+def test_lint_on_a_new_vault_without_a_lab_folder_finds_nothing(vault: Path) -> None:
+    shutil.rmtree(paths.lab_dir(vault))
+    result = _run("lint")
+    assert (result.exit_code, result.output) == (0, "")
+
+
 def test_standing_set_round_trip_and_missing_file(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

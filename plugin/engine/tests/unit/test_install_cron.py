@@ -340,3 +340,34 @@ def test_an_unclosed_block_with_an_edited_line_keeps_it(fake, tmp_path):
     fake.content = "\n".join([cron_mod.BLOCK_OPEN, "SHELL=/bin/bash", mine]) + AFTER
     cron_mod.uninstall_cron(home=tmp_path, backup_dir=tmp_path)
     assert fake.content == mine + AFTER
+
+
+# --- is a cron service running? ---
+
+
+def _proc(tmp_path: Path, **pids: str) -> Path:
+    proc = tmp_path / "proc"
+    for pid, name in pids.items():
+        (proc / pid.lstrip("p")).mkdir(parents=True)
+        (proc / pid.lstrip("p") / "comm").write_text(f"{name}\n")
+    return proc
+
+
+def test_cron_service_running_reads_the_process_names(tmp_path: Path) -> None:
+    from scout.scripts.install_cron import cron_service_running
+
+    usr = tmp_path / "usr"
+    assert cron_service_running(_proc(tmp_path / "a", p1="init", p7="cron"), usr) is True
+    assert cron_service_running(_proc(tmp_path / "b", p1="systemd", p7="crond"), usr) is True
+    assert cron_service_running(_proc(tmp_path / "c", p1="init", p7="bash"), usr) is False
+
+
+def test_cron_service_running_is_unknown_when_it_cannot_see(tmp_path: Path) -> None:
+    from scout.scripts.install_cron import cron_service_running
+
+    hidden = _proc(tmp_path / "a", p7="bash")  # /proc mounted so that only one's own processes show
+    assert cron_service_running(hidden, tmp_path / "usr") is None
+    generator = tmp_path / "usr/lib/systemd/system-generators/systemd-crontab-generator"
+    generator.parent.mkdir(parents=True)
+    generator.touch()
+    assert cron_service_running(_proc(tmp_path / "b", p1="systemd"), tmp_path / "usr") is None

@@ -407,7 +407,7 @@ def test_eof_at_first_run_prompt_is_treated_as_no_not_a_cancel(tmp_path):
     assert sw.CANCELLED not in p.said
     assert [c[0] for c in calls] == ["bootstrap", "budget"]
     assert not any(c[0] == "schedule" for c in calls)
-    assert any("first scheduled run" in s for s in p.said)
+    assert any("scoutctl schedule fire-now briefing-am" in s for s in p.said)
 
 
 def test_no_terminal_at_first_run_prompt_is_treated_as_no(tmp_path, capsys):
@@ -431,7 +431,7 @@ def test_no_terminal_at_first_run_prompt_is_treated_as_no(tmp_path, capsys):
     assert [c[0] for c in calls] == ["bootstrap", "budget"]
     assert not any(c[0] == "schedule" for c in calls)
     out = capsys.readouterr().out
-    assert "first scheduled run" in out
+    assert "scoutctl schedule fire-now briefing-am" in out
     assert sw.HEADLESS_FLAGS not in out
 
 
@@ -502,7 +502,7 @@ def test_no_jobs_is_forwarded_to_bootstrap_install(tmp_path):
     assert sw.run_setup(_opts(tmp_path, no_jobs=True), p, deps) == 0
     assert "--no-jobs" in calls[0]
     assert any("No scheduled jobs were installed" in s for s in p.said)
-    assert not any("first scheduled run" in s for s in p.said)
+    assert not any("is scheduled for" in s for s in p.said)
 
 
 def test_no_jobs_is_forwarded_to_bootstrap_upgrade(tmp_path):
@@ -1089,65 +1089,28 @@ def test_default_deps_first_briefing_slot_is_none_without_any_briefing(monkeypat
 # --- the long-lived token for unattended runs (#267, run-health P6) ---------------
 #
 # Fresh-install answers: instance, name, email, keep tz, toggle, slack id,
-# per-session, daily; then the token question; then the first run.
+# per-session, daily; then the first run.
 # instance, name, email, keep tz, toggle (enter), slack id, per-session, daily, auto-update (yes)
 _INSTALL_ANSWERS = ["", "", "", "", "", "U0123", "", "20", ""]
 
 
-def test_setup_offers_a_long_lived_token_and_runs_auth_setup_token(tmp_path):
+@pytest.mark.parametrize("yes", [False, True])
+def test_setup_says_the_login_runs_out_and_never_asks_about_a_token(tmp_path, yes):
+    """A long-lived token loses every claude.ai connector, so setup doesn't offer one to somebody new."""
     deps, calls = _deps(tmp_path, has_token=False)
-    p = Scripted([*_INSTALL_ANSWERS, "y", "n"])
-    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
-    assert ["auth", "setup-token"] in calls
-    assert any("Create a long-lived token for unattended runs?" in s for s in p.said)
-    assert calls.index(["auth", "setup-token"]) > 0  # after the install
-
-
-def test_setup_token_question_forwards_claude_bin(tmp_path):
-    deps, calls = _deps(tmp_path, has_token=False)
-    p = Scripted([*_INSTALL_ANSWERS, "y", "n"])
-    sw.run_setup(_opts(tmp_path, claude_bin="/opt/fake/claude"), p, deps)
-    assert ["auth", "setup-token", "--claude-bin", "/opt/fake/claude"] in calls
-
-
-def test_setup_token_declined_says_how_to_do_it_later(tmp_path):
-    deps, calls = _deps(tmp_path, has_token=False)
-    p = Scripted([*_INSTALL_ANSWERS, "", "n"])  # default: no
-    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
-    assert not any(c[:2] == ["auth", "setup-token"] for c in calls)
-    assert any("scoutctl auth setup-token" in s for s in p.said)
-
-
-def test_a_failed_setup_token_is_reported_and_setup_carries_on(tmp_path):
-    deps, calls = _deps(tmp_path, has_token=False, codes={"auth": 2})
-    p = Scripted([*_INSTALL_ANSWERS, "y", "y"])
-    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
-    assert any("No token stored" in s and "scoutctl auth setup-token" in s for s in p.said)
-    assert ["schedule", "fire-now", "briefing-am"] in calls
-
-
-@pytest.mark.parametrize("end", [EOFError, KeyboardInterrupt])
-def test_end_of_input_at_the_token_question_is_a_no(tmp_path, end):
-    deps, calls = _deps(tmp_path, has_token=False)
-    p = Scripted(_INSTALL_ANSWERS, end=end)
-    assert sw.run_setup(_opts(tmp_path), p, deps) == 0
-    assert not any(c[:2] == ["auth", "setup-token"] for c in calls)
-
-
-def test_headless_setup_prints_the_token_hint_and_asks_nothing(tmp_path):
-    deps, calls = _deps(tmp_path, has_token=False)
-    p = Scripted([])
-    opts = _opts(tmp_path, yes=True, name="Alex", email="alex@example.com", connectors="calendar")
-    assert sw.run_setup(opts, p, deps) == 0
-    assert not any(c[:2] == ["auth", "setup-token"] for c in calls)
-    assert any("scoutctl auth setup-token" in s for s in p.said)
+    p = Scripted([] if yes else [*_INSTALL_ANSWERS, "n"])
+    opts = _opts(tmp_path, yes=yes, name="Alex", email="alex@example.com", connectors="calendar") if yes else None
+    assert sw.run_setup(opts or _opts(tmp_path), p, deps) == 0
+    assert sw.LOGIN_NOTE in p.said
+    assert not any("setup-token" in s for s in p.said)
+    assert not any(c[0] == "auth" for c in calls)
 
 
 def test_a_stored_token_skips_the_question(tmp_path):
     deps, _calls = _deps(tmp_path, has_token=True)
     p = Scripted([*_INSTALL_ANSWERS, "n"])
     assert sw.run_setup(_opts(tmp_path), p, deps) == 0
-    assert not any("long-lived token" in s for s in p.said)
+    assert sw.LOGIN_NOTE not in p.said
 
 
 def test_an_upgrade_never_asks_about_the_token(tmp_path):

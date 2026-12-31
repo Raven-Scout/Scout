@@ -327,7 +327,7 @@ for existing in "$HOME/Scout" "$HOME/.local/state/scout/engine.json"; do
   if [ -e "$existing" ] || [ -L "$existing" ]; then run_try=0; fi
 done
 if [ "$run_try" = 1 ] && "$ROOT/.venv/bin/scoutctl" try --help </dev/null >/dev/null 2>&1; then
-  echo "First, a look at what's already on this Mac. Nothing is sent to Claude unless you say yes."
+  echo "First, a look at what's already on this computer. Nothing is sent to Claude unless you say yes."
   echo "Ctrl-C skips it. To install without it:"
   echo "  curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | SCOUT_SKIP_TRY=1 bash"
   echo

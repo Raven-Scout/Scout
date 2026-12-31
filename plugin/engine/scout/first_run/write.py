@@ -252,7 +252,7 @@ def render_daily(
         f"## {RUN_NOTES}",
         "",
         f"- **{now_local.strftime('%Y-%m-%d %H:%M')} {tz_label}** (first look) — "
-        f"{len(items_by_id)} items from your Mac. "
+        f"{len(items_by_id)} items from your computer. "
         "Connectors: none yet — run scoutctl setup to connect calendar, email, Slack and tickets.",
         "",
     ]

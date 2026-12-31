@@ -253,7 +253,7 @@ def test_connectors_setup_on_a_vault(tmp_path):
         draft=lambda s, taken: DRAFTED,
         add_custom=lambda d, i: added.append(d["key"]) or {"status": "applied", "message": "Live"},
     )
-    assert sw.run_connectors_setup(vault, Scripted(["y", "team", "y"]), deps) == 0
+    assert sw.run_connectors_setup(vault, Scripted(["", "", "y", "team", "y"]), deps) == 0
     assert added == ["suite_mail"]
 
 
@@ -261,7 +261,7 @@ def test_connectors_setup_cancels_on_end_of_input(tmp_path):
     vault = _vault(tmp_path)
     deps, _ = _deps(tmp_path)
     deps = replace(deps, list_uncovered=lambda: SERVERS)
-    p = Scripted([])  # the first question hits EOF
+    p = Scripted(["", ""])  # keep the tools (none), then EOF at the first "Add …?"
     assert sw.run_connectors_setup(vault, p, deps) == 1
     assert sw.CANCELLED in p.said
 

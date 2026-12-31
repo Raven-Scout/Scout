@@ -279,6 +279,10 @@ struct OnboardingView: View {
             if model.hidesGitHub {
                 helpText("GitHub shows up here once its command-line tool, gh, is signed in on this Mac.")
             }
+            if model.readsNoTool {
+                Text("With no tool ticked, Scout has nothing to read, and its briefings will be close to empty. You can also turn tools on later, in Settings ▸ General.")
+                    .font(DS.font(.caption)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
+            }
             helpText("Missing one? Connect your tools opens Claude's settings in your browser. Turn on the ones you use, then come back: Scout looks again.")
             HStack(spacing: 8) {
                 Button("Connect your tools…") { model.openConnectorsPage() }
@@ -350,7 +354,9 @@ struct OnboardingView: View {
             signInFirst("Sign in to Claude first. Scout can't run a briefing until you do.")
         }
         Button("Run your first briefing now") { Task { await model.runFirstBriefing() } }
-            .buttonStyle(.dsSecondary).disabled(model.busy || model.briefingNeedsSignIn)
+            .buttonStyle(.ds(model.briefingComesFirst ? .primary : .secondary))
+            .keyboardShortcut(model.briefingComesFirst ? .defaultAction : nil)
+            .disabled(model.busy || model.briefingNeedsSignIn)
         if let status = model.briefingStatus { Text(status).font(DS.font(.label)).foregroundStyle(DS.Status.ok) }
     }
 
@@ -412,8 +418,8 @@ struct OnboardingView: View {
             // says so and takes a click, so Return in a text field can't.
             if model.step == .ready {
                 Button("Open Scout") { model.finish() }
-                    .buttonStyle(.dsPrimary)
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.ds(model.briefingComesFirst ? .secondary : .primary))
+                    .keyboardShortcut(model.briefingComesFirst ? nil : .defaultAction)
             } else {
                 Button(model.busy ? "Working…" : model.continueTitle) { Task { await model.continueTapped() } }
                     .buttonStyle(.dsPrimary)

@@ -44,6 +44,35 @@ NO_CRONTAB = (
 )
 
 
+CRON_STOPPED = (
+    "Cron is installed but doesn't seem to be running, so no scheduled run will start. Start it: "
+    "`sudo systemctl enable --now cron` (`crond` on Fedora, `cronie` on Arch), or `sudo service cron start` "
+    "where there is no systemd, as on some WSL setups."
+)
+_CRON_DAEMONS = frozenset({"cron", "crond", "fcron"})
+
+
+def cron_service_running(proc: Path = Path("/proc"), usr: Path = Path("/usr")) -> bool | None:
+    """Is a cron service running on this Linux computer? None when its processes can't be read.
+
+    systemd-cron has no daemon of its own: systemd starts the jobs, from what its generator writes.
+    """
+    if any((usr / lib / "systemd/system-generators/systemd-crontab-generator").exists() for lib in ("lib", "libexec")):
+        return None
+    try:
+        (proc / "1" / "comm").read_text(encoding="utf-8")  # hidden when /proc shows only one's own processes
+        pids = [entry for entry in proc.iterdir() if entry.name.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            if (pid / "comm").read_text(encoding="utf-8").strip() in _CRON_DAEMONS:
+                return True
+        except OSError:  # it ended meanwhile
+            continue
+    return False
+
+
 def _run_crontab(arg: str) -> subprocess.CompletedProcess[bytes]:
     # Bytes, not text: the user's own lines go back exactly as they came, whatever their encoding.
     # LC_ALL=C: the "no crontab" message is matched in English.
