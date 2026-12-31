@@ -27,6 +27,8 @@ from scout.kb.backend import FilesBackend, open_backend  # noqa: E402
 from scout.kb.ontology import clear_frontmatter_cache  # noqa: E402
 from scout.kb.relate_backend import RelateBackend  # noqa: E402
 from tests.unit.privacy_vault_helpers import CANARIES, build_privacy_vault, git  # noqa: E402
+from tests.unit.test_kb_note_properties import assert_note_property_parity  # noqa: E402
+from tests.unit.test_kb_note_properties import vault as note_vault  # noqa: E402, F401  (a fixture)
 
 ENGINE_SCHEMA = Path(__file__).resolve().parent.parent.parent / "scout" / "kb" / "schema.yaml"
 
@@ -256,3 +258,12 @@ def test_via_chains_agree_on_real_relatedb(tmp_path: Path) -> None:
         ([chain("Tao", "any:project", "any:person")], {"exclude_hubs": 2}),
     ):
         assert odd_relate.via(chains, **opts) == odd_files.via(chains, **opts), (chains, opts)
+
+
+def test_relationships_from_note_properties_agree_on_real_relatedb(note_vault: Path) -> None:  # noqa: F811
+    git(note_vault, "init", "-q", "-b", "main")
+    git(note_vault, "add", "-A")
+    git(note_vault, "-c", "user.name=Alex", "-c", "user.email=alex@example.com", "commit", "-q", "-m", "seed")
+    for reader in ("owner", "autonomous", "elsewhere"):
+        clear_frontmatter_cache()
+        assert_note_property_parity(FilesBackend(note_vault, reader), RelateBackend(note_vault, reader), reader)

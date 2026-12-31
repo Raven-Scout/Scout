@@ -52,6 +52,9 @@ shim without losing behaviour its scheduled runs rely on):
   (``{target: reason}``, reviewed and accepted; reported in ``known_gaps``,
   not as errors) and ``provenance_relationship_types`` (targets are pointers
   to dated artifacts, not entities).
+
+**Notes that aren't entities** are kept apart, in ``notes`` and ``note_relationships``: what their
+properties (``participants:``, ``project:``) say, typed (:mod:`scout.kb.note_properties`).
 """
 
 from __future__ import annotations
@@ -74,6 +77,17 @@ from scout.errors import KBError, KBSchemaError
 from scout.kb.file_walk import notes_under
 from scout.kb.frontmatter import frontmatter_block
 from scout.kb.lint_config import glob_match
+from scout.kb.note_properties import (
+    DEFAULT_INVERSES,
+    NOTE_TYPE,
+    RECORD_KEY,
+    NoteLinks,
+    is_record,
+    is_stale,
+    linked_values,
+    note_record,
+    property_map,
+)
 from scout.kb.privacy import (
     FULL_READERS,
     Label,
@@ -262,9 +276,10 @@ class FrontmatterStore(Protocol):
     """A cross-process cache of each file's parse, keyed by vault-relative path and stat key.
 
     ``get`` returns ``(facts, frontmatter)`` stored for exactly that key, else
-    None; ``frontmatter`` is a fresh copy (``load()`` mutates it), or None for a
-    file that isn't an entity. ``put`` records a parse ``load()`` just made:
-    ``facts`` is None when the file isn't an entity (the store derives them).
+    None; ``frontmatter`` is a fresh copy (``load()`` mutates it): an entity's whole
+    mapping, the record of a note that isn't one (:mod:`scout.kb.note_properties`), or
+    None for a file with no frontmatter mapping. ``put`` records a parse ``load()`` just
+    made: ``facts`` is None when there is none (the store derives them).
     Both are pure-``SafeLoader`` results, so labels never depend on the cache.
     """
 
@@ -307,6 +322,11 @@ class KnowledgeGraph:
         self.schema: dict[str, Any] = self._load_schema() if schema is None else schema
         self.entities: dict[str, dict[str, Any]] = {}
         self.relationships: list[dict[str, str]] = []
+        # Notes that aren't entities, by vault-relative path (type, status, _source_path, _label), and the
+        # relationships note properties say, inverses included: an end is an entity's name or a note's path.
+        self.notes: dict[str, dict[str, Any]] = {}
+        self.note_relationships: list[dict[str, str]] = []
+        self._note_props: dict[str, str] = {}  # property -> relationship type; load() reads it from the schema
         # Files whose frontmatter isn't valid YAML: path (vault-relative), error, _source_path, _label.
         self.parse_errors: list[dict[str, Any]] = []
         # Entities a later note of the same name replaced in ``entities``. Only load() fills it: a graph restored
@@ -320,6 +340,7 @@ class KnowledgeGraph:
         self._slug_index: dict[str, str] = {}
         self._alias_index: dict[str, str] = {}
         self._adj: dict[str, list[tuple[str, str]]] | None = None
+        self._typed_adj: dict[str, list[tuple[str, str]]] | None = None
 
     @property
     def _keeps_dangling(self) -> bool:
@@ -363,16 +384,19 @@ class KnowledgeGraph:
         """
         self.entities = {}
         self.relationships = []
+        self.notes = {}
+        self.note_relationships = []
         self.parse_errors = []
         self.same_name = []
         self.bad_relationships = []
         self.known_gaps = []
         self._slug_index = {}
         self._alias_index = {}
-        self._adj = None
+        self._adj = self._typed_adj = None
         if not self._reads:
             return self
         exclude = self.exclude_globs()
+        self._note_props = property_map(self.schema, self.schema_path)
 
         labeller = _Labeller(self.kb_root, self.vault)
         root_key = os.path.abspath(self.kb_root)
@@ -382,6 +406,7 @@ class KnowledgeGraph:
         current: _FrontmatterCache = {}
 
         pending: list[tuple[str, Any]] = []
+        note_values: dict[str, dict[str, list[str]]] = {}
         listing, self.listing = self.listing, None  # one load's walk: a later load() walks again
         for rel_path, tail, md_file in labeller.notes(listing):
             if exclude and any(glob_match(g, tail) for g in exclude):
@@ -406,6 +431,10 @@ class KnowledgeGraph:
                         "_label": error_label.to_json(),
                     }
                 )
+                continue
+            if is_record(frontmatter):
+                if self._note_props:
+                    self._add_note(rel_path, md_file, frontmatter or {}, labeller, note_values)
                 continue
             if not frontmatter or "name" not in frontmatter or "type" not in frontmatter:
                 continue
@@ -476,11 +505,62 @@ class KnowledgeGraph:
                     "so not used"
                 )
                 self.bad_relationships.append({"entity": name, "message": message})
+        self._add_note_relationships(note_values, labeller.kb_rel)
 
         if self.store is None:
             with _CACHE_LOCK:
                 _CACHE[root_key] = current
         return self
+
+    def _add_note(
+        self,
+        rel: str,
+        path: Path,
+        parsed: dict[str, Any],
+        labeller: _Labeller,
+        values: dict[str, dict[str, list[str]]],
+    ) -> None:
+        """Keep a note that isn't an entity when the reader sees it; ``values`` gets what its properties name."""
+        facts = parsed.get(_FACTS_KEY)
+        if not isinstance(facts, NoteFacts):
+            text, unreadable = read_head(path)
+            facts = note_facts(text, unreadable=unreadable)
+        label = labeller.label_obj(rel, facts)
+        # An agent's text the owner hasn't promoted says nothing about the vault's own notes (as for entities).
+        if label.delegate_source or not visible_to(label, self.reader, labeller.policy):
+            return
+        record = parsed[RECORD_KEY]
+        kind = str(record["type"])
+        entity_types = self.schema.get("entity_types") or {}
+        self.notes[rel] = {
+            # Only an entity file makes an entity: a note's `type: project` doesn't pass for one.
+            "type": NOTE_TYPE if not kind or kind in entity_types else kind,
+            "status": record["status"],
+            "_source_path": str(path),
+            "_label": label.to_json(),
+        }
+        values[rel] = record["values"]
+
+    def _add_note_relationships(self, note_values: dict[str, dict[str, list[str]]], kb_rel: str) -> None:
+        """Fill ``note_relationships`` from the mapped properties of notes and entities."""
+        if not self._note_props:
+            return
+        links = NoteLinks(self.notes, kb_rel, self.link_target)
+        seen = {(r["source"], r["type"], r["target"]) for r in self.relationships}
+        sources = [(name, linked_values(entity, self._note_props)) for name, entity in self.entities.items()]
+        for source, values in [*sources, *note_values.items()]:
+            for prop, texts in values.items():
+                rel_type = self._note_props[prop]
+                inverse = self._get_inverse(rel_type) or DEFAULT_INVERSES.get(rel_type)
+                for text in texts:
+                    target = links.resolve(text)
+                    if target is None or target == source:
+                        continue
+                    edges = [(source, rel_type, target)] + ([(target, inverse, source)] if inverse else [])
+                    for edge in edges:
+                        if edge not in seen:
+                            seen.add(edge)
+                            self.note_relationships.append({"source": edge[0], "type": edge[1], "target": edge[2]})
 
     def _stored_frontmatter(self, path: Path, rel: str, store: FrontmatterStore) -> dict[str, Any] | None:
         """``_extract_frontmatter`` through ``store`` (the privacy index), keyed by ``rel``."""
@@ -490,7 +570,7 @@ class KnowledgeGraph:
             return None
         key = _stat_key(st)  # stat before read, as in _cached_frontmatter
         hit = store.get(rel, key)
-        if hit is not None:
+        if hit is not None and not is_stale(hit[1], self._note_props):
             facts, frontmatter = hit
             if frontmatter is not None:
                 frontmatter[_FACTS_KEY] = facts
@@ -516,8 +596,10 @@ class KnowledgeGraph:
         # next load re-reads rather than trusting this parse.
         hit = previous.get(str(path))
         if hit is not None and hit[0] == key:
-            current[str(path)] = hit
-            return pickle.loads(hit[1])
+            parsed = pickle.loads(hit[1])
+            if not is_stale(parsed, self._note_props):
+                current[str(path)] = hit
+                return parsed
         frontmatter = self._extract_frontmatter(path)
         if time.time_ns() - st.st_mtime_ns > _RACY_WINDOW_NS:
             # The safe loader yields only plain types (dict, list, str, numbers, dates), all picklable.
@@ -529,8 +611,9 @@ class KnowledgeGraph:
 
         One read feeds both the entity (the whole file, strict UTF-8, newlines
         as text mode reads them) and, for a mapping, the file's privacy facts
-        under ``_FACTS_KEY`` for an entity (the classifier's head window, from the same
-        bytes; ``load()`` pops it). A block that isn't valid YAML gives
+        under ``_FACTS_KEY`` (the classifier's head window, from the same bytes;
+        ``load()`` pops it). A mapping that isn't an entity gives its
+        :func:`~scout.kb.note_properties.note_record`. A block that isn't valid YAML gives
         ``{PARSE_ERROR_KEY: message}`` (with its facts).
         """
         try:
@@ -548,12 +631,14 @@ class KnowledgeGraph:
             frontmatter = load_frontmatter_yaml("\n".join(block))
         except yaml.YAMLError as e:
             return {PARSE_ERROR_KEY: _yaml_error_text(e), _FACTS_KEY: note_facts(decode_head(data))}
-        if isinstance(frontmatter, dict) and "name" in frontmatter and "type" in frontmatter:
+        if isinstance(frontmatter, dict):
             head = decode_head(data)
             # The classifier reads the same lines nearly always (no BOM, the
             # fence inside its window): reuse this parse rather than YAML-parse twice.
             same = classifier_block(head) == block
             facts = facts_from_frontmatter(frontmatter) if same else note_facts(head)
+            if "name" not in frontmatter or "type" not in frontmatter:
+                frontmatter = note_record(frontmatter, self._note_props)
             frontmatter[_FACTS_KEY] = facts
         return frontmatter
 
@@ -953,6 +1038,15 @@ class KnowledgeGraph:
                 adj.setdefault(r["source"], []).append((r["type"], r["target"]))
             self._adj = adj
         return self._adj
+
+    def typed_adjacency(self) -> dict[str, list[tuple[str, str]]]:
+        """:meth:`_adjacency` with ``note_relationships`` too: an end is an entity's name or a note's path."""
+        if self._typed_adj is None:
+            adj = {name: list(edges) for name, edges in self._adjacency().items()}
+            for r in self.note_relationships:
+                adj.setdefault(r["source"], []).append((r["type"], r["target"]))
+            self._typed_adj = adj
+        return self._typed_adj
 
     def traverse(self, start: str, max_hops: int = 2, rel_types: Any = None) -> list[dict[str, Any]]:
         """BFS from ``start`` up to ``max_hops``.

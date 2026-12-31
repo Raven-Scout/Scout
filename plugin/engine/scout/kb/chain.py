@@ -12,7 +12,9 @@ A chain is a start entity and a list of steps. A step is written ``REL[,REL...][
   The inverse types :class:`~scout.kb.ontology.KnowledgeGraph` materialises (``worked_on_by`` for
   ``works_on``) are followed like any other, so a chain can walk an edge from either end.
 - ``+`` repeats the step 1 to ``max_depth`` times (a transitive closure, shortest distance first).
-- ``:TYPE`` keeps only nodes of those entity types at the end of the step.
+- ``:TYPE`` keeps only nodes of those types at the end of the step: an entity's type, a note's
+  (``attends:meeting``), or ``note`` for every note that isn't an entity
+  (:mod:`scout.kb.note_properties`).
 
 The walk is backend-neutral: a backend hands :func:`run_chains` a :class:`ChainGraph` (its typed edges
 and entity facts), so :class:`~scout.kb.backend.FilesBackend` and
@@ -133,23 +135,29 @@ def default_hub_cutoff(open_projects: int) -> int:
 
 @dataclass(frozen=True)
 class NodeInfo:
-    """What the walk needs to know about an entity: its type and status, and its privacy label."""
+    """What the walk needs to know about an entity or note: its type and status, and its privacy label."""
 
     type: str
     status: str
     label: Mapping[str, Any] | None
+    note: bool = False  # a note that isn't an entity
+
+    def is_a(self, types: Collection[str]) -> bool:
+        """Whether it is one of the lower-case ``types``."""
+        return self.type.lower() in types or (self.note and "note" in types)
 
 
 class ChainGraph(Protocol):
-    """The typed graph one backend shows one reader. Node names are entity names, or the raw target of a
-    relationship no entity answers to (a full reader's dangling link); only entities are ever members."""
+    """The typed graph one backend shows one reader. Node names are entity names, the paths of notes that
+    aren't entities, or the raw target of a relationship no entity answers to (a full reader's dangling
+    link), which is never a member."""
 
     def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
         """Each node's outgoing typed edges ``(rel, target)``, only of ``rels`` when given."""
         ...
 
     def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
-        """Facts for the names that are entities; others are left out."""
+        """Facts for the names that are entities or notes; others are left out."""
         ...
 
     def projects(self) -> dict[str, NodeInfo]:
@@ -243,7 +251,7 @@ class _Walker:
         if step.types is None:
             return True
         info = self._info.get(name)
-        return info is not None and info.type.lower() in step.types
+        return info is not None and info.is_a(step.types)
 
     def _prepare(self, names: Collection[str]) -> None:
         self._load_info(names)
@@ -359,7 +367,7 @@ def run_chains(
         info = walker.info(name)
         if info is None:
             continue  # a dangling target: never a member
-        if want_type is not None and info.type.lower() not in want_type:
+        if want_type is not None and not info.is_a(want_type):
             continue
         if want_status is not None and not status_matches(info.status, want_status):
             continue

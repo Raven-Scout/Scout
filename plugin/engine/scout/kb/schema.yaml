@@ -128,6 +128,16 @@ entity_types:
       - authored_by
       - reviewed_by
 
+# What a note's plain properties say about it, as relationships. This is the built-in list; write `graph:`
+# yourself to change it (property: relationship type), or `note_properties: {}` to turn it off.
+#   graph:
+#     note_properties:
+#       participants: attended_by
+#       attendees: attended_by
+#       project: about
+#       parent: part_of
+#       related: relates_to
+
 relationship_types:
   works_with:
     inverse: works_with
@@ -228,6 +238,13 @@ relationship_types:
     inverse: fed_by
   fed_by:
     inverse: feeds
+  part_of:
+    inverse: has_part
+  has_part:
+    inverse: part_of
+  relates_to:
+    inverse: relates_to
+    symmetric: true
   lives_in:
     inverse: houses
   houses:

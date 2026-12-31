@@ -18,7 +18,7 @@ import os
 import re
 from collections import Counter, deque
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -691,7 +691,7 @@ class FilesBackend:
         types: Collection[str] | None = None,
         limit: int | None = None,
     ) -> dict[str, Any]:
-        """:func:`~scout.kb.chain.run_chains` over :attr:`KnowledgeGraph.relationships` (inverses included)."""
+        """:func:`~scout.kb.chain.run_chains` over :meth:`KnowledgeGraph.typed_adjacency` (inverses included)."""
         return run_chains(
             _FilesChainGraph(self._ensure_graph()),
             chains,
@@ -751,19 +751,21 @@ class _FilesChainGraph:
         self._g = graph
 
     def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
-        adj = self._g._adjacency()
+        adj = self._g.typed_adjacency()
         return {n: [(t, d) for t, d in adj.get(n, ()) if rels is None or t in rels] for n in nodes}
 
     def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
-        ents = self._g.entities
-        return {n: _entity_facts(ents[n]) for n in names if n in ents}
+        ents, notes = self._g.entities, self._g.notes
+        facts = {n: _entity_facts(ents[n]) for n in names if n in ents}
+        facts |= {n: replace(_entity_facts(notes[n]), note=True) for n in names if n in notes and n not in ents}
+        return facts
 
     def projects(self) -> dict[str, NodeInfo]:
         facts = {n: _entity_facts(e) for n, e in self._g.entities.items()}
         return {n: f for n, f in facts.items() if f.type.lower() == "project"}
 
     def rel_types(self) -> set[str]:
-        return {r["type"] for r in self._g.relationships}
+        return {r["type"] for r in (*self._g.relationships, *self._g.note_relationships)}
 
 
 def resolve_backend_kind(
