@@ -2088,7 +2088,8 @@ def cmd_stats(graph: KnowledgeGraph) -> Output:
     lines = [f"Entities: {len(graph.entities)}", f"Relationships: {len(graph.relationships)}"]
     lines += [f"  {t}: {n}" for t, n in sorted(by_type.items())]
     notes, links = len(graph.notes), len(graph.note_relationships)
-    lines.append(f"From note properties: {count(notes, 'note')}, {count(links, 'relationship')}")
+    if links:  # else the lines stay what the vault's old parser.py printed
+        lines.append(f"From note properties: {count(notes, 'note')}, {count(links, 'relationship')}")
     data = {
         "entities": len(graph.entities),
         "relationships": len(graph.relationships),
