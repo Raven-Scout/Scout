@@ -51,10 +51,12 @@
 
 set -uo pipefail
 
-SCOUT_DIR="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+SCOUT_DIR="${SCOUT_DATA_DIR:-}"
+[ -n "$SCOUT_DIR" ] || SCOUT_DIR="{{SCOUT_DIR}}"
 LOG_DIR="$SCOUT_DIR/.scout-logs"
 LEDGER="$LOG_DIR/run-outcomes.jsonl"
-SCOUTCTL="${SCOUTCTL_BIN:-{{SCOUTCTL_BIN}}}"
+SCOUTCTL="${SCOUTCTL_BIN:-}"
+[ -n "$SCOUTCTL" ] || SCOUTCTL="{{SCOUTCTL_BIN}}"
 if [ ! -x "$SCOUTCTL" ]; then
     SCOUTCTL="$(command -v scoutctl 2>/dev/null || true)"
 fi

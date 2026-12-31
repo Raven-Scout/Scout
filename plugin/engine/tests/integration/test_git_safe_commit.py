@@ -110,7 +110,7 @@ def test_a_fresh_install_ships_the_helper_executable_and_rendered_for_this_vault
     text = script.read_text(encoding="utf-8")
     assert os.access(script, os.X_OK)
     assert "{{" not in text
-    assert f'VAULT="${{SCOUT_DATA_DIR:-{installed}}}"' in text
+    assert f'VAULT="{installed}"' in text
 
 
 def test_an_upgrade_gives_an_existing_vault_the_helper(installed: Path, plugin: Path) -> None:

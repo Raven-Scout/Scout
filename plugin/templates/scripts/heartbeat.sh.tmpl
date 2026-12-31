@@ -27,7 +27,8 @@ if [[ ! -x "$SCOUTCTL_BIN" ]]; then
     fi
 fi
 
-SCOUT_DATA_DIR="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+SCOUT_DATA_DIR="${SCOUT_DATA_DIR:-}"
+[ -n "$SCOUT_DATA_DIR" ] || SCOUT_DATA_DIR="{{SCOUT_DIR}}"
 export SCOUT_DATA_DIR
 export SCOUTCTL_BIN
 

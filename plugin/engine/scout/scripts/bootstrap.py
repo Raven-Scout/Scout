@@ -361,8 +361,9 @@ def _shell_vars(cfg: BootstrapConfig) -> dict[str, str]:
 
 def _shell_escape(setting: str, value: str) -> str:
     """``value`` made literal inside a double-quoted shell string, where only ``\\``, ``"``, ``$`` and a backtick are
-    special: anything else (an apostrophe, ``&``, a space) is left as it is. Line ends around it are dropped; any
-    other control character is refused, since a newline would end a comment the value is in."""
+    special: anything else (an apostrophe, ``&``, a space) is left as it is. A template never
+    puts one inside ``"${VAR:-…}"``, where bash reads an apostrophe or a ``}`` as syntax. Line ends around it are
+    dropped; any other control character is refused, since a newline would end a comment the value is in."""
     value = value.strip("\r\n")
     if bad := sorted({hex(ord(c)) for c in value if ord(c) < 0x20 or c == "\x7f"}):
         raise ConfigError(

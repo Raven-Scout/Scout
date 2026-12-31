@@ -388,7 +388,8 @@ fi
 # and .scout-logs/.run-broker.json says why (`scoutctl health`).
 BROKER_DIR=""
 BROKER_PID=""
-BROKER_VAULT="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+BROKER_VAULT="${SCOUT_DATA_DIR:-}"
+[ -n "$BROKER_VAULT" ] || BROKER_VAULT="{{SCOUT_DIR}}"
 stop_broker() {
     if [ -n "$BROKER_PID" ]; then
         kill "$BROKER_PID" 2>/dev/null || true

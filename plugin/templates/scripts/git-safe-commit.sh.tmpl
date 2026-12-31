@@ -48,7 +48,8 @@
 
 set -euo pipefail
 
-VAULT="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+VAULT="${SCOUT_DATA_DIR:-}"
+[ -n "$VAULT" ] || VAULT="{{SCOUT_DIR}}"
 LOCK_WAIT_SECS="${LOCK_WAIT_SECS:-120}"
 LOCK_STALE_SECS="${LOCK_STALE_SECS:-120}"
 FLOCK_FILE=".scout-cache/commit.lock"
