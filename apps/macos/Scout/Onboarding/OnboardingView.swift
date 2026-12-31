@@ -231,7 +231,7 @@ struct OnboardingView: View {
                 .padding(.top, 6)
                 .accessibilityAddTraits(.isHeader)
             helpText("Scout starts with limits that suit most people. You can change them now, or later in Settings ▸ Budget.")
-            DisclosureGroup("Change limits", isExpanded: Binding(get: { showsLimits || !model.dailyBudgetIsValid },
+            DisclosureGroup("Change limits", isExpanded: Binding(get: { showsLimits || !model.dailyBudgetIsValid || !model.maxBudgetIsValid },
                                                                  set: { showsLimits = $0 })) {
                 limitFields.padding(.top, 6)
             }
@@ -242,7 +242,11 @@ struct OnboardingView: View {
     private var limitFields: some View {
         VStack(alignment: .leading, spacing: 10) {
             field("Limit per run (USD)", text: $model.identity.maxBudget, placeholder: "5.00")
-            helpText("The most one scheduled run may spend before Claude Code stops it.")
+            if model.maxBudgetIsValid {
+                helpText("The most one scheduled run may spend before Claude Code stops it.")
+            } else {
+                Text("Enter a positive amount like 5 or 7.50, or leave it empty.").font(DS.font(.caption)).foregroundStyle(DS.Status.warn)
+            }
             field("Daily budget (USD, optional)", text: $model.dailyBudget, placeholder: "Scout's default")
             if model.dailyBudgetIsValid {
                 helpText("What the scheduled runs may spend in a day. With a low number, one run can use up the share for the next few hours, and Scout skips the runs in between.")
