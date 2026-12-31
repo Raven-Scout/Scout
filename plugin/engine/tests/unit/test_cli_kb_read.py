@@ -917,6 +917,27 @@ def test_index_is_not_rewritten_by_the_audit_log(own_vault: Path) -> None:
     assert index.stat().st_mtime_ns == before
 
 
+@pytest.mark.parametrize("deadline", ["12/31/2026", "nonsense", "2026-02-29", "20261231", "2026-W01-1", ""])
+def test_query_rejects_invalid_deadline_before(tmp_path: Path, deadline: str) -> None:
+    (tmp_path / "scout-config.yaml").write_text("{}\n", encoding="utf-8")
+    result = kb(tmp_path, "query", "--deadline-before", deadline, reader="autonomous")
+    assert result.exit_code == 2, result.output
+    assert "--deadline-before" in result.output and "YYYY-MM-DD" in result.output
+    (row,) = _log(tmp_path)
+    assert row["command"] == "query" and row["paths_returned"] == 0
+
+
+def test_query_deadline_before_includes_the_cutoff(tmp_path: Path) -> None:
+    tasks = tmp_path / "knowledge-base" / "tasks"
+    tasks.mkdir(parents=True)
+    for name, deadline in [("today", "2028-02-29"), ("later", "2028-03-01")]:
+        (tasks / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: task\ndeadline: {deadline}\n---\n", encoding="utf-8"
+        )
+    rows = kb_json(tmp_path, "query", "--deadline-before", "2028-02-29")
+    assert [row["name"] for row in rows] == ["today"]
+
+
 def test_failed_calls_are_audited(own_vault: Path) -> None:
     assert kb(own_vault, "search", "[unclosed", reader="autonomous").exit_code == 2
     assert kb(own_vault, "read", "../outside.md", reader="autonomous").exit_code == 2

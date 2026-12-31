@@ -1,0 +1,1 @@
+- `scoutctl kb query --deadline-before` now rejects invalid dates and asks for `YYYY-MM-DD`, so a typo no longer silently changes which notes match.
