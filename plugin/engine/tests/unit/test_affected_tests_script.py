@@ -11,7 +11,7 @@ import importlib.util
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 import pytest
@@ -270,6 +270,95 @@ def test_a_base_git_cannot_find_means_everything(repo: Path) -> None:
     tests, err = _run(repo, base="no-such-branch")
     assert tests == ["tests/"]
     assert "git failed" in err
+
+
+def test_direct_picks_the_tests_that_import_or_name_the_module_and_no_others(repo: Path) -> None:
+    _write(repo, "plugin/engine/scout/leaf.py", "VALUE = 9\n")
+    _write(repo, "plugin/engine/scout/alone.py", "Y = 9\n")
+    tests, err = _run(repo, "--direct")
+    # test_top reaches leaf through scout.top, and test_walks reads every file: neither is direct.
+    assert tests == ["tests/unit/test_leaf.py", "tests/unit/test_names_file.py"]
+    assert "CI runs them all" in err
+
+
+def test_direct_picks_a_changed_test_and_the_users_of_a_changed_helper(repo: Path) -> None:
+    _write(repo, "plugin/engine/tests/unit/test_new.py", "def test_it():\n    assert True\n")
+    _write(repo, "plugin/engine/tests/_helper.py", "from scout.alone import Y\n\nZ = Y\n")
+    assert _run(repo, "--direct")[0] == ["tests/unit/test_helper_user.py", "tests/unit/test_new.py"]
+
+
+def test_direct_looks_for_a_file_outside_the_engine_by_name(repo: Path) -> None:
+    _write(repo, "plugin/engine/tests/unit/test_phase_rules.py", "def test_it():\n    assert True\n")
+    _write(repo, "plugin/engine/tests/unit/test_reads_guide.py", "GUIDE = 'docs/guide.md'\n")
+    _commit(repo)
+    _write(repo, "docs/guide.md", "hello\n")
+    assert _run(repo, "--direct", base="HEAD")[0] == ["tests/unit/test_reads_guide.py"]
+    (repo / "docs/guide.md").unlink()
+    _write(repo, "plugin/phases/core/rule.md", "a rule\n")
+    assert _run(repo, "--direct", base="HEAD")[0] == ["tests/unit/test_phase_rules.py"]
+
+
+def test_direct_says_everything_for_a_conftest(repo: Path) -> None:
+    _write(repo, "plugin/engine/tests/conftest.py", "X = 1\n")
+    assert _run(repo, "--direct")[0] == ["tests/"]
+
+
+BIG_CLI = """import typer
+
+app = typer.Typer()
+slot_app = typer.Typer()
+
+
+@slot_app.command("show")
+def show_slot():
+    return 1
+
+
+@slot_app.command("list")
+def list_slots():
+    return 2
+
+
+def helper():
+    return 3
+"""
+
+
+def test_direct_narrows_a_module_every_test_imports_to_what_the_change_touched(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(repo, "plugin/engine/scout/cli.py", BIG_CLI)
+    call = "from scout import cli\n\n\ndef test_it():\n    cli.run({})\n"
+    _write(repo, "plugin/engine/tests/unit/test_slot_show.py", call.format("['slot', 'show']"))
+    _write(repo, "plugin/engine/tests/unit/test_slot_list.py", call.format("['slot', 'list']"))
+    _write(repo, "plugin/engine/tests/unit/test_other_show.py", call.format("['run', 'show']"))
+    _write(repo, "plugin/engine/tests/unit/test_uses_helper.py", "from scout.cli import helper\n")
+    _write(repo, "plugin/engine/tests/unit/test_cli_surface.py", "def test_it():\n    assert True\n")
+    _commit(repo)
+    monkeypatch.setattr(aff, "HUB", 1)
+
+    def direct() -> list[str]:
+        sel = aff.select_direct(aff.changed_files("HEAD", repo), repo / "plugin/engine", "HEAD", repo)
+        assert sel.all_reason is None
+        return sorted(PurePosixPath(t).stem for t in sel.tests)
+
+    _write(repo, "plugin/engine/scout/cli.py", BIG_CLI.replace("return 1", "return 10"))
+    assert direct() == ["test_cli_surface", "test_slot_show"]
+    _write(repo, "plugin/engine/scout/cli.py", BIG_CLI.replace("return 3", "return 30"))
+    assert direct() == ["test_cli_surface", "test_uses_helper"]
+    # A deleted line still belongs to the function it was in.
+    _write(
+        repo, "plugin/engine/scout/cli.py", BIG_CLI.replace("def list_slots():\n    return 2", "def list_slots(): ...")
+    )
+    assert direct() == ["test_cli_surface", "test_slot_list"]
+
+
+def test_direct_would_have_run_the_tests_an_outside_pull_request_broke() -> None:
+    """#1153 changed connector_health_report.py and its own tests; two other test files failed in CI."""
+    graph = aff.build_graph(ENGINE, lazy=False)
+    importers = {str(graph.files[m]) for m in graph.importers()["scout.scripts.connector_health_report"]}
+    assert "tests/unit/test_scripts_connector_health_unattempted.py" in importers
+    assert "tests/unit/test_scripts_connector_health_required_in_types.py" in importers
 
 
 def test_the_real_engine_parses_and_its_graph_holds_known_edges() -> None:
