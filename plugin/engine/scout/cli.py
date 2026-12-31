@@ -35,7 +35,7 @@ INTERNAL_ERROR_EXIT_CODE = 70
 
 
 class _ScoutGroup(TyperGroup):
-    """The root command group. ``lab`` and ``replay`` are added the first time they are looked up (a
+    """The root command group. ``lab``, ``replay`` and ``github`` are added the first time they are looked up (a
     ``scoutctl lab ...`` call, or ``--help`` listing the commands), so every other command starts without
     importing them (``tests/perf/test_startup.py`` counts the modules ``scoutctl version`` loads)."""
 
@@ -51,9 +51,16 @@ class _ScoutGroup(TyperGroup):
 
             self.add_command(typer.main.get_group(replay_app), "replay")
 
+    def _add_github(self) -> None:
+        if "github" not in self.commands:
+            from scout.maintainer.cli import github_app
+
+            self.add_command(typer.main.get_group(github_app), "github")
+
     def list_commands(self, ctx: Any) -> list[str]:
         self._add_lab()
         self._add_replay()
+        self._add_github()
         return super().list_commands(ctx)
 
     def get_command(self, ctx: Any, cmd_name: str) -> Any:
@@ -61,6 +68,8 @@ class _ScoutGroup(TyperGroup):
             self._add_lab()
         elif cmd_name == "replay":
             self._add_replay()
+        elif cmd_name == "github":
+            self._add_github()
         return super().get_command(ctx, cmd_name)
 
 
