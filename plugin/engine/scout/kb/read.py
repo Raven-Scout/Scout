@@ -482,13 +482,21 @@ class _NotJSON(Exception):
     pass
 
 
-def _enc(v: Any, _path: frozenset[int] = frozenset()) -> Any:
+MAX_ENCODED = 20_000  # values one note's stored parse may hold: a few hundred bytes of aliases can stand for billions
+
+
+def _enc(v: Any, _path: frozenset[int] = frozenset(), *, left: list[int] | None = None) -> Any:
     """``v`` (what ``yaml.safe_load`` yields) as JSON; ``_NotJSON`` when it has no exact form.
 
     A cyclic alias (``x: &r [*r]``, which ``SafeLoader`` accepts) has none:
     ``_path`` holds the containers being encoded, and meeting one again raises.
-    A shared anchor that isn't a cycle is encoded once per use.
+    A shared anchor that isn't a cycle is encoded once per use. ``left``: how many
+    values it may hold, each use counted; one more is ``_NotJSON`` too.
     """
+    if left is not None:
+        left[0] -= 1
+        if left[0] < 0:
+            raise _NotJSON
     t = type(v)
     if v is None or t in (bool, int, str):
         return v
@@ -508,12 +516,12 @@ def _enc(v: Any, _path: frozenset[int] = frozenset()) -> Any:
         raise _NotJSON  # a cycle
     inner = _path | {id(v)}
     if t is list:
-        return [_enc(x, inner) for x in v]
+        return [_enc(x, inner, left=left) for x in v]
     if t is dict:
         if _TAG not in v and all(type(k) is str for k in v):
-            return {k: _enc(x, inner) for k, x in v.items()}
-        return {_TAG: "map", "v": [[_enc(k, inner), _enc(x, inner)] for k, x in v.items()]}
-    return {_TAG: "set" if t is set else "tuple", "v": [_enc(x, inner) for x in v]}
+            return {k: _enc(x, inner, left=left) for k, x in v.items()}
+        return {_TAG: "map", "v": [[_enc(k, inner, left=left), _enc(x, inner, left=left)] for k, x in v.items()]}
+    return {_TAG: "set" if t is set else "tuple", "v": [_enc(x, inner, left=left) for x in v]}
 
 
 def _dec(v: Any) -> Any:
@@ -616,7 +624,7 @@ class IndexStore:
                 new["err"] = None if error is None else str(error)
         else:
             try:
-                encoded = _enc(frontmatter)
+                encoded = _enc(frontmatter, left=[MAX_ENCODED])
                 if _dec(encoded) == frontmatter:  # lossless, or not stored
                     new["fm"] = encoded
             except (_NotJSON, RecursionError, ValueError, TypeError, KeyError):
