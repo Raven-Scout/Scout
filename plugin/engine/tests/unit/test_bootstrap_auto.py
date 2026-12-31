@@ -521,3 +521,14 @@ def test_detect_try_marker_with_scout_state_is_not_install(tmp_path):
     (vault / ".scout-state").mkdir(parents=True)
     (vault / ".scout-try.json").write_text(TRY_MARKER_JSON)
     assert detect(vault).action is AutoAction.MIGRATE_LEGACY  # same as without the marker
+
+
+def test_a_setting_the_runner_scripts_refuse_is_a_refusal_with_json(tmp_path):
+    """Scout.app reads the reason from the JSON: `max_budget: $5` used to exit 10 with nothing on stdout."""
+    cfg = _cfg(tmp_path / "Scout")
+    cfg.connector_inputs = {"max_budget": "$5"}
+    payload, code = run(cfg)
+    assert code == 2
+    assert payload["action"] == "refused"
+    assert payload["mutated"] is True
+    assert "connectors.inputs.max_budget must be a plain number" in payload["error"]
