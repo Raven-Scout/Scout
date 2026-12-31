@@ -88,3 +88,17 @@ def test_briefing_writes_context_to_the_note(tmp_path: Path) -> None:
     assert "Context lives in the item's own note" in text
     assert "write or update the topic/project note and link it" not in text
     assert "a re-tag renames the note" in text.lower()
+
+
+@pytest.mark.parametrize("kind", ["SKILL", "DREAMING", "RESEARCH"])
+def test_every_brain_says_how_to_write_the_properties_the_graph_reads(kind: str, tmp_path: Path) -> None:
+    """A participant with a role in the same item, or a plain name for someone who has a note, links nobody."""
+    text = _assemble(_cfg(tmp_path / "Scout"), kind)
+    section = text[text.index("### Properties that link a note") :]
+    section = section[: section.index("### Rules")]
+    for prop in ("participants", "project", "parent", "related"):
+        assert f"**`{prop}`**" in section
+    assert '"[[people/<slug>|<Full Name>]]"' in section
+    assert "nothing else in the item" in section
+    assert "scoutctl kb name-lookup" in section
+    assert "Leave out a property" in section

@@ -151,6 +151,10 @@ as_of: 2026-03-14
 <optional: dated bullets of how the understanding or decision changed, newest first>
 ```
 
+A note in `topics/<domain>/` has `parent: "[[topics/<domain>/<domain>]]"` in place of `project:`. If it
+bears on particular projects, it has both, with `project:` as a list. The knowledge graph reads these
+properties, so each value is one quoted wikilink and nothing else.
+
 The same no-narration rule applies here. "Verified 2026-03-10 by reading `code.py` at `main`" is
 a citation, so keep it as a short trailing link. It is not a paragraph of method.
 

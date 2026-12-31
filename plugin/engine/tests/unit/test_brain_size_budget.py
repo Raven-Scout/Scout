@@ -116,7 +116,11 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # context, and `materialize` does Step 0's archive move, so the phase reads lists instead of explaining the reading,
 # the date arithmetic and the move. The bigger saving is at run time: no whole-audit read per run. Its review
 # added +54 back: a `judge` row's conditions, date distances included, are the run's to decide on daily tasks too.
-PINS = {"SKILL": 47_194, "DREAMING": 23_953, "RESEARCH": 11_369, "RESPOND": 6_147}
+# 2026-12-31 (graph properties): DREAMING, RESEARCH and RESPOND re-pinned to their measure. The write protocol's
+# "Properties that link a note" (+~195 in every mode, cut from ~380) gives the exact form of the four properties the
+# graph reads; runs wrote names that link nobody without it. The rest is drift already on main, which had left
+# RESEARCH 4, RESPOND 98 and DREAMING 123 tokens under the limit. SKILL stays inside its headroom.
+PINS = {"SKILL": 47_194, "DREAMING": 25_222, "RESEARCH": 12_128, "RESPOND": 6_551}
 GROWTH = 0.05
 SHRINK = 0.10
 
