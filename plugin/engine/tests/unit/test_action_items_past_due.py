@@ -404,6 +404,16 @@ def test_a_dropped_task_is_named(vault: Path) -> None:
     assert _problems() == {"OVRD": ["missing from today's file"]}
 
 
+def test_a_finished_task_needs_no_branch(vault: Path) -> None:
+    _prefetch(vault)
+    finished = OVRD.replace("- [ ]", "- [x]", 1)
+    _file(vault, TODAY, red=LATE, parked=PARKED_TASK)
+    daily = vault / "action-items" / f"action-items-{TODAY}.md"
+    daily.write_text(daily.read_text(encoding="utf-8") + f"\n## ✅ Recently Completed\n\n{finished}", encoding="utf-8")
+    result = _check()
+    assert result.passed and result.released == ("OVRD",)
+
+
 def test_it_cannot_check_without_the_fetch(vault: Path) -> None:
     _file(vault, TODAY)
     _context(vault, None)
