@@ -1,0 +1,20 @@
+{
+  "name": "raven-scout",
+  "displayName": "Raven Scout",
+  "description": "Reads the tools you connected to Claude (such as Slack, email, calendar and tickets) when you ask, and gives you a short list of what needs you today, with a link behind each item. When two sources disagree, it shows both. Also helps you set up Scout, the open-source app that makes this list every morning on your own computer. This plugin holds only instructions: it runs no programs and sends nothing anywhere else.",
+  "author": {
+    "name": "Raven Scout",
+    "url": "https://github.com/Raven-Scout"
+  },
+  "homepage": "https://raven-scout.github.io/Scout/",
+  "repository": "https://github.com/Raven-Scout/Scout",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://raven-scout.github.io/Scout/privacy.html",
+  "icon": ".claude-plugin/icon.png",
+  "keywords": [
+    "briefing",
+    "productivity",
+    "knowledge-management",
+    "obsidian"
+  ]
+}
