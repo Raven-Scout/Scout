@@ -1317,8 +1317,8 @@ def overlay_gate(policy: Policy, vault: Path) -> None:
     if ignored := ignored_protections(vault):
         raise RepoSyncError(
             "privacy_list_invalid",
-            f"refused: {', '.join(ignored)} in scout-config.yaml isn't written as a list Scout can read, so files it "
-            "should keep home would upload. Write each entry on its own `- ` line, in quotes, then sync",
+            f"refused: {', '.join(ignored)} in scout-config.yaml can't be used in full as written, so files it should "
+            "keep home would upload. Write it once, as a list: each entry on its own `- ` line, in quotes. Then sync",
         )
     if SYNC_ONLY_INVALID in policy.warnings:
         raise RepoSyncError(

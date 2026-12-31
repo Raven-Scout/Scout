@@ -1584,8 +1584,8 @@ def _check_privacy_config(*, vault: Path) -> list[str]:
         return []
     if (problem := privacy_config_problem(vault)) is None:
         return [
-            f"scout-config.yaml: {key} isn't written as a list Scout can read, so what it should keep home or private "
-            "isn't protected. Write each entry on its own `- ` line, in quotes"
+            f"scout-config.yaml: {key} can't be used in full as written, so what it should keep home or private isn't "
+            "all protected. Write it once, as a list: each entry on its own `- ` line, in quotes"
             for key in ignored_protections(vault)
         ]
     return [

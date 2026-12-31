@@ -1030,26 +1030,34 @@ def privacy_config_problem(vault: Path) -> str | None:
 
 def ignored_protections(vault: Path) -> tuple[str, ...]:
     """The ``privacy:`` lists that keep files home or private but have the wrong shape, so :func:`policy_from_overlay`
-    ignores all or part of them: ``local_only_add: "people/**"`` protects nothing. A blank or empty value (``""``,
-    ``{}``) names nothing, so it isn't one. Empty for a file that doesn't load
-    (:func:`privacy_config_problem` says that)."""
+    ignores all or part of them: ``local_only_add: "people/**"`` protects nothing. One written twice counts too
+    (``privacy:`` itself included), since only the last is loaded. A blank or empty value (``""``, ``{}``) names
+    nothing, so it isn't one. Empty for a file that doesn't load (:func:`privacy_config_problem` says that)."""
     try:
-        data = load_config_yaml(paths.config_path(vault).read_text(encoding="utf-8"))
+        text = paths.config_path(vault).read_text(encoding="utf-8")
+        data = load_config_yaml(text)
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return ()
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    if "privacy" in _repeats(root):
+        return ("privacy",)
     overlay = data.get("privacy") if isinstance(data, dict) else None
     if not overlay:
         return ()
     if not isinstance(overlay, Mapping):
         return ("privacy",)
+    twice = _repeats(_child(root, "privacy"))
     out = [
         f"privacy.{key}"
         for key in ("local_only_add", "shared_files_add")
-        if overlay.get(key) and _str_list(overlay[key]) is None
+        if key in twice or (overlay.get(key) and _str_list(overlay[key]) is None)
     ]
     entries = overlay.get("visibility_defaults")
-    if entries and not (
-        isinstance(entries, list) and all(isinstance(e, dict) and isinstance(e.get("glob"), str) for e in entries)
+    if "visibility_defaults" in twice or (
+        entries
+        and not (
+            isinstance(entries, list) and all(isinstance(e, dict) and isinstance(e.get("glob"), str) for e in entries)
+        )
     ):
         out.append("privacy.visibility_defaults")
     return tuple(out)

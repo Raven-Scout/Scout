@@ -63,7 +63,7 @@ REASONS: dict[str, str] = {
     "mirror_unsettled": "Redaction didn't settle for the mirror.",
     "no_commits": "The vault has no commits yet.",
     "policy_missing": "The mirror's privacy policy file was missing.",
-    "privacy_list_invalid": "A list under privacy in scout-config.yaml isn't written as a list.",
+    "privacy_list_invalid": "A privacy setting in scout-config.yaml isn't written as a list, or is there twice.",
     "privacy_overlay_unreadable": "The privacy settings in scout-config.yaml can't be read.",
     "remote_fork": "The mirror repository is a fork.",
     "remote_in_vault": "The mirror's path is inside the vault.",

@@ -33,6 +33,17 @@ def test_sync_refuses_instead_of_uploading_what_the_list_names(vault: Path, host
     assert "privacy.local_only_add" in warning
 
 
+def test_sync_refuses_a_list_written_twice(vault: Path, host: FakeHost) -> None:
+    """Only the last one is loaded, so what the first names would upload."""
+    _set_privacy(vault, local_only_add=["trading/**"])
+    config = vault / "scout-config.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("privacy:\n", f'privacy:\n  local_only_add: ["{KEEP}"]\n', 1), encoding="utf-8")
+    with pytest.raises(rs.RepoSyncError) as e:
+        _link(vault, host)
+    assert e.value.code == "privacy_list_invalid"
+
+
 def test_a_proper_list_keeps_the_note_home(vault: Path, host: FakeHost) -> None:
     _set_privacy(vault, local_only_add=["trading/**", KEEP])
     _link(vault, host)
@@ -46,6 +57,9 @@ def test_a_proper_list_keeps_the_note_home(vault: Path, host: FakeHost) -> None:
         ("privacy: people\n", ("privacy",)),
         ("privacy:\n  visibility_defaults:\n    - notes/**\n", ("privacy.visibility_defaults",)),
         ("privacy:\n  shared_files_add: outbox/**\n", ("privacy.shared_files_add",)),
+        ("privacy:\n  local_only_add: [a/**]\n  local_only_add: [b/**]\n", ("privacy.local_only_add",)),
+        ("privacy:\n  local_only_add: [a/**]\nprivacy:\n  sync_only: [b/**]\n", ("privacy",)),
+        ("privacy:\n  delegates: {}\n  delegates: {}\n", ()),
         ("privacy:\n  local_only_add:\n", ()),
         ("privacy:\n", ()),
         ("privacy: [\n", ()),
