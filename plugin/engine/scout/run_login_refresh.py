@@ -301,6 +301,7 @@ def refresh_login(
     environ: dict[str, str] | None = None,
     clock: Callable[[], float] = time.monotonic,
     handle_sigterm: bool = True,
+    argv: list[str] | None = None,
 ) -> RefreshResult:
     """Make the one minimal call with the interactive login, within ``timeout`` seconds.
 
@@ -314,6 +315,8 @@ def refresh_login(
     One refresh at a time (:func:`_only_refresh`): while another is running this one waits, at most
     :data:`LOCK_WAIT_SECONDS` and within ``timeout``, and then gives up as ``failed`` with the reason ``busy``. A lock
     that no running refresh holds, or that can't be made, never stops it.
+
+    ``argv`` is another command to refresh the login with (:mod:`scout.run_login_keep`), instead of the model call.
     """
     src = dict(os.environ if environ is None else environ)
     if src.get(claude_auth.ENV_VAR):
@@ -333,7 +336,7 @@ def refresh_login(
                 return RefreshResult("failed", blocked, "another login refresh was still running")
             with stop_signals_deferred():
                 proc = subprocess.Popen(
-                    refresh_argv(claude_bin),
+                    argv or refresh_argv(claude_bin),
                     cwd=cwd,
                     env=refresh_env(src),
                     stdin=subprocess.DEVNULL,

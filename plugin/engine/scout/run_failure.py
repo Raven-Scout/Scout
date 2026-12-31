@@ -48,6 +48,10 @@ AUTH_RACE_PATTERN = (
     r"^(Error: )?(Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet"
     r"|^(Error: )?Claude Code .{0,80}sign-in token was still being refreshed"
 )
+# The login's access token ended while a run held it (#893). It lasts hours and Claude Code renews it, but not in the
+# write sandbox, so the login itself is usually fine: a refresh outside the sandbox tells. A login that has ended is
+# worded otherwise ("OAuth session expired", "Not logged in", "Invalid authentication credentials").
+LOGIN_EXPIRED_PATTERN = r"^(Failed to authenticate\. )?(API Error: 401 )?OAuth (access )?token has expired"
 # Its managed-settings gate: the account's organization publishes settings and they hadn't loaded, so no session began.
 # Only the endings Claude Code itself follows with "Try again". Left out, because a retry can't fix them: "the reply
 # came from a network proxy", "couldn't apply your organization's managed settings", "doesn't allow Claude Code for
@@ -173,6 +177,8 @@ def claude_rules() -> tuple[Rule, ...]:
     """Claude Code's failures, first match wins. What a retry can't help comes before what it can, so a rejected
     login or a spent limit in the attempt beats a dropped connection beside it."""
     return (
+        # The ledger's class stays oauth_expired: when no renewal helps, the owner has to sign in.
+        Rule("oauth_expired", True, "login_expired", LOGIN_EXPIRED_PATTERN),
         rejected_login_rule(),
         Rule("timeout", False, "timeout", RUN_TIMEOUT_PATTERN, exit_code=RUN_TIMEOUT_EXIT),
         Rule("budget", False, "budget", BUDGET_PATTERN, ignore_case=True),
@@ -277,7 +283,8 @@ def judge(
 
     ``login_refresh`` is what a refresh outside the sandbox made after this attempt said
     (``run_login_refresh.RefreshResult.outcome``), never an earlier one's answer. A sign-in race with ``rejected`` is a
-    login that has ended: inside the sandbox the two look the same. Any other outcome, ``failed`` included, leaves the
+    login that has ended: inside the sandbox the two look the same; so is an expired access token (``login_expired``),
+    which the wrapper only retries where it can renew the login. Any other outcome, ``failed`` included, leaves the
     race a race. ``budget_spent``: no money is left for another attempt.
     """
     if exit_code == 0:
@@ -288,7 +295,7 @@ def judge(
         verdict = _judge_other_runtime(runtime, lines, exit_code)
     else:
         verdict = _first(claude_rules(), lines, exit_code) or _UNKNOWN
-    if verdict.failure_class == "auth_race" and login_refresh == "rejected":
+    if verdict.why in ("auth_race", "login_expired") and login_refresh == "rejected":
         return Verdict("oauth_expired", False, "login_rejected", verdict.line)
     if budget_spent and verdict.why not in ("login_rejected", "timeout", "usage_limit"):
         return Verdict("budget", False, "budget", verdict.line)
