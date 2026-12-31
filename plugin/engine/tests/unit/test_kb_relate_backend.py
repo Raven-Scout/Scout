@@ -36,7 +36,7 @@ from scout.kb.relate_backend import (
     reader_slot,
     vault_fingerprint,
 )
-from tests.unit.test_kb_note_properties import assert_note_property_parity
+from tests.unit.test_kb_note_properties import add_hub_projects, assert_note_property_parity
 from tests.unit.test_kb_note_properties import vault as note_vault  # noqa: F401  (a fixture)
 
 ENGINE_SCHEMA = Path(__file__).resolve().parent.parent.parent / "scout" / "kb" / "schema.yaml"
@@ -187,7 +187,7 @@ class _FakeConnection:
             rels_c = set(p["rels"]) if p.get("rels") is not None else None
             out_c = []
             for e in self.edges:
-                if e["props"].get("origin") not in ("frontmatter", "property"):
+                if e["props"].get("origin") not in params["origins"]:
                     continue
                 s_node, t_node = self.nodes[e["src"]], self.nodes[e["dst"]]
                 if s_node["props"].get("note_type") is not None:
@@ -729,6 +729,7 @@ def test_via_and_the_ranked_walk_match_on_relationships_from_note_properties(
     """The notes and relationships of :mod:`scout.kb.note_properties`, the same from both backends."""
     from scout.kb.backend import FilesBackend
 
+    add_hub_projects(note_vault)
     for reader in ("owner", "autonomous", "elsewhere"):
         clear_frontmatter_cache()
         files_b = FilesBackend(note_vault, reader)

@@ -46,6 +46,22 @@ DEFAULT_INVERSES: Mapping[str, str] = {
     "part_of": "has_part",
     "relates_to": "relates_to",
 }
+#: The packaged schema's entity types: a note is never one of them, whatever its vault's schema lists.
+ENTITY_TYPES = frozenset(
+    {
+        "person",
+        "pet",
+        "project",
+        "task",
+        "recurring_task",
+        "organization",
+        "technology",
+        "event",
+        "design",
+        "invoice-review",
+        "invoice-line-item-review",
+    }
+)
 #: The type of a note that says none of its own. In a ``kb via`` step it matches every note.
 NOTE_TYPE = "note"
 #: A parsed note that isn't an entity is this one key, holding what :func:`note_record` kept of it.
@@ -109,6 +125,15 @@ def note_record(frontmatter: Mapping[str, Any], props: Iterable[str]) -> dict[st
     }
 
 
+def note_type(kind: str, entity_types: Iterable[Any]) -> str:
+    """A note's type: its ``kind``, unless it has none or that is an entity type, in any case.
+
+    Only an entity file makes an entity, so a note's ``type: Project`` doesn't pass for a project.
+    """
+    taken = ENTITY_TYPES | {str(t).lower() for t in entity_types}
+    return NOTE_TYPE if not kind or kind.lower() in taken else kind
+
+
 def is_record(parsed: Any) -> bool:
     return isinstance(parsed, dict) and isinstance(parsed.get(RECORD_KEY), dict)
 
@@ -119,29 +144,42 @@ def is_stale(parsed: Any, props: Iterable[str]) -> bool:
 
 
 class NoteLinks:
-    """Which entity or note a property's link names, among those one reader's graph holds."""
+    """Which entity or note a property's link names, among those one reader's graph holds.
 
-    def __init__(self, notes: Iterable[str], kb_rel: str, entity_of: Callable[[str], str | None]) -> None:
+    ``entities`` maps each entity file's vault-relative path to the entity's name.
+    """
+
+    def __init__(
+        self,
+        notes: Iterable[str],
+        entities: Mapping[str, str],
+        kb_rel: str,
+        entity_of: Callable[[str], str | None],
+    ) -> None:
         self._entity_of = entity_of
         self._paths: dict[str, str] = {}
         stems: dict[str, set[str]] = {}
         prefix = f"{kb_rel}/"
+        for rel, node in [*entities.items(), *((n, n) for n in notes)]:
+            path = rel.removesuffix(".md")
+            self._paths[path] = node
+            self._paths[path.removeprefix(prefix)] = node
         for rel in notes:
             path = rel.removesuffix(".md")
-            self._paths[path] = rel
-            self._paths[path.removeprefix(prefix)] = rel
             stems.setdefault(path.rsplit("/", 1)[-1], set()).add(rel)
         self._stems = {stem: next(iter(rels)) for stem, rels in stems.items() if len(rels) == 1}
 
     def resolve(self, text: str) -> str | None:
         """The entity name or note path ``text`` (a link's inside, or a bare name) names; None when none.
 
-        What the link points at wins over the words it shows: a note by its path, an entity as the
-        graph resolves one, a note by its file name. Only then the shown words, as an entity's name.
+        A path names the file there and nothing else: when the graph holds none (it has no frontmatter,
+        or this reader can't see it), a namesake elsewhere would be a guess. Otherwise what the link
+        points at wins over the words it shows: an entity as the graph resolves one, a note by its file
+        name, and only then the shown words, as an entity's name.
         """
         target = text.partition("|")[0].partition("#")[0].strip().removesuffix(".md")
         if not target:
             return None
-        if "/" in target and target in self._paths:
-            return self._paths[target]
+        if "/" in target:
+            return self._paths.get(target)
         return self._entity_of(target) or self._stems.get(target) or self._entity_of(text)

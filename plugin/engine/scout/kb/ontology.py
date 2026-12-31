@@ -79,13 +79,13 @@ from scout.kb.frontmatter import frontmatter_block
 from scout.kb.lint_config import glob_match
 from scout.kb.note_properties import (
     DEFAULT_INVERSES,
-    NOTE_TYPE,
     RECORD_KEY,
     NoteLinks,
     is_record,
     is_stale,
     linked_values,
     note_record,
+    note_type,
     property_map,
 )
 from scout.kb.privacy import (
@@ -530,11 +530,8 @@ class KnowledgeGraph:
         if label.delegate_source or not visible_to(label, self.reader, labeller.policy):
             return
         record = parsed[RECORD_KEY]
-        kind = str(record["type"])
-        entity_types = self.schema.get("entity_types") or {}
         self.notes[rel] = {
-            # Only an entity file makes an entity: a note's `type: project` doesn't pass for one.
-            "type": NOTE_TYPE if not kind or kind in entity_types else kind,
+            "type": note_type(str(record["type"]), self._schema_types("entity_types")),
             "status": record["status"],
             "_source_path": str(path),
             "_label": label.to_json(),
@@ -545,16 +542,20 @@ class KnowledgeGraph:
         """Fill ``note_relationships`` from the mapped properties of notes and entities."""
         if not self._note_props:
             return
-        links = NoteLinks(self.notes, kb_rel, self.link_target)
+        # A name YAML reads as a date or a number is no end of these: they sort and compare as text.
+        named = {name: entity for name, entity in self.entities.items() if isinstance(name, str)}
+        links = NoteLinks(
+            self.notes, {str(e["_label"]["path"]): name for name, e in named.items()}, kb_rel, self.link_target
+        )
         seen = {(r["source"], r["type"], r["target"]) for r in self.relationships}
-        sources = [(name, linked_values(entity, self._note_props)) for name, entity in self.entities.items()]
+        sources = [(name, linked_values(entity, self._note_props)) for name, entity in named.items()]
         for source, values in [*sources, *note_values.items()]:
             for prop, texts in values.items():
                 rel_type = self._note_props[prop]
                 inverse = self._get_inverse(rel_type) or DEFAULT_INVERSES.get(rel_type)
                 for text in texts:
                     target = links.resolve(text)
-                    if target is None or target == source:
+                    if not isinstance(target, str) or target == source:
                         continue
                     edges = [(source, rel_type, target)] + ([(target, inverse, source)] if inverse else [])
                     for edge in edges:
@@ -632,6 +633,7 @@ class KnowledgeGraph:
         except yaml.YAMLError as e:
             return {PARSE_ERROR_KEY: _yaml_error_text(e), _FACTS_KEY: note_facts(decode_head(data))}
         if isinstance(frontmatter, dict):
+            frontmatter.pop(RECORD_KEY, None)  # ours alone: a file's own would pass for a record
             head = decode_head(data)
             # The classifier reads the same lines nearly always (no BOM, the
             # fence inside its window): reuse this parse rather than YAML-parse twice.
@@ -915,10 +917,14 @@ class KnowledgeGraph:
 
     def _get_inverse(self, rel_type: str) -> str | None:
         """Look up the inverse relationship type from the schema."""
-        rel_def = self.schema.get("relationship_types", {}).get(rel_type)
-        if rel_def:
-            return rel_def.get("inverse")
-        return None
+        rel_def = self._schema_types("relationship_types").get(rel_type)
+        inverse = rel_def.get("inverse") if isinstance(rel_def, dict) else None
+        return inverse if isinstance(inverse, str) else None
+
+    def _schema_types(self, block: str) -> dict[Any, Any]:
+        """The schema's ``entity_types`` or ``relationship_types``; empty when it has none that can be read."""
+        types = self.schema.get(block) if isinstance(self.schema, dict) else None
+        return types if isinstance(types, dict) else {}
 
     def name_lookup(
         self,
@@ -1039,8 +1045,13 @@ class KnowledgeGraph:
             self._adj = adj
         return self._adj
 
-    def typed_adjacency(self) -> dict[str, list[tuple[str, str]]]:
-        """:meth:`_adjacency` with ``note_relationships`` too: an end is an entity's name or a note's path."""
+    def typed_adjacency(self, *, declared: bool = False) -> dict[str, list[tuple[str, str]]]:
+        """:meth:`_adjacency` with ``note_relationships`` too: an end is an entity's name or a note's path.
+
+        ``declared`` leaves those out.
+        """
+        if declared:
+            return self._adjacency()
         if self._typed_adj is None:
             adj = {name: list(edges) for name, edges in self._adjacency().items()}
             for r in self.note_relationships:

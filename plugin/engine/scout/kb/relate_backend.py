@@ -932,7 +932,7 @@ class RelateBackend:
 
 _CHAIN_EXPAND_CYPHER = (
     "MATCH (s)-[r]->(t) "
-    "WHERE r.origin IN ['frontmatter', 'property'] "
+    "WHERE r.origin IN $origins "
     "  AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names) "
     "    OR (s.note_type IS NOT NULL AND s.key IN $names)) "
     "  AND ($rels IS NULL OR r.ontology_type IN $rels) "
@@ -975,11 +975,17 @@ class _RelateChainGraph:
             )
         return out
 
-    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
+    def expand(
+        self, nodes: Collection[str], rels: frozenset[str] | None, *, declared: bool = False
+    ) -> dict[str, list[tuple[str, str]]]:
         out: dict[str, list[tuple[str, str]]] = {n: [] for n in nodes}
         if not self._reads or not nodes:
             return out
-        params = {"names": sorted(nodes), "rels": sorted(rels) if rels is not None else None}
+        params = {
+            "names": sorted(nodes),
+            "rels": sorted(rels) if rels is not None else None,
+            "origins": ["frontmatter"] if declared else ["frontmatter", "property"],
+        }
         for r in self._b._query_ro(_CHAIN_EXPAND_CYPHER, params):
             out.setdefault(str(r["source"]), []).append((str(r["type"]), str(r["target"])))
         return out

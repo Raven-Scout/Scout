@@ -15,7 +15,7 @@ from scout.errors import KBSchemaError
 from scout.kb.backend import FilesBackend
 from scout.kb.chain import Chain, parse_steps
 from scout.kb.export_jsonl import build_property_graph
-from scout.kb.note_properties import DEFAULT_NOTE_PROPERTIES, link_texts
+from scout.kb.note_properties import DEFAULT_NOTE_PROPERTIES, ENTITY_TYPES, link_texts
 from scout.kb.ontology import KnowledgeGraph, clear_frontmatter_cache
 from scout.kb.read import cmd_related, cmd_stats, cmd_traverse, load_graph
 
@@ -88,8 +88,20 @@ def _edges(g: KnowledgeGraph) -> set[tuple[str, str, str]]:
     return {(r["source"], r["type"], r["target"]) for r in g.note_relationships}
 
 
+def add_hub_projects(vault: Path) -> None:
+    """Seven open projects: two name Ana as working on them, four others only as related."""
+    for i in range(7):
+        rel = "relationships:\n  - type: worked_on_by\n    target: Ana Reyes\n" if i < 2 else ""
+        extra = 'related: "[[Ana Reyes]]"\n' if 2 <= i < 6 else ""
+        text = _entity(f"P{i}", "project", f"status: active\n{rel}{extra}")
+        _write(vault, f"knowledge-base/projects/p{i}/p{i}.md", text)
+
+
 def assert_note_property_parity(files_b: Any, relate_b: Any, reader: str) -> None:
-    """Both backends give the same answers over notes and the relationships their properties say."""
+    """Both backends give the same answers over notes and the relationships their properties say.
+
+    The vault is the ``vault`` fixture with :func:`add_hub_projects`.
+    """
 
     def chain(start: str, *steps: str) -> Chain:
         return Chain(start, tuple(parse_steps(steps)))
@@ -100,6 +112,8 @@ def assert_note_property_parity(files_b: Any, relate_b: Any, reader: str) -> Non
         ([chain("Orchard", "referenced_by", "attended_by:person")], {"exclude_hubs": True}),
         ([chain("Orchard", "has_part", "relates_to", "attended_by")], {"types": ["person"]}),
         ([chain("Orchard", "any+")], {"max_depth": 4, "types": ["note", "person"]}),
+        ([chain("Orchard", "any+")], {}),
+        ([chain("P0", "worked_on_by:person", "works_on:project")], {"exclude_hubs": True}),
         ([chain("Orchard", "no_such_type")], {}),
     ]
     for chains, opts in cases:
@@ -172,6 +186,22 @@ def test_an_entity_type_on_a_note_does_not_make_it_that_type(vault: Path) -> Non
     assert notes[DESIGN]["type"] == "note"  # its `type: project` would otherwise pass for a project
 
 
+@pytest.mark.parametrize("schema", [None, "entity_types: {}\n", "entity_types:\n  Vendor: {}\n"])
+@pytest.mark.parametrize("written", ["project", "Project", "PERSON", "vendor"])
+def test_a_note_never_passes_for_an_entity_however_its_type_is_written(
+    vault: Path, schema: str | None, written: str
+) -> None:
+    if schema is not None:
+        _write(vault, "knowledge-base/ontology/schema.yaml", schema)
+    if written == "vendor" and (schema is None or "Vendor" not in schema):
+        pytest.skip("an ordinary kind in this vault")
+    _write(vault, DESIGN, f'---\ntype: {written}\nparent: "[[Orchard]]"\n---\n# Design\n')
+    b = FilesBackend(vault, "owner")
+    assert DESIGN not in _via(b, "Orchard", f"any:{written}")
+    assert DESIGN not in _via(b, "Orchard", "has_part", types=[written])
+    assert DESIGN in _via(b, "Orchard", "any:note")
+
+
 def test_an_ambiguous_stem_links_nothing_and_a_path_links_the_one_it_names(vault: Path) -> None:
     for month in ("04", "05"):
         _write(vault, f"knowledge-base/sources/2026-{month}/sync.md", "---\nkind: meeting\n---\n# Sync\n")
@@ -186,6 +216,22 @@ def test_an_ambiguous_stem_links_nothing_and_a_path_links_the_one_it_names(vault
     got = _edges(load_graph(vault, "owner"))
     assert {t for s, _, t in got if s == "knowledge-base/topics/a.md"} == {"knowledge-base/sources/2026-05/sync.md"}
     assert ("knowledge-base/topics/b.md", "part_of", "knowledge-base/topics/orchard.md") in got
+
+
+@pytest.mark.parametrize("shown", ["", "|Orchard"])
+def test_a_path_that_names_no_note_links_nothing(vault: Path, shown: str) -> None:
+    # Not the entity that happens to share the file name, whatever words the link shows.
+    _write(vault, "knowledge-base/topics/orchard.md", "# No frontmatter\n")
+    _write(vault, "knowledge-base/topics/b.md", f'---\nparent: "[[topics/orchard{shown}]]"\n---\n# B\n')
+    assert not {e for e in _edges(load_graph(vault, "owner")) if "knowledge-base/topics/b.md" in e}
+
+
+def test_a_path_to_a_hidden_note_does_not_become_the_entity_with_its_name(vault: Path) -> None:
+    _write(vault, "knowledge-base/topics/orchard.md", "---\nvisibility: private\ndomain: farming\n---\n# O\n")
+    _write(vault, "knowledge-base/topics/b.md", '---\nparent: "[[topics/orchard]]"\n---\n# B\n')
+    b = "knowledge-base/topics/b.md"
+    assert (b, "part_of", "knowledge-base/topics/orchard.md") in _edges(load_graph(vault, "owner"))
+    assert not {e for e in _edges(load_graph(vault, "elsewhere")) if b in e}
 
 
 def test_archived_snapshots_stay_out(vault: Path) -> None:
@@ -246,7 +292,9 @@ def test_a_malformed_mapping_is_a_schema_error(vault: Path, bad: str) -> None:
 def test_the_packaged_schema_knows_every_default_type() -> None:
     import yaml
 
-    types = yaml.safe_load(ENGINE_SCHEMA.read_text(encoding="utf-8"))["relationship_types"]
+    schema = yaml.safe_load(ENGINE_SCHEMA.read_text(encoding="utf-8"))
+    assert set(schema["entity_types"]) == ENTITY_TYPES
+    types = schema["relationship_types"]
     for rel in DEFAULT_NOTE_PROPERTIES.values():
         assert types[types[rel]["inverse"]]["inverse"] == rel
 
@@ -254,6 +302,32 @@ def test_the_packaged_schema_knows_every_default_type() -> None:
 def test_an_older_vault_schema_still_gets_the_default_inverses(vault: Path) -> None:
     _write(vault, "knowledge-base/ontology/schema.yaml", "entity_types: {}\nrelationship_types: {}\n")
     assert ("Orchard", "has_part", DESIGN) in _edges(load_graph(vault, "owner"))
+
+
+@pytest.mark.parametrize(
+    "block", ["", "relationship_types:\n", "relationship_types: []\n", "relationship_types:\n  about: x\n"]
+)
+def test_a_schema_without_usable_relationship_types_still_loads(vault: Path, block: str) -> None:
+    _write(vault, "knowledge-base/ontology/schema.yaml", "entity_types: {}\n" + block)
+    assert (KICKOFF, "about", "Orchard") in _edges(load_graph(vault, "owner"))
+
+
+def test_an_entity_whose_name_is_a_date_stays_out_of_these_relationships(vault: Path) -> None:
+    text = '---\nname: 2026-10-05\ntype: event\nproject: "[[Orchard]]"\n---\n# Day\n'
+    _write(vault, "knowledge-base/ontology/entities/day.md", text)
+    _write(vault, "knowledge-base/topics/b.md", '---\nrelated: ["[[day]]", "[[Orchard]]"]\n---\n# B\n')
+    g = load_graph(vault, "owner")
+    assert all(isinstance(end, str) for s, _, t in _edges(g) for end in (s, t))
+    assert KICKOFF in _via(FilesBackend(vault, "owner"), "Orchard", "referenced_by")
+
+
+@pytest.mark.parametrize("head", ["name: Pear\ntype: project\n", "kind: meeting\n"])
+def test_the_graphs_own_key_in_a_note_is_ignored(vault: Path, head: str) -> None:
+    _write(vault, "knowledge-base/topics/odd.md", f"---\n{head}__scout_note__: {{}}\n---\n# Odd\n")
+    for _ in range(2):  # parsed, then from the caches
+        g = load_graph(vault, "owner")
+        assert ("Pear" in g.entities) == ("name" in head)
+        assert ("knowledge-base/topics/odd.md" in g.notes) == ("kind" in head)
 
 
 # ----- caches ---------------------------------------------------------------------------
@@ -326,6 +400,22 @@ def test_via_between_entities_answers_as_before(vault: Path) -> None:
     b = FilesBackend(vault, "owner")
     assert set(_via(b, "Orchard", "any:person")) == {"Ana Reyes"}
     assert set(_via(b, "Orchard", "any:project")) == set()
+
+
+def test_a_step_with_no_type_or_relationship_lands_on_entities_only(vault: Path) -> None:
+    b = FilesBackend(vault, "owner")
+    assert set(_via(b, "Orchard", "any")) == {"Ana Reyes"}
+    # `any+` passes through the meeting to who was there, without returning it.
+    assert set(_via(b, "Orchard", "any+")) == {"Ana Reyes", "Ben Okafor"}
+    # Naming the relationship, or a type, asks for the notes.
+    assert set(_via(b, "Orchard", "referenced_by")) == {KICKOFF, REVIEW}
+    assert set(_via(b, "Orchard", "any+", types=["meeting"])) == {KICKOFF, REVIEW}
+
+
+def test_a_hub_is_counted_from_declared_relationships_only(vault: Path) -> None:
+    add_hub_projects(vault)
+    b = FilesBackend(vault, "owner")
+    assert set(_via(b, "P0", "worked_on_by:person", "works_on:project", exclude_hubs=True)) == {"P1", "Orchard"}
 
 
 def test_the_export_and_the_ranked_walk_carry_them_as_typed(vault: Path) -> None:

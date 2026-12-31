@@ -750,8 +750,10 @@ class _FilesChainGraph:
     def __init__(self, graph: KnowledgeGraph) -> None:
         self._g = graph
 
-    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
-        adj = self._g.typed_adjacency()
+    def expand(
+        self, nodes: Collection[str], rels: frozenset[str] | None, *, declared: bool = False
+    ) -> dict[str, list[tuple[str, str]]]:
+        adj = self._g.typed_adjacency(declared=declared)
         return {n: [(t, d) for t, d in adj.get(n, ()) if rels is None or t in rels] for n in nodes}
 
     def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
