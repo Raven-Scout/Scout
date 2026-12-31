@@ -1,1 +1,0 @@
-- **Health has plain words for event triggers that have stopped working** (the engine's new `triggers.failing` finding).

@@ -5,6 +5,24 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.19.1] - 2026-12-31
+
+### Added
+- **Health has plain words for a vault whose git history is damaged** (the engine's new `vault.git_damaged` finding).
+- **Health has plain words for event triggers that have stopped working** (the engine's new `triggers.failing` finding).
+
+### Changed
+- Health's advice for a run script that doesn't mark its reads as unattended now also names
+  `export SCOUT_DATA_DIR`, which `scoutctl kb` needs in a run.
+
+### Fixed
+- **A run on a local model with a name like `qwen3:8b` shows its model.** A name with a colon or an underscore was
+  left out of the run's details.
+- **A comment typed on several lines can be undone.** The engine now saves it as one line, but Scout still said "Undo
+  isn't available for multi-line comments".
+- **Setup checks "Limit per run" before it goes on.** An amount such as `5,00` or `$5` used to pass "About you", and
+  setup then stopped at "Create your Scout folder" with the engine's own error. The field now says what to enter.
+
 ## [0.19.0] - 2026-12-31
 
 ### Added

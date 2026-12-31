@@ -1,1 +1,0 @@
-- Checking off an overdue task no longer fails the run's own check. `scoutctl action-items precommit` reported a finished past-due task as "missing from today's file", and a run had no way to pass while the task stayed checked off.

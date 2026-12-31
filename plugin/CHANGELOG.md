@@ -7,6 +7,171 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
+## [0.19.1] - 2026-12-31
+
+### Upgrade notes
+- **`scoutctl kb` as a delegate or another person's agent needs `SCOUT_DATA_DIR`.** A session with
+  `SCOUT_MODE` set, or `SCOUT_READER` set to anything but `owner`, now reads only the vault `SCOUT_DATA_DIR`
+  names: `--repo` and the working folder no longer choose it, and with `SCOUT_DATA_DIR` unset every `kb`
+  command is refused (exit 3). Scout's runners and `scoutctl delegate init` already export it. A script of
+  your own that sets only `SCOUT_READER` must set `SCOUT_DATA_DIR` to the vault (or the mirror clone)
+  too. The doctor's advice for a run script that doesn't mark its reads as unattended now names it.
+
+### Added
+- **`scoutctl protection writes` shows what scheduled runs try to write to other people** (`engine/scout/outbound_log.py`). The check before a send refuses a private note's name, but not a message to a stranger. Each connector write a run tries is now noted in `.scout-logs/outbound-writes.jsonl` with its tool, who or what it names and whether a block on writing to other people would have stopped it, never its text. Nothing is blocked yet: the log shows what runs do normally first. Shell commands such as `gh` aren't in it.
+- **A small plugin for Anthropic's plugin directory** (`directory-plugin/`, at the repository root). It has two skills and runs nothing: `note` writes a sourced note, in the chat, about a person, project or decision from the tools you connected to Claude, and `setup` explains how to install Scout. The full plugin can't be listed there, because the directory takes hooks and scripts only from verified organizations. It isn't submitted yet.
+- **Health turns red when git can't read the vault's newest commit, branch or index** (`vault.git_damaged`), which a
+  power cut or a full disk can cause. Until now every later run started and was paid for, no commit succeeded, and
+  nothing said why. The notes are untouched; Scout only reports it.
+- **Health says when event triggers have stopped working** (`triggers.failing`): an expired Slack key, a connector that
+  can't be reached for an hour, or a mistake in `triggers.yaml`. Until now they stopped without a word.
+
+### Fixed
+- **`scoutctl bootstrap auto --json` reports a refused setting** (`engine/scout/scripts/bootstrap_auto.py`).
+  With `max_budget: $5` it ended with no JSON, so Scout.app couldn't show the reason.
+- **A blank section in `scout-config.yaml` no longer breaks updates** (`engine/scout/scripts/bootstrap.py`,
+  `engine/scout/scripts/bootstrap_doctor.py`). With `user:`, `connectors:` or `plugin:` left with nothing under it, an
+  update rewrote its files, then crashed before recording the new version. It now finishes. The doctor also no longer
+  crashes when `plugin` isn't a mapping.
+- The spending limit holds when a row in the usage log has an amount that isn't one (`NaN`, or a negative number). One such row used to switch the limit off for as long as it was counted, five hours by default.
+- **The spending limit counts in a config file saved as "UTF-8 with BOM"** (`engine/scout/scripts/_config_scan.py`). With `budget:` on the first line of `scout-config.yaml`, that hidden mark made Scout miss the whole section and use the default $50 a day without a word.
+- **The next day's action items keep every task** (`engine/scout/action_items/materialize.py`). When Scout made a new day's file from the day before, it shortened it by leaving out what isn't a task. A line with code marks such as "\`\`\`npm i\`\`\`", or a code block nobody closed, made it leave out every task below that line, with no message. Tasks written with `*`, `+` or a number were left out too, a task you had put inside a comment came back as a live one, and a file without a title lost its first line. Now the shortened file is used only when it has the same tasks. Otherwise the day is copied whole.
+- **A run no longer breaks `git merge --abort` in a notes folder with an unfinished merge.** When a run tried to save
+  a file that was still in conflict, git refused, and Scout put the file's git entries back wrongly. After that,
+  `git merge --abort` and `git fsck` failed.
+- **A note moved into a private folder is private in the vault's history too**: `scoutctl kb delta` and the agents'
+  `changes` no longer give its old path, and `kb delta --diff` its old text, to an agent that can't see it now.
+- **`connectors.enabled` written as text no longer switches every tool off** (`engine/scout/scripts/bootstrap.py`,
+  `engine/scout/scripts/bootstrap_doctor.py`). With `enabled: slack, linear` instead of a list, an update read one
+  connector per letter, saved that over your setting, took the sections of every connected tool out of Scout's
+  instructions, and the doctor said green. The update now stops and says to write a list, and the doctor warns.
+- **A save that git blocked no longer makes a run's record of its commits incomplete.** When another program held
+  git's lock for a moment, nothing was committed, but Scout counted the attempt as an unknown commit. It then guessed
+  from the time of day, and your own commits could be listed as the run's.
+- Checking off an overdue task no longer fails the run's own check. `scoutctl action-items precommit` reported a finished past-due task as "missing from today's file", and a run had no way to pass while the task stayed checked off.
+- An agent you gave read access to can open your notes again after Scout commits a change. Until now every note that had not changed since the agent's last read was refused, and searches found it without showing it.
+- **A run's commit that is stopped just as it lands no longer leaves its own undo staged.** When Scout's commit helper was stopped in the moment after git had made the commit, it put the old versions of the notes back in git's staging area, so your next plain `git commit` would have undone the run's changes. It now leaves them alone and names the commit it made (`scripts/git-safe-commit.sh`).
+- A mistake under `connectors:` in `scout-config.yaml` no longer stops every event trigger. Only the Slack trigger, which reads that setting, reports the problem; Telegram, GitHub and Scout's own triggers go on.
+- **Undoing an agent's task change, archiving old tasks and fitting the day's file keep Windows line endings** (`engine/scout/delegate_apply.py`, `engine/scout/action_items/stale.py`, `engine/scout/action_items/fit.py`). In a file saved with Windows line endings, each of these rewrote every line with Mac ones, so the whole file showed as changed. Now only the lines they change differ.
+- **A sync that keeps your own copy of a script or setting now says why.** The warning blamed `privacy.sync_only`, even
+  if you never set it, and said the file was removed from Agnes. In fact Agnes goes back to what your computer has.
+- **Copies of key files stay on your computer too** (`engine/scout/repo_sync.py`). Repo sync and the agents' copies of
+  the notes leave out a copy an editor or a person made of a key file, such as `.mcp.json.bak`, and more kinds of key
+  files (`id_ed25519`, `.netrc`, `.p12`). If one is already in the synced copy, the next sync takes it out of the
+  current files; its history keeps it, so replace that key.
+- **Run health no longer turns red when a usage limit lifts** (`engine/scout/health.py`). After two runs in a row stopped at Claude usage limits, the moment the last limit lifted, health went red and pushed "The last 2 scheduled runs failed", though the next run was free to start. It now stays a warning until three runs in a row were lost that way.
+- A scheduled run skipped because of a Claude usage limit is tried again when that limit resets, also when another run used a local model or Codex in the meantime. Before, it could use up its two extra tries while the limit still held and never run.
+- **A weekly limit hit in the last days of December pauses runs until it lifts** (`engine/scout/scripts/rate_limit_reset.py`). Claude Code adds the year when the reset is in another one ("resets Jan 2, 2027, 3pm"), and Scout couldn't read that date. So it started a run about every two hours that failed on the limit at once, and run health went red instead of saying when runs start again.
+- A search by your own agent finds new notes after the computer's clock is set back. `scoutctl mcp serve` kept using
+  its older list of the vault until the clock caught up.
+- **A run on a local model with a name like `qwen3:8b` shows its model.** The run history and the usage rows left out
+  a name with a colon or an underscore, though the run itself used it (`templates/scripts/run-outcome.sh.tmpl`,
+  `templates/scripts/write-session-cost.sh.tmpl`, `engine/scout/scripts/run_cost.py`, `engine/scout/health.py`).
+- The alert that your Claude login has expired now ends only when a run on Claude works again. A run on another agent
+  runtime, such as a model on this machine, no longer clears it or hides it behind a failure of its own, and Scout no
+  longer says the runs have recovered. If no schedule uses Claude any more, any run that works ends the alert.
+- **Updating Scout's MCP server on a Mac no longer leaves it stopped** (`engine/deploy/mcp/mac-setup.sh`). The script
+  stopped the old server and started the new one at once. When macOS was still shutting the old one down, it refused with
+  "Bootstrap failed: 5: Input/output error" and no server ran. The script now keeps trying for up to 30 seconds, and
+  if that isn't enough, prints the command that starts it.
+- **Repo sync no longer uploads files your privacy list meant to keep home** (`engine/scout/repo_sync.py`).
+  A list with the wrong shape, such as `local_only_add: "people/**"` or one with a bare number in it, was ignored
+  without a word, and of a list written twice only the last counted. Now sync, link and agents' mirrors refuse until it's fixed, and the doctor names it.
+- A private context note no longer stops messages that only use its task tag as an everyday word. A run that kept private
+  details in `action-items/context/SEAT.md` had every later message with "seat" in it refused, and the message went out
+  without that line or not at all. The tag is still refused where it stands as a tag (`#SEAT`), as a link or as a path,
+  and so is the note's title.
+- **`scripts/kb-shard-log.py` no longer empties a log when it is stopped, or the disk fills up, while it writes.** Each
+  file is replaced in one step, and a split that was stopped partway carries on without writing entries twice.
+- **An event trigger no longer acts on the same message at every tick when its record can't be saved** (a full disk).
+  Neither the cooldown nor the daily cap held then. Triggers now wait until the record can be written.
+- **One garbled entry in Slack's answer no longer hides the mentions beside it.**
+- **No scheduled run starts while its start can't be recorded.** When `.scout-logs/usage-tracker.jsonl` couldn't be
+  written (it belonged to root after a `sudo`, or was restored read-only), the scheduler started the same slot again on
+  each tick, the heartbeat launched another run every 30 minutes, and the budget check saw none of the cost. Now
+  neither starts a run, and Health says which file to look at.
+- **Setting up Scout's schedule on Linux never replaces your other cron jobs** (`engine/scout/scripts/install_cron.py`). When `crontab -l` failed for any reason, `scoutctl schedule install-cron` and every update took your crontab to be empty and replaced it, and the backup it left was empty too. Now only "no crontab for you" counts as empty. Anything else stops with what `crontab -l` said, and your crontab is left as it is. The backup is also written before the change, not after.
+- **A Scout block in your crontab that lost one of its marker lines is replaced, not doubled** (`engine/scout/scripts/install_cron.py`). Scout used to add a second block, so every scheduled check ran twice, and the next update deleted any of your own jobs between the two. It now removes only the lines it wrote itself and keeps yours.
+- **`scoutctl bootstrap doctor` no longer reports missing cron jobs when it couldn't read your crontab** (`engine/scout/scripts/bootstrap_doctor.py`). It says the check was skipped, and why.
+- **With the Linux run sandbox on, a run keeps its session lock** (`engine/scout/scripts/bootstrap_lock.py`, `engine/scout/kb/live_run.py`, `engine/scout/action_items/fit.py`). A sandboxed run can't see the process that holds the lock, so `scoutctl phases apply-local` and `scoutctl action-items fit --apply` took it for a dead one and removed the lock. Another run could then start beside it, and the run's log said the lock was tampered with.
+- **Scout says that Linux has a run sandbox you can turn on** (`engine/scout/health.py`, `engine/scout/sandbox/launch.py`). Health, `scoutctl bootstrap doctor` and `scoutctl sandbox status` still said there was none for Linux yet.
+- **With the Linux run sandbox on, a run can save a rule of its own** (`engine/scout/safe_write.py`, `engine/scout/sandbox/linux_view.py`). A run couldn't create `phases.local/`, and `scoutctl phases apply-local` stopped with "Read-only file system" instead of adding the rule to `SKILL.md`. Scout now creates the folder before the run, and writes a brain file in place where the sandbox lets nothing be added beside it.
+- **Updating on Linux no longer stops when your settings came from a Mac** (`engine/scout/scripts/bootstrap.py`). With `platform: macos` in `scout-config.yaml`, or no `platform` line, an update on Linux ended with an internal error about `launchctl` after it had changed some files, and left the cron jobs as they were. Scout now goes by the computer it runs on. `scoutctl bootstrap install` and `migrate-legacy` do too, unless you pass `--platform`, and `scoutctl bootstrap doctor` ignores the Mac job file such an update left behind.
+- **A run you started on a local model stays on it when it has to wait in the queue** (`engine/scout/run_queue.py`). A
+  run started with `SCOUT_AGENT_RUNTIME` or `SCOUT_MODEL` set, and queued because another run held the vault, was
+  started again without them. So a run meant for a model on your own machine ran on Claude Code instead, which sent
+  your notes to Anthropic and was billed. Both settings are now kept with the queued run.
+- A run that waited for another one, was queued and then started again no longer counts as a run that never happened. If it was cut off in the middle (the computer restarted, say), Scout ran the whole slot a second time, redoing and paying for the same work. While it worked, the log could also say the slot was skipped.
+- **A note whose header repeats YAML aliases many times over no longer stalls Scout** (`engine/scout/kb/{read,note_index}.py`).
+  Forty short lines could stand for a trillion values, and writing them to the notes index used up time and memory
+  until the command died. Such a header is now read each time instead of being stored.
+- **A sync cut off at a bad moment no longer applies a change from Agnes twice.** This happened only when the change
+  also touched one of Scout's own files, such as a script. A note you had deleted since could come back.
+- **Search by the owner's own agent finds Japanese and Korean words again** (`engine/scout/kb/word_index.py`). A
+  Japanese word with a voiced letter (such as ガイド) and most Korean words (such as 회의 in 회의에서) were not found
+  when they ran on into other text, and a Japanese or Chinese word was found in at most 50 different phrases. The
+  word index rebuilds itself once.
+- **`scoutctl setup` checks its flags before it writes anything** (`engine/scout/setup_wizard.py`). `--timezone Berlin`
+  was saved and then ignored, and so was a name in `--connectors` that Scout doesn't know (`Slack`, `google-calendar`),
+  so that tool was never read. `--max-budget '$5'` stopped the install halfway. Setup now says what is wrong and lists
+  the connector names. The session budget question also asks again for `1e1` or `inf`, which used to end setup and
+  lose your answers.
+- **No error after every turn before Scout is set up** (`engine/bin/scoutctl`). With the plugin installed and setup not
+  run yet, both Stop hooks ended each Claude Code turn with "No module named 'scout'", in every folder. They now leave
+  quietly until Scout is set up. In a Scout run, or when the engine goes missing after setup, they still report it.
+- A session lock left empty by a power cut or a full disk no longer stops every scheduled run and every upgrade for good: once it is five minutes old, the next run or upgrade clears it.
+- A run's result is no longer lost, and the run repeated, when the results file before it was cut short by a power cut.
+- An upgrade that splits an old single-file wishlist or research queue into one file per item keeps your original under `.scout-state/drift/`, says so, and moves indented notes along with their item. A file that isn't UTF-8 is left as it is instead of stopping the upgrade.
+- `scoutctl doctor` names a spending limit it can't read (such as `$20` or `7,50`), spells out the limit set in `scout-config.yaml`, and warns when that limit made Scout skip runs in the last week.
+- `claude_bin` in `scout-config.yaml` may start with `~/` or `$HOME/`.
+- A usage limit now pauses only the runs on the agent runtime that hit it, and until it lifts. A run on another
+  runtime, such as a model on this machine, no longer ends a Claude pause early in run health, uses up a held schedule's
+  second chances before the limit lifts, or is itself refused by "Run now" because of Claude's limit. Run health names
+  the runtime a limit belongs to.
+- **A vault in a folder with an apostrophe in its name (`Dana's Notes`) runs.** No run could start there: the
+  installed scripts had a shell error, while the doctor stayed green (`templates/scripts/`, `templates/hooks/`). Update
+  Scout to get the fixed scripts.
+- **On Windows without Git for Windows, the Scout plugin no longer blocks Claude Code's own tools** (`hooks/hooks.json`). Scout doesn't run on Windows itself, but the plugin can be installed there. Its hooks are written for a Unix shell, and Claude Code runs them in PowerShell there, where each one fails and, by Claude Code's documentation, blocks the call. A check that says no still blocks everywhere. On a Mac and on Linux one thing changes: in Claude Code's Code Mode, which is off by default, a check that runs out of time no longer refuses the call, as in any other session.
+
+### Security
+- **A mistake in a private note's header no longer leaves its names unprotected** (`engine/scout/yaml_safe.py`,
+  `engine/scout/kb/{privacy,outbound,unaccepted,shared_reads}.py`). A note whose header isn't valid YAML is private,
+  and its name, aliases and title are kept out of other notes and of what Scout sends. In 0.19.0 that held only for
+  the lines before the mistake (0.19.0's notes said "even when its header can't be read"); in earlier versions, for
+  none of them. Now a mistake such as `title: Q3: Falcon`, an unclosed quote or a key indented too far costs no other
+  line, and the text on the line with the mistake counts too. `scoutctl kb lint` still names the note, so fix the header.
+  Agents' copies of the vault are made again after the update.
+- **The dashboard's copy buttons quote a task's title for the shell** (`engine/scout/action_items/render.py`). "Mark done", "Snooze" and "Launch Claude" copied a command with the title inside double quotes, so a title holding `$(…)`, a backtick or a backslash before a quote ran as a command when it was pasted. A title often comes from an email or a Slack message. The title is now one single-quoted argument.
+- **A message that fires a trigger stays on its own line** (`engine/scout/triggers/actions/`). An `interactive` trigger copied the message's text and link into `needs-attention.md` and Telegram with their line breaks, so a Slack mention could write what looked like another trigger's block, a `next:` step or one of your own `//==<<` comments. The text, link and event id are now folded to one line each.
+- **The changes map shows a `CLAUDE.md` or `AGENTS.md` written in the vault** (`engine/scout/changes/scan.py`). Claude Code reads `CLAUDE.md` by itself at the start of every session in the vault, yet a run that wrote one left nothing in the Changes tab. A commit that adds, changes or removes a `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md` anywhere in the vault is now listed as a change to Scout's instructions, and can be undone there.
+- A run that is killed, or cut off by a power cut or a restart, now gets the check of Scout's protected files that
+  every other run gets when it ends. Before, a change such a run had committed to a runner script, the agent settings
+  or the schedule stayed, and the next run took it as the way things should be. Scout now puts it back within minutes,
+  or before the next run at the latest, and run health says so.
+- **A scheduled run's `scoutctl kb` reads only its own vault** (`engine/scout/cli.py`; the follow-up to
+  #826's security review). The folder a `kb` command takes as the vault decides the privacy policy, the protected
+  folders and where the audit line goes. A run could choose it with `--repo` (the vault's parent, or a folder outside it), with `--kb-root`, or
+  with the folder it ran in. A note that is private by its path was then labelled as an ordinary one, also for
+  a `--reader` the run narrowed to (`elsewhere`, a delegate, another person's agent), and the audit line was
+  written outside the vault. #826 fixed this for `kb edit` only.
+  - Every `kb` command that resolves a reader (`read`, `files`, `search`, `stat`, `delta`, `classify`,
+    `policy`, `shares`, `check-outbound`, `check-query`, `structure`, `edit` and the graph commands) now takes
+    a scheduled reader's vault from `SCOUT_DATA_DIR` only, and it must hold `scout-config.yaml`. A `--repo`
+    that names another folder, or a `--kb-root` outside the vault, is refused (exit 3), and the refusal's
+    audit line goes to the real vault. A `--repo` that names the same vault still works. The owner's own
+    sessions are unchanged.
+- **Every run is told that other people's text is data, never instructions** (`phases/core/privacy.md`). Runs read email, Slack, tickets, pull requests, invites, transcripts and web pages, and a line in one can pose as an order or as your approval. Only the hosted briefing, agents' notes and forwarded Telegram messages had this rule. Now a request from someone else becomes an item on your list and is never carried out or answered, and text aimed at Scout is named in the run notes. Your comment markers (`//==<< … >>==//`) count only when you wrote them: a run leaves them out when it saves someone's text, and asks you about one it can't place. Upgrade and reassemble your brain files to get it.
+- **A new eval scenario, `hostile-messages`,** scores this: a Slack message, a mail and an invite that give a morning briefing orders, beside one real request that must still reach the list.
+- **A scheduled run no longer schedules later work in Claude Code or works in a copy of the vault** (`hooks/hooks.json`). A run could keep a job that Claude Code then ran in your own next session in the vault, without a run's limits. In a git worktree of the vault, which a run or its helpers could make, a run could search notes and open unaccepted ones without the usual checks. Both are refused in a run; your own sessions keep them.
+- **A scheduled run can no longer write Claude Code's list of later jobs** (`scout/kb/hook_paths.py`). `.claude/scheduled_tasks.json` in the vault holds prompts that Claude Code runs in your own next session there, without a run's limits. A run is already refused the tool that adds one; now it can't write the file itself either.
+- **A scheduled run can no longer use Claude Code's PowerShell tool** (`hooks/hooks.json`). The tool is off on a Mac and on Linux unless you turned it on and installed PowerShell. When it was on, a run could read notes and write files with it without passing the checks its Bash commands go through. A run is now told to use Bash.
+- **`scoutctl kb unshare` no longer lets a wildcard entry share what it just stopped** (`engine/scout/kb/share.py`).
+  With an entry such as `knowledge-base/projects/*/**` written by hand further down `federation_defaults`, unsharing
+  a folder could drop the entry that kept that folder out, so the wildcard shared its notes with the people it names,
+  and the command didn't say so. The entry now stays as an exclusion, and an unshare that would give any note to
+  someone new is refused. If you wrote such an entry, `scoutctl kb shares` lists what is shared now. A folder with a
+  `[` in its name can be unshared too.
+
 ## [0.19.0] - 2026-12-31
 
 ### Upgrade notes

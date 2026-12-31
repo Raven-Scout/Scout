@@ -1,1 +1,0 @@
-- **A scheduled run can no longer write Claude Code's list of later jobs** (`scout/kb/hook_paths.py`). `.claude/scheduled_tasks.json` in the vault holds prompts that Claude Code runs in your own next session there, without a run's limits. A run is already refused the tool that adds one; now it can't write the file itself either.
