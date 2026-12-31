@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -107,6 +108,10 @@ class World:
             argv, cwd=self.vault, env={**self.env, **env},
             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
         )  # fmt: skip
+
+
+def _py(code: str) -> str:
+    return f'"{sys.executable}" -P -c "{code}"'
 
 
 @pytest.fixture
@@ -305,6 +310,50 @@ def test_a_run_sees_only_its_own_processes_and_none_outlives_it(world: World) ->
     finally:
         outside.kill()
         outside.wait()
+
+
+def test_a_runs_own_scoutctl_never_takes_its_session_lock(world: World) -> None:
+    """The runner that holds the lock is outside the view, so its PID names nothing in it: still not a dead holder."""
+    runner = subprocess.Popen(["sleep", "300"])
+    lock = world.vault / ".scout-logs" / ".scout-session.lock"
+    marker = lock.with_name(f"{lock.name}.run")
+    lock.write_text(f"{runner.pid}\n")
+    marker.write_text(f"{runner.pid} consolidation\n")
+    minute_ago = time.time() - 60  # a run takes the lock well before its view starts
+    os.utime(lock, (minute_ago, minute_ago))
+    (world.vault / "scout-config.yaml").write_text("user:\n  name: Alex\n")
+    try:
+        scoutctl = f'"{world.scoutctl}"'
+        rules = world.sh(f"timeout 30 {scoutctl} phases apply-local")  # the run's own: it never waits for the lock
+        assert rules.returncode in (0, 1) and ".md" in rules.stdout, (rules.returncode, rules.stdout, rules.stderr)
+        fitted = world.sh(f"{scoutctl} action-items fit --apply")
+        assert "no daily file" in fitted.stdout + fitted.stderr, (fitted.stdout, fitted.stderr)
+        assert lock.read_text() == f"{runner.pid}\n" and marker.exists()
+        code = (
+            "from pathlib import Path; from scout.scripts import bootstrap_lock as b; "
+            f"p = Path('{lock}'); print(b.is_lock_held_by_live_pid(p), b.remove_stale_lock(p)); b.acquire_lock(p)"
+        )
+        res = world.sh(f'"{sys.executable}" -P -c "{code}"')
+        assert res.stdout.startswith("True") and f"held by live PID {runner.pid}" in res.stderr
+        assert lock.read_text() == f"{runner.pid}\n"
+    finally:
+        runner.kill()
+        runner.wait()
+
+
+def test_a_run_can_add_the_vaults_first_rule_of_its_own(world: World) -> None:
+    """What ``phases apply-local`` writes: the rule, the brain file in the vault's root, and its snapshot."""
+    code = (
+        "from pathlib import Path; from scout import safe_write as s; v = Path('.'); "
+        "s.atomic_write_text(v / 'inbox.md', 'x\\n'); s.atomic_write_text(v / '.scout-state/last-assembled/A.md', 'a')"
+    )
+    ran = world.sh(f"mkdir phases.local/SKILL && echo rule > phases.local/SKILL/20-a.md && {_py(code)}")
+    assert ran.returncode == 0, ran.stderr
+    assert (world.vault / "inbox.md").read_text() == "x\n"
+    assert (world.vault / "phases.local/SKILL/20-a.md").read_text() == "rule\n"
+    for path in ("NEW.md", "scripts/git-safe-commit.sh"):
+        code = f"from pathlib import Path; from scout import safe_write as s; s.atomic_write_text(Path('{path}'), 'x')"
+        assert "Read-only file system" in world.sh(_py(code)).stderr, path
 
 
 def test_a_run_cant_nest_a_namespace_to_undo_the_view(world: World) -> None:

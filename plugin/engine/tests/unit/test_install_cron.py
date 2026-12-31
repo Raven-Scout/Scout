@@ -14,6 +14,10 @@ import pytest
 from scout.scripts import install_cron as cron_mod
 
 
+def _bytes(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
+
+
 class FakeCrontab:
     """In-memory crontab simulator. Replace `crontab -l` and `crontab <file>`."""
 
@@ -21,17 +25,21 @@ class FakeCrontab:
         self.content = initial
         self.apply_calls: list[str] = []
         self.fail_next_apply = False
+        self.list_failure: str | None = None  # `crontab -l` exits 1 with this message instead
 
     def list(self) -> tuple[int, str, str]:
+        if self.list_failure is not None:
+            return (1, "", self.list_failure)
         if self.content:
             return (0, self.content, "")
         return (1, "", "no crontab for user\n")
 
     def apply(self, file_path: str) -> tuple[int, str, str]:
-        self.apply_calls.append(Path(file_path).read_text())
+        applied = Path(file_path).read_bytes().decode("utf-8", "surrogateescape")
+        self.apply_calls.append(applied)
         if self.fail_next_apply:
             return (1, "", "fake apply failure\n")
-        self.content = Path(file_path).read_text()
+        self.content = applied
         return (0, "", "")
 
 
@@ -44,10 +52,10 @@ def fake(monkeypatch):
 
         if args[:2] == ["crontab", "-l"]:
             rc, out, err = fc.list()
-            return CompletedProcess(args, rc, stdout=out, stderr=err)
+            return CompletedProcess(args, rc, stdout=_bytes(out), stderr=_bytes(err))
         if args[0] == "crontab" and len(args) == 2:
             rc, out, err = fc.apply(args[1])
-            return CompletedProcess(args, rc, stdout=out, stderr=err)
+            return CompletedProcess(args, rc, stdout=_bytes(out), stderr=_bytes(err))
         raise AssertionError(f"unexpected subprocess call: {args}")
 
     monkeypatch.setattr(cron_mod.subprocess, "run", fake_run)
@@ -201,3 +209,134 @@ def test_a_machine_without_crontab_gets_the_fix_not_an_errno(monkeypatch, tmp_pa
     monkeypatch.setattr(cron_mod.subprocess, "run", missing)
     with pytest.raises(cron_mod.CrontabApplyError, match="sudo apt install cron"):
         call(home=tmp_path)
+
+
+# --- a crontab that can't be read is never replaced ------------------------------------------
+
+
+@pytest.mark.parametrize("call", [cron_mod.install_cron, cron_mod.uninstall_cron])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "You (alex) are not allowed to use this program (crontab)\nSee crontab(1) for more information\n",
+        "/var/spool/cron/crontabs/: Permission denied\n",
+        "",
+    ],
+)
+def test_an_unreadable_crontab_is_left_alone(fake, tmp_path, call, message):
+    """Every failure of `crontab -l` exits 1; only "no crontab for alex" means the table is empty."""
+    fake.content = "0 * * * * /my/backup.sh\n"
+    fake.list_failure = message
+    with pytest.raises(cron_mod.CrontabApplyError, match="could not read your crontab, so it was left as it is") as err:
+        call(home=tmp_path, backup_dir=tmp_path)
+    assert (" ".join(message.split()) or "no output") in str(err.value)
+    assert fake.apply_calls == []
+    assert list(tmp_path.glob(".crontab.scout-bak.*")) == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "no crontab for alex\n",  # Vixie cron, cronie, systemd-cron
+        "crontab: no crontab for alex\n",  # macOS, FreeBSD
+        "crontab: can't open 'alex': No such file or directory\n",  # BusyBox
+    ],
+)
+def test_no_crontab_yet_installs_and_writes_no_backup(fake, tmp_path, message):
+    fake.list_failure = message
+    cron_mod.install_cron(home=tmp_path, backup_dir=tmp_path)
+    assert fake.content.startswith(cron_mod.BLOCK_OPEN)
+    assert list(tmp_path.glob(".crontab.scout-bak.*")) == []
+
+
+def test_crontab_is_asked_in_english(monkeypatch, tmp_path):
+    """ "no crontab for alex" is translated on some systems, and is matched in English."""
+    from subprocess import CompletedProcess
+
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    seen: list[str] = []
+
+    def run(args, *, env, **_kwargs):
+        seen.append(env["LC_ALL"])
+        return CompletedProcess(args, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(cron_mod.subprocess, "run", run)
+    cron_mod.install_cron(home=tmp_path, backup_dir=tmp_path)
+    assert seen == ["C", "C"]
+
+
+def test_the_users_own_bytes_come_back_unchanged(fake, tmp_path):
+    """Not UTF-8, a carriage return, and separators that str.splitlines() would break a line at."""
+    mine = "# caf\udce9\n0 1 * * * /bin/a\r\n0 2 * * * /bin/b '\x0c\u2028x'\n"
+    fake.content = mine
+    cron_mod.install_cron(home=tmp_path, backup_dir=tmp_path)
+    assert fake.content.startswith(mine + cron_mod.BLOCK_OPEN)
+    (backup,) = tmp_path.glob(".crontab.scout-bak.*")
+    assert backup.read_bytes() == _bytes(mine)
+    cron_mod.uninstall_cron(home=tmp_path, backup_dir=tmp_path)
+    assert fake.content == mine
+
+
+def test_the_backup_is_there_before_the_crontab_is_replaced(fake, tmp_path, monkeypatch):
+    fake.content = "0 * * * * /old/job\n"
+    at_apply: list[int] = []
+    real = cron_mod._apply_crontab
+    monkeypatch.setattr(
+        cron_mod,
+        "_apply_crontab",
+        lambda content: (at_apply.append(len(list(tmp_path.glob(".crontab.scout-bak.*")))), real(content)),
+    )
+    cron_mod.install_cron(home=tmp_path, backup_dir=tmp_path)
+    assert at_apply == [1]
+
+
+# --- a managed block that lost a marker ------------------------------------------------------
+
+# The block as versions before #271 wrote it: no SCOUT_DATA_DIR line.
+OLD_BLOCK = """\
+# >>> scout-managed >>>
+# Lines between these markers are managed by `scoutctl schedule install-cron`.
+# Do not edit by hand — your changes will be lost on the next /scout-update.
+SHELL=/bin/bash
+PATH=/home/alex/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+*/5 * * * * /home/alex/scout-plugin/.venv/bin/scoutctl schedule tick >> /home/alex/Scout/.scout-logs/cron.log 2>&1
+*/30 * * * * /home/alex/Scout/scripts/heartbeat.sh >> /home/alex/Scout/.scout-logs/cron.log 2>&1
+# <<< scout-managed <<<
+"""
+BEFORE = "MAILTO=alex@example.com\n0 1 * * * /mine/before\n"
+AFTER = "SHELL=/bin/zsh\n0 2 * * * /mine/after\n"
+
+
+def _current_block(tmp_path: Path) -> str:
+    return cron_mod._render_block(tmp_path, tmp_path / "Vault 100%")
+
+
+@pytest.mark.parametrize("marker", [cron_mod.BLOCK_OPEN, cron_mod.BLOCK_CLOSE])
+@pytest.mark.parametrize("which", ["current", "old"])
+def test_a_block_that_lost_a_marker_is_replaced_not_doubled(fake, tmp_path, marker, which):
+    block = _current_block(tmp_path) if which == "current" else OLD_BLOCK
+    fake.content = BEFORE + block.replace(marker + "\n", "") + AFTER
+    for _ in range(2):
+        cron_mod.install_cron(home=tmp_path, backup_dir=tmp_path)
+        assert fake.content.startswith(BEFORE + AFTER + cron_mod.BLOCK_OPEN)
+        assert fake.content.count("schedule tick >>") == 1
+        assert fake.content.count("heartbeat.sh") == 1
+    cron_mod.uninstall_cron(home=tmp_path, backup_dir=tmp_path)
+    assert fake.content == BEFORE + AFTER
+
+
+def test_the_doubled_block_an_older_version_left_is_repaired(fake, tmp_path):
+    """Installing over a block without its end marker used to add a second block, and the next install then
+    removed everything between the two, the user's jobs included."""
+    fake.content = OLD_BLOCK.replace(cron_mod.BLOCK_CLOSE + "\n", "") + AFTER + OLD_BLOCK
+    cron_mod.install_cron(home=tmp_path, backup_dir=tmp_path)
+    assert fake.content.startswith(AFTER + cron_mod.BLOCK_OPEN)
+    assert fake.content.count("schedule tick >>") == 1
+
+
+def test_an_unclosed_block_with_an_edited_line_keeps_it(fake, tmp_path):
+    """Only lines Scout writes are taken to be Scout's; the edited one and what follows stay."""
+    mine = "*/7 * * * * /mine/in-the-block\n"
+    fake.content = "\n".join([cron_mod.BLOCK_OPEN, "SHELL=/bin/bash", mine]) + AFTER
+    cron_mod.uninstall_cron(home=tmp_path, backup_dir=tmp_path)
+    assert fake.content == mine + AFTER

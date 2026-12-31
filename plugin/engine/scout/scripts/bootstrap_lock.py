@@ -15,6 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from scout.sandbox.backend import in_linux_view
+
 
 class LockBusyError(Exception):
     """Raised when the lock is already held by a live PID."""
@@ -99,7 +101,13 @@ def _pid_reused(lock_path: Path, pid: int) -> bool:
 
 
 def _holds(lock_path: Path, pid: int) -> bool:
-    """Whether ``pid``, read from the lock, is a live holder of it."""
+    """Whether ``pid``, read from the lock, is a live holder of it.
+
+    Always, in a Linux run view: the holder is the runner outside, whose PID names nothing in here. Judging it dead
+    let a run's own ``scoutctl`` remove the lock the run was holding, and a second run start beside it.
+    """
+    if in_linux_view() and pid > 0:
+        return True
     return _pid_alive(pid) and not _pid_reused(lock_path, pid)
 
 
