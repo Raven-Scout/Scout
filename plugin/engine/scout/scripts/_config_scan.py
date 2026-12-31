@@ -44,6 +44,7 @@ _VALUE_RE = re.compile(r"^\s*([^#\s][^#]*?)\s*(?:#.*)?$")
 def top_level_key(line: str) -> tuple[str, str] | None:
     """``(key, rest)`` of a line that opens a top-level key, else None. ``rest`` is what follows the colon, stripped,
     and empty when that is only a comment: the key opens a block."""
+    line = line.removeprefix("\ufeff")  # a file saved as "UTF-8 with BOM"
     if not line or line[0].isspace() or (m := _KEY_LINE_RE.match(line)) is None:
         return None
     rest = m.group(3).strip()
@@ -91,7 +92,7 @@ def _entries(text: str, sections: Collection[str]) -> list[tuple[str | None, str
     """``(section, key, raw value)`` for every top-level key (section None) and every direct child of ``sections``, in
     file order. The value is None for a key that has none, or whose value isn't a scalar on its line."""
     out: list[tuple[str | None, str, str | None]] = []
-    lines = text.splitlines()
+    lines = text.removeprefix("\ufeff").splitlines()  # a file saved as "UTF-8 with BOM"
     section: str | None = None
     child_indent: int | None = None
 

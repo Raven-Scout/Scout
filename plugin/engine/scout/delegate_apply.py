@@ -668,7 +668,7 @@ def revert(vault: Path, ulid: str, *, env: Mapping[str, str] | None = None, comm
             raise RepoSyncError(
                 "revert_dirty", f"refused: {rel} has edits not committed yet; commit or discard them, then revert"
             )
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")  # read_text would hide CRLF line endings
         item = _task(text, entry["tag"])
         lines = text.splitlines()
         if item is None or lines[slice(*_block(lines, item.line_number))] != entry["after"]:

@@ -103,11 +103,10 @@ def evaluate(
     for source_name, source_triggers in by_source.items():
         try:
             source = sources[source_name] if sources is not None else get_source(source_name, vault=vault)
-        except (KeyError, ConfigError) as e:
-            result.errors.append({"source": source_name, "error": f"unavailable: {e}"})
+            healthy, reason = source.health_check()
+        except Exception as e:  # noqa: BLE001 — a config it can't read must not stop the other sources
+            result.errors.append({"source": source_name, "error": f"unavailable: {redact_secrets(str(e))}"})
             continue
-
-        healthy, reason = source.health_check()
         if not healthy:
             result.skipped_sources.append({"source": source_name, "reason": reason})
             continue

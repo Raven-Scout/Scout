@@ -465,3 +465,13 @@ def test_budget_set_refuses_what_it_cannot_edit(vault: Path, text: str) -> None:
 def test_budget_set_still_works_in_a_file_with_a_mistake_elsewhere(vault: Path) -> None:
     (vault / "scout-config.yaml").write_text("budget:\n  daily_usd: 7\nz: [\n")
     assert write_budget({"daily_budget_usd": 9}, data_dir=vault)["daily_usd"] == 9
+
+
+def test_a_byte_order_mark_does_not_hide_the_budget(vault: Path) -> None:
+    """Some editors save "UTF-8 with BOM": it sits before the first key, which may be ``budget:``."""
+    config = vault / "scout-config.yaml"
+    config.write_bytes(b"\xef\xbb\xbfbudget:\n  daily_usd: 5\n  skip_at_pct: 60\n")
+
+    assert show_payload(vault)["daily_usd"] == 5.0
+    assert write_budget({"window_hours": 6}, data_dir=vault)["skip_at_pct"] == 60.0
+    assert config.read_text(encoding="utf-8").count("budget:") == 1

@@ -82,7 +82,7 @@ def _retry_floor(cap: float) -> float:
 
 # The same guard write-session-cost.sh puts on SCOUT_MODEL: only a plain model
 # name is written.
-_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]*$")
 
 
 # The cost kind of a row (spec 2026-11-13 §8.6, task 1.6), beside the older ``cost_source``:

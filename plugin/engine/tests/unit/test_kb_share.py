@@ -91,7 +91,7 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def kb(vault: Path, *args: str, env: dict[str, str] | None = None) -> Any:
-    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
+    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_DATA_DIR": str(vault), **(env or {})})
 
 
 def overlay(vault: Path) -> dict[str, Any]:

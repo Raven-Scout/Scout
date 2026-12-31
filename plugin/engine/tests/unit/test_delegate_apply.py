@@ -705,3 +705,14 @@ def test_an_op_that_waited_for_another_edit_neither_commits_nor_undoes_it(mirror
     _commit(mirrored, DAILY, ticked, "the other edit is committed")
     assert da.apply(mirrored, D).outcomes == {p.id: "applied"}
     assert "- [x] [#EF56]" in _daily(mirrored)
+
+
+def test_apply_and_revert_keep_windows_line_endings(mirrored: Path) -> None:
+    before = TASKS.replace("\n", "\r\n").encode()
+    (mirrored / DAILY).write_bytes(before)
+    git(mirrored, "add", DAILY)
+    git(mirrored, "commit", "-qm", "CRLF")
+    p = _op(mirrored, "mark-done")
+    assert da.apply(mirrored, D).outcomes == {p.id: "applied"}
+    assert da.revert(mirrored, p.id) == D
+    assert (mirrored / DAILY).read_bytes() == before

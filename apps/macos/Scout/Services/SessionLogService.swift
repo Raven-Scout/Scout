@@ -274,7 +274,7 @@ final class SessionLogService: ObservableObject {
     private static let rateLimitRegex = try! NSRegularExpression(pattern: #"Rate limit detected"#)
     // `=== model: sonnet ===`, written by the runner before the session starts.
     private static let modelRegex = try! NSRegularExpression(
-        pattern: #"^=== model: ([a-z0-9][a-z0-9.\-]*) ===$"#,
+        pattern: #"^=== model: ([a-z0-9][a-z0-9._:\-]*) ===$"#,
         options: [.anchorsMatchLines]
     )
 

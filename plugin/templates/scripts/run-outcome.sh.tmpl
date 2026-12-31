@@ -51,10 +51,12 @@
 
 set -uo pipefail
 
-SCOUT_DIR="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+SCOUT_DIR="${SCOUT_DATA_DIR:-}"
+[ -n "$SCOUT_DIR" ] || SCOUT_DIR="{{SCOUT_DIR}}"
 LOG_DIR="$SCOUT_DIR/.scout-logs"
 LEDGER="$LOG_DIR/run-outcomes.jsonl"
-SCOUTCTL="${SCOUTCTL_BIN:-{{SCOUTCTL_BIN}}}"
+SCOUTCTL="${SCOUTCTL_BIN:-}"
+[ -n "$SCOUTCTL" ] || SCOUTCTL="{{SCOUTCTL_BIN}}"
 if [ ! -x "$SCOUTCTL" ]; then
     SCOUTCTL="$(command -v scoutctl 2>/dev/null || true)"
 fi
@@ -413,7 +415,7 @@ if re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,40}", plugin_version):
 # The model the runner passed to claude (scoutctl model resolve), so health and
 # eval can attribute a run's cost; left out for rows from older runners.
 model = os.environ.get("SCOUT_MODEL", "").strip().lower()
-if re.fullmatch(r"[a-z0-9][a-z0-9.\-]*", model):
+if re.fullmatch(r"[a-z0-9][a-z0-9._:\-]*", model):
     row["model"] = model
 # How the run signed in to Claude (claude-with-retry.sh's .claude-sign-in.json, written this run): login, token (a
 # stored long-lived token) or environment (CLAUDE_CODE_OAUTH_TOKEN set by the user), and why it isn't the login when
@@ -448,8 +450,15 @@ if isinstance(offer, dict) and offer.get("measured") is True:
     counts = [n for n in (tools, servers) if isinstance(n, int) and not isinstance(n, bool) and n >= 0]
     if len(counts) == 2 and offered_at >= int(started):
         row["claude_ai_tools"], row["claude_ai_servers"] = tools, servers
-with open(ledger, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(row) + "\n")
+torn = b""  # a newline first when the last row was cut short (a power cut), or this row would be lost with it
+try:
+    with open(ledger, "rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        torn = b"" if fh.read(1) == b"\n" else b"\n"
+except OSError:
+    pass  # no ledger yet, or an empty one
+with open(ledger, "ab") as fh:
+    fh.write(torn + json.dumps(row).encode() + b"\n")
 PY
 
     # Every run, success included, so a recovery is noticed. The output lands

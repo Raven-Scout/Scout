@@ -15,6 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from scout.sandbox.backend import in_linux_view
+
 
 class LockBusyError(Exception):
     """Raised when the lock is already held by a live PID."""
@@ -99,7 +101,13 @@ def _pid_reused(lock_path: Path, pid: int) -> bool:
 
 
 def _holds(lock_path: Path, pid: int) -> bool:
-    """Whether ``pid``, read from the lock, is a live holder of it."""
+    """Whether ``pid``, read from the lock, is a live holder of it.
+
+    Always, in a Linux run view: the holder is the runner outside, whose PID names nothing in here. Judging it dead
+    let a run's own ``scoutctl`` remove the lock the run was holding, and a second run start beside it.
+    """
+    if in_linux_view() and pid > 0:
+        return True
     return _pid_alive(pid) and not _pid_reused(lock_path, pid)
 
 
@@ -124,8 +132,27 @@ def is_lock_held_by_live_pid(lock_path: Path) -> bool:
 _GUARD_ABANDONED_S = 30
 
 
-def _discard_stale_lock(lock_path: Path, dead_pid: int) -> bool:
+# A lock that still names no PID this long after it was written was left by a holder that died, or ran out of disk
+# space, between its create and its PID write: they are a moment apart. Matches scout-lock.sh's
+# LOCK_UNREADABLE_SECS.
+_UNREADABLE_ABANDONED_S = 300
+
+
+def _unreadable_abandoned(lock_path: Path) -> bool:
+    """Whether a lock naming no PID is too old for its holder to be about to write one. One that can't be read now
+    may name a live holder, so it is busy."""
+    try:
+        if lock_path.read_text(encoding="utf-8", errors="replace").strip().isdigit():
+            return False
+        return time.time() - lock_path.stat().st_mtime > _UNREADABLE_ABANDONED_S
+    except OSError:
+        return False
+
+
+def _discard_stale_lock(lock_path: Path, dead_pid: int | None) -> bool:
     """Remove the lock iff it still holds ``dead_pid``. Return True if the path is now free.
+
+    ``dead_pid`` None is a lock with no PID in it, removed only while :func:`_unreadable_abandoned` says so.
 
     Reading the PID and then unlinking the path is not atomic: another waiter
     that read the same dead PID may already have taken the lock over, and an
@@ -151,6 +178,8 @@ def _discard_stale_lock(lock_path: Path, dead_pid: int) -> bool:
             return True  # another waiter cleared it and its winner has since released
         if _read_lock_pid(lock_path) != dead_pid:
             return False  # taken over already: a live PID, or a winner mid-write
+        if dead_pid is None and not _unreadable_abandoned(lock_path):
+            return False  # another waiter cleared the old one, and this is its winner mid-write
         lock_path.unlink()
         return True
     finally:
@@ -166,15 +195,17 @@ def acquire_lock(lock_path: Path) -> None:
     ``FileExistsError`` and we surface it as :class:`LockBusyError`.
 
     Stale recovery happens ONLY in response to that create conflict, and
-    ONLY for a parseable, dead PID (a crashed holder): such a lock is
+    for a parseable, dead PID (a crashed holder): such a lock is
     unlinked and the atomic claim retried once. An existing lock whose
     contents we cannot parse — most importantly the empty file a racing
     winner leaves in the window between its O_EXCL create and its PID
-    write — is treated as busy and never removed. The previous pre-check
+    write — is treated as busy, unless it has stood like that for
+    ``_UNREADABLE_ABANDONED_S``: then its holder died (a power cut, a full
+    disk) and nothing else would ever clear it. The previous pre-check
     unlinked any "not held by a live PID" lock, which classified that
     empty file as stale and let both racers win; doing stale recovery
-    only on the O_EXCL conflict, and only for a confirmed-dead PID, closes
-    that window (#36). The dead-PID lock itself is removed through
+    only on the O_EXCL conflict, and never for a fresh lock without a PID,
+    closes that window (#36). The dead-PID lock itself is removed through
     :func:`_discard_stale_lock`, so two waiters recovering the same crashed
     holder can't both win either (#322).
     """
@@ -185,16 +216,22 @@ def acquire_lock(lock_path: Path) -> None:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError as e:
             pid = _read_lock_pid(lock_path)
-            # Clear and retry once only for a parseable, dead PID. Empty /
-            # unparseable (racing winner mid-write or corrupt) or a live
-            # holder is busy — never unlink it.
-            if pid is not None and not _holds(lock_path, pid) and attempt == 0 and _discard_stale_lock(lock_path, pid):
+            # Clear and retry once only for a dead PID, or for a lock that has
+            # named none for minutes. A fresh one without a PID (a racing
+            # winner mid-write) or a live holder is busy — never unlink it.
+            dead = _unreadable_abandoned(lock_path) if pid is None else not _holds(lock_path, pid)
+            if dead and attempt == 0 and _discard_stale_lock(lock_path, pid):
                 continue
             raise LockBusyError(lock_path, pid if pid is not None else -1) from e
         else:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(str(os.getpid()))
+                # The computer slept, or its clock was set, between the two: a waiter may have taken the empty lock.
+                if _read_lock_pid(lock_path) != os.getpid():
+                    raise LockBusyError(lock_path, _read_lock_pid(lock_path) or -1)
+            except LockBusyError:
+                raise  # the lock at the path is not ours
             except Exception:
                 # Roll back the partial claim so the next caller can retry cleanly.
                 with contextlib.suppress(FileNotFoundError):
@@ -219,10 +256,10 @@ def release_lock(lock_path: Path) -> None:
 def remove_stale_lock(lock_path: Path) -> None:
     """Remove the lock file iff its holder is gone. No-op otherwise.
 
-    An empty or unparseable lock is left alone, as in :func:`acquire_lock`.
+    A fresh empty or unparseable lock is left alone, as in :func:`acquire_lock`.
     """
     pid = _read_lock_pid(lock_path)
-    if pid is not None and not _holds(lock_path, pid):
+    if _unreadable_abandoned(lock_path) if pid is None else not _holds(lock_path, pid):
         _discard_stale_lock(lock_path, pid)
 
 

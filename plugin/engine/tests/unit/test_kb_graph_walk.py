@@ -74,7 +74,9 @@ def _graph(vault: Path, reader: str) -> KnowledgeGraph:
 
 
 def _kb_json(vault: Path, *args: str, reader: str) -> Any:
-    result = runner.invoke(app, ["kb", *args, "--repo", str(vault), "--json"], env={"SCOUT_READER": reader})
+    result = runner.invoke(
+        app, ["kb", *args, "--repo", str(vault), "--json"], env={"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)}
+    )
     assert result.exit_code == 0, result.output
     return json.loads(result.stdout)
 

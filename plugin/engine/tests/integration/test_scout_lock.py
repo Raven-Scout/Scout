@@ -230,6 +230,35 @@ def test_a_holder_that_crashes_during_the_wait_is_recovered(vault: Path) -> None
     assert not _lock(vault).exists()
 
 
+@pytest.mark.parametrize(("age_s", "runs"), [(3600, True), (0, False)])
+def test_a_lock_with_no_pid_in_it_is_recovered_once_it_is_old(vault: Path, age_s: int, runs: bool) -> None:
+    """A run that lost power as it took the lock leaves it empty; a fresh one is a run about to write its PID."""
+    _lock(vault).write_text("", encoding="utf-8")
+    written = time.time() - age_s
+    os.utime(_lock(vault), (written, written))
+
+    result = _run(vault, "run-dreaming.sh.tmpl", SCOUT_LOCK_WAIT_SECS="2")
+
+    assert result.returncode == 0, result.stderr
+    assert (vault / "session-ran").exists() is runs
+    assert _lock(vault).exists() is not runs
+    if runs:
+        assert "no PID in it" in (vault / ".scout-logs" / "failures.log").read_text(encoding="utf-8")
+
+
+def test_a_row_after_one_cut_short_is_not_lost_with_it(vault: Path) -> None:
+    """A power cut can end the ledger mid-row. The next run's row starts on a line of its own, or the scheduler would
+    take that run for one that was killed and start it again."""
+    _ledger_path(vault).write_text('{"slot": "dreaming-nightly", "started_at": 17', encoding="utf-8")
+
+    result = _run(vault, "run-dreaming.sh.tmpl")
+
+    assert result.returncode == 0, result.stderr
+    lines = _ledger_path(vault).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[1])["outcome"] == "ok"
+
+
 @pytest.mark.parametrize("bogus", ["", "soon", "-5"])
 def test_an_unreadable_wait_falls_back_to_the_default(vault: Path, bogus: str) -> None:
     holder = _holder(vault, hold_s=4)

@@ -264,6 +264,22 @@ def test_a_queued_run_started_again_is_one_run(alive: set[int]) -> None:
     assert [c.attempt for c in _due(events, rows, now=again + 15 * MIN)] == [2]
 
 
+def test_a_queued_run_started_again_is_left_alone_until_it_ends(alive: set[int]) -> None:
+    """While the run the queue started works, or after it was killed in its session, its slot is not offered again:
+    the `queued` row is no lost wait any more. Killed while it waited for the lock, it is one."""
+    again = FIRED + 35 * MIN
+    rows = [_ended(FIRED + 30 * MIN, "queued")]
+    waited = _spawned(FIRED) + _stuck(FIRED, "lock") + _spawned(again, run=RUN_B)
+    worked = waited + _stuck(again, "lock", "session", run=RUN_B)
+    notes: dict[str, str] = {}
+    assert _due(worked, rows, now=again + 10 * MIN, busy=True, notes=notes) == []
+    assert notes["b"].endswith("the run queue started its run again; that run has not ended yet")
+    assert _due(worked, rows, now=again + HOUR) == []
+    stuck = waited + _stuck(again, "lock", run=RUN_B)
+    assert _due(stuck, rows, now=again + 5 * MIN) == []
+    assert [c.attempt for c in _due(stuck, rows, now=again + 15 * MIN)] == [3]
+
+
 def test_a_fire_the_index_never_recorded_is_not_offered_again(alive: set[int]) -> None:
     """The tick spawned a re-offer and then failed to record it (``_record_fire`` raised): the index still holds
     the fire before. The latest spawn is not that fire, so the slot is left as it is however its run went, and a

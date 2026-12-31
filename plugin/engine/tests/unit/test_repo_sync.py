@@ -740,6 +740,19 @@ def test_controls_execution_covers_case_variants_and_installed_code() -> None:
         assert not rs._controls_execution(rel), rel
 
 
+def test_the_note_on_a_kept_script_does_not_blame_sync_only(vault: Path, host: FakeHost, tmp_path: Path) -> None:
+    _commit(vault, "scripts/tool.sh", "ours\n", "tool")
+    _link(vault, host)
+    _commit_on_mirror(tmp_path, host, {"scripts/tool.sh": "theirs\n"}, "agnes edits a script")
+
+    result = rs.sync(vault, host)
+
+    note = next(n for n in result.notes if "scripts/tool.sh" in n)
+    assert "sync_only" not in note
+    assert note.startswith("warning: 1 file changed in Agnes can change what Scout runs")
+    assert _bare_git(host.bare, "show", "main:scripts/tool.sh") == "ours\n"
+
+
 def test_a_research_note_is_hidden_from_git_before_it_lands(
     vault: Path, host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

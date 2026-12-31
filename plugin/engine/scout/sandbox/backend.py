@@ -115,7 +115,10 @@ class SandboxExec:
 
 
 def in_linux_view() -> bool:
-    """Whether this process runs in a Linux view. The run can't remove the marker: it is a read-only mount."""
+    """Whether this process runs in a Linux view. The run can't remove the marker: it is a read-only mount.
+
+    A view has its own process list, so the PID of anything outside it (the runner that holds the session lock, the
+    owner's sessions) names no process in here, or another one. In here a missing PID never means a dead holder."""
     return sys.platform == "linux" and os.path.lexists(VIEW_MARKER)
 
 

@@ -454,7 +454,7 @@ _REFUSAL_WHY = {
     "local_unresolved": "it is set to a model on this machine, or may be, and Scout couldn't read that setting",
     "sandbox_not_enforced": "the run wasn't inside Scout's write sandbox",
 }
-_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,80}")
+_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._:\-]{0,80}")
 _RUNNERS = frozenset({"scout", "dreaming", "research", "respond"})
 _TRIGGERS = frozenset({"schedule", "heartbeat", "manual", "event"})
 _SIGN_INS = frozenset({"login", "token", "environment"})
@@ -1000,7 +1000,10 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
             # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
             # what it is rather than sending anyone to the doctor.
             races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
-            red_at = RECURRING_FAILURE_THRESHOLD if races else 2
+            # Only usage limits, and the newest has lifted: the gate is open and the next run may pass, so yellow too
+            # until as many runs were lost.
+            lifted = newest.resets_at is not None and all(r.failure_class == "rate_limited" for r in failed)
+            red_at = RECURRING_FAILURE_THRESHOLD if races or lifted else 2
             findings.append(
                 Finding(
                     id="runs.failing",
@@ -1366,10 +1369,10 @@ def budget_check_findings(rows: list[OutcomeRow], *, vault: Path) -> list[Findin
 _UNSANDBOXED = {
     "unavailable": (
         "yellow",
-        "there is no OS write sandbox for Scout on this machine yet (macOS only for now), so only the hook gates "
-        "kept it from changing what decides whether they run",
-        "Nothing to do on Linux until Scout ships its sandbox there. On macOS, check that /usr/bin/sandbox-exec "
-        "exists: `scoutctl sandbox status`.",
+        "Scout's OS write sandbox wasn't available on this machine, so only the hook gates kept it from changing what "
+        "decides whether they run",
+        "`scoutctl sandbox status` says why. On Linux the sandbox is a trial and off until you turn it on: install "
+        "bubblewrap, then `scoutctl sandbox linux-view on`. On macOS, check that /usr/bin/sandbox-exec exists.",
     ),
     "conflict": (
         "yellow",

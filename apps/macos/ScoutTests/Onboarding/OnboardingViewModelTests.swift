@@ -616,6 +616,22 @@ struct OnboardingViewModelTests {
         #expect(m.canContinue)
     }
 
+    /// The engine refuses these at the vault step, after the engine is installed.
+    @Test func aRunLimitThatIsNotAPlainNumberBlocksContinue() {
+        let m = model()
+        m.step = .identity
+        m.identity.userName = "Alex"
+        m.identity.userEmail = "alex@example.com"
+        for bad in ["5,00", "$5", "5 USD", "0"] {
+            m.identity.maxBudget = bad
+            #expect(!m.canContinue, "\(bad)")
+        }
+        for good in ["", " 5.00 ", "7.5", "12"] {
+            m.identity.maxBudget = good
+            #expect(m.canContinue, "\(good)")
+        }
+    }
+
     // MARK: vault + daily budget (Ruling 44)
 
     struct VaultFixture {

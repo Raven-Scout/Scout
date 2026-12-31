@@ -181,6 +181,16 @@ struct ActionItemsWritePathTests {
         #expect(result.undoUnavailable == .multiLineText)
     }
 
+    @Test func aMultiLineCommentTheEngineWroteAsOneLineCanBeUndone() async throws {
+        let vault = try TempVault()
+        try vault.write(dayFile, openTask)
+        let runner = scoutctl(vault) { _ in openTask + "  - alex: first second\n" }
+        let result = try await writer(vault, runner).submit(
+            .addComment(subject: "x", shortPrefix: "QZX7", text: "first\nsecond\n", author: "alex"), displayedDate: day)
+        #expect(result.change != nil)
+        #expect(result.undoUnavailable == nil)
+    }
+
     @Test func aSameShapedRunEditIsNotMistakenForTheOp() async throws {
         // Re-review R1: the op wrote identical text (no change of its own)
         // while a run changed a different line, a 1/1 delta like an edit's.

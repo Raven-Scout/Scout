@@ -320,6 +320,23 @@ def test_an_unchanged_file_is_linked_from_the_last_view_and_old_views_go(
     assert left == [third.name] and not stale.exists()
 
 
+def test_an_unchanged_note_still_reads_after_a_new_commit(vault: Path) -> None:
+    """The second view hard-links it from the first; a link in the vault itself stays refused."""
+    dv.root_for(vault, "delegate:gemini")
+    (vault / "inbox.md").write_text("changed\n", encoding="utf-8")
+    git(vault, "add", "-A")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "another note")
+    root = dv.root_for(vault, "delegate:gemini")
+    assert (root / WIDGET).stat().st_nlink > 1
+    env = {"SCOUT_READER": "delegate:gemini"}
+    read = runner.invoke(app, ["kb", "read", WIDGET, "--repo", str(vault)], env=env)
+    assert (read.exit_code, read.stdout) == (0, mirrored(vault, "gemini")[WIDGET])
+    assert "error" not in tool(server(vault), "get", "gemini", ref=WIDGET)
+    os.link(vault / WIDGET, vault / "knowledge-base" / "linked.md")
+    with pytest.raises(read_mod.UsageError):
+        read_mod.read_file(vault, "owner", "knowledge-base/linked.md")
+
+
 def test_a_vault_with_no_commits_reads_a_delegate_nothing(tmp_path: Path) -> None:
     vault = tmp_path / "fresh"
     vault.mkdir()

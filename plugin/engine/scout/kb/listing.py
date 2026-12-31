@@ -54,6 +54,7 @@ class Listing:
     policy: str
     at: float
     stats: Mapping[str, os.stat_result] = field(default_factory=dict)
+    walk: int = 0  # which of the cache's walks made it: ``at`` can't order two, as the clock can be set back
 
     @property
     def age(self) -> float:
@@ -70,6 +71,7 @@ class Listing:
 
 @dataclass
 class _Walk:
+    number: int  # in the order the walks started
     done: threading.Event = field(default_factory=threading.Event)
 
 
@@ -86,9 +88,10 @@ class ListingCache:
         self.log = log
         self.fresh_wait = FRESH_WAIT_S
         self.max_age = MAX_AGE_S
-        self._lock = threading.Lock()  # guards the two maps below
+        self._lock = threading.Lock()  # guards everything below
         self._kept: dict[str, Listing] = {}  # by resolved vault
         self._walks: dict[tuple[str, str], _Walk] = {}  # by resolved vault and policy hash
+        self._started = 0  # walks so far
 
     def newest(self, vault: Path, policy: Policy, deadline: float | None = None) -> Listing | None:
         """The newest listing there is time for. None when the walk failed and there is no earlier one: the caller
@@ -122,7 +125,8 @@ class ListingCache:
         with self._lock:
             walk = self._walks.get(key)
             if walk is None:
-                walk = self._walks[key] = _Walk()
+                self._started += 1
+                walk = self._walks[key] = _Walk(self._started)
                 # A daemon: a walk must not hold up the server's exit. The index it writes is replaced atomically.
                 threading.Thread(
                     target=self._run, args=(root, policy, want, walk), name="scout-listing", daemon=True
@@ -137,11 +141,11 @@ class ListingCache:
         with timing.recording() as spent:
             try:
                 stats: dict[str, os.stat_result] = {}
-                listing = Listing(all_labels(root, policy, self.globs, stats=stats), want, at, stats)
+                listing = Listing(all_labels(root, policy, self.globs, stats=stats), want, at, stats, walk.number)
                 state = "listed the vault"
                 with self._lock:
                     kept = self._kept.get(str(root))
-                    if kept is None or kept.at <= at:  # never an older walk's, under a policy since replaced
+                    if kept is None or kept.walk < walk.number:  # never an older walk's, under a policy since replaced
                         self._kept[str(root)] = listing
             except Exception as e:  # noqa: BLE001 - whoever waits falls back (files) and meets the error itself
                 state = f"couldn't list the vault ({type(e).__name__})"

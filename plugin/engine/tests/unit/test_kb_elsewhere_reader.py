@@ -33,7 +33,9 @@ def vault(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def kb(vault: Path, *args: str, env: dict[str, str] | None = None) -> Result:
-    return CliRunner().invoke(app, ["kb", *args, "--repo", str(vault)], env=env or {})
+    return CliRunner().invoke(
+        app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_DATA_DIR": str(vault), **(env or {})}
+    )
 
 
 def _label(path: str = "knowledge-base/topics/x.md", visibility: str = "normal", **kw: bool) -> Label:
