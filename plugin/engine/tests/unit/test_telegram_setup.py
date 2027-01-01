@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 from scout import telegram_setup as ts
 from scout.cli import app
+from scout.errors import ConfigError
 from scout.scripts.bootstrap import BootstrapConfig, install
 from scout.scripts.custom_connector_ops import enable_builtin
 from scout.telegram_inbound import bot
@@ -85,6 +86,12 @@ def _store(d: Path, token: str = TOKEN, chat: str = str(OWNER)) -> None:
     for name, value in ((ts.TOKEN_FILE, token), (ts.CHAT_FILE, chat)):
         (d / name).write_text(value)
         (d / name).chmod(0o600)
+
+
+def _store_again(d: Path) -> None:
+    """:func:`_store` into the folder a stopped setup left empty."""
+    d.rmdir()
+    _store(d)
 
 
 def _read(d: Path) -> tuple[str, str]:
@@ -204,6 +211,43 @@ def test_no_network_says_so_without_the_token(
     assert "couldn't reach Telegram" in talk.said[-1] and TOKEN not in talk.text
 
 
+@pytest.mark.parametrize(("status", "says"), [(429, "slow down"), (503, "has a problem right now")])
+def test_telegrams_own_trouble_is_told_apart(secrets_dir: Path, tmp_path: Path, status: int, says: str) -> None:
+    def refuse(url: str, **kw) -> dict:
+        raise bot.TelegramApiError(f"HTTP {status}", status=status)
+
+    assert ts.run(tmp_path / "v", talk := Talk(), _deps(http_post=refuse)) == 1
+    assert says in talk.said[-1]
+    _store_again(secrets_dir)  # the same on a second run, which keeps the connection it has
+    assert ts.run(tmp_path / "v", talk := Talk(), _deps([], http_post=refuse)) == 1
+    assert says in talk.said[-1] and _read(secrets_dir) == (TOKEN, str(OWNER))
+
+
+def test_an_answer_that_isnt_a_bot_stops(secrets_dir: Path, tmp_path: Path) -> None:
+    odd = {"ok": True, "result": {"username": "not a name\x1b[2J"}}
+    assert ts.run(tmp_path / "v", talk := Talk(), _deps(http_post=lambda url, **kw: odd)) == 1
+    assert "not with a bot" in talk.said[-1]
+
+
+def test_a_token_revoked_while_waiting_stops(tg: Standin, secrets_dir: Path, tmp_path: Path) -> None:
+    def revoke(code: str) -> None:
+        tg.token = TOKEN_2
+
+    assert ts.run(tmp_path / "v", talk := Talk(revoke), _deps()) == 1
+    assert "no longer accepts this token" in talk.said[-1] and list(secrets_dir.iterdir()) == []
+
+
+def test_a_code_telegram_wont_drop_still_connects(tg: Standin, secrets_dir: Path, tmp_path: Path) -> None:
+    def post(url: str, *, json: dict, timeout: float) -> dict:
+        if url.endswith("/getUpdates") and json["timeout"] == 0:
+            raise bot.TelegramApiError("HTTP 502", status=502)
+        return bot.default_http_post(url, json=json, timeout=timeout)
+
+    talk = Talk(lambda code: tg.message(OWNER, code))
+    assert ts.run(tmp_path / "v", talk, _deps(http_post=post)) == 0
+    assert _read(secrets_dir) == (TOKEN, str(OWNER))
+
+
 def test_a_terminal_that_shows_the_paste_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     import getpass
     import warnings
@@ -246,6 +290,13 @@ def test_a_failed_test_message_or_ctrl_c_keeps_the_old_connection(
     assert talk.said[-1] == ts.NOTHING_SAVED and _read(secrets_dir) == (TOKEN_2, "42")
 
 
+def test_an_open_secrets_folder_is_made_private(tg: Standin, secrets_dir: Path, tmp_path: Path) -> None:
+    secrets_dir.mkdir()
+    secrets_dir.chmod(0o755)
+    assert ts.run(tmp_path / "v", Talk(lambda code: tg.message(OWNER, code)), _deps()) == 0
+    assert secrets_dir.stat().st_mode & 0o777 == 0o700
+
+
 def test_a_folder_that_cant_be_written_says_so(tg: Standin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "file").write_text("")
     monkeypatch.setenv("SCOUT_SECRETS_DIR", str(tmp_path / "file" / "secrets"))
@@ -264,6 +315,19 @@ def test_again_sends_a_test_and_turns_summaries_on(tg: Standin, secrets_dir: Pat
     assert ts.run(tmp_path / "v", talk := Talk(), deps) == 0
     assert "already connected to @example_scout_bot" in talk.text
     assert len(tg.sent) == 1 and on == [1]
+
+
+def test_again_when_another_program_took_the_bot(tg: Standin, secrets_dir: Path, tmp_path: Path) -> None:
+    _store(secrets_dir)
+    tg.webhook = "https://example.com/hook"
+    assert ts.run(tmp_path / "v", talk := Talk(), _deps([""] * ts.TOKEN_TRIES)) == 1
+    assert "another program" in talk.text and "Step 1 of 3" in talk.text
+
+
+def test_again_with_a_damaged_token_starts_over(tg: Standin, secrets_dir: Path, tmp_path: Path) -> None:
+    _store(secrets_dir, token="half-a-token")
+    assert ts.run(tmp_path / "v", Talk(lambda code: tg.message(OWNER, code)), _deps()) == 0
+    assert _read(secrets_dir) == (TOKEN, str(OWNER))
 
 
 @pytest.mark.parametrize(
@@ -506,6 +570,38 @@ def test_without_a_terminal_it_says_where_to_run_it(
     assert result.exit_code == 2 and "Never paste a bot token into a chat" in result.output
 
 
+@pytest.mark.parametrize(
+    ("state", "rc", "says"),
+    [
+        ("ready", 0, "now send their summaries"),
+        ("no vault", 0, "run `scoutctl setup`"),
+        ("a run is working", 4, "again when it has finished"),
+        ("no SKILL.md step", 0, "/scout-update"),
+    ],
+)
+def test_the_command_from_start_to_end(
+    tg: Standin, secrets_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch, state: str, rc: int, says: str
+) -> None:
+    import getpass
+
+    from scout.setup_wizard import TtyPrompter
+
+    if state == "no vault":
+        vault = vault.parent / "nowhere"
+    elif state == "a run is working":
+        (vault / ".scout-logs" / ".scout-session.lock").write_text(str(os.getpid()))
+    elif state == "no SKILL.md step":
+        assert _enable(vault) == "applied"
+        (vault / "SKILL.md").unlink()
+    talk = Talk(lambda code: tg.message(OWNER, code))
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    monkeypatch.setattr(TtyPrompter, "open", classmethod(lambda cls: talk))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: TOKEN)
+    result = CliRunner().invoke(app, ["telegram", "setup"])
+    assert result.exit_code == rc, result.output + talk.text
+    assert says in talk.text and _read(secrets_dir) == (TOKEN, str(OWNER))
+
+
 def test_in_a_real_terminal(tg: Standin, secrets_dir: Path, vault: Path) -> None:
     """The command itself, on a pty: the token pasted with the rest of BotFather's message is never shown, and
     nothing in the vault or on screen holds it."""
@@ -559,3 +655,38 @@ def test_in_a_real_terminal(tg: Standin, secrets_dir: Path, vault: Path) -> None
     assert _read(secrets_dir) == (TOKEN, str(OWNER))
     held = [f for f in vault.rglob("*") if f.is_file() and not f.is_symlink() and secret.encode() in f.read_bytes()]
     assert held == []
+
+
+def test_the_rest_of_a_paste_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    leader, follower = pty.openpty()
+    try:
+        monkeypatch.setattr(ts, "open", lambda *a, **k: os.fdopen(os.dup(follower), "rb", buffering=0), raising=False)
+        os.write(leader, b"and store it safely\n")
+        assert select.select([follower], [], [], 5)[0]
+        ts._drop_typed_ahead()
+        assert not select.select([follower], [], [], 0)[0]
+        (reader, writer) = os.pipe()  # not a terminal: nothing to drop, and no error
+        os.close(writer)
+        monkeypatch.setattr(ts, "open", lambda *a, **k: os.fdopen(reader, "rb", buffering=0), raising=False)
+        ts._drop_typed_ahead()
+    finally:
+        os.close(leader)
+        os.close(follower)
+
+
+def test_odd_answers_and_a_damaged_chat_id(secrets_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for update in (None, {}, {"message": "x"}, {"message": {"text": CODE}}):
+        assert ts.owner_of(update, CODE) is None
+    _store(secrets_dir, chat="not a number")
+    with pytest.raises(ConfigError, match="integer chat id"):
+        bot.read_credentials()
+
+    class Answer:
+        status_code = 200
+
+        def json(self) -> list:
+            return []
+
+    monkeypatch.setattr(bot.requests, "post", lambda *a, **k: Answer())
+    with pytest.raises(bot.TelegramApiError, match="not a JSON object"):
+        bot.default_http_post("http://127.0.0.1", json={}, timeout=1)
