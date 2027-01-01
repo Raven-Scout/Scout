@@ -1699,6 +1699,14 @@ def hook_outbound_gate() -> None:
     raise typer.Exit(outbound_gate_main())
 
 
+@hook_app.command("briefing-gate")
+def hook_briefing_gate() -> None:
+    """PreToolUse and Stop hook: a briefing's checks run before its Slack message goes out and before the run ends."""
+    from scout.hooks.briefing_gate import main as briefing_gate_main
+
+    raise typer.Exit(briefing_gate_main())
+
+
 @hook_app.command("pre-tool")
 def hook_pre_tool(
     agent_runtime: str = typer.Option(..., "--agent-runtime", help="The CLI calling: codex or gemini."),
@@ -4443,6 +4451,38 @@ def cli_run_start_materialize(
     _run_start_lines(lambda: run_start.materialize_today(_Path(vault), runner=runner, mode=mode))
 
 
+briefing_gate_app = typer.Typer(help="Scout's own checks before a briefing goes out (scout.briefing_gate).")
+app.add_typer(briefing_gate_app, name="briefing-gate")
+
+
+@briefing_gate_app.command("finish")
+def cli_briefing_gate_finish() -> None:
+    """After a briefing or consolidation: send a message the checks held and the run never sent again.
+
+    A runner step, after the session has exited, never by hand. It goes to the owner's Telegram chat, else a desktop
+    notification points to the list. Prints what it did for the run log, and nothing when no check held anything.
+    """
+    import os as _os
+
+    from scout import briefing_gate, notify_desktop
+    from scout import paths as _paths
+    from scout.scripts.notify_telegram import cli_send
+
+    def send(text: str, tier: str, parse_mode: str) -> bool:
+        return 0 == cli_send(
+            tier=tier,
+            text=text,
+            parse_mode=parse_mode,
+            dry_run=False,
+            allow_duplicate=False,
+            echo_out=lambda _line: None,
+            echo_err=typer.echo,
+        )
+
+    for line in briefing_gate.finish(_paths.data_dir(), _os.environ, send_telegram=send, notify=notify_desktop.send):
+        typer.echo(line)
+
+
 brain_reads_app = typer.Typer(help="Which sections of its instructions each run read (#930; scout.brain_reads).")
 app.add_typer(brain_reads_app, name="brain-reads")
 
@@ -4649,6 +4689,32 @@ def pre_session_data_cmd(
     from scout.scripts.pre_session_data import main as psd_main
 
     raise typer.Exit(psd_main(session_type))
+
+
+@pre_session_app.command("start-list")
+def pre_session_start_list_cmd(
+    mode: str = typer.Option("", "--mode", help="The run's mode (default: SCOUT_MODE, else today's session context)."),
+) -> None:
+    """Print what this run must not miss: waiting messages, review requests, decisions, experiments and so on.
+
+    The short instructions start with it. Reads only; a part it can't look up says so.
+    """
+    import json as _json
+    import os
+    from datetime import UTC
+    from datetime import datetime as _dt
+
+    from scout import paths
+    from scout.start_list import start_list
+
+    vault = paths.data_dir()
+    mode = mode or os.environ.get("SCOUT_MODE", "")
+    if not mode:
+        try:
+            mode = str(_json.loads((paths.cache_dir(vault) / "session-context.json").read_text())["session_type"])
+        except (OSError, ValueError, KeyError, TypeError):
+            mode = "briefing"
+    typer.echo(start_list(vault, _dt.now(UTC), mode))
 
 
 def _read_text_arg(path: str | Path) -> str:
@@ -6921,6 +6987,15 @@ def _register_notify() -> None:
             typer.echo("scoutctl notify telegram: pass exactly one of --body or --body-file", err=True)
             raise typer.Exit(code=1)
 
+        from scout import briefing_gate
+
+        if reply_to is None and not dry_run and briefing_gate.applies(_os.environ):
+            gate = briefing_gate.telegram(text, tier=tier, parse_mode=parse_mode, env=_os.environ)
+            if gate.hold is not None:
+                typer.echo(gate.hold, err=True)
+                raise typer.Exit(code=briefing_gate.EXIT_HELD)
+            text = briefing_gate.with_line(text, gate.line)
+
         if _os.environ.get("SCOUT_RUN_BROKER"):
             # A scheduled run with its send-only broker (Phase 1d): the broker sends it to the owner's chat, within
             # the owner's limits, and the run never reads the token. Same output and exit codes, plus 5 (limits).
@@ -8608,6 +8683,7 @@ def _register_phases() -> None:
                 custom=custom,
                 inputs=cfg.connector_inputs,
                 wrap_channels=cfg.wrap_channels,
+                short=cfg.short_instructions,
             )
             results = plan_backport(snap.read_text(encoding="utf-8"), live.read_text(encoding="utf-8"), sections, vars_)
             plans.append((k, sections, results))
@@ -8730,6 +8806,107 @@ def _register_phases() -> None:
             if result.status == "unchanged":
                 typer.echo("unchanged: every brain file already carries its phases.local/ rules")
         raise typer.Exit(code=1 if result.status == "deferred" else 0)
+
+    def _switch(short_after: Callable[[frozenset[str]], frozenset[str]], replace_edited: bool) -> None:
+        import os
+
+        from scout import paths as _paths
+        from scout import run_state
+        from scout.changes.store import is_owner_caller
+        from scout.scripts.bootstrap import switch_instructions
+        from scout.scripts.bootstrap_lock import acquire_lock_with_wait, release_lock
+        from scout.scripts.phase_assembly import SHORT_KINDS
+
+        vault = _paths.data_dir()
+        if not is_owner_caller(os.environ, vault):
+            typer.echo("scoutctl phases: which instructions runs follow is the owner's choice, not a run's", err=True)
+            raise typer.Exit(2)
+        lock = run_state.session_lock(vault)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        acquire_lock_with_wait(lock)
+        try:
+            cfg = _vault_bootstrap_config(vault)
+            short = short_after(cfg.short_instructions)
+            result = switch_instructions(cfg, short, replace_edited=replace_edited)
+        finally:
+            release_lock(lock)
+        if result.status == "deferred":
+            typer.echo(
+                f"Nothing changed: {', '.join(result.waiting)} must be brought up to date first. Run /scout-update."
+            )
+            raise typer.Exit(1)
+        if result.status == "edited":
+            typer.echo(
+                f"Nothing changed: {', '.join(result.edited)} has lines of its own, which the other text has no place "
+                "for. Move the ones to keep into phases.local/ (`scoutctl phases drift` shows how much there is), or "
+                "run this again with --replace-edited: it saves a copy of the file first."
+            )
+            raise typer.Exit(1)
+        for backup in result.backups:
+            typer.echo(f"Saved a copy: {backup}")
+        for kind in SHORT_KINDS:
+            typer.echo(f"{kind}: {'short' if kind in short else 'full'} instructions")
+        if result.updated:
+            typer.echo(f"Rebuilt {', '.join(result.updated)}. Commit it with scout-config.yaml.")
+
+    def _kinds(names: list[str]) -> frozenset[str]:
+        from scout.scripts.phase_assembly import SHORT_KINDS
+
+        if not names or names == ["all"]:
+            return frozenset(SHORT_KINDS)
+        if unknown := [n for n in names if n not in SHORT_KINDS]:
+            typer.echo(f"scoutctl phases: unknown {', '.join(unknown)}; use {', '.join(SHORT_KINDS)} or all", err=True)
+            raise typer.Exit(2)
+        return frozenset(names)
+
+    replace_opt = typer.Option(
+        False, "--replace-edited", help="Also replace a brain file that was edited by hand; a copy is saved first."
+    )
+
+    @phases_app.command("use-short")
+    def cli_phases_use_short(
+        kinds: list[str] = typer.Argument(None, help="daily, nightly, research, or all (the default)."),
+        replace_edited: bool = replace_opt,
+    ) -> None:
+        """Have these kinds of scheduled run follow the short instructions, which cost much less per run.
+
+        daily is briefings and catch-ups (SKILL.md), nightly the dreaming runs (DREAMING.md), research the research
+        runs (RESEARCH.md). Sets instructions.short in scout-config.yaml and rebuilds those brain files. Your rules in
+        phases.local/ stay. Exit 1, with nothing changed, when a file needs /scout-update first or was edited by hand.
+        """
+        chosen = _kinds(kinds or [])
+        _switch(lambda now: now | chosen, replace_edited)
+
+    @phases_app.command("use-full")
+    def cli_phases_use_full(
+        kinds: list[str] = typer.Argument(None, help="daily, nightly, research, or all (the default)."),
+        replace_edited: bool = replace_opt,
+    ) -> None:
+        """Go back to the full instructions for these kinds of scheduled run. The reverse of use-short."""
+        chosen = _kinds(kinds or [])
+        _switch(lambda now: now - chosen, replace_edited)
+
+    @phases_app.command("show")
+    def cli_phases_show(
+        name: str = typer.Argument("", help="A file under phases/ without .md, e.g. wishlist. Empty lists them."),
+    ) -> None:
+        """Print one phase's full rules, filled in for this vault. Read-only.
+
+        The short instructions name the rarer jobs' rules instead of carrying them, so a run reads them only on a day
+        that needs them.
+        """
+        from scout import paths as _paths
+        from scout.scripts.bootstrap import phase_text, phase_topics
+
+        cfg = _vault_bootstrap_config(_paths.data_dir())
+        topics = phase_topics(cfg)
+        if not name:
+            typer.echo("\n".join(topics))
+            return
+        if name not in topics:
+            typer.echo(f"scoutctl phases show: no phase named {name!r}; one of: {', '.join(topics)}", err=True)
+            raise typer.Exit(2)
+        typer.echo(phase_text(cfg, topics[name]))
 
     @phases_app.command("drift")
     def cli_phases_drift(
@@ -10787,6 +10964,7 @@ _DELEGATE_COMMANDS = frozenset(
             )
         ),
         ("pre-session", "data"),
+        ("pre-session", "start-list"),
         ("bootstrap", "doctor"),
         ("manifest", "show"),
         *(("query", name) for name in ("info", "search", "get", "related", "changes", "list", "links")),

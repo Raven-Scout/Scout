@@ -46,6 +46,9 @@ ORDER = [
     "layout",
     "parents",
     "continuity",
+    "closures",
+    "carried-lines",
+    "dismissed",
     "review-requests",
     "tier-ceiling",
     "demotion",
@@ -150,7 +153,7 @@ def _only(statuses: dict[str, str], name: str, status: str) -> None:
 def test_a_clean_vault_passes_every_check_in_order(vault: Path) -> None:
     code, out = _run(vault)
     assert code == 0, out
-    assert out.startswith(f"precommit: 12 checks on {TODAY}: all clear\n")
+    assert out.startswith(f"precommit: 15 checks on {TODAY}: all clear\n")
     rows = [line.split()[1].rstrip(":") for line in out.splitlines()[1:] if line.startswith("  pass")]
     assert rows == ORDER
     assert "Run notes entry" not in out and "FAIL" not in out
@@ -182,7 +185,7 @@ def test_an_untagged_task_line_fails_tags_and_the_rest_still_run(vault: Path) ->
     assert "line 6 has no [#TAG]: - [ ] **Book the venue** — before Friday" in out
     assert "backfill-prefixes" in out
     assert out.rstrip().endswith("then run `scripts/scoutctl action-items precommit` again.")
-    assert sum(line.startswith("  pass") for line in out.splitlines()) == 11
+    assert sum(line.startswith("  pass") for line in out.splitlines()) == 14
 
 
 def test_a_fenced_example_is_not_a_task_and_line_numbers_are_the_files(vault: Path) -> None:
@@ -209,12 +212,12 @@ def test_a_checked_row_outside_recently_completed_fails(vault: Path) -> None:
     assert "sits under ## 🔴 Urgent" in out
 
 
-def test_a_renamed_task_passes_the_count_but_names_the_missing_id(vault: Path) -> None:
+def test_a_task_lost_on_a_day_another_is_added_fails_continuity(vault: Path) -> None:
     _write_today(vault, red="- [ ] [#CCC3] **Draft the plan** — today\n")
     code, out = _run(vault)
-    assert code == 0
-    assert "  pass          continuity: open rows 1" in out
-    assert "      Open before, not open now (account for each): AAA1" in out
+    assert code == 1
+    assert "  FAIL          continuity: open rows 1" in out
+    assert "        Open before, now gone: [#AAA1]" in out
 
 
 def test_a_dropped_task_fails_continuity(vault: Path) -> None:
@@ -225,7 +228,68 @@ def test_a_dropped_task_fails_continuity(vault: Path) -> None:
     _only(statuses, "continuity", FAIL)
     continuity = report["checks"][ORDER.index("continuity")]
     assert continuity["command"] == "check-continuity"
-    assert "Open before, not open now (account for each): AAA1" in continuity["output"]
+    assert "Open before, now gone: [#AAA1]" in continuity["output"]
+
+
+def test_a_closed_task_needs_its_evidence(vault: Path) -> None:
+    ticked = "- [x] [#AAA1] **Reply to Alex about the survey** — replied\n"
+    _write_today(vault, red="", done=ticked)
+    code, out = _run(vault)
+    assert code == 1
+    assert "  FAIL          closures: 1 problem with tasks closed today:" in out
+    assert "[#AAA1] is checked with no evidence" in out and "put it back in its section" in out
+    _write_today(vault, red="", done=ticked + "  - Evidence: Alex checked it at 09:10\n")
+    assert _run(vault)[0] == 0
+
+
+def test_an_agents_check_is_credited_to_it(vault: Path) -> None:
+    _context(vault, delegate_changes=[{"delegate": "helper", "op": "mark-done", "tag": "AAA1", "commit": "0f" * 20}])
+    ticked = "- [x] [#AAA1] **Reply to Alex about the survey** — replied\n  - Evidence: commit 0f0f0f0f\n"
+    _write_today(vault, red="", done=ticked)
+    code, out = _run(vault)
+    assert code == 1 and "[#AAA1] was checked by delegate-helper, and its entry doesn't say so" in out
+    _write_today(vault, red="", done=ticked + "  - Completed by: delegate-helper\n")
+    assert _run(vault)[0] == 0
+
+
+PLANNED = {"estimate": "45m (raw: 30m, kind: comms)", "block": "2026-04-15 10:00-10:45 (event: abc123)"}
+
+
+@pytest.mark.parametrize(
+    ("under", "problem"),
+    [
+        (
+            "  - estimate: 45m (raw: 30m, kind: comms)\n",
+            "lost its line `- block: 2026-04-15 10:00-10:45 (event: abc123)`",
+        ),
+        (
+            "  - estimate: 1h\n  - block: 2026-04-15 10:00-10:45 (event: abc123)\n",
+            "had `- estimate: 45m (raw: 30m, kind: comms)`, now `- estimate: 1h`",
+        ),
+    ],
+)
+def test_a_lost_or_changed_plan_marker_fails_carried_lines(vault: Path, under: str, problem: str) -> None:
+    _context(vault, task_lines_before={"AAA1": PLANNED})
+    _write_today(vault, red=TASK + under)
+    code, out = _run(vault)
+    assert code == 1 and "  FAIL          carried-lines: 1 machine line lost or changed:" in out
+    assert problem in out
+    _write_today(vault, red=TASK + "".join(f"  - {k}: {v}\n" for k, v in PLANNED.items()))
+    assert _run(vault)[0] == 0
+    _write_today(vault, red=TASK + under, notes="  - Carry change [#AAA1] — Alex asked for a new plan\n")
+    assert _run(vault)[0] == 0
+
+
+def test_a_dismissed_entry_that_is_back_fails(vault: Path) -> None:
+    url = "https://github.com/example-org/web/tree/reattach"
+    (vault / "action-items" / "dismissed.md").write_text(f"# Dismissed\n\n- {url}\n", encoding="utf-8")
+    entry = f"\n## 🧹 Loose ends\n\n- [Delete the merged branch]({url})\n"
+    _write_today(vault, yellow=entry)
+    code, out = _run(vault)
+    assert code == 1 and "  FAIL          dismissed: 1 dismissed entry is back:" in out
+    assert "was dismissed by the user: - [Delete the merged branch]" in out and "Delete each one." in out
+    _write_today(vault, yellow="- [ ] [#BRAN] **Delete the merged branch** — see [it](" + url + ")\n")
+    assert _run(vault)[0] == 0  # it closes only the entry, never a task for the same link
 
 
 def test_an_unplaced_review_request_fails(vault: Path) -> None:
@@ -371,7 +435,7 @@ def test_json_shape(vault: Path) -> None:
     assert set(report) == {"schema_version", "date", "mode", "exit_code", "passed", "counts", "checks", "notes"}
     assert report["schema_version"] == 1 and report["date"] == TODAY and report["mode"] is None
     assert report["exit_code"] == 1 and report["passed"] is False
-    assert report["counts"] == {"pass": 11, "fail": 1, "warn": 0, "error": 0, "skipped": 0}
+    assert report["counts"] == {"pass": 14, "fail": 1, "warn": 0, "error": 0, "skipped": 0}
     assert [c["name"] for c in report["checks"]] == ORDER
     for check in report["checks"]:
         assert set(check) == {"name", "command", "rule", "status", "exit_code", "summary", "output", "note"}
@@ -506,6 +570,26 @@ def test_layout_names_a_section_out_of_order() -> None:
 def test_layout_names_a_second_copy_of_a_section() -> None:
     text = "## 🔴 Urgent\n\n## 🟡 To Do\n\n## 🔴 Urgent\n\n" + RUN_NOTES
     assert layout_problems(_lines(text)) == ["line 5: a second ## 🔴 Urgent section (the first is on line 1)"]
+
+
+def test_layout_names_a_section_without_its_emoji_and_a_leftover_banner() -> None:
+    text = "# Day\n**Mechanical carry-forward** — materialized at 07:00\n\n## Urgent (2)\n\n## To Do\n\n" + RUN_NOTES
+    assert layout_problems(_lines(text)) == [
+        "line 2: the mechanical carry-forward banner is still there",
+        "line 4: ## Urgent (2) has no emoji: write ## 🔴 Urgent",
+        "line 6: ## To Do has no emoji: write ## 🟡 To Do",
+    ]
+
+
+def test_layout_leaves_the_users_own_sections_alone() -> None:
+    text = "## Urgent care visit\n\n## 📥 Inbox\n\n## Parked cars\n\n## Meetings\n\n" + RUN_NOTES
+    assert layout_problems(_lines(text)) == []
+
+
+def test_the_banner_layout_names_is_the_one_materialize_writes() -> None:
+    from scout.action_items import materialize
+
+    assert materialize._BANNER.startswith(precommit._CARRY_BANNER)
 
 
 def test_layout_needs_a_run_notes_section() -> None:

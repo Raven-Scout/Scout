@@ -24,6 +24,10 @@ What is checked, in today's file:
   up rewriting every long 🔴 title. Every rewording restarts that item's
   60-day stale clock (*Stale Items Auto-Archive*), which is why the rest wait
   until a run touches the item for a real reason;
+- a new or changed title also holds no emoji, no reference (``owner/repo#12``,
+  ``#1234``, another task's ``#TAG``, a Linear id) and no `` — `` separator.
+  A Linear id counts only when a ``Refs:`` line, an issue link or a wikilink in
+  the file uses its team key: ``SOC-2`` and ``COVID-19`` look the same;
 - ``## 💡 Today's Focus``: at most :data:`FOCUS_MAX_BULLETS` bullets, each at
   most :data:`FOCUS_MAX_CHARS` characters.
 
@@ -53,6 +57,14 @@ FOCUS_MAX_CHARS = 300
 _TASK_HEAD_RE = re.compile(r"^- \[[ xX]\]\s+\[#[A-Za-z0-9]{2,8}\]\s*")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _SEPARATOR_RE = re.compile(r"\s[—–]\s")
+# Pictographs, dingbats and the clock faces; plain symbols such as → or ™ are text.
+_EMOJI_RE = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u231a\u231b\u23e9-\u23fa\u2b05-\u2b55]")
+_GITHUB_REF_RE = re.compile(r"[\w.-]+/[\w.-]+#\d+|(?<![\w#&])#\d{2,}\b")  # "#1 priority" is not a reference
+_HASHTAG_RE = re.compile(r"(?<![\w#&])#([A-Z0-9]{2,8})\b")
+_LINEAR_ID_RE = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]{1,9}-\d+(?![\w-])")
+_REFS_RE = re.compile(r"^\s+-\s+Refs:\s*(.*)", re.IGNORECASE)
+_WIKILINK_ID_RE = re.compile(r"\[\[(?:[^\]|]*/)?([A-Z][A-Z0-9]{1,9}-\d+)(?:\|[^\]]*)?\]\]")
+_ISSUE_URL_RE = re.compile(r"/issue/([A-Z][A-Z0-9]{1,9}-\d+)\b")
 _RED = "🔴"
 _FOCUS = "💡"
 
@@ -118,6 +130,29 @@ def _focus_bullets(lines: Sequence[str]) -> list[str]:
     ]
 
 
+def _team_keys(lines: Sequence[str]) -> set[str]:
+    """The Linear team keys (``PROJ``) the file's references use: Refs lines, wikilinks and issue links."""
+    text = "\n".join(lines)
+    found = set(_WIKILINK_ID_RE.findall(text)) | set(_ISSUE_URL_RE.findall(text))
+    for line in lines:
+        if m := _REFS_RE.match(line):
+            found.update(_LINEAR_ID_RE.findall(m.group(1)))
+    return {ref.rsplit("-", 1)[0] for ref in found}
+
+
+def _tidy_problems(title: str, teams: set[str], tags: set[str]) -> list[str]:
+    """What a new title holds that belongs in the body or on the Refs line."""
+    refs = _GITHUB_REF_RE.findall(title)
+    refs += [f"#{tag}" for tag in _HASHTAG_RE.findall(title) if tag in tags]
+    refs += [i for i in _LINEAR_ID_RE.findall(title) if i.rsplit("-", 1)[0] in teams]
+    out = [f"title holds the reference {ref}" for ref in dict.fromkeys(refs)]
+    if _EMOJI_RE.search(title):
+        out.append("title holds an emoji")
+    if _SEPARATOR_RE.search(title):
+        out.append("title holds a ` — ` separator")
+    return out
+
+
 def judge(lines: Sequence[str], *, earlier: Sequence[str] = (), committed: Sequence[str] = ()) -> TitleCheck:
     """Check today's ``lines`` against the title and focus limits.
 
@@ -146,8 +181,11 @@ def judge(lines: Sequence[str], *, earlier: Sequence[str] = (), committed: Seque
     named_red: list[TitleFinding] = []
     long_carried = 0
     current = _titles(lines)
+    teams = _team_keys(lines)
     for tag, (_section, title) in current.items():
         n = len(title)
+        if before.get(tag) != title:
+            findings += [TitleFinding(f"[#{tag}]", p, tag=tag) for p in _tidy_problems(title, teams, set(current))]
         if n <= TITLE_MAX:
             continue
         if before.get(tag) != title:

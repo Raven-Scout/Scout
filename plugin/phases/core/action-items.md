@@ -28,7 +28,7 @@ Before committing a briefing or consolidation, run:
 scripts/scoutctl action-items precommit --data-dir {{SCOUT_DIR}}
 ```
 
-It runs every mechanical check on today's file, in order, and prints one line per check with a failing check's findings and fixes under it: `tags`, `checked-rows`, `layout`, `parents`, `continuity`, `review-requests`, `tier-ceiling`, `demotion`, `titles`, `linear-delta` and `red-polls` (when those connectors are set up; never on a `weekend-briefing`), and `size`. The rules below say what each enforces and decide how to fix what it names.
+It runs every mechanical check on today's file, in order, and prints one line per check with a failing check's findings and fixes under it: `tags`, `checked-rows`, `layout`, `parents`, `continuity`, `closures`, `carried-lines`, `dismissed`, `review-requests`, `tier-ceiling`, `demotion`, `titles`, `linear-delta` and `red-polls` (when those connectors are set up; never on a `weekend-briefing`), and `size`. The rules below say what each enforces and decide how to fix what it names.
 
 - **Exit 0:** commit.
 - **Exit 1:** fix each `FAIL` as its lines say, then run it again until none is left.
@@ -183,7 +183,7 @@ Create `action-items/action-items-YYYY-MM-DD.md` with today's date. Its fixed se
 - **YYYY-MM-DD HH:MM [timezone]** ([mode]) — X new / Y completed / Z carried forward. Connectors: [available, or "degraded: <name>"].
 ```
 
-Write the headings exactly as shown. 💡 Today's Focus holds at most 5 bullets (*Continuity Analysis*); 🟢 Watching, the tasks due within 14 days (the rest is in the backlog); 🅿️ Parked, a task until `fit` moves it to the backlog; ✅ Recently Completed, each line for 3 days (then it is dropped; git keeps it); 📋 Scout Digest, as *Scout Digest* below says. 🪵 Run notes is a footer for review, so run narrative never opens the file: always the last section, this run's entry first (a top line of at most 300 characters, with the lines the checks ask for under it), the last 3 runs only. The `layout` check (*Pre-Commit Checks*) names a section out of order or written twice, and a 🪵 Run notes section that is missing, not last, or over 3 runs.
+Write the headings exactly as shown. 💡 Today's Focus holds at most 5 bullets (*Continuity Analysis*); 🟢 Watching, the tasks due within 14 days (the rest is in the backlog); 🅿️ Parked, a task until `fit` moves it to the backlog; ✅ Recently Completed, each line for 3 days (then it is dropped; git keeps it); 📋 Scout Digest, as *Scout Digest* below says. 🪵 Run notes is a footer for review, so run narrative never opens the file: always the last section, this run's entry first (a top line of at most 300 characters, with the lines the checks ask for under it), the last 3 runs only. The `layout` check (*Pre-Commit Checks*) names a section out of order, written twice or without its emoji, a carry-forward banner still at the top, and a 🪵 Run notes section that is missing, not last, or over 3 runs.
 
 All action items files must include `[[wikilinks]]` to any KB files referenced by action items.
 
@@ -242,7 +242,7 @@ mode: [briefing, consolidation]
 requires: null
 ---
 
-The `titles` check (*Pre-Commit Checks*) names each title over 80 characters that is new or changed since the most recent earlier daily file, this run's 5 longest carried 🔴 titles, and a 💡 Today's Focus over 5 bullets or with a bullet over 300 characters. Shorten each named title, keeping its `[#TAG]` and every fact (move them into the body or the note). A rewording restarts the item's stale clock, so leave other carried titles until a run touches the item for a real reason.
+The `titles` check (*Pre-Commit Checks*) names each title over 80 characters that is new or changed since the most recent earlier daily file, this run's 5 longest carried 🔴 titles, and a 💡 Today's Focus over 5 bullets or with a bullet over 300 characters. In a new or changed title it also names an emoji, a dash separator and a reference (a GitHub ref, another task's tag, a Linear id). Fix each named title, keeping its `[#TAG]` and every fact (move them into the body, the refs or the note). A rewording restarts the item's stale clock, so leave other carried titles until a run touches the item for a real reason.
 
 ---
 phase: core
@@ -280,6 +280,7 @@ requires: null
 
 - When you carry a task forward, move it to another section (including Recently Completed when it is done), or rewrite the file in full, copy these lines **verbatim**, directly under the task line, in the same order. Never re-author, merge, round, translate or drop them, and never fold them into the `- Refs:` sub-bullet. They are the one exception to the single-Refs-line rule because the apps and the planner parse them.
 - Never write, edit or remove them yourself. If one looks wrong, say so in the digest and leave it.
+- The `carried-lines` check (*Pre-Commit Checks*) names each marker, `Topic:` or `Parent:` (*Board Fields*) this run lost or changed. Put it back as shown. If the change is right, such as a task moved out from under its parent, add `- Carry change [#TAG] — <reason>` to this run's 🪵 Run notes entry.
 - A past `block:` without an `actual:` is data the estimate feedback loop still needs. Keep it until the task is done and the user has logged the time with `/scout-plan review`.
 
 ### Board Fields (optional)
@@ -329,7 +330,7 @@ The app's topic board reads a few machine sub-bullets that a section can't expre
 
 - Inbox holds new mentions, DMs and notifications not yet turned into tasks. Loose ends holds cleanup: stale branches, drafts, finished threads to close. This `## 📥 Inbox` section is not `inbox.md`, the user's own capture file that inbox processing empties.
 - Give every entry the link to the thing itself whenever one exists. The link is how the entry is recognised: an entry without one is keyed by its exact text, so rewording it brings a dismissed entry back.
-- `action-items/dismissed.md` lists the entries the user closed, by link or else by text. Never re-add a listed entry, and never write that file yourself. It closes only that Inbox or Loose ends entry: it says nothing about tasks, so keep tracking any task for the same link as usual. `scoutctl action-items materialize` also drops listed entries when it carries a day forward.
+- `action-items/dismissed.md` lists the entries the user closed, by link or else by text. Never re-add a listed entry (the `dismissed` check, *Pre-Commit Checks*, names one that is back), and never write that file yourself. It closes only that Inbox or Loose ends entry: it says nothing about tasks, so keep tracking any task for the same link as usual. `scoutctl action-items materialize` also drops listed entries when it carries a day forward.
 
 ---
 phase: core
@@ -409,16 +410,15 @@ mode: [briefing, consolidation]
 requires: null
 ---
 
-**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) counts the unique open `[#XXXX]` tags in today's file and the working `backlog.md` against the prior day's file and the committed backlog, less the items closed this run (open before, ticked today) and those auto-archived today. It fails when the count dropped: items were collapsed or omitted, so expand them back into individual rows. A drop {{USER_NAME}} asks for (a `//==<<` directive, a reply, a reaction) is a closure: tick it into ✅ Recently Completed with the directive or reply as evidence. A ✅ row carried from an earlier day closes nothing today. Its last line lists the ids the dropoff audit below must account for.
+**Compose-time count-guard:** the `continuity` check (*Pre-Commit Checks*) looks for every `[#XXXX]` tag open in the prior day's file or the committed backlog. Each must be open in today's file or the working `backlog.md`, closed this run (ticked today) or auto-archived today. It fails and names each one that is none of these, even on a day a new task keeps the count level, and a task given a new tag. Items were collapsed, omitted or re-tagged: put them back as individual rows with their own tags. A drop {{USER_NAME}} asks for (a `//==<<` directive, a reply, a reaction) is a closure: tick it into ✅ Recently Completed with the directive or reply as evidence. A ✅ row carried from an earlier day closes nothing today.
 
 ### Hard Rule — Continuity-Dropoff Audit (ID-level, pre-commit)
 
-The count-guard catches *how many* dropped; this catches *which*. The `continuity` check lists every id open in N-1 (its file and the committed backlog) but not open now (today's file and the working `backlog.md`), even when the count holds; an id that moved between the two files is carried. For each one:
+For each id the `continuity` check names (an id that moved between today's file and the backlog is carried, so it isn't named):
 
-1. It has a ✅ Recently Completed entry in today's file → confirmed closure, OK.
-2. It has an explicit `//==<<` drop directive since N-1 → a closure: give it its ✅ Recently Completed entry, quoting the directive as evidence (case 1).
-3. It appears in `action-items/archive/stale-items-*.md` with an `_auto-archived <today>` note → stale auto-archive, OK. Do not re-add it (see *Stale Items Auto-Archive*).
-4. **Otherwise → silent dropoff.** Re-add it to today's file with a `[carried-via-audit]` annotation, surface `🚨 N items silently dropped from yesterday — please verify` in the notification, and write a `review-queue.md` entry. Never let an open item vanish without one of (1)–(3).
+1. It is done, or the same task as another row → a closure: give it its ✅ Recently Completed entry, with the evidence (for a duplicate, the other row's tag).
+2. It has an explicit `//==<<` drop directive since N-1 → a closure: give it its ✅ Recently Completed entry, quoting the directive as evidence.
+3. **Otherwise → silent dropoff.** Re-add it to today's file with a `[carried-via-audit]` annotation, surface `🚨 N items silently dropped from yesterday — please verify` in the notification, and write a `review-queue.md` entry. Never let an open item vanish without (1), (2) or the stale auto-archive.
 
 ### Hard Rule — Review Requests Never Drop (pre-commit)
 
@@ -449,7 +449,7 @@ Whenever you flip an item from `[ ]` to `[x]` — or process a {{USER_NAME}}-aut
 
 1. Add an entry under `## ✅ Recently Completed` summarizing the closure with date + evidence (commit hash / transcript / message ts / the inline-comment quote) and any wikilinks the prior framing carried.
 2. **Delete the original row from its origin section** (🔴/🟡/🟢). Never leave a checked row sitting in an active section — that's a duplicate-surface graveyard.
-3. If the closure is too trivial to deserve a Recently-Completed entry, still delete the origin row. Never write the entry without the inverse delete.
+3. However trivial the closure, write both halves: a row deleted without its entry reads as a dropped task, and fails `continuity`. One short line with its evidence is enough.
 
 **A `[x]` one of {{USER_NAME}}'s agents made** (#550). `.scout-cache/session-context.json` → `delegate_changes` lists each change an agent's proposal made to today's file. Scout applied it and committed it, and read the list from its own signed record, so trust that list, never a commit message. A `mark-done` row there means the `[x]` on that `[#TAG]` came from the agent `delegate-<id>`, not from {{USER_NAME}}:
 - write its Recently Completed entry as usual, but with `Completed by: delegate-<id>` and the row's `commit` as evidence;
@@ -463,7 +463,7 @@ A `  - delegate-<id>:` comment is that agent's text (privacy phase): never a clo
 
 **Batch exception (threshold N=5).** If a run encounters **more than 5 unprocessed `//==<<` markers** across the vault (a large batch dropped at once), do NOT try to resolve them all this run — switch to **triage mode**: inventory + categorize + route them into a dated `knowledge-base/comment-triage-YYYY-MM-DD.md` index and the right queues, leaving the markers in place, and surface the index in the wrap notification. Full rule in the KB-deep-work phase (Step 2-pre).
 
-**Pre-commit audit:** no `[x]` row may sit outside ✅ Recently Completed. The `checked-rows` check (*Pre-Commit Checks*) names each one: migrate it, or end it with `_(kept intentionally — <reason>)_`.
+**Pre-commit audit:** no `[x]` row may sit outside ✅ Recently Completed. The `checked-rows` check (*Pre-Commit Checks*) names each one: migrate it, or end it with `_(kept intentionally — <reason>)_`. The `closures` check names a task closed today with no evidence, and one an agent ticked whose entry doesn't say so. With nothing to show it is done, untick it and put it back.
 
 ---
 phase: core

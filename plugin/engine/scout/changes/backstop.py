@@ -90,6 +90,8 @@ SECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("autonomy", re.compile(r"^step 1d\b", re.IGNORECASE)),
     ("rollback", re.compile(r"^step 1e\b", re.IGNORECASE)),
     ("vault-git", re.compile(r"^changing the vault'?s git\b", re.IGNORECASE)),
+    # The short instructions' own headings (phases/short/): what a run may do, and what it may not say.
+    ("autonomy", re.compile(r"^how every run works\b", re.IGNORECASE)),
     ("guardrails", re.compile(r"^guardrails\b", re.IGNORECASE)),
     ("governance", re.compile(r"governance|autonom|approv|safety", re.IGNORECASE)),
 )
@@ -127,6 +129,7 @@ CONFIG_KEYS = (
     "gates",
     "governance",
     "heartbeat",
+    "instructions",
     "kb_lint",
     "lab",
     "notify",
@@ -150,6 +153,7 @@ CONFIG_WORDS = {
     "gates": "safety gates",
     "governance": "governance rules",
     "heartbeat": "how often it checks in",
+    "instructions": "which instructions its runs follow",
     "kb_lint": "knowledge-base checks",
     "lab": "the Lab's limits",
     "notify": "where it notifies you",

@@ -82,3 +82,49 @@ def test_write_reports_changed_then_unchanged(tmp_path: Path) -> None:
     assert (first["changed"], second["changed"]) == (True, False)
     assert first["default"] == "sonnet"
     assert not list(vault.glob("*.tmp"))
+
+
+@pytest.mark.parametrize(
+    ("text", "says"),
+    [
+        ("user: [unclosed\n", "cannot parse scout-config.yaml"),
+        ("- a\n- b\n", "is not a mapping (got list)"),
+        ('"models": {default: opus}\n', "cannot locate the models block"),
+    ],
+)
+def test_a_file_that_cannot_be_edited_safely_is_refused(text: str, says: str) -> None:
+    with pytest.raises(ModelsWriteError, match="scout-config.yaml") as refused:
+        apply_models_default(text, "sonnet")
+    assert says in str(refused.value)
+
+
+def test_an_inline_block_is_written_out() -> None:
+    out = apply_models_default("models: {default: opus, note: x}\nuser: {name: Alex}\n", "sonnet")
+    assert yaml.safe_load(out) == {"models": {"default": "sonnet", "note": "x"}, "user": {"name": "Alex"}}
+    assert out.endswith("user: {name: Alex}\n")
+
+
+def test_write_says_why_it_could_not_read_or_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "scout-config.yaml"
+    config.write_bytes(b"\xff\xfe")
+    with pytest.raises(ModelsWriteError, match="cannot read"):
+        write_models_default("sonnet", data_dir=tmp_path)
+    config.write_text(RICH, encoding="utf-8")
+
+    def full(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("scout.scripts.models_config.safe_write.atomic_write_text", full)
+    with pytest.raises(ModelsWriteError, match="disk full"):
+        write_models_default("sonnet", data_dir=tmp_path)
+    assert config.read_text(encoding="utf-8") == RICH
+
+
+def test_write_gives_up_when_the_file_keeps_changing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "scout-config.yaml"
+    config.write_text(RICH, encoding="utf-8")
+    ticks = iter(range(100))
+    monkeypatch.setattr("scout.scripts.models_config._mtime_ns", lambda _p: next(ticks))
+    with pytest.raises(ModelsWriteError, match="kept changing"):
+        write_models_default("sonnet", data_dir=tmp_path)
+    assert config.read_text(encoding="utf-8") == RICH

@@ -29,6 +29,7 @@ from scout.plural import count, noun
 from scout.scripts.custom_assembly import render_custom_sections
 from scout.scripts.phase_assembly import (
     BACKPORT_MARKER_PATTERN,
+    assembly_sources,
     backport_marker,
     parse_phase_file,
     render_template,
@@ -37,15 +38,6 @@ from scout.scripts.phase_assembly import (
 
 # A marker line sitting directly above a section body (blank lines between allowed).
 _MARKER_ABOVE_RE = re.compile(f"^{BACKPORT_MARKER_PATTERN}\\n\\s*\\Z", re.MULTILINE)
-
-# Assembly source dirs + consumed-modes per brain file — mirrors
-# bootstrap._assemble so back-port selection matches what assembly produced.
-_ASSEMBLY_MAP: dict[str, tuple[tuple[str, ...], set[str]]] = {
-    "SKILL": (("core", "connectors"), {"briefing", "consolidation"}),
-    "DREAMING": (("core", "modes"), {"dreaming"}),
-    "RESEARCH": (("core", "research"), {"research"}),
-    "RESPOND": (("core", "respond"), {"respond"}),
-}
 
 # Template vars whose values are long/unique enough to reverse without false
 # positives in prose. Reversing these is safe and keeps the fragment generic.
@@ -170,6 +162,7 @@ def build_rendered_sections(
     custom: dict[str, CustomConnector] | None = None,
     inputs: dict[str, str] | None = None,
     wrap_channels: Collection[str] | None = None,
+    short: Collection[str] = (),
 ) -> list[RenderedSection]:
     """Assemble the per-section provenance for ``kind``, mirroring ``_assemble``.
 
@@ -179,10 +172,7 @@ def build_rendered_sections(
     back to its fragment. Phase files that fail to parse are skipped, exactly as
     assembly skips them.
     """
-    try:
-        src_dirs, modes = _ASSEMBLY_MAP[kind]
-    except KeyError:
-        raise ValueError(f"unknown brain-file kind: {kind!r} (expected SKILL/DREAMING/RESEARCH/RESPOND)") from None
+    src_dirs, modes = assembly_sources(kind, short)
     out: list[RenderedSection] = []
     for dirname in src_dirs:
         src = phases_root / dirname
@@ -194,7 +184,7 @@ def build_rendered_sections(
             except (ValueError, yaml.YAMLError):
                 continue
             for s in select_sections(
-                sections, enabled_connectors=enabled_connectors, modes=modes, wrap_channels=wrap_channels
+                sections, enabled_connectors=enabled_connectors, modes=set(modes), wrap_channels=wrap_channels
             ):
                 out.append(
                     RenderedSection(

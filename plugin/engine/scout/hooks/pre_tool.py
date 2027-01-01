@@ -9,8 +9,9 @@ environment, so nothing here guesses the runtime from the environment or the cwd
    :class:`~scout.agent_runtimes.base.GatePayload`, each call in Claude Code's terms.
 2. In a scheduled run, an ``unknown`` or ``agent`` call is denied: classing is an allowlist.
 3. The runtime's own checks (gemini's ``.env`` files), then the gates Claude Code's ``hooks.json`` runs, in its
-   order, on each Claude call: mcp-tool-gate and outbound-gate (``mcp``), then the kb write and read gate (one
-   function: ``write``, ``edit``, ``shell``, ``read``, ``search``, ``glob``, ``list``). The first deny wins.
+   order, on each Claude call: mcp-tool-gate, outbound-gate and briefing-gate (``mcp``), then the kb write and
+   read gate (one function: ``write``, ``edit``, ``shell``, ``read``, ``search``, ``glob``, ``list``). The first
+   deny wins.
 4. Tier L: none of these CLIs can label a read after the fact (Claude's kb-read-label PostToolUse hook), so a
    scheduled run's Read of a KB note is denied in favour of ``scoutctl kb read``.
 
@@ -109,6 +110,10 @@ def judge_call(rt: str, kind: str, call: Mapping[str, Any], *, scheduled: bool, 
         reason = _deny_reason(mcp_tool_gate.run(stdin=_stdin(call)))
         if reason is None:
             reason = _deny_reason(outbound_gate.run(stdin=_stdin(call), env=env))
+        if reason is None:
+            from scout import briefing_gate
+
+            reason = briefing_gate.slack_hold(call, env)  # never raises: a check that can't run lets the send go
         return reason
     if kind in KB_KINDS:
         from scout.hooks import kb_read_gate

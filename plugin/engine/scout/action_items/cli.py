@@ -691,15 +691,14 @@ def cli_check_continuity(
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Vault root (default: $SCOUT_DATA_DIR or ~/Scout)."),
     json_out: bool = typer.Option(False, "--json", help="Emit the result as JSON."),
 ) -> None:
-    """The compose-time count-guard: no open item may vanish between daily files.
+    """No open item may vanish between daily files.
 
-    Counts the unique open `[#TAG]` rows in today's file plus the working
-    backlog.md against the latest earlier daily file plus the committed
-    backlog, less the rows closed today (open before, checked today) and
-    those auto-archived today, and
-    lists the ids open before but not now, for the dropoff audit. Run it
-    before committing. Exit codes: 0 = the count holds, 1 = it dropped
-    (expand the collapsed items), 2 = cannot check.
+    Every `[#TAG]` open in the latest earlier daily file or the committed
+    backlog must be open now (today's file or the working backlog.md), checked
+    today, or auto-archived today. It compares ids, so a new task never makes
+    up for a lost one, and names each id that is missing. Run it before
+    committing. Exit codes: 0 = every id is accounted for, 1 = some are
+    missing (put them back or close them), 2 = cannot check.
     """
     from scout.action_items.continuity import ContinuityError, check_continuity
 
@@ -717,15 +716,19 @@ def cli_check_continuity(
     elif result.previous is None:
         sys.stdout.write(f"{name}: no earlier daily file to compare with\n")
     else:
-        verdict = "dropped" if result.dropped else "holds"
+        n = len(result.missing)
+        verdict = f"{count(n, 'task')} missing" if n else "every task accounted for"
         sys.stdout.write(
             f"{name}: open rows {result.prev_open} ({result.previous}) → {result.today_open} today, "
-            f"{result.closed_today} closed, {result.archived_today} auto-archived: the count {verdict}\n"
+            f"{result.closed_today} closed, {result.archived_today} auto-archived: {verdict}\n"
         )
-        if result.dropped:
-            sys.stdout.write("Items were collapsed: expand them back into individual rows before committing.\n")
         if result.missing:
-            sys.stdout.write("Open before, not open now (account for each): " + " ".join(result.missing) + "\n")
+            sys.stdout.write("  Open before, now gone: " + " ".join(f"[#{tag}]" for tag in result.missing) + "\n")
+            sys.stdout.write(
+                "Put each one back as its own `- [ ]` row with the tag it had (a new tag loses the task's history). "
+                "Close one only when it is done, the same task as another row, or dropped by the user: tick it into "
+                "✅ Recently Completed with that as the evidence. Then run this again.\n"
+            )
     if result.dropped:
         raise typer.Exit(code=1)
 
@@ -1067,10 +1070,11 @@ def cli_check_titles(
 
     A task title (the bold segment) that is new or changed since the newest
     earlier daily file must be at most 80 characters; a title committed earlier
-    today is still new. Of the carried titles over the limit, the 5 longest in
-    🔴 Urgent in the baseline (today's file as last committed, else the earlier
-    one) are named, so re-running the check after shortening them doesn't name
-    the next 5. Other carried ones are left until a run
+    today is still new. It also holds no emoji, ` — ` separator or reference
+    (a GitHub ref, another task's tag, a Linear id). Of the
+    carried titles over the limit, the 5 longest in 🔴 Urgent in the baseline
+    (today's file as last committed, else the earlier one) are named, so
+    re-running the check after shortening them doesn't name the next 5. Other carried ones are left until a run
     touches them for a real reason, since every rewording restarts the item's
     stale clock. Today's Focus holds at most 5 bullets of at most 300
     characters each.
@@ -1113,7 +1117,9 @@ def cli_check_titles(
         sys.stdout.write(
             f"Rewrite each title named as a short imperative of at most {TITLE_MAX} characters (about 12 words), "
             "and move the rest into the body after ` — ` or the task's context note: keep every fact, and keep "
-            "the [#TAG]. Trim Today's Focus to a bold lead and one sentence per bullet. Then run this again.\n"
+            "the [#TAG]. Take a reference, emoji or ` — ` out of the title: name the thing in words and put its id "
+            "on the task's `- Refs:` line. Trim Today's Focus to a bold lead and one sentence per bullet. "
+            "Then run this again.\n"
         )
     else:
         n_long = result.long_carried
@@ -1191,8 +1197,11 @@ def cli_precommit(
 
     In order: tags (every task line has a [#TAG], none on two open tasks),
     checked-rows (checked rows only in ✅ Recently Completed), layout (the fixed
-    sections in order, 🪵 Run notes last with at most 3 runs), parents (an open
-    parent has two or more open children, no Action:), check-continuity,
+    sections with their emoji and in order, 🪵 Run notes last with at most 3
+    runs, no carry-forward banner), parents (an open parent has two or more open
+    children, no Action:), check-continuity, closures (a task closed today has
+    its evidence), carried-lines (plan markers, topics and parents kept),
+    dismissed (no dismissed Inbox or Loose ends entry back),
     check-review-requests, check-tier-ceiling, check-demotion, check-titles,
     check-linear-delta (Linear connected) and check-red-polls (Slack connected),
     both skipped on a weekend-briefing, and check-size (a warning). A failing

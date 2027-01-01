@@ -9,7 +9,8 @@ The ``check-*`` commands are called in-process, through their own CLI functions,
 findings, fix instructions and exit codes are exactly what they print alone. The two greps are
 implemented here (:func:`tag_problems`, :func:`checked_row_problems`), and so are two format rules
 the phase used to spell out for the model to keep by hand (:func:`layout_problems`,
-:func:`parent_problems`).
+:func:`parent_problems`), and three checks on what a run must not lose or bring back: ``closures`` and
+``carried-lines`` (:mod:`scout.action_items.carried`) and ``dismissed`` (:func:`dismissed_problems`).
 
 Exit codes: 0 = every check passed (or does not apply), 1 = at least one failed (fix what it
 names and run this again), 2 = none failed, but a check warned or could not run (add the
@@ -59,6 +60,24 @@ SECTION_ORDER: tuple[tuple[str, str], ...] = (
     ("🪵", "🪵 Run notes"),
 )
 RUN_NOTES_KEEP = 3
+# A fixed section written without its emoji: the app and the checks know the sections by it, so every task under
+# such a heading is in no section. Only the whole name counts: `## Urgent care visit` is the user's own section.
+_BARE_SECTION = {
+    name.lower(): proper
+    for name, proper in (
+        ("Today's Focus", "💡 Today's Focus"),
+        ("Urgent", "🔴 Urgent"),
+        ("To Do", "🟡 To Do"),
+        ("Watching", "🟢 Watching"),
+        ("Parked", "🅿️ Parked"),
+        ("Recently Completed", "✅ Recently Completed"),
+        ("Scout Digest", "📋 Scout Digest"),
+        ("Run notes", "🪵 Run notes"),
+        ("Run notes & connector availability", "🪵 Run notes"),
+    )
+}
+_HEADING_TAIL = re.compile(r"\s*(?:\(.*\)|[—–-]\s.*)$")
+_CARRY_BANNER = "**Mechanical carry-forward**"  # what `materialize` opens the day's file with
 _SNIPPET = 80
 
 
@@ -213,15 +232,22 @@ def checked_row_problems(lines: Sequence[str]) -> list[str]:
 
 
 def layout_problems(lines: Sequence[str]) -> list[str]:
-    """*Action Items File Format*: the fixed sections in order, each once, and 🪵 Run notes last with at
-    most :data:`RUN_NOTES_KEEP` runs. Sections the order doesn't name (🐾 Personal, 📥 Inbox, …) are free."""
-    problems: list[str] = []
+    """*Action Items File Format*: the fixed sections with their emoji, in order, each once, 🪵 Run notes last
+    with at most :data:`RUN_NOTES_KEEP` runs, and no carry-forward banner left at the top. Sections the order
+    doesn't name (🐾 Personal, 📥 Inbox, …) are free."""
+    problems: list[str] = [
+        f"line {n}: the mechanical carry-forward banner is still there"
+        for n, line in enumerate(lines, start=1)
+        if line.startswith(_CARRY_BANNER)
+    ]
     headings = [(n, m.group(1).strip()) for n, line in enumerate(lines, start=1) if (m := _H2.match(line))]
     seen: dict[int, int] = {}
     last_rank, last_name = -1, ""
     for number, heading in headings:
         rank = next((i for i, (mark, _) in enumerate(SECTION_ORDER) if heading.startswith(mark)), None)
         if rank is None:
+            if proper := _BARE_SECTION.get(_HEADING_TAIL.sub("", heading).replace("’", "'").lower()):
+                problems.append(f"line {number}: ## {heading} has no emoji: write ## {proper}")
             continue
         name = SECTION_ORDER[rank][1]
         if rank in seen:
@@ -275,6 +301,16 @@ def parent_problems(*files: Sequence[str]) -> list[str]:
         if parent in with_action:
             problems.append(f"[#{parent}] is a parent and carries `Action:`")
     return problems
+
+
+def dismissed_problems(lines: Sequence[str], dismissed: set[str]) -> list[str]:
+    """*Inbox and Loose ends*: entries the user closed (``dismissed.md``) that are back."""
+    from scout.action_items.side_entries import dismissed_entries
+
+    return [
+        f"line {span.start + 1} was dismissed by the user: {_snippet(lines[span.start])}"
+        for span in dismissed_entries(list(lines), dismissed)
+    ]
 
 
 def _daily(ctx: Context) -> list[str]:
@@ -337,7 +373,8 @@ def _run_layout(ctx: Context) -> tuple[int, str]:
         f"layout: {len(problems)} problem{'s' if len(problems) != 1 else ''} with the file's sections:\n{body}"
         f"The order is {order} (other sections may sit between them). Merge a section that appears twice, move "
         f"🪵 Run notes to the bottom with this run's entry first, and keep its newest {RUN_NOTES_KEEP} runs. "
-        "Then run this again.\n"
+        "Remove the banner once the list is updated for today; if it names auto-archived items, put that count in "
+        "🪵 Run notes first. Then run this again.\n"
     )
 
 
@@ -357,6 +394,84 @@ def _run_parents(ctx: Context) -> tuple[int, str]:
         "With one open child left, promote it (drop its `Parent:`) and close the parent; with none, close the "
         "parent. Closing ticks it into ✅ Recently Completed with its children as the evidence. A parent never "
         "carries `Action:`. Then run this again.\n"
+    )
+
+
+def _context_or_none(ctx: Context) -> dict[str, Any] | None:
+    """Today's pre-fetched context, or None: missing, unreadable or from another day."""
+    from scout.action_items.prefetched import PrefetchCheckError, context_path, load_context
+
+    try:
+        return load_context(context_path(ctx.data_dir, ctx.context), today=ctx.day)
+    except PrefetchCheckError:
+        return None
+
+
+def _run_closures(ctx: Context) -> tuple[int, str]:
+    from scout import paths
+    from scout.action_items.carried import closure_problems
+    from scout.action_items.continuity import live_lines, open_before
+
+    _daily(ctx)  # raises when there is no file yet
+    day = _dt.date.fromisoformat(ctx.day)
+    daily = paths.action_items_daily_path(ctx.data_dir, date=day)
+    _, before = open_before(paths.data_dir(ctx.data_dir), day)
+    changes = (_context_or_none(ctx) or {}).get("delegate_changes")
+    problems = closure_problems(
+        live_lines(daily.read_text(encoding="utf-8")),
+        before=before,
+        delegate_changes=[row for row in changes if isinstance(row, dict)] if isinstance(changes, list) else [],
+    )
+    if not problems:
+        return 0, "closures: every task closed today has its evidence\n"
+    body = "".join(f"  {p}\n" for p in problems)
+    return 1, (
+        f"closures: {len(problems)} problem{'s' if len(problems) != 1 else ''} with tasks closed today:\n{body}"
+        "Add `  - Evidence: <what shows it is done>` under the entry: a link, a commit, a message's time, or the "
+        "user's own words or check mark. If nothing shows it is done, it isn't: uncheck it and put it back in its "
+        "section. For one an agent checked, add `  - Completed by: delegate-<id>`. Then run this again.\n"
+    )
+
+
+def _run_carried_lines(ctx: Context) -> tuple[int, str]:
+    from scout import paths
+    from scout.action_items.carried import CARRY_CHANGE_FORMAT, carried_line_problems
+    from scout.action_items.continuity import live_lines
+    from scout.action_items.topics import topic_tags
+
+    lines = _daily(ctx)
+    context = _context_or_none(ctx)
+    before = context.get("task_lines_before") if context else None
+    if not isinstance(before, dict):
+        return 0, "carried-lines: no record of the tasks from before this run, so nothing to compare\n"
+    backlog = paths.action_items_dir(ctx.data_dir) / "backlog.md"
+    problems = carried_line_problems(
+        lines,
+        live_lines(backlog.read_text(encoding="utf-8")) if backlog.is_file() else [],
+        before=before,
+        topics=topic_tags(ctx.data_dir),
+    )
+    if not problems:
+        return 0, "carried-lines: every plan marker, topic and parent kept\n"
+    body = "".join(f"  {p}\n" for p in problems)
+    return 1, (
+        f"carried-lines: {len(problems)} machine line{'s' if len(problems) != 1 else ''} lost or changed:\n{body}"
+        "Put each line back under its task exactly as shown, plan markers first (estimate, block, actual). If the "
+        f"change is right, say why in this run's 🪵 Run notes entry: `{CARRY_CHANGE_FORMAT}`. Then run this again.\n"
+    )
+
+
+def _run_dismissed(ctx: Context) -> tuple[int, str]:
+    from scout.action_items.dismissed import dismissed_keys
+
+    problems = dismissed_problems(_daily(ctx), set(dismissed_keys(ctx.data_dir)))
+    if not problems:
+        return 0, "dismissed: no dismissed entry is back in Inbox or Loose ends\n"
+    body = "".join(f"  {p}\n" for p in problems)
+    return 1, (
+        f"dismissed: {len(problems)} dismissed {'entries are' if len(problems) != 1 else 'entry is'} back:\n{body}"
+        "Delete each one. If there is something new behind the same link, make it a task instead. "
+        "Then run this again.\n"
     )
 
 
@@ -402,6 +517,9 @@ CHECKS: tuple[CheckSpec, ...] = (
         _cli("cli_check_continuity", context=False),
         command="check-continuity",
     ),
+    CheckSpec("closures", "Leave-State Compose Gate (close-outs)", "closure check could not run", _run_closures),
+    CheckSpec("carried-lines", "Plan Markers Carry Verbatim", "carried-line check could not run", _run_carried_lines),
+    CheckSpec("dismissed", "Inbox and Loose ends", "dismissed-entry check could not run", _run_dismissed),
     CheckSpec(
         "review-requests",
         "Review Requests Never Drop",

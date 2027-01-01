@@ -41,26 +41,32 @@ def is_side_section(heading: str) -> bool:
     return title in SIDE_SECTION_TITLES or after_emoji in SIDE_SECTION_TITLES
 
 
-def drop_dismissed(lines: list[str], dismissed: set[str]) -> list[str]:
-    """`lines` without the Inbox and Loose ends bullets whose key is dismissed,
-    and without the lines indented under them."""
-    if not dismissed:
-        return lines
-    out: list[str] = []
+def dismissed_entries(lines: list[str], dismissed: set[str]) -> list[range]:
+    """Each Inbox or Loose ends bullet whose key is dismissed, as the range of lines it owns
+    (the bullet, then the lines indented under it)."""
+    found: list[range] = []
     in_side = False
-    dropped_indent: int | None = None
-    for line in lines:
+    head: int | None = None
+    dropped_indent = 0
+    for i, line in enumerate(lines):
         indent = len(line) - len(line.lstrip())
-        if dropped_indent is not None and line.strip() and indent > dropped_indent:
+        if head is not None and line.strip() and indent > dropped_indent:
+            found[-1] = range(head, i + 1)
             continue
-        dropped_indent = None
+        head = None
         if line.startswith("## "):
             in_side = is_side_section(line)
         elif line.startswith("# "):
             in_side = False
         elif in_side and not _TASK_RE.match(line) and (m := _BULLET_RE.match(line)):
             if side_entry_key(m.group("rest")) in dismissed:
-                dropped_indent = indent
-                continue
-        out.append(line)
-    return out
+                head, dropped_indent = i, indent
+                found.append(range(i, i + 1))
+    return found
+
+
+def drop_dismissed(lines: list[str], dismissed: set[str]) -> list[str]:
+    """`lines` without the Inbox and Loose ends bullets whose key is dismissed,
+    and without the lines indented under them."""
+    gone = {i for span in dismissed_entries(lines, dismissed) for i in span}
+    return [line for i, line in enumerate(lines) if i not in gone] if gone else lines

@@ -78,7 +78,7 @@ CACHE_FILE="${PLUGIN_ROOT}/.scoutctl-py-cache"
 MODULE=scout.cli
 if [ "${1:-}" = hook ]; then
     case "${2:-}" in
-        mcp-tool-gate | kb-read-gate | kb-write-gate | kb-read-label | front-page-reads | outbound-gate | shared-read-record | pre-tool | connector-log)
+        mcp-tool-gate | kb-read-gate | kb-write-gate | kb-read-label | front-page-reads | outbound-gate | shared-read-record | briefing-gate | pre-tool | connector-log)
             MODULE=scout.hooks
             shift
             ;;

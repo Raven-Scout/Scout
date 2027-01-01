@@ -128,6 +128,11 @@ def plan_mark_line_numbers(lines: list[str], task_line_number: int) -> frozenset
     return frozenset(line for line, _value in _mark_lines(lines, task_line_number).values())
 
 
+def plan_mark_values(lines: list[str], task_line_number: int) -> dict[str, str]:
+    """``{"estimate" | "block" | "actual": value}`` for the task's plan markers, each value as written."""
+    return {key: value for key, (_line, value) in _mark_lines(lines, task_line_number).items()}
+
+
 def _value_parses(key: str, value: str) -> bool:
     """True when `value` is something set_estimate / set_block / set_actual would write."""
     if key == "block":

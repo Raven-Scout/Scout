@@ -481,6 +481,7 @@ plugin/
     presets/
     research/
     respond/
+    short/                   -- The short instructions (off by default)
   templates/
     .gitignore.tmpl
     action-items/
@@ -589,6 +590,7 @@ The assembled skill files are self-contained — they don't reference the plugin
 ## Customization
 
 - **Edit skill files directly**: The assembled `SKILL.md`, `DREAMING.md`, and `RESEARCH.md` are yours to modify. Add checks, remove sections, change wording — they're plain markdown.
+- **Use the short instructions** (off by default): `scoutctl phases use-short` has briefings and catch-ups, the nightly runs and research follow a much shorter text; name one (`daily`, `nightly` or `research`) to try it alone. The rules for private notes stay in it, and a run looks up the rules for rarer jobs with `scoutctl phases show <name>`. `scoutctl phases use-full` goes back. Your rules in `phases.local/` stay; a brain file you edited by hand is replaced only with `--replace-edited`, which saves a copy first.
 - **Change schedule**: Edit `~/Scout/.scout-state/schedule.yaml` (times, weekdays, on-miss policy per slot) — or use the Schedules tab in the Mac app — then check it with `scoutctl schedule validate`. `scoutctl schedule list-upcoming` shows the next fire times. A single job (the launchd agent `com.scout.schedule-tick`, or one crontab line on Linux) reads this file every 5 minutes, so there are no plists or cron times to edit.
 - **Choose the model each slot runs on**: every scheduled run uses Opus unless you say otherwise. Give a slot its own model with `model: sonnet` in `schedule.yaml` (or in the Schedules tab in the Mac app), and set the default for every other run with `scoutctl model set-default sonnet` (stored as `models.default` in `scout-config.yaml`). A slot's own model wins, then `models.default`, then Opus; `SCOUT_MODEL` in the environment overrides all three for a manual run. Values are `opus`, `sonnet`, `haiku` (which follow the latest model in each family) or a full `claude-…` model ID. `scoutctl model show` lists what each slot will use and why. Each run's log starts with `=== model: … ===`, and `.scout-logs/run-outcomes.jsonl` records the model per run. A cheaper model uses less of your plan but may miss things Opus catches: try a light slot (a midday consolidation, say) first, and compare with the eval harness before switching a briefing.
 - **Add KB files**: Create new project folders following the convention `projects/<name>/<name>.md`. Scout will pick them up on the next run.
