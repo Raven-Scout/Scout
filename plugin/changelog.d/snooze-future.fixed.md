@@ -1,0 +1,1 @@
+- `scoutctl action-items snooze` rejects dates on or before the day being edited.
