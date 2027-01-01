@@ -5,7 +5,7 @@ release's notes combine this file's section with [`plugin/CHANGELOG.md`](../../p
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
-## [0.19.1] - 2026-12-31
+## [0.19.1] - 2027-01-01
 
 ### Added
 - **Health has plain words for a vault whose git history is damaged** (the engine's new `vault.git_damaged` finding).

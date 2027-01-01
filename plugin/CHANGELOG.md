@@ -7,7 +7,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 Don't edit this file in a PR: add a fragment under [`changelog.d/`](changelog.d/README.md).
 `scripts/release.sh prepare` writes them into each release's section.
 
-## [0.19.1] - 2026-12-31
+## [0.19.1] - 2027-01-01
 
 ### Upgrade notes
 - **`scoutctl kb` as a delegate or another person's agent needs `SCOUT_DATA_DIR`.** A session with
