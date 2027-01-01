@@ -1,0 +1,1 @@
+- `scoutctl kb usage` shows only the start date in the summary and keeps the full timestamp in JSON.

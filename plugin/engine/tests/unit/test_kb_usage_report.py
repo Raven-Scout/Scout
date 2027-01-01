@@ -243,6 +243,12 @@ def test_missing_ledger_gives_an_empty_report(vault: Path) -> None:
     assert _unread(doc) == [ATLAS, BEACON]
 
 
+def test_summary_shows_date_only(vault: Path) -> None:
+    doc = _report(vault)
+    assert render_text(doc)[1].startswith("  since 2026-11-01: ")
+    assert doc["since"] == SINCE.isoformat()
+
+
 def test_json_shape(vault: Path) -> None:
     doc = _report(vault)
     assert json.loads(json.dumps(doc)) == doc
