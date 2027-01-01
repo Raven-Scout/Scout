@@ -13,6 +13,7 @@ from scout import __version__
 from scout.cli import app
 from scout.scripts.bootstrap import BootstrapConfig, install
 from scout.scripts.bootstrap_lock import acquire_lock, release_lock
+from scout.scripts.connector_detect import Detection, DetectStatus
 from scout.scripts.shipped_connector_ops import change
 
 PLUGIN = Path(__file__).parents[3]
@@ -119,3 +120,45 @@ def test_the_command(vault, monkeypatch):
     assert _connectors(vault)["enabled"] == ["calendar"]
     wrong = run(app, ["connectors", "enable", "nope"])
     assert wrong.exit_code == 2 and "slack" in wrong.output
+
+
+def test_an_input_needs_a_value(vault, monkeypatch):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    out = CliRunner().invoke(app, ["connectors", "enable", "github", "--input", "alex"])
+    assert out.exit_code == 2 and "NAME=VALUE" in out.output
+    assert _connectors(vault)["enabled"] == ["calendar"]
+
+
+def test_the_list_command(vault, monkeypatch):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    monkeypatch.setattr("scout.scripts.connector_detect.run_claude_mcp_list", lambda claude: "")
+    found = {k: Detection(k, DetectStatus.CONNECTED, [], "") for k in ("calendar", "email")}
+    monkeypatch.setattr("scout.scripts.connector_detect.detect", lambda *a, **kw: found)
+    lines = CliRunner().invoke(app, ["connectors", "tools"]).output.splitlines()
+    assert "calendar\ton\tconnected" in lines and "email\toff\tconnected" in lines
+    listed = json.loads(CliRunner().invoke(app, ["connectors", "tools", "--json"]).output)
+    assert {t["key"] for t in listed["tools"] if t["on"]} == {"calendar"}
+
+
+@pytest.mark.parametrize("argv", [["tools"], ["enable", "email"]])
+def test_no_vault_yet(tmp_path, monkeypatch, argv):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path / "none"))
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+    assert CliRunner().invoke(app, ["connectors", *argv]).exit_code != 0
+    assert not (tmp_path / "none").exists()
+
+
+def test_settings_that_cannot_be_read_are_left_alone(vault):
+    config = vault / "scout-config.yaml"
+    config.write_text("connectors: [\n")
+    assert _change(vault, on={"email"}).exit_code != 0
+    assert config.read_text() == "connectors: [\n"
+
+
+def test_a_surprise_is_an_outcome_not_a_traceback(vault, monkeypatch):
+    def broken(*a, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("scout.scripts.shipped_connector_ops.shipped_inputs", broken)
+    out = _change(vault, on={"email"})
+    assert out.status == "error" and out.message

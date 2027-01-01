@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import io
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from scout import __version__
 from scout import setup_wizard as sw
+from scout.scripts.bootstrap import BootstrapConfig, install
 from scout.scripts.bootstrap_auto import AutoAction
 from scout.scripts.connector_detect import Detection, DetectStatus
 from scout.scripts.install_cron import CRON_STOPPED
@@ -226,3 +231,80 @@ def test_connectors_setup_reports_a_change_that_failed(tmp_path, outcome, code):
     p = Scripted(["2", "", "U1"])
     assert sw.run_connectors_setup(vault, p, deps) == code
     assert not any(s.startswith("On:") for s in p.said)
+
+
+def test_setup_without_questions_says_so_when_no_tool_is_on(tmp_path):
+    deps, _ = _deps(tmp_path)
+    deps = replace(deps, detect_connectors=lambda: _tools(calendar=DetectStatus.NOT_CONNECTED))
+    p = Scripted([])
+    opts = _opts(tmp_path, yes=True, name="Alex", email="alex@example.com", first_run=False)
+    assert sw.run_setup(opts, p, deps) == 0
+    assert any(s.startswith(sw.NO_TOOLS) and "scoutctl connectors setup" in s for s in p.said)
+
+
+def test_leaving_the_tool_list_changes_nothing(tmp_path):
+    (tmp_path / "scout-config.yaml").write_text("")
+    deps, _ = _deps(tmp_path)
+    changed = []
+    deps = replace(deps, enabled=lambda: {"calendar"}, change_connectors=lambda *a: changed.append(a) or {})
+    p = Scripted([], end=KeyboardInterrupt)
+    assert sw.run_connectors_setup(tmp_path, p, deps) == 1
+    assert p.said[-1] == "Nothing was changed." and not changed
+
+
+# The real collaborators behind SetupDeps.
+
+
+def test_sign_in_talks_to_the_terminal_not_to_stdin(monkeypatch):
+    """Under `curl | bash` stdin is the script: `claude auth login` must read and write /dev/tty."""
+    opened, ran = [], []
+    monkeypatch.setattr(sw, "open", lambda path, mode: opened.append((path, mode)) or io.BytesIO(), raising=False)
+    monkeypatch.setattr(sw.subprocess, "run", lambda argv, **kw: ran.append((argv, kw)))
+    sw.default_deps("/opt/claude").sign_in()
+    assert opened == [("/dev/tty", "rb"), ("/dev/tty", "wb")]
+    [(argv, kw)] = ran
+    assert argv[1:] == ["auth", "login"] and kw["stdin"] is not kw["stdout"] and kw["stdout"] is kw["stderr"]
+
+
+@pytest.mark.parametrize("known, logged_in, says", [(True, True, True), (True, False, False), (False, False, None)])
+def test_signed_in_is_unknown_when_claude_did_not_say(monkeypatch, known, logged_in, says):
+    state = SimpleNamespace(known=known, logged_in=logged_in)
+    monkeypatch.setattr("scout.claude_login.read_login_state", lambda claude: state)
+    assert sw.default_deps("/opt/claude").signed_in() is says
+
+
+@pytest.mark.parametrize(
+    "platform, running, stopped", [("linux", False, True), ("linux", None, False), ("darwin", False, False)]
+)
+def test_cron_counts_as_stopped_only_when_linux_says_so(monkeypatch, platform, running, stopped):
+    monkeypatch.setattr(sw.sys, "platform", platform)
+    monkeypatch.setattr("scout.scripts.install_cron.cron_service_running", lambda: running)
+    assert sw.default_deps("/opt/claude").cron_stopped() is stopped
+
+
+def test_the_real_settings_are_read_and_changed(tmp_path, monkeypatch):
+    vault = tmp_path / "Scout"
+    install(
+        BootstrapConfig(
+            vault=vault,
+            plugin_root=Path(sw.__file__).parents[2],
+            instance_name="Scout",
+            instance_name_lower="scout",
+            user_name="Alex",
+            user_email="alex@example.com",
+            timezone="America/New_York",
+            platform="linux",
+            plugin_version=__version__,
+            enabled_connectors={"calendar"},
+            connector_inputs={"user_slack_id": "U0123456789"},
+        )
+    )
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(vault))
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+    deps = sw.default_deps("/opt/claude")
+    assert deps.enabled() == {"calendar"}
+    assert deps.stored_inputs()["user_slack_id"] == "U0123456789"
+    assert deps.change_connectors({"email"}, {"calendar"}, {})["status"] == "applied"
+    assert deps.enabled() == {"email"}
+    day, _, clock = (deps.next_briefing() or "").partition(" at ")
+    assert day.endswith("day") and len(clock) == 5

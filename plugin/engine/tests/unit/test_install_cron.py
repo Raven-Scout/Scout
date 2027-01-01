@@ -362,6 +362,14 @@ def test_cron_service_running_reads_the_process_names(tmp_path: Path) -> None:
     assert cron_service_running(_proc(tmp_path / "c", p1="init", p7="bash"), usr) is False
 
 
+def test_cron_service_running_skips_a_process_that_ended(tmp_path: Path) -> None:
+    from scout.scripts.install_cron import cron_service_running
+
+    proc = _proc(tmp_path / "a", p1="init", p9="cron")
+    (proc / "5").mkdir()  # listed, and gone before its name was read
+    assert cron_service_running(proc, tmp_path / "usr") is True
+
+
 def test_cron_service_running_is_unknown_when_it_cannot_see(tmp_path: Path) -> None:
     from scout.scripts.install_cron import cron_service_running
 
