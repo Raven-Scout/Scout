@@ -158,6 +158,9 @@ LOCK_GUARD_ABANDONED_SECS=30
 # How long after the lock was written a live process with its PID must have started to be another program that was
 # given a dead holder's PID (_scout_pid_reused). Matches bootstrap_lock._REUSED_MARGIN_S.
 LOCK_REUSED_MARGIN_SECS=300
+# A lock that still names no PID this long after it was written was left by a holder that died, or ran out of disk
+# space, between its create and its PID write. Matches bootstrap_lock.py's _UNREADABLE_ABANDONED_S.
+LOCK_UNREADABLE_SECS=300
 
 # A busy lock is waited for, not skipped (#218 generation 1): the dispatcher has
 # already stamped the slot as fired, so an immediate skip loses the slot.
@@ -529,6 +532,16 @@ _scout_lock_pid() {
     esac
 }
 
+_scout_lock_unreadable() {
+    # 0 when the lock names no PID and is too old for its holder to be about to write one. One that can't be read
+    # now may name a live holder, so it is busy.
+    local mtime text
+    text=$(cat "$LOCK_FILE" 2>/dev/null) || return 1
+    if _scout_uint "$(printf '%s' "$text" | tr -d ' \t\r\n')"; then return 1; fi
+    mtime=$(_scout_mtime "$LOCK_FILE")
+    _scout_uint "$mtime" && [ $(( $(date +%s) - mtime )) -gt "$LOCK_UNREADABLE_SECS" ]
+}
+
 _scout_pid_alive() {
     # PID 0 would make kill probe our own process group; it is never a holder.
     # ps catches a live holder under another uid, which kill -0 can't signal.
@@ -852,14 +865,29 @@ _scout_lock_try() {
     # atomic create. Any other conflict means another session holds the lock.
     for _lock_attempt in 1 2; do
         if ( set -C; echo $$ > "$LOCK_FILE" ) 2>/dev/null; then
-            return 0
+            # The computer slept, or its clock was set, before our PID was written: a waiter may have taken the
+            # empty lock.
+            [ "$(_scout_lock_pid)" != "$$" ] || return 0
         fi
         LOCK_PID=$(_scout_lock_pid)
         if [ ! -e "$LOCK_FILE" ]; then
             continue   # the holder released between our create and our read
         fi
-        if [ -z "$LOCK_PID" ] || [ "$_lock_attempt" = 2 ]; then
+        if [ "$_lock_attempt" = 2 ]; then
             break
+        fi
+        if [ -z "$LOCK_PID" ]; then
+            # Nothing else would ever clear it, and no run or upgrade could start again. Re-read under the guard.
+            if ! _scout_lock_unreadable || ! _scout_take_guard; then
+                break
+            fi
+            if _scout_lock_unreadable; then
+                echo "Removed a session lock with no PID in it (its run died as it took the lock) -- found by $MODE at $(date)" >> "$LOG_DIR/failures.log"
+                rm -f "$LOCK_RUN" "$LOCK_ALIVE"
+                rm -f "$LOCK_FILE"
+            fi
+            rm -f "$LOCK_GUARD"
+            continue
         fi
         reused=""
         if _scout_pid_alive "$LOCK_PID" && _scout_pid_reused "$LOCK_PID"; then

@@ -600,6 +600,15 @@ def run(
         print(f"would_launch {runner}")
         return EXIT_LAUNCHED
 
+    # The gaps above are read from the tracker. When it can't be written (it belongs to another user after a ``sudo``),
+    # no run is ever recorded there, so every heartbeat would launch another, whose cost no budget check sees.
+    try:
+        safe_write.open_append(tracker_path, on_unsafe=_on_unsafe(tracker_path)).close()
+    except OSError as exc:
+        reason = f"skipped: tracker_unwritable ({type(exc).__name__}): {_TRACKER_FILENAME}"
+        _log_line(log_path, reason, tz_name=log_tz)
+        return EXIT_SKIPPED
+
     try:
         pid = launch_runner(runner, vault=target, log_path=log_path)
     except OSError as exc:

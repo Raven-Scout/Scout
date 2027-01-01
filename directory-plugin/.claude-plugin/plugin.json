@@ -1,0 +1,20 @@
+{
+  "name": "raven-scout",
+  "displayName": "Raven Scout",
+  "description": "Writes a note about a person, project or decision from the tools you connected to Claude (such as Slack, email, calendar and tickets), when you ask. Each fact links to where it came from, a secondhand fact that only one source gives is marked, and when two sources disagree it shows both. Also explains how to set up Scout, the open-source app that keeps notes like these up to date on your own computer. This plugin holds only instructions: it runs no programs and sends nothing anywhere else.",
+  "author": {
+    "name": "Raven Scout",
+    "url": "https://github.com/Raven-Scout"
+  },
+  "homepage": "https://raven-scout.github.io/Scout/",
+  "repository": "https://github.com/Raven-Scout/Scout",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://raven-scout.github.io/Scout/privacy.html",
+  "icon": ".claude-plugin/icon.png",
+  "keywords": [
+    "notes",
+    "knowledge-management",
+    "productivity",
+    "obsidian"
+  ]
+}

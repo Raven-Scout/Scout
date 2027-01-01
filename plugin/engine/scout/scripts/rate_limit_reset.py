@@ -27,13 +27,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 # counts. Not anchored to the line's start: a caller that has the limit's own line passes only that.
 # The weekly form can name a calendar date instead of a weekday: "Oct 15 at 2pm" or
 # "15 Oct 2pm". Claude Code prints "resets Oct 15 at 2pm" when the limit lifts more
-# than a week out.
+# than a week out, and adds the year when it isn't this one: "Jan 2, 2027, 2pm".
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _RESET_RE = re.compile(
     r"(?:limit|budget|out of extra usage|out of usage credits)\b.{0,20}?\bresets\s+"
     r"(?:(?P<dow>mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+"
-    r"|(?P<month>" + _MONTH + r")\s+(?P<mday>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?"
-    r"|(?P<mday2>\d{1,2})(?:st|nd|rd|th)?\s+(?P<month2>" + _MONTH + r")\s+(?:at\s+)?)?"
+    r"|(?P<month>" + _MONTH + r")\s+(?P<mday>\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(?P<year>20\d\d))?,?\s+(?:at\s+)?"
+    r"|(?P<mday2>\d{1,2})(?:st|nd|rd|th)?\s+(?P<month2>" + _MONTH + r")(?:,?\s+(?P<year2>20\d\d))?,?\s+(?:at\s+)?)?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]\.?m\b\.?)?"
     r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+)*)\))?",
     re.IGNORECASE,
@@ -87,14 +87,16 @@ def _resolve(match: re.Match[str], *, now: datetime, default_zone: tzinfo | None
     day = local_now.replace(tzinfo=None, hour=clock[0], minute=clock[1], second=0, microsecond=0)
     month = match["month"] or match["month2"]
     if month:
-        # A calendar date lifts on that day next year once this year's has passed.
+        # A date with no year lifts on that day next year once this year's has passed.
+        year = match["year"] or match["year2"]
         try:
             day = day.replace(
+                year=int(year) if year else day.year,
                 month=_MONTHS.index(month[:3].lower()) + 1,
                 day=int(match["mday"] or match["mday2"]),
             )
             reset = _attach(day, zone)
-            if reset < now - _ALREADY_PASSED_GRACE:
+            if not year and reset < now - _ALREADY_PASSED_GRACE:
                 day = day.replace(year=day.year + 1)
                 reset = _attach(day, zone)
         except ValueError:  # e.g. Feb 30, or Feb 29 in a non-leap year

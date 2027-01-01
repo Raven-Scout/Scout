@@ -21,7 +21,9 @@ What each command does:
   entry goes before any broader entry, so first-match-wins never hides it.
 - :func:`plan_unshare` removes people (or everyone) from a folder or note,
   narrower entries inside it included, inserting an exclusion before a broader
-  entry when that is what shares it. ``kb unshare`` first asks the linked Agnes
+  entry when that is what shares it. An exclusion stays while any later entry,
+  wildcards included, might share what it keeps out, and an unshare that would
+  give a note to someone new is refused. ``kb unshare`` first asks the linked Agnes
   to stop the share at once (slice S1b, :mod:`scout.kb.share_stops`), and
   ``kb share`` clears such a stop for the people it names; while Agnes has no
   stop endpoint, the stop takes effect at the next sync (ruling 18).
@@ -51,6 +53,7 @@ from typing import Any, Literal
 import yaml
 
 from scout import paths
+from scout.kb.lint_config import fold_path
 from scout.kb.privacy import (
     CeilingLevel,
     FederationScope,
@@ -96,7 +99,7 @@ ORG_ENTRY_REFUSAL = (
 )
 
 _GROUP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_WILDCARDS = re.compile(r"[*?\[]")
+_WILDCARDS = re.compile(r"[*?]")  # the two a glob knows; a "[" is itself
 _EVERYONE = "everyone"
 
 ExcludeReason = Literal["private", "local-only", "outside-sync-only", "ceiling", "frontmatter", "earlier-entry"]
@@ -847,9 +850,7 @@ def plan_unshare(
         drop = (
             e.scope == "none"
             and _inside(e.glob, target)
-            and not any(
-                later.scope not in (None, "none") and _covers_glob(later.glob, e.glob) for later in entries[i + 1 :]
-            )
+            and not any(later.scope not in (None, "none") and _may_reach(later.glob, e) for later in entries[i + 1 :])
         )
         if not drop:
             keep.append(e)
@@ -859,6 +860,15 @@ def plan_unshare(
 
     labels_before = _labels(vault, before, persist=True)
     labels_after = _labels(vault, after, persist=False)
+    for rel, old in labels_before.items():
+        new = labels_after.get(rel)
+        if new is not None and any(
+            not _has(old.federation_scope, p) for p in _principals_of(new.federation_scope)
+        ):  # stopping a share must never start another
+            raise ShareRefused(
+                f"refused: this would share {rel} with someone who doesn't have it now, through another "
+                "federation_defaults entry in scout-config.yaml; edit privacy.federation_defaults by hand"
+            )
     plan = UnsharePlan(target=target, principals=remove, overlay=overlay, data=data, changed=data != overlay.data)
     for rel in _notes(labels_before, target):
         old, new = labels_before[rel], labels_after.get(rel)
@@ -881,11 +891,19 @@ def plan_unshare(
     return plan
 
 
-def _covers_glob(outer: str, inner: str) -> bool:
-    o, i = _glob_root(outer), _glob_root(inner)
-    if o is None or i is None or not o[1]:
-        return False
-    return i[0] == o[0] or i[0].startswith(o[0] + "/")
+def _may_reach(glob: str, entry: _Entry) -> bool:
+    """Whether ``glob`` might match something ``entry`` (a folder's or a note's) decides now, so that dropping
+    ``entry`` could let ``glob`` share it. Compares paths up to the first wildcard, in any spelling, and says yes
+    when unsure: an exclusion kept for nothing shares nothing."""
+    root = _glob_root(entry.glob)
+    if root is None:
+        return True
+    inside = fold_path(root[0].rstrip("/")) + "/"
+    wild = _WILDCARDS.search(glob)
+    if wild is None:
+        return (fold_path(glob.rstrip("/")) + "/").startswith(inside)
+    fixed = fold_path(glob[: wild.start()])
+    return fixed.startswith(inside) or inside.startswith(fixed)
 
 
 # ----- kb shares ---------------------------------------------------------------------

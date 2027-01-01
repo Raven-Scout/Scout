@@ -11,6 +11,7 @@ on:
     paths:
       - "plugin/**"
       - "hosted-plugin/**"
+      - "directory-plugin/**"
       - ".claude-plugin/**"
       - "scripts/**"
       - "apps/macos/Scout.xcodeproj/project.pbxproj"
@@ -74,7 +75,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired|agnes-plugin)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only|build-agnes-plugin)\.sh$|\.github/scripts/agnes-plugin-(requirements|build-tools)\.txt$)'
+        run: .github/scripts/changed-paths.sh '^(plugin/|hosted-plugin/|directory-plugin/|\.claude-plugin/|scripts/|apps/macos/Scout\.xcodeproj/project\.pbxproj$|apps/macos/Scout/KnowledgeBase/Web/kb-reader\.js$|\.github/workflows/(plugin-test|rerun-unacquired|agnes-plugin)\.yml$|\.github/scripts/(rerun_unacquired|macos_pr_tests)\.py$|\.github/scripts/(macos-parts|macos-subjects|changed-paths|version-bump-only|build-agnes-plugin)\.sh$|\.github/scripts/agnes-plugin-(requirements|build-tools)\.txt$)'
       - id: release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

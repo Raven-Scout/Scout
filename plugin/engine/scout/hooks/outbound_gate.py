@@ -27,6 +27,11 @@ check can't be skipped:
     (``event: privacy.outbound_warned``). Tools that only act inside the desktop
     app or draw on this screen (:data:`ON_THIS_SCREEN`) are left out.
 
+Every connector write a scheduled run tries is also noted, without its text, in
+``.scout-logs/outbound-writes.jsonl`` (:mod:`scout.outbound_log`): where it was
+going and whether a block on writing to other people would have stopped it. The
+note never changes the decision. ``scoutctl protection writes`` reads it.
+
 Telegram groups are checked at the source (``notify telegram`` refuses a shared
 chat with private content), not here. hooks.json finds the vault in the shell
 the way the restrict_tools gate does: a session in no vault that isn't a run
@@ -268,7 +273,28 @@ def run(*, stdin: IO[str] | None = None, env: Mapping[str, str] | None = None) -
         payload = None
     if not isinstance(payload, dict):
         payload = {}
-    return decide(payload, scheduled=scheduled, reader=resolve_reader(None, env))
+    decision = decide(payload, scheduled=scheduled, reader=resolve_reader(None, env))
+    if scheduled:
+        _log_write(payload, decision, env)
+    return decision
+
+
+def _log_write(payload: Mapping[str, Any], decision: Mapping[str, Any] | None, env: Mapping[str, str]) -> None:
+    """Note a run's connector write in :mod:`scout.outbound_log`. Never raises, never changes the decision."""
+    try:
+        tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
+        if not isinstance(tool, str) or not isinstance(tool_input, Mapping) or surface_for(tool) is None:
+            return
+        vault = session_vault(payload)
+        if vault is None:
+            return
+        from scout import outbound_log
+
+        # Any refusal: the call named a private note, or couldn't be checked for one.
+        refused = decision is not None
+        outbound_log.record(vault, tool=tool, tool_input=tool_input, env=env, refused=refused, private=refused)
+    except Exception as exc:  # noqa: BLE001 - the decision stands without its record
+        error_log.record("hook:outbound-gate:log", exc)
 
 
 def _out_of_time(scheduled: bool) -> dict[str, Any]:

@@ -112,7 +112,9 @@ def _human_date(d: _dt.date) -> str:
 def _carry_body(prev_file: Path) -> str:
     """Previous file's content minus its H1 and, if present, the bold
     "**<session>** — Last updated …" header line that conventionally follows."""
-    lines = prev_file.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = prev_file.read_text(encoding="utf-8").removeprefix("\ufeff").splitlines(keepends=True)
+    if not lines or not lines[0].startswith("# "):
+        return "".join(lines)
     skip = 1
     if len(lines) > 1 and lines[1].lstrip().startswith("**"):
         skip = 2
@@ -195,21 +197,73 @@ _H4PLUS = re.compile(r"^#{4,}\s")
 _TOP_BULLET = re.compile(r"^-\s")
 
 
+# A task row however it is written: `*`, `+` and numbers are tasks too.
+_TASK_ROW = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]")
+_FENCE = re.compile(r"^\s*(?:```|~~~)[^`]*$")
+
+
+def _code_lines(lines: list[str]) -> set[int]:
+    """The lines of every code block that is closed. One left open is not code here, or every task below it would be:
+    an indented one ends with its task, and another opening line inside one means the first was never closed."""
+    code: set[int] = set()
+    start: int | None = None
+    for i, line in enumerate(lines):
+        if start is not None and line.strip() and lines[start][:1].isspace() and not line[:1].isspace():
+            start = None
+        if not _FENCE.match(line):
+            continue
+        if start is not None and not line.strip().strip("`~"):
+            code.update(range(start, i + 1))
+            start = None
+        else:
+            start = i
+    return code
+
+
+def _comment_end(lines: list[str], i: int) -> int | None:
+    """The last line of a comment of several lines that opens on line ``i`` and holds a list, else None."""
+    if "<!--" not in lines[i] or "-->" in lines[i].split("<!--", 1)[1]:
+        return None
+    end = next((j for j in range(i + 1, len(lines)) if "-->" in lines[j]), None)
+    if end is None or not any(_TOP_BULLET.match(x) or _TASK_ROW.match(x) for x in lines[i : end + 1]):
+        return None
+    return end
+
+
 def compact(body: str) -> str:
     """Items-only view of a daily file body (spec §3.6): headings that directly
     hold items, the items, and their indented children (comments included).
+    A comment that holds a list stays whole: its rows are not live.
     Run narration, tables, digests and prose are dropped — git keeps them."""
     out: list[str] = []
     pending: list[str] = []
     in_item = False
-    in_fence = False
-    for line in body.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
-            in_item = False
+    lines = body.splitlines()
+    code = _code_lines(lines)
+
+    def flush() -> None:
+        for h in pending:
+            if out:
+                out.append("")
+            out.append(h)
+        pending.clear()
+
+    comment_end = -1
+    for i, line in enumerate(lines):
+        if i <= comment_end:
+            out.append(line)
             continue
-        if in_fence:
+        if i in code:
+            if line.strip() and not line[:1].isspace():
+                in_item = False
+            elif in_item:  # a task's own code block
+                out.append(line)
+            continue
+        if (end := _comment_end(lines, i)) is not None:
+            comment_end = end
+            flush()
+            out.append(line)
+            in_item = in_item and line[:1].isspace()
             continue
         if _H4PLUS.match(line):
             in_item = False
@@ -217,20 +271,16 @@ def compact(body: str) -> str:
         if _H3.match(line):
             in_item = False
             if not is_diary_heading(line):
-                pending = [p for p in pending if _H2.match(p)] + [line]
+                pending[:] = [p for p in pending if _H2.match(p)] + [line]
             continue
         if _H2.match(line):
             in_item = False
             # A run-diary H2 is narration: drop the heading (its items follow
             # the previous section; the signature check guards their status).
-            pending = [] if is_diary_heading(line) else [line]
+            pending[:] = [] if is_diary_heading(line) else [line]
             continue
-        if _TOP_BULLET.match(line):
-            for h in pending:
-                if out:
-                    out.append("")
-                out.append(h)
-            pending = []
+        if _TOP_BULLET.match(line) or (_TASK_ROW.match(line) and not line[:1].isspace()):
+            flush()
             out.append(line)
             in_item = True
             continue
@@ -248,6 +298,26 @@ def _signature(body: str) -> list[tuple[str, str, str, str, tuple[str, ...]]]:
     return sorted(
         (i.raw_line.strip(), i.status, i.priority, i.section, tuple(i.details)) for i in parse_lines(body.splitlines())
     )
+
+
+_ROW_TAG = re.compile(r"\[#([A-Za-z0-9]+)\]")
+
+
+def _task_rows(body: str) -> tuple[int, list[str], set[str]]:
+    """How many task rows ``body`` has, the tags of its live tasks, and the tags found only in a code block.
+    ``_signature`` misses what the parser skips: a ``* [ ]`` row, rows after a code fence nobody closed, rows inside
+    a comment. A row in a closed code block is an example or a copy, which the shortened file leaves out. One whose
+    tag is nowhere else is a task: a fence nobody closed runs on to the next block, and takes the tasks between."""
+    from scout.action_items.stale import task_blocks
+
+    lines = body.splitlines()
+    code = _code_lines(lines)
+    rows = [(i, line) for i, line in enumerate(lines) if _TASK_ROW.match(line)]
+    tags: dict[bool, set[str]] = {True: set(), False: set()}  # by whether the row is in a code block
+    for i, line in rows:
+        tags[i in code].update(_ROW_TAG.findall(line)[:1])
+    live = sorted(b.tag for b in task_blocks(lines))
+    return sum(1 for i, _ in rows if i not in code), live, tags[True] - tags[False]
 
 
 # How long the day's file waits for another edit to finish. Longer than an edit does, since nothing else makes the
@@ -524,7 +594,7 @@ def _write_day(
         body, archived_note = _archive_stale(data_dir, target_date, body, ledger)
         body = _drop_dismissed(data_dir, body)
         compacted = compact(body)
-        if _signature(compacted) == _signature(body):
+        if _signature(compacted) == _signature(body) and _task_rows(compacted) == _task_rows(body):
             body = "\n" + compacted
         content = f"# Action Items — {_human_date(target_date)}\n{banner}{archived_note}\n{body}"
         safe_write.atomic_write_text(target, content)

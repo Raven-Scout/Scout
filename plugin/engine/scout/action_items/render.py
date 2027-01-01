@@ -23,6 +23,7 @@ import datetime as dt
 import html
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -696,8 +697,8 @@ def _render_task_actions(t: Task, date_slug: str) -> str:
     ``snooze.py`` — use a distinctive slice of the subject so the match is
     unambiguous without the user re-reading the file.
     """
-    # Quote-safe substring: first ~40 chars of the plain-text subject.
-    needle = _plain_subject(t.subject).strip().replace('"', r"\"")
+    # A distinctive slice: the first ~40 chars of the plain-text subject.
+    needle = _plain_subject(t.subject).strip()
     if len(needle) > 40:
         needle = needle[:40].rstrip()
     if t.done:
@@ -706,9 +707,12 @@ def _render_task_actions(t: Task, date_slug: str) -> str:
         # the canonical way to reopen a task.
         return ""
     date_arg = f"{date_slug} " if date_slug else ""
-    mark_cmd = f'./action-items/mark_done.py {date_arg}--subject "{needle}"'
-    snooze_tmpl = f'./action-items/snooze.py {date_arg}--subject "{needle}" --until +1d'
-    launch_cmd = f'cd ~/Scout && claude "Help me make progress on this action item: {needle}"'
+    # A title often holds words from a message someone else sent, and the owner pastes these commands into a shell:
+    # quote the whole argument, after the cut, so nothing in it (`$(…)`, a backtick, a quote) is run.
+    subject = shlex.quote(needle)
+    mark_cmd = f"./action-items/mark_done.py {date_arg}--subject {subject}"
+    snooze_tmpl = f"./action-items/snooze.py {date_arg}--subject {subject} --until +1d"
+    launch_cmd = "cd ~/Scout && claude " + shlex.quote(f"Help me make progress on this action item: {needle}")
     chips = [("Mark done", mark_cmd), ("Snooze", snooze_tmpl), ("Launch Claude", launch_cmd)]
     buttons = "".join(
         f'<button type="button" class="task-action" data-cmd="{html.escape(cmd, quote=True)}" '

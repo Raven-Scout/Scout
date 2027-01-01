@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -99,6 +99,7 @@ _NOT_COMMENTS = _NON_COMMENT_AUTHORS | {"refs", "estimate", "block", "actual", "
 _RECURRING = "[[recurring-tasks/"
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _TAG = re.compile(r"^- \[ \]\s+\[#([A-Za-z0-9]{2,8})\]")
+_DONE_TAG = re.compile(r"^- \[[xX]\]\s+\[#([A-Za-z0-9]{2,8})\]")
 
 
 def _closest(month: int, day: int, near: _dt.date, *, not_after: _dt.date | None = None) -> _dt.date | None:
@@ -406,7 +407,7 @@ class Finding:
 class DemotionCheck:
     checked: tuple[PastDue, ...]  # as this run should leave them, new evidence counted
     findings: tuple[Finding, ...]
-    released: tuple[str, ...] = ()  # no longer past due (a new due date) or snoozed since the fetch
+    released: tuple[str, ...] = ()  # done, no longer past due (a new due date) or snoozed since the fetch
 
     @property
     def passed(self) -> bool:
@@ -433,8 +434,11 @@ def judge(
     *,
     today: _dt.date,
     first_seen: Callable[[str], _dt.date],
+    done: Collection[str] = (),
 ) -> DemotionCheck:
     """Hold today's file to the pre-fetched branches.
+
+    A task in ``done`` (checked off on today's file) needs no branch any more.
 
     New evidence this run recorded (a dated note line, a comment, a new due
     date) restarts the count, so the task is judged on the recount; a
@@ -445,6 +449,9 @@ def judge(
     released: list[str] = []
     for row in rows:
         found = blocks.get(row.tag)
+        if found is None and row.tag in done:
+            released.append(row.tag)
+            continue
         if found is None:
             findings.append(Finding(row.tag, row.branch, "missing from today's file"))
             continue
@@ -506,4 +513,5 @@ def check_demotion(*, data_dir: Path | None = None, today: str, context: Path | 
         lambda tag: read_note(vault, tag),
         today=day,
         first_seen=lambda c: history.first_seen(c, upto=day),
+        done={m.group(1) for line in lines if (m := _DONE_TAG.match(line))},
     )

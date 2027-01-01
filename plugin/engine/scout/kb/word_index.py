@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     import sqlite3
 
 # Bump when what a row holds, or how a note's words are taken, changes: every file is then built again.
-VERSION = 2  # 2: a note's heading is one of its names
+VERSION = 3  # 3: fold() keeps kana and Hangul whole; 2: a note's heading is one of its names
 _TABLES = (
     "CREATE TABLE notes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, mtime_ns INTEGER NOT NULL,"
     " ctime_ns INTEGER NOT NULL, size INTEGER NOT NULL, ino INTEGER NOT NULL, updated TEXT NOT NULL)",
@@ -91,11 +91,15 @@ _IN_NAME, _IN_PATH, _IS_ITS_NAME = 2.0, 1.0, 2.0
 _LONGEST_NAME = 6  # words
 _MIN_START = 3  # letters: "in" doesn't stand for every word that starts with it
 _MAX_INSIDE = 50  # words of the vault that hold one word of the search inside them
+_MAX_INSIDE_UNSPACED = 2000  # the same in a script without spaces, where nearly every note holds a run of its own
 _COMMON_FROM = 50  # notes: in a smaller vault, a word in most notes can still be what was asked for
 
 _WORD = re.compile(r"[^\W_]+")
-# Scripts written without spaces between words: the index holds a whole run of them as one word.
-_UNSPACED = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+# Scripts written without spaces between words, and Hangul, whose endings run on from the word: the index holds a
+# whole run of them as one word.
+_UNSPACED = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
+)
 _LAST_UPDATED = re.compile(r"^last_updated:\s*[\"']?(\d{4}-\d{2}-\d{2})", re.MULTILINE)
 
 
@@ -138,9 +142,14 @@ class Notes:
         return cls(vault.resolve(), reader, policy, keys, first)
 
 
+_KANA_VOICING = "\u3099\u309a"  # the two marks of ガ and パ: part of the letter, which the index keeps
+
+
 def fold(text: str) -> str:
-    """``text`` in lower case without accents, as the index compares words."""
-    return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
+    """``text`` in lower case without accents, as the index compares words. Kana and Hangul stay whole, as FTS5
+    stores them."""
+    parts = unicodedata.normalize("NFKD", text.lower())
+    return unicodedata.normalize("NFC", "".join(c for c in parts if c in _KANA_VOICING or not unicodedata.combining(c)))
 
 
 def start_of(term: str) -> str:
@@ -217,7 +226,8 @@ def _words_of(notes: Notes, rel: str) -> _Words:
     settled = time.time_ns() - mtime_ns > note_index.RACY_WINDOW_NS
     if b"\x00" in data:  # binary: a search never reads one
         return _Words((), "", "", settled)
-    text = data.decode("utf-8", errors="replace")
+    # Composed, as fold() writes a search: a letter typed in two parts (ガ) is one word with the whole one.
+    text = unicodedata.normalize("NFC", data.decode("utf-8", errors="replace"))
     _props, names = frontmatter_head_info(text)
     heading = _heading(text)
     said = _LAST_UPDATED.search(text[:4096])
@@ -246,7 +256,8 @@ def _store(con: sqlite3.Connection, notes: Notes, rel: str, words: _Words) -> No
     con.executemany("INSERT INTO names VALUES (?, ?)", [(n, note_id) for n in names])
     con.execute(
         "INSERT INTO words (rowid, names, path, body) VALUES (?, ?, ?, ?)",
-        (note_id, "\n".join(words.names), rel.removesuffix(".md"), words.body),
+        # A file name made on a Mac may be decomposed.
+        (note_id, "\n".join(words.names), unicodedata.normalize("NFC", rel.removesuffix(".md")), words.body),
     )
 
 
@@ -375,7 +386,8 @@ def _holding(con: sqlite3.Connection, term: str) -> list[str]:
     """The words of the vault that hold ``term`` inside them, as a query; empty when none does."""
     con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocabulary USING fts5vocab('main', 'words', 'row')")
     found = con.execute(
-        "SELECT term FROM temp.vocabulary WHERE instr(term, ?) ORDER BY doc DESC LIMIT ?", (fold(term), _MAX_INSIDE)
+        "SELECT term FROM temp.vocabulary WHERE instr(term, ?) ORDER BY doc DESC LIMIT ?",
+        (fold(term), _MAX_INSIDE_UNSPACED if _UNSPACED.search(term) else _MAX_INSIDE),
     )
     return [_phrase(w) for (w,) in found]
 

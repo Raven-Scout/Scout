@@ -40,7 +40,8 @@ fi
 # slots. With no engine there is no detection, rather than Claude's patterns guessing.
 AGENT_RUNTIME="${SCOUT_AGENT_RUNTIME:-}"
 if [ -n "$AGENT_RUNTIME" ] && [ "$AGENT_RUNTIME" != "claude-code" ]; then
-    SCOUTCTL="${SCOUTCTL_BIN:-{{SCOUTCTL_BIN}}}"
+    SCOUTCTL="${SCOUTCTL_BIN:-}"
+    [ -n "$SCOUTCTL" ] || SCOUTCTL="{{SCOUTCTL_BIN}}"
     [ -x "$SCOUTCTL" ] || SCOUTCTL="$(command -v scoutctl 2>/dev/null || true)"
     [ -n "$SCOUTCTL" ] || exit 1
     CLASSIFY_ARGS=(agent-runtime classify --runtime "$AGENT_RUNTIME" --exit-code "$RUN_EXIT_CODE")
@@ -54,7 +55,8 @@ fi
 # Claude Code: the engine says whether the run hit a limit, by the run ledger's rules (`scoutctl run-failure limit`,
 # scout/run_failure.py). It reads the last attempt only, where a limit opens one of Claude Code's own lines, and leaves
 # out the session's last message, which may quote one.
-SCOUTCTL="${SCOUTCTL_BIN:-{{SCOUTCTL_BIN}}}"
+SCOUTCTL="${SCOUTCTL_BIN:-}"
+[ -n "$SCOUTCTL" ] || SCOUTCTL="{{SCOUTCTL_BIN}}"
 [ -x "$SCOUTCTL" ] || SCOUTCTL="$(command -v scoutctl 2>/dev/null || true)"
 RUN_STARTED="${SCOUT_RUN_STARTED:-0}"
 case "$RUN_STARTED" in ''|*[!0-9]*) RUN_STARTED=0 ;; esac

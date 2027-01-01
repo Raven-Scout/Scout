@@ -27,7 +27,8 @@ and ``scout.kb.read`` keeps frontmatter in the privacy index.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import re
+from collections.abc import Collection, Iterator
 from typing import Any
 
 import yaml
@@ -172,7 +173,7 @@ _Node = _Map | _List | yaml.ScalarEvent | None  # None: an alias to an anchor th
 MAX_READABLE_DEPTH = 500  # where readable_fields stops: PyYAML's scanner slows down with each open flow list
 
 
-def readable_fields(text: str, keys: Collection[str]) -> dict[str, list[Any]]:
+def readable_fields(text: str, keys: Collection[str], *, recover_lines: int | None = None) -> dict[str, list[Any]]:
     """The plain values the top-level ``keys`` of ``text`` hold, for a header that :class:`HeaderLoader` refuses or
     that isn't valid YAML: for each key, its value or the values of its list, from every place that sets it.
 
@@ -181,11 +182,41 @@ def readable_fields(text: str, keys: Collection[str]) -> dict[str, list[Any]]:
 
     It walks the parser's events and builds nothing, so nesting, cycles and odd keys don't matter. An alias stands
     for the value, list or map it repeats, and a merge key (``<<``) brings in the merged map's keys. Lists and maps
-    inside a value are left out. Reading ends at the first error, or :data:`MAX_READABLE_DEPTH` levels down, and
-    keeps what came before it.
+    inside a value are left out. Where that reading stops, at the first error or :data:`MAX_READABLE_DEPTH` levels
+    down, the rest is read one top-level key at a time (:func:`_key_chunks`), so an error costs no other key. A
+    wanted key whose own value is what's wrong gives its text (:func:`_raw_values`). Only the first
+    ``recover_lines`` lines (all by default) are read that way.
     """
+    text = Reader.NON_PRINTABLE.sub("", text)  # one of these would refuse the whole text before the first event
     roots: list[_Node] = []
     anchors: dict[str, _Node] = {}
+    stopped = _walk(text, keys, roots, anchors)
+    found = _wanted(roots, keys)
+    if stopped is None:
+        if not roots or any(isinstance(root, _Map) for root in roots):
+            return found
+        stopped = 0  # it loads, but not as a map: ``name:Falcon`` is one plain value
+    have = {name: {(type(v), str(v)) for v in values} for name, values in found.items()}
+    for key, chunk in _key_chunks(text.split("\n")[:recover_lines], keys, stopped):
+        if key not in keys and key != "<<" and "&" not in chunk:
+            continue
+        part: list[_Node] = []
+        failed = _walk(chunk, keys, part, anchors) is not None
+        more = _wanted(part, keys)
+        if failed and key in keys:
+            more[key] += _raw_values(chunk)
+        for name, values in more.items():
+            for value in values:
+                if (type(value), str(value)) not in have[name]:
+                    have[name].add((type(value), str(value)))
+                    found[name].append(value)
+    return found
+
+
+def _walk(text: str, keys: Collection[str], roots: list[_Node], anchors: dict[str, _Node]) -> int | None:
+    """Add the nodes of ``text`` to ``roots`` and its anchors to ``anchors``. None when all of it was read, else the
+    0-based line of the last top-level key read: everything lost is there or after it."""
+    reached = 0
     open_nodes: list[_Map | _List] = []
     waiting: list[tuple[_Node] | None] = []  # for each open node, the key read and not yet given its value
 
@@ -210,8 +241,10 @@ def readable_fields(text: str, keys: Collection[str]) -> dict[str, list[Any]]:
                 parent.merged.append(node)
 
     try:
-        # A character YAML doesn't allow would refuse the whole text before the first event.
-        for event in yaml.parse(Reader.NON_PRINTABLE.sub("", text), Loader=yaml.SafeLoader):
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            if len(open_nodes) == 1 and waiting[-1] is None:
+                mark: Any = event.start_mark
+                reached = mark.line
             if isinstance(event, yaml.AliasEvent):
                 place(anchors.get(event.anchor or ""))
             elif isinstance(event, yaml.CollectionEndEvent):
@@ -228,12 +261,16 @@ def readable_fields(text: str, keys: Collection[str]) -> dict[str, list[Any]]:
                 place(node)
                 if isinstance(node, (_Map, _List)):
                     if len(open_nodes) >= MAX_READABLE_DEPTH:
-                        break
+                        return reached
                     open_nodes.append(node)
                     waiting.append(None)
     except Exception:  # noqa: BLE001 - whatever is wrong with the rest, what was read is kept
-        pass
+        return reached
+    return None
 
+
+def _wanted(roots: list[_Node], keys: Collection[str]) -> dict[str, list[Any]]:
+    """The plain values ``keys`` hold in the maps of ``roots`` and in what those merge in."""
     loader = yaml.SafeLoader("")
     found: dict[str, list[Any]] = {key: [] for key in keys}
     seen: set[tuple[str, int]] = set()  # each list or map is read once per key, however many aliases reach it
@@ -256,6 +293,60 @@ def readable_fields(text: str, keys: Collection[str]) -> dict[str, list[Any]]:
             else:
                 todo.append(merged)
     return found
+
+
+# A key of at most 200 characters, so a long line can't make the match slow.
+_KEY_LINE = re.compile(r"""(\s*)(?![-?]\s)(["']?)([^\s"'#\[\]{},][^"'#\[\]{},]{0,199}?)\2\s*:(.*)""")
+_OPENS = re.compile(r"\s*(?:[&!]\S*(?:\s+|$))*(?:[\[{|>].*|#.*)?")  # a value that goes on, indented, on the next lines
+
+
+def _key_chunks(lines: list[str], keys: Collection[str], first: int) -> Iterator[tuple[str, str]]:
+    """``(key, its lines)`` for each top-level key of a broken header that reaches line ``first`` or a later one.
+
+    By looking at the lines alone. A key indented under a key that already has a value is taken as a top-level one
+    written too far in; under a key without one, as part of its value. ``name:Falcon``, without the space, counts as
+    a key only for the wanted ``keys``.
+    """
+    key, indent, opens = "", 0, False
+    chunk: list[str] = []
+    for n, line in enumerate(lines):
+        match = _KEY_LINE.match(line)
+        if match is not None:
+            space, _, name, rest = match.groups()
+            named = name in keys or not rest or rest[0].isspace()
+            if named and (not chunk or len(space) <= indent or not opens):
+                if chunk and n > first:
+                    yield key, "\n".join(chunk)
+                key, indent, opens = name, len(space), _OPENS.fullmatch(rest) is not None
+                chunk = [f"{name}: {rest.strip()}"]
+                continue
+        if chunk:
+            chunk.append(line)
+    if chunk:
+        yield key, "\n".join(chunk)
+
+
+def _raw_values(chunk: str) -> list[str]:
+    """The text of one key's value that isn't valid YAML, cut into the values it was probably meant to hold."""
+    head, *rest = chunk.split("\n")
+    head = head.partition(":")[2].strip()
+    body = [line.strip() for line in rest]
+    if head.startswith("["):
+        parts = " ".join([head, *body]).split(",")
+    elif _OPENS.fullmatch(head):
+        parts = [re.sub(r"^-\s+", "", line) for line in body]
+        if parts == body:  # no list: one value over several lines
+            parts.append(" ".join(body))
+    else:
+        parts = [head, " ".join([head, *body])]
+    out: list[str] = []
+    for part in parts:
+        plain = re.sub(r"^(?:[&!]\S*\s+)+", "", part.strip().strip("[]").strip())
+        if plain[:1] not in ("'", '"'):
+            plain = re.split(r"(?:^|\s)#", plain)[0].strip()
+        unquoted = plain.replace('"', "").strip(" '")
+        out += [v for v in (plain, unquoted) if v and v not in out]
+    return out
 
 
 def _scalar(loader: yaml.SafeLoader, event: yaml.ScalarEvent) -> Any:

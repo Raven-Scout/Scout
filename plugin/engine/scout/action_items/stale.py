@@ -318,7 +318,7 @@ def read_backlog(data_dir: Path) -> str | None:
     Any other read error (permissions, a bad encoding) raises: treating an
     unreadable backlog as empty would plan, and then write, over it."""
     try:
-        return backlog_path(data_dir).read_text(encoding="utf-8")
+        return backlog_path(data_dir).read_bytes().decode("utf-8")  # read_text would hide CRLF line endings
     except FileNotFoundError:
         return None
 
@@ -654,7 +654,7 @@ def archive_stale(
 def _archive_stale(
     data_dir: Path, target: Path, ledger: ActivityLedger, *, date: _dt.date, max_age_days: int, dry_run: bool
 ) -> list[ArchivedItem]:
-    raw = target.read_text(encoding="utf-8")
+    raw = target.read_bytes().decode("utf-8")  # read_text would hide CRLF line endings
     result = split_stale(raw.splitlines(), ledger, today=date, max_age_days=max_age_days)
     daily_tags = frozenset(b.tag for b in task_blocks(raw.splitlines()))
     backlog = split_backlog(data_dir, ledger, today=date, skip=daily_tags, max_age_days=max_age_days)

@@ -54,7 +54,9 @@ DECLARED_CAPABILITIES: frozenset[Capability] = FULL_CAPABILITIES - HOOK_CAPABILI
 
 # Claude Code's tools a scheduled run doesn't need, by their exact names. hooks.json refuses each in a run, its
 # subagents included, and says what to use instead; an owner's session keeps them all. A test holds the two together.
+# PowerShell (off unless the owner turned it on, except on Windows): the gates read shell commands as Bash's.
 WITHHELD_TOOLS: tuple[str, ...] = (
+    "PowerShell",
     "Monitor",
     "Skill",
     "NotebookEdit",
@@ -66,6 +68,8 @@ WITHHELD_TOOLS: tuple[str, ...] = (
     "PublishPlugin",
     "DesignSync",
     "RemoteTrigger",
+    "CronCreate",  # a kept job runs later, in the owner's own session
+    "EnterWorktree",  # a copy of the vault, whose notes the gates don't know
 )
 
 # The argv words live_run.py and kb/hook.py look for in a run's claude process (#595).

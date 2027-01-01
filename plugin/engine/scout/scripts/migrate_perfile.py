@@ -15,6 +15,7 @@ from pathlib import Path
 
 from scout import config as scout_config
 from scout import safe_write
+from scout.scripts import vault_drift
 
 DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
@@ -108,7 +109,7 @@ def parse_research_item(line: str, area: str | None = None) -> Item:
         priority = "urgent"
     title = re.sub(r"^START IMMEDIATELY\s*(—|-|–)\s*", "", lead_stripped, flags=re.I).strip()
     date = None
-    dm = DATE_RE.search(rest)
+    dm = DATE_RE.search(rest.split("\n", 1)[0])  # the item's own line: a sub-bullet's date is not the item's
     if dm:
         date = dm.group(1)
     return Item(title=title, status=status, priority=priority, date=date, source=None, body=rest.strip(), area=area)
@@ -187,7 +188,7 @@ def split_bullets(text: str) -> list[str]:
 def migrate_wishlist_file(src: Path, out_dir: Path, in_done_file: bool, default_date: str) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     count = 0
-    for bullet in split_bullets(src.read_text()):
+    for bullet in split_bullets(src.read_text(encoding="utf-8")):
         item = parse_wishlist_item(bullet, in_done_file=in_done_file)
         if not item.title:
             continue
@@ -209,9 +210,18 @@ def _heading_area(heading: str) -> str | None:
 
 
 def split_research_items(text: str):
+    """``(item, area)`` for each top-level checkbox line, with the indented lines under it (sub-bullets, notes)."""
     h2_area = None
     h3_area = None
+    item: list[str] = []
+    area: str | None = None
     for line in text.splitlines():
+        if item and (line.startswith((" ", "\t")) or not line.strip()):
+            item.append(line)
+            continue
+        if item:
+            yield "\n".join(item).rstrip(), area
+            item = []
         h2 = re.match(r"^##\s+(.+)$", line)
         h3 = re.match(r"^###\s+(.+)$", line)
         if h2:
@@ -222,13 +232,15 @@ def split_research_items(text: str):
             h3_area = _heading_area(h3.group(1))
             continue
         if re.match(r"^[-*]\s*\[( |x|X)\]", line):
-            yield line, (h3_area or h2_area)
+            item, area = [line], (h3_area or h2_area)
+    if item:
+        yield "\n".join(item).rstrip(), area
 
 
 def migrate_research_file(src: Path, out_dir: Path, default_date: str) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     count = 0
-    for line, area in split_research_items(src.read_text()):
+    for line, area in split_research_items(src.read_text(encoding="utf-8")):
         item = parse_research_item(line, area=area)
         if not item.title:
             continue
@@ -275,7 +287,7 @@ def needs_migration(vault: Path) -> bool:
         if (docs / name).exists():
             return True
     rq = vault.joinpath(*_RESEARCH_QUEUE_REL)
-    if rq.exists() and _research_queue_has_items(rq.read_text()):
+    if rq.exists() and _research_queue_has_items(rq.read_text(encoding="utf-8")):
         return True
     return False
 
@@ -309,13 +321,39 @@ def _build_run_log(preserved_body: str) -> str:
     return RUN_LOG_HEADER + preserved_body.rstrip("\n") + "\n"
 
 
+def _originals(vault: Path) -> list[Path]:
+    """The single files a migration deletes or rewrites, those that exist."""
+    paths = [*(vault / "docs" / name for name in _WISHLIST_FILES), vault.joinpath(*_RESEARCH_QUEUE_REL)]
+    return [p for p in paths if p.exists()]
+
+
 def migrate_perfile(vault: Path, default_date: str | None = None) -> dict:
     """Idempotently migrate a vault's single-file Wishlist + Research Queue to per-file items.
 
     No-ops (and touches nothing) when the vault is already in per-file format.
+
+    Only bullets become items, so before anything is written each original is parked whole under
+    ``.scout-state/drift/``, where the doctor and ``scoutctl bootstrap drift`` name it: git has no copy of edits
+    that were never committed. A file that isn't UTF-8 stops the migration with a warning and changes nothing.
     """
-    if not needs_migration(vault):
+    try:
+        if not needs_migration(vault):
+            return {"migrated": False}
+        originals = {p.relative_to(vault).as_posix(): p.read_text(encoding="utf-8") for p in _originals(vault)}
+    except UnicodeDecodeError:
+        print(
+            "warning: the wishlist and research queue were not split into one file per item: one of them isn't saved "
+            "as UTF-8 text. Save docs/Wishlist*.md and knowledge-base/research-queue.md as UTF-8, then run "
+            "/scout-update again. Nothing in them was changed.",
+            file=sys.stderr,
+        )
         return {"migrated": False}
+    for rel, text in originals.items():
+        parked = vault_drift.park_vault_copy(vault, rel, text)
+        print(
+            f"split {rel} into one file per item; your original is kept at {parked.relative_to(vault).as_posix()}",
+            file=sys.stderr,
+        )
 
     # Configured-zone today for this vault (scout.config.today, #207).
     default_date = default_date or scout_config.today(vault).isoformat()
@@ -337,7 +375,7 @@ def migrate_perfile(vault: Path, default_date: str | None = None) -> dict:
     research_count = 0
     preserved_body: str | None = None
     if rq.exists():
-        original = rq.read_text()
+        original = rq.read_text(encoding="utf-8")
         preserved_body = _last_verified_body(original)
         research_count = migrate_research_file(rq, research_out, default_date)
 

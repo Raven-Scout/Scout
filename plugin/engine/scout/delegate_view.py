@@ -97,6 +97,11 @@ def is_mirror(folder: Path) -> bool:
     return isinstance(doc, dict) and doc.get("generator") == "scoutctl delegate sync"
 
 
+def is_view(folder: Path) -> bool:
+    """Whether ``folder`` is a finished view: Scout's own files, hard-linked only to the same delegate's other views."""
+    return folder.parent.parent.name == VIEWS_DIR and (folder / MARKER).is_file()
+
+
 def view_reader(vault: Path, reader: str) -> str | None:
     """The delegate whose view serves ``reader``'s reads of ``vault``, or None when it reads ``vault`` itself."""
     from scout.kb.privacy import load_policy
