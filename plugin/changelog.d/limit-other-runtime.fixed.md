@@ -1,1 +1,0 @@
-- A scheduled run skipped because of a Claude usage limit is tried again when that limit resets, also when another run used a local model or Codex in the meantime. Before, it could use up its two extra tries while the limit still held and never run.

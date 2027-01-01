@@ -458,6 +458,11 @@ All of Q1–Q8 were answered with the recommendation.
     verify`. Each runner takes the snapshot outside the sandbox just before claude starts
     and keeps it in a shell variable (never a file), then pipes it to `verify` right
     after claude exits, before any post-session step.
+  - A run cut off mid-session (killed, a power cut, a restart) never gets to its
+    `verify`. So `snapshot` also saves the start in the owner store, which no sandboxed run
+    can write, and `verify` removes it (`scout/sandbox/run_check.py`). The schedule tick,
+    or else the next run's `snapshot`, checks a run whose start is still there before
+    anything new is taken as a start. The next run's ledger row carries what was found.
   - The scope is every `hook_paths.protected_specs()` entry inside the vault's work tree
     and outside its git dir: the runner scripts, `.gitattributes`, `.gitmodules`,
     `.mcp.json`, `.claude/…`, the other agent dirs, the delegate state, and

@@ -13,7 +13,9 @@ expansion, or convention-aware ``[[wikilink]]`` resolution:
   ``MemorySlug``) for non-note link targets.
 - ``{"kind": "edge", "src", "dst", "type", "props"}`` — ontology edges with
   ``props.origin == "frontmatter"`` (inverses materialised by
-  :class:`~scout.kb.ontology.KnowledgeGraph`) and body wikilinks aggregated per
+  :class:`~scout.kb.ontology.KnowledgeGraph`), the relationships note properties
+  say (:mod:`scout.kb.note_properties`) with ``props.origin == "property"``, and
+  body wikilinks aggregated per
   ``(src, dst)`` as ``LINKS_TO`` (plus ``CITES`` when ``dst`` is under
   ``knowledge-base/sources/``) with ``props.origin == "body"``.
 
@@ -109,6 +111,10 @@ def _git_head_sha(vault: Path) -> str:
         return ""
 
 
+def _cypher_type(rel_type: str) -> str:
+    return _REL_TYPE_RE.sub("_", rel_type).strip("_").upper() or "RELATED_TO"
+
+
 def _pascal_label(entity_type: str) -> str:
     parts = [p.capitalize() for p in _REL_TYPE_RE.split(entity_type.strip()) if p]
     return "".join(parts) or "Untyped"
@@ -137,6 +143,7 @@ def build_property_graph(
             "entities": 0,
             "edges": 0,
             "ontology_edges": 0,
+            "property_edges": 0,
             "body_edges": 0,
             "buckets": {},
         }
@@ -226,6 +233,11 @@ def build_property_graph(
         node["_entity"] = dict(ent)
         entity_keys[ename] = rel_key
 
+    for rel, note in ont_graph.notes.items():
+        if rel in nodes:
+            nodes[rel]["props"]["note_type"] = note["type"]
+            nodes[rel]["props"]["status"] = note["status"]
+
     def placeholder(label: str, target: str) -> str:
         pkey = f"{label.lower()}:{target}"
         if pkey not in nodes:
@@ -251,17 +263,33 @@ def build_property_graph(
             continue
         resolved_src = src_key if src_key is not None else placeholder("Unresolved", src_name)
         resolved_dst = dst_key if dst_key is not None else placeholder("Unresolved", dst_name)
-        cypher_type = _REL_TYPE_RE.sub("_", rel_type).strip("_").upper() or "RELATED_TO"
         edges.append(
             {
                 "kind": "edge",
                 "src": resolved_src,
                 "dst": resolved_dst,
-                "type": cypher_type,
+                "type": _cypher_type(rel_type),
                 "props": {"origin": "frontmatter", "ontology_type": rel_type},
             }
         )
         ont_edge_count += 1
+
+    # Relationships from note properties: both ends are entities or notes of this reader's graph
+    property_edge_count = 0
+    for r in ont_graph.note_relationships:
+        ends = [entity_keys.get(r[end], r[end]) for end in ("source", "target")]
+        if any(end not in nodes for end in ends):
+            continue
+        edges.append(
+            {
+                "kind": "edge",
+                "src": ends[0],
+                "dst": ends[1],
+                "type": _cypher_type(r["type"]),
+                "props": {"origin": "property", "ontology_type": r["type"]},
+            }
+        )
+        property_edge_count += 1
 
     # Body wikilink edges
     buckets: Counter[str] = Counter()
@@ -345,6 +373,7 @@ def build_property_graph(
         "entities": len(entity_keys),
         "edges": len(edges),
         "ontology_edges": ont_edge_count,
+        "property_edges": property_edge_count,
         "body_edges": body_edge_count,
         "buckets": dict(buckets),
     }

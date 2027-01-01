@@ -502,6 +502,29 @@ def cli_protection_status(
     typer.echo(json.dumps(data, indent=2) if as_json else run_protection.format_text(data))
 
 
+@protection_app.command("writes")
+def cli_protection_writes(
+    vault: str | None = typer.Option(None, "--vault", help="The vault (default: SCOUT_DATA_DIR / cwd)."),
+    days: int = typer.Option(7, "--days", min=1, max=365, help="How far back to look."),
+    everything: bool = typer.Option(False, "--all", help="List also the writes a block would let through."),
+    as_json: bool = typer.Option(False, "--json", help="Print every write as JSON."),
+) -> None:
+    """What scheduled runs tried to write to other people through a connector, and what a block would stop.
+
+    Read-only, and nothing is blocked: the outbound gate notes each write without its text in
+    .scout-logs/outbound-writes.jsonl. Shell commands such as gh aren't in it.
+    """
+    import json
+
+    from scout import outbound_log, paths
+
+    writes = outbound_log.read(paths.data_dir(vault), days=days)
+    if as_json:
+        typer.echo(json.dumps(outbound_log.report(writes, days=days), indent=2))
+    else:
+        typer.echo(outbound_log.render(writes, days=days, everything=everything))
+
+
 @sandbox_app.command("snapshot")
 def cli_sandbox_snapshot(
     vault: str | None = typer.Option(None, "--vault", help="The run's vault (default: SCOUT_DATA_DIR / cwd)."),
@@ -510,23 +533,24 @@ def cli_sandbox_snapshot(
 
     The runners call it outside the sandbox before claude starts and keep the output in memory, then pipe it to
     `scoutctl sandbox verify` after claude exits. Exit 12 (and nothing on stdout) when it can't be taken.
+    A runner's snapshot is also saved where no run can write, for a run that is cut off before its verify: the next
+    snapshot (or the schedule tick) checks that run first, and says on stderr what it found.
     """
     import os
 
     from scout import paths
-    from scout.changes import run_commits
-    from scout.sandbox import integrity, launch, linux_names
+    from scout.sandbox import integrity, launch, linux_names, run_check
 
     data_dir = paths.data_dir(vault)
     if launch.runs_get_linux_view(os.environ):
         linux_names.start(data_dir, os.environ)
     try:
-        snap = integrity.snapshot(data_dir)
-        # What the changes map's run-commit ledger needs (scout.changes.run_commits): when, and every ref.
-        snap["changes"] = run_commits.snapshot_extra(data_dir)
+        snap, said = run_check.open_run(data_dir)
     except integrity.IntegrityError as e:
         typer.echo(f"[scout:integrity] couldn't take the start snapshot: {e}", err=True)
         raise typer.Exit(integrity.STATUS_EXIT["error"]) from None
+    for line in said:
+        typer.echo(line, err=True)
     typer.echo(integrity.dumps(snap))
 
 
@@ -542,55 +566,26 @@ def cli_sandbox_verify(
     holds a change (reported, not rewritten), 12 the check couldn't run. Paths go to stdout, never file content.
     After a run in the Linux view, a `.claude/`, `.mcp.json` or repository it left in a note folder is moved out too
     (exit 10).
+    What the check of an earlier, cut-off run found is reported here too, and the worse of the two is the exit code.
     """
     import os
     import sys
 
     from scout import paths
-    from scout.sandbox import integrity, launch, linux_names
+    from scout.sandbox import integrity, launch, linux_names, run_check
 
     data_dir = paths.data_dir(vault)
+    owed = "clean"
     try:
         start = integrity.loads(sys.stdin.read())
     except integrity.IntegrityError as e:
         result = integrity.Result("error", reason=str(e))
     else:
-        from scout.changes import run_commits
-
-        # A brokered run's commits were recorded by its broker, exactly; a broker-less run's are worked out from git
-        # (best effort, not sound: scout.changes.run_commits), before the check makes its restore commits, so those
-        # are never counted as the run's.
-        state = run_commits.broker_state(data_dir, start)
-        if state == "on":
-            recorded: run_commits.Recorded | None = run_commits.Recorded(0, 0, brokered=True)
-        else:
-            why = "broker-gap" if state == "gap" else "no-broker"
-            recorded = run_commits.record(data_dir, start, label=label, why=why)
-        result = integrity.verify(data_dir, start, label=label)
-        if recorded is None:
-            # The changes map would judge this run's commits by their subjects, which the run chose. Run health shows
-            # it as a check that couldn't run, unless the integrity check found worse.
-            missed = "this run's commits couldn't be recorded for the changes map"
-            if result.status == "clean":
-                result = integrity.Result("error", reason=f"protected files unchanged, but {missed}")
-            else:
-                typer.echo(f"integrity check: {missed}")
-        elif recorded.brokered:
-            typer.echo("changes map: this run's commits were recorded by its commit broker")
-        else:
-            made = count(recorded.commits, "commit")
-            extra = f", and {count(recorded.windows, 'window')} too big to list" if recorded.windows else ""
-            if state == "gap":
-                cause = (
-                    "the commit broker was on but couldn't name every commit it made (usually an old "
-                    "scripts/git-safe-commit.sh: run /scout-update)"
-                )
-            else:
-                cause = "no commit broker"
-            typer.echo(
-                f"changes map: {cause}, so {made} this run made {agree(recorded.commits, 'was', 'were')} "
-                f"worked out from git (best effort){extra}"
-            )
+        result, said, again, recorded = run_check.check(data_dir, start, label=label)
+        # What the checks of runs cut off before this one found: they wrote no row, so this run's says it.
+        owed, earlier = run_check.close_run(data_dir, start, again=again, recorded=recorded)
+        for line in [*earlier, *said]:
+            typer.echo(line)
     if launch.runs_get_linux_view(os.environ):
         try:
             result.add_names([moved.line() for moved in linux_names.after_run(data_dir, os.environ)])
@@ -600,7 +595,7 @@ def cli_sandbox_verify(
                 result = integrity.Result("error", reason="the note folders couldn't be checked")
     for line in result.lines():
         typer.echo(line)
-    raise typer.Exit(result.exit_code)
+    raise typer.Exit(integrity.STATUS_EXIT[run_check.worse(result.status, owed)])
 
 
 @sandbox_app.command("replay")
@@ -3407,6 +3402,12 @@ def kb_via(
           people linked to both projects (--and intersects two chains)
       kb via "Project A" dependency_of,blocks+ --max-depth 4 --status open
           everything a slip of Project A reaches through dependencies, with hop counts
+      kb via "Person A" attends:meeting --and "Person B" attends:meeting
+          meeting notes that list both people in their participants
+
+    A note that isn't an entity counts too, by its properties (participants, attendees, project, parent,
+    related): :meeting is a note's kind, and :note is any such note. A kind that is also an entity type,
+    such as event, counts only as :note. any without a type returns entities only.
 
     --exclude-hubs[=N] never passes through or returns a non-project entity linked to more than N open
     projects (default: a quarter of them, at least 4), such as the vault's owner, and lists what it left out.

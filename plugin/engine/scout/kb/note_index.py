@@ -89,7 +89,7 @@ BUSY_TIMEOUT_MS = 1500
 # A note modified this recently is re-read on the next call too (as the privacy index does).
 RACY_WINDOW_NS = 2_000_000_000
 # Bump when what a graph snapshot holds, or how load() builds it, changes without an engine release.
-GRAPH_FORMAT = 2  # 2: the parsed schema is stored too
+GRAPH_FORMAT = 3  # 2: the parsed schema is stored too; 3: notes and note_relationships
 # Stat key stored for a note read inside the racy window: it never matches, so the note is read again.
 _UNSETTLED = (-1, -1, -1, -1)
 # SQLite's default limit on bound parameters is 999 in older builds.
@@ -609,6 +609,8 @@ def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> Knowl
         raise ValueError("malformed graph snapshot")
     graph.entities = entities
     graph.relationships = doc["relationships"]
+    graph.notes = doc["notes"]
+    graph.note_relationships = doc["note_relationships"]
     graph.parse_errors = doc["parse_errors"]
     graph.bad_relationships = doc["bad_relationships"]
     graph._build_indexes()
@@ -617,19 +619,24 @@ def _restore(data: str, vault: Path, reader: str, kb: str, schema: str) -> Knowl
 
 def save_graph_snapshot(vault: Path, store: Any, graph: KnowledgeGraph) -> None:
     """Store ``graph`` (just loaded) under ``store``'s fingerprint; a graph with no exact JSON form isn't stored."""
-    from scout.kb.read import _dec, _enc, _NotJSON
+    from scout.kb.read import MAX_ENCODED, _dec, _enc, _NotJSON
 
     if store is None:
         return
     (fingerprint,) = store
     try:
-        entities, parsed_schema = _enc(graph.entities), _enc(graph.schema)
+        for entity in graph.entities.values():
+            _enc(entity, left=[MAX_ENCODED])  # one note at a time: a total would grow with the vault
+        entities = _enc(graph.entities)
+        parsed_schema = _enc(graph.schema)
         if _dec(entities) != graph.entities or _dec(parsed_schema) != graph.schema:
             return
         data = json.dumps(
             {
                 "entities": entities,
                 "relationships": graph.relationships,
+                "notes": graph.notes,
+                "note_relationships": graph.note_relationships,
                 "parse_errors": graph.parse_errors,
                 "bad_relationships": graph.bad_relationships,
                 "schema": parsed_schema,  # its bytes are in the fingerprint

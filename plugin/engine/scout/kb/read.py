@@ -101,6 +101,7 @@ from scout.kb import hosted, note_index, timing
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
+from scout.kb.note_properties import is_record
 from scout.kb.ontology import PARSE_ERROR_KEY, KnowledgeGraph, find_vault, parse_lookup_types
 from scout.kb.privacy import (
     CEILING_LEVELS,
@@ -133,10 +134,11 @@ from scout.kb.search_prefilter import may_match, required_literals
 from scout.plural import count
 
 INDEX_FILENAME = "privacy-index.json"
+# 7: "fm" holds a note record for a note that isn't an entity;
 # 6: facts carry accepted; 5: facts carry delegate_source/promoted/delegate_scope/delegate_author (#550 V4b2);
 # 4: shared_source (#550);
 # 3: entries may carry the graph's parsed frontmatter ("fm")
-INDEX_VERSION = 6
+INDEX_VERSION = 7
 SEARCH_BATCH = 500
 # What one `kb search` prints unless the caller asks for more (0 lifts a cap): a
 # reader with a context window gets a result it can hold, and is told the rest.
@@ -471,8 +473,9 @@ def _why_cold(path: Path) -> str:
 # ``KnowledgeGraph``'s per-process cache is always cold there, and pure-Python
 # ``SafeLoader`` on every entity would miss the §10 budget. Their graph keeps
 # its parse in the privacy index instead, next to the file's facts and label
-# under the same stat key: ``"fm"`` is the entity's frontmatter mapping (null
-# for a file that isn't an entity) in a lossless JSON form. Only what
+# under the same stat key: ``"fm"`` is the entity's frontmatter mapping, or the
+# record kept of a note that isn't one (scout.kb.note_properties; null for a file
+# with no frontmatter mapping), in a lossless JSON form. Only what
 # ``SafeLoader`` gives is stored, so a warm graph is exactly the cold one.
 
 _TAG = "\x00"  # a JSON object holding this key is an encoded non-JSON value
@@ -482,13 +485,21 @@ class _NotJSON(Exception):
     pass
 
 
-def _enc(v: Any, _path: frozenset[int] = frozenset()) -> Any:
+MAX_ENCODED = 20_000  # values one note's stored parse may hold: a few hundred bytes of aliases can stand for billions
+
+
+def _enc(v: Any, _path: frozenset[int] = frozenset(), *, left: list[int] | None = None) -> Any:
     """``v`` (what ``yaml.safe_load`` yields) as JSON; ``_NotJSON`` when it has no exact form.
 
     A cyclic alias (``x: &r [*r]``, which ``SafeLoader`` accepts) has none:
     ``_path`` holds the containers being encoded, and meeting one again raises.
-    A shared anchor that isn't a cycle is encoded once per use.
+    A shared anchor that isn't a cycle is encoded once per use. ``left``: how many
+    values it may hold, each use counted; one more is ``_NotJSON`` too.
     """
+    if left is not None:
+        left[0] -= 1
+        if left[0] < 0:
+            raise _NotJSON
     t = type(v)
     if v is None or t in (bool, int, str):
         return v
@@ -508,12 +519,12 @@ def _enc(v: Any, _path: frozenset[int] = frozenset()) -> Any:
         raise _NotJSON  # a cycle
     inner = _path | {id(v)}
     if t is list:
-        return [_enc(x, inner) for x in v]
+        return [_enc(x, inner, left=left) for x in v]
     if t is dict:
         if _TAG not in v and all(type(k) is str for k in v):
-            return {k: _enc(x, inner) for k, x in v.items()}
-        return {_TAG: "map", "v": [[_enc(k, inner), _enc(x, inner)] for k, x in v.items()]}
-    return {_TAG: "set" if t is set else "tuple", "v": [_enc(x, inner) for x in v]}
+            return {k: _enc(x, inner, left=left) for k, x in v.items()}
+        return {_TAG: "map", "v": [[_enc(k, inner, left=left), _enc(x, inner, left=left)] for k, x in v.items()]}
+    return {_TAG: "set" if t is set else "tuple", "v": [_enc(x, inner, left=left) for x in v]}
 
 
 def _dec(v: Any) -> Any:
@@ -580,7 +591,7 @@ class IndexStore:
             frontmatter = _dec(entry["fm"])
         except (ValueError, TypeError, KeyError):
             return None
-        if frontmatter is not None and not _is_entity(frontmatter):
+        if frontmatter is not None and not _is_entity(frontmatter) and not is_record(frontmatter):
             return None
         if frontmatter is None and facts.state == "unparseable":
             # The graph's own parse error ("err", None when the full block parses).
@@ -609,14 +620,14 @@ class IndexStore:
         }
         if under_from_agents(rel):
             new["fm"] = None  # get() never answers for one, so its names and a quoted parse error stay out
-        elif not _is_entity(frontmatter):
+        elif not _is_entity(frontmatter) and not is_record(frontmatter):
             new["fm"] = None
             if facts.state == "unparseable":
                 error = frontmatter.get(PARSE_ERROR_KEY) if isinstance(frontmatter, dict) else None
                 new["err"] = None if error is None else str(error)
         else:
             try:
-                encoded = _enc(frontmatter)
+                encoded = _enc(frontmatter, left=[MAX_ENCODED])
                 if _dec(encoded) == frontmatter:  # lossless, or not stored
                     new["fm"] = encoded
             except (_NotJSON, RecursionError, ValueError, TypeError, KeyError):
@@ -2086,8 +2097,17 @@ def cmd_stats(graph: KnowledgeGraph) -> Output:
         t = e.get("type", "unknown")
         by_type[t] = by_type.get(t, 0) + 1
     lines = [f"Entities: {len(graph.entities)}", f"Relationships: {len(graph.relationships)}"]
-    lines += [f"  {t}: {count}" for t, count in sorted(by_type.items())]
-    data = {"entities": len(graph.entities), "relationships": len(graph.relationships), "by_type": by_type}
+    lines += [f"  {t}: {n}" for t, n in sorted(by_type.items())]
+    notes, links = len(graph.notes), len(graph.note_relationships)
+    if links:  # else the lines stay what the vault's old parser.py printed
+        lines.append(f"From note properties: {count(notes, 'note')}, {count(links, 'relationship')}")
+    data = {
+        "entities": len(graph.entities),
+        "relationships": len(graph.relationships),
+        "by_type": by_type,
+        "notes": notes,
+        "note_relationships": links,
+    }
     return Output(data=data, lines=lines)
 
 

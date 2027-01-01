@@ -126,6 +126,7 @@ BUDGET_SKIP = "skipped_budget"
 REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
+CLAUDE_RUNTIME = "claude-code"  # budget_check.DEFAULT_RUNTIME, a run that names no agent runtime
 _DEFAULT_BUDGET_BACKOFF = _dt.timedelta(minutes=int_default("budget.failure_backoff_minutes"))
 
 # A fire whose run left no ledger row at all (#919): the runner was killed, or the Mac went down, before
@@ -484,7 +485,11 @@ class Reoffer:
 
 
 def _clears_at(
-    row: OutcomeRow, before: list[OutcomeRow], *, budget_backoff: Callable[[], _dt.timedelta]
+    row: OutcomeRow,
+    before: list[OutcomeRow],
+    *,
+    budget_backoff: Callable[[], _dt.timedelta],
+    runtime: Callable[[], str] = lambda: CLAUDE_RUNTIME,
 ) -> _dt.datetime | None:
     """When the run ``row`` ended may be tried again, or None when it may not: it started a session,
     or only a person can unblock it. ``before`` is the ledger's rows ahead of ``row``.
@@ -492,7 +497,8 @@ def _clears_at(
     A budget skip waits out what held it, as the budget check does: a usage limit until the reset
     the ledger names (``health.usage_pause``; twice the backoff when it names none), a rate limit
     with no reset for twice the backoff, a recent failure for the backoff. A cost cap, a token cap
-    or no reason (an older runner) is final.
+    or no reason (an older runner) is final. The limit is the one on the slot's agent runtime:
+    ``runtime`` names it when the row doesn't (the budget check runs before the runner resolves it).
     """
     if row.resumed:
         return None
@@ -504,16 +510,10 @@ def _clears_at(
     clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":
         from scout.health import usage_pause
-        from scout.scripts.budget_check import DEFAULT_RUNTIME
 
-        # Per runtime, as the budget check reads it: another runtime's run says nothing about this limit. A budget
-        # skip doesn't name its runtime, so with two limits in force the first to lift counts.
-        by_runtime: dict[str, list[OutcomeRow]] = {}
-        for r in before:
-            by_runtime.setdefault(r.agent_runtime or DEFAULT_RUNTIME, []).append(r)
-        pauses = [p for rows in by_runtime.values() if (p := usage_pause(rows, now=row.finished_at)) is not None]
-        if pauses:
-            clears = min(p.lifts for p in pauses)
+        pause = usage_pause(before, now=row.finished_at, runtime=row.agent_runtime or runtime())
+        if pause is not None:
+            clears = pause.lifts
     return max(clears, row.finished_at + REOFFER_GAP)
 
 
@@ -669,6 +669,7 @@ def _next_attempt(
     fired: _dt.datetime,
     now: _dt.datetime,
     budget_backoff: Callable[[], _dt.timedelta] = lambda: _DEFAULT_BUDGET_BACKOFF,
+    runtime: Callable[[], str] = lambda: CLAUDE_RUNTIME,
     queued_slots: Callable[[], frozenset[str]] = frozenset,
     killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
     killed_again: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
@@ -740,7 +741,7 @@ def _next_attempt(
         if mine:
             return Reoffer(None, "its run lost its wait for the lock and is queued: the run queue starts it again")
         return unended(f"fired at {_clock(fired, now)}; its run has not ended yet", 0)
-    clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff) for i, r in attempts]
+    clears = [_clears_at(r, rows[:i], budget_backoff=budget_backoff, runtime=runtime) for i, r in attempts]
     for (_, r), at in zip(attempts, clears, strict=True):
         if at is None:
             return Reoffer(None, f"a run for this target ended {_ended_as(r)} at {_clock(r.finished_at, now)}")
@@ -768,6 +769,7 @@ def _compute_due_slots(
     *,
     outcomes: Callable[[], Iterable[OutcomeRow]] | None = None,
     budget_backoff: Callable[[], _dt.timedelta] | None = None,
+    slot_runtime: Callable[[str], str] | None = None,
     notes: dict[str, str] | None = None,
     queued_slots: Callable[[], frozenset[str]] | None = None,
     run_events: Callable[[], list[dict[str, Any]]] | None = None,
@@ -787,6 +789,9 @@ def _compute_due_slots(
     ``REOFFER_MAX`` with its rows (``_slot_spawns``). The events are read once, and only when a fired slot needs
     them.
 
+    ``slot_runtime`` names the agent runtime a slot's run uses, whose usage limit a budget skip waits out; without
+    it, Claude Code's.
+
     With ``notes``, each slot that is not a candidate gets the reason why, for ``--explain``.
     """
     candidates: list[SlotCandidate] = []
@@ -798,6 +803,9 @@ def _compute_due_slots(
         if backoff is None:
             backoff = budget_backoff() if budget_backoff is not None else _DEFAULT_BUDGET_BACKOFF
         return backoff
+
+    def runtime_of(key: str) -> Callable[[], str]:
+        return lambda: slot_runtime(key) if slot_runtime is not None else CLAUDE_RUNTIME
 
     def note(key: str, why: str) -> None:
         if notes is not None:
@@ -867,6 +875,7 @@ def _compute_due_slots(
                 fired=prev_fire,
                 now=now,
                 budget_backoff=read_backoff,
+                runtime=runtime_of(key),
                 queued_slots=read_queued,
                 killed=killed_for(key, target, prev_fire),
                 killed_again=killed_for(key, target, None),
@@ -888,6 +897,18 @@ def _compute_due_slots(
                 continue
         candidates.append(SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire))
     return candidates
+
+
+def _slot_runtime(vault: Path, slot: str) -> str:
+    """The agent runtime the run of ``slot`` will use, as the budget check reads it (``budget_check.slot_runtime``):
+    Claude Code when it can't be told."""
+    try:
+        from scout.scripts.budget_check import slot_runtime
+
+        return slot_runtime(vault, slot)
+    except Exception as exc:  # noqa: BLE001 - a setting the tick can't read must not stop the schedule
+        print(f"scout: schedule tick: agent runtime not read: {type(exc).__name__}", file=sys.stderr)
+        return CLAUDE_RUNTIME
 
 
 def _budget_backoff(vault: Path) -> _dt.timedelta:
@@ -1430,6 +1451,8 @@ def _spawn_runner(
     Raises ``ConfigError`` if ``slot.runtime == SlotRuntime.REMOTE`` — remote
     routine integration is reserved for a future plan and cannot be
     dispatched until that work lands.
+
+    Raises ``UnrecordedSpawn``, starting nothing, when the usage tracker can't be written.
     """
     if slot.runtime == SlotRuntime.REMOTE:
         raise ConfigError(
@@ -1438,6 +1461,7 @@ def _spawn_runner(
             f"Edit ~/Scout/.scout-state/schedule.yaml and set runtime: local, "
             f"or delete the slot."
         )
+    _check_fire_can_be_recorded(vault, slot_key)
     return _spawn(
         vault,
         slot.runner,
@@ -1447,6 +1471,41 @@ def _spawn_runner(
         run_id=run_id,
         recorded_spawn=recorded_spawn,
     )
+
+
+def _check_fire_can_be_recorded(vault: Path, slot_key: str) -> None:
+    """Raise ``UnrecordedSpawn`` when the usage tracker can't be opened to append (it belongs to another user after a
+    ``sudo``, it was restored read-only). The slot's fire would be recorded nowhere, so every tick of its missed window
+    would start it again, and the budget check could not see what any of those runs cost."""
+    log_dir = paths.logs_dir(vault)
+    tracker = log_dir / TRACKER_FILENAME
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        safe_write.open_append(tracker, on_unsafe=_on_unsafe(log_dir)).close()
+    except OSError as exc:
+        raise UnrecordedSpawn(
+            f"slot {slot_key}: {TRACKER_FILENAME} can't be written ({type(exc).__name__}); not started"
+        ) from exc
+
+
+def _record_started(
+    state_dir: Path, tracker_path: Path, index: dict[str, _dt.datetime], slot_key: str, slot: Slot, now: _dt.datetime
+) -> None:
+    """Record the fire of a slot whose runner was just started, in the usage tracker and the last-fire cache.
+
+    The runner is already going, so a tracker that can't take the row (the disk filled up since
+    ``_check_fire_can_be_recorded``) must not end the tick: the cache, which stays valid while the tracker doesn't
+    change, and the ``slot.fired`` event still say that it started."""
+    try:
+        _record_fire(tracker_path, slot_key, slot, now)
+    except OSError as exc:
+        print(
+            f"schedule_tick: {slot_key} started, but {tracker_path.name} could not be written: {exc}", file=sys.stderr
+        )
+    # Keep the cache consistent with the row just appended; otherwise the next tick would see a tracker-mtime
+    # mismatch and pay for a full JSONL rescan.
+    index[slot_key] = now
+    _write_last_fire_cache(state_dir, index, tracker_path, tracker_path.parent / SESSION_TOKENS_FILENAME)
 
 
 def _spawn(
@@ -1716,6 +1775,26 @@ def _in_a_run() -> bool:
     from scout.kb.reader import is_scheduled
 
     return is_scheduled(os.environ)
+
+
+def _check_cut_off_run(*, vault: Path, log_dir: Path) -> None:
+    """Give a run that was cut off the integrity check it never got (:mod:`scout.sandbox.run_check`), before anything
+    is started. Outside a run only, as the other owner steps. Never raises."""
+    if _in_a_run():
+        return
+    try:
+        from scout.sandbox import run_check
+
+        found = run_check.settle(vault)
+        if found is not None:
+            _emit_event(log_dir, kind="run.integrity_checked", source="cli:schedule_tick", payload=found)
+    except Exception as exc:
+        _emit_event(
+            log_dir,
+            kind="run.integrity_check_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
 
 
 def _spawn_inbox_sync(vault: Path, log_dir: Path) -> int:
@@ -1989,6 +2068,8 @@ def _do_tick(
     started_at: float,
     gap: AsleepGap | None = None,
 ) -> Event:
+    # Before anything that may commit or start a run: what a cut-off run left in git.
+    _check_cut_off_run(vault=vault, log_dir=log_dir)
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
@@ -2007,6 +2088,7 @@ def _do_tick(
         now,
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
+        slot_runtime=lambda key: _slot_runtime(vault, key),
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
         busy=busy,
@@ -2089,17 +2171,7 @@ def _do_tick(
             collapsed = {k: d for k, d in collapsed.items() if d.action == "skip"}
             continue
         started_key = key
-        _record_fire(tracker_path, key, slot, now)
-        # Keep the last-fire cache consistent with the row we just
-        # appended; otherwise the next tick would see a tracker-mtime
-        # mismatch and pay for a full JSONL rescan.
-        last_fire[key] = now
-        _write_last_fire_cache(
-            state_dir,
-            last_fire,
-            tracker_path,
-            tracker_path.parent / SESSION_TOKENS_FILENAME,
-        )
+        _record_started(state_dir, tracker_path, last_fire, key, slot, now)
         _emit_event(
             log_dir,
             kind="slot.fired",
@@ -2381,18 +2453,11 @@ def fire_now(slot_key: str) -> Event:
                     "run_id": run_id,
                 },
             )
-        # Snapshot the index BEFORE _record_fire so we don't lose entries:
-        # _record_fire bumps the tracker mtime, which would otherwise force
+        # Snapshot the index BEFORE _record_started so we don't lose entries:
+        # its _record_fire bumps the tracker mtime, which would otherwise force
         # _load_last_fire_cache to return None on the next call.
         existing = _get_last_fire_index(state, tracker_path)
-        _record_fire(tracker_path, slot_key, slot, now)
-        existing[slot_key] = now
-        _write_last_fire_cache(
-            state,
-            existing,
-            tracker_path,
-            tracker_path.parent / SESSION_TOKENS_FILENAME,
-        )
+        _record_started(state, tracker_path, existing, slot_key, slot, now)
         return _emit_event(
             log_dir,
             kind="slot.fired",
@@ -2432,13 +2497,23 @@ def _starting_run(log_dir: Path, now: _dt.datetime) -> str | None:
     return run_state.starting_run(log_dir, now)
 
 
-def _usage_hold_until(vault: Path, now: _dt.datetime, *, caller: str = "run-once") -> _dt.datetime | None:
-    """When the Claude usage limit holding the runs lifts, or None when none does (or the ledger can't be read).
+def _limit_words(runtime: str) -> str:
+    """ "Claude usage limit", or "usage limit on Codex CLI" for another agent runtime's."""
+    from scout.health import limit_owner
+
+    owner = limit_owner(runtime)
+    return "Claude usage limit" if runtime == CLAUDE_RUNTIME else f"usage limit on {owner}"
+
+
+def _usage_hold_until(
+    vault: Path, now: _dt.datetime, *, caller: str = "run-once", runtime: str = CLAUDE_RUNTIME
+) -> _dt.datetime | None:
+    """When the usage limit holding the runs on ``runtime`` lifts, or None when none does (or the ledger can't be read).
     ``caller`` names the command in the line logged when the ledger can't be read."""
     try:
         from scout.health import read_outcomes, usage_pause
 
-        pause = usage_pause(read_outcomes(vault), now=now)
+        pause = usage_pause(read_outcomes(vault), now=now, runtime=runtime)
     except Exception as exc:  # noqa: BLE001 - a ledger that can't be read holds nothing; the runner checks again
         print(f"scout: {caller}: run ledger not read: {type(exc).__name__}", file=sys.stderr)
         return None
@@ -2458,7 +2533,8 @@ def run_once(kind: str) -> Event:
     It takes the tick lock, as ``fire_now`` does, and is refused, never queued, when the run couldn't start now:
     the tick lock is held, a live process holds the session lock (a run, or scoutctl work such as an upgrade), a
     runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet (``_starting_run``), or
-    a Claude usage limit holds the runs. Returns ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
+    a usage limit holds the runs on the agent runtime it would use. Returns
+    ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
     ``unknown_kind``, ``lock_held``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
     whose ``error`` says it in words. Neither is a ``slot.*`` event: health reads those as the schedule's.
     """
@@ -2487,12 +2563,12 @@ def run_once(kind: str) -> Event:
         if starting is not None:
             what = f"a {starting} run is" if starting else "another run is"
             return _run_once_refused(log_dir, kind, "run_starting", f"{what} starting; Scout runs one at a time")
-        lifts = _usage_hold_until(vault, now)
+        runtime = _slot_runtime(vault, run.mode)
+        lifts = _usage_hold_until(vault, now, runtime=runtime)
         if lifts is not None:
             until = lifts.astimezone(now.tzinfo).strftime("%H:%M %Z").strip()
-            return _run_once_refused(
-                log_dir, kind, "usage_limit", f"a Claude usage limit is holding Scout's runs until {until}"
-            )
+            what = f"a {_limit_words(runtime)} is holding Scout's runs"
+            return _run_once_refused(log_dir, kind, "usage_limit", f"{what} until {until}")
         run_id = run_ids.mint()
         try:
             pid = _spawn(vault, run.runner, run.mode, where=f"one-off {kind}", trigger="manual", run_id=run_id)
@@ -2545,6 +2621,7 @@ def explain() -> str:
         now,
         outcomes=lambda: _run_outcomes(vault),
         budget_backoff=lambda: _budget_backoff(vault),
+        slot_runtime=lambda key: _slot_runtime(vault, key),
         notes=notes,
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
@@ -2592,11 +2669,16 @@ def explain() -> str:
             f"Queued: a {entry.kind} run ({entry.mode}) that lost its wait for the lock, asked for at "
             f"{_clock(asked, now)}; it starts on a tick once no run is going, until {_clock(until, now)}."
         )
-    lifts = _usage_hold_until(vault, now, caller="schedule tick --explain")
-    if lifts is not None:
+    # Each runtime the schedule uses has limits of its own; with only one, its limit holds every run.
+    runtimes = sorted({_slot_runtime(vault, key) for key in schedule}, key=lambda r: (r != CLAUDE_RUNTIME, r))
+    for runtime in runtimes:
+        lifts = _usage_hold_until(vault, now, caller="schedule tick --explain", runtime=runtime)
+        if lifts is None:
+            continue
+        on = f" of {', '.join(k for k in schedule if _slot_runtime(vault, k) == runtime)}" if runtimes[1:] else ""
         lines.append(
-            f"A Claude usage limit holds runs until {_clock(lifts, now)}: a run started before then is skipped "
-            "(skipped_budget) and its slot offered again after it."
+            f"A {_limit_words(runtime)} holds runs{on} until {_clock(lifts, now)}: a run started before then is "
+            "skipped (skipped_budget) and its slot offered again after it."
         )
     return "\n".join(lines)
 

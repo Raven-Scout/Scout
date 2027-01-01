@@ -1,1 +1,0 @@
-- A mistake under `connectors:` in `scout-config.yaml` no longer stops every event trigger. Only the Slack trigger, which reads that setting, reports the problem; Telegram, GitHub and Scout's own triggers go on.

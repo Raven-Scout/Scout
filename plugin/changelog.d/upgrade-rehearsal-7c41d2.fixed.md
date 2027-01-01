@@ -1,5 +1,0 @@
-- A session lock left empty by a power cut or a full disk no longer stops every scheduled run and every upgrade for good: once it is five minutes old, the next run or upgrade clears it.
-- A run's result is no longer lost, and the run repeated, when the results file before it was cut short by a power cut.
-- An upgrade that splits an old single-file wishlist or research queue into one file per item keeps your original under `.scout-state/drift/`, says so, and moves indented notes along with their item. A file that isn't UTF-8 is left as it is instead of stopping the upgrade.
-- `scoutctl doctor` names a spending limit it can't read (such as `$20` or `7,50`), spells out the limit set in `scout-config.yaml`, and warns when that limit made Scout skip runs in the last week.
-- `claude_bin` in `scout-config.yaml` may start with `~/` or `$HOME/`.

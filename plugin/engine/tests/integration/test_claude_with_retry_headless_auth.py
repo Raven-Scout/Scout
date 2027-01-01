@@ -379,12 +379,13 @@ def test_without_an_engine_a_local_runs_401_raises_no_alert(tmp_path: Path, home
     assert not record.exists() and not (log.parent / ".auth-alert-sent").exists()
 
 
-def test_a_local_success_leaves_the_claude_alerts_marker(tmp_path: Path, home: Path) -> None:
+@pytest.mark.parametrize("runtime", [LOCAL, "codex", "gemini", "antigravity"])
+def test_another_runtimes_success_leaves_the_claude_alerts_marker(tmp_path: Path, home: Path, runtime: str) -> None:
     script, log, fake_bin, _ = _setup(tmp_path)
     marker = log.parent / ".auth-alert-sent"
     marker.write_text("1767225600\n", encoding="utf-8")
     claude, _ = _claude(tmp_path / "Scout")
-    assert _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=LOCAL).returncode == 0
+    assert _run(script, claude, log, fake_bin, SCOUT_AGENT_RUNTIME=runtime).returncode == 0
     assert marker.exists()
     assert _run(script, claude, log, fake_bin).returncode == 0
     assert not marker.exists()
