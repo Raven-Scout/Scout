@@ -46,6 +46,7 @@ jobs:
       - name: With Git for Windows
         run: python scripts/e2e/windows/native.py plugin
       - name: Without Git for Windows
+        if: ${{ !cancelled() }}
         run: |
           $git = "C:\Program Files\Git"
           Rename-Item $git "Git-away"

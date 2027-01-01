@@ -27,6 +27,8 @@ def main() -> int:
         return 1
     failed = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        # GitHub's %TEMP% is a short name (RUNNER~1), which Claude Code won't write to without asking.
+        tmp = str(Path(tmp).resolve())
         work = Path(tmp) / "work"
         work.mkdir()
         note = work / "note.txt"
@@ -40,7 +42,8 @@ def main() -> int:
                 for hook in entry["hooks"]:
                     hook.pop("onFailure", None)
             hooks.write_text(json.dumps(data), encoding="utf-8")
-        shell = "Bash" if shutil.which("bash") and os.name != "nt" else "PowerShell"
+        # Claude Code offers Bash wherever it finds one, and PowerShell on a Windows computer without Git for Windows.
+        shell = "PowerShell" if os.name == "nt" and shutil.which("git") is None else "Bash"
         calls = {
             "Read": {"file_path": str(note)},
             "Write": {"file_path": str(work / "new.txt"), "content": "x"},
@@ -63,10 +66,8 @@ def main() -> int:
                 failed = 1
                 continue
             blocked, text = model.results[0]
-            # The shell tool has no blocking entry of its own on PowerShell: only the control's Read and Write count.
-            wanted = expect_blocked and tool in ("Read", "Write")
-            verdict = "ok  " if blocked == wanted else "FAIL"
-            failed |= blocked != wanted
+            verdict = "ok  " if blocked == expect_blocked else "FAIL"
+            failed |= blocked != expect_blocked
             print(f"{verdict} {tool}: {'blocked' if blocked else 'went ahead'}: {text[:300]}")
     return failed
 
