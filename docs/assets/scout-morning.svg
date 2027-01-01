@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1010" height="470" viewBox="0 0 1010 470" role="img" aria-label="Nine messages came in from five tools. Scout leaves three items: send the gateway capacity numbers, decide the catalog quota, where two sources disagree, and send the vendor survey answers.">
+<!-- The README's picture: the sample morning on the website's first screen (docs/index.html). Keep the two in step.
+     Names and numbers are invented and match docs/demo/vault/. It plays once and stays; with reduced motion it is still. -->
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;fill:#41464b}
+.bg{fill:#f3f4f1}.card{fill:#fff;stroke:#cbd0c8}.rule{stroke:#dde0d9}.h{font-size:15px;font-weight:600;fill:#15171a}.b{font-weight:600;fill:#15171a}.m,.m .b{fill:#5d6369}.t{font-size:18px;font-weight:600;fill:#15171a}.r{fill:#b0302a}.y{fill:#8a5d00}.n{font-size:22px;font-weight:700;fill:#15171a}.w{stroke:#cbd0c8}
+@media (prefers-color-scheme:dark){text{fill:#c3c8c4}.bg{fill:#0f1112}.card{fill:#171a1c;stroke:#353a3f}.rule{stroke:#262a2e}.h,.b,.t,.n{fill:#eef0ec}.m,.m .b{fill:#979d9a}.r{fill:#f08a80}.y{fill:#e5b85a}.w{stroke:#353a3f}}
+@media (prefers-reduced-motion:no-preference){g.a{animation:i .45s ease-out both}@keyframes i{from{opacity:0;transform:translateY(6px)}}}
+</style>
+<rect class="bg" width="1010" height="470" rx="14"/>
+<text class="h" x="32" y="52">What came in</text>
+<g class="a" style="animation-delay:0.15s"><text class="m" x="32" y="92">Slack</text><text x="108" y="92"><tspan class="b">Priya</tspan><tspan dx="7">Still need the gateway numbers</tspan></text></g>
+<g class="a" style="animation-delay:0.31s"><text class="m" x="32" y="131">Linear</text><text x="108" y="131"><tspan class="b">OPS-312</tspan><tspan dx="7">Yours, due two days ago</tspan></text></g>
+<g class="a" style="animation-delay:0.47s"><text class="m" x="32" y="170">Calendar</text><text x="108" y="170"><tspan class="b">Platform sync</tspan><tspan dx="7">Today at 15:00</tspan></text></g>
+<g class="a" style="animation-delay:0.63s"><text class="m" x="32" y="209">Linear</text><text x="108" y="209"><tspan class="b">PROJ-1207</tspan><tspan dx="7">Quota: 500 per workspace</tspan></text></g>
+<g class="a" style="animation-delay:0.79s"><text class="m" x="32" y="248">Slack</text><text x="108" y="248"><tspan class="b">Sam</tspan><tspan dx="7">The limit we agreed was 1,000</tspan></text></g>
+<g class="a" style="animation-delay:0.95s"><text class="m" x="32" y="287">Gmail</text><text x="108" y="287"><tspan class="b">Billing vendor</tspan><tspan dx="7">Reminder: your feedback</tspan></text></g>
+<g class="a m" style="animation-delay:1.11s"><text class="m" x="32" y="326">GitHub</text><text x="108" y="326"><tspan class="b">Bot</tspan><tspan dx="7">Merged a dependency update</tspan></text></g>
+<g class="a m" style="animation-delay:1.27s"><text class="m" x="32" y="365">Slack</text><text x="108" y="365"><tspan class="b">#random</tspan><tspan dx="7">Lunch at 12:30, anyone?</tspan></text></g>
+<g class="a m" style="animation-delay:1.43s"><text class="m" x="32" y="404">Gmail</text><text x="108" y="404"><tspan class="b">Newsletter</tspan><tspan dx="7">This week in product</tspan></text></g>
+<rect class="card" x="478" y="22" width="506" height="426" rx="14"/><text class="h" x="504" y="52">What Scout leaves you</text><text class="m" x="958" y="52" text-anchor="end">08:14</text>
+<g class="a" style="animation-delay:1.9s"><path class="rule" d="M504 70H958"/><circle class="r" cx="509" cy="97" r="4.5"/><text class="t" x="526" y="103">Send the gateway capacity numbers</text><text x="526" y="127">Priya asked again this morning, for the 15:00 sync.</text><text class="m" x="526" y="149">From Slack, Linear and Calendar</text></g>
+<g class="a" style="animation-delay:2.4s"><path class="rule" d="M504 170H958"/><circle class="r" cx="509" cy="197" r="4.5"/><text class="t" x="526" y="203">Decide the catalog quota</text><text x="526" y="227">Priya can’t finish the launch plan, and your sources disagree.</text><text class="n" x="526" y="261">500</text><text x="526" y="282">says the ticket</text><path class="w" d="M656 242V284"/><text class="n" x="676" y="261">1,000</text><text x="676" y="282">says Sam in Slack</text></g>
+<g class="a" style="animation-delay:2.9s"><path class="rule" d="M504 304H958"/><circle class="y" cx="509" cy="331" r="4.5"/><text class="t" x="526" y="337">Send the vendor survey answers</text><text x="526" y="361">Two weeks past due. Still want this?</text></g>
+<g class="a" style="animation-delay:3.4s"><path class="rule" d="M504 388H958"/><text class="m" x="504" y="418">The other three messages didn’t need you.</text></g></svg>

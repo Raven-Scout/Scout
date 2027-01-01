@@ -7,13 +7,14 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | Topic | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | One-page setup and daily-use guide for people who don't code. |
+| [Going further](going-further.md) | The reference behind the README: schedule, other agents, research, tools and commands. |
 | [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
 | [MCP server](mcp-server.md) | Server setup and tools. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
 | [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
 | [Environment reference](reference/environment.md) | Configuration and environment variables. |
 | [Design and implementation history](superpowers/README.md) | Design notes, plans, and follow-ups. |
-| [Website](index.html) | Landing page, [styles](site.css), [scripts](site.js), [privacy policy](privacy.html) and [terms](terms.html). |
+| [Website](index.html) | Landing page ([home.css](home.css), [home.js](home.js)), [the long tour](how-it-works.html), shared [styles](site.css) and [scripts](site.js), [privacy policy](privacy.html) and [terms](terms.html). |
 | [Historical schedules design](schedules-design.md) | Original design for scheduling. |
 | [Historical schedules plan](schedules-plan.md) | Original implementation plan for scheduling. |
 
