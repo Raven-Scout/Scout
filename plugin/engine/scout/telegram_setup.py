@@ -322,7 +322,7 @@ def _write_reply_trigger(vault: Path) -> None:
     new = _dump_keeping_comments(text, data)
     with tempfile.TemporaryDirectory() as tmp:  # what Scout will read must load before it goes in
         trial = Path(tmp) / TRIGGERS_FILENAME
-        trial.write_text(new, encoding="utf-8")
+        safe_write.atomic_write_text(trial, new)
         load_triggers(trial)
     path.parent.mkdir(parents=True, exist_ok=True)
     safe_write.atomic_write_text(path, new)
