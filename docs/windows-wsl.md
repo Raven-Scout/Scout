@@ -3,9 +3,9 @@
 Scout has no Windows version. Its engine does run on Linux, and Windows can run Linux inside it: that is WSL 2 (Windows
 Subsystem for Linux). This page sets Scout up there.
 
-**Nobody has tried these steps on a Windows computer yet.** They come from the Linux install, which is tested, and
-from Microsoft's and Claude Code's own documentation. If something here is wrong,
-[tell us](https://github.com/Raven-Scout/Scout/issues).
+**Nobody has used this day to day on a Windows computer yet.** GitHub's Windows machines install Scout in WSL 2, and
+check that its schedule keeps going with every window closed and that the sandbox hides Windows from it. Signing in,
+sleep and restart are untested. If something here is wrong, [tell us](https://github.com/Raven-Scout/Scout/issues).
 
 ## What you get, and what you don't
 

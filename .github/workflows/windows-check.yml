@@ -107,3 +107,22 @@ jobs:
           $after = [int](wsl -d Scout --exec sh -c 'wc -l < ~/minutes')
           Write-Output "with the guide's keep-awake program: $($after - $before) of 6 minutes"
           if ($after - $before -lt 5) { exit 1 }
+      - name: The guide's wsl.conf closes the doors to Windows
+        run: |
+          # Kept in the Linux disk, since the drives go: with /mnt/c hidden, a program copied in must not start either.
+          wsl -d Scout --exec cp /mnt/c/Windows/System32/cmd.exe /home/alex/probe.exe
+          wsl -d Scout --exec chmod +x /home/alex/probe.exe
+          wsl -d Scout --exec /home/alex/probe.exe /c ver
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: it doesn't start before either, so this proves nothing"; exit 1 }
+          $conf = "[boot]\nsystemd=true\n[user]\ndefault=alex\n[interop]\nenabled=false\nappendWindowsPath=false\n[automount]\nenabled=false\n"
+          wsl -d Scout -u root --exec sh -c "printf '$conf' > /etc/wsl.conf"
+          wsl --shutdown
+          Start-Sleep 10
+          $failed = 0
+          wsl -d Scout --exec test -e /mnt/c/Windows
+          if ($LASTEXITCODE -eq 0) { Write-Output "FAIL: the Windows drive is still there"; $failed = 1 }
+          wsl -d Scout --exec /home/alex/probe.exe /c ver
+          if ($LASTEXITCODE -eq 0) { Write-Output "FAIL: a Windows program still starts"; $failed = 1 }
+          wsl -d Scout --exec systemctl is-active cron
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: cron doesn't run with these settings"; $failed = 1 }
+          exit $failed

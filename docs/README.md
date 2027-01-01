@@ -7,7 +7,7 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | Topic | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | One-page setup and daily-use guide for people who don't code. |
-| [Windows, through WSL 2](windows-wsl.md) | Setting Scout up in Windows' own Linux. Untried so far. |
+| [Windows, through WSL 2](windows-wsl.md) | Setting Scout up in Windows' own Linux. Not used day to day yet. |
 | [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
 | [MCP server](mcp-server.md) | Server setup and tools. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
