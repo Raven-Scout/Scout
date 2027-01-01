@@ -3233,6 +3233,12 @@ def kb_via(
           people linked to both projects (--and intersects two chains)
       kb via "Project A" dependency_of,blocks+ --max-depth 4 --status open
           everything a slip of Project A reaches through dependencies, with hop counts
+      kb via "Person A" attends:meeting --and "Person B" attends:meeting
+          meeting notes that list both people in their participants
+
+    A note that isn't an entity counts too, by its properties (participants, attendees, project, parent,
+    related): :meeting is a note's kind, and :note is any such note. A kind that is also an entity type,
+    such as event, counts only as :note. any without a type returns entities only.
 
     --exclude-hubs[=N] never passes through or returns a non-project entity linked to more than N open
     projects (default: a quarter of them, at least 4), such as the vault's owner, and lists what it left out.
