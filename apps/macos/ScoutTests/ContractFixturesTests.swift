@@ -21,7 +21,7 @@ struct ContractFixturesTests {
         "delegate-status.json", "doctor-run-health.json", "engagement.json", "inbox-review.json",
         "lab-list-detached.json", "lab-list.json", "lab-thread.json", "parser-corpus.json",
         "protection-status.json", "resolve-prompt.json", "run-ledger.json", "run-progress.alive",
-        "topic-board-files.json", "usage-summary.json",
+        "telemetry-status.json", "topic-board-files.json", "usage-summary.json",
     ]
 
     /// `plugin/engine/tests/fixtures/contract/` in the checkout this test was built from.

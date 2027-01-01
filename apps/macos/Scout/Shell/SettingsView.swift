@@ -179,6 +179,10 @@ struct SettingsView: View {
             }
         }
 
+        if !appState.engineGatesTabs {
+            section(label: "Usage count") { UsageCountPanel(service: appState.usageCount) }
+        }
+
         section(label: "Changes map") {
             SettingsCard {
                 ChangesMapSettingsSection(decisions: appState.changesDecisions)

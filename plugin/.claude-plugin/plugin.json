@@ -20,7 +20,8 @@
       "files.pythonhosted.org",
       "api.linear.app",
       "slack.com",
-      "api.telegram.org"
+      "api.telegram.org",
+      "us.i.posthog.com"
     ]
   },
   "keywords": [

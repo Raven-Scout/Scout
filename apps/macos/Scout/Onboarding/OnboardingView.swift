@@ -341,8 +341,12 @@ struct OnboardingView: View {
                 SettingsCard { ClaudeSignInPanel(service: model.claudeSignIn) }
             }
             .padding(.top, 8)
+            Observing(model.usageCount) {
+                if model.usageCount.offered { UsageCountPanel(service: model.usageCount).padding(.top, 8) }
+            }
         }
         .task { await model.pollSignIn() }
+        .task { await model.usageCount.refresh() }
     }
 
     @ViewBuilder private var firstBriefing: some View {

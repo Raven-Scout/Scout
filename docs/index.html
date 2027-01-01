@@ -88,7 +88,7 @@
         </div>
         <ul class="proof" aria-label="At a glance">
           <li><b>Free</b> and MIT licensed</li>
-          <li><b>No</b> Scout account or server, and no analytics in the app</li>
+          <li><b>No</b> Scout account or server, and nothing sent to us unless you opt in</li>
           <li><b>Runs</b> on your own Claude Code sign-in</li>
         </ul>
         <p class="fineprint">No separate API key. Needs a paid Claude plan. The app needs macOS 15.7 or later.</p>
@@ -638,7 +638,7 @@ On track for the December beta.
       </div>
       <div class="grid-2">
         <div class="layers">
-          <div class="layer"><span class="n">1</span><div><b>Local by default</b><span>Notes, logs and settings are files in <code>~/Scout</code> and its git history. There's no Scout account and no Scout server, and the app and engine send no analytics.</span></div></div>
+          <div class="layer"><span class="n">1</span><div><b>Local by default</b><span>Notes, logs and settings are files in <code>~/Scout</code> and its git history. There's no Scout account and no Scout server, and Scout sends us nothing unless you turn on a small weekly count.</span></div></div>
           <div class="layer"><span class="n">2</span><div><b>Your accounts, your tools</b><span>Runs use your own Claude Code sign-in and the tools you've connected. No separate API key, and no keys of yours ever pass through us.</span></div></div>
           <div class="layer"><span class="n">3</span><div><b>Private and local-only notes</b><span>Mark a note or folder private and it stays out of anything shared, and away from other agents unless you allow one. Local-only folders are left out of every copy and upload. Only an agent you have named as fully your own can read them, through your Mac.</span></div></div>
           <div class="layer"><span class="n">4</span><div><b>Checked on every commit</b><span>Before a change is saved to git, privacy checks look for private text in the wrong place. Scheduled runs get stricter rules than you do.</span></div></div>
@@ -718,7 +718,7 @@ On track for the December beta.
         <details>
           <summary>Does my data go to you?</summary>
           <div>
-            <p>No. There's nothing for it to go to: no Scout account or server, and the app and engine send no analytics. To do its work, Scout sends content from your tools to Claude under your own Claude account, and reads the tools you connect under your own sign-ins.</p>
+            <p>No. There's nothing for it to go to: no Scout account or server. The one thing you can choose to share is a weekly count that Scout is in use, a random ID and the version number, and it's off unless you turn it on. To do its work, Scout sends content from your tools to Claude under your own Claude account, and reads the tools you connect under your own sign-ins.</p>
             <p>Two things go out over the network on top of that: the Mac app checks GitHub for updates about once an hour while it's open, and, only if you turn on team sharing, the folders you choose upload to the place you link. This website counts page views anonymously, without cookies. Details are in the <a href="privacy.html">privacy policy</a>.</p>
           </div>
         </details>
