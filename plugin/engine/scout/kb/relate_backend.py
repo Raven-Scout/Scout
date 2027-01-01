@@ -41,6 +41,7 @@ import stat
 import tempfile
 import time
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +75,7 @@ from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
 RELATE_CACHE_DIR = ".scout-cache/relate"
 _CACHE_PARTS = tuple(RELATE_CACHE_DIR.split("/"))
-SNAPSHOT_SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 2  # 2: relationships from note properties
 LOAD_BATCH = 500
 MAX_CYPHER_HOPS = 500
 
@@ -667,7 +668,7 @@ class RelateBackend:
             "MATCH (n:Note) RETURN n.key AS key, n.name AS name, n.layer AS layer, n._label_json AS lj"
         )
         typed_rows = self._query_ro(
-            "MATCH (s:Note)-[r]->(t:Note) WHERE r.origin = 'frontmatter' "
+            "MATCH (s:Note)-[r]->(t:Note) WHERE r.origin IN ['frontmatter', 'property'] "
             "RETURN s.key AS src, t.key AS dst, r.ontology_type AS rtype"
         )
         link_rows = (
@@ -931,14 +932,24 @@ class RelateBackend:
 
 _CHAIN_EXPAND_CYPHER = (
     "MATCH (s)-[r]->(t) "
-    "WHERE r.origin = 'frontmatter' "
-    "  AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names)) "
+    "WHERE r.origin IN $origins "
+    "  AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names) "
+    "    OR (s.note_type IS NOT NULL AND s.key IN $names)) "
     "  AND ($rels IS NULL OR r.ontology_type IN $rels) "
-    "RETURN coalesce(s.name, s.target) AS source, r.ontology_type AS type, coalesce(t.name, t.target) AS target"
+    "RETURN CASE WHEN s.note_type IS NOT NULL THEN s.key ELSE coalesce(s.name, s.target) END AS source, "
+    "  r.ontology_type AS type, "
+    "  CASE WHEN t.note_type IS NOT NULL THEN t.key ELSE coalesce(t.name, t.target) END AS target"
 )
 _CHAIN_INFO_CYPHER = (
     "MATCH (e:Entity) WHERE e.name IN $names "
     "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj"
+)
+_CHAIN_NOTES_CYPHER = (
+    "MATCH (n:Note) WHERE n.note_type IS NOT NULL AND n.key IN $names "
+    "RETURN n.key AS name, n.note_type AS type, n.status AS status, n._label_json AS lj"
+)
+_CHAIN_REL_TYPES_CYPHER = (
+    "MATCH ()-[r]->() WHERE r.origin IN ['frontmatter', 'property'] RETURN DISTINCT r.ontology_type AS k"
 )
 _CHAIN_PROJECTS_CYPHER = (
     "MATCH (e:Entity) WHERE toLower(coalesce(e.entity_type, '')) = 'project' "
@@ -964,11 +975,17 @@ class _RelateChainGraph:
             )
         return out
 
-    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
+    def expand(
+        self, nodes: Collection[str], rels: frozenset[str] | None, *, declared: bool = False
+    ) -> dict[str, list[tuple[str, str]]]:
         out: dict[str, list[tuple[str, str]]] = {n: [] for n in nodes}
         if not self._reads or not nodes:
             return out
-        params = {"names": sorted(nodes), "rels": sorted(rels) if rels is not None else None}
+        params = {
+            "names": sorted(nodes),
+            "rels": sorted(rels) if rels is not None else None,
+            "origins": ["frontmatter"] if declared else ["frontmatter", "property"],
+        }
         for r in self._b._query_ro(_CHAIN_EXPAND_CYPHER, params):
             out.setdefault(str(r["source"]), []).append((str(r["type"]), str(r["target"])))
         return out
@@ -976,7 +993,10 @@ class _RelateChainGraph:
     def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
         if not self._reads or not names:
             return {}
-        return self._facts(self._b._query_ro(_CHAIN_INFO_CYPHER, {"names": sorted(names)}))
+        params = {"names": sorted(names)}
+        notes = self._facts(self._b._query_ro(_CHAIN_NOTES_CYPHER, params))
+        out = {n: replace(i, note=True) for n, i in notes.items()}
+        return out | self._facts(self._b._query_ro(_CHAIN_INFO_CYPHER, params))
 
     def projects(self) -> dict[str, NodeInfo]:
         if not self._reads:
@@ -984,4 +1004,4 @@ class _RelateChainGraph:
         return self._facts(self._b._query_ro(_CHAIN_PROJECTS_CYPHER))
 
     def rel_types(self) -> set[str]:
-        return set(self._b.stats()["by_rel_type"])
+        return {str(r["k"]) for r in self._b._query_ro(_CHAIN_REL_TYPES_CYPHER)} if self._reads else set()

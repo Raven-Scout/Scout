@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from scout import safe_write
 from scout.errors import ConfigError
 from scout.events import Event
 from scout.schedule import (
@@ -938,29 +939,50 @@ def test_a_killed_run_and_the_runs_after_it_share_the_cap(tmp_path, monkeypatch)
         assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 3
 
 
-def test_a_reoffer_the_tick_could_not_record_is_not_offered_again(tmp_path, monkeypatch):
-    """The re-offer's runner started, then recording its fire failed: the next ticks leave the slot alone (its
-    latest spawn is not the fire the index holds) instead of starting it on every tick until the window closes."""
-    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=60))
-    monkeypatch.setattr("scout.scripts.schedule_tick._pid_alive", lambda _pid: False)
+def test_a_start_the_tick_could_not_record_ends_no_tick_and_is_counted(tmp_path, monkeypatch, capsys):
+    """The runner started, then the disk filled up and recording its fire failed: the tick still ends, says it
+    started, and the slot is not started again on the next ticks."""
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=0))
     t0 = _FROZEN_NOW
-    fired = _tick_with_events_at(tmp_path, t0)
-    _killed_in_lock_wait(tmp_path, fired[0]["run_id"], t0 + timedelta(seconds=5))
-    with (
-        patch("scout.scripts.schedule_tick._record_fire", side_effect=OSError("disk full")),
-        pytest.raises(OSError, match="disk full"),
-    ):
-        _tick_with_events_at(tmp_path, t0 + timedelta(minutes=20))
-
-    def spawns() -> list[str]:
-        rows = map(json.loads, (tmp_path / ".scout-logs" / "run-events.jsonl").read_text().splitlines())
-        return [r["run_id"] for r in rows if r["step"] == "spawn" and r["event"] == "start"]
-
-    assert len(spawns()) == 2
-    _killed_in_lock_wait(tmp_path, spawns()[-1], t0 + timedelta(minutes=20, seconds=5))
-    for minutes in (35, 50, 120):
+    with patch("scout.scripts.schedule_tick._record_fire", side_effect=OSError("disk full")):
+        fired = _tick_with_events_at(tmp_path, t0)
+    assert [p["slot_key"] for p in fired] == ["smoke-slot"]
+    assert "smoke-slot started, but usage-tracker.jsonl could not be written: disk full" in capsys.readouterr().err
+    for minutes in (5, 60):
         assert len(_tick_with_events_at(tmp_path, t0 + timedelta(minutes=minutes))) == 1
-    assert len(spawns()) == 2
+
+
+@pytest.mark.parametrize("how", ["tick", "run now"])
+def test_no_run_starts_while_its_fire_cannot_be_recorded(tmp_path, monkeypatch, how):
+    """A usage tracker that belongs to root (after a sudo) or was restored read-only: a fire recorded nowhere was
+    started again by every tick of its window, and the budget check never saw the cost."""
+    from scout.scripts.schedule_tick import fire_now
+
+    _vault(tmp_path, monkeypatch, _slot_yaml("smoke-slot", "briefing", "08:00", 4, cooldown=0))
+    tracker = tmp_path / ".scout-logs" / "usage-tracker.jsonl"
+    real = safe_write.open_append
+
+    def refused(path, **kw):
+        if Path(path) == tracker:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, **kw)
+
+    with (
+        patch("scout.scripts.schedule_tick._now", return_value=_FROZEN_NOW),
+        patch("scout.scripts.schedule_tick._network_ready", return_value=True),
+        patch("scout.scripts.schedule_tick.subprocess.Popen") as popen,
+        patch("scout.safe_write.open_append", refused),
+    ):
+        if how == "tick":
+            assert tick_run().kind == "schedule.tick.completed"
+        else:
+            assert fire_now("smoke-slot").kind == "slot.fire_failed"
+        popen.assert_not_called()
+    (failed,) = _events(tmp_path, "slot.fire_failed")
+    assert failed["error"].startswith("UnrecordedSpawn: slot smoke-slot: usage-tracker.jsonl can't be written")
+    # The file can be written again: the slot starts, once.
+    assert len(_tick_with_events_at(tmp_path, _FROZEN_NOW + timedelta(minutes=5))) == 1
+    assert len(_tick_with_events_at(tmp_path, _FROZEN_NOW + timedelta(minutes=10))) == 1
 
 
 def test_a_reoffer_whose_spawn_cannot_be_written_is_not_started(tmp_path, monkeypatch):

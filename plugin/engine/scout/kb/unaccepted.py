@@ -126,8 +126,8 @@ def _declared_names(text: str) -> list[str]:
         fm = load_frontmatter_yaml("\n".join(block)) if block is not None else protective_fields(text, _NAMING)
     except yaml.YAMLError:
         fm = protective_fields(text, _NAMING)
-    if not isinstance(fm, dict):
-        return []
+    if not isinstance(fm, dict):  # it loads, but not as a map
+        fm = protective_fields(text, _NAMING)
     values = [fm.get(key) for key in _NAMING]
     flat = [v for value in values for v in (value if isinstance(value, list) else [value])]
     # A list or map is no name, and one built of aliases can be huge written out.

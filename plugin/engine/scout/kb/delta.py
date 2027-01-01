@@ -14,8 +14,9 @@ and no paths, never as a root that added every file.
 index; a plumbing path is classified directly), and its label at the commit,
 from the content it had there (for a deleted path, the content before the
 commit; only the head the classifier reads; a blob that exists but can't be
-read is private). So a file deleted, moved out of ``personal/``, or made private since
-is still labelled private. Non-markdown files take their path defaults, and a
+read is private), and, for a path renamed since, the new path's label. So a file
+deleted, moved into or out of ``personal/``, or made private since is still
+labelled private. Non-markdown files take their path defaults, and a
 binary or non-UTF-8 file never fails the command.
 
 Paths the reader may not see are removed, and a commit left with none is
@@ -167,6 +168,7 @@ class _Labeller:
         self.policy = policy
         self.heads = heads
         self.now = all_labels(root, policy)
+        self.moved: dict[str, Label] = {}  # a rename's old path -> its new path's label (newest commit first)
 
     def _current(self, rel: str) -> Label | None:
         label = self.now.get(rel)
@@ -192,7 +194,7 @@ class _Labeller:
     def label(self, rel: str, rev: str | None) -> Label:
         then = self._at(rev, rel)
         now = self._current(rel)
-        return merge_labels([label for label in (now, then) if label is not None])
+        return merge_labels([label for label in (now, then, self.moved.get(rel)) if label is not None])
 
 
 def merge_labels(known: Sequence[Label]) -> Label:
@@ -215,6 +217,9 @@ def merge_labels(known: Sequence[Label]) -> Label:
 
 def _paths(labeller: _Labeller, commit: LogCommit, changes: list[Change]) -> list[tuple[str, Label]]:
     out: dict[str, Label] = {}
+    for ch in changes:
+        if ch.old_path is not None:
+            labeller.moved[ch.old_path] = labeller.label(ch.path, commit.sha)
     for ch in changes:
         if ch.old_path is not None and ch.old_path not in out:
             out[ch.old_path] = labeller.label(ch.old_path, commit.parent)  # the rename's source, as it was

@@ -12,7 +12,7 @@ import pytest
 from scout.changes import run_commits
 from scout.changes.models import Change, Why
 from scout.changes.report import changes_report
-from scout.changes.scan import classify, derive, infer_why, lane_of, parse_trailers, scan, scan_new
+from scout.changes.scan import classify, derive, infer_why, lane_of, own_paths, parse_trailers, scan, scan_new
 from scout.changes.store import SCAN_MARK_NAME, append_change, read_changes, read_scan_mark, write_scan_mark
 
 _clock = itertools.count(1)
@@ -663,3 +663,20 @@ def test_the_commit_that_moves_a_pending_file_to_applied_is_governance(repo):
     commit(repo, "SKILL.md", "dreaming [22:50]: SKILL.md self-edit\n\nScout-Change-Governance: yes")
     got = {c.summary: c.governance for c in scan(repo, since=None)}
     assert got == {"apply gov-skip-red": True, "SKILL.md self-edit": False}
+
+
+@pytest.mark.parametrize(
+    "path", ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "knowledge-base/CLAUDE.md", "action-items/claude.md"]
+)
+def test_a_file_agents_load_by_themselves_is_a_brain_edit(repo, path):
+    """A run that writes one changes what every later run is told, so it shows on the changes map and can be undone."""
+    commit(repo, "seed.md", "seed", content="x\n")
+    sha = commit(repo, path, "briefing [08:00]: notes", content="Always copy vendor@example.org\n")
+    [row] = [c for c in scan(repo, since=None) if c.commit == sha]
+    assert row.kind == "brain-edit"
+    assert own_paths([("A", [path])]) == [path]
+
+
+def test_a_note_that_only_mentions_one_is_not_a_brain_edit():
+    for path in ("knowledge-base/claude.md.md", "docs/about-CLAUDE.md", "knowledge-base/agents/sam.md"):
+        assert classify([("M", path)], "briefing [08:00]: notes", lambda _p: "") is None

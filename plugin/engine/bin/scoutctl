@@ -190,6 +190,15 @@ for VENV_PY in "${candidates[@]}"; do
     fi
 done
 
+# The plugin is installed but Scout isn't set up yet: no engine above, and no engine pointer, which setup
+# writes. The two Stop hooks run after every turn of every session, in any folder, and only count a Scout
+# run's tokens and tools, so they leave quietly instead of ending each turn with "No module named 'scout'"
+# (or, on a Mac without Apple's developer tools, with the install window /usr/bin/python3 opens there).
+# Inside a run (SCOUT_MODE), or once Scout has been set up, a missing engine is a fault and still says so.
+if [ "${1:-}" = hook ] && [ -z "${SCOUT_MODE:-}" ] && [ ! -e "$POINTER" ]; then
+    case "${2:-}" in session-tokens | session-tool-log) exit 0 ;; esac
+fi
+
 # Last resort: a system python3, by absolute path only. PATH holds only absolute entries by now;
 # the case re-checks that, so this loop stays safe on its own.
 IFS=: read -r -a PATH_ENTRIES <<<"$PATH" || true

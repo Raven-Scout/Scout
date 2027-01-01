@@ -13,6 +13,9 @@ Fixture content is anonymized per CLAUDE.md: `PROJ-`/`OPS-` Linear prefixes,
 
 from __future__ import annotations
 
+import html
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -455,7 +458,7 @@ def test_render_task_actions_truncate_a_long_needle(tmp_path: Path) -> None:
     p.write_text(f"# T\n\n## 🔴 Urgent\n\n- [ ] {long_subject}\n", encoding="utf-8")
     out = render(p)
     # 40 chars then rstrip: "…that kee" (the 41st char is the 'p' of "keeps").
-    assert "--subject &quot;A very long action item subject that kee&quot;" in out
+    assert "--subject &#x27;A very long action item subject that kee&#x27;" in out
     # The date is threaded in from the filename stem.
     assert "mark_done.py 2026-04-15 --subject" in out
     # ...and the untruncated subject appears only in the card body, never in a
@@ -471,10 +474,39 @@ def test_render_offers_no_actions_for_completed_tasks(tmp_path: Path) -> None:
     assert 'class="task-actions"' not in out
 
 
-def test_render_escapes_quotes_in_the_copy_command(tmp_path: Path) -> None:
+def _copy_commands(tmp_path: Path, title: str) -> list[str]:
     p = tmp_path / "action-items-2026-04-15.md"
-    p.write_text('# T\n\n## 🔴 Urgent\n\n- [ ] Reply to the "budget" thread\n', encoding="utf-8")
-    out = render(p)
-    # The needle is embedded inside a double-quoted shell argument, so an inner
-    # quote must be backslash-escaped before HTML escaping.
-    assert "&quot;budget&quot;" in out or "\\&quot;budget\\&quot;" in out
+    p.write_text(f"# T\n\n## 🔴 Urgent\n\n- [ ] {title}\n", encoding="utf-8")
+    return [html.unescape(chunk.split('"', 1)[0]) for chunk in render(p).split('data-cmd="')[1:]]
+
+
+@pytest.mark.parametrize(
+    ("title", "needle"),
+    [
+        ('Reply to the "budget" thread', 'Reply to the "budget" thread'),
+        ("Send Sam's notes", "Send Sam's notes"),
+        ("Reply $(touch pwned) about lunch", "Reply $(touch pwned) about lunch"),
+        ("Reply ``touch pwned`` ok", None),
+        ('Reply \\" ; touch pwned ; \\" ok', None),
+        ("Reply; touch pwned & $HOME", "Reply; touch pwned & $HOME"),
+        # The 40-character cut falls inside the quotes, never on an escape.
+        ('A title whose fortieth character is a q" ; touch pwned', 'A title whose fortieth character is a q"'),
+    ],
+)
+def test_the_copied_commands_never_run_the_title(tmp_path: Path, title: str, needle: str | None) -> None:
+    """A title can hold words from an email or a Slack message, and the owner pastes these into a shell."""
+    commands = _copy_commands(tmp_path, title)
+    assert len(commands) == 3
+    for command in commands:
+        run = command.removeprefix("cd ~/Scout && ")
+        words = shlex.split(run)
+        program = words[0]
+        args = tmp_path / "args.json"
+        # Only the shell's reading is under test: a function takes the program's place and prints what it was given.
+        script = f'show() {{ printf "%s\\0" "$@" > {shlex.quote(str(args))}; }}\nshow {run.removeprefix(program)}\n'
+        subprocess.run(["bash", "-c", script], cwd=tmp_path, check=True, capture_output=True)
+        assert not (tmp_path / "pwned").exists(), command
+        given = args.read_text(encoding="utf-8").split("\0")[:-1]
+        assert given == words[1:]
+        if needle is not None:
+            assert any(word.endswith(needle) for word in given)

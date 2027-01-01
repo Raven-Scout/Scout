@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import json
 import math
@@ -139,6 +140,12 @@ def _pause(until: str = "2026-10-15T12:00:00Z") -> health.Finding:
         source="ledger",
         until=datetime.fromisoformat(until.replace("Z", "+00:00")),
     )
+
+
+def test_another_runtimes_limit_is_not_called_claudes():
+    pause = dataclasses.replace(_pause(), summary="Codex usage limit — runs on Codex paused until later.")
+    pushes = _run(_report(pause), {}, NOW)[1]
+    assert pushes[0].title == "Scout: runs paused (usage limit)"
 
 
 def test_a_pause_that_starts_paused_pushes_once():

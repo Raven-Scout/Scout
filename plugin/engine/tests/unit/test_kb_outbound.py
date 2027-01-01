@@ -282,6 +282,46 @@ def test_a_distinctive_one_word_slug_still_matches(tmp_path: Path) -> None:
     assert outbound.find_mentions(text, terms, allow_markers=False) == [2, 3]
 
 
+CONTEXT_NOTE = "action-items/context/SEAT.md"
+
+
+def test_a_private_context_notes_tag_doesnt_refuse_the_everyday_word(tmp_path: Path) -> None:
+    """A run names a context note after its task's tag, so a private ``SEAT.md`` refused every "seat"."""
+    own = build_privacy_vault(tmp_path)
+    outbound.clear_cache()
+    _private(own, CONTEXT_NOTE, "tag: SEAT\ntitle: SEAT\n")
+    _private(own, "action-items/context/BULK.md", "tag: BULK\ntitle: Keep Acme out of the rollout\n")
+    text = "We need 16 seats at 34 dollars a seat.\nBulk edit was merged."
+    assert outbound.check_outbound(own, text, "slack") == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- [ ] [#SEAT] **Something**",
+        "It is in your list (#seat).",
+        "See [[SEAT]].",
+        "See [[action-items/context/SEAT|context]]",
+        "action-items/context/SEAT.md",
+        "Settle the Pixelbay fallback today.",  # its title
+    ],
+)
+def test_a_private_context_note_still_matches_as_a_tag_link_path_or_title(tmp_path: Path, line: str) -> None:
+    own = build_privacy_vault(tmp_path)
+    outbound.clear_cache()
+    _private(own, CONTEXT_NOTE, "tag: SEAT\ntitle: Settle the Pixelbay fallback\n")
+    assert outbound.check_outbound(own, f"{CLEAN}\n{line}", "slack") == [2]
+
+
+@pytest.mark.parametrize("rel", ["knowledge-base/topics/ZEPHYR.md", "action-items/context/zephyr-notes.md"])
+def test_only_a_context_note_named_after_a_tag_loses_its_name(tmp_path: Path, rel: str) -> None:
+    own = build_privacy_vault(tmp_path)
+    outbound.clear_cache()
+    _private(own, rel)
+    word = Path(rel).stem.replace("-", " ").lower()
+    assert outbound.check_outbound(own, f"The {word} moved.", "slack") == [1]
+
+
 @pytest.mark.parametrize("ext", ["csv", "json", "pdf", "xlsx"])
 def test_a_private_file_that_isnt_a_note_follows_the_same_rule(ext: str) -> None:
     """A non-markdown private file has only its stem: ``documents.csv`` must not make "documents" a term."""

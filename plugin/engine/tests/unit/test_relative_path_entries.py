@@ -469,8 +469,16 @@ def test_every_tool_hook_filters_path_first_and_none_calls_dirname() -> None:
         '[ -n "$SCOUT_MODE" ] || { [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ]; } || exit 0; '
         "echo; exit 2"
     )
+    # The refusal of a subagent in a copy of the vault reads its payload with builtins alone too.
+    (agents,) = [command for _name, command in _tool_hooks() if "[scout:run-agents]" in command]
+    code = re.sub(r'echo "[^"$`\\]*" >&2', "echo", agents)
+    assert code == (
+        '[ -n "$SCOUT_MODE" ] || { [ -n "${SCOUT_READER+set}" ] && [ "$SCOUT_READER" != owner ]; } || exit 0; '
+        'p=; while IFS= read -r l || [ -n "$l" ]; do p="$p$l"; done; '
+        """case "$p" in *'"isolation":'*) ;; *) exit 0 ;; esac; echo; exit 2"""
+    )
     for name, command in _tool_hooks():
-        if command == refusal:
+        if command in (refusal, agents):
             continue
         assert (
             'h="${CLAUDE_PLUGIN_ROOT}/hooks/prefilter.sh"; c="${CLAUDE_PLUGIN_ROOT}/engine/bin/scoutctl"; ' in command

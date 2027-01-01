@@ -12,7 +12,12 @@ A chain is a start entity and a list of steps. A step is written ``REL[,REL...][
   The inverse types :class:`~scout.kb.ontology.KnowledgeGraph` materialises (``worked_on_by`` for
   ``works_on``) are followed like any other, so a chain can walk an edge from either end.
 - ``+`` repeats the step 1 to ``max_depth`` times (a transitive closure, shortest distance first).
-- ``:TYPE`` keeps only nodes of those entity types at the end of the step.
+- ``:TYPE`` keeps only nodes of those types at the end of the step: an entity's type, a note's
+  (``attends:meeting``), or ``note`` for every note that isn't an entity
+  (:mod:`scout.kb.note_properties`).
+- ``any`` without a ``:TYPE`` lands on entities only: a project's meeting notes would crowd them out.
+  ``any+`` still passes through notes. Name the relationship or a type to get the notes themselves
+  (the end filter ``types`` counts for the last step).
 
 The walk is backend-neutral: a backend hands :func:`run_chains` a :class:`ChainGraph` (its typed edges
 and entity facts), so :class:`~scout.kb.backend.FilesBackend` and
@@ -133,23 +138,33 @@ def default_hub_cutoff(open_projects: int) -> int:
 
 @dataclass(frozen=True)
 class NodeInfo:
-    """What the walk needs to know about an entity: its type and status, and its privacy label."""
+    """What the walk needs to know about an entity or note: its type and status, and its privacy label."""
 
     type: str
     status: str
     label: Mapping[str, Any] | None
+    note: bool = False  # a note that isn't an entity
+
+    def is_a(self, types: Collection[str]) -> bool:
+        """Whether it is one of the lower-case ``types``."""
+        return self.type.lower() in types or (self.note and "note" in types)
 
 
 class ChainGraph(Protocol):
-    """The typed graph one backend shows one reader. Node names are entity names, or the raw target of a
-    relationship no entity answers to (a full reader's dangling link); only entities are ever members."""
+    """The typed graph one backend shows one reader. Node names are entity names, the paths of notes that
+    aren't entities, or the raw target of a relationship no entity answers to (a full reader's dangling
+    link), which is never a member."""
 
-    def expand(self, nodes: Collection[str], rels: frozenset[str] | None) -> dict[str, list[tuple[str, str]]]:
-        """Each node's outgoing typed edges ``(rel, target)``, only of ``rels`` when given."""
+    def expand(
+        self, nodes: Collection[str], rels: frozenset[str] | None, *, declared: bool = False
+    ) -> dict[str, list[tuple[str, str]]]:
+        """Each node's outgoing typed edges ``(rel, target)``, only of ``rels`` when given.
+
+        ``declared`` leaves out the edges that come from note properties."""
         ...
 
     def info(self, names: Collection[str]) -> dict[str, NodeInfo]:
-        """Facts for the names that are entities; others are left out."""
+        """Facts for the names that are entities or notes; others are left out."""
         ...
 
     def projects(self) -> dict[str, NodeInfo]:
@@ -214,12 +229,15 @@ class _Walker:
         return {n: self._edges[(n, rels)] for n in nodes}
 
     def _check_hubs(self, names: Collection[str]) -> None:
-        """Count each new name's links to open projects; a non-project over the cutoff is a hub."""
+        """Count each new name's links to open projects; a non-project over the cutoff is a hub.
+
+        Only declared relationships count: a mention in ``related:`` or a meeting doesn't make a hub.
+        """
         todo = [n for n in names if n not in self._hub]
         if not todo:
             return
         self._load_info(todo)
-        links = self.edges(todo, None)
+        links = self.g.expand(todo, None, declared=True)
         for n in todo:
             info = self._info.get(n)
             if info is not None and info.type.lower() == "project":
@@ -239,25 +257,27 @@ class _Walker:
         self.dropped[name] = degree
         return True
 
-    def _lands(self, step: Step, name: str) -> bool:
-        if step.types is None:
-            return True
+    def _lands(self, step: Step, name: str, notes: bool) -> bool:
         info = self._info.get(name)
-        return info is not None and info.type.lower() in step.types
+        if step.types is None:
+            return step.rels is not None or notes or info is None or not info.note
+        return info is not None and info.is_a(step.types)
 
     def _prepare(self, names: Collection[str]) -> None:
         self._load_info(names)
         if self.hub_cutoff is not None:
             self._check_hubs(names)
 
-    def walk(self, start: str, steps: Sequence[Step]) -> dict[str, _Reach]:
+    def walk(self, start: str, steps: Sequence[Step], *, end_typed: bool = False) -> dict[str, _Reach]:
+        """``end_typed``: the caller keeps only some types of the end set, so notes may be in it."""
         state: dict[str, _Reach] = {start: _Reach(hops=0, paths=[()])}
-        for step in steps:
+        for i, step in enumerate(steps, 1):
+            notes = end_typed and i == len(steps)
             nxt: dict[str, _Reach] = {}
             for src in sorted(state):
                 here = state[src]
                 via_src = here.via | ({src} if src != start else set())
-                for target, bfs_path in self._step_from(src, step, start):
+                for target, bfs_path in self._step_from(src, step, start, notes):
                     inner = {n for _, n in bfs_path[:-1]}
                     paths = [p + bfs_path for p in here.paths]
                     reach = nxt.get(target)
@@ -270,7 +290,9 @@ class _Walker:
         state.pop(start, None)
         return state
 
-    def _step_from(self, src: str, step: Step, start: str) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
+    def _step_from(
+        self, src: str, step: Step, start: str, notes: bool
+    ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
         """``(target, path from src)`` for every node one application of ``step`` reaches from ``src``."""
         depth_limit = self.max_depth if step.closure else 1
         seen = {src, start}
@@ -286,7 +308,7 @@ class _Walker:
                 for rel, t in out[node]:
                     if not step.allows(rel) or (t in seen and t not in entered):
                         continue
-                    lands = self._lands(step, t)
+                    lands = self._lands(step, t, notes)
                     # A single step never enters a node it can't land on, so only a hub it would enter counts.
                     if (not lands and not step.closure) or self.blocked(t):
                         continue
@@ -349,17 +371,17 @@ def run_chains(
         cutoff = int(exclude_hubs)
     walker = _Walker(graph, max_depth=max_depth, hub_cutoff=cutoff)
     starts = [c.start for c in chains]
-    reaches = [walker.walk(c.start, c.steps) for c in chains]
+    want_type = {t.strip().lower() for t in types if t.strip()} if types else None
+    reaches = [walker.walk(c.start, c.steps, end_typed=want_type is not None) for c in chains]
     common = set(reaches[0]).intersection(*reaches[1:]) - set(starts)
     walker._load_info(common)
     want_status = {s.strip().lower() for s in statuses if s.strip()} if statuses else None
-    want_type = {t.strip().lower() for t in types if t.strip()} if types else None
     members: list[dict[str, Any]] = []
     for name in common:
         info = walker.info(name)
         if info is None:
             continue  # a dangling target: never a member
-        if want_type is not None and info.type.lower() not in want_type:
+        if want_type is not None and not info.is_a(want_type):
             continue
         if want_status is not None and not status_matches(info.status, want_status):
             continue

@@ -141,8 +141,22 @@ $inbox_args
 </plist>
 EOF
 
-"$launchctl" bootout "$domain/$label" 2>/dev/null || true
-"$launchctl" bootstrap "$domain" "$plist"
+# launchd can refuse the new job ("Bootstrap failed: 5: Input/output error") while the old server is still
+# shutting down, which it gives 20 seconds, so keep trying a little longer than that.
+load_job() {
+  "$launchctl" bootout "$domain/$label" 2>/dev/null || true
+  tries=1
+  until why="$("$launchctl" bootstrap "$domain" "$plist" 2>&1)"; do
+    if [ "$tries" -ge 30 ]; then
+      echo "launchd didn't start the server, so it is stopped now: $why" >&2
+      echo "Start it with: launchctl bootstrap $domain \"$plist\"" >&2
+      return 1
+    fi
+    tries=$((tries + 1))
+    sleep 1
+  done
+}
+load_job
 
 ok=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do

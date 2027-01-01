@@ -1,1 +1,0 @@
-- **The spending limit counts in a config file saved as "UTF-8 with BOM"** (`engine/scout/scripts/_config_scan.py`). With `budget:` on the first line of `scout-config.yaml`, that hidden mark made Scout miss the whole section and use the default $50 a day without a word.

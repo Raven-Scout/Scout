@@ -11,6 +11,7 @@ the stubs answer that probe too — see `_fake_python`.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -24,6 +25,7 @@ import scout
 from scout.scripts.engine_pointer import EnginePointer, write_pointer
 
 LAUNCHER = Path(__file__).parent.parent.parent / "bin" / "scoutctl"
+HOOKS_JSON = Path(__file__).parents[3] / "hooks" / "hooks.json"
 
 
 def _make_fake_venv(venv_dir: Path, label: str) -> None:
@@ -607,3 +609,74 @@ def test_vault_root_modules_are_never_imported(tmp_path, cached, argv):
     assert out.returncode == 0, out
     if argv == ["version"]:
         assert out.stdout.strip() == scout.__version__
+
+
+# ---------------------------------------------------------------------------
+# Plugin installed, Scout not set up yet: no engine, no pointer.
+# ---------------------------------------------------------------------------
+
+STOP_HOOKS = ["session-tokens", "session-tool-log"]
+
+
+def _stop_hook(tmp_path: Path, name: str, **extra: str) -> subprocess.CompletedProcess:
+    """The Stop hook as hooks.json starts it, with a python3 on PATH that has no Scout and says it was started."""
+    sysbin = tmp_path / "sysbin"
+    sysbin.mkdir(exist_ok=True)
+    py3 = sysbin / "python3"
+    py3.write_text("#!/bin/sh\necho \"python3: No module named 'scout'\" >&2\nexit 1\n", encoding="utf-8")
+    py3.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{sysbin}:/usr/bin:/bin",
+        "CLAUDE_PLUGIN_ROOT": str(tmp_path / "plugin"),
+        **extra,
+    }
+    entries = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]["Stop"]
+    (command,) = [h["command"] for e in entries for h in e["hooks"] if h["command"].endswith(f"hook {name}")]
+    payload = json.dumps({"hook_event_name": "Stop", "session_id": "s", "cwd": str(tmp_path)})
+    return subprocess.run(
+        ["/bin/sh", "-c", command], env=env, cwd=tmp_path, input=payload, capture_output=True, text=True, check=False
+    )
+
+
+def test_every_stop_hook_is_covered_here():
+    entries = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]["Stop"]
+    assert [h["command"].rsplit(" ", 1)[1] for e in entries for h in e["hooks"]] == STOP_HOOKS
+
+
+@pytest.mark.parametrize("name", STOP_HOOKS)
+def test_stop_hooks_are_quiet_until_scout_is_set_up(tmp_path, name):
+    _stage_launcher(tmp_path / "plugin")
+    result = _stop_hook(tmp_path, name)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("name", STOP_HOOKS)
+def test_stop_hooks_still_report_a_missing_engine_in_a_run(tmp_path, name):
+    _stage_launcher(tmp_path / "plugin")
+    result = _stop_hook(tmp_path, name, SCOUT_MODE="morning-briefing")
+    assert result.returncode == 1
+    assert "No module named" in result.stderr
+
+
+@pytest.mark.parametrize("name", STOP_HOOKS)
+def test_stop_hooks_still_report_an_engine_that_went_missing_after_setup(tmp_path, name):
+    _stage_launcher(tmp_path / "plugin")
+    _write_pointer(tmp_path / "home", tmp_path / "gone" / ".venv" / "bin" / "python")
+    result = _stop_hook(tmp_path, name)
+    assert result.returncode == 1
+    assert "No module named" in result.stderr
+
+
+def test_other_commands_still_report_a_missing_engine(tmp_path):
+    root = _plugin_tree(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    sysbin = tmp_path / "sysbin"
+    sysbin.mkdir()
+    py3 = sysbin / "python3"
+    py3.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    py3.chmod(0o755)
+    assert _launch(root, home, extra_path=str(sysbin)).returncode == 1

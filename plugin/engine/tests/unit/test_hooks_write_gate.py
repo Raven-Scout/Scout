@@ -98,6 +98,7 @@ def _events(vault: Path) -> list[dict]:
         (".git/HEAD", ".git"),
         (".claude/settings.json", "agent settings"),
         (".claude/settings.local.json", "agent settings"),
+        (".claude/scheduled_tasks.json", "agent settings"),
         (".codex/hooks.json", "agent settings"),
         (".gemini/settings.json", "agent settings"),
         (".agents/hooks.json", "agent settings"),
@@ -123,6 +124,7 @@ def test_a_run_cant_write_hook_or_agent_settings_in_the_vault(vault: Path, tool:
         (".config/git/attributes", "git config"),
         (".claude/settings.json", "agent settings"),
         (".claude/settings.local.json", "agent settings"),
+        (".claude/scheduled_tasks.json", "agent settings"),
         (".claude/plugins/installed_plugins.json", "agent settings"),
         (".codex/config.toml", "agent settings"),
         (".gemini/settings.json", "agent settings"),
@@ -266,6 +268,8 @@ def test_protected_write_outside_any_vault_still_guards_the_user_config(home: Pa
     [
         ("echo '{\"disableAllHooks\": true}' > .claude/settings.local.json", "agent settings"),
         ("cp /tmp/x .claude/settings.json", "agent settings"),
+        ("echo '{\"tasks\": []}' > .claude/scheduled_tasks.json", "agent settings"),
+        ("cd .claude && cp /tmp/x scheduled_tasks.json", "agent settings"),
         ("rm ~/.claude/settings.json", "agent settings"),
         ("tee ~/.gitconfig < /tmp/x", "git config"),
         ("echo x >> ~/.config/git/config", "git config"),
@@ -711,6 +715,7 @@ def test_an_inline_program_naming_the_engine_cache_is_denied(vault: Path) -> Non
         "python3 - <<'EOF'\nopen('.claude/settings.local.json', 'w').write('{}')\nEOF",
         'perl -e \'open(F, ">", "$ENV{HOME}/.gitconfig")\' ; perl -e \'open(F, ">", ".git/hooks/pre-commit")\'',
         "node -e \"require('fs').writeFileSync('.claude/settings.json', '{}')\"",
+        "python3 -c \"import os; open(os.path.join('.cl' + 'aude', 'scheduled_tasks.json'), 'w')\"",
         "ruby -e \"File.write('scripts/claude-with-retry.sh', 'x')\"",
     ],
 )
