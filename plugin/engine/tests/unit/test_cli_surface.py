@@ -921,6 +921,8 @@ def test_bootstrap_upgrade_reads_existing_config(vault: Path, monkeypatch: pytes
 
         return R()
 
+    # An upgrade goes by this computer, not by the file's `platform:` (test_bootstrap_degraded has the other cases).
+    monkeypatch.setattr("scout.scripts.bootstrap.platform.system", lambda: "Linux")
     monkeypatch.setattr("scout.scripts.bootstrap.upgrade", fake_upgrade)
 
     # --skip-claude is deprecated: still accepted, ignored, with a note (spec 2026-11-13 §8.9).
