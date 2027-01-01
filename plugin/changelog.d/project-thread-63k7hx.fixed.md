@@ -1,0 +1,3 @@
+- **The installer stops at once in Git Bash on Windows** (`install.sh`), before it adds the plugin, and points to WSL 2.
+- **`scoutctl bootstrap doctor` says when cron isn't running on Linux** (`engine/scout/linux_host.py`, `engine/scout/scripts/bootstrap_doctor.py`). With the jobs in your crontab and the service stopped, no run started and the doctor was green. This is common in WSL, Windows' own Linux.
+- **`scoutctl bootstrap doctor` warns when the vault is on a Windows drive in WSL**, where file permissions don't hold and the Linux sandbox can't protect runs.

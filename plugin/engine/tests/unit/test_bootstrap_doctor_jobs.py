@@ -73,6 +73,7 @@ def _fake(
     monkeypatch.setattr("scout.scripts.bootstrap_doctor.subprocess.run", fake_run)
     monkeypatch.setattr("scout.scripts.bootstrap_doctor.platform.system", lambda: system)
     monkeypatch.setattr("scout.scripts.bootstrap_doctor.os.name", "posix")
+    monkeypatch.setattr("scout.linux_host.cron_running", lambda: True)  # not this machine's own cron
     return calls
 
 
@@ -93,6 +94,28 @@ def test_linux_with_the_scout_cron_block_is_green_and_never_runs_launchctl(tmp_p
     report = run_doctor(vault=tmp_path, check_jobs=True, home=tmp_path)
     assert _job_findings(report) == []
     assert not _ran(calls, "launchctl")
+
+
+def test_linux_with_the_jobs_installed_and_no_cron_service_is_a_warning(tmp_path, monkeypatch):
+    _populate_minimal_vault(tmp_path)
+    _fake(monkeypatch, "Linux", _cron_block(tmp_path))
+    monkeypatch.setattr("scout.linux_host.cron_running", lambda: False)
+    monkeypatch.setattr("scout.linux_host.in_wsl", lambda *_: True)
+    (finding,) = _job_findings(run_doctor(vault=tmp_path, check_jobs=True, home=tmp_path))
+    assert "cron service isn't running" in finding and "docs/windows-wsl.md" in finding
+    # Couldn't tell, or a sandboxed run's own process list: no guess.
+    monkeypatch.setattr("scout.linux_host.cron_running", lambda: None)
+    assert _job_findings(run_doctor(vault=tmp_path, check_jobs=True, home=tmp_path)) == []
+    monkeypatch.setattr("scout.linux_host.cron_running", lambda: False)
+    monkeypatch.setattr("scout.sandbox.backend.in_linux_view", lambda: True)
+    assert _job_findings(run_doctor(vault=tmp_path, check_jobs=True, home=tmp_path)) == []
+
+
+def test_a_vault_on_a_windows_drive_is_a_warning(tmp_path, monkeypatch):
+    _populate_minimal_vault(tmp_path)
+    monkeypatch.setattr("scout.linux_host.on_windows_drive", lambda _path: True)
+    report = run_doctor(vault=tmp_path, check_jobs=False, home=tmp_path)
+    assert any("on a Windows drive" in w and r"\\wsl.localhost" in w for w in report.warnings)
 
 
 def test_linux_missing_schedule_tick_is_red(tmp_path, monkeypatch):
