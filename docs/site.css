@@ -792,3 +792,10 @@ html:not(.js) .vb-trace { display: none; }
 .hero-news:hover { color: var(--ink); border-color: var(--acc); }
 .agents { border-bottom: 1px solid var(--line); }
 .agents .chat-fig .msg .tag { margin-left: 4px; white-space: nowrap; }
+
+/* ---------- how-it-works.html: opening and close ---------- */
+.tour-intro { padding: 56px 0 48px; }
+.tour-intro h1 { font-size: clamp(36px, 5vw, 54px); line-height: 1.05; letter-spacing: -.035em; font-weight: 700; }
+.tour-intro .lede { margin-top: 16px; font-size: 19px; color: var(--ink-2); max-width: 36em; }
+.tour-end h2 { font-size: clamp(28px, 4vw, 40px); line-height: 1.12; }
+.tour-end p { margin-top: 14px; color: var(--ink-2); }
