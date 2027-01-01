@@ -212,3 +212,44 @@ def test_the_lab(vault: Path) -> None:
 def test_no_lab_is_not_an_empty_lab(vault: Path) -> None:
     lines = _list(vault, "research", lab=None)
     assert _has(lines, "is not known") and not _has(lines, "room for a new thread")
+
+
+def test_rows_with_gaps_and_files_that_are_not_as_expected(vault: Path) -> None:
+    (vault / "inbox.md").write_text("# Inbox\n\n---\n\n- an idea [for research]\n")
+    (vault / "action-items" / "action-items-2027-01-12.md").write_text("# Today\n")
+    (vault / ".scout-logs").mkdir(exist_ok=True)
+    (vault / ".scout-logs" / "lint-overrides.log").write_text('not json\n{"files": ["no-time.md"]}\n')
+    lines = _list(
+        vault,
+        pr_review_requested=[{"title": "no number"}],
+        past_due_tasks=[{"tag": "KEEP", "branch": "keep"}],
+        red_project_channels=[{"project": "Website", "channels": []}],
+    )
+    assert len(lines) == 1 and "The last run that read your sources" in lines[0]
+    assert not _has(_list(vault, "dreaming"), "no-time.md")
+
+
+def test_the_page_for_tonight_is_named_on_the_late_run_only(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scout.kb.structure.structure_rows", lambda _v: [])
+    monkeypatch.setattr("scout.kb.structure.next_target", lambda _r: {"path": "knowledge-base/projects/web/web.md"})
+    assert _has(_list(vault, "dreaming-nightly"), "project page for tonight", "web/web.md")
+    assert not _has(_list(vault, "dreaming-evening"), "project page")
+    monkeypatch.setattr("scout.kb.structure.next_target", lambda _r: None)
+    assert not _has(_list(vault, "dreaming-nightly"), "project page")
+
+
+def test_a_pending_grouping_is_all_a_research_run_does(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = type("S", (), {"state": "grouping-pending"})()
+    monkeypatch.setattr("scout.lab.migration.read_state", lambda _v: state)
+    lines = _list(vault, "research")
+    assert len(lines) == 1 and "research-targets" in lines[0]
+
+
+def test_a_full_lab_has_no_room(vault: Path) -> None:
+    thread = {"slug": "a", "title": "A", "visibility": "normal", "counts": {"open": 1}}
+    active = [{**thread, "slug": f"t{i}", "status": "active"} for i in range(40)]
+    assert not _has(_list(vault, "research", lab={"threads": active}), "room for a new thread")
+    paused = _list(
+        vault, "research", lab={"threads": [{**thread, "status": "paused", "experiments": {"running": ["E"]}}]}
+    )
+    assert _has(paused, "1 experiment due or running") and _has(paused, "room for a new thread")

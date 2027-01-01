@@ -1140,3 +1140,35 @@ def test_a_failure_while_undoing_puts_everything_back(vault: Path, monkeypatch: 
     with pytest.raises(OSError, match="disk full"):
         retitle.undo(vault=vault, today=TODAY.isoformat(), commit_sha=result.commit)
     assert _snapshot(vault) == before
+
+
+def test_the_command_applies_and_undoes_and_says_what_it_did(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(*args: str) -> tuple[int, str]:
+        done = runner.invoke(app, ["retitle", "--data-dir", str(vault), *args])
+        return done.exit_code, done.output
+
+    monkeypatch.setattr(retitle, "owner_gate", lambda _v: None)
+    monkeypatch.setattr(retitle, "apply", lambda **_: retitle.ApplyResult(["A"], ["B"], "abc1234"))
+    code, said = run("--apply", "0123abcd")
+    assert code == 0 and "[#B] skipped: changed since the dry run" in said
+    assert "shortened 1 title, clocks kept; committed abc1234" in said and "--undo abc1234 --yes" in said
+    monkeypatch.setattr(retitle, "apply", lambda **_: retitle.ApplyResult())
+    assert run("--apply", "0123abcd") == (1, "retitle: nothing applied\n")
+
+    plan = retitle.UndoPlan(
+        restore={"A": ("new", "the old one"), "B": ("new", "old")}, notes={"A": "delete", "B": None}, changed=["C"]
+    )
+    monkeypatch.setattr(retitle, "plan_undo", lambda **_: plan)
+    code, said = run("--undo", "abc1234")
+    assert code == 0 and "would restore 2 titles; run again with --yes" in said
+    assert "[#A] back to the original (11 characters); its note goes" in said
+    assert "[#B]" in said and "its note's title goes back" in said and "[#C] left alone" in said
+    monkeypatch.setattr(retitle, "undo", lambda **_: (plan, "def5678"))
+    code, said = run("--undo", "abc1234", "--yes")
+    assert code == 0 and "restored 2 titles, clocks kept; committed def5678" in said
+
+    def refuse(**_: object) -> None:
+        raise retitle.RetitleError("a run of the vault is live")
+
+    monkeypatch.setattr(retitle, "undo", refuse)
+    assert run("--undo", "abc1234", "--yes") == (2, "retitle: a run of the vault is live\n")

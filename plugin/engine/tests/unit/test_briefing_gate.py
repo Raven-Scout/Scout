@@ -371,3 +371,90 @@ def test_the_runner_finishes_what_a_run_left(vault: Path, monkeypatch: pytest.Mo
     assert sent == [f"Morning\n\n{gate.owner_line(BAD.failed)}"]
     template = (PLUGIN / "templates" / "run-scout.sh.tmpl").read_text(encoding="utf-8")
     assert template.index("claude-with-retry.sh") < template.index("briefing-gate finish")
+
+
+# ----- the hook's own process, run here -----------------------------------------
+
+
+def _hook(monkeypatch: pytest.MonkeyPatch, payload: object, mode: str = "morning-briefing") -> Any:
+    monkeypatch.setenv("SCOUT_MODE", mode)
+    monkeypatch.setattr("sys.stdin", io.StringIO(payload if isinstance(payload, str) else json.dumps(payload)))
+    return runner.invoke(scout_cli.app, ["hook", "briefing-gate"], input=sys.stdin.read())
+
+
+def test_the_hook_answers_in_claude_codes_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "slack_hold", lambda *_: "fix the list")
+    monkeypatch.setattr(gate, "end_hold", lambda *_: "not yet")
+    send = _hook(monkeypatch, {"hook_event_name": "PreToolUse", "tool_name": SEND, "tool_input": {}})
+    answer = json.loads(send.output)["hookSpecificOutput"]
+    assert (answer["permissionDecision"], answer["permissionDecisionReason"]) == ("deny", "fix the list")
+    stop = _hook(monkeypatch, {"hook_event_name": "Stop"})
+    assert json.loads(stop.output) == {"decision": "block", "reason": "not yet"}
+
+
+def test_the_hook_says_nothing_when_nothing_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "slack_hold", lambda *_: None)
+    monkeypatch.setattr(gate, "end_hold", lambda *_: None)
+    for event in ("PreToolUse", "Stop"):
+        done = _hook(monkeypatch, {"hook_event_name": event})
+        assert (done.exit_code, done.output) == (0, "")
+    other = _hook(monkeypatch, {"hook_event_name": "Stop"}, mode="research")
+    assert (other.exit_code, other.output) == (0, "")
+
+
+def test_a_payload_the_hook_cant_read_lets_the_call_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    monkeypatch.setattr("scout.error_log.record", lambda where, *_a, **_k: said.append(where))
+    done = _hook(monkeypatch, "not json")
+    assert (done.exit_code, done.output, said) == (0, "", ["hook:briefing-gate"])
+
+
+def test_an_error_in_the_decision_holds_nothing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_a: object, **_k: object) -> gate.Decision:
+        raise OSError("disk full")
+
+    said: list[str] = []
+    monkeypatch.setattr(gate, "decide", broken)
+    monkeypatch.setattr("scout.error_log.record", lambda where, *_a, **_k: said.append(where))
+    assert gate.slack_hold({"tool_name": SEND, "tool_input": {"text": "hi"}, "cwd": str(vault)}, ENV) is None
+    assert gate.end_hold({"cwd": str(vault)}, ENV) is None
+    assert said == ["briefing-gate:slack", "briefing-gate:end"]
+
+
+def test_the_message_is_found_in_a_tool_with_other_field_names() -> None:
+    blocks = {"channel": "D1", "blocks": [{"text": {"body": "Good morning, Alex"}}], "count": 3}
+    assert gate._message_text(blocks) == "Good morning, Alex"
+    assert gate._message_text({"n": 1}) == ""
+
+
+def test_a_run_state_that_stays_locked_is_not_waited_for(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import fcntl
+
+    monkeypatch.setattr(gate, "_LOCK_WAIT_S", 0.1)
+    path = gate._state_path(vault, ENV)
+    path.parent.mkdir(parents=True)
+    with path.with_suffix(".lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError), gate._state(path):
+            pass
+
+
+def test_state_of_another_shape_counts_as_none(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    for text in ("[]", '{"tries": 3}'):
+        path.write_text(text)
+        assert gate._load(path)["tries"] == []
+
+
+def test_checks_that_answer_something_else_or_take_too_long_hold_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scout.error_log.record", lambda *_a, **_k: None)
+    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **_k: subprocess.CompletedProcess(a, 0, "oops", ""))
+    assert gate.run_checks(vault, 5).could_not_run == "JSONDecodeError"
+
+    def slow(*a: Any, **_k: object) -> None:
+        raise subprocess.TimeoutExpired(a, 5)
+
+    monkeypatch.setattr(gate.subprocess, "run", slow)
+    assert gate.run_checks(vault, 5).could_not_run == "they took over 5 seconds"
