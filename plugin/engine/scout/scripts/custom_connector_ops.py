@@ -375,6 +375,39 @@ def _add(
     return _under_lock(vault, key, change, wait=wait)
 
 
+def enable_builtin(vault: Path, key: str, *, plugin_root: Path, plugin_version: str, wait: bool = False) -> Outcome:
+    """Turn on a connector the plugin ships that needs no inputs (``telegram``), as ``add`` does a custom one: its
+    sections go into the live brain files when they can, then ``connectors.enabled`` is written."""
+
+    def change() -> Outcome:
+        before = _read_config(vault, key, plugin_root=plugin_root, plugin_version=plugin_version)
+        if isinstance(before, Outcome):
+            return before
+        custom = cc.load(vault, plugin_root=plugin_root)
+        if (refused := _unusable(custom, key)) is not None:
+            return refused
+        if key in before.enabled_connectors:
+            return Outcome("unchanged", key, message="Already on.")
+        after = dataclasses.replace(before, enabled_connectors=before.enabled_connectors | {key})
+        result = apply_custom_change(before, after, custom_before=custom.connectors, custom_after=custom.connectors)
+        write_connector_config(vault, enabled=after.enabled_connectors, inputs=after.connector_inputs)
+        return Outcome(
+            result.status,
+            key,
+            message=_message(result),
+            updated=result.updated,
+            sidecars=result.sidecars,
+            waiting=result.waiting,
+        )
+
+    if (missing := _no_vault(vault)) is not None:
+        return missing
+    try:
+        return _under_lock(vault, key, change, wait=wait)
+    except Exception as e:  # noqa: BLE001 — see the contract note above validate()
+        return Outcome("error", key, message=_unexpected(e))
+
+
 def allow_shared_notes(
     vault: Path,
     key: str,

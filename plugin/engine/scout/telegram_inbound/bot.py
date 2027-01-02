@@ -25,7 +25,12 @@ DEFAULT_REACTION = "\U0001f440"  # eyes
 
 
 class TelegramApiError(Exception):
-    """A Bot API call failed. The message never contains the bot token."""
+    """A Bot API call failed. The message never contains the bot token. ``status`` is Telegram's HTTP status,
+    None when no answer came."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def read_credentials() -> tuple[str, int]:
@@ -47,7 +52,7 @@ def default_http_post(url: str, *, json: dict[str, Any], timeout: float) -> dict
         # Type name only: the exception text and request carry the URL.
         raise TelegramApiError(f"request failed: {type(e).__name__}") from None
     if not 200 <= resp.status_code < 300:
-        raise TelegramApiError(f"HTTP {resp.status_code}")
+        raise TelegramApiError(f"HTTP {resp.status_code}", status=resp.status_code)
     try:
         body = resp.json()
     except ValueError:
@@ -60,6 +65,7 @@ def default_http_post(url: str, *, json: dict[str, Any], timeout: float) -> dict
 def _call(method: str, payload: dict[str, Any], *, token: str, http_post: HttpPost, timeout: float) -> Any:
     """POST one Bot API method; return ``result`` or raise a scrubbed ``TelegramApiError``."""
     failure: str | None = None
+    status: int | None = None
     result: Any = None
     try:
         body = http_post(f"{TELEGRAM_API}/bot{token}/{method}", json=payload, timeout=timeout)
@@ -70,20 +76,29 @@ def _call(method: str, payload: dict[str, Any], *, token: str, http_post: HttpPo
             failure = f"{method} not ok: {desc}"
     except Exception as e:  # noqa: BLE001 - any transport failure is re-raised scrubbed below
         failure = f"{method} failed: {type(e).__name__}: {e}"
+        status = e.status if isinstance(e, TelegramApiError) else None
     if failure is not None:
         # Raised outside the except block so the URL-bearing original is not chained.
-        raise TelegramApiError(redact_secrets(failure, token))
+        raise TelegramApiError(redact_secrets(failure, token), status=status)
     return result
 
 
-def get_updates(*, token: str, offset: int, http_post: HttpPost, timeout: float = DEFAULT_TIMEOUT) -> list[dict]:
-    """Updates with ``update_id >= offset`` (a non-blocking poll, messages only)."""
+def call(method: str, payload: dict[str, Any], *, token: str, http_post: HttpPost) -> Any:
+    """One Bot API method's ``result``; a failure is a ``TelegramApiError`` without the token."""
+    return _call(method, payload, token=token, http_post=http_post, timeout=DEFAULT_TIMEOUT)
+
+
+def get_updates(
+    *, token: str, offset: int, http_post: HttpPost, timeout: float = DEFAULT_TIMEOUT, wait: int = 0
+) -> list[dict]:
+    """Updates with ``update_id >= offset``, messages only. Answers at once, or, with ``wait``, holds the call up
+    to that many seconds for the first one."""
     result = _call(
         "getUpdates",
-        {"offset": offset, "timeout": 0, "allowed_updates": ["message"]},
+        {"offset": offset, "timeout": wait, "allowed_updates": ["message"]},
         token=token,
         http_post=http_post,
-        timeout=timeout,
+        timeout=timeout + wait,
     )
     return list(result or [])
 

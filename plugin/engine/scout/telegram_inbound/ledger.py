@@ -256,6 +256,15 @@ class Ledger:
             self._save(msgs)
         return failed
 
+    def set_aside(self) -> None:
+        """Start empty for a different bot, keeping the old files beside the new under ``*.old-bot-<time>``. Message
+        ids and the poll offset are each bot's own: kept, a new bot's messages would be skipped as already seen."""
+        self._require_lock()
+        stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%f")
+        for path in (self._messages, self._replies, self._poll):
+            with contextlib.suppress(FileNotFoundError):
+                os.replace(path, path.with_name(f"{path.name}.old-bot-{stamp}"))
+
     # -- poll state ------------------------------------------------------
     def get_poll_state(self) -> dict[str, Any]:
         try:

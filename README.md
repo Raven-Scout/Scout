@@ -319,8 +319,9 @@ starts a few extra evening-review or research runs when your budget allows.
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
 
 After each run you can get a short summary as a Slack DM. In Slack, reply 👎 with a one-line fix, and the next dreaming
-run reads it. Telegram works for summaries too, but
-[setting it up](plugin/engine/scout/docs/connectors/telegram-setup.md) needs a terminal.
+run reads it. Telegram works for summaries too:
+`scoutctl telegram setup` in a terminal [connects your bot](plugin/engine/scout/docs/connectors/telegram-setup.md) in
+three guided steps.
 
 ## One vault, across your agents and devices
 

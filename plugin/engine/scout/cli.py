@@ -7388,10 +7388,30 @@ _register_notify()
 
 
 def _register_telegram() -> None:
-    """scoutctl telegram {find-chat-id, inbound-status, pending} — setup, observability and the unanswered
+    """scoutctl telegram {setup, find-chat-id, inbound-status, pending} — setup, observability and the unanswered
     messages for inbound Telegram."""
-    telegram_app = typer.Typer(help="Inbound Telegram: find your chat id, check the poller, list unanswered messages.")
+    telegram_app = typer.Typer(
+        help="Telegram: connect your bot, find a chat id, check the poller, list unanswered messages."
+    )
     app.add_typer(telegram_app, name="telegram")
+
+    @telegram_app.command("setup")
+    def cli_telegram_setup() -> None:
+        """Connect Scout to your own Telegram bot, step by step: check the bot, find your chat, send a test.
+
+        Run it in a terminal. The token is asked for and stays hidden, so it never lands in your shell history.
+        Run it again to send another test or to switch bots. Replies stay off unless you say yes at the end.
+        Exit codes: 0 connected, 1 stopped or failed, 2 no terminal or a scheduled run, 4 connected but a run is
+        using the vault (run it again).
+        """
+        import os
+
+        from scout import __version__
+        from scout import paths as _paths
+        from scout.telegram_setup import main
+
+        root = Path(__file__).parent.parent.parent
+        raise typer.Exit(code=main(_paths.data_dir(), dict(os.environ), plugin_root=root, plugin_version=__version__))
 
     @telegram_app.command("find-chat-id")
     def cli_telegram_find_chat_id() -> None:

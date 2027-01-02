@@ -245,7 +245,7 @@ Scheduled runs fire on time. Scout can also fire on events: a Slack mention, a G
 
 To turn triggers on, create `<vault>/.scout-state/triggers.yaml`. Each trigger names a `source` (`slack`, `github`, `scout_internal` or `telegram`), a `match.type`, an `action.kind` (`notify`, `run_skill` or `interactive`) and a mandatory `daily_fire_cap`. Check the file with `scoutctl trigger validate`; the next 5-minute tick picks it up, and `scoutctl trigger list` and `scoutctl trigger stats` show what is set up and what fired. Delete the file to turn triggers off again, or set `enabled: false` on one trigger. Slack mentions need a user token with `search:read` in `~/.scout-secrets/slack-search-token` and `connectors.inputs.user_slack_id` in `scout-config.yaml`; GitHub needs a signed-in `gh`. The engine spec is [`docs/specs/event-triggers.md`](../docs/specs/event-triggers.md).
 
-To have Scout answer your Telegram messages within minutes, instead of at the next scheduled run, follow §8 of [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md): it is one `source: telegram` trigger, after outbound Telegram is set up and `/scout-update` has installed `RESPOND.md` and `run-respond.sh`.
+To have Scout answer your Telegram messages within minutes, instead of at the next scheduled run, follow §8 of [`telegram-setup.md`](engine/scout/docs/connectors/telegram-setup.md): say Yes to the last question of `scoutctl telegram setup`, which adds one `source: telegram` trigger, once `/scout-update` has installed `RESPOND.md` and `run-respond.sh`.
 
 ## Pre-Session Hooks
 
