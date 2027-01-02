@@ -103,7 +103,8 @@ def test_every_brain_says_how_to_write_the_properties_the_graph_reads(kind: str,
     assert '"[[people/<slug>|<Full Name>]]"' in section
     assert "nothing else in the item" in section
     assert 'scoutctl kb name-lookup "<Full Name>"` shows an `[exact]` match' in section
-    assert "Unsure who it is? Leave them out" in section
+    assert "Unsure who it is, or the `[exact]` match is someone else? Leave them out" in section
+    assert "and no `[fuzzy]` match is them? Create the entity file" in section
     assert "Leave out a property" in section
     assert "That index needs frontmatter too (`kind: index`)" in section
 
@@ -141,13 +142,14 @@ def test_notes_written_the_way_the_protocol_says_are_linked(tmp_path: Path) -> N
     assert (topic, "relates_to", source) in links
 
 
-def test_why_the_protocol_wants_an_exact_match_and_leaves_an_unsure_name_out(tmp_path: Path) -> None:
-    """A surname alone is a fuzzy match, so "a match was found" isn't enough; a plain first name links by its alias."""
+@pytest.mark.parametrize("plain", ["Ben Example", "Alex", "Alex Example", "Lex Example"])
+def test_why_the_protocol_wants_an_exact_match_and_leaves_an_unsure_name_out(plain: str, tmp_path: Path) -> None:
+    """A surname alone is a fuzzy match, so "a match was found" isn't enough; a plain name that is on file links."""
     kb = tmp_path / "knowledge-base"
     source = "knowledge-base/sources/2026-03/2026-03-08-kickoff.md"
     notes = {
-        "people/alex-example.md": "---\nname: Alex Example\ntype: person\naliases: [Alex]\n---\n",
-        "sources/2026-03/2026-03-08-kickoff.md": "---\nkind: meeting\nparticipants:\n  - Ben Example\n  - Alex\n---\n",
+        "people/alex-example.md": "---\nname: Alex Example\ntype: person\naliases: [Alex, Lex Example]\n---\n",
+        "sources/2026-03/2026-03-08-kickoff.md": f"---\nkind: meeting\nparticipants:\n  - {plain}\n---\n",
     }
     for rel, text in notes.items():
         (kb / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -158,4 +160,4 @@ def test_why_the_protocol_wants_an_exact_match_and_leaves_an_unsure_name_out(tmp
     assert [(c["name"], c["match_strength"]) for c in other] == [("Alex Example", "fuzzy")]
     assert [(c["name"], c["match_strength"]) for c in known] == [("Alex Example", "exact")]
     attended = [(r["source"], r["target"]) for r in graph.note_relationships if r["type"] == "attended_by"]
-    assert attended == [(source, "Alex Example")]  # from "Alex"; the plain full name "Ben Example" links nobody
+    assert attended == ([] if plain == "Ben Example" else [(source, "Alex Example")])

@@ -28,7 +28,7 @@ The vault is a folder tree of **small, linked documents**, not a journal. A git 
 
 `scoutctl kb via` follows these, so every source, topic, knowledge and research note has them beside its usual frontmatter (`domain`, `as_of`…): one quoted wikilink per list item, nothing else in the item (a role goes in the body). Leave out a property that doesn't apply; never guess one.
 
-- **`participants`** (not `attendees`): `"[[people/<slug>|<Full Name>]]"` when `scripts/scoutctl kb name-lookup "<Full Name>"` shows an `[exact]` match that is clearly this person; otherwise the plain full name (a `[fuzzy]` match is often someone else). The same person in two other source notes already? Create the entity file and link it. Unsure who it is? Leave them out (a plain name can still link), name them in the body and add a `review-queue.md` row.
+- **`participants`** (not `attendees`): `"[[people/<slug>|<Full Name>]]"` when `scripts/scoutctl kb name-lookup "<Full Name>"` shows an `[exact]` match that is clearly this person; otherwise the plain full name (a `[fuzzy]` match is often someone else, so never `[name-fuzzy-resolved]` here). The same person in two other source notes already, and no `[fuzzy]` match is them? Create the entity file and link it. Unsure who it is, or the `[exact]` match is someone else? Leave them out (a plain name can still link), name them in the body and add a `review-queue.md` row.
 - **`project`**: `"[[projects/<name>/<name>]]"`, a list when several.
 - **`parent`** (in `topics/<domain>/`): `"[[topics/<domain>/<domain>]]"`. That index needs frontmatter too (`kind: index`), or nothing links to it.
 - **`related`**: up to five notes this one builds on or contradicts.
