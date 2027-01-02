@@ -123,6 +123,7 @@ final class AppState: ObservableObject {
     /// The Claude login and the fallback sign-in for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
     let claudeSignIn: ClaudeSignInService
     let inboxReview: InboxReviewService
+    let toolConnect: ToolConnectService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
     let runLedgerService: RunLedgerService
@@ -461,6 +462,16 @@ final class AppState: ObservableObject {
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
+        )
+        // Settings ▸ Engine ▸ Tools: any tool connected to Claude, added after the owner sees what it reads (#321).
+        self.toolConnect = ToolConnectService(
+            runner: gatedRunner,
+            environment: { ["SCOUT_DATA_DIR": scoutDir.path] },
+            scoutctl: gatedEngine,
+            claudePath: { [defaults] in
+                let override = defaults.string(forKey: "claudeCLIPath") ?? ""
+                return await Task.detached { resolveClaudePath(override) }.value
+            }
         )
         self.runLedgerService = runLedger
         let changesService = ChangesService(

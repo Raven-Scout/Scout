@@ -17,7 +17,7 @@ struct ContractFixturesTests {
     /// Every contract fixture the app's tests read. Before #944 each had a byte
     /// copy under ScoutTests/Fixtures/; keep this list in step with the tests.
     static let appReads = [
-        "changes-digest.json", "changes.json", "claude-auth.json", "connector-alerts.json",
+        "changes-digest.json", "changes.json", "claude-auth.json", "connector-alerts.json", "connector-connect.json",
         "delegate-status.json", "doctor-run-health.json", "engagement.json", "first-look.json", "inbox-review.json",
         "kb-undo.json", "lab-list-detached.json", "lab-list.json", "lab-thread.json", "parser-corpus.json",
         "protection-status.json", "research-review.json", "resolve-prompt.json", "run-ledger.json",

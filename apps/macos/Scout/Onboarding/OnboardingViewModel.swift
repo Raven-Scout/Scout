@@ -177,6 +177,12 @@ final class OnboardingViewModel: ObservableObject {
         scoutctl: { [weak self] in self?.engineScoutctl },
         claudePath: { [weak self] in self?.claudePath?.path })
 
+    /// Adding any other connected tool on the Ready step (#321): the engine adds one only to a Scout folder that exists.
+    private(set) lazy var toolConnect = ToolConnectService(
+        runner: runner, environment: { [weak self] in self.map { ["SCOUT_DATA_DIR": $0.vaultURL.path] } ?? [:] },
+        scoutctl: { [weak self] in self?.engineScoutctl },
+        claudePath: { [weak self] in self?.claudePath?.path })
+
     /// The engine this onboarding drives: an external engine's own scoutctl,
     /// else the managed venv for the bundled version, else whatever the
     /// located install names.

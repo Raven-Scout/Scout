@@ -1,0 +1,246 @@
+{
+  "added": {
+    "issues": [],
+    "key": "crm",
+    "message": "Live: the next scheduled run reads it.",
+    "sections": [],
+    "sidecars": [],
+    "status": "applied",
+    "updated": [
+      "SKILL.md",
+      "RESEARCH.md"
+    ],
+    "waiting": []
+  },
+  "drafted": {
+    "connectors": [],
+    "definitions": [
+      {
+        "display_name": "CRM",
+        "key": "crm",
+        "lookup": {
+          "tools": [
+            "mcp__claude_ai_Example_Suite__search_accounts"
+          ],
+          "when": "A customer is mentioned."
+        },
+        "needs_user_input": [
+          "workspace_id"
+        ],
+        "notes": "Use workspace {{INPUT_WORKSPACE_ID}}.",
+        "probe": "mcp__claude_ai_Example_Suite__list_accounts",
+        "server": "claude_ai_Example_Suite"
+      }
+    ],
+    "issues": [],
+    "message": "",
+    "schema_version": 1,
+    "server": "claude.ai Example Suite",
+    "skipped": [],
+    "source": "claude",
+    "status": "dry-run",
+    "summary": [
+      {
+        "key": "crm",
+        "looks_up": "a customer you mention",
+        "scans": "accounts changed since the last run"
+      }
+    ]
+  },
+  "needs_auth": {
+    "connectors": [],
+    "definitions": [],
+    "issues": [],
+    "message": "403",
+    "schema_version": 1,
+    "server": "claude.ai Microsoft 365",
+    "skipped": [
+      {
+        "display_name": "Outlook mail",
+        "key": "outlook_mail",
+        "reason": "no_answer"
+      },
+      {
+        "display_name": "Outlook calendar",
+        "key": "outlook_calendar",
+        "reason": "no_answer"
+      },
+      {
+        "display_name": "Microsoft Teams",
+        "key": "teams",
+        "reason": "no_answer"
+      },
+      {
+        "display_name": "SharePoint and OneDrive",
+        "key": "sharepoint",
+        "reason": "no_answer"
+      }
+    ],
+    "source": "ready_made",
+    "status": "needs_auth",
+    "summary": []
+  },
+  "ready_made": {
+    "connectors": [],
+    "definitions": [
+      {
+        "display_name": "Outlook mail",
+        "inbound": {
+          "tools": [
+            "mcp__claude_ai_Microsoft_365__outlook_email_search",
+            "mcp__claude_ai_Microsoft_365__read_resource"
+          ]
+        },
+        "key": "outlook_mail",
+        "lookup": {
+          "tools": [
+            "mcp__claude_ai_Microsoft_365__outlook_email_search",
+            "mcp__claude_ai_Microsoft_365__read_resource"
+          ]
+        },
+        "outbound": {
+          "tools": [
+            "mcp__claude_ai_Microsoft_365__outlook_email_search",
+            "mcp__claude_ai_Microsoft_365__read_resource"
+          ]
+        },
+        "preset": "mail",
+        "probe": "mcp__claude_ai_Microsoft_365__outlook_email_search",
+        "restrict_tools": true,
+        "server": "claude_ai_Microsoft_365"
+      },
+      {
+        "display_name": "Outlook calendar",
+        "inbound": {
+          "tools": [
+            "mcp__claude_ai_Microsoft_365__outlook_calendar_search",
+            "mcp__claude_ai_Microsoft_365__read_resource"
+          ]
+        },
+        "key": "outlook_calendar",
+        "outbound": {
+          "tools": [
+            "mcp__claude_ai_Microsoft_365__outlook_calendar_search",
+            "mcp__claude_ai_Microsoft_365__read_resource"
+          ]
+        },
+        "preset": "calendar",
+        "probe": "mcp__claude_ai_Microsoft_365__outlook_calendar_search",
+        "restrict_tools": true,
+        "server": "claude_ai_Microsoft_365"
+      },
+      {
+        "display_name": "SharePoint and OneDrive",
+        "key": "sharepoint",
+        "lookup": {
+          "tools": [
+            "mcp__claude_ai_Microsoft_365__sharepoint_search",
+            "mcp__claude_ai_Microsoft_365__sharepoint_folder_search",
+            "mcp__claude_ai_Microsoft_365__read_resource"
+          ],
+          "when": "Search SharePoint and OneDrive when an action item, a meeting or a message refers to a document whose content is not in the knowledge base."
+        },
+        "probe": "mcp__claude_ai_Microsoft_365__sharepoint_search",
+        "restrict_tools": true,
+        "server": "claude_ai_Microsoft_365"
+      }
+    ],
+    "issues": [],
+    "message": "",
+    "schema_version": 1,
+    "server": "claude.ai Microsoft 365",
+    "skipped": [
+      {
+        "display_name": "Microsoft Teams",
+        "key": "teams",
+        "reason": "not_offered"
+      }
+    ],
+    "source": "ready_made",
+    "status": "dry-run",
+    "summary": [
+      {
+        "key": "outlook_mail",
+        "looks_up": "past mail by thread or sender",
+        "scans": "new mail, and mail you sent"
+      },
+      {
+        "key": "outlook_calendar",
+        "looks_up": "nothing",
+        "scans": "meetings and schedule changes"
+      },
+      {
+        "key": "sharepoint",
+        "looks_up": "documents by name or content",
+        "scans": "nothing"
+      }
+    ]
+  },
+  "unchanged": {
+    "connectors": [],
+    "definitions": [],
+    "issues": [],
+    "message": "Scout already reads this tool.",
+    "schema_version": 1,
+    "server": "claude.ai Example Suite",
+    "skipped": [],
+    "source": null,
+    "status": "unchanged",
+    "summary": []
+  },
+  "uncovered": {
+    "error": null,
+    "schema_version": 1,
+    "servers": [
+      {
+        "evidence": "claude.ai Example Notes: https://mcp.example.com/notes - ! Needs authentication",
+        "name": "claude.ai Example Notes",
+        "ready_made": null,
+        "slug": "claude_ai_Example_Notes",
+        "status": "needs_auth"
+      },
+      {
+        "evidence": "claude.ai Example Suite: https://mcp.example.com/suite - ✔ Connected",
+        "name": "claude.ai Example Suite",
+        "ready_made": null,
+        "slug": "claude_ai_Example_Suite",
+        "status": "connected"
+      },
+      {
+        "evidence": "claude.ai Microsoft 365: https://mcp.example.com/m365 - ✔ Connected",
+        "name": "claude.ai Microsoft 365",
+        "ready_made": {
+          "connectors": [
+            {
+              "display_name": "Outlook mail",
+              "key": "outlook_mail",
+              "looks_up": "past mail by thread or sender",
+              "scans": "new mail, and mail you sent"
+            },
+            {
+              "display_name": "Outlook calendar",
+              "key": "outlook_calendar",
+              "looks_up": "nothing",
+              "scans": "meetings and schedule changes"
+            },
+            {
+              "display_name": "Microsoft Teams",
+              "key": "teams",
+              "looks_up": "past chats and channel threads",
+              "scans": "messages to you, and messages you sent"
+            },
+            {
+              "display_name": "SharePoint and OneDrive",
+              "key": "sharepoint",
+              "looks_up": "documents by name or content",
+              "scans": "nothing"
+            }
+          ],
+          "name": "Microsoft 365"
+        },
+        "slug": "claude_ai_Microsoft_365",
+        "status": "connected"
+      }
+    ]
+  }
+}
