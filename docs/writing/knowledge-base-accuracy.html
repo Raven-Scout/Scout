@@ -17,7 +17,7 @@
   "headline": "240 claims from an agent's memory, checked against the source",
   "description": "A random sample of 240 claims from an unattended Claude Code agent's knowledge base, each checked against its original source.",
   "datePublished": "2026-12-09",
-  "dateModified": "2027-01-01",
+  "dateModified": "2027-01-02",
   "image": "https://raven-scout.github.io/Scout/assets/og.png",
   "mainEntityOfPage": "https://raven-scout.github.io/Scout/writing/knowledge-base-accuracy.html",
   "author": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"},
@@ -90,6 +90,7 @@
   .chart .ax.strong { fill: var(--ink); font-weight: 600; font-size: 14px; }
 
   /* verdict colours */
+  .on-phone { display: none; }
   .units .u { transition: opacity .2s; }
   .units .v-right { fill: var(--v-right); } .units .v-partly { fill: var(--v-partly); } .units .v-wrong { fill: var(--v-wrong); }
   .units .v-cant { fill: none; stroke: var(--ink-3); stroke-width: 1.4; } .units .v-nc { fill: var(--line); }
@@ -154,7 +155,6 @@
   .score .good .g { color: var(--g-good); } .score .mid .g { color: var(--g-mid); } .score .bad .g { color: var(--g-bad); } .score .na .g { color: var(--ink-3); }
   .score b { display: block; font-size: 17px; color: var(--ink); margin-bottom: 2px; }
   .score span { font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
-  .findings li { margin-bottom: 10px; }
   .article details { margin: 0 0 18px; }
   .article summary { cursor: pointer; font-size: 17px; font-weight: 600; color: var(--ink); margin-bottom: 10px; }
 
@@ -167,6 +167,7 @@
     .srow { grid-template-columns: 1fr 6.6rem; gap: 4px 10px; }
     .srow .lab { grid-column: 1 / -1; }
     .fig { padding: 16px 14px 12px; }
+    .on-wide { display: none; } .on-phone { display: block; }
     .score .row { grid-template-columns: 1fr; gap: 6px; }
     .article .dek, .article .answer { font-size: 18px; }
   }
@@ -199,8 +200,7 @@
   <p class="byline">Raven Scout · the developer of Scout · December 2026</p>
 
   <div class="fixnote">
-    <p><b>Corrected on 1 January 2027.</b> The first version of this page credited each line to the run that last touched it. A reorganization in October had moved lines between files, so some got the wrong author and the wrong date. I've now traced all 182 verified claims to the day they were first written, and three things changed.</p>
-    <p>The one claim I called false was true when it was written, so none of them was false. The finding that the evening cleanup runs write the least accurate lines doesn't hold up. One example was partly wrong. The main results barely moved: 84% fully right instead of 83%, and the same fall with age.</p>
+    <p><b>Corrected on 1 January 2027.</b> The first version credited each line to the run that last touched it, which gave some claims the wrong author and date. I've traced all 182 verified claims to the day they were first written. The one claim I had called false turned out to be true when written, and the finding that the evening runs are the least accurate doesn't hold up. The main results barely moved.</p>
   </div>
 
   <p>Scout is a plugin for Claude Code that runs on a schedule on my Mac. Every weekday it reads my Slack, email, calendar, tickets, pull requests and meeting notes, and writes what it learns into a knowledge base: about 1,700 Markdown notes on projects, people, decisions and research. The next run reads those notes as its memory. So does every briefing it sends me.</p>
@@ -218,7 +218,7 @@
         <button type="button" data-show="cant" aria-pressed="false"><i class="v-cant"></i>Couldn't verify</button>
         <button type="button" data-show="nc" aria-pressed="false"><i class="v-nc"></i>Not checkable</button>
       </div>
-      <svg class="chart units" viewBox="0 0 680 260" role="img" aria-label="240 sampled claims, one square each, in a column per age band, coloured by verdict">
+      <div class="on-wide"><svg class="chart units" viewBox="0 0 680 260" role="img" aria-label="240 sampled claims, one square each, in a column per age band, coloured by verdict">
 <rect class="u v-right" x="0.0" y="186.0" width="16" height="16" rx="3"/>
 <rect class="u v-right" x="20.0" y="186.0" width="16" height="16" rx="3"/>
 <rect class="u v-right" x="40.0" y="186.0" width="16" height="16" rx="3"/>
@@ -467,7 +467,256 @@
 <rect class="u v-nc" x="660.0" y="6.0" width="16" height="16" rx="3"/>
 <text class="ax strong" x="560.0" y="226">Older</text>
 <text class="ax" x="560.0" y="244">75% of 40 fully right</text>
-</svg>
+</svg></div><div class="on-phone"><svg class="chart units" viewBox="0 0 320 174.0" role="img" aria-label="240 sampled claims, one square each, in a column per age band, coloured by verdict">
+<rect class="u v-right" x="0.0" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="45.6" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="57.0" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="0.0" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="11.4" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="22.8" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="34.2" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="45.6" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="57.0" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="0.0" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="11.4" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="22.8" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="34.2" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="45.6" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="57.0" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="0.0" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="11.4" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="22.8" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="34.2" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="45.6" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="57.0" y="6.0" width="9" height="9" rx="2"/>
+<text class="ax strong" x="0.0" y="140.0">Last week</text>
+<text class="ax" x="0.0" y="158.0">98% right</text>
+<rect class="u v-right" x="83.9" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="118.1" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="129.5" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="140.9" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="83.9" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="118.1" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="129.5" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="140.9" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="83.9" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="118.1" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="129.5" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="140.9" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="83.9" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="118.1" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="129.5" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="140.9" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="83.9" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="118.1" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="129.5" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="140.9" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="83.9" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="118.1" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="129.5" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="140.9" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="83.9" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="95.3" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="106.7" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="118.1" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="129.5" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="140.9" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="83.9" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="95.3" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="106.7" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="118.1" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="129.5" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="140.9" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="83.9" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="95.3" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="106.7" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="118.1" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="129.5" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="140.9" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="83.9" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="95.3" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="106.7" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="118.1" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="129.5" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="140.9" y="6.0" width="9" height="9" rx="2"/>
+<text class="ax strong" x="83.9" y="140.0">1–4 weeks</text>
+<text class="ax" x="83.9" y="158.0">85% right</text>
+<rect class="u v-right" x="167.7" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="190.5" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="201.9" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="213.3" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="224.7" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="167.7" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="190.5" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="201.9" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="213.3" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="224.7" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="167.7" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="190.5" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="201.9" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="213.3" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="224.7" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="167.7" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="190.5" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="201.9" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="213.3" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="224.7" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="167.7" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="190.5" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="201.9" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="213.3" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="224.7" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="167.7" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="190.5" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="201.9" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="213.3" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="224.7" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="167.7" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="179.1" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="190.5" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="201.9" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="213.3" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="224.7" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="167.7" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="179.1" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="190.5" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="201.9" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="213.3" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="224.7" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="167.7" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="179.1" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="190.5" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="201.9" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="213.3" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="224.7" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="167.7" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="179.1" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="190.5" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="201.9" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="213.3" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="224.7" y="6.0" width="9" height="9" rx="2"/>
+<text class="ax strong" x="167.7" y="140.0">1–3 months</text>
+<text class="ax" x="167.7" y="158.0">78% right</text>
+<rect class="u v-right" x="251.6" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="263.0" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="274.4" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="285.8" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="297.2" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="308.6" y="108.6" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="251.6" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="263.0" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="274.4" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="285.8" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="297.2" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="308.6" y="97.2" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="251.6" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="263.0" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="274.4" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="285.8" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="297.2" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="308.6" y="85.8" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="251.6" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="263.0" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="274.4" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="285.8" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="297.2" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="308.6" y="74.4" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="251.6" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="263.0" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="274.4" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="285.8" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="297.2" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-right" x="308.6" y="63.0" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="251.6" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="263.0" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="274.4" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="285.8" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="297.2" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="308.6" y="51.6" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="251.6" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="263.0" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="274.4" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-partly" x="285.8" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="297.2" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="308.6" y="40.2" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="251.6" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="263.0" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="274.4" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="285.8" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-cant" x="297.2" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="308.6" y="28.8" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="251.6" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="263.0" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="274.4" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="285.8" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="297.2" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="308.6" y="17.4" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="251.6" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="263.0" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="274.4" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="285.8" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="297.2" y="6.0" width="9" height="9" rx="2"/>
+<rect class="u v-nc" x="308.6" y="6.0" width="9" height="9" rx="2"/>
+<text class="ax strong" x="251.6" y="140.0">Older</text>
+<text class="ax" x="251.6" y="158.0">75% right</text>
+</svg></div>
       <p class="says"><span class="s-all">240 claims, 60 from each age band. Reading left to right, the green shrinks and the amber grows.</span><span class="s-right">Fully right: the source supports every material part, from names and dates to numbers and who did what. 153 of the 182 claims that could be verified.</span><span class="s-partly">Partly right: the event is real but a material detail is off. 29 claims, and only one of them from the last week.</span><span class="s-cant">Couldn't verify: 23 claims that no reachable source settled within the search budget. Claims that something didn't happen are overrepresented here.</span><span class="s-nc">Not checkable: 35 lines that turned out to be plans, analysis or definitions, not facts about the world. They're left out of every percentage.</span></p>
     </div>
   </figure>
@@ -479,21 +728,20 @@
     <div><b>4% vs 15%</b><span>couldn't be verified, with a citation and without</span></div>
   </div>
 
-  <p>The rest of this page goes through what the errors look like, how they change with age, what predicts them, and what I'd change. How the sample was drawn and checked, and how much to trust the checking, is at the end. Every example is paraphrased and stripped of names.</p>
-
   <div class="aside">
     <h3>What counts as a claim, and what counts as right</h3>
     <ul>
       <li><b>A claim is one bullet point</b> in a project, person, topic or source note that contains something checkable: a date, number, name or link. Archived snapshots, research plans, and my personal notes were left out.</li>
       <li><b>Fully right</b> means the original source supports every material part: who, what, when, how many. <b>Partly right</b> means the core is real but one of those is wrong, or I couldn't find a source for it. <b>Wrong</b> means the core itself is false.</li>
-      <li><b>Scout's own output never counts as evidence.</b> Its Slack briefings and daily lists repeat the knowledge base, so checking against them would be circular.</li>
+      <li><b>Scout's own output never counts as evidence.</b> Its briefings repeat the knowledge base, so checking against them would be circular.</li>
+      <li><b>Every example is paraphrased</b> and stripped of names.</li>
     </ul>
   </div>
 
   <p class="part">Part one · What's wrong</p>
 
   <h2>It gets the event right and a detail wrong</h2>
-  <p>Of 182 verified claims, 153 were fully right when written and 29 were partly right. None was wrong at its core: the meeting took place, the ticket existed, the pull request was real. What went wrong was a detail, and the details go wrong in a few recognisable ways.</p>
+  <p>No claim was wrong at its core: the meeting took place, the ticket existed, the pull request was real. In the 29 that weren't fully right, a detail was off, and details go wrong in a few recognisable ways.</p>
 
   <figure class="fig">
     <h3>What was wrong in the 29 claims that weren't fully right</h3>
@@ -586,7 +834,7 @@
   </figure>
 
   <p>The evening review runs, which tidy and consolidate the notes, come last at 11 of 16. Everything else together is 86%. A gap that size would turn up by chance about one time in seven, so I can't say the evening runs are worse.</p>
-  <p>The first version of this page did say so, at 57%. That number came from crediting lines to the last run that touched them. Six of the 21 claims it credited to the evening runs, including four of their nine errors, had first been written by other runs. If you use <code>git blame</code> to find out which agent wrote something, check when the text first appeared instead.</p>
+  <p>The first version of this page did say so, because it credited lines to the last run that touched them. If you use <code>git blame</code> to find out which agent wrote something, check when the text first appeared instead.</p>
 
   <h2>Who-did-what may be the weakest kind of claim</h2>
 
@@ -639,16 +887,15 @@
   <p class="part">Part four · The verdict</p>
 
   <h2 id="verdict">Can you trust an agent's memory?</h2>
-  <p>For what happened, mostly yes. For the details, check them. In the claims I could verify, the agent never made up an event. When it slips, it adds a detail or says something a little more strongly than the source did, and the next run reads that as fact.</p>
+  <p>For what happened, mostly yes. For the details, check them. When the agent slips, it adds a detail or says something a little more strongly than the source did, and the next run reads that as fact.</p>
 
   <div class="score">
     <div class="row good"><div class="g">Rare</div><div><b>Inventing things</b><span>None of 182 verified claims was false outright when written.</span></div></div>
-    <div class="row mid"><div class="g">1 in 6 off</div><div><b>Getting the details right</b><span>29 claims had a wrong date, name, number or emphasis, or a detail I couldn't find a source for.</span></div></div>
-    <div class="row mid"><div class="g">Decays</div><div><b>Staying right as notes age</b><span>98% for last week's lines, 75% for lines untouched for more than three months.</span></div></div>
+    <div class="row mid"><div class="g">1 in 6 off</div><div><b>Getting the details right</b><span>A wrong date, name, number or emphasis, or a detail with no source found.</span></div></div>
+    <div class="row mid"><div class="g">Decays</div><div><b>Staying right as notes age</b><span>Nearly perfect for last week's lines, three in four for the oldest.</span></div></div>
     <div class="row bad"><div class="g">Weak</div><div><b>Keeping status current</b><span>4 of 14 status claims are out of date today.</span></div></div>
-    <div class="row na"><div class="g">Can't tell</div><div><b>Which runs are least accurate</b><span>The evening review runs come last at 11 of 16, but the gap could be chance.</span></div></div>
-    <div class="row mid"><div class="g">Mixed</div><div><b>Citations</b><span>They make a claim checkable (4% unverifiable against 15%), not more accurate.</span></div></div>
-    <div class="row mid"><div class="g">Weak signal</div><div><b>Its own "last checked" date</b><span>89% fully right when recent, 78% when old, in small groups.</span></div></div>
+    <div class="row mid"><div class="g">Mixed</div><div><b>Citations</b><span>They make a claim checkable, not more accurate.</span></div></div>
+    <div class="row na"><div class="g">Can't tell</div><div><b>Which runs, and its own "last checked" date</b><span>Both show gaps small enough to be chance.</span></div></div>
   </div>
 
   <p>Put this next to the other two write-ups and one pattern runs through all three. The <a href="knowledge-graph-dynamics.html">graph analysis</a> found the agent builds structure well. The <a href="mistake-log-analysis.html">mistake log</a> found it catches what it's told to check for. Here it gets the events right. What it doesn't do on its own is go back to the source: re-read a claim it wrote months ago, notice a status that changed, or check that a sentence says no more than its source.</p>
@@ -663,21 +910,8 @@
     <li><b>Keep measuring.</b> Thirty random claims a week, checked the same way, would turn this one number into a trend, and show whether any of the fixes above work.</li>
   </ul>
 
-  <h2>Every finding in one list</h2>
-  <ol class="findings">
-    <li>84% of verified claims were fully right when written (95% interval 78–89%), 16% were partly right, and none was wrong.</li>
-    <li>The commonest problems were a detail with no source found (11 of 29) and a claim made stronger than its source (7).</li>
-    <li>Accuracy fell from 98% for last week's lines to 75% for lines older than three months.</li>
-    <li>That fall is claims that were off when written. Separately, 9 of 182 are out of date today.</li>
-    <li>Status claims go stale fastest: 4 of 14 are out of date today.</li>
-    <li>No kind of run was clearly more or less accurate than the others.</li>
-    <li>Who-did-what claims came out weakest (68%) and numbers strongest (94%), in groups too small to be sure.</li>
-    <li>Citations made claims far easier to verify but no more accurate. 6 of 65 cited sources didn't support their claim.</li>
-    <li>The agent's own "last checked" date is a weak signal of accuracy.</li>
-  </ol>
-
   <h2>How this was measured</h2>
-  <p>The knowledge base had about 1,700 notes on 9 December 2026. I took every bullet point in the project, people, topic and source notes that contained a date, number, name or link, and left out archived snapshots, research plans and primers, and my personal and finance notes. That left 7,834 claims. From those I drew 60 at random from each of four age bands, using the date git records for the line's last edit, not any date the agent wrote itself. To see who first wrote each claim and when, I searched every version of every note for the earliest one containing most of the claim's text. Most claims are between one and four weeks old, so sampling the bands equally gives the old and new ends enough claims to compare. The headline is weighted back to the real mix of ages: 83.0% fully right, against 84.1% unweighted.</p>
+  <p>The knowledge base had about 1,700 notes on 9 December 2026. I took every bullet point in the project, people, topic and source notes that contained a date, number, name or link, and left out archived snapshots, research plans and primers, and my personal and finance notes. That left 7,834 claims. From those I drew 60 at random from each of four age bands, using the date git records for the line's last edit, not any date the agent wrote itself. To see who first wrote each claim and when, I searched every version of every note for the earliest one containing most of the claim's text. Most claims are between one and four weeks old, so sampling the bands equally gives the old and new ends enough claims to compare. The headline is weighted back to the real mix of ages: 83.0% fully right, against 84.1% unweighted (95% interval 78–89%).</p>
   <p>Eight separate Claude sessions checked 30 claims each, following one written protocol. Each claim got two verdicts: right when written, and still right now. The protocol had three rules that mattered most. Go to the primary record: the actual message, meeting transcript, ticket, pull request, email or web page. Never count Scout's own briefings or other notes as evidence. And stop after eight searches, or four for a claim that something didn't happen.</p>
   <p>Checking took about 2.5 lookups per claim, roughly a thousand tool calls in all. The sources that settled the verified claims were web pages (40), Slack (34), the knowledge base's own git history for claims about Scout itself (26), GitHub (20), meeting transcripts (19), tickets (16), email (8), meeting summaries (3) and others (16).</p>
   <details>
