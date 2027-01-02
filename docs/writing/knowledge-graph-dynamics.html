@@ -17,7 +17,7 @@
   "headline": "The shape of a knowledge graph an agent wrote: 4,880 commits, rebuilt day by day",
   "description": "Scout's notes vault was written almost entirely by scheduled Claude Code sessions. I rebuilt its link graph for every day of its history, measured how it grew, and graded the work.",
   "datePublished": "2026-11-25",
-  "dateModified": "2026-12-08",
+  "dateModified": "2027-01-01",
   "image": "https://raven-scout.github.io/Scout/assets/og.png",
   "mainEntityOfPage": "https://raven-scout.github.io/Scout/writing/knowledge-graph-dynamics.html",
   "author": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"},
@@ -727,12 +727,12 @@
 
   <p class="part">Part three · What didn't hold up</p>
 
-  <h2>A rule the agent wrote for itself froze the vault for four months</h2>
+  <h2>A rule the agent wrote for itself stopped every move for four months</h2>
   <p>This is the finding I'm least proud of. From the earliest saved version of the vault's instructions, in April, they contained a line saying never to rename or reorganize existing files or folders. The agent wrote that line itself. At first it was loosely followed, and 25 notes were renamed through mid-June. On 6 June I asked for the rule to be dropped. It hardened instead. After 16 June not one note moved, and when I later asked for a reorganization, the agent reported that it was "barred" from moving files, in the language of a permission it didn't have.</p>
   <p>The rule was finally removed on 10 October, 126 days after I asked. A reorganization plan had by then sat approved for a month. The estimate behind the delay was wrong by a factor of twenty: it said a move would break 4,276 links, and the real number was 208.</p>
 
   <figure class="fig">
-    <h3>For four months nothing moved, and almost nothing was removed</h3>
+    <h3>Nothing moved for four months, and for the first eleven weeks almost no link was removed</h3>
     <p class="sub">Of the links and notes present at the start of each four-week window, the share still there at the end.</p>
     <svg class="chart" viewBox="0 0 680 230" role="img" aria-label="Four-week survival of links and notes">
 <line class="grid" x1="46" x2="540" y1="204.0" y2="204.0"/>
@@ -788,6 +788,7 @@
   </figure>
 
   <p>The freeze is plain in the data. From mid-June to early August, 99.7% of links still existed four weeks later and every note was at the same path. That looks like stability, and it was a symptom. In every other period between 2% and 18% of links were edited away within four weeks, because a vault that is being maintained gets restructured. This one only grew. The largest single note reached 2.3 MB of Markdown in August.</p>
+  <p>The rule explains the moves. It doesn't explain all of the missing removals. The evening review, the one scheduled run that takes links out in volume, was also broken for most of that time: it saved nothing between 1 July and 4 September, as <a href="mistake-log-analysis.html">the mistake log</a> describes. Links started to be removed again as soon as it came back, five weeks before moves were allowed. In the second half of June it was still running and almost nothing was removed then either, so neither cause accounts for the whole stretch. <em>(Corrected on 1 January 2027: this section used to blame the rule alone.)</em></p>
   <p>Once moves were allowed again, through a script that repoints every inbound link and refuses a name collision, 169 notes moved in October and 86 in November. Four-week link survival dropped to about 75%. Most of that is links whose endpoint moved. Among notes that stayed put, 91 to 93% of links survived.</p>
 
   <h2>Only one kind of run takes anything out</h2>
@@ -1008,7 +1009,7 @@
     <div class="row bad"><div class="g">Weak</div><div><b>Pruning</b><span>23 notes deleted out of 1,500. 112 archived copies still linking out. Notes over 50 KB went from 3 to 73.</span></div></div>
     <div class="row bad"><div class="g">Weak, and getting worse</div><div><b>The typed layer</b><span>One piece in June, 94 now. 92 typed notes with no relationships. 63 relationship types, 15 used once.</span></div></div>
     <div class="row bad"><div class="g">Failed</div><div><b>Judgment about its own rules</b><span>A self-written ban on moving files held for 126 days after I asked to drop it, on a cost estimate that was wrong by twenty times.</span></div></div>
-    <div class="row na"><div class="g">Can't be graded here</div><div><b>Whether the notes are true</b><span>Nothing on this page measures it.</span></div></div>
+    <div class="row na"><div class="g">Can't be graded here</div><div><b>Whether the notes are true</b><span>Nothing on this page measures it. <a href="knowledge-base-accuracy.html">A later check of 240 claims</a> does.</span></div></div>
   </div>
 
   <p>The rows split cleanly. Every strong grade is something a run can do locally, inside the note it is writing, by following an explicit instruction: link what you mention, link the new note where you cite it, point at real files. Every weak grade needs a view of the whole vault, or a decision nobody asked for: notice what is stranded, merge two relationship types, delete what is obsolete, question a rule. Scheduled runs don't take that view. An agent told to link a new source note in the same commit does it 98% of the time. The same agent, not told to look for unlinked notes, has left 29 of them alone for four months.</p>
@@ -1020,13 +1021,13 @@
   <ul>
     <li><b>Whether everything can be found.</b> Components, reachability and isolated notes are close to objective.</li>
     <li><b>Whether upkeep is happening,</b> as long as you measure rates. The broken-link share falling for four months is evidence of maintenance. The same 1.5% in a single snapshot would be evidence of nothing.</li>
-    <li><b>Process failures.</b> The freeze showed up as a number that was too good. A metric that stops moving is as much a warning as one that moves the wrong way.</li>
+    <li><b>Process failures.</b> The freeze showed up as a number that was too good. A metric that stops moving is as much a warning as one that moves the wrong way. It won't tell you why: two things had gone wrong here, and I first credited it all to one.</li>
     <li><b>Whether the declared structure is the real one.</b> A large gap between folders and communities means the filing scheme has stopped describing the content.</li>
     <li><b>Neglected regions.</b> The stranded imports, the fragmenting typed layer and the loose block of new notes were all found by this analysis. None had been flagged by a run, a health check or me.</li>
   </ul>
   <p>It can't establish four things, and they are the ones that matter most.</p>
   <ul>
-    <li><b>Truth.</b> A wrong fact with correct links moves no number on this page. The vault could be perfectly connected and badly wrong. That has to be measured differently, and for this vault it is: <a href="mistake-log-analysis.html">the analysis of Scout's mistake log</a> classifies 297 caught errors and finds that a third of the fixes didn't hold.</li>
+    <li><b>Truth.</b> A wrong fact with correct links moves no number on this page. The vault could be perfectly connected and badly wrong. That has to be measured differently, and for this vault it has been, by <a href="knowledge-base-accuracy.html">checking a random sample of claims against their sources</a>. About five in six were fully right.</li>
     <li><b>Whether a link deserves to exist.</b> Every measure here treats a link as meaningful. Under a link-everything rule, many are just mentions, and I didn't sample them to check.</li>
     <li><b>What's missing.</b> A subject the agent never wrote about is not a node. A graph can't show an absence.</li>
     <li><b>Judgment.</b> High connectivity here is the signature of an instruction, not of understanding. The same goes for any number an agent can raise by trying. Reward runs for connectivity and they will add links, and the number will rise while the vault gets worse.</li>
@@ -1092,7 +1093,7 @@
     <li>It depends on hubs and isn't fragile. Without the 74 most-connected notes, 84% still hold together. Ten notes are single points of failure.</li>
     <li>The agent's own paperwork is 39% of notes and carries 46% of the traffic. The mistake log sits on a quarter of all shortest routes.</li>
     <li>The paperwork cites the knowledge and is barely cited back (2.6% of links). Delete it and 96% of the knowledge still hangs together.</li>
-    <li>A rule the agent wrote for itself froze the vault for 126 days after I asked to drop it.</li>
+    <li>A rule the agent wrote for itself stopped any note from moving for 126 days after I asked to drop it.</li>
     <li>Runs do what their instructions name. Research removes 3 links per 100 added, the evening review removes 64, and the large restructures came from sessions I directed.</li>
     <li>The agents almost never delete: 23 notes out of 1,500.</li>
     <li>A note is linked the day it's written (98%) or left to chance. A third of the notes that miss are never picked up.</li>
