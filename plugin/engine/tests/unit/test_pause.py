@@ -20,6 +20,9 @@ from scout.scripts import budget_check, heartbeat, schedule_tick
 
 TZ = ZoneInfo("America/New_York")
 NOW = datetime(2026, 5, 11, 8, 5, tzinfo=TZ)  # a Monday
+# The fake runner's PID: above every system's limit, so never alive. A small one (99) can be a live process, and then
+# the tick rightly holds the slot back as still starting.
+DEAD_PID = 2**31 - 1
 _SLOT = """  {key}:
     type: {type}
     runner: run-scout.sh
@@ -53,7 +56,7 @@ def _tick(now: datetime):
         patch.object(schedule_tick, "_network_ready", return_value=True),
         patch.object(schedule_tick.subprocess, "Popen") as popen,
     ):
-        popen.return_value.pid = 99
+        popen.return_value.pid = DEAD_PID
         return schedule_tick.run().payload, popen
 
 
