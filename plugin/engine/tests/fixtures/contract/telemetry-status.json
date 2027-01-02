@@ -1,0 +1,42 @@
+{
+  "unanswered": {
+    "schema_version": 1,
+    "enabled": false,
+    "may_ask": true,
+    "last_sent": null,
+    "message": "{\n  \"api_key\": \"phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj\",\n  \"event\": \"scout_active_week\",\n  \"distinct_id\": \"00000000-0000-0000-0000-000000000000\",\n  \"properties\": {\n    \"version\": \"0.20.0\",\n    \"$process_person_profile\": false,\n    \"$geoip_disable\": true\n  }\n}",
+    "url": "https://us.i.posthog.com/i/v0/e/"
+  },
+  "do_not_track": {
+    "schema_version": 1,
+    "enabled": false,
+    "may_ask": false,
+    "last_sent": null,
+    "message": "{\n  \"api_key\": \"phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj\",\n  \"event\": \"scout_active_week\",\n  \"distinct_id\": \"00000000-0000-0000-0000-000000000000\",\n  \"properties\": {\n    \"version\": \"0.20.0\",\n    \"$process_person_profile\": false,\n    \"$geoip_disable\": true\n  }\n}",
+    "url": "https://us.i.posthog.com/i/v0/e/"
+  },
+  "said_no": {
+    "schema_version": 1,
+    "enabled": false,
+    "may_ask": false,
+    "last_sent": null,
+    "message": "{\n  \"api_key\": \"phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj\",\n  \"event\": \"scout_active_week\",\n  \"distinct_id\": \"00000000-0000-0000-0000-000000000000\",\n  \"properties\": {\n    \"version\": \"0.20.0\",\n    \"$process_person_profile\": false,\n    \"$geoip_disable\": true\n  }\n}",
+    "url": "https://us.i.posthog.com/i/v0/e/"
+  },
+  "on": {
+    "schema_version": 1,
+    "enabled": true,
+    "may_ask": false,
+    "last_sent": null,
+    "message": "{\n  \"api_key\": \"phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj\",\n  \"event\": \"scout_active_week\",\n  \"distinct_id\": \"1f0c7c1e-5d0b-4c39-9a55-0d3f6a1b2c4d\",\n  \"properties\": {\n    \"version\": \"0.20.0\",\n    \"$process_person_profile\": false,\n    \"$geoip_disable\": true\n  }\n}",
+    "url": "https://us.i.posthog.com/i/v0/e/"
+  },
+  "on_and_sent": {
+    "schema_version": 1,
+    "enabled": true,
+    "may_ask": false,
+    "last_sent": "2026-12-07T09:00:00Z",
+    "message": "{\n  \"api_key\": \"phc_w32gYfKcEpFCFsKvtYG48CQA7kauyZUaSafK38rbGHKj\",\n  \"event\": \"scout_active_week\",\n  \"distinct_id\": \"1f0c7c1e-5d0b-4c39-9a55-0d3f6a1b2c4d\",\n  \"properties\": {\n    \"version\": \"0.20.0\",\n    \"$process_person_profile\": false,\n    \"$geoip_disable\": true\n  }\n}",
+    "url": "https://us.i.posthog.com/i/v0/e/"
+  }
+}

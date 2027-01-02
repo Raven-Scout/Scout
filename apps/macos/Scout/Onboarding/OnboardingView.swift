@@ -343,10 +343,14 @@ struct OnboardingView: View {
             }
             .font(DS.font(.body))
             .padding(.top, 8)
+            Observing(model.usageCount) {
+                if model.usageCount.offered { UsageCountPanel(service: model.usageCount).padding(.top, 8) }
+            }
         }
         // The panel asked for this when it was always open; the briefing button still needs the answer.
         .task { if model.claudeSignIn.status == nil && model.claudeSignIn.phase == .idle { await model.claudeSignIn.refresh() } }
         .task { await model.pollSignIn() }
+        .task { await model.usageCount.refresh() }
     }
 
     @ViewBuilder private var firstBriefing: some View {

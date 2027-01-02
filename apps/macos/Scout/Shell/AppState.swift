@@ -122,6 +122,8 @@ final class AppState: ObservableObject {
     let delegateStatus: DelegateStatusService
     /// The Claude login and the fallback sign-in for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
     let claudeSignIn: ClaudeSignInService
+    /// The optional weekly usage count: `scoutctl telemetry status|on|off`. The app asks and stores; the engine sends.
+    let usageCount: UsageCountService
     let inboxReview: InboxReviewService
     /// The run ledger (`scoutctl runs --json`): the Health page, and the
     /// Control Center's run statuses for runs the ledger records.
@@ -254,6 +256,11 @@ final class AppState: ObservableObject {
             scoutctl: gatedEngine
         )
         let delegateStatus = DelegateStatusService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
+        )
+        let usageCount = UsageCountService(
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
@@ -455,6 +462,7 @@ final class AppState: ObservableObject {
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
         self.claudeSignIn = claudeSignIn
+        self.usageCount = usageCount
         // Settings ▸ Agent copies ▸ Review (#550 V4b3), Settings ▸ Research from agents and the Changes tab:
         // `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(

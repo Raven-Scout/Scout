@@ -82,6 +82,7 @@ Cmd+, opens Settings. A few fields are worth filling in:
 - **Linear workspace** — your Linear workspace slug (e.g. `acme-co`). Used to build Linear URLs when you click a `[[PROJ-123]]` wikilink or deep link in an action item. Leave blank to open `linear.app` without a workspace.
 - **Your name** — shown next to comments you add to action items. Defaults to `user`.
 - **Notify on failed runs / rate-limit** — macOS notifications when a scheduled run fails, times out, or is rate-limited.
+- **Usage count** — share a weekly count that this copy of Scout is in use: a random ID and the version, nothing else. Off unless you turn it on.
 
 ## Updates
 
