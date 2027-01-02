@@ -282,8 +282,11 @@ Scout reads more than the tools it ships instructions for. Anything you have con
 
 - During setup, `scoutctl setup` offers every connected server no connector reads yet.
 - Later, run `/scout-connect` in Claude Code, or `scoutctl connectors setup` in a terminal.
+- In one step: `scoutctl connectors uncovered` lists the connected tools Scout doesn't read yet, and `scoutctl connectors custom connect --server '<name>'` adds one. Claude may write the definitions, so run it with `--dry-run` first to see what it would add.
 
-Scout drafts each definition for you through a headless Claude call: it reads the server's tool list and picks a few **read** tools for what's new (inbound), what you did (outbound) and what to look up on demand. It's meant to leave out tools that send, post, create, update or delete. Look the draft over and confirm it; it's saved in `~/Scout/connectors.custom.yaml` and survives upgrades. A tool that needs you to sign in first says so: sign in, then run `/scout-connect <server>` again.
+**Microsoft 365 is ready-made.** Connect it on claude.ai, and Scout adds Outlook mail, Outlook calendar, Teams, and SharePoint and OneDrive from definitions it ships, with no drafting. It first checks which of them your account really has: a personal Microsoft account has no Teams tools, so Scout leaves Teams out. The connector can also send mail and post in Teams; Scout turns those tools off for every Claude session in your Scout folder. To allow them there, remove `restrict_tools: true` from its entries in `connectors.custom.yaml`. The tool names come from Anthropic's published list and haven't been tried on a real Microsoft account yet. If they have changed, Scout drafts the definitions like any other tool's.
+
+For any other tool, Scout drafts each definition for you through a headless Claude call: it reads the server's tool list and picks a few **read** tools for what's new (inbound), what you did (outbound) and what to look up on demand. It's meant to leave out tools that send, post, create, update or delete. Look the draft over and confirm it; it's saved in `~/Scout/connectors.custom.yaml` and survives upgrades. A tool that needs you to sign in first says so: sign in, then run `/scout-connect <server>` again.
 
 ## Knowledge Graph
 

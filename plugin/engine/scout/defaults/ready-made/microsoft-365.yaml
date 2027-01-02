@@ -1,0 +1,55 @@
+# Ready-made custom connectors for Anthropic's Microsoft 365 connector on claude.ai.
+#
+# Tool names are from Anthropic's published list, read 2026-12-27:
+#   https://support.claude.com/en/articles/12684923-microsoft-365-connector-security-guide
+# Only names the connector directory listed too are used here. Nobody has run these
+# against a real Microsoft account yet, so nothing here is assumed to exist: before
+# offering a connector, `connectors custom draft` looks each tool up on the person's own
+# account and leaves out what isn't there (a personal account has no Teams tools).
+#
+# `servers` are names as `claude mcp list` shows them. Tools are written without their
+# `mcp__<server>__` prefix. Other Microsoft 365 servers name their tools differently, so
+# they are not listed; Claude drafts those like any other tool.
+name: Microsoft 365
+servers:
+  - claude.ai Microsoft 365
+# The server can also send mail and post in Teams. This limits every session in the vault,
+# scheduled or not, to the read tools below (hooks/mcp_tool_gate.py).
+restrict_tools: true
+connectors:
+  - key: outlook_mail
+    display_name: Outlook mail
+    probe: outlook_email_search
+    preset: mail
+    inbound: {tools: [outlook_email_search, read_resource]}
+    outbound: {tools: [outlook_email_search, read_resource]}
+    lookup: {tools: [outlook_email_search, read_resource]}
+    scans: new mail, and mail you sent
+    looks_up: past mail by thread or sender
+  - key: outlook_calendar
+    display_name: Outlook calendar
+    probe: outlook_calendar_search
+    preset: calendar
+    inbound: {tools: [outlook_calendar_search, read_resource]}
+    outbound: {tools: [outlook_calendar_search, read_resource]}
+    scans: meetings and schedule changes
+    looks_up: nothing
+  - key: teams
+    display_name: Microsoft Teams
+    probe: chat_message_search
+    preset: chat
+    inbound: {tools: [chat_message_search, read_resource]}
+    outbound: {tools: [chat_message_search, read_resource]}
+    lookup: {tools: [chat_message_search, read_resource]}
+    scans: messages to you, and messages you sent
+    looks_up: past chats and channel threads
+  - key: sharepoint
+    display_name: SharePoint and OneDrive
+    probe: sharepoint_search
+    lookup:
+      tools: [sharepoint_search, sharepoint_folder_search, read_resource]
+      when: >-
+        Search SharePoint and OneDrive when an action item, a meeting or a message refers to a document
+        whose content is not in the knowledge base.
+    scans: nothing
+    looks_up: documents by name or content
