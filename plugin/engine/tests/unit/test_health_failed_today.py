@@ -317,3 +317,16 @@ def test_while_recurring_fires_it_names_every_slot_still_failing_today(tmp_path)
     assert report.findings[0].summary.endswith(
         "Still failing today, with no finished run since: morning-briefing (at 07:00), overnight-research (at 08:00)."
     )
+
+
+def test_a_run_cut_off_today_says_what_happened_first(tmp_path):
+    v = _vault(tmp_path)
+    _ledger(
+        v,
+        [
+            _row(NOW - timedelta(hours=4), "morning-briefing", code=1, klass="interrupted", lost_commits=2),
+            _row(NOW - timedelta(hours=1), "midday-consolidation"),
+        ],
+    )
+    fix = _today(health.evaluate(v, now=NOW)).fix
+    assert fix.startswith("These runs were cut off partway") and "Read the failed run's log" in fix
