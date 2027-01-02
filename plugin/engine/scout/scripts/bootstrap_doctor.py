@@ -328,7 +328,35 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     scheduled = Path(data_dirs[-1]) if data_dirs else default_vault(home)
     if scheduled.resolve() != vault.resolve():
         errors.append(f"cron: the scout jobs run the vault at {scheduled}, not {vault}. {fix}")
-    return errors, []
+    return errors, _check_cron_service()
+
+
+def _check_cron_service() -> list[str]:
+    """Linux: the jobs are in the crontab, but nothing here reads it. Usual in WSL without systemd."""
+    from scout import linux_host
+    from scout.sandbox.backend import in_linux_view
+
+    # A sandboxed run has a process list of its own, with no cron in it.
+    if in_linux_view() or linux_host.cron_running() is not False:
+        return []
+    hint = " (in WSL, systemd must be on: docs/windows-wsl.md)" if linux_host.in_wsl() else ""
+    return [
+        "cron: the scout jobs are installed, but the cron service isn't running, so no scheduled run will start. "
+        f"Start it: `sudo systemctl enable --now cron` (`crond` on Fedora and Arch){hint}"
+    ]
+
+
+def _check_windows_drive(*, vault: Path) -> list[str]:
+    """WSL: a vault on a Windows drive has no file permissions, and is slow."""
+    from scout import linux_host
+
+    if not linux_host.on_windows_drive(vault):
+        return []
+    return [
+        f"the vault is on a Windows drive ({vault}): file permissions don't hold there, the Linux sandbox can't "
+        "protect runs there, and it is slow. Keep it on the Linux disk, for example ~/Scout; Windows programs can "
+        "open that folder under \\\\wsl.localhost"
+    ]
 
 
 def _check_scheduled_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
@@ -2277,6 +2305,7 @@ def run_doctor(
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))
     warnings.extend(_check_scout_tz(vault=vault))
+    warnings.extend(_check_windows_drive(vault=vault))
     warnings.extend(_check_lab_migration(vault=vault, now=now))
     warnings.extend(_check_undo_leftovers(vault=vault))
     try:  # the vault's git store and Scout's own state folders, each against a threshold (#923)
