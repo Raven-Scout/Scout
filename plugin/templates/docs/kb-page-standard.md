@@ -167,6 +167,9 @@ stopped mattering stay here; they don't clutter the page. Past 50 KB, move the o
 
 ## Domain index — `topics/<domain>/<domain>.md` (cross-project domains only)
 
+Frontmatter with at least `kind: index`: the knowledge graph skips a note that has none, and every
+`parent:` naming it then links nothing. Add it to an index that lacks it.
+
 A short intro line, then every topic note in the folder grouped under 3–6 plain headings, one line
 each saying what the note answers. Link it from `[[topics]]`. A topic domain must not share a
 basename with a project page (`topics/widgets/widgets.md` would collide with

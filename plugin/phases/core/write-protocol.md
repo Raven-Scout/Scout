@@ -30,7 +30,7 @@ The vault is a folder tree of **small, linked documents**, not a journal. A git 
 
 - **`participants`** (not `attendees`): `"[[people/<slug>|<Full Name>]]"`, or the plain full name if `scripts/scoutctl kb name-lookup <name>` finds no entity. In two other source notes already? Create the entity file and link it. Unsure who it is? Plain name, plus a `review-queue.md` row.
 - **`project`**: `"[[projects/<name>/<name>]]"`, a list when several.
-- **`parent`** (in `topics/<domain>/`): `"[[topics/<domain>/<domain>]]"`.
+- **`parent`** (in `topics/<domain>/`): `"[[topics/<domain>/<domain>]]"`. That index needs frontmatter too (`kind: index`), or nothing links to it.
 - **`related`**: up to five notes this one builds on or contradicts.
 
 ### Rules
